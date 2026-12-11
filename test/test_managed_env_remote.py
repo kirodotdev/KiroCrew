@@ -262,6 +262,15 @@ def test_the_ssh_block_escapes_interpreter_percent_tokens():
     assert proxy.endswith(" %n")
 
 
+@pytest.mark.parametrize("os_name, quote", [("nt", '"'), ("posix", "'")])
+def test_the_ssh_block_quotes_the_interpreter_for_the_hosts_ssh(monkeypatch, os_name, quote):
+    # Windows OpenSSH starts the ProxyCommand with CreateProcessW, which reads no single quotes.
+    python, written = host_abs("crew test%", "python"), host_abs("crew test%%", "python")
+    monkeypatch.setattr(ssh_config.os, "name", os_name)
+    block = ssh_config.render_block(python)
+    assert f"  ProxyCommand {quote}{written}{quote} -P -m {ssh_config._MODULE} %n\n" in block
+
+
 def test_a_percent_interpreter_block_is_current_and_idempotent(tmp_path):
     cfg = tmp_path / "config"
     python = host_abs("opt", "crew%", "bin", "python")

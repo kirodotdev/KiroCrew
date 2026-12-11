@@ -20,7 +20,7 @@ from kiro_crew.agent_discovery import (
     project_agent_files,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
-from kiro_crew.config import KiroCrewConfig, config_dir
+from kiro_crew.config import KiroCrewConfig, config_dir, load_memo
 from kiro_crew.config.loader import workspace_dir_for
 from kiro_crew.config.paths import project_agents_dir
 from kiro_crew.file_uri import file_uri_path_text, is_windows_drive_uri
@@ -229,7 +229,7 @@ def _managed_root_table(*, refuse_unverifiable: bool = False) -> _RootTable:
     With *refuse_unverifiable*, a root the path screen cannot admit raises
     :class:`_ManagedEssentialSourceError` instead of keeping its lexical spelling.
     """
-    cfg = KiroCrewConfig.load()
+    cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     roots = [config_dir(), Path.home() / ".kiro/crew", Path.home() / ".kirocrew"]
     workspaces = [config_dir() / "workspace"]
     workspaces.extend(workspace_dir_for(name) for name in cfg.workspaces)
@@ -344,7 +344,7 @@ def member_context_identity(member: str, *, member_is_id: bool = True) -> tuple[
         return "", ""
     from kiro_crew.execution_context import member_config_for_id
 
-    cfg = KiroCrewConfig.load()
+    cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     member_id = member
     if not member_is_id:
         configured = cfg.agents.get(member)
@@ -1146,6 +1146,7 @@ def documents_for_member(
     core_sources_out: set[str] | None = None,
     template_dir: str | None = None,
     drive_uri_resources: bool = True,
+    project_soul: bool = True,
 ) -> list[tuple[str, str]]:
     """Read actual project instructions and the owner's declared template sources.
 
@@ -1178,6 +1179,10 @@ def documents_for_member(
     *drive_uri_resources* ``False`` leaves out every resource declared in the
     Windows ``file:///C:/...`` spelling (:func:`is_windows_drive_uri`), which
     kiro-cli does not load.
+
+    *project_soul* ``False`` leaves out the project's ``SOUL.md``: the member has a
+    Soul of its own (:func:`kiro_crew.members.read_member_soul`), which the member
+    section carries instead, so two Bots in one folder do not share a Soul.
     """
     documents: list[tuple[str, str]] = []
     seen: set[Path] = set()
@@ -1406,7 +1411,8 @@ def documents_for_member(
         # SOUL.md is Crew's own member file, not a kiro-cli default resource, so
         # the opt-out leaves it in place.
         with_agents_md = inherits and not harness_reads_agents_md
-        for name in ("AGENTS.md", "SOUL.md") if with_agents_md else ("SOUL.md",):
+        names = ("AGENTS.md",) if with_agents_md else ()
+        for name in names + (("SOUL.md",) if project_soul else ()):
             path = project_root / name
             if path.exists() or path.is_symlink():
                 body = _read_implicit_guide(path, project_root)

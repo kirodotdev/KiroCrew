@@ -46,7 +46,7 @@ it. Only the mode follows, not the palette.
 
 ## Contrast setting
 
-Settings → Display → View has a **Contrast** row, a browser-local choice like
+Settings → Display → Appearance has a **Contrast** row, a browser-local choice like
 Translucent panels. It is one more input to the palette the shell paints, beside
 the color theme and the mode, and it never rewrites the stored theme pick.
 
@@ -63,7 +63,7 @@ the color theme and the mode, and it never rewrites the stored theme pick.
   `data-theme`, and it swaps the slug at that moment. `colorTheme`, the stored
   `mc-color-theme` and the Theme dropdown's value are untouched, so turning
   contrast off, or the OS dropping its request, brings the pick back. While the
-  swap is in effect the Theme page shows a notice, and the picked theme's entry
+  swap is in effect the Appearance page shows a notice, and the picked theme's entry
   reads "paused for High Contrast". On the settings page the notice's button
   opens the Contrast row through the settings link (`settingsRoute`, brought
   into view by `useSettingHighlight`); the embedded settings page has no such
@@ -83,7 +83,7 @@ the color theme and the mode, and it never rewrites the stored theme pick.
   `colorTheme`, so turning Persona on stays possible while contrast is wanted.
   Readers that edit or send the pick (the settings rows, the consent record, the
   chat `color_theme` field) keep `colorTheme`. When the pick already is
-  `highcontrast`, nothing is paused, and the Theme page shows no paused label or
+  `highcontrast`, nothing is paused, and the Appearance page shows no paused label or
   notice.
 - **Cross-tab repaint.** The hook (`useContrastPreference`) follows the
   `mc-contrast-changed` event, the `storage` event for a change made in another
@@ -476,8 +476,8 @@ dashboard load into header-only round trips.
   **"Keep colors only" and changing the answer later.** On a first answer, Keep
   colors only stores every part off and revokes any grant, so nothing reaches `theme_consent_sha`,
   and no sounds, overlays, topbar or mute button run. No change to the pack clears
-  it. The parts of the active pack are changed in Settings > Display > Theme >
-  Experience (`ThemeExperienceSettings.tsx`), which lists only the parts the pack
+  it. The parts of the active pack are changed in Settings > Display > Appearance >
+  Custom & Installed Themes (`ThemeExperienceSettings.tsx`), which lists only the parts the pack
   ships. Sounds and Overlays apply when toggled. Turning Persona on stores the
   persona as wanted without a grant, which opens the consent dialog asking about
   the persona only, with its text; the grant is written when Save is pressed

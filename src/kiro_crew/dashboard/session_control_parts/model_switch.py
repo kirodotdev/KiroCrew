@@ -204,10 +204,11 @@ async def set_model_target(
                 default_backend,
                 backend_override=pick,
                 crew_backend=crewmate_backend_pin(loaded_cfg, target_key) if pick is None else None,
+                required_pick=None,
             )
             if loaded_cfg is not None
             else select_provider_backend(
-                target_key, member_backend, default_backend, crew_backend=None
+                target_key, member_backend, default_backend, crew_backend=None, required_pick=None
             )
         )
     except CrewmateHarnessUnavailable as exc:
@@ -485,8 +486,10 @@ def arm_model_switch_reset(state: "DashboardState", slot: "_ChatSlot") -> None:
     key = effective_session_key(slot)
     eager = slot._eager_spawn_task
     if state.sessions.get_provider(key) is not None or (eager is not None and not eager.done()):
+        # A model change is owed even to a session already in the chat's project.
         for tab in binding_tabs(state, slot):
             tab._pending_reset_history_key = tab._pending_reset_history_key or key
+            tab._pending_reset_project_only = False
 
 
 async def apply_deferred_model_switch(

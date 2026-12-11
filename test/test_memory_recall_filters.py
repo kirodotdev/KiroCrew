@@ -317,6 +317,32 @@ def test_as_of_is_judged_by_the_check_recall_applies_now(store, monkeypatch):
     assert "2026-03-03T00:00:00+00:00" in seen
 
 
+def test_as_of_reads_the_validity_of_every_ranked_row_in_one_query(store):
+    """Narrowing a ranked list by ``as_of`` costs one metadata read, not one per row."""
+    from kiro_crew import memory_recall_filters as recall_filters
+
+    for index in range(30):
+        _fact(
+            store,
+            f"project.item{index}",
+            f"item {index} is tracked",
+            "2026-01-05T00:00:00+00:00",
+            metadata={"valid_from": "2026-01-01", "valid_until": "2026-03-10"},
+        )
+    rows = [dict(row) for row in store.db.execute(f"SELECT * FROM {store._sem_rel}")]
+    assert len(rows) == 30
+    reads: list[str] = []
+    store.db.set_trace_callback(
+        lambda sql: reads.append(sql) if "memory_record_meta" in sql else None
+    )
+    try:
+        kept = recall_filters.narrow(store, rows, "fact", _at("2026-03-03"))
+    finally:
+        store.db.set_trace_callback(None)
+    assert sorted(row["key"] for row in kept) == sorted(row["key"] for row in rows)
+    assert len(reads) == 1
+
+
 # ---- wire hand-off ---------------------------------------------------------------------
 
 

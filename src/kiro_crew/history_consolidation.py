@@ -414,6 +414,14 @@ class HistoryConsolidator:
         """
         return (_time.time() if now is None else now) < self._log.consolidation_retry_state(key)[1]
 
+    def _next_charge_abandons(self, key: str, span: AttemptedSpan) -> bool:
+        """True when :meth:`_note_failed_attempt` on *span* would reach the cap and abandon it.
+
+        One metadata-line read: the count that charge adds one to.
+        """
+        attempts = self._log.consolidation_retry_state(key, span.total)[0]
+        return attempts + 1 >= _CONSOLIDATION_MAX_ATTEMPTS
+
     async def _advance_history_marker(
         self, key: str, span: AttemptedSpan, lease: str | None = None
     ) -> None:

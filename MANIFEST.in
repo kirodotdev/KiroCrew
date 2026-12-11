@@ -78,7 +78,7 @@ recursive-include src/kiro_crew/agent_sdk/gate_extensions *.mjs
 prune test
 prune tests
 # In-package `tests/` is deliberately NOT pruned: the builtin apps (`auto_improvement`,
-# `ops_mission_control` and the rest) ship theirs, so that is the established convention for a
+# `aws_control` and the rest) ship theirs, so that is the established convention for a
 # builtin app and changing it belongs in its own change.
 prune website/node_modules
 prune build
@@ -98,14 +98,13 @@ recursive-include src/kiro_crew/deploy/skills *
 # published Linux wheel ships a vendored llama_cpp that cannot load its own
 # shared library and in-process embeddings fail at gateway startup.
 recursive-include src/kiro_crew/_vendor/llama_cpp_libs *
-# The AWS Control crew container image's build context, re-included AFTER the excludes
+# The remote-crew container image's build context, re-included AFTER the excludes
 # for the same reason as the block above, and it is the ORDERING that does the work here.
 # `python -m build` builds the wheel from the SDIST, so a file absent from this file is
 # absent from every published wheel whatever `package_data` in setup.cfg says. The tree
 # holds Dockerfiles, `requirements*.txt`, CONTRACT.md and a vendor placeholder, none of
-# which any pattern above reaches: `*` does not cross a path separator, so
-# `recursive-include src/kiro_crew/apps *.md` matches nothing under `crew/runtime/`
-# beyond `.md`, and the Dockerfiles have no extension at all.
+# which any pattern above reaches: no rule above names `crew_image/`, and the Dockerfiles
+# have no extension at all.
 #
 # Without these lines the image builds from a source checkout and silently cannot build
 # from an installed copy, with nothing raising at install time to say so.
@@ -123,18 +122,18 @@ recursive-include src/kiro_crew/_vendor/llama_cpp_libs *
 # reach it, and it is part of the build context's definition rather than an optional
 # extra -- without it a build from an installed copy uploads a different context than a
 # build from a checkout does.
-recursive-include src/kiro_crew/apps/builtins/aws_control/crew/runtime Dockerfile*
-recursive-include src/kiro_crew/apps/builtins/aws_control/crew/runtime .dockerignore
+recursive-include src/kiro_crew/crew_image/runtime Dockerfile*
+recursive-include src/kiro_crew/crew_image/runtime .dockerignore
 # The guest's SSM agent configuration. Two settings in it are load-bearing
 # (the hybrid-activation identity pin and credential sharing), it is read FROM
 # DISK when the MicroVM recipe is assembled, and its suffix is matched by no
 # other rule here.
-recursive-include src/kiro_crew/apps/builtins/aws_control/crew/runtime microvm-ssm-agent.json
-recursive-include src/kiro_crew/apps/builtins/aws_control/crew/runtime/container *
+recursive-include src/kiro_crew/crew_image/runtime microvm-ssm-agent.json
+recursive-include src/kiro_crew/crew_image/runtime/container *
 # The placeholder ONLY, so the directory exists in an installed copy. Named rather
 # than globbed because a wheel is STAGED into this directory to build a MicroVM
 # image: a rule reaching it packages that wheel inside the next one, which adds
 # ~36 MB and puts the following build past the 64 MiB recipe ceiling. `*` here is
 # not harmless even for a wheel-only build -- `include_package_data` reads this
 # file through the egg-info manifest, so a pattern here lands in the wheel too.
-recursive-include src/kiro_crew/apps/builtins/aws_control/crew/runtime/vendor .gitkeep
+recursive-include src/kiro_crew/crew_image/runtime/vendor .gitkeep

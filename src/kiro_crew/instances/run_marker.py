@@ -21,8 +21,9 @@ The fix:
     (older remotes, or a gateway that isn't running) makes mint fall back to the
     candidate search, so nothing regresses.
 
-    A gateway serving from a non-default data home (``KIROCREW_HOME``) also leaves
-    ``gateway-<port>.home`` in the DEFAULT run dir, naming that home and its launcher,
+    A gateway serving from a non-default data home (``KIROCREW_HOME``), outside
+    ``--test-mode``, also leaves ``gateway-<port>.home`` in the DEFAULT run dir,
+    naming that home and its launcher,
     so a remote shell without ``KIROCREW_HOME`` runs that launcher when there is one
     and that home has a marker.
 
@@ -907,7 +908,7 @@ def write_identity_record(port: int) -> None:
             logger.warning("Could not write the pid record for port %s: %s", port, e)
 
 
-def write_marker(port: int) -> None:
+def write_marker(port: int, *, publish_pointer: bool = True) -> None:
     """Best-effort: record that this gateway serves *port*, plus its pid.
 
     Writes up to four files, then prunes markers left by earlier runs on other ports:
@@ -943,7 +944,9 @@ def write_marker(port: int) -> None:
     the lock removes the pointer instead. A default-home gateway unlinks its port's
     pointer, whoever wrote it. Neither happens unless this process published a
     listener covering 127.0.0.1 on the port, mint's IPv4 target; that skip is
-    logged too.
+    logged too. With *publish_pointer* false (a ``--test-mode`` gateway) the
+    default run dir is not touched at all: a throwaway test gateway is not a
+    crew a remote mint should reach.
 
     The start file is written FIRST. Both orders fail closed — a pid without a
     token reads as unproven, and a token without a pid is never consulted — but
@@ -996,7 +999,9 @@ def write_marker(port: int) -> None:
             atomic_write(marker_path(port), (launcher + "\n") if launcher else "", mode=0o600)
             _write_identity_files(port, pid)
             pointer = _DEFAULT_RUN_DIR / f"{_MARKER_PREFIX}{int(port)}.home"
-            if published_listeners(port).isdisjoint(_LOOPBACK_FAMILY_BINDS["v4"]):
+            if not publish_pointer:
+                logger.debug("No pointer for port %s: the gateway does not publish one", port)
+            elif published_listeners(port).isdisjoint(_LOOPBACK_FAMILY_BINDS["v4"]):
                 logger.info("No pointer for port %s: no published listener covers 127.0.0.1", port)
             elif (config_dir() / RUN_DIR_NAME).resolve() == _DEFAULT_RUN_DIR.resolve():
                 pointer.unlink(missing_ok=True)

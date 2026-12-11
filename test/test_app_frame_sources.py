@@ -476,7 +476,7 @@ async def test_reconciler_tick_publishes_and_drops_a_trust_change(
     # Nothing published yet: only the loop's own tick may put the origin there.
     monkeypatch.setattr(frame_sources, "_published", "")
     monkeypatch.setattr(hr, "POLL_INTERVAL_SECS", DEFAULT_INTERVAL_SECS)
-    monkeypatch.setattr(hr, "list_apps", lambda: [])
+    monkeypatch.setattr(hr, "list_apps", lambda **_: [])
 
     async def no_pass(installed: Any) -> None:
         return None

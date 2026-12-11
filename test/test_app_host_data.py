@@ -781,10 +781,11 @@ def test_an_adopted_copy_may_declare_it_only_where_the_wheel_copy_does() -> None
     assert widening_refusal(adopted, _baseline(hostData=list(grants.DECLARABLE))) is None
 
 
-def test_the_wheel_copy_declares_every_entry() -> None:
+def test_the_wheel_copy_declares_every_entry_but_the_chat_pictures() -> None:
+    """The pictures entry is the app repository's to adopt; the wheel copy keeps the rest."""
     wheel = Path(__file__).parents[1] / "src/kiro_crew/apps/builtins/aws_control/app.json"
     declared = json.loads(wheel.read_text(encoding="utf-8"))["permissions"]["hostData"]
-    assert declared == list(grants.DECLARABLE)
+    assert declared == [e for e in grants.DECLARABLE if e != grants.EXPORT_SESSIONS_ATTACHMENTS]
 
 
 def test_the_pin_tool_holds_the_grant_and_the_seams_at_level_thirty_nine(

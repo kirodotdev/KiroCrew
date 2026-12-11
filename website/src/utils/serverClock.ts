@@ -1,3 +1,5 @@
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /**
  * The gateway's clock as this tab reads it, for counting up from a gateway stamp
  * (`run_started_ts`) on a dashboard whose browser runs on another machine
@@ -26,3 +28,4 @@ export function serverNowMs(browserNowMs: number): number {
 export function resetServerClock(): void {
   offsetMs = 0
 }
+registerModuleStateReset(resetServerClock)

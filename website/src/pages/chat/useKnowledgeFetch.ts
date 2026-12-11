@@ -87,6 +87,15 @@ export function useKnowledgeFetch(slotKey?: string | null) {
     queryKey: ['knowledge-search', searchQuery],
     queryFn: () => api.knowledgeSearch(searchQuery!) as Promise<SearchResponse>,
     enabled: !!searchQuery,
+    // The client default never goes stale and no server event invalidates this
+    // key, so sending the same `@kb` query again would show the first answer:
+    // an edited document's old text, a deleted one, or no hit for one added
+    // since. Stale at once, so each send asks the gateway. A stale open picker
+    // would also refetch on tab focus or reconnect and swap its list for the
+    // Searching state under the person's selection; it searches on send only.
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
   // A refused search used to fall through to the picker's "no knowledge found"
   // empty state, which is a claim the failed request cannot back. Exposed as the

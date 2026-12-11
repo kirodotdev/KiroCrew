@@ -258,9 +258,7 @@ class TestCronDedup:
         assert job.last_posted_at >= before
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Failure dedup
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 def _run_callback_raising(gw, job, exc):
@@ -618,9 +616,7 @@ class TestCronFailurePersistence:
         assert j.consecutive_failures == 0
 
 
-# ─────────────────────────────────────────────────────────────────────────────
 # Silent flag respected on failure
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 class TestCronFailureRespectsSilent:

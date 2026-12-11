@@ -22,6 +22,7 @@ from aiohttp import web
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_chat_names import SCOPE, TITLES_FIELD
 from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         "user_code": view["user_code"],
         "requested_scopes": view["requested_scopes"],
         "requested_bots": view["requested_bots"],
+        "requested_entitlements": view["requested_entitlements"],
         # What a requested scope means, for the scopes the owner must be told about.
         "scope_notices": view["scope_notices"],
         "created_at": view["created_at"],
@@ -53,9 +55,22 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         **({"granted_scopes": view["granted_scopes"]} if "granted_scopes" in view else {}),
         # Present only on an approved request: the Bots the owner gave, which may be none.
         **({"granted_bots": view["granted_bots"]} if "granted_bots" in view else {}),
+        # Present only on an approved request: the entitlements the owner gave.
+        **(
+            {"granted_entitlements": view["granted_entitlements"]}
+            if "granted_entitlements" in view
+            else {}
+        ),
         # Present only on an approved request: the memory setting given with bots:chat,
         # null when that scope was not given.
         **({"granted_memory": view["granted_memory"]} if "granted_memory" in view else {}),
+        # Present only on an approved request: whether chat rows carry titles, null when
+        # the chat list scope was not given.
+        **(
+            {f"granted_{TITLES_FIELD}": view["granted_chat_titles"]}
+            if "granted_chat_titles" in view
+            else {}
+        ),
     }
 
 
@@ -107,6 +122,20 @@ async def _host_owner_refusal(request: web.Request, operation: str) -> web.Respo
     return _error(403, "owner_only", "host owner authorization required")
 
 
+async def _with_samples(app: web.Application, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* with ``sample_titles`` on each pending request that asks for the chat list
+    scope: what the owner gives the app, shown before they give it."""
+    wanted = [r for r in rows if r["status"] == "pending" and SCOPE in r["requested_scopes"]]
+    if wanted:
+        # Imported here: the chat list imports this module's owner check.
+        from kiro_crew.dashboard.crew_api_chats import sample_titles
+
+        samples = await sample_titles(app)
+        for row in wanted:
+            row["sample_titles"] = list(samples)
+    return rows
+
+
 async def list_grant_requests(request: web.Request) -> web.Response:
     """The requests waiting for the host owner's consent, oldest first."""
     if (denied := await _host_owner_refusal(request, "crew_api.grant_requests.list")) is not None:
@@ -116,6 +145,7 @@ async def list_grant_requests(request: web.Request) -> web.Response:
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
     data = sorted((_grant_request(v) for v in waiting), key=lambda r: r["created_at"])
+    data = await _with_samples(request.app, data)
     return web.json_response(
         {
             "object": "list",
@@ -138,7 +168,8 @@ async def get_grant_request(request: web.Request) -> web.Response:
         return _error(404, "not_found", "no such grant request, or it has expired")
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
-    return web.json_response(_grant_request(view))
+    (row,) = await _with_samples(request.app, [_grant_request(view)])
+    return web.json_response(row)
 
 
 def _grant(view: dict[str, Any]) -> dict[str, Any]:
@@ -153,9 +184,12 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         # As the app reported them; nothing verified the name or the id.
         "app": {"name": view["client_name"], "icon_url": None},
         "scopes": view["scopes"],
+        "entitlements": view["entitlements"],
         "bots": view["bots"],
         # The memory setting of its conversations with a Bot; null without bots:chat.
         "memory": view["memory"],
+        # Whether its chat rows carry titles; null without the chat list scope.
+        TITLES_FIELD: view["chat_titles"],
         "status": view["status"],
         # Who paused it and when, null unless it is paused.
         "pause": view["pause"],
@@ -251,6 +285,17 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     memory = body.get("memory") if approve else None
     if approve and "memory" in body and memory not in la.MEMORY_SETTINGS:
         return _error(400, "invalid_request", "memory must be read, read_write or none")
+    # Whether a chat list grant's rows carry titles. Left out, they do.
+    chat_titles = body.get(TITLES_FIELD) if approve else None
+    # Sent, it must be a boolean: a null that read as "left out" would turn titles on.
+    if approve and TITLES_FIELD in body and not isinstance(chat_titles, bool):
+        return _error(400, "invalid_request", f"{TITLES_FIELD} must be true or false")
+    # Left out, an approval gives no entitlement: one is never given by default.
+    entitlements = body.get("entitlements", []) if approve else None
+    if approve and not (
+        isinstance(entitlements, list) and all(isinstance(e, str) for e in entitlements)
+    ):
+        return _error(400, "invalid_request", "entitlements must be a list of strings")
     request_id = request.match_info["request_id"]
     try:
         pending = await asyncio.to_thread(
@@ -298,6 +343,8 @@ async def decide_grant_request(request: web.Request) -> web.Response:
                 bots=bots,
                 identities=identities,
                 memory=memory,
+                chat_titles=chat_titles,
+                entitlements=entitlements,
                 caller=subject,
             )
         )
@@ -307,6 +354,14 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         return _error(409, "grant_request_already_resolved", "this request was already answered")
     except la.ScopesNotRequested:
         return _error(400, "invalid_scope", "scopes must be a subset of the requested scopes")
+    except la.EntitlementsNotRequested:
+        return _error(
+            422,
+            "entitlement_not_requested",
+            "entitlements must be a subset of the requested entitlements, each once",
+        )
+    except la.ScopeNeedsEntitlement as exc:
+        return _error(400, "invalid_scope", str(exc))
     except la.BotsNotRequested:
         return _error(400, "invalid_request", "bots must be a subset of the requested bots")
     except la.MemorySettingUnknown:

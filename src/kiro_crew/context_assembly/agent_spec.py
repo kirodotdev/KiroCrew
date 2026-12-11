@@ -481,11 +481,14 @@ def _live_cap_figure() -> str:
     # Lazy import: kiro_crew.subagent imports this module, so a
     # top-level import would cycle.
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.subagent import (  # circular import: subagent -> context
             resolve_max_subagents,
         )
 
-        ceiling = resolve_max_subagents(ctx.KiroCrewConfig.load())
+        ceiling = resolve_max_subagents(
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
+        )
     except Exception:
         ceiling = 0
     return f"{ceiling} (configured ceiling)" if ceiling > 0 else "several"
@@ -574,7 +577,10 @@ def _session_reading(
                 memo[key] = memo.pop(key)
                 return cached
         reading = live()
-        if key not in memo and len(memo) >= self._CAP_FIGURE_SESSIONS:
+        # A session start on a held key is the newest use: dropping the old entry
+        # first puts the replacement at the end, where eviction reaches it last.
+        memo.pop(key, None)
+        if len(memo) >= self._CAP_FIGURE_SESSIONS:
             memo.pop(next(iter(memo)), None)
         memo[key] = reading
         return reading
@@ -697,12 +703,31 @@ def _resolve_prompt_templates(
         available = _live_browser_gate() if browser is None else browser
         prompt = _sections.browser_section(prompt, available)
 
+    if _sections.PINNED_MEMORY_TOKEN in prompt:
+        from kiro_crew import pinned_memory, pinned_memory_upkeep
+
+        # Read live, not snapshotted per session like the host-derived tokens: it is
+        # what carries the line to a running chat after the switch flips. A prompt
+        # the harness holds then differs from it, so a compaction re-sends it whole.
+        told = False
+        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+            try:
+                told = pinned_memory.may_pin(session_key)
+            except Exception:
+                # Unreadable now: the next turn's intro asks again.
+                logger.debug("pinned memory: eligibility unreadable", exc_info=True)
+        prompt = _sections.resolve_pinned_memory(prompt, told)
+        if told:
+            pinned_memory_upkeep.told(session_key)
+
     # The per-agent choice is made in ``_resolve_agent_prompt``, which knows the
     # agent. A caller that reaches here without it keeps the section.
     if _sections.SUBAGENTS_BEGIN in prompt or _sections.SUBAGENTS_END in prompt:
         prompt = _sections.subagent_section(prompt, conductor=False)
 
-    cfg = ctx.KiroCrewConfig.load()
+    from kiro_crew.config import load_memo
+
+    cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
 
     # A copied agent spec may still carry the retired
     # ``{{VERBOSITY_BLOCK}}`` token (it lived in every shipped prompt until
@@ -981,7 +1006,7 @@ def _resolve_agent_prompt(
     # renders, so a token resolved live on each render cannot hold it. The
     # ``browser`` tool is mounted whatever this reads and re-checks at each
     # call, so a session start is the only reading the section needs.
-    return _render_contract(
+    rendered = _render_contract(
         agent,
         agent_prompt,
         session_key,
@@ -1004,6 +1029,13 @@ def _resolve_agent_prompt(
         ),
         member_dispatch_mounted=member_dispatch_mounted,
     )
+    # A repo's or the owner's conductor.md (the ``conductor_worker_guidance``
+    # preview), after a shipped conductor's whole contract. "" while it is off.
+    from kiro_crew import worker_guidance as _guidance
+
+    if not rendered:
+        return rendered
+    return rendered + _guidance.conductor_rules_section(agent, project)
 
 
 def _live_engine_subagents(provider_type: str | None, agent: str | None, key: str) -> str:
@@ -1126,4 +1158,14 @@ def _render_contract(
     # that held only the pointer empty: no block rather than a blank one.
     if not agent_prompt.strip():
         return ""
-    return substitute_bot_name(agent_prompt)
+    # A dispatched worker's guidance file (the ``conductor_worker_guidance``
+    # preview), after the stock prompt and after every placeholder above is filled,
+    # so nothing in a repo's text is ever resolved. "" while the preview is off.
+    from kiro_crew import worker_guidance as _guidance
+
+    guidance = (
+        _guidance.worker_guidance_for_session(session_key or "")
+        if agent == _guidance.WORKER_AGENT
+        else ""
+    )
+    return substitute_bot_name(agent_prompt) + guidance

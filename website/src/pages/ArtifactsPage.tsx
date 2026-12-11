@@ -1,4 +1,4 @@
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -139,10 +139,10 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // Default to "All" artifacts, but remember the last visit's choice: if the
   // user last selected "Starred", start there again.
   const [pinnedOnly, setPinnedOnly] = useState(
-    () => localStorage.getItem('mc-artifacts-pinned-only') === '1',
+    () => safeGetItem('mc-artifacts-pinned-only') === '1',
   )
   const [view, setView] = useState<'grid' | 'table'>(
-    () => (localStorage.getItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
+    () => (safeGetItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
   )
   // Table column sort persists beside the view choice; null renders the
   // server's order, and stale storage safely falls back to that default.
@@ -218,7 +218,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // collapsed by default, expanded ids persisted per browser.
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem('mc-artifact-folders-expanded') || '[]')
+      const raw = JSON.parse(safeGetItem('mc-artifact-folders-expanded') || '[]')
       return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
     } catch { return new Set() }
   })
@@ -702,7 +702,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
 
   const deleteMut = useMutation({
     mutationFn: (slug: string) => api.deleteArtifact(slug),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['artifacts'] }),
+    // The folder cards' counts come from the folder list, so a removal
+    // re-reads it along with the artifact list.
+    onSuccess: invalidateFolders,
   })
 
   const pinMut = useMutation({
@@ -907,10 +909,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       value={view}
       onChange={(v) => { setView(v); safeSetItem('mc-artifacts-view', v) }}
       layoutId="artifact-view"
-      // This control sits in a content-hugging group, so its own
-      // measurement always reads "plenty of room". Even on its own line
-      // the two labelled segments do not fit beside the create actions
-      // at 320px, and they are the widest thing in the row.
+      // This control sits in a content-hugging group, so measuring that
+      // group only measures the control itself and the collapse never
+      // settles. Even on its own line the two labelled segments do not fit
+      // beside the create actions at 320px, and they are the widest thing
+      // in the row.
+      collapse={false}
       compact={isMobile}
     />
   )

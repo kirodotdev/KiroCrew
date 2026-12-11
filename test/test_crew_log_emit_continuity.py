@@ -812,9 +812,7 @@ def test_call_index_is_released_when_the_turn_completes():
 # --- the cap overage is reported once, not per event -----------------------
 
 
-# --------------------------------------------------------------------------- #
 # A superseded crew log: the `previous` edge that names it
-# --------------------------------------------------------------------------- #
 
 
 def test_a_new_store_for_a_slot_that_had_one_names_it_as_previous():

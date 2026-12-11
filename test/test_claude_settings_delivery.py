@@ -101,7 +101,7 @@ def test_no_envelope_adds_a_second_settings_carrier(tmp_path, build):
 def test_a_plain_session_sends_the_key_beside_its_unchanged_settings(tmp_path):
     assert _options(_plain(tmp_path)) == {
         "settingsDelivery": "argv",
-        "settings": {"permissions": {"ask": _SCHEDULER_ASKS}},
+        "settings": {"permissions": {"ask": _SCHEDULER_ASKS}, "idleCompaction": False},
     }
 
 
@@ -110,7 +110,10 @@ def test_settings_past_the_argv_budget_keep_the_adapters_own_delivery(tmp_path, 
     choice, stdin, has no such limit."""
     monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 20)
     options = _options(_plain(tmp_path))
-    assert options["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
+    assert options["settings"] == {
+        "permissions": {"ask": _SCHEDULER_ASKS},
+        "idleCompaction": False,
+    }
     assert "settingsDelivery" not in options
     assert _delivery_on_0114(options) == "initialize"
 

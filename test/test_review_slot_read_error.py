@@ -194,9 +194,7 @@ def _run(bash: str, tmp_path: Path, bin_dir: Path, script: str) -> subprocess.Co
     )
 
 
-# --------------------------------------------------------------------------- #
 # The guarded reads keep their error instead of discarding it.
-# --------------------------------------------------------------------------- #
 class TestTheGuardedReadsKeepTheirError:
     @pytest.mark.parametrize("lane", COVERED_LANES)
     def test_no_guarded_comment_read_discards_its_stderr(self, lane: str) -> None:
@@ -300,9 +298,7 @@ class TestTheGuardedReadsKeepTheirError:
                 ), f"{lane}: the note reached a line claiming a write landed: {line}"
 
 
-# --------------------------------------------------------------------------- #
 # The reporter's scrubbing, driven through the lane's own shell.
-# --------------------------------------------------------------------------- #
 class TestTheReportedErrorIsScrubbed:
     LANE = "claude-review.yml"
 
@@ -458,9 +454,7 @@ class TestTheReportedErrorIsScrubbed:
         assert len(note) < 400, len(note)
 
 
-# --------------------------------------------------------------------------- #
 # Only the FINAL failure reports. Driven through the lane's real retry loop.
-# --------------------------------------------------------------------------- #
 class TestOnlyTheFinalFailureReports:
     LANE = "claude-review.yml"
 

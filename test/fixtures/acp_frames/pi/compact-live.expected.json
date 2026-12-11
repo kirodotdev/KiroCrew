@@ -102,7 +102,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13380,
+      13435,
       128000
     ],
     "usage_cost": null
@@ -133,7 +133,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      25420,
+      25475,
       128000
     ],
     "usage_cost": null
@@ -164,7 +164,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      37461,
+      37515,
       128000
     ],
     "usage_cost": null
@@ -195,7 +195,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      49501,
+      49555,
       128000
     ],
     "usage_cost": null
@@ -210,13 +210,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Compaction completed.\nTokens before: 49501\n\nok\n\n---\n\n**Turn Context (split turn):**\n\nok"
+        "text": "Compaction completed.\nTokens before: 49555\n\nok\n\n---\n\n**Turn Context (split turn):**\n\nok"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Compaction completed.\nTokens before: 49501\n\nok\n\n---\n\n**Turn Context (split turn):**\n\nok",
+      "text": "Compaction completed.\nTokens before: 49555\n\nok\n\n---\n\n**Turn Context (split turn):**\n\nok",
       "thinking": false
     }
   },
@@ -246,7 +246,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13443,
+      13497,
       128000
     ],
     "usage_cost": null

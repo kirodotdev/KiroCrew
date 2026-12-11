@@ -67,6 +67,7 @@ def seed_slot_approval(
         if effective_session_key(sharing) == key:
             if mode == "trust":
                 sharing._trust = True
+                sharing._trust_owner_set = False
             else:
                 sharing._trust_reads = True
             # The seeder (a crewmate's Profile, a code channel's configured mode)

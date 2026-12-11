@@ -10,6 +10,7 @@ import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import NewCrewmateDialog from '../pages/members/NewCrewmateDialog'
+import { findGuideAnchor, GUIDE_ANCHORS } from '../guide/guideActions'
 
 const guide = vi.hoisted(() => ({
   headers: undefined as Record<string, string> | undefined,
@@ -78,6 +79,16 @@ describe('NewCrewmateDialog guided door', () => {
     await create(true)
     await waitFor(() => expect(guide.refused).toHaveBeenCalledTimes(1))
     expect(props.onCreated).not.toHaveBeenCalled()
+  })
+
+  it('a guided card registers its Create button as the guide anchor; an unguided one does not', async () => {
+    const view = renderWithProviders(<NewCrewmateDialog open embedded guided initialDraft={{ name: 'Scout', goal: '' }} {...props} />)
+    await screen.findByTestId('crewmate-create-form')
+    expect(findGuideAnchor(GUIDE_ANCHORS.crewmateCreate)).toBe(screen.getByTestId('crewmate-create-submit'))
+    view.unmount()
+    renderWithProviders(<NewCrewmateDialog open embedded guided={false} initialDraft={{ name: 'Scout', goal: '' }} {...props} />)
+    await screen.findByTestId('crewmate-create-form')
+    expect(findGuideAnchor(GUIDE_ANCHORS.crewmateCreate)).toBeNull()
   })
 
   it('an unguided door never touches the guide', async () => {

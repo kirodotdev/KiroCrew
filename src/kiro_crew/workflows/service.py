@@ -41,6 +41,7 @@ from kiro_crew.llm_helpers import (
 )
 from kiro_crew.member_memory_auth import private_memory_store_for_session
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.strict_json import json_plain
 from kiro_crew.task_planner import decompose_yaml
 from kiro_crew.taskrunner_switch import task_runner_off
 from kiro_crew.workflow_memory import (
@@ -66,6 +67,7 @@ from .library import (
     declared_lineage,
 )
 from .registry import (
+    ACTIVE_STATUSES,
     STATUS_CANCELLED,
     STATUS_FAILED,
     STATUS_FINISHED,
@@ -474,8 +476,26 @@ class WorkflowService:
         if handle is None or handle.driver == "workflow":
             return None
         next_seq = max((event.seq for event in handle.events), default=-1) + 1
-        stream = EventStream(run_id, starting_seq=next_seq)
+        phases = sum(1 for event in handle.events if event.type == "phase_started")
+        stream = EventStream(run_id, starting_seq=next_seq, starting_phase_index=phases)
         self._host_streams[run_id] = stream
+        return stream
+
+    def _terminal_stream(self, run_id: str) -> Optional[EventStream]:
+        """Take the stream that journals a host run's outcome.
+
+        A run restored ``paused`` can end without a ``rebind``, so this process has
+        no stream cached for it yet. A run that has already ended gets none, so a
+        late second outcome adds no event.
+        """
+        stream = self._host_streams.pop(run_id, None)
+        if stream is not None:
+            return stream
+        handle = self.registry.get(run_id)
+        if handle is None or handle.status not in ACTIVE_STATUSES:
+            return None
+        stream = self._host_stream(run_id)
+        self._host_streams.pop(run_id, None)
         return stream
 
     async def phase(self, run_id: str, title: str) -> None:
@@ -575,7 +595,7 @@ class WorkflowService:
         return await self.bind_task(run_id, task, task_id=task_id)
 
     async def finish(self, run_id: str, result: Any) -> None:
-        stream = self._host_streams.pop(run_id, None)
+        stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,
@@ -584,7 +604,7 @@ class WorkflowService:
         await self.registry.mark_terminal_async(run_id, STATUS_FINISHED, result=result)
 
     async def fail(self, run_id: str, error: str, *, where: str = "host") -> None:
-        stream = self._host_streams.pop(run_id, None)
+        stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,
@@ -593,7 +613,7 @@ class WorkflowService:
         await self.registry.mark_terminal_async(run_id, STATUS_FAILED, error=error)
 
     async def cancel_host_run(self, run_id: str, reason: str = "cancelled") -> None:
-        stream = self._host_streams.pop(run_id, None)
+        stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,
@@ -1007,6 +1027,7 @@ class WorkflowService:
 
         try:
             errors: list[str] = []
+            kept: list[str] = []  # ``errors`` in the bounded form a run may keep
             cut_off = False
             # Every attempt's errors, labelled, so a failed run shows what each
             # attempt hit rather than only the last one.
@@ -1022,7 +1043,7 @@ class WorkflowService:
             for i in range(attempts):
                 if errors:
                     _say(
-                        f"Script was invalid ({'; '.join(errors)}) — revising (attempt {i + 1}/{attempts})…"
+                        f"Script was invalid ({'; '.join(kept)}) — revising (attempt {i + 1}/{attempts})…"
                     )
                 else:
                     _say(f"Drafting the workflow script (attempt {i + 1}/{attempts})…")
@@ -1082,7 +1103,7 @@ class WorkflowService:
                     return {
                         "ok": True,
                         "source": source,
-                        "meta": vr.meta,
+                        "meta": json_plain(vr.meta),
                         "derived_from": derived_from,
                     }
                 errors = vr.errors
@@ -1090,13 +1111,12 @@ class WorkflowService:
                     errors = ["script was cut off at the output length limit", *errors]
                 cut_off = cut_off or _ends_mid_construct(source, errors)
                 label = f"attempt {i + 1}/{attempts}: "
-                all_errors.extend(
-                    label + error[:_AUTHOR_ERROR_CHARS]
-                    for error in errors[:_AUTHOR_ERRORS_PER_ATTEMPT]
-                )
+                kept = [
+                    error[:_AUTHOR_ERROR_CHARS] for error in errors[:_AUTHOR_ERRORS_PER_ATTEMPT]
+                ]
                 if len(errors) > _AUTHOR_ERRORS_PER_ATTEMPT:
-                    omitted = len(errors) - _AUTHOR_ERRORS_PER_ATTEMPT
-                    all_errors.append(f"{label}+{omitted} more errors")
+                    kept.append(f"+{len(errors) - _AUTHOR_ERRORS_PER_ATTEMPT} more errors")
+                all_errors.extend(label + error for error in kept)
             return {"ok": False, "errors": all_errors, "source": source}
         finally:
             # Destroy, rather than merely release, the acquired lease: release()
@@ -1226,6 +1246,8 @@ class WorkflowService:
         vr = validate(source)
         if not vr.ok:
             return {"error": "; ".join(vr.errors), "errors": vr.errors}
+        # META is any pure literal, so its name becomes text here (bytes, a set, a huge int).
+        label = name or str(json_plain((vr.meta or {}).get("name")) or "")
         from kiro_crew.workflow_memory import capture_admission_execution
 
         captured_execution = await capture_admission_execution(
@@ -1260,7 +1282,7 @@ class WorkflowService:
             memory_mode=memory_scope.memory_mode,
             run_id=run_id,
             now=self._now_fn(),
-            name=name or (vr.meta or {}).get("name", "") or run_id,
+            name=label or run_id,
             args=args or {},
             author=author,
             session_key=session_key,
@@ -1273,7 +1295,7 @@ class WorkflowService:
         )
         if not started:
             return {"error": "gateway admission is closed"}
-        return {"run_id": run_id, "name": name or (vr.meta or {}).get("name", "")}
+        return {"run_id": run_id, "name": label}
 
     def list_definitions(self, search: str = "") -> list[dict[str, Any]]:
         """List the global saved library, optionally ranked for a search intent."""

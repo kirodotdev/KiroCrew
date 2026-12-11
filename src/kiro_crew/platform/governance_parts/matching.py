@@ -85,6 +85,25 @@ def _match_command(item: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(item, pattern)
 
 
+def _match_denied_command(item: str, pattern: str) -> bool:
+    """Keep pin-only built-ins executable in a bound profile's deny plane.
+
+    Other patterns still use fnmatch, and allow-mode matching is unchanged.
+    Imports stay local: platform composition imports security during boot.
+    """
+    from kiro_crew.security.argv_rules import argv_rule_hit
+    from kiro_crew.security.denied_rules import _rule_id_for_pattern
+    from kiro_crew.security.denied_rules_catalog import PIN_ONLY_DENIED_RULES
+
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    rule_id = _rule_id_for_pattern(pattern)
+    for rule in PIN_ONLY_DENIED_RULES:
+        if rule.id == rule_id:
+            return argv_rule_hit(item, {rule.pattern}) is not None
+    return _match_command(item, pattern)
+
+
 def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
     """Glob match for filesystem paths, expanding ``~`` / ``$HOME``.
 
@@ -158,7 +177,24 @@ def _match_denied_path(item: str, pattern: str) -> bool:
     ``private`` and ``Private`` are two directories. Folding case in an allow would
     admit the one the operator did not name; folding it in a deny refuses at most
     a directory the operator did not name, which fails closed.
+
+    A Windows gateway may also run with no ``HOME``, since Windows keeps the home in
+    ``USERPROFILE``. Then a deny that starts with ``$HOME`` or ``${HOME}`` reads
+    ``USERPROFILE``, the twin :func:`kiro_crew.env.windows_twin_fills` names, so the
+    rule names the home the spec says it does. Only that leading name is respelled,
+    never ``os.environ``, the item or the rest of the pattern (a later ``$HOME`` or a
+    ``$$`` escape reads as written), and a set ``HOME``, even an empty one, still
+    wins. Left unexpanded, such a pattern stays relative and meets no item, so the
+    respelling only refuses. An allow keeps the literal, which refuses.
     """
+    from kiro_crew.env import windows_twin_fills
+
+    if "HOME" not in os.environ and windows_twin_fills(os.environ).get("HOME"):
+        for lead in ("$HOME", "${HOME}"):
+            rest = pattern[len(lead) :]
+            if pattern.startswith(lead) and rest[:1] in ("", "/", "\\"):
+                pattern = "${USERPROFILE}" + rest
+                break
     return _match_path(item, pattern, any_case=True)
 
 
@@ -325,6 +361,7 @@ _DEFAULT_MATCHER = "identifier"
 # The strategy a DENY pattern is matched with, where it differs from ``_MATCHERS``.
 # A deny may match more widely than an allow, since a wider deny only fails closed.
 _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
+    "command": _match_denied_command,
     "path": _match_denied_path,
 }
 

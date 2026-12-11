@@ -836,10 +836,8 @@ def test_dashboard_playwright_suite() -> None:
             os.environ["KIROCREW_KIRO_BIN"] = prev_kiro_bin
 
 
-# --------------------------------------------------------------------------- #
 # Floor-helper unit tests. Ungated on purpose: these need no gateway and no
 # browser, and a silently broken floor would never fire when it matters.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_staged_preview_outlives_the_whole_browser_run() -> None:
@@ -935,10 +933,8 @@ def test_floor_fails_when_the_report_is_missing(tmp_path: Path) -> None:
         _assert_suite_not_darkened(tmp_path / "absent.json")
 
 
-# --------------------------------------------------------------------------- #
 # Shard tests. Ungated like the floor's: the division of the suite between two
 # CI jobs is checked by these functions and by nothing else.
-# --------------------------------------------------------------------------- #
 
 
 def test_an_unset_shard_keeps_the_unsharded_command() -> None:

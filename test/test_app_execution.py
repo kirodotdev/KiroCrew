@@ -863,7 +863,7 @@ class TestTrustedGrantBounds:
             execution.app_execution_denied(
                 "bound-app",
                 action="registry_install",
-                repository=f"{repository}.git",
+                repository="https://User:SuperSecret@example.test/Owner/Repo",
             )
             is None
         )
@@ -1256,6 +1256,84 @@ class TestTrustedGrantBounds:
             if reason is not None
         )
         assert secret_shaped_name not in caplog.text
+
+
+class TestGrantKeepsGitSuffixSpelling:
+    """A grant covers the clone target spelling the operator reviewed."""
+
+    @pytest.mark.parametrize(
+        ("binding", "target"),
+        [
+            ("https://example.test/owner/repo.git", "https://example.test/owner/repo"),
+            ("https://example.test/owner/repo", "https://example.test/owner/repo.git"),
+        ],
+    )
+    def test_other_suffix_spelling_is_not_covered(self, binding: str, target: str) -> None:
+        from kiro_crew.apps import execution
+
+        denied = execution._repository_grant_denied_for_binding(
+            "demo", binding=binding, repository=target
+        )
+
+        assert denied is not None
+        assert "does not match" in denied
+
+    @pytest.mark.parametrize(
+        "url", ["https://example.test/owner/repo.git", "https://example.test/owner/repo"]
+    )
+    def test_same_spelling_is_covered_ignoring_credentials_and_host_case(self, url: str) -> None:
+        from kiro_crew.apps import execution
+
+        target = url.replace("https://example.test", "https://user:pw@EXAMPLE.test", 1)
+        assert (
+            execution._repository_grant_denied_for_binding("demo", binding=url, repository=target)
+            is None
+        )
+
+    def test_grant_form_keeps_suffix_and_normalizes_the_rest(self) -> None:
+        from kiro_crew.apps.registry import _grant_repository
+
+        assert _grant_repository("https://user:pw@Example.test/o/r.git/") == "https://example.test/o/r.git"
+        assert _grant_repository("https://Example.test/o/r/") == "https://example.test/o/r"
+
+    @pytest.mark.parametrize(
+        ("source_url", "target", "covered"),
+        [
+            ("https://example.test/o/r.git", "https://example.test/o/r.git", True),
+            ("https://example.test/o/r.git", "https://tok@example.test/o/r.git", True),
+            ("https://example.test/o/r", "https://example.test/o/r.git", False),
+        ],
+    )
+    def test_a_legacy_grant_covers_only_the_installed_apps_own_source(
+        self, monkeypatch, source_url: str, target: str, covered: bool
+    ) -> None:
+        from kiro_crew.apps import execution, manager
+
+        monkeypatch.setattr(manager, "get_app", lambda name: {"name": name, "sourceUrl": source_url})
+        denied = execution._repository_grant_denied_for_binding(
+            "demo", binding="https://example.test/o/r", repository=target
+        )
+        assert (denied is None) is covered
+
+    def test_installed_app_check_still_accepts_a_grant_recorded_without_suffix(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew.apps import execution, registry
+
+        monkeypatch.setattr(
+            registry,
+            "resolve_installed_trust_repository",
+            lambda installed, allow_registry_lookup=False: (True, "https://example.test/o/r.git"),
+        )
+        from kiro_crew.apps import manager
+
+        monkeypatch.setattr(manager, "get_app", lambda name: SimpleNamespace(name=name))
+        assert (
+            execution._repository_grant_denied_for_binding(
+                "demo", binding="https://example.test/o/r"
+            )
+            is None
+        )
 
 
 class TestRegistryAndProvenanceBoundary:

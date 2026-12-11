@@ -7,6 +7,7 @@ import type {
   AgentImportScanResponse,
 } from '../api/client'
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
 import { renderWithProviders } from '../test/helpers'
 import { namedCeiling } from '../test/namedCeiling'
 import AgentImportFlow, { skipReasonText } from './AgentImportFlow'
@@ -117,6 +118,9 @@ async function startImport() {
   await goToReview()
   await userEvent.click(screen.getByRole('button', { name: 'Import selected' }))
 }
+
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 
 describe('AgentImportFlow', () => {
   beforeEach(() => {
@@ -735,6 +739,43 @@ describe('AgentImportFlow', () => {
     expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument()
     // Leaving is local: no further write is attempted on the way out.
     expect(api.onboardingImportState).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['config_unreadable', unreadable, "config.json can't be read, so setup couldn't be marked done.", 'Open the note in Notifications', CONFIG_UNREADABLE_URL],
+    ['file_pending_review', pendingReview, null, 'Review the change', FILE_PENDING_REVIEW_URL],
+  ] as const)('a %s refusal of Skip import says why and links the place to fix it, in a new tab', async (_code, refusal, sentence, linkName, href) => {
+    mockSuccessfulRequests()
+    vi.mocked(api.onboardingImportState).mockRejectedValue(refusal())
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={vi.fn()} />)
+    await screen.findByRole('heading', { name: 'Choose sources' })
+    await userEvent.click(screen.getByRole('button', { name: 'Skip import' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(sentence ?? filePendingReviewMessage())
+    expect(alert).not.toHaveTextContent('Could not save onboarding state')
+    const link = within(alert).getByRole('link', { name: linkName })
+    expect(link).toHaveAttribute('href', href)
+    expect(link).toHaveAttribute('target', '_blank')
+    // The way out stays beside it.
+    expect(within(alert).getByRole('button', { name: 'Close setup for now' })).toBeEnabled()
+  })
+
+  it('after a finished import, an unreadable config.json says only the done mark failed and the items are kept', async () => {
+    mockSuccessfulRequests()
+    vi.mocked(api.onboardingImportState).mockRejectedValue(unreadable())
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={vi.fn()} />)
+
+    await startImport()
+    await screen.findByText('Import complete')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent("config.json can't be read, so setup couldn't be marked done.")
+    expect(alert).toHaveTextContent('Your imported items are kept.')
+    // Not the settings line: the import was written, so "nothing was saved" is false.
+    expect(alert).not.toHaveTextContent('nothing was saved')
+    expect(within(alert).getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
   })
 
   it('lets a finished import continue when only the completed flag failed to save', async () => {

@@ -1364,6 +1364,7 @@ export function useChatPageSessionController({
   // The popout's own chat once the server confirmed it was closed or deleted
   // somewhere else. The empty state shows the closed-session notice for it.
   const [ownChatClosedElsewhere, setOwnChatClosedElsewhere] = useState<string | null>(null)
+  const ownChatClosedElsewhereRef = useRef(ownChatClosedElsewhere); ownChatClosedElsewhereRef.current = ownChatClosedElsewhere
   // Only this window's own `deleteSlot` holds a key in `closingSlots`. A close
   // started here gets no notice.
   const closingSlots = useAppSelector(s => s.dashboard.closingSlots)
@@ -1421,7 +1422,9 @@ export function useChatPageSessionController({
       if (shown) lastShownLineageRef.current = slotLineage(shown)
       slotHintRef.current = null
       closedHereRef.current = null
-      setOwnChatClosedElsewhere(null)
+      // Clearing a notice that is already clear still costs the page a second
+      // render after every write to another session's row.
+      if (ownChatClosedElsewhereRef.current !== null) setOwnChatClosedElsewhere(null)
       return
     }
     // The user asked for a new chat and it is on its way. Opening another

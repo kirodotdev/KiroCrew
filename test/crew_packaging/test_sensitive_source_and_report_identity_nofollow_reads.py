@@ -23,7 +23,6 @@ from .sensitive_source_and_report_identity_helpers import _build, _posix_only
 from .test_producer import load_build, make_crew, patch_builder_global, sign_plan
 
 
-# ---------------------------------------------------------------------------
 # Round-12 GPT F3: the agent-spec read must not follow a replacement symlink
 #
 # ``is_file()`` then ``_read_text`` was a check/read window a concurrent writer
@@ -32,7 +31,6 @@ from .test_producer import load_build, make_crew, patch_builder_global, sign_pla
 # The chain-walk guard also refuses a pre-planted link, so the nofollow read is
 # tested at its own unit -- that is the part that closes the RACE the chain guard
 # cannot, since a swap after the walk still lands on this open.
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="needs symlink semantics the fix relies on")
 def test_the_nofollow_reader_refuses_a_symlink(tmp_path: pathlib.Path) -> None:
     """A link at the read path returns None (refused) rather than its target's bytes."""
@@ -75,10 +73,8 @@ def test_MUTATION_a_following_reader_would_read_through_the_link(tmp_path: pathl
     )
 
 
-# ---------------------------------------------------------------------------
 # Round-13 GPT F1: a nested directory reached through a link/junction must block
 # the skill -- rglob descends into it and is_symlink() misses a junction.
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="needs symlink semantics the fix relies on")
 def test_a_skill_reaching_outside_through_a_linked_dir_is_blocked(tmp_path: pathlib.Path) -> None:
     """A skill whose subdirectory is a symlink to an out-of-source tree is blocked, not shipped."""
@@ -126,10 +122,8 @@ def test_MUTATION_a_linked_dir_would_not_block_without_the_redirect_check(
     )
 
 
-# ---------------------------------------------------------------------------
 # Round-13 GPT F2: the spec read must refuse a redirect at an INTERMEDIATE parent,
 # not only the final component (O_NOFOLLOW guards only the last name).
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="needs symlink semantics the fix relies on")
 def test_the_openat_reader_refuses_a_redirected_parent(tmp_path: pathlib.Path) -> None:
     """A symlinked intermediate directory on the read path returns None (refused)."""
@@ -169,11 +163,9 @@ def test_MUTATION_a_final_only_nofollow_would_follow_the_parent(tmp_path: pathli
     )
 
 
-# ---------------------------------------------------------------------------
 # Round-14 GPT F1: on a platform without dir_fd/O_NOFOLLOW (Windows), the spec
 # read must FAIL CLOSED on a redirecting component, not fall through to a reader
 # that follows it.
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="uses symlinks to stand in for a junction")
 def test_the_windows_fallback_refuses_a_redirected_component(
     tmp_path: pathlib.Path, monkeypatch
@@ -994,11 +986,9 @@ def test_a_skill_swapped_for_a_link_after_review_is_refused_at_the_copy(
     assert "faq" in message
 
 
-# ---------------------------------------------------------------------------
 # Round-21 platform guard: the builder is POSIX-only until an atomic no-follow
 # primitive exists. The guard is feature-detected, so it lifts on its own when
 # the primitive lands rather than needing a platform check kept in sync.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_the_nofollow_guard_is_feature_detected_not_platform_detected(tmp_path: pathlib.Path):
     """The guard keys on the primitive being available, not on os.name.

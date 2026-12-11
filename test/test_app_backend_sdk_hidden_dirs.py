@@ -267,9 +267,7 @@ def test_the_async_run_forwards_the_paths_to_its_preparation(monkeypatch, chokep
     assert kwargs["extra_hidden_dirs"] == (os.path.join(os.getcwd(), "kc-b"),)
 
 
-# --------------------------------------------------------------------------- #
 # hide_data_home_secrets (seam level 21): the gateway's own secret list, by reference
-# --------------------------------------------------------------------------- #
 
 _FAKE_SENSITIVE = (
     ".aws",

@@ -27,7 +27,7 @@ import os
 import re
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
@@ -493,9 +493,7 @@ async def wait_mcp_ready(
                 return
             if await wait.extend(readiness, now, self._session_id):
                 continue
-            raise _readiness_timeout(
-                readiness, wait.waited, extended=wait.extended, gate_waiting=wait.gate_waiting
-            )
+            raise _readiness_timeout(readiness, wait)
         try:
             msg = await asyncio.wait_for(self._queue.get(), max(0.0, remaining))
         except asyncio.TimeoutError as exc:
@@ -514,9 +512,7 @@ async def wait_mcp_ready(
                 continue
             if await wait.extend(readiness, now, self._session_id):
                 continue
-            raise _readiness_timeout(
-                readiness, wait.waited, extended=wait.extended, gate_waiting=wait.gate_waiting
-            ) from exc
+            raise _readiness_timeout(readiness, wait) from exc
         if msg is None:
             self._queue.put_nowait(None)
             raise AcpRuntimeDead("Runtime exited while waiting for managed MCP readiness")
@@ -753,9 +749,7 @@ def _registry_filtered_message(readiness: KasMcpReadiness) -> str:
     )
 
 
-def _readiness_timeout(
-    readiness: KasMcpReadiness, timeout: float, *, extended: bool = False, gate_waiting: int = 0
-) -> AcpRequestTimeout:
+def _readiness_timeout(readiness: KasMcpReadiness, wait: _QueueWait) -> AcpRequestTimeout:
     """The deadline error, pointing at the doctor when the host never named a server.
 
     A server the host never named at all is what a governed MCP profile produces
@@ -766,14 +760,22 @@ def _readiness_timeout(
     the setting, rather than advising a setting that withholds every agent-spec
     server.
 
-    *extended* means the wait already ran past the budget while the host's MCP
-    connect queue kept moving (:class:`_QueueWait`); when every server it still
+    A *wait* that was extended already ran past the budget while a start queue
+    ahead of it kept moving (:class:`_QueueWait`); when every server it still
     waits for is ``connecting``, the message names the setting that gives a large
-    agent more time. *gate_waiting* is how many starts the MCP gateway's spawn gate
-    still had queued at the barrier's last read of it; when it is above zero the
-    message says that queue was still busy, rather than the host's.
+    agent more time. Its ``gate_waiting`` is how many starts the MCP gateway's
+    spawn gate still had queued at the barrier's last read of it; when it is above
+    zero the message says that queue was still busy, rather than the host's.
+
+    A pending server that same read found in the gate's queue is named with its
+    place there, how many starts it was among and how long it had waited
+    (:func:`~kiro_crew.acp.mcp_spawn_gate_read.waiting_detail`): near the front, a
+    larger budget would have let it start; far back behind a gate that granted
+    nothing, the budget is not what held it.
     """
-    message = f"KAS managed MCP readiness timed out after {timeout:g}s: {readiness.pending}"
+    pending = gate_read.waiting_detail(readiness, wait.gate_places, wait.gate_waiting)
+    message = f"KAS managed MCP readiness timed out after {wait.waited:g}s: {pending}"
+    extended, gate_waiting = wait.extended, wait.gate_waiting
     if readiness.never_reported:
         message += (
             ". The host never reported these servers; run `kirocrew doctor` and read its "
@@ -817,7 +819,9 @@ class _QueueWait:
     (:mod:`kiro_crew.acp.mcp_spawn_gate_read`), and once at each deadline where the
     epoch did not move: a ``granted`` count that rose since the last read, with
     starts still queued, extends the wait the same way under the same ceiling.
-    A read that fails or answers nothing is no movement.
+    A read that fails or answers nothing is no movement. Each read that answers
+    also keeps where this session's pending servers stood in the gate's queue, for
+    the timeout message.
     """
 
     progress: McpConnectProgress | None
@@ -829,11 +833,18 @@ class _QueueWait:
     extended: bool = False
     #: The baseline gate read started at :meth:`begin`; None when no required
     #: server goes through the daemon.
-    gate_baseline: asyncio.Task[tuple[int, int] | None] | None = None
+    gate_baseline: asyncio.Task[gate_read.GateRead | None] | None = None
     #: ``granted`` at the last successful gate read.
     gate_granted: int | None = None
     #: ``queued`` at the last successful gate read, for the timeout message.
     gate_waiting: int = 0
+    #: The session key and required servers the gate's ``waiting`` list is
+    #: searched for.
+    session_key: str = ""
+    required: tuple[str, ...] = ()
+    #: Where the last gate read placed each of this session's required servers,
+    #: for the timeout message; cleared with ``gate_waiting``.
+    gate_places: dict[str, gate_read.GateWaiter] = field(default_factory=dict)
 
     @classmethod
     def begin(
@@ -858,6 +869,8 @@ class _QueueWait:
             ceiling=start + timeout + QUEUE_EXTENSION_SECS,
             epoch=progress.epoch if progress is not None else 0,
             gate_baseline=baseline,
+            session_key=getattr(handle, "_session_key", "") or "",
+            required=required,
         )
 
     @property
@@ -873,17 +886,22 @@ class _QueueWait:
             first = await self.gate_baseline
             if first is None:
                 return False
-            self.gate_granted, self.gate_waiting = first
-        counts = await gate_read.spawn_gate_counts()
-        if counts is None:
+            self._saw(first)
+        previous = self.gate_granted
+        read = await gate_read.read_spawn_gate()
+        if read is None:
             # The timeout message names the gate's queue only from a read that saw it.
             self.gate_waiting = 0
+            self.gate_places = {}
             return False
-        granted, self.gate_waiting = counts
+        self._saw(read)
         # A daemon restart starts its count over; only a rise is a grant.
-        moved = granted > self.gate_granted and self.gate_waiting > 0
-        self.gate_granted = granted
-        return moved
+        return previous is not None and read.granted > previous and read.queued > 0
+
+    def _saw(self, read: gate_read.GateRead) -> None:
+        """Keep what *read* says, for the next comparison and the timeout message."""
+        self.gate_granted, self.gate_waiting = read.granted, read.queued
+        self.gate_places = read.places(self.session_key, self.required)
 
     async def extend(self, readiness: KasMcpReadiness, now: float, session_id: str | None) -> bool:
         """Move the deadline if a queue moved; False when the start should fail."""

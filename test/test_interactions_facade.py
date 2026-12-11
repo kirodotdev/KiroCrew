@@ -189,9 +189,7 @@ def _run_child(code: str, workdir: Path) -> str:
     return completed.stdout
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 #: Each spelling the patch scan must read, and each it must skip, keyed by case id.
@@ -252,9 +250,7 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-# --------------------------------------------------------------------------- #
 # Reach: a patch through the facade lands on every module holding the name
-# --------------------------------------------------------------------------- #
 
 
 def _reach_gaps(names: set[str], index: _facade_mirror.MirrorIndex) -> list[str]:
@@ -286,9 +282,7 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # The orchestrator slot: init writes it through the facade
-# --------------------------------------------------------------------------- #
 
 
 def _orch_bindings() -> dict[str, object]:
@@ -356,9 +350,7 @@ def test_init_registers_the_forward_shortcut_submission_it_serves(
         registry.pop("fwd_probe_cb", None)
 
 
-# --------------------------------------------------------------------------- #
 # Registration at import, and each owner on its own
-# --------------------------------------------------------------------------- #
 
 _REGISTRY_PROBE = """
 import json, sys
@@ -405,9 +397,7 @@ def test_each_owner_imports_on_its_own_before_the_facade(owner: str, tmp_path: P
     assert report == {"preloaded": False, "divergent": [], "owners": list(OWNERS)}
 
 
-# --------------------------------------------------------------------------- #
 # The owners and their layering
-# --------------------------------------------------------------------------- #
 
 
 def test_the_mirror_indexes_exactly_the_owners_with_no_exclusion_and_no_forward() -> None:
@@ -465,9 +455,7 @@ def test_the_layering_check_can_fail() -> None:
     }
 
 
-# --------------------------------------------------------------------------- #
 # Static visibility
-# --------------------------------------------------------------------------- #
 
 
 def _statically_bound(tree: ast.Module) -> set[str]:
@@ -522,9 +510,7 @@ def test_every_served_name_type_checks_through_the_facade() -> None:
     assert sorted(set(_index().exports) - _statically_bound(_tree(interactions))) == []
 
 
-# --------------------------------------------------------------------------- #
 # The logger and the import inventory
-# --------------------------------------------------------------------------- #
 
 
 def _logger_names(tree: ast.Module) -> list[str]:

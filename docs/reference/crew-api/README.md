@@ -16,29 +16,30 @@ Endpoints an app calls with a credential the user granted it.
 
 | Endpoint | What it does | Status | Stability |
 |---|---|---|---|
-| [`POST /v1/responses`](public-responses.md#post-v1responses) | Run a turn | Available now: owner only | preview |
-| [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner only | preview |
-| [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner only | preview |
-| [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner only | preview |
+| [`POST /v1/responses`](public-responses.md#post-v1responses) | Run a turn | Available now: owner and apps | preview |
+| [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner and apps | preview |
+| [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner and apps | preview |
+| [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner and apps | preview |
 | [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Planned | stable |
-| [`GET /v1/conversations`](public-conversations.md#get-v1conversations) | List this grant's conversations | Available now: owner only | preview |
-| [`POST /v1/conversations`](public-conversations.md#post-v1conversations) | Create a conversation | Available now: owner only | preview |
-| [`GET /v1/conversations/{conversation_id}`](public-conversations.md#get-v1conversationsconversation_id) | Read a conversation | Available now: owner only | preview |
-| [`POST /v1/conversations/{conversation_id}`](public-conversations.md#post-v1conversationsconversation_id) | Update conversation metadata | Available now: owner only | preview |
-| [`DELETE /v1/conversations/{conversation_id}`](public-conversations.md#delete-v1conversationsconversation_id) | Delete a conversation opened under this grant | Available now: owner only | preview |
-| [`GET /v1/conversations/{conversation_id}/items`](public-conversations.md#get-v1conversationsconversation_iditems) | Read history, paged | Available now: owner only | preview |
+| [`GET /v1/conversations`](public-conversations.md#get-v1conversations) | List this grant's conversations | Available now: owner and apps | preview |
+| [`POST /v1/conversations`](public-conversations.md#post-v1conversations) | Create a conversation | Available now: owner and apps | preview |
+| [`GET /v1/conversations/{conversation_id}`](public-conversations.md#get-v1conversationsconversation_id) | Read a conversation | Available now: owner and apps | preview |
+| [`POST /v1/conversations/{conversation_id}`](public-conversations.md#post-v1conversationsconversation_id) | Update conversation metadata | Available now: owner and apps | preview |
+| [`DELETE /v1/conversations/{conversation_id}`](public-conversations.md#delete-v1conversationsconversation_id) | Delete a conversation opened under this grant | Available now: owner and apps | preview |
+| [`GET /v1/conversations/{conversation_id}/items`](public-conversations.md#get-v1conversationsconversation_iditems) | Read history, paged | Available now: owner and apps | preview |
 | [`GET /v1/models`](public-models.md#get-v1models) | List the agents and Bots the caller can use | Available now: owner and apps | stable |
 | [`GET /v1/crew/capabilities`](public-crew.md#get-v1crewcapabilities) | Capability negotiation | Available now: owner and apps | preview |
 | [`GET /v1/crew/info`](public-crew.md#get-v1crewinfo) | Instance information | Available now: owner and apps | preview |
-| [`GET /v1/crew/events`](public-events.md#get-v1crewevents) | In-instance event stream (conversation stream or instance stream) | Available now: owner only | preview |
-| [`GET /v1/crew/approvals`](public-approvals.md#get-v1crewapprovals) | List approvals (read only) | Available now: owner only | preview |
-| [`GET /v1/crew/approvals/{approval_id}`](public-approvals.md#get-v1crewapprovalsapproval_id) | Read one approval | Available now: owner only | preview |
+| [`GET /v1/crew/events`](public-events.md#get-v1crewevents) | In-instance event stream (conversation stream or instance stream) | Available now: owner and apps | preview |
+| [`GET /v1/crew/approvals`](public-approvals.md#get-v1crewapprovals) | List approvals (read only) | Available now: owner and apps | preview |
+| [`GET /v1/crew/approvals/{approval_id}`](public-approvals.md#get-v1crewapprovalsapproval_id) | Read one approval | Available now: owner and apps | preview |
 | [`POST /v1/crew/approvals/{approval_id}/decision`](public-approvals.md#post-v1crewapprovalsapproval_iddecision) | Answer an approval (embed credential only) | Planned | stable |
 | [`GET /v1/crew/bots`](public-bots.md#get-v1crewbots) | List Bots and their status | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots`](public-bots.md#post-v1crewbots) | Create a helper Bot | Planned | stable |
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Planned | preview |
+| [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |

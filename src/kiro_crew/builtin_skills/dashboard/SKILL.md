@@ -316,10 +316,10 @@ values invented for the sake of a chart cannot. The save reply names
 
 The page is a body fragment in a gateway-owned iframe. Inline CSS, SVG and JS
 can draw it. Network access is closed: `connect-src 'none'`; no fetch, XHR,
-websocket, remote fonts or beacons. Libraries are limited to the frame's fixed
-allowlist. Embedded imagery is an inline `data:` URL, in `view.html` or in
-`theme.css`; `theme.css` refuses a `url()` with an address, which would load
-nothing. A page cannot loosen the frame policy.
+websocket, remote fonts or beacons. A page loads no script from any origin,
+CDNs included: a library it needs ships inline in its own script. Embedded
+imagery is an inline `data:` URL, in `view.html` or in `theme.css`; `theme.css`
+refuses a `url()` with an address, which would load nothing. A page cannot loosen the frame policy.
 
 Read `references/frame-contract.md` (next to this file) before you write a
 page's script, data bindings or missing-value handling: what the frame runs,

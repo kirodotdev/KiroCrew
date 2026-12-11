@@ -25,8 +25,10 @@ credential is checked again at each keepalive, before each batch of events, and
 before each event once :data:`HEARTBEAT_SECS` have passed since the last check, so a
 write a slow reader holds up delays the check only until that write ends; a
 stream whose credential
-failed closes with no frame, and the reconnect is answered 401 by token auth. A
-request admitted without a credential of its own (``request["auth_token"]`` empty:
+failed closes with no frame, and the reconnect is answered 401 by token auth, or
+``403 grant_paused`` for an app credential whose grant the owner paused. A
+request admitted without a credential of its own (no app credential and
+``request["auth_token"]`` empty:
 the owner's implicit local session, and the admissions that publish none, such as the
 tailnet direct listener and the Kiro relay) has nothing to check again, and its stream
 keeps the behaviour that admission has on every other route.
@@ -53,6 +55,7 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +127,13 @@ async def credential_still_valid(request: web.Request) -> bool:
     from ``Authorization: Bearer``, judges both as a session
     (``use_session_exp=True``), and publishes it as ``request["auth_token"]``;
     :func:`crew_api_auth.verify_bearer` is that same judgement.
+
+    An app credential of local authorization publishes no ``auth_token``: it is
+    judged again by :func:`crew_api_auth.app_credential_refusal_now`, so a grant the
+    owner revoked or paused, and a token past its expiry, end the stream.
     """
+    if request.get(CREDENTIAL_KEY) is not None:
+        return await crew_api_auth.app_credential_refusal_now(request) is None
     token = str(request.get("auth_token") or "")
     if not token:
         return True

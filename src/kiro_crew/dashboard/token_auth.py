@@ -93,6 +93,7 @@ from kiro_crew.dashboard.token_auth_paths import (
     _is_spa_shell_request,
     _log_auth,
     _log_query_token_refused,
+    is_pane_relay_bypass,
 )
 from kiro_crew.dashboard.token_auth_sessionless import sessionless_internal_call_refused
 from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export through this facade
@@ -1033,6 +1034,12 @@ def token_auth_middleware(
         # Bypass static assets
         if any(path.startswith(p) for p in _BYPASS_PREFIXES):
             return await handler(request)  # type: ignore[operator]
+        # The pane relay carries no hub credential; the capability in the path is
+        # its proof, and the relay route validates it. Matched on the RAW path so
+        # an encoded slash cannot widen the exemption to a path that is not under
+        # the prefix (RFC rfc-remote-crew-pane-relay, Phase 1a).
+        if is_pane_relay_bypass(request):
+            return await handler(request)  # type: ignore[operator]
         if path in _BYPASS_EXACT:
             return await handler(request)  # type: ignore[operator]
         # Method-scoped exact bypasses; other methods meet the ordinary token gate.
@@ -1713,6 +1720,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _APP_WINDOW_EXCLUDED_PATHS,
         _APPS_SPA_EXCLUDED_RE,
         _BYPASS_EXACT_METHODS,
+        _PANE_CAPABILITY_REDACTED,
+        _PANE_DOC_PREFIX,
+        _PANE_PREFIXES,
+        _PANE_RELAY_PREFIX,
         _SELF_AUTH_WEBHOOK_METHODS,
         AGENT_HOOK_PATH,
         AGENT_HOOK_STATUS_PATH,
@@ -1731,6 +1742,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _403_csp,
         _credential_fingerprint,
         is_csrf_exempt,
+        is_spa_shell_path,
+        redact_capability_in_path,
         register_app_window_paths,
     )
     from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
@@ -1821,6 +1834,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.internal_caller_pool import (  # noqa: F401
         MAX_INTERNAL_CALLER_WORKERS,
         internal_caller_executor,
+        peer_identity_executor,
     )
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,

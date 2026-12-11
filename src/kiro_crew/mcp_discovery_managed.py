@@ -363,8 +363,9 @@ def _is_first_party_managed_argv(
     # neither form removes the child's CWD from sys.path, so a planted
     # ``kiro_crew/`` tree in the gateway's cwd could still shadow the installed
     # package and run unconfined. Only a resolved console-script binary, whose
-    # entrypoint imports from its own install, qualifies. Keep recognizing both
-    # fallback forms defensively.
+    # entrypoint imports from its own install, or an interpreter form carrying
+    # ``-P`` (the bundle shim's and the ``-OO`` chat servers'), qualifies. Keep
+    # recognizing both fallback forms defensively.
     if expected_args[:2] == ["-m", "kiro_crew"] or expected_args[:3] == [
         "-s",
         "-m",

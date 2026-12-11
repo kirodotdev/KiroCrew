@@ -152,7 +152,7 @@ def _path_in_home_dirs(
 
         scratch_override = scratch_root_override_path_hint()
         if scratch_override is not None:
-            from kiro_crew.agent_scratch_trees import TREE_INDEX_FILENAME
+            from kiro_crew.agent_scratch_trees import OWNERS_FILENAME, TREE_INDEX_FILENAME
 
             scratch_targets = (
                 {os.path.realpath(os.path.expanduser(scratch_override))}
@@ -163,7 +163,8 @@ def _path_in_home_dirs(
             for cand in candidates:
                 cand_cf = cand.casefold()
                 if (
-                    os.path.basename(cand_cf) == TREE_INDEX_FILENAME or cand_cf.endswith(".tmp")
+                    os.path.basename(cand_cf) in (TREE_INDEX_FILENAME, OWNERS_FILENAME)
+                    or cand_cf.endswith(".tmp")
                 ) and os.path.dirname(cand_cf) in scratch_parents:
                     return True
     except PathResolutionStalled:
@@ -1043,8 +1044,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREW_MCP_REGISTRY_ROWS,
         _CREW_SECRET_LEAVES,
         _KIRO_AGENTS_DIR,
+        _KIRO_HOOKS_DIR,
         _KIRO_MATE_AGENTS_DIR,
         _KIRO_MATE_STATE_LEAVES,
+        _KIRO_SETTINGS_INTERNAL_JSON,
         _KIRO_SETTINGS_MCP_JSON,
         _LEAF_SEPARATOR,
         _NATIVE_ALLOW_STORE_LEAVES,
@@ -1079,6 +1082,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_request,
         _expanded_spellings,
         _extend_cooldown,
+        _fold_same_file_alias,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
@@ -1102,6 +1106,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tool_expandvars,
         _trim_windows_name_ends,
         bounded_judgment,
+        gate_expands_spelling,
     )
     from kiro_crew.security.paths_targets import (  # noqa: F401
         _ADAPTER_ROOT_ENVS,

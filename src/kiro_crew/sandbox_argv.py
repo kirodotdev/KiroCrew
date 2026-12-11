@@ -55,10 +55,13 @@ from kiro_crew.sandbox_leaves import (
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
+    _linked_kiro_hook_files,
+    _materialize_kiro_hooks_dirs,
     _materialize_kiro_mcp_registry,
     _materialize_mate_ledger,
     _materialize_sealable_ceilings,
     _refuse_linked_models_leaf,
+    _resolved_kiro_hooks_targets,
     _resolved_kiro_mcp_registry_targets,
 )
 from kiro_crew.sandbox_staging import (
@@ -67,6 +70,7 @@ from kiro_crew.sandbox_staging import (
     _materialize_live_target_mask_target,
     _materialize_maskable_dirs,
     _materialize_md_notebook_mask_targets,
+    _materialize_pod_host_secret_mask_targets,
     _materialize_refresh_chains_mask_target,
     _materialize_signing_key_mask_target,
     _md_notebook_degraded_mask_dirs,
@@ -88,6 +92,7 @@ from kiro_crew.sandbox_tiers import (
     _SENSITIVE_ENV_PREFIXES,
     _STANDARD_DIRS,
     _crew_home_alias_roots,
+    _pod_host_crew_secret_targets,
     _relocated_crew_targets,
     _relocated_policy_cache_dirs,
     _resolved_install_root_targets,
@@ -97,6 +102,7 @@ from kiro_crew.sandbox_tiers import (
     configured_readonly_layer,
 )
 from kiro_crew.sandbox_workspace import (
+    _caller_can_rename,
     _literal_ancestor_guards,
     _renameable_ancestor_guards,
     _resolution_entries,
@@ -413,8 +419,9 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     policy, the relocated data-home spellings, the voice-runtime cache, the pod
     environment -- so a test that rebinds one of them here reaches the plan. Only the
     facts the request's backend renders are read, in the order the builders always read
-    them: the namespace backend alone asks the process for its uid and gid and the host
-    ssh for ``accept-new`` support.
+    them: the namespace backend alone asks the process for its gid and the host ssh for
+    ``accept-new`` support, and for its uid for the rename guards; both backends read the
+    effective uid to tell which links on a hook's chain the agent could replace.
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     home = str(Path.home())
@@ -441,7 +448,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     )
     tier_dirs = (*tier_dirs, *app_hidden)
     relocated_crew_hidden = tuple(
-        _relocated_crew_targets((*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *app_leaves))
+        (
+            *_relocated_crew_targets(
+                (*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *app_leaves)
+            ),
+            # Inside a pod, the host's gateway secret, SEL key and local secret.
+            *_pod_host_crew_secret_targets(request.crew_home_aliases),
+        )
     )
     # The spellings of the data home a window is allocated under and a spawn writes
     # through: both ``$HOME`` spellings and the relocated data home. The pod's remapped
@@ -502,22 +515,49 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         )
     )
     # kiro-cli's own trusted files ride one host field: its agents tree, its user MCP
-    # registry and every installed app's ``app.json`` (it names the MCP servers that app
-    # brings, and only the gateway's own app install and update writes it), each sealed
-    # read-only with its parents guarded against rename. The spawn folder's project MCP
-    # files get their own field (``PlanHost.project_mcp_targets``).
+    # registry, the user's hooks directory and every installed app's ``app.json`` (it
+    # names the MCP servers that app brings, and only the gateway's own app install and
+    # update writes it), each sealed read-only with its parents guarded against rename.
+    # The spawn folder's project MCP files get their own field (``PlanHost.project_mcp_targets``).
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
+    from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
+        # kiro-cli's internal-sandbox switch, a protected settings file. macOS only: on
+        # Linux nothing reads it, and the name is writable from the sandbox.
+        *(() if namespace else _resolved_kiro_internal_settings_targets()),
+        *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
+    # A hook file linked out of the hooks folder reaches a file in the person's own
+    # folders, so it rides the project files' field: sealed without refusing an
+    # operator exception that holds it.
+    # A link whose folder this user owns can be replaced after a chmod. No uid on
+    # Windows: there only a writable folder counts.
+    owner_uid = platform_compat.effective_uid()
+    hook_files, hook_links, hook_way_folders = _linked_kiro_hook_files(
+        _resolved_kiro_hooks_targets(),
+        _resolution_entries,
+        lambda link: _caller_can_rename(link, -1 if owner_uid is None else owner_uid),
+    )
     project_targets = tuple(
-        t for t in project_mcp_targets(request.project_folder) if t not in kiro_cli_targets
+        dict.fromkeys(
+            t
+            for t in (
+                *project_mcp_targets(request.project_folder),
+                *hook_files,
+                # Seatbelt denies writing each link on a hook chain. The namespace
+                # launcher seals by following a name and refuses one it cannot open (a
+                # loop), so there the links are pinned below instead, link and all.
+                *(() if namespace else hook_links),
+            )
+            if t not in kiro_cli_targets
+        )
     )
     # A project file's guards are only the entries that exist. A Seatbelt deny on an
     # absent ``.kiro`` would stop the agent creating its project's ``.kiro`` folder.
@@ -543,6 +583,17 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         for entry in (os.path.dirname(name), *_resolution_entries(name, links))
         if os.path.lexists(entry)
     )
+    # A folder a hook's chain steps through, one a ``..`` climbs out of included, is
+    # guarded against rename on both backends, like a project file's parents.
+    project_parents += tuple(entry for entry in hook_way_folders if os.path.lexists(entry))
+    if namespace:
+        # Each link on a hook chain, pinned as the link itself: a pin does not follow it.
+        project_parents += tuple(
+            entry
+            for link in hook_links
+            for entry in (os.path.dirname(link), link)
+            if os.path.lexists(entry)
+        )
     mate_ledger_targets = tuple(_resolved_mate_ledger_targets())
     install_root_targets = tuple(_resolved_install_root_targets())
     # A renamed parent carries a seal away on both backends, so every entry resolving a
@@ -596,10 +647,32 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         for parent in (os.path.dirname(os.path.normpath(target)),)
         if leaf not in _MD_NOTEBOOK_RETIRED_STATE_LEAVES or os.path.lexists(parent)
     )
+    # Seatbelt only: each existing folder above a tier mask (``~/.config`` above ``gcloud``)
+    # is rename-guarded like a hidden leaf's parent, so the masked tree stays at the path its
+    # rule names. As there, a tree this spawn lifts leaves its parents unguarded: it has no
+    # read deny to hold in place. The namespace backend replaces the tree with a mount and
+    # keeps its own pins.
+    # shortcut: a parent missing at spawn time is not guarded, since a deny on the absent
+    # name would stop the child creating it; it is guarded from the next spawn on. Upgrade
+    # to a regex rule per name if that window needs closing.
+    tier_mask_parents = (
+        ()
+        if namespace
+        else tuple(
+            parent
+            for rel in tier_dirs
+            for target in (os.path.join(home, rel),)
+            if not sandbox_plan.hidden_path_contains_visible_path(
+                target, request.extra_visible_dirs
+            )
+            for parent in (os.path.dirname(target),)
+            if os.path.lexists(parent)
+        )
+    )
     readonly_ancestor_guards = (
         _renameable_ancestor_guards((*seal_parents, *hidden_leaf_parents), uid)
         if namespace
-        else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents))
+        else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents, *tier_mask_parents))
     )
     # Their own field, so no operator exception, window or carve-out that holds the
     # project is checked against them (``PlanHost.project_ancestor_guards``).
@@ -1008,8 +1081,9 @@ def namespace_argv(
     # with a keystone the seal could not cover.
     _required_targets: list[str] = []
     _materialize_sealable_ceilings(_required_targets)
-    # kiro-cli's MCP registry the same way, but best-effort: never a refusal.
+    # kiro-cli's MCP registry and the user's hooks dir the same way, but never a refusal.
     _materialize_kiro_mcp_registry()
+    _materialize_kiro_hooks_dirs()
     # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
@@ -1042,6 +1116,8 @@ def namespace_argv(
     _materialize_env_mask_target(_required_targets)
     _materialize_refresh_chains_mask_target(_required_targets)
     _materialize_signing_key_mask_target(_required_targets)
+    # In a pod, the host data home's secret leaves are masked too, so they need targets too.
+    _materialize_pod_host_secret_mask_targets(_required_targets)
     # The directories apps declare read-only to agents: a linked one refuses the spawn, and
     # an absent one is created so its seal is never vacuous.
     _establish_app_readonly_dirs(_required_targets)

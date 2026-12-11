@@ -14,6 +14,7 @@ import os
 import re
 
 import pytest
+from named_cases_helpers import named_cases
 
 from kiro_crew.hooks import (
     _BUNDLED_AUTO_APPROVE_TOOLS,
@@ -870,22 +871,9 @@ class TestSearchDenyTargetSynthesis:
         assert "\\" not in target
         assert target.endswith("path=/srv/app/sub")
 
-    @pytest.mark.parametrize(
-        ("spelling", "field"),
-        [
-            ("\\\\?\\C:\\data\\tree", "C:/data/tree"),
-            ("\\\\.\\C:\\data\\tree", "C:/data/tree"),
-            ("//?/C:/data/tree", "C:/data/tree"),
-            ("\\??\\C:\\data\\tree", "C:/data/tree"),
-            ("C:\\data\\tree::$INDEX_ALLOCATION", "C:/data/tree"),
-            ("\\\\?\\UNC\\host\\share", "//?/UNC/host/share"),  # a share stays a share
-        ],
-    )
-    def test_a_windows_namespace_alias_reaches_a_rule_as_its_plain_root(
-        self, monkeypatch, spelling, field
-    ):
-        # Windows opens `\\?\C:\x` as `C:\x`, so a rule naming the plain root must see it.
-        # Read the way a Windows gateway reads it, on any host.
+    @staticmethod
+    def _read_paths_as_windows(monkeypatch) -> None:
+        """Make the hooks gate read paths the way a Windows gateway does, on any host."""
         import ntpath
 
         from kiro_crew import hooks
@@ -899,8 +887,62 @@ class TestSearchDenyTargetSynthesis:
 
         monkeypatch.setattr(hooks, "os", _NtOs())
         monkeypatch.setattr(paths_resolver, "_ON_WINDOWS", True)
-        target = hooks._search_deny_target({"path": spelling, "pattern": "*"})
-        assert target == f"file-search path={field}"
+
+    @classmethod
+    def _windows_target(cls, monkeypatch, spelling: str) -> str:
+        """The target a Windows gateway builds for *spelling*, read on any host."""
+        from kiro_crew import hooks
+
+        cls._read_paths_as_windows(monkeypatch)
+        return hooks._search_deny_target({"path": spelling, "pattern": "*"})
+
+    @pytest.mark.parametrize(
+        ("spelling", "field"),
+        [
+            ("\\\\?\\C:\\data\\tree", "C:/data/tree"),
+            ("\\\\.\\C:\\data\\tree", "C:/data/tree"),
+            ("//?/C:/data/tree", "C:/data/tree"),
+            ("\\??\\C:\\data\\tree", "C:/data/tree"),
+            ("C:\\data\\tree::$INDEX_ALLOCATION", "C:/data/tree"),
+            ("\\\\?\\UNC\\host\\share", "//?/UNC/host/share"),  # a share stays a share
+            # Win32 drops a final name's trailing dots and spaces on open, so `tree.` is `tree`.
+            *named_cases(
+                "test_a_windows_name_with_trailing_dots_or_spaces_reaches_a_rule_as_its_plain_root",
+                ("spelling", "field"),
+                [
+                    ("C:\\data\\deny.txt.", "C:/data/deny.txt"),
+                    ("C:\\data\\deny.txt ", "C:/data/deny.txt"),
+                    ("C:\\data\\tree.", "C:/data/tree"),
+                    ("C:\\data\\tree.\\sub", "C:/data/tree/sub"),
+                    ("C:\\data\\...\\..", "C:/data"),  # `..` resolves before the trim, as on Win32
+                ],
+            ),
+        ],
+    )
+    def test_a_windows_namespace_alias_reaches_a_rule_as_its_plain_root(
+        self, monkeypatch, spelling, field
+    ):
+        # Windows opens `\\?\C:\x` as `C:\x`, so a rule naming the plain root must see it.
+        assert self._windows_target(monkeypatch, spelling) == f"file-search path={field}"
+
+    @pytest.mark.parametrize(
+        ("spelling", "rule"),
+        [
+            ("\\\\?\\C:\\data\\blocked.", r"^file-search path=C:/data/blocked\.(?:/|$)"),
+            ("C:\\data\\blocked.", r"^file-search path=C:/data/blocked\.(?:/|$)"),
+            ("C:\\data\\blocked.", r"^file-search path=C:/data/blocked(?:/|$)"),
+        ],
+    )
+    def test_a_rule_naming_either_spelling_of_a_dotted_windows_root_denies_the_search(
+        self, monkeypatch, spelling, rule
+    ):
+        # `\\?\C:\x.` opens the literal `x.`, so a rule naming either spelling must refuse.
+        self._read_paths_as_windows(monkeypatch)
+        cfg = HooksConfig(denied_commands_user_added=[UserDeniedPattern(id="u1", pattern=rule)])
+        result = HookManager(cfg).on_tool_call(
+            "Search the data", tool_kind="read", raw_params={"path": spelling, "pattern": "*"}
+        )
+        assert result.action == TOOL_DENY
 
     def test_tilde_and_home_var_expand_to_the_real_root(self, monkeypatch, tmp_path):
         from kiro_crew.hooks import _search_deny_target

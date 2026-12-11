@@ -30,10 +30,8 @@ _posix_only = pytest.mark.skipif(
 )
 
 
-# ---------------------------------------------------------------------------
 # _tree_hash reads through the shared file-read guard, so a hard-linked file is
 # refused at hashing rather than pinned through its second name.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_tree_hash_refuses_a_hard_linked_file_and_names_it(tmp_path: pathlib.Path) -> None:
     """A skill member hard-linked to a file outside the skill is refused at hashing.
@@ -98,10 +96,8 @@ def test_MUTATION_a_by_name_read_pins_a_hard_linked_file_through(tmp_path: pathl
     )
 
 
-# ---------------------------------------------------------------------------
 # The promotion renames staging onto out_dir relative to a pinned parent
 # descriptor, and refuses a parent swapped for a link after validation.
-# ---------------------------------------------------------------------------
 def _build_at(mod, home: pathlib.Path, out: pathlib.Path):
     crew = mod.resolve_crew("frontdesk", home)
     spec = mod.read_agent_spec(crew)
@@ -243,11 +239,9 @@ def test_a_clean_parent_still_promotes(tmp_path: pathlib.Path) -> None:
     assert report.bundle_dir == out
 
 
-# ---------------------------------------------------------------------------
 # The disposal path pins its parent by descriptor, so a parent swapped BETWEEN
 # two disposal mutation points is refused by the pin, not followed onto an
 # external tree by a re-resolved recursive delete.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_parent_swapped_between_two_disposal_points_refuses_by_the_pin(
     tmp_path: pathlib.Path, monkeypatch
@@ -349,7 +343,6 @@ def test_MUTATION_bypassing_the_disposal_pin_lands_the_delete_on_a_swapped_paren
     )
 
 
-# ---------------------------------------------------------------------------
 # The transaction's recursive deletes are a CLOSED set, each bound to a pinned
 # descriptor. Enumeration, not discovery: a name-based recursive delete of a
 # tree derived from --out (staging / previous / the private aside) re-resolves
@@ -357,7 +350,6 @@ def test_MUTATION_bypassing_the_disposal_pin_lands_the_delete_on_a_swapped_paren
 # through _dispose_via_private_aside / _purge_via_private_aside / _rmtree_pinned,
 # which reach the target relative to a held O_NOFOLLOW parent descriptor. This
 # test fails if a NEW bare shutil.rmtree of an --out-derived tree is added.
-# ---------------------------------------------------------------------------
 def test_every_out_derived_recursive_delete_goes_through_the_pin() -> None:
     """No bare ``shutil.rmtree`` of staging / previous / the aside survives in the builder.
 
@@ -471,11 +463,9 @@ def test_a_preexisting_staging_swapped_before_cleanup_is_not_deleted(
     )
 
 
-# ---------------------------------------------------------------------------
 # Finding 1: the moved-entry ownership verify reads the captured inode through
 # the pinned parent, so a parent swapped in the capture-to-verify window cannot
 # make it inspect a decoy while the sweep deletes the captured tree.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_parent_swap_between_capture_and_verify_judges_the_captured_inode(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
@@ -534,11 +524,9 @@ def test_a_parent_swap_between_capture_and_verify_judges_the_captured_inode(
     ) == "outside --out\n", "the verify followed the swapped parent into the victim tree"
 
 
-# ---------------------------------------------------------------------------
 # Finding 2: the failure-path staging cleanup reaches staging through a pinned
 # parent, so a swap leaves an external tree alone; bypassing the pin proves the
 # descriptor is what contains the delete.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_parent_swap_before_the_failure_path_staging_cleanup_leaves_the_external_tree(
     tmp_path: pathlib.Path,
@@ -647,13 +635,11 @@ def test_a_clean_rebuild_verifies_promotes_and_leaves_no_scratch(tmp_path: pathl
     assert leftovers == [], f"a clean rebuild left scratch behind: {leftovers}"
 
 
-# ---------------------------------------------------------------------------
 # The purge sweep IS the deletion (the no-op settle leaves the captured tree in
 # the private aside for _rmtree_pinned to remove). If that sweep does not
 # complete, the tree is still there, undeleted -- so _purge_staging_best_effort
 # must return False (residue left), not True. A sweep failure swallowed as a
 # no-op would report a successful purge over a tree that still exists.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_failed_private_aside_sweep_reports_residue_not_success(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
@@ -827,13 +813,11 @@ def test_a_failed_sweep_never_raises_so_post_promotion_sites_do_not_refuse(
     )
 
 
-# ---------------------------------------------------------------------------
 # The failure-path ROLLBACK is the sixth step that names the directory. When a
 # promotion fails after the previous bundle was moved to <out>.previous, the
 # restore puts it back -- and a bare previous.rename(out_dir) re-resolves both
 # path strings, so a parent swapped since validation would steer the restore.
 # The restore runs descriptor-relative through the pinned out-parent fd.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_failed_promotion_restores_the_previous_bundle_descriptor_relative(
     tmp_path: pathlib.Path, monkeypatch
@@ -930,13 +914,11 @@ def test_MUTATION_a_bare_rename_rollback_is_not_descriptor_relative(
     )
 
 
-# ---------------------------------------------------------------------------
 # The staging WRITE is the seventh step that names the directory. A write to
 # ``staging / "leaf"`` re-walks ``staging`` from its path string, so ``staging``
 # swapped for another real directory between mkdir and the write lands the write
 # there. The write goes through a descriptor RETAINED on the staging inode at
 # creation, so the swap is defeated: the fd names the inode mkdir made.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_staging_write_through_the_retained_fd_ignores_a_swapped_staging(
     tmp_path: pathlib.Path,
@@ -1009,13 +991,11 @@ def test_MUTATION_a_by_name_staging_write_lands_in_the_swapped_decoy(
         os.close(staging_fd)
 
 
-# ---------------------------------------------------------------------------
 # The :2917 shape at the verification step. verify() now inspects the captured
 # tree through the pinned descriptor, so it can raise an OSError from the walk,
 # and a KeyboardInterrupt/SystemExit can arrive during it -- NOT only
 # ExportRefused. ANY exception out of verify must restore the captured tree
 # before it propagates, or the finally sweep takes the operator's bundle.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_non_export_refused_error_from_verify_restores_the_captured_tree(
     tmp_path: pathlib.Path,

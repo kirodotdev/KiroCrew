@@ -149,31 +149,27 @@ def recall(
         else None
     )
     enter_work_phase("search")
-    query = _RecallQuery(vector, generation, signature, filters)
+
+    def attempt(query: _RecallQuery) -> dict:
+        # Each attempt reads eligibility afresh and shares those reads only within itself.
+        with recall_filters.eligibility_share(store):
+            return store._recall_once(
+                query_text,
+                cap=cap,
+                project_dir=project_dir,
+                query=query,
+                keep=keep,
+                conversation_id=conversation_id,
+                session_affinity=session_affinity,
+                recency_boost=recency_boost,
+            )
+
     try:
-        return store._recall_once(
-            query_text,
-            cap=cap,
-            project_dir=project_dir,
-            query=query,
-            keep=keep,
-            conversation_id=conversation_id,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-        )
+        return attempt(_RecallQuery(vector, generation, signature, filters))
     except _RecallSpaceChanged:
         # No inference on the retry, even when the first inference failed.
         # Keyword ranking cannot mix vector spaces during another switch.
-        return store._recall_once(
-            query_text,
-            cap=cap,
-            project_dir=project_dir,
-            query=_RecallQuery(None, None, None, filters),
-            keep=keep,
-            conversation_id=conversation_id,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-        )
+        return attempt(_RecallQuery(None, None, None, filters))
 
 
 def recall_once(

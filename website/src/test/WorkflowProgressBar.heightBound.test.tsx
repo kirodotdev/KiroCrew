@@ -16,6 +16,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import WorkflowProgressBar from '../pages/chat/WorkflowProgressBar'
 import chatReducer from '../store/chatSlice'
+import dashboardReducer from '../store/dashboardSlice'
 import type { WorkflowRunProgress } from '../store/chatSlice'
 
 const SLOT = 'chat-1'
@@ -32,7 +33,7 @@ const run = (over: Partial<WorkflowRunProgress> = {}): WorkflowRunProgress => ({
 
 function renderBar(runs: WorkflowRunProgress[]) {
   const store = configureStore({
-    reducer: { chat: chatReducer },
+    reducer: { chat: chatReducer, dashboard: dashboardReducer },
     preloadedState: {
       chat: {
         activeSlot: SLOT,

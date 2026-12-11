@@ -687,6 +687,7 @@ class _SubAgentsStep(DeferredTool):
                 _block_of[aid] = len(sa_results)
                 failure = {
                     "agent": label,
+                    "id": aid,
                     "status": "error",
                     "error": redact(sa_st["error"]),
                     "text": self._inline_result(
@@ -701,6 +702,7 @@ class _SubAgentsStep(DeferredTool):
                 )
                 record: dict[str, Any] = {
                     "agent": label,
+                    "id": aid,
                     "status": "completed",
                     "text": result_text,
                 }
@@ -721,6 +723,9 @@ class _SubAgentsStep(DeferredTool):
                 stale = sa_st.get("stale_turn_end")
                 if isinstance(stale, str) and stale:
                     record["stale_turn_end"] = f"This agent {stale}"
+                downgrade = sa_st.get("served_model_downgrade")
+                if isinstance(downgrade, str) and downgrade:
+                    record["served_model_downgrade"] = f"This agent ran on {downgrade}."
                 withheld = sa_st.get("crew_tools_withheld")
                 if isinstance(withheld, str) and withheld:
                     record["crew_tools_withheld"] = f"This agent {withheld}"
@@ -804,13 +809,25 @@ class _SubAgentsStep(DeferredTool):
     def on_answered(self, written: bool) -> None:
         # The reply that carries these members is now in the parent's pipe, so
         # their completion events must not play as a second turn. Marked only
-        # then: a torn write, a pooled backend's answer, a cancel or a crash
-        # before the write marks nothing, and each member is delivered as an
-        # ordinary completion -- a duplicate at worst, never a loss.
+        # then: a torn write, a cancel or a crash before the write marks nothing,
+        # and each member is delivered as an ordinary completion -- a duplicate at
+        # worst, never a loss. A pooled backend's whole write is ``on_relayed``.
         ids, self._answered_ids = self._answered_ids, []
         if not written or not ids or not self.parent_session:
             return
         self._mark_collected(ids)
+
+    def on_relayed(self, text: str) -> None:
+        # A pooled backend's whole write reached the MCP broker, not kiro-cli. The
+        # mark says so (``relayed_ids`` and the digest of the text written, never
+        # ``written``): the gateway holds it under the spawning attempt and confirms
+        # it only when that attempt landed and kiro-cli reported, in the parent's
+        # session, a completed call with the same text. The text names each child
+        # by its run id, so no other call's reply has that digest.
+        ids, self._answered_ids = self._answered_ids, []
+        if not ids or not self.parent_session:
+            return
+        post_mark_collected(ids, self.parent_session, tool="spawn_sub_agents", relayed=text)
 
     def _mark_collected(self, ids: list[str]) -> None:
         """Tell the gateway these children's results were returned inline.

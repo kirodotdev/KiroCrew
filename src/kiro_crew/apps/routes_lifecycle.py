@@ -5,9 +5,9 @@ the event loop, starting a backend after an install and stopping one with its ou
 observed, whether an app may run once installed, restoring an app after a failed update,
 pruning the agents an update dropped, re-installing an installed app from the registry,
 suspending one for session-approval reconsent, the refusal while a startup hook still
-runs, dropping an app's notification channels, telling open dashboards an app's files
-were replaced, and running ``setup.onEnable`` for an enable and again after an update of
-an enabled app.
+runs, the refusal of a damaged installed record, dropping an app's notification
+channels, telling open dashboards an app's files were replaced, and running
+``setup.onEnable`` for an enable and again after an update of an enabled app.
 
 Part of the ``kiro_crew.apps.routes`` family: callers and tests reach every name here
 as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
@@ -17,6 +17,7 @@ as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 import time
@@ -245,6 +246,36 @@ def _awaits_consent(info: dict[str, Any] | None) -> bool:
 async def _read_app_record(name: str) -> dict[str, Any] | None:
     """Read *name*'s live installed record off the event loop."""
     return await asyncio.get_running_loop().run_in_executor(subprocess_executor(), get_app, name)
+
+
+def _record_damaged_error(name: str, exc: Exception) -> dict[str, str]:
+    """The ``error`` and ``code`` a route answers for *name*'s damaged ``installed.json``."""
+    return {
+        "error": f"app {name!r} has a damaged installed.json: {exc}",
+        "code": "app_record_damaged",
+    }
+
+
+def _record_damaged_refusal(name: str, exc: Exception) -> web.HTTPConflict:
+    """:func:`_record_damaged_error` as the 409 a route handler raises."""
+    body = json.dumps(_record_damaged_error(name, exc))
+    return web.HTTPConflict(text=body, content_type="application/json")
+
+
+async def _get_app_or_refuse(name: str) -> dict[str, Any] | None:
+    """``get_app`` off the event loop, for a route handler.
+
+    A record that is not a JSON object makes ``get_app`` raise, so it is never read
+    as absent; the route then raises :func:`_record_damaged_refusal` instead of
+    answering 500, and the file stays as it is.
+    """
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps.manager import InstalledRecordShapeError
+
+    try:
+        return await asyncio.to_thread(get_app, name)
+    except InstalledRecordShapeError as exc:
+        raise _record_damaged_refusal(name, exc) from None
 
 
 async def _app_may_run_after_install(name: str) -> bool:

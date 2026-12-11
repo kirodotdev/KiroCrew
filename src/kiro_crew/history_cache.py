@@ -383,6 +383,16 @@ class _SearchTextCache(Generic[_V]):
             self._refused_since_prune = 0
             return len(doomed)
 
+    def drop(self, keys: Container[str]) -> int:
+        """Drop every entry whose key is in *keys*; return how many."""
+        with self._lock:
+            if not self._data:
+                return 0
+            doomed = [key for key in self._data if key in keys]
+            for key in doomed:
+                self._bytes -= self._sizer(self._data.pop(key))
+            return len(doomed)
+
     def refused_since_prune(self) -> int:
         """Admissions turned away since the last :meth:`retain`.
 

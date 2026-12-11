@@ -18,6 +18,12 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from typing import Final
 
+from kiro_crew.sentence_marks import (
+    SPACED_FULL_STOPS,
+    SPACED_QUESTION_MARKS,
+    SPACELESS_SENTENCE_ENDS,
+)
+
 ALGORITHM_VERSION: Final = "member-v2"
 SHORT_COSINE_FLOOR: Final = 0.62
 LONG_COSINE_FLOOR: Final = 0.57
@@ -36,10 +42,43 @@ _STOP_WORDS = frozenset(
     "a an and are as at be been but by can could did do does for from had has "
     "have how i if in into is it its me my of on or our please should that the "
     "their them there these they this to us was we were what when where which "
-    "who why will with would you your about tell use using used".split()
+    "who why will with would you your about tell use using used one he ok".split()
 )
 _CJK = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _cjk_pairs(run: str) -> list[str]:
+    """The overlapping two-character pairs of one CJK *run*; a one-character run whole."""
+    if len(run) == 1:
+        return [run]
+    return [run[i : i + 2] for i in range(len(run) - 1)]
+
+
+def split_cjk(words: list[str]) -> list[str]:
+    """*words* with each CJK run inside a word replaced by its pairs, as :func:`terms`
+    splits it. A word without CJK stays as it is; the rest of a word that holds CJK
+    stays together, and a rest of punctuation alone (``，`` between two runs) is dropped.
+
+    ``lesson_validation.split_cjk_word`` differs on purpose: lesson ranking leaves out
+    Hangul and lone characters. This one matches the recall word side."""
+    result: list[str] = []
+    for word in words:
+        runs = list(_CJK.finditer(word))
+        if not runs:
+            result.append(word)
+            continue
+        start = 0
+        for match in runs:
+            result.extend(_rest(word[start : match.start()]))
+            result.extend(_cjk_pairs(match.group()))
+            start = match.end()
+        result.extend(_rest(word[start:]))
+    return result
+
+
+def _rest(piece: str) -> list[str]:
+    return [piece] if any(char.isalnum() for char in piece) else []
 
 
 def terms(text: str) -> frozenset[str]:
@@ -47,9 +86,7 @@ def terms(text: str) -> frozenset[str]:
     normalized = unicodedata.normalize("NFKC", text).casefold()
     result: set[str] = set()
     for run in _CJK.findall(normalized):
-        result.update(run[i : i + 2] for i in range(len(run) - 1))
-        if len(run) == 1:
-            result.add(run)
+        result.update(_cjk_pairs(run))
     without_cjk = _CJK.sub(" ", normalized)
     result.update(
         token
@@ -260,6 +297,56 @@ def rank_score(
     return round(base, 4)
 
 
+#: Where a supersession clause ends: a ! or ? (and the Arabic ؟) with or without a
+#: space, a semicolon, a line break, a spaceless sentence end, or a . (and the danda
+#: and Urdu full stop) before whitespace.
+_CLAUSE_END = re.compile(
+    rf"[!?{SPACED_QUESTION_MARKS};\n" rf"{SPACELESS_SENTENCE_ENDS}；]|[.{SPACED_FULL_STOPS}]\s+"
+)
+
+#: Each quotation mark that opens a quotation, and the mark that closes it.
+_QUOTE_PAIRS: Final = {'"': '"', "“": "”", "「": "」", "『": "』"}
+_QUOTE_OPENERS: Final = {close: opener for opener, close in _QUOTE_PAIRS.items()}
+
+
+def _quotation_spans(text: str) -> list[tuple[int, int]]:
+    """``(open, close)`` indexes of each closed quotation in *text*.
+
+    An opener with no closer after it is not a quotation, so a stray quote leaves the
+    rest of the text as it is. shortcut: straight quotes pair in order, so two inch
+    marks read as one quotation and keep the text between them whole, which can only
+    keep a row; track the quote's context if that ever retains too much.
+    """
+    spans = []
+    open_at: dict[str, list[int]] = {opener: [] for opener in _QUOTE_PAIRS}
+    for index, char in enumerate(text):
+        if char == '"' and open_at['"']:
+            spans.append((open_at['"'].pop(), index))
+        elif char in _QUOTE_PAIRS:
+            open_at[char].append(index)
+        elif char in _QUOTE_OPENERS and open_at[_QUOTE_OPENERS[char]]:
+            spans.append((open_at[_QUOTE_OPENERS[char]].pop(), index))
+    return spans
+
+
+def _clauses(text: str) -> list[str]:
+    """*text* split at each clause end that is not inside a quotation.
+
+    A quoted example is someone else's words, so a sentence inside it does not start
+    a clause the writer asserts.
+    """
+    spans = _quotation_spans(text)
+    clauses = []
+    start = 0
+    for end in _CLAUSE_END.finditer(text):
+        if any(opened < end.start() < closed for opened, closed in spans):
+            continue
+        clauses.append(text[start : end.start()])
+        start = end.end()
+    clauses.append(text[start:])
+    return clauses
+
+
 def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
     """Conservative literal evidence; topic similarity alone never retires a row.
 
@@ -287,9 +374,7 @@ def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
         + r"(?![\w]|[.\-]\w)"
     )
     # A dot within pref.color is part of the subject, not a sentence boundary.
-    for clause in re.split(
-        r"[!?;\n。！？；]|\.\s+", unicodedata.normalize("NFKC", text).casefold()
-    ):
+    for clause in _clauses(unicodedata.normalize("NFKC", text).casefold()):
         if re.search(r"\b(?:not|never|previously|formerly|old|historical|used to)\b", clause):
             continue
         if re.search(assignment, clause):

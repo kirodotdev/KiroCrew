@@ -201,11 +201,15 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     },
     onError: async (_err, _vars, ctx) => {
       ctx?.prev.forEach(([key, data]) => queryClient.setQueryData(key, data))
+      // Some deletes may have gone through; the rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       await refetchAfterPartialFailure()
     },
     onSuccess: (_data, { ids }) => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // The Sources rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       onActed(ids)
     },
   })
@@ -325,6 +329,13 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     },
     enabled: !sourceFirst,
   })
+  // The page being read can empty under the pager (a delete, an archive). The
+  // pager hides at one page, so step back to the last page that still has
+  // items rather than strand an empty list, as a source row does (SourceGroup).
+  useEffect(() => {
+    if (sourceFirst || !itemsData || page <= 1 || itemsData.items.length > 0) return
+    setPage(Math.max(1, Math.ceil(itemsData.total / limit)))
+  }, [sourceFirst, itemsData, page, limit])
 
   // Per-source counts under the active filters. This is what makes every source
   // visible at once: the rows come from these counts, not from whichever items

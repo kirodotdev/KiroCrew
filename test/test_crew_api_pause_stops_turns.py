@@ -12,13 +12,20 @@ import asyncio
 from unittest.mock import Mock
 
 import pytest
-from test_crew_api_response_cancel import _approval, _approval_read, _running
+from test_crew_api_response_cancel import (
+    _approval,
+    _approval_read,
+    _compacting,
+    _running,
+    _stops_asked,
+)
 from test_crew_api_responses import _hermetic_home  # noqa: F401  (autouse: its own data home)
 from test_crew_api_responses import AS_OWNER
 from test_crew_api_responses import client as _responses_client
 
 from kiro_crew.dashboard import crew_api_grant_changes as changes
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.chat_api.turn_stop import stop_slot_turn
 from kiro_crew.dashboard.crew_api_auth import APP_CREDENTIAL_APP_PREFIX
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY
 
@@ -37,7 +44,9 @@ def _view(status: str = "paused") -> dict:
         "client_name": "Notely",
         "scopes": ["bots:chat"],
         "bots": {"mode": "selected", "ids": []},
+        "entitlements": [],
         "memory": "read",
+        "chat_titles": None,
         "status": status,
         "pause": {"by": "user", "at": 1} if status == "paused" else None,
         "created_at": 1,
@@ -69,9 +78,34 @@ async def _pause(client, body=None) -> int:
 async def test_pausing_a_grant_stops_the_turn_it_runs(client, grants) -> None:
     running = await _running(client)
     _claim(running)
+    asked = _stops_asked(client)
     assert await _pause(client) == 200
+    assert [call["force"] for call in asked] == [False]
     assert (await running.answer())["status"] == "cancelled"
     assert client.app[STORE_KEY].live == {}
+
+
+@pytest.mark.asyncio
+async def test_pausing_a_grant_stops_the_turn_while_its_session_compacts(client, grants) -> None:
+    """A cooperative stop is declined while the session compacts: the pause's is forced."""
+    running = await _running(client)
+    _claim(running)
+    asked = _compacting(client)
+    assert await _pause(client) == 200
+    assert [call["force"] for call in asked] == [True]
+    assert (await running.answer())["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_the_owners_first_stop_while_the_session_compacts_is_still_declined(
+    client, grants
+) -> None:
+    running = await _running(client)
+    _claim(running)
+    asked = _compacting(client)
+    assert (await stop_slot_turn(client.state, running.slot))["compacting"] is True
+    assert asked == []
+    assert (await running.release())["status"] == "completed"
 
 
 @pytest.mark.asyncio

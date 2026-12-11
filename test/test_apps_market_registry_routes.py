@@ -797,7 +797,14 @@ def test_update_notes_skip_a_market_install(tmp_path: Path, monkeypatch) -> None
     from kiro_crew.apps.update_notify import prepare_app_update_notes
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    installed = {"board": {"name": "board", "version": "1.0.0", "source": "market:acme/board@1"}}
+    installed = {
+        "board": {
+            "name": "board",
+            "version": "1.0.0",
+            "enabled": True,
+            "source": "market:acme/board@1",
+        }
+    }
     first = _enrich_with_install_status([{"name": "board", "version": "1.0.0"}], installed)
     prepare_app_update_notes(first)  # seeds the ledger
     later = _enrich_with_install_status([{"name": "board", "version": "2.0.0"}], installed)

@@ -230,6 +230,7 @@ def plan_step(source_tier: Any, target_tier: Any, job: dict, limit: int) -> dict
             "cursor": {"named": at},
             "checked": at,
             "deleted": chosen["deleted"],
+            "revisions": chosen.get("revisions") or {},
         }
     cutoff = plan["cutoff"]
     if source.moved(source_tier, cutoff):
@@ -276,9 +277,12 @@ def copy_group(
             raise
         raise _SourceUnavailable(source_name) from exc
 
+    revisions = step.get("revisions") or {}
+
     def read_row(kind: str, identity: str) -> dict:
         try:
-            return read_copy_source(source_tier, kind, identity)
+            # A reviewed pick is copied only as it was reviewed.
+            return read_copy_source(source_tier, kind, identity, revisions.get((kind, identity)))
         except sqlite3.Error as exc:
             if jobs.retryable(exc):
                 raise
@@ -430,10 +434,12 @@ class CopyScheduler:
             pass
 
     async def discover(self) -> None:
-        """Queue every job with work, from the job headers alone."""
+        """Queue every job with work, from the job headers alone, and mark the
+        cards of sends whose job ended (:meth:`settle_ended_sends`)."""
         found = await asyncio.to_thread(_headers_with_work)
         for target, job_id in found:
             self._queue.setdefault((target, job_id), 0.0)
+        await self.settle_ended_sends()
 
     def _requeue(self, key: tuple[str, str], delay: float = 0.0) -> None:
         # To the back of the turn order.
@@ -503,6 +509,54 @@ class CopyScheduler:
             self._requeue(key, PAUSE_SECS)
         else:
             self._done(key)
+            if after["phase"] in ("done", "ended"):
+                await self._tell_receiver(tier, after)
+            elif after["phase"] in ("undone", "undo_ended"):
+                from kiro_crew.dashboard import memory_send_notice
+
+                await memory_send_notice.hide_line_after_undo(self._state, tier, after)
+            await self._settle_card(tier, after)
+
+    async def _tell_receiver(self, tier: Any, job: dict) -> None:
+        """Tell the receiving bot once that a ``memory.send`` card's copy ended."""
+        from kiro_crew.dashboard import memory_send_notice
+
+        note = None
+        try:
+            note = await self._worker.call(jobs.take_note, tier, job["job_id"])
+            if note is None:
+                return
+            told = await memory_send_notice.post(self._state, note, job)
+        except Exception as exc:  # noqa: BLE001 -- the copy is committed; only the notice is lost
+            logger.debug("memory send notice skipped", exc_info=True)
+            told = {"outcome": "error", "detail": type(exc).__name__}
+        if note is not None:
+            await memory_send_notice.record_on_card(self._state, note, job, told)
+
+    async def _settle_card(self, tier: Any, job: dict) -> None:
+        """A send's card learns how its copy or its undo ended, at that end."""
+        from kiro_crew.dashboard import memory_send_notice
+
+        try:
+            card_id = await self._worker.call(jobs.note_card, tier, job["job_id"])
+        except Exception:  # noqa: BLE001 -- discovery settles it on its next pass
+            logger.debug("memory send card not read for its job's end", exc_info=True)
+            return
+        await memory_send_notice.settle_card_from_job_end(self._state, card_id or "", job)
+
+    async def settle_ended_sends(self) -> None:
+        """Settle the card of every finished job a send started, whatever ended it.
+
+        The scheduler's own end settles its card at once. A hold, a restore, a bot
+        delete and an Undo from the Memory page end a job without this scheduler's
+        end (``memory_copy_job.hold_file`` runs at startup, before any card store
+        exists), so each discovery pass reads the finished jobs from the store
+        files and settles those cards; a card already settled is left as it is.
+        """
+        from kiro_crew.dashboard import memory_send_notice
+
+        for row in await asyncio.to_thread(_ended_sends):
+            await memory_send_notice.settle_card_from_job_end(self._state, row["card_id"], row)
 
     async def _failed(self, key: tuple[str, str], exc: BaseException) -> None:
         if jobs.busy(exc):
@@ -584,6 +638,16 @@ class CopyScheduler:
             self._hold_fails[key] = fails
             return self._requeue(key, BACKOFF_SECS[-1])
         self._held(key, after)
+        if not after.get("stale") and after["phase"] in ("ended", "undo_ended"):
+            # As a job that ran to its end. A store that would not open is ended
+            # in its file instead, and discovery settles that card.
+            if after["phase"] == "ended":
+                await self._tell_receiver(tier, after)
+            else:
+                from kiro_crew.dashboard import memory_send_notice
+
+                await memory_send_notice.hide_line_after_undo(self._state, tier, after)
+            await self._settle_card(tier, after)
 
     def _held(self, key: tuple[str, str], after: dict) -> None:
         self._holds.pop(key, None)
@@ -620,6 +684,31 @@ def _headers_with_work() -> list[tuple[str, str]]:
             logger.debug("copy job headers of %s could not be read", name, exc_info=True)
             continue
         found += [(name, row["job_id"]) for row in rows if row["phase"] in ("running", "undoing")]
+    return found
+
+
+def send_header(store: str, job_id: str) -> dict | None:
+    """*job_id*'s header (phase, run) in *store*'s file, read-only, or ``None``."""
+    return _file_header(store, job_id)
+
+
+def ended_send(store: str, job_id: str) -> dict | None:
+    """*job_id*'s row in ``memory_copy_job.ended_sends`` of *store*; ``None`` until it ends."""
+    return next((r for r in jobs.ended_sends(_db_path(store)) if r["job_id"] == job_id), None)
+
+
+def _ended_sends() -> list[dict]:
+    """``memory_copy_job.ended_sends`` of every declared member store."""
+    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, declared_store_names
+
+    found: list[dict] = []
+    for name in declared_store_names():
+        if name == DEFAULT_MEMORY_STORE:
+            continue
+        try:
+            found += jobs.ended_sends(_db_path(name))
+        except Exception:  # noqa: BLE001 - an unreadable store is tried again next pass
+            logger.debug("ended sends of %s could not be read", name, exc_info=True)
     return found
 
 

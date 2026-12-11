@@ -296,6 +296,7 @@ class DiscordDispatcher:
     _interaction_reply = _interactions._interaction_reply
     _on_command_interaction = _interactions._on_command_interaction
     _on_autocomplete_interaction = _interactions._on_autocomplete_interaction
+    _on_message_command = _interactions._on_message_command
 
     # transport_dispatch_midturn.py
     _handle_resumed_busy = _midturn._handle_resumed_busy
@@ -371,6 +372,7 @@ class DiscordDispatcher:
             sessions,
             conv_log,
             self._allowed,
+            owner_id=getattr(getattr(cfg, "discord", None), "owner_id", ""),
         )
         # Kept as a direct alias for diagnostics/tests; the controller owns it.
         self._session_pickers = self._session_resume.pickers
@@ -454,8 +456,9 @@ class DiscordDispatcher:
             self._allowed.clear()
             self._allowed.update(users)
             # The ``!sessions`` owner is the third copy of the roster and must
-            # move with it: an added second identity revokes the surface now.
-            self._session_resume.reconfigure(self._allowed)
+            # move with it: an added second identity, or a removed named owner,
+            # revokes the surface now.
+            self._session_resume.reconfigure(self._allowed, getattr(section, "owner_id", ""))
         threads = _coerce_snowflakes(getattr(section, "allowed_thread_ids", None))
         if threads is None:
             logger.warning(
@@ -480,6 +483,7 @@ class DiscordDispatcher:
         drain: bool = True,
         interpret_commands: bool = True,
         origin_tag: str = "",
+        resume_routing: bool = False,
         monitor_completion: MonitorCompletionHook | None = None,
         monitor_session_key: str | None = None,
         skill_trigger_text: str | None = None,
@@ -509,7 +513,9 @@ class DiscordDispatcher:
         them. An ``[OPTIONS:]`` press dispatches with commands off but a
         non-empty tag: the buttons were rendered on the bound session's own
         reply, so the choice belongs to that session even though its label must
-        not execute as a command.
+        not execute as a command. ``resume_routing`` asks for routing with
+        commands off and no tag: a person's own request whose text is data (a
+        message command's quoted message) belongs to the session they drive.
 
         ``origin_tag`` is the provenance stamp a pressed option button carried
         (see :func:`~kiro_crew.discord.renderer.session_provenance_tag`). When
@@ -539,10 +545,10 @@ class DiscordDispatcher:
         native_session_key = self._session_key(user_id, thread_id)
 
         async def _resolve_refused_route() -> RoutingDecision:
-            if not (interpret_commands or bool(origin_tag)):
+            if not (interpret_commands or bool(origin_tag) or resume_routing):
                 return RoutingDecision()
             async with self._routing_turn(channel_id):
-                return await self._session_resume.route(channel_id)
+                return await self._session_resume.route(channel_id, user_id)
 
         async def _refused_turn_restricted() -> bool:
             return await refused_resume_is_restricted(
@@ -647,10 +653,10 @@ class DiscordDispatcher:
         # believes they drive the resumed one; deciding here makes that structural.
         say = reply or self._channel_reply(channel_id)
         route = RoutingDecision()
-        wants_routing = interpret_commands or bool(origin_tag)
+        wants_routing = interpret_commands or bool(origin_tag) or resume_routing
         if wants_routing and cmd not in _DETACH_EXEMPT_COMMANDS:
             async with self._routing_turn(channel_id) as queued:
-                route = await self._session_resume.route(channel_id)
+                route = await self._session_resume.route(channel_id, user_id)
                 if route.refusal is not None:
                     # Settle only once the refusal landed AND nobody who predates it
                     # is still in governance or queued: otherwise that message could
@@ -937,9 +943,13 @@ class DiscordDispatcher:
             # Refused, audited and announced by apply_mode: running the message
             # with the mode dropped is the leak the modifier exists to prevent.
             return monitor_result
+        # The owner's alone: approval prompts and the auto-approve grants. Another
+        # allow-listed sender gets neither, so under `interactive` their tool calls
+        # are denied at once.
+        sender_is_owner = self._is_owner(user_id)
         decider = (
             DiscordApprovalDecider(session_key=session_key)
-            if self.approval_mode == APPROVAL_INTERACTIVE
+            if self.approval_mode == APPROVAL_INTERACTIVE and sender_is_owner
             else None
         )
         # Bound once for the factory and the intake below: a closure does not keep
@@ -1080,6 +1090,7 @@ class DiscordDispatcher:
                 skill_trigger_text=skill_trigger_text,
                 # Only an option press carries a tag; its label goes as written.
                 quick_prompts=not origin_tag,
+                honor_auto_approve=sender_is_owner,
             )
             if resumed_key is None and outcome.stop_reason is not None:
                 # The pick is what `!model` shows and a cold start re-applies, so
@@ -1096,6 +1107,10 @@ class DiscordDispatcher:
                     before=_pick_before,
                 )
         finally:
+            if monitor_completion is None:
+                # A turn's end is activity: the idle reset counts from here, not
+                # from when a long turn started.
+                self._conv.record_turn_end(scope_id, time.time())
             # Identity-checked: a later turn on this key may have published its own.
             if built and self._active_renderers.get(session_key) is built[0]:
                 self._active_renderers.pop(session_key)
@@ -1467,6 +1482,22 @@ class DiscordDispatcher:
     def _authorized(self, user_id: str) -> bool:
         # Deny-by-default (interactions bypass transport.receive, so re-check).
         return bool(user_id) and bool(self._allowed) and user_id in self._allowed
+
+    def _is_owner(self, user_id: str) -> bool:
+        """Whether *user_id* may answer approval prompts and use the owner's grants.
+
+        ``discord.owner_id`` when it is set, else the only id in
+        ``allowed_user_ids`` (:func:`is_channel_owner`), and always on the
+        allow-list. Read live, so a config change takes effect on the next message.
+        """
+        # Imported here so the facade's pinned name surface does not grow.
+        from kiro_crew.messaging.commands import is_channel_owner
+
+        return self._authorized(user_id) and is_channel_owner(
+            (user_id,),
+            owner=getattr(self._live_cfg().discord, "owner_id", ""),
+            allowed=self._allowed,
+        )
 
     def _render_config(self) -> tuple[bool, bool, bool]:
         """``(reactions_enabled, show_thinking, show_timing_footer)`` for the turn about to start.

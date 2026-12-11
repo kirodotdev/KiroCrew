@@ -58,12 +58,13 @@ vi.mock('../components/settings', async importOriginal => {
 })
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
 
 function wrap(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=transcript']}><Provider store={createTestStore()}><QueryClientProvider client={qc}>{ui}</QueryClientProvider></Provider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=transcript']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider>{ui}</UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
 }
 
 async function rowAfterLoad(persisted: unknown) {

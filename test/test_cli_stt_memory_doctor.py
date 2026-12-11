@@ -1001,6 +1001,88 @@ class TestDoctorEmbeddings:
         assert "Check network connectivity" in out
 
 
+class TestDoctorRefusedEmbeddingModel:
+    """The Vector Memory section says so when the loader refuses a present model file."""
+
+    REMEDY = "Replace the link with a plain copy"
+
+    @pytest.fixture
+    def models(self, tmp_path, _floor_monkeypatch):
+        import kiro_crew.cli_doctor as doc
+        import kiro_crew.embeddings as emb
+
+        _pin_default_config(_floor_monkeypatch)
+        _floor_monkeypatch.delenv("LLAMA_CPP_LIB_PATH", raising=False)
+        root = tmp_path / "models"
+        root.mkdir()
+        gguf = root / "model.gguf"
+        gguf.write_bytes(b"GGUF" + b"\0" * 2048)
+        _floor_monkeypatch.setattr(emb, "models_dir", lambda: root)
+        _floor_monkeypatch.setattr(doc, "default_model_path", lambda: gguf)
+        _floor_monkeypatch.setattr(doc, "model_file_present", lambda path=None: True)
+        _floor_monkeypatch.setattr(doc, "resolve_custom_model", lambda: None)
+        _floor_monkeypatch.setattr(doc, "_load_llama_class", lambda: object)
+        _floor_monkeypatch.setattr(emb, "ollama_backend_selected", lambda memory=None: False)
+        return gguf
+
+    @staticmethod
+    def _section(capsys):
+        from kiro_crew.doctor_checks import features
+
+        issues: list[str] = []
+        features._doctor_vector_memory(issues)
+        return capsys.readouterr().out, issues
+
+    @staticmethod
+    def _refuse(monkeypatch, message):
+        from kiro_crew import sandbox
+
+        def refuse(path, *, fd):
+            raise sandbox.SandboxCeilingUnsealable(message)
+
+        monkeypatch.setattr(sandbox, "require_unaliased_model_file", refuse)
+
+    def test_a_refused_model_file_is_a_row_with_the_reason_and_remedy(
+        self, models, capsys, _floor_monkeypatch
+    ):
+        self._refuse(_floor_monkeypatch, f"the verified model file has two names. {self.REMEDY}.")
+        out, issues = self._section(capsys)
+        assert "model load:  ❌ the loader refuses this model file" in out
+        assert (
+            f"Refusing to load the embedding model: the verified model file has two names. {self.REMEDY}."
+            in out
+        )
+        assert "meaning-based recall" in out
+        assert issues == ["embedding model refused"]
+
+    def test_a_second_hard_link_is_refused_in_the_row(self, models, capsys):
+        alias = models.with_name("alias.gguf")
+        try:
+            os.link(models, alias)
+        except OSError:
+            pytest.skip("hard links are not available here")
+        if os.stat(models).st_nlink < 2:
+            pytest.skip("this file system does not count hard links")
+        out, issues = self._section(capsys)
+        assert "model load:  ❌" in out
+        assert "embedding model refused" in issues
+
+    def test_a_lone_model_file_reports_no_refusal(self, models, capsys):
+        out, issues = self._section(capsys)
+        assert f"model:       ✅ {models}" in out
+        assert "model load:" not in out
+        assert "embedding model refused" not in issues
+
+    def test_a_server_backend_does_not_judge_the_file(self, models, capsys, _floor_monkeypatch):
+        import kiro_crew.embeddings as emb
+
+        self._refuse(_floor_monkeypatch, f"two names. {self.REMEDY}.")
+        _floor_monkeypatch.setattr(emb, "ollama_backend_selected", lambda memory=None: True)
+        out, issues = self._section(capsys)
+        assert "model load:" not in out
+        assert "embedding model refused" not in issues
+
+
 class TestModelUrlUnreachableCause:
     """The unreachable model url line leads with the cause and keeps url secrets off screen."""
 

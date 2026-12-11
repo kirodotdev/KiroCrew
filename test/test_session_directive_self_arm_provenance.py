@@ -43,6 +43,7 @@ _PRODUCER_FLAGS = {
     "producer_is_user_facing",
     "producer_is_self_wake",
     "producer_is_channel",
+    "producer_reply_optional",
     "producer_wake_loop_id",
     "producer_turn_actor",
 }

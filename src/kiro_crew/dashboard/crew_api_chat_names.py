@@ -1,0 +1,27 @@
+"""The public names of the Crew API chat list, in one place.
+
+``GET /v1/crew/chats`` lists the user's dashboard chats to an app as metadata
+(``crew_api_chats``, rows from ``crew_api_chat_rows``). Every name an app sees for it
+is defined here and imported where it is used, so renaming one is an edit to this
+file, the OpenAPI operation and the docs that quote it. Pure data: no import of
+another Kiro Crew module, so ``local_authorization`` can read the scope name.
+"""
+
+from __future__ import annotations
+
+from typing import Final
+
+#: The route's path.
+PATH: Final = "/v1/crew/chats"
+#: The OpenAPI ``operationId`` of the route's ``GET``.
+OPERATION_ID: Final = "get_v1_crew_chats"
+#: The scope a delegated credential needs to call it.
+SCOPE: Final = "chats:list"
+#: The OpenAPI schema of one row.
+SCHEMA: Final = "ChatSummary"
+#: Every row's ``object`` value.
+OBJECT: Final = "chat"
+#: What every chat ``id`` starts with.
+ID_PREFIX: Final = "chat_"
+#: The grant field that says whether rows carry titles.
+TITLES_FIELD: Final = "chat_titles"

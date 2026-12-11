@@ -45,10 +45,6 @@ _METHOD = "post_message"
 # ``<module path relative to the kiro_crew package>``: ``(direct calls, reason)``.
 # Keep rows sorted by path. A reason says why the module posts directly today.
 BASELINE: dict[str, tuple[int, str]] = {
-    "apps/builtins/ops_mission_control/backend/slack_out.py": (
-        1,
-        "incident detail note; the app screens and clips the text itself first",
-    ),
     "apps/slack_sdk.py": (
         1,
         "ctx.slack.post: an app's own text, which the app rendered, through the outbound"

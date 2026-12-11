@@ -2,6 +2,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * True when the error is an HTTP 429 (edge/proxy rate limit). When the
@@ -214,6 +215,28 @@ export function invalidateAcrossQueryClients(
   for (const client of recoverableQueryClients()) void client.invalidateQueries(filters)
 }
 
+/**
+ * After a sign-in recovers the session, refetch only the queries that failed and
+ * never held data: the ones the lapse broke.
+ *
+ * `status === 'error'` alone is not enough. React Query KEEPS the last
+ * successful `data` when a later refetch fails: measured against
+ * `@tanstack/query-core`, a query that succeeds and then fails a refetch reports
+ * `status: 'error'` with its `data` still defined and unchanged. Refetching one
+ * of those re-delivers data to whatever watches it, and `McpCustomServerModal`'s
+ * effect runs `setText(JSON.stringify(specQuery.data.spec, ...))` on every change
+ * of `specQuery.data` -- so an unsaved spec draft would be silently overwritten by
+ * the server's copy. A no-argument `invalidateQueries()` does that to every panel
+ * at once, which is the wider version of the same bug. `data === undefined`
+ * narrows it to queries that never carried a successful value, the only ones
+ * with nothing to overwrite a draft with.
+ */
+export function refetchQueriesThatNeverLoaded(): void {
+  invalidateAcrossQueryClients({
+    predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
+  })
+}
+
 type DefaultMemoryMode = 'persistent' | 'incognito' | 'temporary'
 type DashboardConfigMemoryMode = { default_memory_mode?: unknown }
 
@@ -225,6 +248,17 @@ const DEFAULT_MEMORY_MODES: ReadonlySet<DefaultMemoryMode> = new Set([
 let pendingDefaultMemoryMode: { token: symbol; value: DefaultMemoryMode } | undefined
 let defaultMemoryModeGeneration = 0
 let defaultMemoryModeWriteTail: Promise<void> = Promise.resolve()
+
+/** Test seam: no registered app client and no mode write in flight, as at load.
+ *  The generation moves on rather than back to 0, so a read an earlier test left
+ *  in flight still sees a change and retries. */
+function __resetQueryClientStateForTests(): void {
+  registeredClients.clear()
+  pendingDefaultMemoryMode = undefined
+  defaultMemoryModeGeneration += 1
+  defaultMemoryModeWriteTail = Promise.resolve()
+}
+registerModuleStateReset(__resetQueryClientStateForTests)
 
 function beginDefaultMemoryModeUpdate(value: DefaultMemoryMode): symbol {
   const token = Symbol('default-memory-mode-update')

@@ -259,7 +259,7 @@ describe('hasDeadSlotsInvalidation predicate', () => {
   })
 
   it('permits invalidations on the keys queries really are registered on', () => {
-    for (const key of ['chat-tags', 'tag-columns', 'session-grid-slots', 'slots']) {
+    for (const key of ['chat-tags', 'tag-columns', 'slots']) {
       expect(hasDeadSlotsInvalidation(`qc.invalidateQueries({ queryKey: ['${key}'] })`), key).toBe(false)
     }
   })

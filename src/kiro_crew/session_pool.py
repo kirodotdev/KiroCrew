@@ -570,8 +570,16 @@ class WarmSessionPool:
         """Bound, verify, and if necessary hard-kill a discarded provider."""
         client = getattr(provider, "_client", None) or getattr(provider, "client", None)
         pid = getattr(client, "_pid", None)
+        # A pooled process that is discarded unclaimed never ran a turn; its KAS
+        # session's record goes once the shutdown is confirmed. No session key maps
+        # it, so there is no resume to stop.
+        from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
+
+        unused_sid = never_prompted_session(provider)
         try:
             await asyncio.wait_for(provider.shutdown(), timeout=self._deps.get_discard_timeout())
+            if unused_sid:
+                await asyncio.to_thread(retire_never_prompted, provider, unused_sid)
         except asyncio.CancelledError:
             # Awaiting an offload here would immediately re-raise cancellation;
             # synchronous kill blocks the loop, so dispatch before propagating.

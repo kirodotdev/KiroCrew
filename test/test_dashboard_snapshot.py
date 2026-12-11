@@ -90,9 +90,7 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-# --------------------------------------------------------------------------- #
 # 1. Taking a picture
-# --------------------------------------------------------------------------- #
 
 
 def test_a_png_header_gives_its_size_and_anything_else_gives_none():
@@ -298,9 +296,7 @@ def test_the_read_cap_fits_the_runs_message_cap():
     assert dashboard_page_image.MAX_READ_CHARS * 12 < dashboard_verify._MAX_MESSAGE_BYTES * 0.6
 
 
-# --------------------------------------------------------------------------- #
 # 2. The page run, against a fake browser
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -947,9 +943,7 @@ def test_the_look_names_what_the_tabs_frame_builder_names():
     assert directives == dashboard_snapshot_look.TAILWIND_DIRECTIVES
 
 
-# --------------------------------------------------------------------------- #
 # 3. The route
-# --------------------------------------------------------------------------- #
 
 
 def _package(bound_to: str = f"crewmate:{SLUG}") -> dict[str, Any]:
@@ -1398,9 +1392,7 @@ def test_the_picture_directory_is_readable_by_the_crewmate(tmp_path):
     assert not is_sensitive_path(str(picture))
 
 
-# --------------------------------------------------------------------------- #
 # 4. The MCP tool
-# --------------------------------------------------------------------------- #
 
 
 def _gateway(monkeypatch, body: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:

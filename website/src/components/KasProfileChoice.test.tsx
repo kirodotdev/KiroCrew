@@ -60,7 +60,7 @@ async function startChoice(pick: (arn: string) => Promise<KasLoginPollResult>) {
       <p>the app</p>
     </KasLoginGate>,
   )
-  fireEvent.click(await screen.findByRole('button', { name: 'Continue with company SSO' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Company SSO — I have an …awsapps.com/start URL' }))
   fireEvent.change(await screen.findByLabelText('Company sign-in URL'), {
     target: { value: 'https://example-co.awsapps.com/start' },
   })

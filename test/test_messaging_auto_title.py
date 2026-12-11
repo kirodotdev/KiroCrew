@@ -313,18 +313,20 @@ class TestManualTitleWins:
 
     @pytest.mark.asyncio
     async def test_a_title_from_before_a_restart_is_not_overwritten(self, audits):
-        """The PERSISTED guard, which is the one that survives a restart.
+        """The PERSISTED guard, which is the one another process cannot get past.
 
         After a restart the claim tracker is empty, so the in-process guard above
-        is blind and the claim is taken again. The record itself still carries the
-        name, and ``update_metadata_if``'s guard refuses under the lock.
+        is blind and the claim is taken again. A name already on the record at the
+        pin spends no turn (``test_auto_title_named_record_no_turn.py``); this one
+        lands from another process while the turn streams, so only
+        ``update_metadata_if``'s guard, under the lock, can refuse it.
 
         Mutation: write with an unguarded ``set_title``/``update_metadata`` (or
-        ignore the returned ``applied``) — red, because a manual title made in an
-        earlier process is silently replaced, on the transcript AND on the
+        ignore the returned ``applied``) — red, because a manual title made in
+        another process is silently replaced, on the transcript AND on the
         channel.
         """
-        log = _Log({"title": "Quarterly review"})
+        log = _Log(becomes={"created_at": _Log.STAMP, "title": "Quarterly review"})
         renamed: list[str] = []
         assert auto_title.try_claim(_KEY) is True  # ← the restart: no memory of it
         title = await _call(
@@ -802,10 +804,13 @@ class TestDeletedDuringTheTurn:
         claim: releasing it spends another naming turn on a conversation that
         does not need one.
 
+        The name lands after the pin, so the turn runs and the write is refused.
+
         Mutation: release the claim unconditionally on refusal -- red.
         """
         assert auto_title.try_claim(_KEY) is True
-        log = _Log({"title": "Chosen by hand", "created_at": "2026-09-20T05:00:00.100000+00:00"})
+        stamp = "2026-09-20T05:00:00.100000+00:00"
+        log = _Log({"created_at": stamp}, becomes={"title": "Chosen by hand", "created_at": stamp})
         title = await _call(_Sessions(_title_provider()), log, _KEY, "u", "a", source="telegram")
         assert title == ""
         assert log.meta["title"] == "Chosen by hand"  # untouched
@@ -924,13 +929,32 @@ class TestTurn:
         seen: dict = {}
         real = auto_title.background_turn
 
-        def _spy(sessions, *, task, agent=None):
+        def _spy(sessions, *, task, **kwargs):
             seen["task"] = task
-            return real(sessions, task=task, agent=agent)
+            return real(sessions, task=task, **kwargs)
 
         monkeypatch.setattr(auto_title, "background_turn", _spy)
         await _call(_Sessions(_title_provider()), None, _KEY, "u", "a", source="telegram")
         assert seen["task"] == "telegram_auto_title"
+
+    @pytest.mark.asyncio
+    async def test_the_turn_ends_on_a_fresh_conversation(self, audits, monkeypatch):
+        """The title prompt is self-contained, so it must not ride the shared
+        background conversation: without the flag it resends that conversation's
+        earlier turns and leaves its own for the next caller.
+
+        Mutation: drop ``fresh_conversation=True`` -- red.
+        """
+        seen: dict = {}
+        real = auto_title.background_turn
+
+        def _spy(sessions, *, task, **kwargs):
+            seen.update(kwargs)
+            return real(sessions, task=task, **kwargs)
+
+        monkeypatch.setattr(auto_title, "background_turn", _spy)
+        await _call(_Sessions(_title_provider()), None, _KEY, "u", "a", source="telegram")
+        assert seen.get("fresh_conversation") is True
 
     @pytest.mark.asyncio
     async def test_the_prompt_is_bounded_on_both_sides(self, audits):
@@ -947,16 +971,18 @@ class TestTurn:
         assert "a" * (auto_title.TITLE_INPUT_CHARS + 1) not in prompt
 
     @pytest.mark.asyncio
-    async def test_a_skip_verdict_releases_the_claim(self, audits):
+    @pytest.mark.parametrize("verdict", ["SKIP", "“SKIP”"])
+    async def test_a_skip_verdict_releases_the_claim(self, audits, verdict):
         """Mutation: drop the ``release_claim`` on the SKIP branch — red.
 
         A conversation that was not nameable YET must be nameable at its next
-        exchange; keeping the claim leaves it on the fallback name forever.
+        exchange; keeping the claim leaves it on the fallback name forever. A
+        verdict in curly quotes is the same verdict, not a name.
         """
         auto_title.try_claim(_KEY)
         renamed: list[str] = []
         title = await _call(
-            _Sessions(_Provider([_ev(EVENT_TEXT_CHUNK, text="SKIP"), _ev(EVENT_COMPLETE)])),
+            _Sessions(_Provider([_ev(EVENT_TEXT_CHUNK, text=verdict), _ev(EVENT_COMPLETE)])),
             _Log(),
             _KEY,
             "hi",
@@ -1305,6 +1331,27 @@ class TestCleaning:
         """A CRLF reply stored ``Fix login bug"\\r``: the closing quote stayed
         because the ``\\r`` after it was not in the strip set. Mutation: drop
         ``\\r`` from the strip set -- red."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("“Fix login bug”", "Fix login bug"),
+            ("‘Fix login bug’", "Fix login bug"),
+            ("「デプロイ手順」", "デプロイ手順"),
+            ("『デプロイ手順』", "デプロイ手順"),
+            ("《部署网关》", "部署网关"),
+            ("部署网关。", "部署网关"),
+            ("部署网关．", "部署网关"),
+            ("“SKIP”", ""),
+            ("「SKIP」", ""),
+        ],
+    )
+    def test_curly_and_cjk_wrapping_is_trimmed_like_the_dashboard_title(self, raw, expected):
+        """A zh/ja reply wraps its name in curly or corner quotes and ends it
+        with a full-width stop; the channel title trims the same set the
+        dashboard title does, so the quotes are not stored and a quoted SKIP is
+        the verdict. Mutation: strip only ``"'. \\t\\r`` -- red on every row."""
         assert auto_title.clean_title(raw) == expected
 
     @pytest.mark.parametrize(

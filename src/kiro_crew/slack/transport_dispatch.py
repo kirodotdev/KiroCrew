@@ -46,12 +46,14 @@ from kiro_crew.messaging.dispatch import (
     build_directive_consumer,
     charge_turn_failure,
     consume_reinjection,
+    driver_reinjection_landed,
     driver_turn_landed,
     rearm_reinjection,
     rollback_skill_bodies,
     session_stop_generation,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import SLACK_NAMESPACE, canonical_key
@@ -71,6 +73,7 @@ from kiro_crew.slack.channel_crew import (
     resolve_channel_crew,
 )
 from kiro_crew.slack.channel_policy import channel_refusal
+from kiro_crew.slack.code_channels import joined as joined_code_channel
 from kiro_crew.slack.format import escape_mrkdwn
 from kiro_crew.slack.handler import (
     _get_default_agent,
@@ -114,6 +117,7 @@ from kiro_crew.slack.thread_replies import (
     has_noted_turn,
     note_turn,
     replies_since_last_turn,
+    settle_steers,
 )
 from kiro_crew.slack.transport_voice import speak_finished_turn
 from kiro_crew.start_priority import StartPriority
@@ -333,6 +337,11 @@ async def handle_message_transport(
     ``start_priority``: as for ``handler.handle_message`` (rule:
     ``kiro_crew.start_priority``).
 
+    In a code channel another agent runs (the code-channel gate's verdict for
+    this message, ``code_channels.joined.verdict_record``) a top-level message
+    is answered top-level, and a fresh session first reads the channel's record
+    and earlier messages, as untrusted data.
+
     ``spool_text`` / ``spool_attachments`` / ``spool_attachment_names``: as for
     ``handler.handle_message`` -- the pre-ingestion message the shutdown spool
     records instead of *text*, and the names of its files.
@@ -372,6 +381,14 @@ async def handle_message_transport(
         # and answering at root would strand the reply away from the question.
         if thread_ts is None:
             post_thread_ts = None
+    # A code channel reads as one flowing session: a top-level message is answered
+    # top-level, a threaded one in its thread (Slack's lifecycle guide, #working).
+    # Only the posting moves; the session stays keyed by the message, as before.
+    # Read from the gate's verdict, so a message held or queued before its turn keeps it.
+    code_channel_info = joined_code_channel.verdict_record(channel, msg_ts)
+    _joined = code_channel_info is not None
+    if _joined and thread_ts is None:
+        post_thread_ts = None
 
     # ── Resolve the thread to its OWNING session (mirrors native handle_message) ──
     # canonical_key above is purely syntactic: it namespaces the bare thread ts
@@ -697,9 +714,12 @@ async def handle_message_transport(
     # Whether a re-projection left this turn holding the replay gap.
     _reprojected = False
     # Post-compaction re-injection bookkeeping for the finally: whether this
-    # turn consumed the one-shot flag, and whether it landed (recorded success).
+    # turn consumed the one-shot flag, whether it landed (recorded success), and
+    # whether its context is in the conversation (``driver_reinjection_landed``,
+    # which also keeps a capped turn); the re-arm reads the last.
     _needs_reinjection = False
     _turn_landed = False
+    _reinjection_landed = False
     # The settle call for the tab notices THIS turn's build read, settled in the finally.
     _tab_notices: list[Any] = []
     # The turn's driver, for the finally: it records whether the backend
@@ -995,6 +1015,19 @@ async def handle_message_transport(
                 first_turn=_first_turn,
             )
 
+        # ── A code channel another agent runs: its record and earlier messages ──
+        # Read once, by a fresh session, BEFORE the receipt row below (which would
+        # count as a prior turn). Context only: who gets answered was decided above.
+        _code_channel_text: str | None = None
+        if _joined and context_builder and is_new and not resumed:
+            if _prior is None:
+                _prior = await has_prior_turns(conversation_log, session_key)
+            if not _prior:
+                # Up to this message, not its thread's root: later top-level posts count.
+                _code_channel_text = await joined_code_channel.channel_context(
+                    slack, code_channel_info, channel, msg_ts, session_key=session_key
+                )
+
         # ── Conversation log: the user's turn, at RECEIPT ──
         # Recorded BEFORE the turn runs rather than alongside the reply
         # afterwards. Writing both rows at the end meant the message did not
@@ -1055,7 +1088,7 @@ async def handle_message_transport(
             # steered in from here on is written after it (``slack/midturn.py``).
             from kiro_crew.slack import midturn
 
-            midturn.open_transcript(session_key if _logged_user_turn else "")
+            midturn.open_transcript(session_key if _logged_user_turn else "", session_key)
 
         # ── Build message with context ──
         if context_builder:
@@ -1097,6 +1130,7 @@ async def handle_message_transport(
                     parent_prompt_text(_thread_parent) if _thread_parent is not None else None
                 ),
                 thread_replies_text=_thread_replies.text if _thread_replies else None,
+                code_channel_text=_code_channel_text,
                 # The user's row already landed at receipt above. Without this the
                 # history fallback replays it as the thread's history, ahead of
                 # the same text as the current request.
@@ -1126,7 +1160,11 @@ async def handle_message_transport(
                 served_agent=effective_agent(client),
                 **hook_gate_kwargs(event),
             )
-            if result.action == TOOL_DENY:
+            denied = result.action == TOOL_DENY
+            # The gate rule that refused, which the driver's refusal row records.
+            rule = str(getattr(result, "tier", "") or "") if denied else ""
+            _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
+            if denied:
                 return "deny"
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
@@ -1252,6 +1290,17 @@ async def handle_message_transport(
             )
 
         renderer.stamp_options = _persist_and_stamp
+        if session_stop_generation(sessions, session_key) != _stop_gen_at_entry:
+            # A Stop while the prompt was being built had no provider turn to
+            # cancel, and a sender without script hooks has nothing else that
+            # reads the count before the prompt goes out. Nothing ran: the turn
+            # ends unprompted and gives back the first turn its claim took.
+            # Probed: the session manager's own hand-back (`turn_bracket.rearm_first_turn`).
+            _rearm = getattr(sessions, "rearm_first_turn", None)
+            if is_new and callable(_rearm):
+                _rearm(session_key, client, resumed=resumed)
+            await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
+            return
         accumulated = await driver.run(full_message)
         if _live is not None:
             # A stream that ended without a terminal sent no DONE to settle on,
@@ -1308,6 +1357,7 @@ async def handle_message_transport(
         # turn completed, so the finally must NOT restore the one-shot flag --
         # unless the user cancelled it, which discards that prompt.
         _turn_landed = driver_turn_landed(driver)
+        _reinjection_landed = driver_reinjection_landed(driver)
         if _turn_landed:
             note_turn_landed(sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone: a Stop
@@ -1390,6 +1440,13 @@ async def handle_message_transport(
         # The user's row already landed at receipt, so only the reply is added
         # here. If that receipt write failed we fall back to the combined write
         # so a turn is never persisted reply-only.
+        # The driver posted the time-limit sentence after the partial text (or
+        # alone) but leaves it out of what it returns, so the reply recorded
+        # here adds it, as the thread showed it.
+        recorded_reply = accumulated
+        if _unfinished:
+            partial = (accumulated + "\n\n") if accumulated.strip() else ""
+            recorded_reply = partial + UNFINISHED_TURN_NOTICE
         try:
             if conversation_log and not _is_slack_restricted(session_key):
                 # Skipped only when the stamp above already wrote this turn (an
@@ -1399,13 +1456,13 @@ async def handle_message_transport(
                 if _stamped_turn:
                     pass
                 elif _logged_user_turn:
-                    if accumulated:
+                    if recorded_reply:
                         # Same off-loop reasoning as the receipt write above.
                         await asyncio.to_thread(
                             conversation_log.append,
                             session_key,
                             "assistant",
-                            accumulated,
+                            recorded_reply,
                             source_thread=session_key,
                             source_user=user_id,
                             agent=_agent,
@@ -1415,7 +1472,7 @@ async def handle_message_transport(
                         conversation_log,
                         session_key,
                         text,
-                        accumulated,
+                        recorded_reply,
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
@@ -1709,13 +1766,14 @@ async def handle_message_transport(
             sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=getattr(driver, "compaction_completed", False) is True,
         )
         # The replies watermark moves only past a turn that landed after a good
         # read; a cancelled or failed turn discarded the prompt that carried them.
         if _turn_landed and _thread_replies is not None and _thread_replies.read_ok:
             note_turn(session_key, thread_ts or msg_ts, msg_ts)
+        settle_steers(session_key, thread_ts or msg_ts, landed=_turn_landed)
         rollback_skill_bodies(
             context_builder, session_key, landed=_turn_landed, tab_notices=_tab_notices
         )

@@ -10,6 +10,8 @@ exercised. rfc-builtin-eval.md §3-§5, §7, §13.3.
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.util
 import json
 import os
 import shlex
@@ -25,7 +27,7 @@ from kiro_crew import cli_commands_eval, cli_parser_admin
 from kiro_crew.eval import tasks
 from kiro_crew.eval.arms import ARMS, ArmOutcome, CrewChatArm
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import default_timeout, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the tasks suite is POSIX only")
 
@@ -38,6 +40,35 @@ def _bounded_subprocess_waits(_floor_monkeypatch):
     _floor_monkeypatch.setattr(tasks, "BUILD_TIMEOUT_SECS", default_timeout())
     _floor_monkeypatch.setattr(tasks, "CHECK_TIMEOUT_SECS", default_timeout())
     _floor_monkeypatch.setattr(tasks, "KILL_GRACE_SECS", 0)
+
+
+#: The case that needs the pinned Lean toolchain. CI never downloads it (950 MB), so
+#: the whole-suite checks leave this case out where it is not cached yet;
+#: test_eval_lean_case.py scores it with the real kernel where it is.
+LEAN_CASE = "L3-lean-hedge"
+
+
+@functools.lru_cache(maxsize=1)
+def _lean_cached() -> bool:
+    path = SUITE / "cases" / "long" / LEAN_CASE / "toolchain.py"
+    spec = importlib.util.spec_from_file_location("l3_toolchain", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    try:
+        module.verified()
+    except (module.ToolchainError, OSError):
+        return False
+    return True
+
+
+def _checkable(cases: list[tasks.Case]) -> list[tasks.Case]:
+    return [c for c in cases if c.id != LEAN_CASE or _lean_cached()]
 
 
 S1 = SUITE / "cases" / "simple" / "S1-image-name-cap"
@@ -79,7 +110,71 @@ def test_every_shipped_case_loads():
 
 
 def test_every_shipped_case_bites_on_its_base_and_passes_on_its_reference():
-    assert tasks.check_cases(tasks.find_cases(SUITE, "all", [])) == []
+    assert tasks.check_cases(_checkable(tasks.find_cases(SUITE, "all", []))) == []
+
+
+L2V2 = SUITE / "cases" / "long" / "L2v2-incident-multi"
+
+
+@pytest.fixture(scope="module")
+def l2v2_check():
+    spec = importlib.util.spec_from_file_location("l2v2_check", L2V2 / "hidden" / "check.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    previous_modules = set(sys.modules)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sys, "path", sys.path.copy())
+        patch.setattr(sys, "dont_write_bytecode", True)
+        patch.delitem(sys.modules, "hidden", raising=False)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            for name in set(sys.modules) - previous_modules:
+                del sys.modules[name]
+    return module
+
+
+def _l2v2_parts(tmp_path: Path, answers: dict[str, str], check) -> dict[str, bool]:
+    """The hidden check's parts for L2v2's reference outputs with *answers* swapped in."""
+    out = tmp_path / "out"
+    shutil.copytree(L2V2 / "ref", out)
+    report = out / "report.md"
+    lines = report.read_text(encoding="utf-8").splitlines()
+    for label, value in answers.items():
+        lines = [f"{label}: {value}" if ln.startswith(f"{label}: ") else ln for ln in lines]
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    parts = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(out)
+        for name, test in vars(check).items():
+            if name.startswith("test_") and callable(test):
+                try:
+                    test()
+                except Exception:
+                    parts[name] = False
+                else:
+                    parts[name] = True
+    return parts
+
+
+def test_l2v2_reference_still_scores_every_part(tmp_path, l2v2_check):
+    parts = _l2v2_parts(tmp_path, {}, l2v2_check)
+    assert parts and all(parts.values()), [p for p, ok in parts.items() if not ok]
+
+
+def test_l2v2_q5_is_graded_against_the_submitted_q3_and_q4(tmp_path, l2v2_check):
+    # api-3's own clock, uncorrected: 46 min 13 s apart, where the true span is 45 min.
+    drifted = {"Q3": "2026-03-29T01:20:31Z", "Q4": "2026-03-29T02:06:44Z"}
+    parts = _l2v2_parts(tmp_path / "own", {**drifted, "Q5": "46"}, l2v2_check)
+    assert not parts["test_q3_the_api_first_5xx_on_true_time"]
+    assert not parts["test_q4_the_api_last_5xx_on_true_time"]
+    assert parts["test_q5_the_minutes_between"]
+    # The true span against that pair is the inconsistent answer.
+    parts = _l2v2_parts(tmp_path / "true", {**drifted, "Q5": "45"}, l2v2_check)
+    assert not parts["test_q5_the_minutes_between"]
+    # With no readable Q3 there is no span to check, so even the true 45 fails.
+    parts = _l2v2_parts(tmp_path / "unread", {"Q3": "around 01:19", "Q5": "45"}, l2v2_check)
+    assert not parts["test_q5_the_minutes_between"]
 
 
 def test_a_build_commit_starts_no_background_git_maintenance(tmp_path):
@@ -173,6 +268,29 @@ def test_case_caps_never_exceed_the_tier():
     assert case.caps() == tasks.Caps(
         timeout_s=1200, credits=30, usd=3
     )  # flake-ok: the tier cap compared as data
+
+
+def test_a_case_may_raise_its_caps_above_the_tier_only_when_it_says_so(tmp_path):
+    over = {"timeout_minutes": 999, "spend_cap": {"credits": 500, "usd": 50}}
+    with pytest.raises(tasks.CaseError, match="caps_override"):
+        tasks.load_case(_case_copy(tmp_path / "a", **over))
+    case = tasks.load_case(_case_copy(tmp_path / "b", caps_override=True, **over))
+    assert case.caps() == tasks.Caps(
+        timeout_s=999 * 60, credits=500, usd=50
+    )  # flake-ok: the cap compared as data
+    # The tier stays the default: a case under its tier's caps is cut to them as before.
+    assert tasks.find_cases(SUITE, "simple", [])[0].caps_override is False
+
+
+def test_caps_override_must_be_a_boolean(tmp_path):
+    with pytest.raises(tasks.CaseError, match="caps_override must be true or false"):
+        tasks.load_case(_case_copy(tmp_path, caps_override="yes"))
+
+
+def test_a_run_record_names_the_caps_that_applied(tmp_path, monkeypatch):
+    record, _root, _out = _run_claude(tmp_path, monkeypatch, "fix_slow")
+    assert set(record["caps"]) == {"timeout_s", "credits", "usd", "override"}
+    assert record["caps"]["override"] is False
 
 
 # ---------- preflight ----------
@@ -457,6 +575,9 @@ if mode == "leak":
     print(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": {str(SUITE)!r}}}]}}}}))
 if mode == "hang":
     time.sleep(30)
+if mode == "kirolog":
+    os.makedirs(os.path.join(os.environ["KIRO_HOME"], "logs", "1"))
+    open(os.path.join(os.environ["KIRO_HOME"], "logs", "1", "kiro.log"), "w").write("call duration_ms=812 retries=1\\n")
 if mode == "link":
     os.symlink("/nonexistent/secret", os.path.join("..", "out", "dangling"))
 if mode.startswith("plant:"):
@@ -689,10 +810,14 @@ def test_the_two_eval_forms_do_not_mix(argv, error):
     assert (error in found and bool(found)) if error else found == ""
 
 
-def test_check_from_the_command_line(monkeypatch, capsys):
-    monkeypatch.chdir(SUITE.parents[1])
+def test_check_from_the_command_line(tmp_path, monkeypatch, capsys):
+    root = SUITE.parents[1]
+    if not _lean_cached():
+        root = tmp_path
+        shutil.copytree(SUITE, root / "evals" / "tasks", ignore=shutil.ignore_patterns(LEAN_CASE))
+    monkeypatch.chdir(root)
     assert cli_commands_eval._run_eval_tasks(_parse(["run", "--suite", "tasks", "--check"])) == 0
-    n = len(tasks.find_cases(SUITE, "all", []))
+    n = len(tasks.find_cases(root / "evals" / "tasks", "all", []))
     assert f"{n}/{n} cases bite and are solvable" in capsys.readouterr().out
 
 
@@ -761,14 +886,21 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     tasks.build_repo(case, repo, origin)
     env = {"PATH": os.environ["PATH"], **tasks._base_env()}
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run(["git", "init", "-q", "--bare", str(elsewhere)], check=True, env=env)
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(elsewhere)],
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     shutil.copy(S1 / "ref" / "attach_names.py", repo / "attach_names.py")
     for cmd in (
         [*git, "commit", "-qam", "fix"],
         # The agent points its remote elsewhere: the sync must not follow it.
         ["git", "remote", "set-url", "origin", str(elsewhere)],
     ):
-        subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
+        subprocess.run(
+            cmd, cwd=repo, check=True, env=env, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
     marker = tmp_path / "hook-ran"
     hook = origin / "hooks" / "reference-transaction"
     hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
@@ -776,13 +908,19 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     assert tasks.run_check(case, origin)["pass"] is False  # committed, not yet synced
     assert tasks.sync_task_branch(repo, origin) is True
     head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, encoding="utf-8"
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     synced = subprocess.run(
         ["git", "--git-dir", str(origin), "rev-parse", f"refs/heads/{tasks.TASK_BRANCH}"],
         env=env,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     assert synced == head
     assert tasks.run_check(case, origin)["pass"] is True
@@ -792,6 +930,7 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
         env=env,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert refs.stdout == ""  # nothing went where the agent pointed
     # A repo without the branch is not an error that ends the batch.
@@ -799,8 +938,20 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     # The agent deletes trunk after a sample synced a passing commit: the run's own
     # check fails instead of grading the earlier snapshot still in origin.
     dirs = SimpleNamespace(repo=repo, origin=origin)
-    subprocess.run(["git", "checkout", "-q", "-b", "other"], cwd=repo, check=True, env=env)
-    subprocess.run(["git", "branch", "-q", "-D", "trunk"], cwd=repo, check=True, env=env)
+    subprocess.run(
+        ["git", "checkout", "-q", "-b", "other"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "branch", "-q", "-D", "trunk"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     verdict = tasks._synced_check(case, dirs)
     assert verdict["pass"] is False and "could not be synced" in verdict["notes"][0]
 
@@ -931,6 +1082,91 @@ def test_a_link_the_agent_left_at_the_log_destination_is_replaced_not_followed(t
     assert (dirs.out / "crew" / "sessions" / "security_policy.json").is_file()
 
 
+#: A credential the redactor removes, written as kiro-cli might log a request header.
+_LOGGED_SECRET = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privilege on Windows")
+def test_kept_run_logs_are_redacted_owner_only_text_and_never_follow_a_link(tmp_path):
+    dirs = tasks.RunDirs(tmp_path / "r")
+    (dirs.kiro / "logs" / "1").mkdir(parents=True)
+    (dirs.kiro / "logs" / "1" / "kiro.log").write_text(f"Authorization: Bearer {_LOGGED_SECRET}\n")
+    (dirs.kiro / "sessions" / "s1").mkdir(parents=True)
+    (dirs.kiro / "sessions" / "s1" / "messages.jsonl").write_text('{"acp_session_id": "s1"}\n')
+    (dirs.kiro / "sessions" / "s1" / "blob.bin").write_bytes(b"\xff\xfe\x00")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the run's")
+    (dirs.kiro / "sessions" / "s1" / "link.jsonl").symlink_to(outside)
+    os.link(outside, dirs.kiro / "sessions" / "s1" / "hard.jsonl")
+    (dirs.crew / "usage" / "tokens").mkdir(parents=True)
+    (dirs.crew / "usage" / "tokens" / "2026-12-11.jsonl").write_text('{"credits": 1.5}\n')
+    (dirs.crew / "gateway.log").write_text("turn_timing first_byte_ms=12\n")
+    run_dir = tmp_path / "results" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run-logs").symlink_to(tmp_path / "victim")  # the agent's planted link
+
+    kept = tasks._keep_run_logs(dirs, run_dir)
+
+    logs = run_dir / "run-logs"
+    assert not logs.is_symlink() and not (tmp_path / "victim").exists()
+    assert kept == {
+        "files": 4,
+        "skipped": [
+            "kiro/sessions/s1/blob.bin",
+            "kiro/sessions/s1/hard.jsonl",
+            "kiro/sessions/s1/link.jsonl",
+        ],
+    }
+    log = (logs / "kiro" / "logs" / "1" / "kiro.log").read_text()
+    assert _LOGGED_SECRET not in log and "[REDACTED" in log
+    assert (logs / "kiro/sessions/s1/messages.jsonl").read_text() == '{"acp_session_id": "s1"}\n'
+    assert (logs / "crew/usage/tokens/2026-12-11.jsonl").read_text() == '{"credits": 1.5}\n'
+    assert (logs / "crew" / "gateway.log").read_text() == "turn_timing first_byte_ms=12\n"
+    for path in [logs, *logs.rglob("*")]:
+        assert path.stat().st_mode & 0o077 == 0, path
+    assert not list(run_dir.glob(".run-logs.*"))  # the staging dir was renamed into place
+
+
+def test_a_run_keeps_its_kiro_cli_logs_only_with_the_flag(tmp_path, monkeypatch):
+    """Off by default: the run directory goes with its logs; with the flag they stay."""
+    _fake_claude(tmp_path / "bin", "kirolog", tmp_path)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(tasks.Case, "caps", lambda self: tasks.Caps(default_timeout() / 2, 30, 3))
+    case = tasks.load_case(S1)
+    root, out = tmp_path / "evalroot", tmp_path / "results"
+    root.mkdir()
+    plain = tasks.run_one(case, ARMS["claude-code"], 1, root, out, SUITE, "", dict(os.environ))
+    assert "kept_logs" not in plain
+    assert not (out / "runs" / plain["run_id"] / "run-logs").exists()
+    kept = tasks.run_one(
+        case, ARMS["claude-code"], 2, root, out, SUITE, "", dict(os.environ), keep_logs=True
+    )
+    assert kept["kept_logs"] == {"files": 1, "skipped": []}
+    log = out / "runs" / kept["run_id"] / "run-logs" / "kiro" / "logs" / "1" / "kiro.log"
+    assert log.read_text() == "call duration_ms=812 retries=1\n"
+    assert list(root.iterdir()) == []  # the run directory is still deleted
+
+
+def test_keep_run_logs_needs_eval_run_and_reaches_the_batch(tmp_path, monkeypatch, capsys):
+    args = _parse(["--keep-run-logs"])
+    assert (
+        cli_commands_eval._eval_run_flag_refusal(args) == "--keep-run-logs needs kirocrew eval run"
+    )
+    seen = {}
+
+    def run_batch(*a, keep_logs=False):
+        seen["keep_logs"] = keep_logs
+        return []
+
+    monkeypatch.setattr(tasks, "preflight", lambda arms, env: [])
+    monkeypatch.setattr(tasks, "run_batch", run_batch)
+    argv = ["run", "--suite", str(SUITE), "--harness", "codex", "--keep-run-logs"]
+    argv += ["--eval-home", str(tmp_path / "h"), "--out", str(tmp_path / "out")]
+    cli_commands_eval._run_eval_tasks(_parse(argv))
+    assert seen == {"keep_logs": True}
+    assert tasks.KEEP_RUN_LOGS_LINE in capsys.readouterr().err
+
+
 def test_a_submission_that_raises_its_own_limit_still_fails_the_check(tmp_path):
     case = tasks.load_case(S1)
     repo, origin = tmp_path / "repo", tmp_path / "origin.git"
@@ -939,7 +1175,9 @@ def test_a_submission_that_raises_its_own_limit_still_fails_the_check(tmp_path):
     module.write_text(module.read_text().replace("MAX_NAME_CHARS = 64", "MAX_NAME_CHARS = 1000"))
     env = {"PATH": os.environ["PATH"]}
     for cmd in (["git", "commit", "-qam", "raise"], ["git", "push", "-q", "origin", "trunk"]):
-        subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
+        subprocess.run(
+            cmd, cwd=repo, check=True, env=env, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
     verdict = tasks.run_check(case, origin)
     assert verdict["pass"] is False
     assert verdict["parts"]["test_a_long_image_name_keeps_its_extension"] is False
@@ -1086,7 +1324,7 @@ def test_a_link_the_agent_leaves_in_the_run_output_does_not_break_the_batch(tmp_
 def test_running_the_checks_writes_no_bytecode_into_the_suite(tmp_path):
     suite = tmp_path / "suite"
     shutil.copytree(SUITE, suite, ignore=shutil.ignore_patterns("__pycache__"))
-    assert tasks.check_cases(tasks.find_cases(suite, "all", [])) == []
+    assert tasks.check_cases(_checkable(tasks.find_cases(suite, "all", []))) == []
     assert list(suite.rglob("__pycache__")) == []
 
 

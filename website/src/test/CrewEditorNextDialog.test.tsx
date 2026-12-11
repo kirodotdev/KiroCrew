@@ -80,6 +80,10 @@ const mockApi = vi.hoisted(() => ({
   memoryProjects: vi.fn(),
   saveMemoryPreferences: vi.fn(),
   saveMemoryProjects: vi.fn(),
+  // The Soul section: the Bots roster gives the slug, then the Soul read/write.
+  members: vi.fn(),
+  memberSoul: vi.fn(),
+  saveMemberSoul: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
 const sendErrorToChat = vi.hoisted(() => vi.fn((_prompt: string, _opts?: unknown) => true))
@@ -217,6 +221,9 @@ beforeEach(() => {
   mockApi.createWorkspace.mockResolvedValue({ name: 'staging' })
   mockApi.memoryPreferences.mockResolvedValue({ content: '' })
   mockApi.memoryProjects.mockResolvedValue({ content: '' })
+  mockApi.members.mockResolvedValue({ members: [{ name: 'oncall', slug: 'oncall-x1' }] })
+  mockApi.memberSoul.mockResolvedValue({ soul: '', voice: false, max_chars: 4000 })
+  mockApi.saveMemberSoul.mockResolvedValue({ ok: true })
   // Reset, not clear: clearAllMocks keeps a queued ...Once refusal, so a test that
   // stops before its preview or Save consumes it would hand it to the next test.
   mockCaps.get.mockReset()
@@ -332,6 +339,7 @@ describe('CrewEditorNextDialog — section rail', () => {
 
     for (const [key, pane] of [
       ['general', null],
+      ['soul', 'next-pane-soul'],
       ['builtFrom', 'next-pane-builtFrom'],
       ['approvals', 'next-pane-approvals'],
       ['schedules', 'next-pane-schedules'],
@@ -1328,6 +1336,19 @@ describe('CrewEditorNextDialog — General edits, footer, danger', () => {
     )
   })
 
+  it('shows the stored description under About on General and saves a changed one', async () => {
+    mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, description: 'Watches the queue.' }] })
+    const dialog = await openNew()
+    const input = within(dialog).getByRole('textbox', { name: 'About' })
+    await waitFor(() => expect(input).toHaveValue('Watches the queue.'))
+    fireEvent.change(input, { target: { value: 'Watches the on-call queue and files what it finds.' } })
+    expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeEnabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', expect.objectContaining({ description: 'Watches the on-call queue and files what it finds.' })),
+    )
+  })
+
   it('clears the stored session colour and saves the empty value', async () => {
     mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, session_color: '#ef4444' }] })
     const dialog = await openNew()
@@ -1466,7 +1487,7 @@ describe('CrewEditorNextDialog — Memory', () => {
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
     expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent(
-      'This member’s configured memory store belongs to another member. It cannot be used here. Inspect the cause on the gateway: kirocrew doctor',
+      'This bot’s configured memory store belongs to another bot. It cannot be used here. To see why, run kirocrew doctor on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.',
     )
     expect(within(dialog).queryByTestId('next-memory-tab-memories')).toBeNull()
     expect(within(dialog).queryByTestId('next-memory-profile')).toBeNull()
@@ -1480,7 +1501,7 @@ describe('CrewEditorNextDialog — Memory', () => {
     // Another session re-owns the store; the editor's config read refetches.
     mockApi.kirocrewConfig.mockResolvedValue({ memory_stores: { default: {}, 'oncall-mem': { memory_version: 2, owner_member: 'someone-else' } } })
     await act(async () => { await lastQc!.refetchQueries({ queryKey: ['kirocrewConfig'] }) })
-    expect(await within(dialog).findByText(/belongs to another member/)).toBeInTheDocument()
+    expect(await within(dialog).findByText(/belongs to another bot/)).toBeInTheDocument()
     const kept = within(dialog).getByRole('textbox', { name: 'Preferences' })
     expect(kept).toHaveValue('typed but not saved')
     expect(kept).toBeDisabled()
@@ -1516,5 +1537,48 @@ describe('CrewEditorNextDialog — save, chat hand-off, and sharing collisions',
       const text = screen.getByTestId('ctl-colliding').textContent ?? ''
       expect(text.split(',').filter(Boolean).sort()).toEqual(['pager', 'relay'])
     })
+  })
+})
+
+describe('CrewEditorNextDialog — Soul', () => {
+  it("reads the Bot's own Soul by its roster slug and saves text and voice", async () => {
+    mockApi.memberSoul.mockResolvedValue({ soul: 'Calm and dry.', voice: false, max_chars: 4000 })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-soul'))
+    const text = await within(dialog).findByTestId('next-soul-text')
+    await waitFor(() => expect(text).toHaveValue('Calm and dry.'))
+    expect(mockApi.memberSoul).toHaveBeenCalledWith('oncall-x1', 'oncall')
+    const voice = within(dialog).getByRole('switch', { name: i18nT('crewEditorNext.soul_voice_label') })
+    expect(voice).toHaveAttribute('aria-checked', 'false')
+    fireEvent.change(text, { target: { value: 'Warm and playful.' } })
+    fireEvent.click(voice)
+    // An unsaved Soul draft blocks leaving the section, like a memory draft.
+    expect(within(dialog).getByTestId('next-rail-general')).toBeDisabled()
+    fireEvent.click(within(dialog).getByTestId('next-soul-save'))
+    await waitFor(() => expect(mockApi.saveMemberSoul).toHaveBeenCalledWith('oncall-x1', 'oncall', 'Warm and playful.', true))
+  })
+
+  it('counts an emoji as one code point at the Soul limit', async () => {
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-soul'))
+    const text = await within(dialog).findByTestId('next-soul-text')
+    await waitFor(() => expect(text).not.toBeDisabled())
+    fireEvent.change(text, { target: { value: 'a'.repeat(3999) + '😀' } })
+    expect(within(dialog).getByTestId('next-soul-count')).toHaveTextContent(i18nT('crewEditorNext.soul_count', { used: 4000, max: 4000 }))
+    expect(within(dialog).getByTestId('next-soul-save')).not.toBeDisabled()
+    fireEvent.change(text, { target: { value: 'a'.repeat(4000) + '😀' } })
+    expect(within(dialog).getByTestId('next-soul-save')).toBeDisabled()
+  })
+
+  it('starts a Bot with no Soul yet with its voice switch on', async () => {
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-soul'))
+    const text = await within(dialog).findByTestId('next-soul-text')
+    await waitFor(() => expect(text).not.toBeDisabled())
+    fireEvent.change(text, { target: { value: 'Brief.' } })
+    const voice = within(dialog).getByRole('switch', { name: i18nT('crewEditorNext.soul_voice_label') })
+    expect(voice).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(within(dialog).getByTestId('next-soul-save'))
+    await waitFor(() => expect(mockApi.saveMemberSoul).toHaveBeenCalledWith('oncall-x1', 'oncall', 'Brief.', true))
   })
 })

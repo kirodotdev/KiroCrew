@@ -65,7 +65,6 @@ MAX_SESSION_TREE_CHECKPOINT_BYTES: Final[int] = 32 * 1024 * 1024
 #: why this is a bump rather than a key read additively: a file written before
 #: adoptions existed would load as "no session has ever been adopted", which looks
 #: exactly like the truth and is wrong.
-#: 6 replaced the scan caches (``scans``, ``spawn_scans``) with per-unit ``marks``.
 CHECKPOINT_VERSION: Final[int] = 6
 
 

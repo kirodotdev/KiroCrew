@@ -27,9 +27,7 @@ from kiro_crew.workflows.context import (
 )
 from kiro_crew.workflows.validate import SAFE_BUILTINS
 
-# --------------------------------------------------------------------------- #
 # A4 — Budget hard ceiling
-# --------------------------------------------------------------------------- #
 
 
 def test_budget_unbounded_when_total_none() -> None:
@@ -79,9 +77,7 @@ def test_budget_satisfies_frozen_protocol() -> None:
     assert isinstance(Budget(total=10), wf.Budget)
 
 
-# --------------------------------------------------------------------------- #
 # B6 — agent-count cap
-# --------------------------------------------------------------------------- #
 
 
 def test_agent_counter_allows_up_to_limit() -> None:
@@ -104,9 +100,7 @@ def test_agent_counter_default_limit() -> None:
     assert AgentCounter().limit == DEFAULT_MAX_AGENTS_PER_RUN
 
 
-# --------------------------------------------------------------------------- #
 # B3 (runtime) + B7 — restricted namespace
-# --------------------------------------------------------------------------- #
 
 
 def test_safe_globals_only_exposes_ctx_and_safe_builtins() -> None:

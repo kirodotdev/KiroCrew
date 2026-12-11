@@ -244,21 +244,31 @@ async def _record_recall_outcome(
 
     Only the delivered facts' memory keys and the session's tag, never the query or
     any row text, and only while a memory stage is on. An incognito or temporary
-    session writes nothing.
+    session writes no line and stamps the store instead
+    (:func:`~kiro_crew.injection_receipts.stamp_unreceipted`).
     """
     from kiro_crew import injection_receipts
     from kiro_crew import memory_shadow_trace as trace
 
     try:
-        ids = trace.recall_ids(payload, lessons)
+        ids, lesson_count, fact_ranks = trace.recall_ranks(payload, lessons)
         if not ids or not trace.observing():
             return
         mode = await resolve_session_memory_mode(state, session)
         if not injection_receipts.records_session(mode):
+            # No outcome line names what this recall delivered, so Dreaming must
+            # not read the store's lessons as unused.
+            await asyncio.to_thread(injection_receipts.stamp_unreceipted, store)
             return
         injection_receipts.schedule_write(
             injection_receipts.build_outcome_line(
-                injection_receipts.RECALL, session_key=session, store=store, ids=ids
+                injection_receipts.RECALL,
+                session_key=session,
+                store=store,
+                ids=ids,
+                # The lessons lead; the report ranks the lesson and fact blocks apart.
+                lessons=lesson_count,
+                fact_ranks=fact_ranks,
             )
         )
     except Exception:  # noqa: BLE001 -- an observation must never fail the recall
@@ -326,6 +336,30 @@ async def _commit_and_record_recall(session: str, pending: list, payload: dict) 
 def _filters_refused() -> web.Response:
     """The refusal of a recall filter on any mode but ``auto``."""
     return _error("kind, since, until and as_of apply to mode=auto only.", "invalid_memory_query")
+
+
+async def _stamp_mode_recall(
+    request: web.Request, name: str, session: str, response: web.Response
+) -> None:
+    """Stamp *name* for Dreaming after an agent's recall in a mode other than auto; never raises.
+
+    A lesson reaches a model by exactly two exits: the prompt build (which stamps or
+    receipts it in ``turn_message``) and a ``memory_recall`` result. Auto mode writes
+    its outcome line in :func:`_record_recall_outcome`; every other mode writes none,
+    so its answer stamps the store instead and ``retire_unused`` holds the store's
+    lessons rather than read them as unused. Only an agent's own recall counts, as on
+    the auto path, and only an answer that was delivered (status 200).
+    """
+    if not (session and request.get("internal_auth") is True and "store" not in request.query):
+        return
+    if response.status != 200:
+        return
+    try:
+        from kiro_crew import injection_receipts
+
+        await asyncio.to_thread(injection_receipts.stamp_unreceipted, name)
+    except Exception:  # noqa: BLE001 -- an observation must never fail the recall
+        logger.debug("mode recall not stamped", exc_info=True)
 
 
 async def _answer_tool_mode(
@@ -401,7 +435,11 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                 return refusal
         key = request.headers.get("X-Session-Key", "")
         refusal = await _recognize_session(
-            state, key, "memory.recall", blocks_persisted_mode=_is_temporary_transcript
+            state,
+            key,
+            "memory.recall",
+            blocks_persisted_mode=_is_temporary_transcript,
+            memory_route=True,
         )
         if refusal is not None:
             return refusal
@@ -443,8 +481,13 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                 return _filters_refused()
             from .memory_recall_open_route import open_response
 
-            return await open_response(request, state, name, vector_memory_for_store)
-        return await _answer_tool_mode(state, name, session, mode, query, filtered)
+            answer = await open_response(request, state, name, vector_memory_for_store)
+        else:
+            answer = await _answer_tool_mode(state, name, session, mode, query, filtered)
+        # A lesson reaches a model only through the prompt build or a memory_recall
+        # result; this is the one stamp for every mode but auto, so a new mode cannot skip it.
+        await _stamp_mode_recall(request, name, session, answer)
+        return answer
     if memory_route.replaces:
         # Every candidate comes from the provider; Crew's stores are not opened.
         project = requesting_slot_project(state, session)
@@ -513,30 +556,46 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         # open, so a recall with neither pays nothing for it.
         from kiro_crew import injection_receipts, memory_graph_activity
         from kiro_crew import memory_shadow_trace as trace
-        from kiro_crew import memory_usage
+        from kiro_crew import memory_usage, recall_pool_v2
 
         tracing = bool(session) and tier is not None and trace.observing()
         watched = tier is not None and memory_graph_activity.owner_watching(state)
-        filter_kwargs: dict[str, Any] = {} if filters is None else {"filters": filters}
         with (
             (
                 injection_receipts.collect() if tracing or watched else contextlib.nullcontext({})
             ) as sink,
             memory_usage.collect() as uses,
         ):
-            result = (
-                await run_in_embed_pool(
-                    tier.recall,
+            result = {}
+            if tier is not None:
+                recall_kwargs: dict[str, Any] = {
+                    "cap": 3000,
+                    "project_dir": str(project) if project else None,
+                    "conversation_id": session,
+                }
+                filter_kwargs: dict[str, Any] = {} if filters is None else {"filters": filters}
+                # A child attempt holds its decision apart: it may finish after the
+                # gateway answered instead, and only the answer returned is committed.
+                attempt_pending: list = []
+                # A V2 member store's recall runs in a recall-pool child when one is
+                # warm (`recall_pool_v2`); every other recall runs here.
+                result = await recall_pool_v2.answer(
+                    tier,
+                    name,
                     query,
-                    cap=3000,
-                    project_dir=str(project) if project else None,
-                    keep=_memory_recall_keep(state, session, query, decision_pending, name),
-                    conversation_id=session,
-                    **filter_kwargs,
+                    filters=filters,
+                    keep=_memory_recall_keep(state, session, query, attempt_pending, name),
+                    run_here=functools.partial(
+                        run_in_embed_pool,
+                        tier.recall,
+                        query,
+                        keep=_memory_recall_keep(state, session, query, decision_pending, name),
+                        **recall_kwargs,
+                        **filter_kwargs,
+                    ),
+                    on_accept=functools.partial(decision_pending.extend, attempt_pending),
+                    **recall_kwargs,
                 )
-                if tier is not None
-                else {}
-            )
         recalled_lessons = list(
             (sink.get(injection_receipts.RECALLED_LESSONS) or {}).get("ids") or ()
         )
@@ -699,6 +758,7 @@ def _seed_items(
 
 _UNAVAILABLE_REASONS = {
     "source_forgotten": "Forgotten since it was selected.",
+    "source_changed": "Changed since it was reviewed, so it was not copied.",
     "kind_mismatch": "The selected kind does not match this memory.",
     "metadata_unreadable": "Its validity window could not be read, so it was not copied.",
     "receipt_unreadable": "The copy could not be confirmed for undo, so it was not kept.",
@@ -734,11 +794,16 @@ def _copied_metadata(tier: Any, kind: str, identity: str) -> tuple[dict[str, str
     return kept, str(meta.get("status") or "active")
 
 
-def read_copy_source(source_tier: Any, kind: str, identity: str) -> dict[str, Any]:
+def read_copy_source(
+    source_tier: Any, kind: str, identity: str, revision: str | None = None
+) -> dict[str, Any]:
     """One source row a copy reads, with its metadata, in one source snapshot.
 
     Returns ``{"row", "metadata"}`` for a row that can be copied, else
-    ``{"unavailable": code}``. Reads only, with no target transaction open.
+    ``{"unavailable": code}``. With *revision* (the record a person reviewed, as
+    ``memory_edit`` fingerprints it), a row that changed since is not copied
+    (``source_changed``), checked in the same snapshot the copied row is read in.
+    Reads only, with no target transaction open.
     """
     from kiro_crew import memory_edit as edit
 
@@ -755,6 +820,10 @@ def read_copy_source(source_tier: Any, kind: str, identity: str) -> dict[str, An
             )
             if row is None:
                 return {"unavailable": "source_forgotten"}
+            if revision is not None:
+                current = list(edit._rows(source_tier, edit._query({}), [(kind, identity)]))
+                if not current or current[0]["revision"] != revision:
+                    return {"unavailable": "source_changed"}
             metadata, status = _copied_metadata(source_tier, kind, identity)
     except sqlite3.DatabaseError as exc:
         from kiro_crew.memory_copy_job import retryable

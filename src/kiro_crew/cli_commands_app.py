@@ -491,15 +491,18 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
     least every ``_TIMER_POLL_SECS``, picking up externally-added jobs by
     design. ``register_app_crons_with_service`` applies the same trust gate and
     command/script vetting as the gateway paths and is idempotent (jobs already
-    present by name are skipped). Returns the newly registered job names.
+    present by name are skipped). Returns the newly registered job names; each
+    entry it refused is printed to stderr with its reason, as a gateway enable's
+    warnings are.
     """
     svc = CronService(base_dir=config_dir())
     svc._load()
+    refused: list[str] = []
     try:
         # register_app_crons_with_service is async (routes through the async
         # CronSDK mutators). The CLI is a loop-less process, so drive it with a
         # one-shot event loop. No scheduler is running here, so nothing is armed.
-        registered = asyncio.run(register_app_crons_with_service(app_name, svc))
+        registered = asyncio.run(register_app_crons_with_service(app_name, svc, refused))
         sel().log_api_access(
             caller="cli",
             operation="app_crons_register",
@@ -517,6 +520,8 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
         raise
     if registered:
         print(f"  registered {len(registered)} cron job(s) with scheduler")
+    for line in refused:
+        print(f"⚠️  {safe_terminal_line(line)}", file=sys.stderr)
     return registered
 
 
@@ -874,15 +879,43 @@ def _handle_app(args: argparse.Namespace) -> None:
         if not apps:
             print("No apps installed.")
             return
-        print(f"{'NAME':<25} {'VERSION':<10} {'STATUS':<10} {'DISPLAY NAME'}")
+        from kiro_crew import sandbox_launch_mark
+        from kiro_crew.apps.permissions_waiting_note import has_permissions_waiting
+        from kiro_crew.sandbox_unavailable import agent_confinement_evidence
+
+        # The agent sandbox hides the owner's approvals, so every declared entry
+        # would read as waiting there: the column says it cannot tell instead.
+        masked = (
+            sandbox_launch_mark.launched_in_sandbox() or agent_confinement_evidence() is not None
+        )
+        print(f"{'NAME':<25} {'VERSION':<10} {'STATUS':<10} {'PERMISSIONS':<12} {'DISPLAY NAME'}")
+        cell = {True: "waiting", False: "-", None: "?"}
+        seen: set[bool | None] = set()
         for app in apps:
             status = "enabled" if app.get("enabled") else "disabled"
+            waiting = None if masked else has_permissions_waiting(str(app["name"]))
+            seen.add(waiting)
             # Every cell prints the same way, on one line, so a stored value
             # holding a newline or control character cannot break the table.
             print(
                 f"{safe_terminal_line(str(app['name'])):<25} "
                 f"{safe_terminal_line(str(app.get('version', '?'))):<10} "
-                f"{status:<10} {safe_terminal_line(str(app.get('displayName', '')))}"
+                f"{status:<10} {cell[waiting]:<12} "
+                f"{safe_terminal_line(str(app.get('displayName', '')))}"
+            )
+        # On stderr, so stdout stays one row per app for a script reading it.
+        if True in seen:
+            print(
+                "\nApps marked waiting have permissions that stay off until you review "
+                "and approve them on the app's page in the dashboard.",
+                file=sys.stderr,
+            )
+        if None in seen:
+            print(
+                "\nApps marked ? could not be checked from this shell (an agent's "
+                "sandbox hides the owner's approvals, or the read failed); the "
+                "dashboard's Library marks each app with permissions waiting.",
+                file=sys.stderr,
             )
 
     elif action == "enable":

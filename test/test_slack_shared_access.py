@@ -1583,7 +1583,10 @@ async def test_a_shared_users_kill_now_keeps_the_threads_queue(
 
     await _confirmed_friend()
     stop_turn = AsyncMock(return_value="hard")
-    orch = SimpleNamespace(slack=SimpleNamespace(), sessions=SimpleNamespace(stop_turn=stop_turn))
+    sessions = SimpleNamespace(
+        stop_turn=stop_turn, detach_queue=lambda _key: (), restore_queue=lambda _key, _q: None
+    )
+    orch = SimpleNamespace(slack=SimpleNamespace(), sessions=sessions)
     _floor_monkeypatch.setattr(interactions, "_orch", orch)
     _floor_monkeypatch.setattr(interactions, "sel", lambda: MagicMock())
     payload = {

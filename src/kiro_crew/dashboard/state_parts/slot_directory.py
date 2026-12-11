@@ -392,12 +392,15 @@ def native_subagent_snapshots(
                 "task": str(info.get("task") or ""),
                 "agent": str(info.get("agent") or ""),
             }
-            # The label and model a card's frames carry, when it has them.
-            base.update({key: str(info[key]) for key in ("label", "model") if info.get(key)})
+            # The label and model a card's frames carry, when it has them. The replayed
+            # frame is built from fixed fields plus ``frame_extras``, so they go there too.
+            shown = {key: str(info[key]) for key in ("label", "model") if info.get(key)}
+            base.update(shown)
+            extras: dict[str, object] = dict(shown)
             # A KAS engine sub-agent's card (``dashboard.engine_subagent_cards``) stays
             # marked: what its replayed frame carries beyond every native card's.
             if info.get("engine"):
-                extras: dict[str, object] = {"engine": True}
+                extras["engine"] = True
                 # The turn the card belongs to, so the page groups one turn's cards.
                 if info.get("engine_turn"):
                     extras["engine_turn"] = str(info["engine_turn"])
@@ -405,6 +408,14 @@ def native_subagent_snapshots(
                 # otherwise lacks, so the batch's duration reads the same after a reload.
                 if isinstance(info.get("started"), (int, float)):
                     extras["started"] = float(info["started"])
+                # A running card's tool count and newest call id, the two fields a
+                # managed run's snapshot sends, so a reconnect keeps the card's count.
+                if not info.get("done"):
+                    if isinstance(info.get("tool_count"), int):
+                        extras["tool_count"] = info["tool_count"]
+                    if info.get("last_tool_call_id"):
+                        extras["last_tool_call_id"] = str(info["last_tool_call_id"])
+            if extras:
                 base["frame_extras"] = extras
             if info.get("done"):
                 done_at = float(info.get("done_at") or 0.0)
@@ -537,8 +548,18 @@ def resolve_slot(self: DashboardState, name: str) -> _ChatSlot | None:
     return _registry_for(self).resolve_slot(self, name, _CHAT_N_RE.fullmatch)
 
 
-def link_slack(self: DashboardState, slot_name: str, thread_ts: str, channel_id: str) -> None:
+def link_slack(
+    self: DashboardState,
+    slot_name: str,
+    thread_ts: str,
+    channel_id: str,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Update a slot's Slack link state and persist to SessionStore.
+
+    *owner_dm_mark* is the gateway's owner-DM mark for this link, which only
+    ``dashboard.chat_slack.link_slot_to_slack`` mints; it is stored in the same write.
 
     Raises ``AnchorHandoffRefused``, changing nothing, when *thread_ts* is a
     Slack code channel's anchor owned by another slot: see
@@ -560,7 +581,12 @@ def link_slack(self: DashboardState, slot_name: str, thread_ts: str, channel_id:
     # write, matching the same guarantee ``SessionMap.set_slack_link``
     # already gives its own eviction-and-claim.
     with self.sessions.batched_save() if self.sessions else contextlib.nullcontext():
-        self._link_slack_persisted(slot, slot_name, thread_ts, channel_id)
+        if owner_dm_mark:
+            self._link_slack_persisted(
+                slot, slot_name, thread_ts, channel_id, owner_dm_mark=owner_dm_mark
+            )
+        else:
+            self._link_slack_persisted(slot, slot_name, thread_ts, channel_id)
     self.push_slots_update()
 
 
@@ -680,7 +706,13 @@ async def alink_slack(
 
 
 def _link_slack_persisted(
-    self: DashboardState, slot: Any, slot_name: str, thread_ts: str, channel_id: str
+    self: DashboardState,
+    slot: Any,
+    slot_name: str,
+    thread_ts: str,
+    channel_id: str,
+    *,
+    owner_dm_mark: str = "",
 ) -> None:
     """The link handoff itself: in-memory indexes plus both persisted writes.
 
@@ -718,7 +750,12 @@ def _link_slack_persisted(
     if self.sessions:
         from kiro_crew.dashboard.chat_utils import effective_session_key
 
-        self.sessions.set_slack_link(effective_session_key(slot), thread_ts, channel_id)
+        if owner_dm_mark:
+            self.sessions.set_slack_link(
+                effective_session_key(slot), thread_ts, channel_id, owner_dm_mark=owner_dm_mark
+            )
+        else:
+            self.sessions.set_slack_link(effective_session_key(slot), thread_ts, channel_id)
 
 
 def get_or_create_slot(

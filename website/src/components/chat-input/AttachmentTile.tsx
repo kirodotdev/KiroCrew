@@ -88,10 +88,26 @@ export function FileTile({ name, label, meta, glyph, progress, corner, tileRef, 
   'data-testid'?: string
   'data-dir-chip'?: string
 }) {
+  return (
+    <div ref={tileRef} role="group" data-attach-tile="" {...group} className={`${FILE_TILE_BOX} max-w-[45vw]`}>
+      <FileTileFace name={name} label={label} meta={meta} glyph={glyph} />
+      {progress != null && <TileProgressBar progress={progress} />}
+      {corner}
+    </div>
+  )
+}
+
+/** The box of a non-image tile. A sent message's attachment card uses it too,
+ *  so a file looks the same before and after send. */
+export const FILE_TILE_BOX = `${TILE_BOX} w-[168px] flex items-center gap-2.5 px-3 text-[12px] text-text`
+
+/** What a non-image tile shows: the type glyph, the name and the muted second
+ *  line. Shared with the sent message's attachment card. */
+export function FileTileFace({ name, label, meta, glyph }: { name: string; label: string; meta?: ReactNode; glyph?: ReactNode }) {
   const { Icon, tone } = fileTypeIcon(name)
   const type = meta ?? fileTypeLabel(name)
   return (
-    <div ref={tileRef} role="group" data-attach-tile="" {...group} className={`${TILE_BOX} w-[168px] max-w-[45vw] flex items-center gap-2.5 px-3 text-[12px] text-text`}>
+    <>
       <span className={`grid place-items-center size-10 shrink-0 rounded-md bg-bg-hover ${glyph ? 'text-muted' : tone}`}>
         {glyph ?? <Icon size={18} aria-hidden="true" />}
       </span>
@@ -99,9 +115,7 @@ export function FileTile({ name, label, meta, glyph, progress, corner, tileRef, 
         <TileLabel label={label} />
         {type ? <span className="text-[11px] leading-4 text-muted truncate">{type}</span> : null}
       </span>
-      {progress != null && <TileProgressBar progress={progress} />}
-      {corner}
-    </div>
+    </>
   )
 }
 

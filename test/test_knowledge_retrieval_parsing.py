@@ -16,7 +16,7 @@ import pytest
 from knowledge_helpers import store_fixture  # noqa: F401
 
 from kiro_crew.knowledge.chunker import HeadingAwareChunker
-from kiro_crew.knowledge.extractor import EntityExtractor
+from kiro_crew.knowledge.extractor import EntityExtractor, extraction_failed
 from kiro_crew.knowledge.readers import FileReader
 from kiro_crew.knowledge.retrieval import ANY_EMBEDDING_SPACE, HybridRetriever, _bytes_to_floats
 
@@ -167,6 +167,7 @@ class TestEntityExtractorExtended:
             "relations": [],
             "category": "document",
             "summary": "",
+            "extraction_failed": True,
         }
 
     def test_parse_response_prose_wrapped(self):
@@ -184,6 +185,7 @@ class TestEntityExtractorExtended:
             "relations": [],
             "category": "document",
             "summary": "",
+            "extraction_failed": True,
         }
 
     def test_parse_response_stray_brace_in_prose(self):
@@ -199,8 +201,8 @@ class TestEntityExtractorExtended:
         assert result["category"] == "runbook"
         assert result["summary"] == "ok"
 
-    def test_parse_response_non_dict_reply_is_empty(self):
-        # A top-level array reply must yield the empty result, not leak an
+    def test_parse_response_non_dict_reply_is_failed(self):
+        # A top-level array reply must yield the failed result, not leak an
         # AttributeError out of _validate (which nuked a whole extract_batch
         # under the old direct json.loads path).
         ext = EntityExtractor()
@@ -212,6 +214,7 @@ class TestEntityExtractorExtended:
             "relations": [],
             "category": "document",
             "summary": "",
+            "extraction_failed": True,
         }
 
     def test_parse_response_two_different_payloads_refuse_the_guess(self):
@@ -226,7 +229,43 @@ class TestEntityExtractorExtended:
             "relations": [],
             "category": "document",
             "summary": "",
+            "extraction_failed": True,
         }
+
+    def test_a_failed_call_is_marked_and_a_chunk_never_sent_is_not(self):
+        import asyncio
+
+        class Pool:
+            def __init__(self, replies=None, raises=False):
+                self.replies, self.raises = replies, raises
+
+            async def send(self, prompt, timeout=60.0, **_kw):
+                return self.replies[0]
+
+            async def send_batch(self, prompts, timeout=60.0, **_kw):
+                if self.raises:
+                    raise RuntimeError("fail")
+                return list(self.replies)
+
+        good = '{"title": "t", "entities": [], "summary": "s"}'
+        run = asyncio.get_event_loop().run_until_complete
+        # A batch: a good reply, an empty one (the pool's failed send), prose.
+        out = run(
+            EntityExtractor(pool=Pool([good, "", "no json here"])).extract_batch(
+                ["a", "b", "   ", "c"]
+            )
+        )
+        assert [extraction_failed(r) for r in out] == [False, True, False, True]
+        # The whole batch raises: every chunk it sent is failed, the blank one is not.
+        out = run(EntityExtractor(pool=Pool(raises=True)).extract_batch(["a", " ", "b"]))
+        assert [extraction_failed(r) for r in out] == [True, False, True]
+        # The single-chunk path: an empty reply is failed, a good one is not.
+        assert extraction_failed(run(EntityExtractor(pool=Pool([""])).extract("a")))
+        assert not extraction_failed(run(EntityExtractor(pool=Pool([good])).extract("a")))
+        # Never sent: no pool, or a blank chunk.
+        assert not extraction_failed(run(EntityExtractor().extract("a")))
+        assert not any(map(extraction_failed, run(EntityExtractor().extract_batch(["a"]))))
+        assert not extraction_failed(run(EntityExtractor(pool=Pool([""])).extract("  ")))
 
     def test_validate_partial_data(self):
         ext = EntityExtractor()

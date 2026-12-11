@@ -63,6 +63,17 @@ def test_each_problem_is_one_line_naming_file_and_field(
     assert out == "Checked 1 agent spec(s): 4 problem(s).\n"
 
 
+def test_a_string_excluded_tools_is_still_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The readers read a string ``excludedTools`` as a list, but the file still holds
+    the wrong shape, so validate reports it as written."""
+    path = _write(tmp_path, "narrow", {"tools": ["*"], "excludedTools": "@kirocrew-core"})
+    out, err = _fails(capsys, str(path))
+    assert err.splitlines() == [f"{path}: excludedTools: must be a list of strings"]
+    assert out == "Checked 1 agent spec(s): 1 problem(s).\n"
+
+
 def test_a_grant_every_tool_spec_and_a_whole_server_ref_are_clean(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -218,7 +229,8 @@ def test_a_file_is_read_through_the_agent_spec_readers_gate(
     path = _write(tmp_path, "linked", {})
     seen: list[tuple[Path, str, str]] = []
 
-    def refuse(target: Path, *, operation: str, source: str) -> None:
+    def refuse(target: Path, *, operation: str, source: str, as_written: bool = False) -> None:
+        assert as_written
         seen.append((target, operation, source))
         raise agent_discovery.SensitiveAgentSpecPathError(f"{target} resolves to a sensitive path")
 

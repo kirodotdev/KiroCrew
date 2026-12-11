@@ -329,7 +329,7 @@ class TestBlockAdjudicationContract:
             # own, since the regex's `security` requires a trailing `token`.
             assert (
                 '"$SECURITY_RE|\\bsecurity\\b|residual/'
-                '|harness-parity|no-test-side-effects"' in fence
+                '|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound"' in fence
             ), lane
             assert 'grep -qEi "$SECURITY_RE" "$f"' not in script, lane
             # ...and the gate refuses to clear at all when anything was fenced,

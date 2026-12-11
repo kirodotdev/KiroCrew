@@ -233,9 +233,7 @@ def facade_fixture() -> ModuleType:
     return load_skill_script("pr_status_owners_facade", SCRIPT)
 
 
-# --------------------------------------------------------------------------
 # Patch reach: a replaced name is the facade's own and read by no owner
-# --------------------------------------------------------------------------
 
 _PATCH_CALLS = frozenset({"setattr", "delattr", "object"})
 _IMPORTED_MODULE = re.compile(r"^[ \t]*(?:from[ \t]+(\w+)[ \t]+import|import[ \t]+(\w+))", re.M)
@@ -469,9 +467,7 @@ def test_a_replaced_runner_reaches_the_rollup_read_the_facade_keeps(facade):
     assert calls and rows == [] and notice == facade.ROLLUP_UNAVAILABLE_NOTICE
 
 
-# --------------------------------------------------------------------------
 # Surface: the one file's names, re-exports that are the owner's objects
-# --------------------------------------------------------------------------
 
 
 def test_every_name_the_one_file_script_bound_is_still_bound_on_the_facade(facade):
@@ -551,9 +547,7 @@ def test_one_load_holds_one_review_contract(facade):
     assert facade.REVIEWED_STAMP_RE is contract.REVIEWED_STAMP_RE
 
 
-# --------------------------------------------------------------------------
 # Loading: standard library only, named after the facade, never registered
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("stem", sorted(OWNERS))

@@ -105,9 +105,16 @@ class WeixinRenderer(Renderer):
         self._started = True
         self._typing_task = asyncio.create_task(self._hold_typing())
 
+    def localize_notice(self, notice: str) -> str:
+        return empty_turn_notice_zh(notice)
+
     async def on_text_chunk(self, text: str) -> None:
         self._materialize_chip()
         self._buf.append(text)
+
+    async def retract_text(self) -> None:
+        # Nothing is sent before ``on_done`` (iLink cannot edit), so nothing was shown.
+        self._buf.clear()
 
     async def on_steer_consumed(self, summary: str = "") -> None:
         """Record that kiro-cli folded a mid-turn steer, for an in-answer receipt.

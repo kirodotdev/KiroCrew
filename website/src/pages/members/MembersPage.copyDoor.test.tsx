@@ -114,3 +114,21 @@ describe('MembersPage — Make a copy door', () => {
     expect(screen.queryByTestId('crew-profile-copy')).toBeNull()
   })
 })
+
+describe('MembersPage — the Profile card face edits the avatar', () => {
+  it('makes the face the owner’s door to the avatar builder', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+    await openProfileTab()
+    const door = await screen.findByTestId('crew-profile-face-edit')
+    expect(door).toHaveAccessibleName('Edit avatar')
+    expect(within(door).getByTestId('crew-profile-face')).toBeInTheDocument()
+  })
+
+  it('leaves a teammate the face as a picture', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    await openProfileTab()
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-copy')).toBeNull())
+    expect(screen.queryByTestId('crew-profile-face-edit')).toBeNull()
+    expect(screen.getByTestId('crew-profile-face')).toBeInTheDocument()
+  })
+})

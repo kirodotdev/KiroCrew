@@ -429,9 +429,7 @@ def test_the_initializing_refusal_names_the_facade() -> None:
     assert isinstance(error, RuntimeError) and error.code == "workflow_initializing"
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

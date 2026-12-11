@@ -2,6 +2,7 @@ import { DRAFT_MAX_ENTRIES, DRAFT_TTL_MS } from '../utils/draftConstants'
 import { createSlotDraftStore } from '../utils/slotDraftStore'
 
 import { hostTextDigest, type HostSendProof, type SendTail } from './embedSendTails'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const STORE_KEY = 'mc-embed-send-tails'
 // Far below the text stores' 2 MB: they share one ~5 MB origin quota, and a tail holds only notice text.
@@ -120,3 +121,4 @@ export function writeEmbedSendTails(app: string, slot: string, tails: SendTail[]
 export function __resetForTests(): void {
   store.__resetForTests?.()
 }
+registerModuleStateReset(__resetForTests)

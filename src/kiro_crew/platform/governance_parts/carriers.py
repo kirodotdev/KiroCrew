@@ -773,6 +773,12 @@ class GovernanceCeiling:
     # ``agent.mcp_registry_mode`` says. A profile cannot carry this key. Read through
     # ``registry_mode_set_by_policy`` above.
     mcp_registry_mode: bool = False
+    # Policy-only fleet skill allowances (top-level ``skill_budgets``), in characters:
+    # the startup skill index and a trusted project's ``always: true`` bodies. 0 =
+    # unset, so the host's own ``skills.*`` config decides. A profile cannot carry
+    # this key. Read through ``context_assembly.budget.skill_allowances``.
+    skill_index_budget_chars: int = 0
+    skill_project_always_budget_chars: int = 0
     # Which precedence tier produced this ceiling (one of the ``TIER_*`` names, or
     # "" for a ceiling parsed outside the loader).  Its one consumer is the tier
     # audit in ``compose_tier_ladder``, which names authority and subordinate in the
@@ -841,6 +847,10 @@ class Profile:
     #: Defaults to ``()`` so every existing constructor and ``replace()`` call keeps
     #: working unchanged.
     unknown_scopes: Tuple[str, ...] = ()
+    #: Why the profile store substituted this profile for an unusable file of the
+    #: same name; "" for a profile loaded as written. A denial reports it in place
+    #: of the substitute's own rule, whose empty allow-set reads as a missing entry.
+    fallback_reason: str = ""
 
     def get(self, scope: str) -> Optional[object]:
         return self.controls.get(scope)

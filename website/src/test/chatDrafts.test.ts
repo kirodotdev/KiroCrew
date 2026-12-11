@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { DRAFTS_KEY, DRAFT_MAX_ENTRIES, DRAFT_TTL_MS, loadDrafts, mergeIntoDraft, mergeRecoveredDraft, mergeReplyIntoDraft, saveDrafts, setDraft, appendTypedText, typedDuringCreate, chatPageShouldConsumeHandoff, __resetForTests } from '../utils/chatDrafts'
+import { DRAFTS_KEY, DRAFT_MAX_ENTRIES, DRAFT_TTL_MS, loadDrafts, mergeIntoDraft, mergeRecoveredDraft, mergeReplyIntoDraft, saveDrafts, setDraft, appendTypedText, trimTrailingNewlines, typedDuringCreate, chatPageShouldConsumeHandoff, __resetForTests } from '../utils/chatDrafts'
 import { DRAFT_MAX_STORE_BYTES } from '../utils/draftConstants'
 
 describe('chatDrafts', () => {
@@ -312,6 +312,29 @@ describe('draft merges keep the draft verbatim except for the newlines they repl
     // CRLF drafts must not leave their `\r` behind as a stray character.
     expect(mergeIntoDraft('kept\r\n', 'P')).toBe('kept\n\nP')
     expect(mergeIntoDraft('kept\r\n\r\n', 'P')).toBe('kept\n\nP')
+  })
+
+  it('cuts exactly what the trailing-newline regex cut, for every short draft', () => {
+    // The regex the scan stands in for, kept here as the oracle. Every string of
+    // up to 6 characters over these 6 is checked, so any mix of CRLF, lone CR,
+    // spaces, tabs and non-ASCII whitespace around text gives the same result.
+    const oracle = (s: string) => s.replace(/(?:\r?\n[^\S\n]*)+$/, '')
+    const alphabet = ['a', ' ', '\t', '\r', '\n', '\u00a0']
+    let drafts = ['']
+    for (let len = 1; len <= 6; len++) {
+      drafts = drafts.flatMap(d => alphabet.map(c => d + c))
+      for (const d of drafts) {
+        if (trimTrailingNewlines(d) !== oracle(d)) expect(JSON.stringify(trimTrailingNewlines(d))).toBe(JSON.stringify(oracle(d)))
+      }
+    }
+  })
+
+  it('merges a draft with a long CRLF run before more text without backtracking', () => {
+    // A pasted Windows text with blank lines in the middle. The equivalent regex
+    // doubles its work per CRLF here, so it never finishes on this draft.
+    const draft = 'a' + '\r\n'.repeat(100_000) + 'x'
+    expect(mergeIntoDraft(draft, 'P')).toBe(draft + '\n\nP')
+    expect(trimTrailingNewlines(draft + '\r\n  \r\n')).toBe(draft)
   })
 
   it('appends the recovered payload below whatever was typed while it was in flight', () => {

@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 FDS_PER_BACKEND = 3
 
 #: Working estimate of one MCP backend's resident set. Used ONLY to derive an
-#: automatic process ceiling from available memory; a charged backend's
+#: automatic process ceiling from the gateway's memory; a charged backend's
 #: ``rss_mb`` is a reservation against ``max_rss_mb``, never a measurement.
 DEFAULT_BACKEND_RSS_MB = 150
 
@@ -106,15 +106,17 @@ def resolve_limits(
     max_procs: int,
     max_rss_mb: int,
     max_fds: int,
-    available_mb: Optional[float],
+    memory_mb: Optional[float],
     max_backends: int,
 ) -> HostBudgetLimits:
     """Turn configured ceilings into effective ones, deriving ``0`` = auto.
 
-    ``available_mb`` is the host's available memory as sampled by the caller
-    (the gateway process's ``resource_status`` probe, passed on the daemon's
-    argv); ``None`` means the probe was unavailable and the memory-derived
-    dimensions fall back to their floors. ``max_backends`` is the resident pool
+    ``memory_mb`` is the memory the gateway may use, as read by the caller
+    (``GatewayManager._host_memory_mb``: host total RAM clamped to a container
+    memory limit, passed on the daemon's argv). It is a size of the machine,
+    not a free-memory sample, so the ceiling is the same on every start.
+    ``None`` means it could not be read and the memory-derived dimensions fall
+    back to their floors. ``max_backends`` is the resident pool
     ceiling: the automatic process ceiling is never below it, so the budget
     cannot refuse a spawn the pool would have admitted on a host with room.
 
@@ -125,8 +127,8 @@ def resolve_limits(
     """
     procs = max_procs
     if procs == 0:
-        if available_mb is not None and available_mb > 0:
-            procs = int(available_mb // DEFAULT_BACKEND_RSS_MB)
+        if memory_mb is not None and memory_mb > 0:
+            procs = int(memory_mb // DEFAULT_BACKEND_RSS_MB)
         procs = max(procs, _AUTO_PROCS_FLOOR, max_backends)
     fds = max_fds
     if fds == 0:

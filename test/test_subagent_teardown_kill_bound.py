@@ -18,7 +18,6 @@ from subagent_continuable_helpers import _mock_sessions as _completing_sessions
 from subagent_force_stop_audit_helpers import (
     _REFUSAL,
     _START_ID,
-    _audit,
     _hanging_reset,
     _kill_path_stubs,
     _mock_ctx_builder,
@@ -65,6 +64,27 @@ def _answering_run(on_done: Any) -> SubagentManager:
         on_event=AsyncMock(),
         is_yolo=lambda: True,
     )
+
+
+async def _drain_report_tasks(manager: SubagentManager) -> None:
+    """Wait for every task the manager holds, including ones a finishing kill adds."""
+    while manager._report_tasks:
+        await await_until(
+            asyncio.gather(*manager._report_tasks, return_exceptions=True),
+            what="the kill and the report tasks finishing",
+        )
+
+
+def _kill_rows(mock_sel: MagicMock) -> list[dict[str, Any]]:
+    """The ``run_finally_force_kill`` audit rows in order: the bound's, then the late kill's."""
+    rows = [
+        call.kwargs
+        for call in mock_sel().log_tool_invocation.call_args_list
+        if call.kwargs.get("tool_name") == "run_finally_force_kill"
+    ]
+    assert len(rows) == 2, f"expected the bound's row and the late kill's, saw {rows}"
+    assert "late" not in rows[0]["metadata"] and rows[1]["metadata"].get("late") is True
+    return rows
 
 
 def test_the_teardowns_kill_bound_fits_inside_the_reports_grace() -> None:
@@ -173,6 +193,7 @@ class TestAFinishedAnswerOutlivesASlowTeardown:
             patch("kiro_crew.subagent.Stats"),
             patch("kiro_crew.subagent.sel") as mock_sel,
             patch("kiro_crew.subagent.mark_delivered") as delivered,
+            patch("kiro_crew.subagent.clear_leaked_process"),
             patch("kiro_crew.subagent._RESET_TIMEOUT", 0.05),
             patch("kiro_crew.subagent._TEARDOWN_REPORT_GRACE", 10.0),
             patch("kiro_crew.subagent._TEARDOWN_KILL_TIMEOUT", 0.05),
@@ -192,10 +213,7 @@ class TestAFinishedAnswerOutlivesASlowTeardown:
                 await async_wait_until(lambda: seen, describe=lambda: f"error={info.error!r}")
             finally:
                 kill_released.set()
-            await await_until(
-                asyncio.gather(*manager._report_tasks, return_exceptions=True),
-                what="the report tasks finishing",
-            )
+            await _drain_report_tasks(manager)
 
         assert len(seen) == 1, f"the parent received {len(seen)} completions"
         error_at_delivery, report = seen[0]
@@ -203,12 +221,12 @@ class TestAFinishedAnswerOutlivesASlowTeardown:
         assert report.status == "completed"
         assert _ANSWER in report.detail
         assert info.outcome == "completed"
-        assert info._leaked_process is True
         delivered.assert_called_once()
         assert delivered.call_args.kwargs["leaked_process"] is True
-        row = _audit(mock_sel, "run_finally_force_kill")
-        assert row["outcome"] == "failed"
-        assert row["error"] == "the kill had not decided 0s after the reset; not confirmed"
+        bound_row, late_row = _kill_rows(mock_sel)
+        assert bound_row["outcome"] == "failed"
+        assert bound_row["error"] == "the kill had not decided 0s after the reset; not confirmed"
+        assert late_row["outcome"] == "sigkill"
 
     @pytest.mark.asyncio
     async def test_the_kill_bound_ends_the_wait_not_the_kill(self) -> None:
@@ -238,6 +256,7 @@ class TestAFinishedAnswerOutlivesASlowTeardown:
             patch("kiro_crew.subagent.Stats"),
             patch("kiro_crew.subagent.sel") as mock_sel,
             patch("kiro_crew.subagent.mark_delivered"),
+            patch("kiro_crew.subagent.clear_leaked_process") as cleared,
             patch("kiro_crew.subagent._RESET_TIMEOUT", 0.05),
             patch("kiro_crew.subagent._TEARDOWN_REPORT_GRACE", 10.0),
             patch("kiro_crew.subagent._TEARDOWN_KILL_TIMEOUT", 0.05),
@@ -262,17 +281,68 @@ class TestAFinishedAnswerOutlivesASlowTeardown:
                 group_kill.assert_not_called()  # the hop is still held
             finally:
                 hop_returns.set()
-            await await_until(
-                asyncio.gather(*manager._report_tasks, return_exceptions=True),
-                what="the kill and the report tasks finishing",
-            )
+            await _drain_report_tasks(manager)
 
         killed = sorted(call.args[0] for call in group_kill.call_args_list)
         assert killed == [9919, 9929], f"the kill reached {killed} of the two processes"
         assert seen == [""] and info.outcome == "completed"  # published clean
+        bound_row, late_row = _kill_rows(mock_sel)
+        assert bound_row["error"] == "the kill had not decided 0s after the reset; not confirmed"
+        # The kill ended both processes after its bound: the audit says so, and the
+        # leak flag goes, in memory and on the delivered tombstone.
+        assert late_row["outcome"] == "sigkill" and late_row["error"] == ""
+        assert late_row["metadata"] == {"subagent_id": info.id, "late": True}
+        assert info._leaked_process is False
+        cleared.assert_called_once_with(info.id)
+
+    @pytest.mark.asyncio
+    async def test_a_kill_that_fails_after_its_bound_keeps_the_process_for_the_next_start(
+        self,
+    ) -> None:
+        """A kill that fails past its bound writes its own failed row and keeps the leak flag."""
+        seen: list[Any] = []
+        manager = _answering_run(lambda info: seen.append(info.error))
+        _hanging_reset(manager)
+        children, alive, start_id, sweep = _kill_path_stubs()
+        hop_returns = asyncio.Event()
+        real_signal = process_identity._signal_retained_group
+
+        async def _slow_hop(*args: Any, **kwargs: Any) -> Any:
+            await await_until(hop_returns, what="the test releasing the slow hop")
+            return await real_signal(*args, **kwargs)
+
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel") as mock_sel,
+            patch("kiro_crew.subagent.mark_delivered"),
+            patch("kiro_crew.subagent.clear_leaked_process") as cleared,
+            patch("kiro_crew.subagent._RESET_TIMEOUT", 0.05),
+            patch("kiro_crew.subagent._TEARDOWN_REPORT_GRACE", 10.0),
+            patch("kiro_crew.subagent._TEARDOWN_KILL_TIMEOUT", 0.05),
+            children,
+            alive,
+            start_id,
+            sweep,
+            patch("kiro_crew.process_identity._signal_retained_group", _slow_hop),
+            patch("kiro_crew.platform_compat.kill_process_group", MagicMock(side_effect=_REFUSAL)),
+        ):
+            info = manager.spawn("answer, then hang in the reset and fail the late kill", keep=True)
+            assert info is not None and not info.error
+            run_task = manager._tasks[info.id]
+            _session_with_pid(manager, f"subagent:{info.id}", 9921)
+            try:
+                await await_until(run_task, what="the run's teardown deciding")
+                await async_wait_until(lambda: seen, describe=lambda: f"error={info.error!r}")
+            finally:
+                hop_returns.set()
+            await _drain_report_tasks(manager)
+
+        bound_row, late_row = _kill_rows(mock_sel)
+        assert bound_row["outcome"] == "failed"
+        assert late_row["outcome"] == "failed"
+        assert "kill_process_group: refusing" in late_row["error"]
         assert info._leaked_process is True
-        row = _audit(mock_sel, "run_finally_force_kill")
-        assert row["error"] == "the kill had not decided 0s after the reset; not confirmed"
+        cleared.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_finished_answer_whose_reset_ended_the_process_is_delivered_clean(

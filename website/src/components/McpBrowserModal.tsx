@@ -364,7 +364,7 @@ export default function McpBrowserModal({ open, onClose, askAgent = true }: Prop
                             {server.display_provider}
                           </span>
                           {server.deprecated && (
-                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-subtle text-[var(--warn)] font-medium">
+                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-subtle text-warn-text font-medium">
                               {i18nT('components.mcpBrowserModal.deprecated')}
                             </span>
                           )}
@@ -475,7 +475,7 @@ function InstallStatus({
         {i18nT('components.mcpBrowserModal.installed')}
       </span>
     ) : (
-      <span className="flex items-center gap-1 text-xs text-warn" role="status">
+      <span className="flex items-center gap-1 text-xs text-warn-text" role="status">
         <Check size={iconSize} aria-hidden="true" />
         {i18nT('components.mcpBrowserModal.installed_disabled')}
       </span>
@@ -562,7 +562,7 @@ function ServerDetailPanel({
             {server.display_provider}
           </span>
           {server.deprecated && (
-            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-subtle text-[var(--warn)] font-medium">
+            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-warn-subtle text-warn-text font-medium">
               {i18nT('components.mcpBrowserModal.deprecated')}
             </span>
           )}
@@ -592,7 +592,7 @@ function ServerDetailPanel({
 
       {phase?.step === 'done' && phase.specNotRewritten && <AgentSpecNotRewrittenNotice className="mb-3" askAgent={askAgent} />}
       {phase?.step === 'done' && !phase.enabled && (
-        <div className="mb-3 p-2 rounded bg-warn-subtle border border-warn/30 text-xs text-[var(--warn)]" data-testid="installed-disabled-note">
+        <div className="mb-3 p-2 rounded bg-warn-subtle border border-warn/30 text-xs text-warn-text" data-testid="installed-disabled-note">
           {i18nT('components.mcpBrowserModal.installed_disabled_review_the_entry_in_the_serve')}
           {phase.requiredEnv.length > 0 ? ', set its environment variables,' : ''} {i18nT('components.mcpBrowserModal.and_enable_it_there_to_start_using_it')}
         </div>
@@ -649,7 +649,7 @@ function ServerDetailPanel({
           {/* Env vars the user must fill in after install. */}
           {requiredEnv.length > 0 && (
             <div className="mb-3 p-2.5 rounded-md border border-warn/30 bg-warn-subtle" data-testid="required-env">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--warn)] mb-1">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-warn-text mb-1">
                 <KeyRound size={12} aria-hidden="true" />
                 {i18nT('components.mcpBrowserModal.requires_environment_variables')}
               </div>

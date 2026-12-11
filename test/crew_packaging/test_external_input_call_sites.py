@@ -48,9 +48,7 @@ import collections
 
 from .test_producer import builder_trees, called_name
 
-# ---------------------------------------------------------------------------
 # what counts as touching the filesystem
-# ---------------------------------------------------------------------------
 
 # ``Path`` methods. Each one either performs a syscall or resolves a path, so
 # each one can fail on operator- or author-supplied input.
@@ -283,9 +281,7 @@ def _unconverted() -> dict[str, dict[str, int]]:
     return {scope: dict(counter) for scope, counter in found.items()}
 
 
-# ---------------------------------------------------------------------------
 # the inventory
-# ---------------------------------------------------------------------------
 
 # Every filesystem call in the builder whose failure has no decision point, with
 # the verdict for the function that holds it. A verdict opens with a category:
@@ -429,9 +425,7 @@ REPORT_WRITES: dict[tuple[str, str], str] = {
 }
 
 
-# ---------------------------------------------------------------------------
 # the gate
-# ---------------------------------------------------------------------------
 
 
 def test_the_walk_finds_the_calls_it_is_meant_to_find() -> None:

@@ -232,7 +232,10 @@ def _intersect_ceilings(
       opt-in that widens a registry-governed host, so a lower tier supplying it is
       an escalation), ``mcp_registry_mode`` (registry mode also binds the loopback
       launch site and loosens session readiness, so it is not a pure narrowing; a
-      host's own config can turn it on anyway), ``telemetry_otlp_endpoint`` (a
+      host's own config can turn it on anyway), the ``skill_budgets`` allowances (a
+      size the fleet chose, not a restriction, so a lower tier supplying one would
+      replace the fleet's value; where the authority is silent the host's own
+      config decides), ``telemetry_otlp_endpoint`` (a
       collector metrics go to, so a lower tier supplying one adds egress), and the
       update *commands* (``check_command``,
       ``apply_command``, ``platform_commands``: a command runs unsandboxed as the

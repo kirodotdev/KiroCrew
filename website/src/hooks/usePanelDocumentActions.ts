@@ -206,7 +206,7 @@ export function usePanelDocumentActions({ tabsCtl, slotRef, queryClient, showAct
       api.recordArtifactReference(slug, slot)
         .then(() => {
           // Re-run the involvement scan so the row moves sections live.
-          queryClient.invalidateQueries({ queryKey: ['session-artifact-records', slot] })
+          queryClient.invalidateQueries({ queryKey: ['artifacts', 'session-records', slot] })
         })
         .catch((e) => {
           // An incognito slot answers 403 by design; anything else -- an

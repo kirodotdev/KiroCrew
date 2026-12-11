@@ -905,9 +905,7 @@ class TestASharingViolationOnTheOpenIsRetried:
         assert opens["n"] == 1, "a write failure must not reopen and try again"
 
 
-# ---------------------------------------------------------------------------
 # GH-44230: a reader of the log is never refused while an append holds the lock
-# ---------------------------------------------------------------------------
 
 #: Rows already on disk when the held append starts, as in the issue's repro.
 _SEEDED_ROWS = 50

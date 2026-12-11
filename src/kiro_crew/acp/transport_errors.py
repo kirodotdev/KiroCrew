@@ -191,6 +191,10 @@ class AcpError(Exception):
         # inspect the flag instead of importing another ACP exception across
         # their architecture boundary.
         self.context_overflow: bool = False
+        # Structural subtype for a request the model service could not parse
+        # (``malformed_request_errors``): like an overflow, only a fresh
+        # conversation seeded from the transcript's text gets past it.
+        self.malformed_request: bool = False
         # Whether this error happened while STARTING a session rather than on a
         # prompt or another request. The twin of
         # ``AcpRequestTimeout.session_start_failed`` on the runtime path: the two
@@ -448,6 +452,18 @@ class AcpToolGateUnroutable(AcpError):  # noqa: N818
     subclass ``AcpError`` itself -- it lives in a LEAF module that must not import
     this one (import cycle, and a forbidden-root edge for the SDK boundary gate).
     Branchless callers keep degrading through their generic ``AcpError`` handling.
+    """
+
+
+class AcpHeldProjectConfig(AcpError):  # noqa: N818
+    """A held opencode / MiMo folder whose project config would run code is not started.
+
+    Non-retryable, and a DISTINCT type from the transport errors around it: the refusal
+    is a configuration fact (the folder is held and has a code dir), so a respawn reaches
+    the same ``resolve_spawn`` decision and refuses identically -- paying a second sandbox
+    preflight, version probe, digest and git scan to report the same thing. ``ensure_ready``
+    gives it its own arm (like :class:`AcpNoModelProvider`) so the refused start runs once,
+    not twice. Carries the user-worded reason the dashboard card / channel reply shows.
     """
 
 
@@ -1894,10 +1910,13 @@ def _raise_acp_error(
     )
     _image_format_unsupported = bool(_RE_IMAGE_FORMAT_UNSUPPORTED.search(raw_data_field))
     _image_dimension_wedge = is_many_image_dimension(raw_data_field)
+    err.malformed_request = bool(
+        _RE_MALFORMED_REQUEST.search(raw_data_field)
+        or is_adapter_invalid_json_body(raw_message_field)
+    )
     if (
         _context_overflow
-        or _RE_MALFORMED_REQUEST.search(raw_data_field)
-        or is_adapter_invalid_json_body(raw_message_field)
+        or err.malformed_request
         or _image_format_unsupported
         or _image_dimension_wedge
         or _RE_OVERSIZED_REQUEST.search(raw_data_field)

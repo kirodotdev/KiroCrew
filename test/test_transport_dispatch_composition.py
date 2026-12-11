@@ -293,6 +293,7 @@ MOVED_MEMBERS = {
         "_interaction_reply",
         "_on_autocomplete_interaction",
         "_on_command_interaction",
+        "_on_message_command",
         "on_interaction",
     ),
     "midturn": ("_handle_busy", "_handle_resumed_busy"),
@@ -416,6 +417,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         ("(self, user_id: 'str', thread_id: 'str') -> 'bool'"),
     ),
+    "_is_owner": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_interaction_reply": (
         "function",
         False,
@@ -444,6 +446,11 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
     ),
     "_on_command_interaction": (
+        "function",
+        True,
+        ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
+    ),
+    "_on_message_command": (
         "function",
         True,
         ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
@@ -545,10 +552,10 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, msg: 'InboundMessage', *, drain: 'bool' = True, interpret_commands: "
-            "'bool' = True, origin_tag: 'str' = '', monitor_completion: "
-            "'MonitorCompletionHook | None' = None, monitor_session_key: 'str | None' = "
-            "None, skill_trigger_text: 'str | None' = None, reply: 'ReplyFn | None' = None) -> "
-            "'MonitorDispatchResult | None'"
+            "'bool' = True, origin_tag: 'str' = '', resume_routing: 'bool' = False, "
+            "monitor_completion: 'MonitorCompletionHook | None' = None, monitor_session_key: "
+            "'str | None' = None, skill_trigger_text: 'str | None' = None, reply: "
+            "'ReplyFn | None' = None) -> 'MonitorDispatchResult | None'"
         ),
     ),
     "is_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),

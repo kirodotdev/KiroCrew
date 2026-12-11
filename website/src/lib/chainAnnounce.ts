@@ -22,6 +22,7 @@
  */
 import { isEmbeddedPane } from './embedded'
 import { parseErrorField } from '../utils/errorReport'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /** What the pane tells its host about a crew it just connected. */
 export interface ChainedCrewNotice {
@@ -114,6 +115,7 @@ export function clearChainRefusal(): void {
   lastRefusal = null
   refusalListeners.forEach(l => l())
 }
+registerModuleStateReset(clearChainRefusal)
 
 /** Caps on the notice's two free-text fields, for the same reason: the payload is
  *  untrusted length as well as untrusted content. Sized past any honest value --

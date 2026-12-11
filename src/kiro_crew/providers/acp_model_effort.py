@@ -41,6 +41,7 @@ from kiro_crew.acp.session_handle import (
     EntitlementRevalidating,
 )
 from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
     ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
     ACP_BACKENDS_EFFORT_OVERLAY,
     ACP_BACKENDS_KIRO_FAMILY,
@@ -70,6 +71,10 @@ if TYPE_CHECKING:
 
 #: The provider's own logger, so these records carry the provider's name.
 logger = logging.getLogger("kiro_crew.providers.acp")
+
+#: How long a cancel waits for the effort write after a landed model switch. A
+#: write still running at the end of this wait is cancelled.
+_EFFORT_WRITE_CANCEL_WAIT_SECS = 30.0
 
 
 async def maybe_refresh_available_models(
@@ -336,6 +341,12 @@ def supports_effort(self: AcpProvider) -> bool:
     # that advertises none drops every pick (change_effort skips it).
     if self._client.backend in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS and not (
         self._client.supports_config_option(effort_config_option_id(self._client.backend))
+    ):
+        return False
+    # KAS serves its effort option per model, so a session whose options name none
+    # takes no level for the model it runs, whatever the model's name says.
+    if self._client.backend == ACP_BACKEND_KAS and not (
+        self._client.supports_config_option(effort_config_option_id(ACP_BACKEND_KAS))
     ):
         return False
     return model_supports_effort(self._effort_model)
@@ -792,6 +803,11 @@ async def set_model(self: AcpProvider, model: str) -> None:
     The effort goes last so it wins over a ``<model>[<effort>]`` pick's own
     level. The target's own override applies as ``reapply_live_effort`` does;
     without one, the level of the model left is pushed live but never stored.
+
+    A cancel after the switch has landed lets the effort write finish before it
+    goes on: the session already runs *model*, every caller treats it as switched,
+    and nothing would write its effort again. A cancel before the switch lands
+    goes on at once, leaving the model and its effort as they were.
     """
     overrides = self._effort_per_model
     carried = overrides.get(self._effort_model, "")
@@ -802,17 +818,59 @@ async def set_model(self: AcpProvider, model: str) -> None:
             self._client, model, effort=overrides.get(model) or carried or None
         )
         return
-    await self._client.set_model(model)
+    switched_from = self._client._model
     try:
-        own = overrides.get(self._client._model) or overrides.get(model, "")
+        await self._client.set_model(model)
+    except asyncio.CancelledError:
+        # The client records the model once the switch is acknowledged, and can
+        # still await its own follow-up work after that.
+        if self._client._model != switched_from:
+            await _write_effort_through_a_cancel(self, model, carried, cancelled=True)
+        raise
+    await _write_effort_through_a_cancel(self, model, carried)
+
+
+async def _write_effort_through_a_cancel(
+    provider: AcpProvider, model: str, carried: str, *, cancelled: bool = False
+) -> None:
+    """Run :func:`_reapply_effort_after_switch`; a cancel waits for it, bounded.
+
+    *cancelled* says the caller already took a cancel, so the bounded wait starts
+    at once. A write still running when the wait ends is cancelled: left running,
+    it would read the session's replies beside the next prompt.
+    """
+    write = asyncio.ensure_future(_reapply_effort_after_switch(provider, model, carried))
+    if not cancelled:
+        try:
+            await asyncio.shield(write)
+            return
+        except asyncio.CancelledError:
+            await _finish_or_cancel(write)
+            raise
+    await _finish_or_cancel(write)
+
+
+async def _finish_or_cancel(write: asyncio.Future[None]) -> None:
+    try:
+        await asyncio.wait({write}, timeout=_EFFORT_WRITE_CANCEL_WAIT_SECS)
+    finally:
+        if not write.done():
+            write.cancel()
+
+
+async def _reapply_effort_after_switch(provider: AcpProvider, model: str, carried: str) -> None:
+    """Write the effort for the model just switched to; never raises but for a cancel."""
+    overrides = provider._effort_per_model
+    try:
+        own = overrides.get(provider._client._model) or overrides.get(model, "")
         if own or not carried:
-            await self.reapply_live_effort(own)
-        elif self.supports_effort():
+            await provider.reapply_live_effort(own)
+        elif provider.supports_effort():
             # Live only: persisting it would overwrite the target's stored state.
-            if self.capabilities.effort_via_config_option:
-                await self._set_effort_config_option(carried)
-            elif self.capabilities.effort_via_slash_command:
-                await self._client.send_command("/effort", args={"level": carried})
+            if provider.capabilities.effort_via_config_option:
+                await provider._set_effort_config_option(carried)
+            elif provider.capabilities.effort_via_slash_command:
+                await provider._client.send_command("/effort", args={"level": carried})
     except Exception:
         # The model DID switch; failing here would make a fallback walk skip it.
         logger.warning("Effort re-apply after set_model(%s) failed", model, exc_info=True)

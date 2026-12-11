@@ -10,7 +10,7 @@ const assert = require("node:assert/strict");
 
 const { harness, wslEvent, PICK_REJECTIONS } = require("./ipc-registrar-test-helpers");
 
-const WAKATIME_PANEL_URL = "http://localhost:5476/settings/overview?view=wakatime";
+const WAKATIME_PANEL_URL = "http://localhost:5476/settings/usage?view=wakatime";
 
 test("wakatime:open-in-browser opens only this dashboard's WakaTime panel and answers true", async () => {
   const h = harness();

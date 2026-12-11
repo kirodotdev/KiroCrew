@@ -37,7 +37,6 @@ const APPS = [
   ['auto-improvement', 'auto_improvement', 'auto-improvement', '/auto-improvement'],
   ['command-bar', 'command_bar', 'command-bar', '/chat'],
   ['dev-fleet', 'dev_fleet', 'dev-fleet', '/dev-fleet'],
-  ['ops-mission-control', 'ops_mission_control', 'ops-mission-control', '/ops-mission-control'],
   ['workflows', 'workflows', 'workflows', '/workflows'],
 ]
 
@@ -76,13 +75,6 @@ const FIXTURES = {
   '/api/apps/auto-improvement/config': { configured: false, target_url: '', branch: '' },
   '/api/apps/auto-improvement/status': { status: 'idle', findings: [], history: [] },
   '/api/apps/dev-fleet/worktrees': { worktrees: [], needs_setup: true },
-  '/api/apps/ops-mission-control/state': {
-    incidents: [], counts: {}, providers: [], rotation: null,
-    ledger: { total: 0, promoted: 0, demoted: 0 },
-  },
-  '/api/apps/ops-mission-control/ledger': {
-    entries: [], stats: { total: 0, promoted: 0, demoted: 0 },
-  },
   '/api/apps/workflows/runs': { runs: [] },
   '/api/workflows': { workflows: [] },
   '/api/projects': { projects: [] },

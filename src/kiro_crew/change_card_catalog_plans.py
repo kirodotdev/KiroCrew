@@ -25,6 +25,7 @@ from typing import Any
 
 from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import guide_catalog
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
@@ -934,6 +935,8 @@ def build_preview(
         _project_mcp_preview(p, snapshot, out)
     elif kind == _memory_kind.KIND_CREWMATE_MEMORY:
         _memory_kind.build_preview(p, snapshot, out, str(context.get("label") or p["member"]))
+    elif kind == _memory_send_kind.KIND_MEMORY_SEND:
+        _memory_send_kind.build_preview(p, snapshot, out, context)
     elif kind == KIND_MCP_TOGGLE:
         if not snapshot.get("exists"):
             raise _fail("not_found", "that MCP server is not configured")
@@ -1453,10 +1456,9 @@ def _import_preview(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
     if bundled != {s["name"] for s in carried.get("skills") or ()}:
         raise _fail("invalid_param", "each bundled skill needs its files")
     out: dict[str, Any] = {"risk": RISK_NORMAL, "title": f"Import Bot “{p['name']}”"}
-    changes: list[dict[str, Any]] = [
-        {"field": "name", "label": "Name", "after": p["name"]},
-        {"field": "sender", "label": "From", "after": p.get("sender", "")},
-    ]
+    changes: list[dict[str, Any]] = [{"field": "name", "label": "Name", "after": p["name"]}]
+    if p.get("sender"):
+        changes.append({"field": "sender", "label": "From", "after": p["sender"]})
     for key, label in (("description", "Description"), ("model_hint", "Model")):
         if p.get(key):
             changes.append({"field": key, "label": label, "after": p[key]})

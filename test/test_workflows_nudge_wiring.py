@@ -67,9 +67,7 @@ async def _wait_terminal(svc: WorkflowService, run_id: str) -> dict:
     )
 
 
-# --------------------------------------------------------------------------- #
 # binding_key_for — single source of truth
-# --------------------------------------------------------------------------- #
 
 
 async def test_binding_key_for_mapping() -> None:
@@ -82,9 +80,7 @@ async def test_binding_key_for_mapping() -> None:
     assert binding_key_for("") is None
 
 
-# --------------------------------------------------------------------------- #
 # _nudge_port — the service bridge (delegates to the injected authorizer)
-# --------------------------------------------------------------------------- #
 
 
 async def test_nudge_port_maps_key_and_calls_authorizer() -> None:
@@ -135,9 +131,7 @@ async def test_nudge_port_swallows_authorizer_failure(caplog) -> None:
     assert messages == ["workflow ctx.nudge: failed to arm loop"]
 
 
-# --------------------------------------------------------------------------- #
 # end-to-end: a workflow calling ctx.nudge routes through the authorizer
-# --------------------------------------------------------------------------- #
 
 NUDGE_SCRIPT = (
     'META = {"name": "mon"}\n'
@@ -246,9 +240,7 @@ async def test_slow_nudge_arm_drained_before_terminal() -> None:
     assert out["run_id"] not in svc._nudge_tasks
 
 
-# --------------------------------------------------------------------------- #
 # AutoNudge add() cancellation safety (offloaded persistence)
-# --------------------------------------------------------------------------- #
 
 
 async def test_autonudge_add_survives_caller_cancellation(tmp_path, monkeypatch) -> None:
@@ -294,9 +286,7 @@ async def test_autonudge_add_survives_caller_cancellation(tmp_path, monkeypatch)
     svc.remove_sync(loop.id)  # cleanup: cancel the armed timer
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_add_nudge — shared authorization chokepoint (security)
-# --------------------------------------------------------------------------- #
 
 
 class FakeNudgeSvc:
@@ -540,9 +530,7 @@ async def test_authz_redacts_llm_influenced_message(monkeypatch) -> None:
     assert planted not in stored_message, stored_message
 
 
-# --------------------------------------------------------------------------- #
 # authoring-prompt ↔ wired-ports parity (closes the advertised-but-unwired class)
-# --------------------------------------------------------------------------- #
 
 # ctx members implemented directly on _RunContext with no host port required.
 _CORE_CTX = {"agent", "parallel", "pipeline", "phase", "log", "budget", "args", "now"}

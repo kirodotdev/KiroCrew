@@ -100,7 +100,8 @@ def _shared_start(
     admitted = memo._admit_slot_resume(name, units, marks, slot=slot, lead=lead)
     if admitted is not None:
         return admitted
-    older = range(1, len(units))
+    # The same older units ``_resume_older_slot_fold`` would look beside, and no more.
+    older = range(max(len(units) - memo.OLDER_SAVEPOINT_PROBES, 1), len(units))
     if any(
         memo._admit_slot_resume(name, units[:n], marks[:n], slot=slot, lead=lead) for n in older
     ):

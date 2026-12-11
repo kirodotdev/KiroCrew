@@ -473,7 +473,6 @@ _posix_only = pytest.mark.skipif(
 )
 
 
-# ---------------------------------------------------------------------------
 # The agent spec ships inside the bundle as agent.json, so it is read under the
 # same authority the persona and skill reads use. The name and location checks
 # clear it by PATH, and a hard link gives a credential file a second innocent
@@ -481,7 +480,6 @@ _posix_only = pytest.mark.skipif(
 # redirect) while the bytes are the credential. ``st_nlink > 1`` on the opened
 # descriptor is the identity a name check cannot see, which is why the read
 # routes through ``hooks.safe_read_file_bytes_nolink``.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_hard_linked_agent_spec_is_refused_and_names_the_spec(
     tmp_path: pathlib.Path,

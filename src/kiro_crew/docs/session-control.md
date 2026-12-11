@@ -387,8 +387,9 @@ Neither field alone says the combined count is exact. A short list under an
 The roster holds at most **256** rows. Two counts say what was cut:
 `roster_omitted` is how many rows the 256-row cap dropped from the combined
 list, and `history_omitted` is how many the transcript scan itself left out.
-The cap keeps your open sessions ahead of the ones that are gone, so it never
-drops an open session to keep a closed, lost or unknown one.
+The cap keeps your open sessions ahead of the ones that are gone, and lost or
+unknown ones ahead of closed ones, so it never drops an open session to keep a
+gone one, or a lost or unknown one to keep a closed one.
 Both are `0` when nothing was cut. A call answers `caller_changed_mid_read` when
 your own session moved workspace during the read; call again.
 Read-only: it sends nothing and changes nothing.
@@ -751,6 +752,15 @@ cancel is still in flight.
 `session_close` is not a permanent delete — the conversation is archived and
 `session_revive` brings it back — but it does discard a running turn's work. Read the session first
 when you are not sure what it is doing.
+
+A close can take longer than the tool waits for its reply, because stopping the
+target's agent process takes time. The tool then answers `no reply from the
+gateway to this close` instead of a refusal: the close may still finish. Do not
+close the target again. Look for it in `session_status` or `session_history_list`
+first. Once the first close has finished, a repeat answers `no open session
+matches`. With `crew`, read the target with `session_read_message` and `crew`:
+once the close has finished, a repeat or a read answers
+`crew_target_not_dispatched` or `crew_slot_not_found`.
 
 A session may close **itself**: pass your own session key as `target`. This is
 for a session that was opened for one job and has finished it, so it does not
@@ -1329,7 +1339,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `delivery_timeout` | One target exceeded its per-delivery bound, so the broadcast cancelled that call and continued. Re-send only when the row says the steer await was never entered (the hand-over was not reached). Inside or after the steer await the outcome is unknown: do not re-send. Pending or queued text may still run: never re-send. An unavailable original slot means the outcome is unknown and the row advises neither action. No case claims delivery or certain execution |
 | `caller_unidentified` | The calling session could not be resolved from the connection, so nothing was done |
 | `caller_changed_mid_read` | session_status: the calling session moved workspace while its roster was read. Call again |
-| `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt; the refusal names which fact withheld the exemption. After a gateway restart, send one message in that DM first |
+| `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt, and so is a dashboard chat whose Slack link is a thread the gateway itself opened in the owner's Slack DM; the refusal names which fact withheld the exemption. After a gateway restart, send one message in the Discord or Telegram DM first |
 | `memory_delegation_denied` | HTTP 403: session_create named a Bot's agent the caller may not bind (a cron, a fenced deputy, a peer member, a member thread on the shared store naming a member with private memory). The member's memory binding cannot be changed in Settings. Re-send with `agent_kind: "template"` to run that name's shared template on your own memory (a `kirocrew-worker` needs no memory of its own), or ask the owner to make the create from their own tab. The tool reply says the same |
 | `agent_kind_requires_agent` | `agent_kind` was given without `agent`. The namespace qualifies an explicit selection, not an inherited caller agent |
 | `invalid_agent_kind` | `agent_kind` is not `template`, the one value it takes |
@@ -1383,6 +1393,14 @@ create sessions and drive the ones it created. A thread, group, or a
 DM whose mirror points anywhere else gets no exemption. Right after a gateway
 restart the DM's origin is not on record yet: send one message in the DM, then
 retry.
+
+Slack gets the same exemption in one case: a dashboard chat whose Slack link is
+a new thread the gateway itself opened in the owner's Slack DM. The gateway
+opens such a thread when `slack.auto_link_sessions` links a chat on its first
+message, or when you use Connect to Slack without choosing a channel. The
+exemption holds only while that link stands. A link made before the upgrade, a
+link to an existing thread, a channel thread, or any relink is not exempt. To
+get the exemption, start a new chat or reconnect the chat in your Slack DM.
 
 ### Switches and ceilings
 

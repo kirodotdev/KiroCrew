@@ -37,14 +37,12 @@ _clear_module_caches = ws_event_scoping_helpers._clear_module_caches
 _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_caches
 
 
-# ---------------------------------------------------------------------------
 # Slots re-push payload filtering — an app that declared slots:own must NOT
 # receive other apps' or users' slot metadata on ``push_slots_update`` /
 # ``_broadcast`` re-pushes.  The filter runs inside DashboardState.
 # _serialize_for_client on the send layer, so we assert that behaviour by
 # reading the module source to guard against regression (constructing a real
 # DashboardState in-process here would be over-engineered).
-# ---------------------------------------------------------------------------
 
 
 class TestSlotsRepushFilter:
@@ -132,12 +130,10 @@ class TestSlotsRepushFilter:
         assert state._serialize_for_client(ws, "chat_chunk", {}, default) == default
 
 
-# ---------------------------------------------------------------------------
 # A socket's scope must be able to SHRINK while it stays open. `_allowed_events`
 # is resolved at connect, so a narrowed or deleted manifest would otherwise keep
 # granting revoked scopes until the connection happens to drop — and
 # `disable_app` rewrites the registry without closing sockets.
-# ---------------------------------------------------------------------------
 
 
 class TestLiveScopeNarrowing:
@@ -454,7 +450,6 @@ class TestLiveScopeNarrowing:
 #
 # There are THREE entry points into that default and only one of them passes
 # through `ws_event_allowed`, so each is asserted separately here.
-# ---------------------------------------------------------------------------
 
 
 class TestDisabledAppLosesTheOwnSlotDefault:
@@ -718,7 +713,6 @@ class TestDisabledAppLosesTheOwnSlotDefault:
         ), "indistinguishable by scope set -- hence app_events_revoked"
 
 
-# ---------------------------------------------------------------------------
 # The COMPOSITION seam: ``_send_ws_all`` is the chokepoint, and the three parts
 # it wires together (``_ws_client_allowed``, ``_serialize_for_client``, the
 # fan-out loop) are each covered in isolation above. Isolation is not enough
@@ -729,7 +723,6 @@ class TestDisabledAppLosesTheOwnSlotDefault:
 # socket, with an app token present -- every other ``_send_ws_all`` test in the
 # suite flags every fake socket ``_is_dashboard_user=True`` and so only exercises
 # the bypass branch.
-# ---------------------------------------------------------------------------
 
 
 class TestSendWsAllComposition:
@@ -837,12 +830,10 @@ class TestSendWsAllComposition:
         assert self._sent_to(wire, app), "a dead peer must not stop live delivery"
 
 
-# ---------------------------------------------------------------------------
 # The ``slots`` ENVELOPE (not its ``data``) carries global safety-posture
 # booleans. Filtering the slot list does not narrow them, so they need their
 # own decision or an app with only ``slots:own`` reads the operator's live
 # blanket-approval state off every re-push.
-# ---------------------------------------------------------------------------
 
 
 class TestSlotsEnvelopePosture:
@@ -936,11 +927,9 @@ class TestSlotsEnvelopePosture:
         assert mod._YOLO_SCOPE == mod._GLOBAL_EVENT_DECLARATIONS["yolo_expired"]
 
 
-# ---------------------------------------------------------------------------
 # ``ws_event_allowed`` is synchronous and runs inside ``_send_ws_all``'s
 # per-client loop, so nothing it calls may touch the disk: a blocking read on
 # the broadcast path stalls every other request and the heartbeat with it.
-# ---------------------------------------------------------------------------
 
 
 class TestExposeToCacheNeverBlocksTheLoop:
@@ -1091,9 +1080,7 @@ class TestExposeToCacheNeverBlocksTheLoop:
         assert "from_json_file" in src and "cache" not in src.lower()
 
 
-# ---------------------------------------------------------------------------
 # subscribe_logs / subscribe_subagents subscription-layer gate
-# ---------------------------------------------------------------------------
 
 
 class TestSubscribeHandlerGates:
@@ -1182,9 +1169,7 @@ class TestSubscribeHandlerGates:
             assert any("log_scope_not_declared" in o for o in outcomes)
 
 
-# ---------------------------------------------------------------------------
 # exposeToApps TTL cache — hot-path performance vs disk I/O
-# ---------------------------------------------------------------------------
 
 
 class TestExposeToAppsCache:

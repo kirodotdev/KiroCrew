@@ -655,12 +655,15 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
           <div className="flex-1 min-w-0 mr-4">
             <div className="flex items-center gap-1.5">
               <span className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.disable_all_built_in_denies')}</span>
+              {/* What stays enforced is in the tip; the confirm dialog states the
+                  cost again before anything turns off. */}
+              <InfoTip
+                text={governanceLocked
+                  ? i18nT('pages.settings.securityPanel.turn_off_every_rule_governance_locked')
+                  : i18nT('pages.settings.securityPanel.turn_off_every_rule')}
+                placement="top"
+              />
               {governanceLocked && <Lock size={13} className="text-muted" />}
-            </div>
-            <div className="text-[12px] text-muted mt-0.5 leading-relaxed">
-              {governanceLocked
-                ? i18nT('pages.settings.securityPanel.turn_off_every_rule_governance_locked')
-                : i18nT('pages.settings.securityPanel.turn_off_every_rule')}
             </div>
           </div>
           {/* Disable-all stays available even when governance-locked: the
@@ -774,7 +777,10 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
       {/* Card B — Your custom denies */}
       <SettingsCard index={1}>
         <div className="flex items-center justify-between gap-2">
-          <div className="text-[13px] font-semibold text-text" data-setting-label={i18nT('pages.settings.securityPanel.your_custom_denies')}>{i18nT('pages.settings.securityPanel.your_custom_denies')}</div>
+          <div className="flex items-center gap-1.5">
+            <div className="text-[13px] font-semibold text-text" data-setting-label={i18nT('pages.settings.securityPanel.your_custom_denies')}>{i18nT('pages.settings.securityPanel.your_custom_denies')}</div>
+            <InfoTip text={i18nT('pages.settings.securityPanel.add_your_own_deny_patterns_python_compatible_reg')} placement="top" />
+          </div>
           {(dc?.user_added.length ?? 0) > 1 && (
             <IconButton
               variant={sortAZ ? 'active' : 'default'}
@@ -785,9 +791,6 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
               <ArrowDownAZ size={14} />
             </IconButton>
           )}
-        </div>
-        <div className="text-[12px] text-muted mt-0.5 mb-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.add_your_own_deny_patterns_python_compatible_reg')}
         </div>
         {visibleUserRules.length > 0 && (
           <div className="divide-y divide-border">

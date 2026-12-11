@@ -283,9 +283,7 @@ def _set_agent_tier(monkeypatch, tier: str) -> None:
     monkeypatch.setattr(release_worktree.sandbox_tiers, "effective_sandbox_mode", lambda m: m)
 
 
-# --------------------------------------------------------------------------
 # composition
-# --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_creates_detached_at_the_advertised_peeled_commit_newest_by_semver(repo, monkeypatch):
     """v0.10.0 wins over v0.9.0 by semver (not string order), and the oid checked out
@@ -852,9 +850,7 @@ def test_the_checkout_uses_the_strict_tier_gateway_primitives():
     assert release_worktree._checkout_filter is dash_worktree._checkout_filter
 
 
-# --------------------------------------------------------------------------
 # real git: filter refused and never run, hook suppressed, clean repo lands
-# --------------------------------------------------------------------------
 def _fixture_env(home: Path) -> dict[str, str]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -1448,9 +1444,7 @@ async def test_real_git_own_tree_removal_clears_even_a_locked_record(tmp_path, m
     assert release_worktree.WORKTREE_NAME not in listed, listed
 
 
-# --------------------------------------------------------------------------
 # real git: the redirect limit, stated exactly, and the code-exec neutralizers
-# --------------------------------------------------------------------------
 def _make_origin(tmp_path: Path, env: dict[str, str], name: str, tag: str, payload: str) -> Path:
     """A standalone local origin carrying one annotated tag. A distinct ``payload`` gives
     it a commit oid distinct from any sibling origin, so a redirect between them is

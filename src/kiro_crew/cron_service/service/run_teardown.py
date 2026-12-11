@@ -387,8 +387,12 @@ async def _force_reap(
 # ── User-initiated cancellation ──
 
 
-async def cancel(self: CronService, job_id: str) -> bool:
+async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -> bool:
     """Cancel a running cron execution (user-initiated).
+
+    *job_removed* says the caller has already removed the job from the store:
+    the run is ended the same way, but no job state or history entry is written,
+    and a copy still in this service's cached job list is disabled.
 
     Kills the sandboxed subprocess (script/command crons) or the kiro-cli
     session (agent crons), cancels the asyncio task, records a
@@ -433,6 +437,14 @@ async def cancel(self: CronService, job_id: str) -> bool:
 
     job = next((j for j in self._jobs if j.id == job_id), None)
     is_agent_job = job is None or not (job.script or job.command)
+    if job_removed:
+        # The caller removed the job, and its history with it: record nothing.
+        # A cached view not yet re-read from the store may still hold it, so
+        # disable that copy in place (as defer_removal does) and a tick that
+        # cannot lock the store does not start the removed job again.
+        if job is not None:
+            job.enabled = False
+        job = None
 
     # Steps 1-2 are the kill awaits; step 3 finishes the claim in a
     # ``finally``, as in _force_reap, so a raised kill never leaves the claim

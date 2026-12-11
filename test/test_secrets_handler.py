@@ -792,6 +792,8 @@ class TestApiSecretsOwnerAuthorization:
         sel.log_api_access.assert_called_once()
         kwargs = sel.log_api_access.call_args.kwargs
         assert (kwargs["outcome"], kwargs["operation"]) == ("denied", operation)
+        # A dashboard session carries an empty app claim, so its row names no app.
+        assert kwargs["app"] == ""
 
     @pytest.mark.asyncio
     async def test_denial_is_audited(self, vault_dir: Path) -> None:
@@ -821,6 +823,8 @@ class TestApiSecretsOwnerAuthorization:
         assert kwargs["outcome"] == "denied"
         assert kwargs["operation"] == "secrets_set"
         assert kwargs["source"] == "dashboard"
+        # The refused app token's app is named beside the user it acts for.
+        assert (kwargs["caller"], kwargs["app"]) == ("some-app-subject", "some-app")
 
     @pytest.mark.asyncio
     async def test_configured_owner_is_allowed(self, vault_dir: Path) -> None:

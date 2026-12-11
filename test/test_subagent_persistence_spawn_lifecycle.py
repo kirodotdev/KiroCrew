@@ -428,7 +428,7 @@ class TestTombstoneOnAbnormalExit:
 
         with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
             # Simulate what _run does on TimeoutError
-            manager._write_tombstone(info, "timeout")
+            await manager._tombstone_landed(info, manager._write_tombstone(info, "timeout"))
 
         ts = json.loads((agent_root / "timeout1" / "tombstone.json").read_text(encoding="utf-8"))
         assert ts["cause"] == "timeout"
@@ -549,7 +549,7 @@ class TestTombstoneOnAbnormalExit:
         info = SubagentInfo(id="error1", task="t", parent_session_key="dashboard:default")
         create_agent_folder("error1", task="t")
 
-        manager._write_tombstone(info, "error")
+        await manager._tombstone_landed(info, manager._write_tombstone(info, "error"))
 
         ts = json.loads((agent_root / "error1" / "tombstone.json").read_text(encoding="utf-8"))
         assert ts["cause"] == "error"

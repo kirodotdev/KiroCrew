@@ -1,0 +1,45 @@
+"""The Settings checks ``kirocrew config set`` applies before it writes a value."""
+
+from __future__ import annotations
+
+import math
+
+
+def settings_value_error(key: str, value: object) -> str | None:
+    """Why Settings would refuse this write of *key*, or None.
+
+    Settings holds an integer or number key to the range of its PATCH rule
+    (``_editable_config_spec``: the curated one, else the schema-derived one), and
+    ``timezone`` to its reader's own check. The loader clamps a number outside the
+    range and falls back to UTC for a zone it cannot load, so a write that stores
+    one reads back as a different setting than the one the command printed
+    (kirodotdev/KiroCrew#48647). A rule with a clamp function stays as it was:
+    Settings stores the clamped value there, and so does the loader. An object
+    value is checked leaf by leaf, and a refusal names the leaf.
+    """
+    if isinstance(value, dict):
+        for name, leaf in value.items():
+            path = f"{key}.{name}"
+            error = settings_value_error(path, leaf)
+            if error:
+                return error if error.startswith(f"{path}.") else f"{path}: {error}"
+        return None
+    # Deferred: they load the whole dashboard handlers package, which only a time zone or
+    # a number pays for.
+    if key == "timezone":
+        from kiro_crew.dashboard.handlers.config_all_settings import _timezone_error
+
+        return _timezone_error(value) if isinstance(value, str) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None  # kept on its own path: saved with a warning (_non_finite_paths)
+    from kiro_crew.dashboard.handlers.core import _editable_config_spec
+
+    spec = _editable_config_spec(key)
+    if spec is None or spec["type"] not in ("int", "float") or spec.get("clamp_fn"):
+        return None
+    low, high = spec.get("min", 0), spec.get("max", 999999)
+    if value < low or value > high:
+        return f"must be between {low} and {high}"
+    return None

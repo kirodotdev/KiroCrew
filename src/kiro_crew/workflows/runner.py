@@ -43,6 +43,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from kiro_crew.feature_days import record_feature
 from kiro_crew.metrics.events import WORKFLOW_RUNS, emit_counter
+from kiro_crew.strict_json import json_plain
 from kiro_crew.tracing import provider as trace_provider
 from kiro_crew.tracing import surfaces as trace_surfaces
 from kiro_crew.tracing import workflows as trace_workflows
@@ -367,7 +368,11 @@ def _result_hash(value: Any) -> str:
     try:
         blob = json.dumps(value, sort_keys=True, default=str)
     except Exception:  # noqa: BLE001
-        blob = repr(value)
+        try:
+            blob = repr(value)
+        except ValueError:
+            # ``repr`` refuses an int past the interpreter's digit limit.
+            blob = repr(json_plain(value))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
@@ -629,7 +634,9 @@ class _RunContext:
         use_phase = phase or self._current_phase
         # str(): a script can pass a non-string prompt (a dict row, a number); the
         # label is display-only, and the call's own try records what agent_fn does.
-        call_label = label or _fallback_label(str(prompt))
+        # json_plain: a script's label can be any value; the ceiling text and the
+        # refusal log build its text, which Python refuses for a very large int.
+        call_label = json_plain(label or _fallback_label(str(prompt)))
         # The ordinal of the phase this call runs in; 0 when it names a phase of its
         # own (``phase=``) or runs before any ``ctx.phase``.
         phase_index = (

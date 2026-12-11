@@ -152,9 +152,23 @@ class TestOpenPrResumes:
         monkeypatch.setattr(bump, "REPO", tmp_path)
         monkeypatch.setattr(bump, "_git", fake_git)
         monkeypatch.setattr(bump, "_prs_for", lambda branch: state["prs"].get(branch, []))
-        monkeypatch.setattr(
-            bump.subprocess, "run", lambda cmd, **kw: state["gh"].append(cmd[:3]) or None
-        )
+        state.update(create_err="", issue_comments="", posted=[], argv=[])
+
+        def fake_run(cmd, **kw):
+            state["gh"].append(cmd[:3])
+            state["argv"].append(cmd)
+            if cmd[1:3] == ["pr", "create"] and state["create_err"]:
+                return bump.subprocess.CompletedProcess(cmd, 1, "", state["create_err"])
+            out = ""
+            if cmd[1] == "api":
+                out = state["issue_comments"]
+            elif cmd[1:3] == ["repo", "view"]:
+                out = "kirodotdev/KiroCrew\n"
+            elif cmd[1:3] == ["issue", "comment"]:
+                state["posted"].append(cmd[cmd.index("--body") + 1])
+            return bump.subprocess.CompletedProcess(cmd, 0, out, "")
+
+        monkeypatch.setattr(bump.subprocess, "run", fake_run)
         return state
 
     def test_an_unpushed_bump_is_built_from_the_base_pushed_and_opened(self, calls, tmp_path):
@@ -169,7 +183,7 @@ class TestOpenPrResumes:
             "commit",
             "push",
         ]
-        assert calls["gh"] == [["gh", "pr", "create"]]
+        assert calls["gh"] == [["gh", "pr", "create"], ["gh", "pr", "comment"]]
         written = (tmp_path / bump.PIN_FILE).read_text(encoding="utf-8")
         assert written == bump.rewrite(_PIN_TEXT, _NEW)
         # Nothing else staged in the checkout rides along.
@@ -180,7 +194,7 @@ class TestOpenPrResumes:
         calls["pushed"].add(bump.branch_for(_NEW))
         bump.open_pr(_NEW, "main")
         assert calls["git"] == ["show", "ls-remote"]
-        assert calls["gh"] == [["gh", "pr", "create"]]
+        assert calls["gh"] == [["gh", "pr", "create"], ["gh", "pr", "comment"]]
 
     def test_a_pr_in_any_state_ends_it(self, calls):
         calls["pushed"].add(bump.branch_for(_NEW))
@@ -199,4 +213,30 @@ class TestOpenPrResumes:
         revision = dict(_NEW, al2_suffix="-al2.1")
         assert bump.branch_for(revision) != bump.branch_for(_NEW)
         bump.open_pr(revision, "main")
-        assert calls["gh"] == [["gh", "pr", "create"]]
+        assert calls["gh"] == [["gh", "pr", "create"], ["gh", "pr", "comment"]]
+
+    def test_a_refused_pr_is_handed_to_a_person_once_per_branch(self, calls):
+        calls["create_err"] = "GraphQL: GitHub Actions is " + bump.REFUSED + " (createPullRequest)"
+        bump.open_pr(_NEW, "main")
+        assert len(calls["posted"]) == 1
+        note = calls["posted"][0]
+        branch = bump.branch_for(_NEW)
+        assert note.startswith(bump.hand_off_marker(branch))
+        assert f"https://github.com/kirodotdev/KiroCrew/compare/main...{branch}?expand=1" in note
+        # The next day's run finds the marker and posts nothing.
+        calls["pushed"].add(branch)
+        calls["issue_comments"] = note
+        bump.open_pr(_NEW, "main")
+        assert len(calls["posted"]) == 1
+
+    def test_only_the_bot_s_own_comments_count_as_already_asked(self, calls):
+        calls["create_err"] = bump.REFUSED
+        bump.open_pr(_NEW, "main")
+        api = next(c for c in calls["argv"] if c[1] == "api")
+        assert f'select(.user.login == "{bump.HAND_OFF_AUTHOR}")' in api[api.index("--jq") + 1]
+
+    def test_any_other_create_failure_fails_loud(self, calls):
+        calls["create_err"] = "HTTP 502"
+        with pytest.raises(SystemExit, match="gh pr create failed"):
+            bump.open_pr(_NEW, "main")
+        assert calls["posted"] == []

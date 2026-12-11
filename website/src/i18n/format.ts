@@ -71,6 +71,7 @@
  */
 
 import { i18next } from './index'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The language every formatter here resolves against.
@@ -112,6 +113,7 @@ function memo<T>(kind: string, locale: string, options: unknown, build: () => T)
 export function __resetFormatterCache(): void {
   formatters.clear()
 }
+registerModuleStateReset(__resetFormatterCache)
 
 /**
  * Coerce the several timestamp shapes this codebase carries into a `Date`.

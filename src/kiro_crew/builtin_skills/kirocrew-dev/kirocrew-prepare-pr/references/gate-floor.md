@@ -155,6 +155,18 @@ vite. A missing install then fails with `Cannot find module` naming the path.
 Run `npm ci` in `website/` before `setup[]`: the Playwright step stops there
 when the install is missing.
 
+## An install older than the lockfile fails as if the branch broke it
+
+A worktree reused across rebases keeps the `website/node_modules` it was installed
+with. Once main adds or bumps a package, every website gate fails on an import that
+install cannot resolve, in files the branch never touched. So the first website gate
+is `scripts/check_website_install.py`. It compares the `node_modules/.package-lock.json`
+npm wrote with `website/package-lock.json`, package by package and version by version,
+and exits 2 naming the difference and `npm ci`. A locked optional package npm skipped
+on this platform is not a difference. `scripts/local-gate.py` runs the same check
+before it plans any frontend run. The check is a gate, not a setup step, so a runner
+that reads only `gates[]` still gets it, and it installs nothing.
+
 ## A diff-scoped gate without its base ref is a no-op that always passes
 
 Worse than a missing gate, because it looks enforced. `check_brand_name.py`
@@ -250,6 +262,13 @@ both read the tier from `run_scoped_tests.tree_scan_tier`), because the floor is
 the run before a push: a guard it skips fails the branch in CI after every gate
 passed, as `test_channel_turn_structure.py`'s pinned interface does on a new
 import into the gateway facade.
+For a change under `website/` the same flag adds every frontend spec that lists a
+directory (node's fs directory readers, a glob, `import.meta.glob`, or a `website/`
+module that uses one, found by `run_scoped_tests.frontend_tree_scan_targets`). Such a spec
+reads files it never names: `settingsConfigKey.test.ts` holds every `.tsx` under
+`website/src` to a baseline and imports none of them, so a panel-only diff never
+selects it. The floor's frontend gate passes the flag too
+(`run_scoped_tests.py --surface frontend --tree-scans`).
 `scripts/leaf_test_scope.py` is unchanged in contract: CI consumes its verdict to
 skip the matrix, so it must stay SOUND and its escalations still mean "CI runs
 the full suite" — which is exactly where the full suite belongs.

@@ -159,9 +159,7 @@ def _completes(events: list) -> list:
     return [e for e in events if e.kind == EVENT_COMPLETE]
 
 
-# --------------------------------------------------------------------------- #
 # The reported failure
-# --------------------------------------------------------------------------- #
 
 
 class TestTerminalErrorIsAFailure:
@@ -311,9 +309,7 @@ class TestTerminalErrorIsAFailure:
         assert _completes(events) == []
 
 
-# --------------------------------------------------------------------------- #
 # What must keep its current behaviour
-# --------------------------------------------------------------------------- #
 
 
 class TestNothingElseIsReclassified:

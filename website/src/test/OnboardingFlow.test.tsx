@@ -4,8 +4,10 @@ import { renderWithProviders } from './helpers'
 import OnboardingFlow from '../components/OnboardingFlow'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { api } from '../api/client'
+import { ApiError, CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
 import { LIQUID_GLASS_SEEDED_KEY, LIQUID_GLASS_STORAGE_KEY } from '../utils/liquidGlass'
 import { lookPreviewSrc } from '../utils/lookPreview'
+import { i18nT } from '../i18n/t'
 
 // Partial api mock: profile read/write + theme boot. Everything else keeps its
 // real implementation (ThemeProvider's ancillary fetches no-op in jsdom).
@@ -188,7 +190,7 @@ describe('OnboardingFlow — About You step', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
     // First Skip: save fails → informed, NOT dismissed
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Skip again/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Skip all to continue without saving/)
     expect(onComplete).not.toHaveBeenCalled()
     expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
     // Second Skip: explicit discard → dismissed
@@ -254,10 +256,86 @@ describe('OnboardingFlow — About You step', () => {
     // Error surfaces, still on step 2, tour NOT shown
     const notice = await screen.findByTestId('onboarding-profile-save-error')
     expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
-      "Couldn't save your answers — press Next to retry, or Skip again to continue without saving.",
+      "Couldn't save your answers — press Continue to retry, or Skip all to continue without saving.",
     )
     expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
     expect(screen.queryByText('Work that runs on time')).not.toBeInTheDocument()
+  })
+
+  it('after a failed Continue, the buttons the notice names are on the step and one Skip all leaves unsaved', async () => {
+    patchConfig.mockRejectedValueOnce(new Error('gateway down'))
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.onboardingFlow.continue') }))
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    // The labels come from the keys the buttons render, not typed strings.
+    const continueLabel = i18nT('components.onboardingFlow.continue')
+    const skipAllLabel = i18nT('components.onboardingChapterShell.skip_all')
+    expect(notice).toHaveTextContent(continueLabel)
+    expect(notice).toHaveTextContent(skipAllLabel)
+    expect(screen.getByRole('button', { name: continueLabel })).toBeEnabled()
+    const skip = screen.getByText(skipAllLabel).closest('button') as HTMLButtonElement
+    await waitFor(() => expect(skip).toBeEnabled())
+    fireEvent.click(skip)
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+    expect(patchConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('a config.json that does not parse says so, links the note, and Skip still leaves', async () => {
+    const unreadable = () => new ApiError(
+      500, 'failed to read config file',
+      JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }),
+    )
+    // Continue is refused, as on a broken file.
+    patchConfig.mockRejectedValueOnce(unreadable())
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
+      "config.json can't be read, so your answers weren't saved. Press Continue to retry, or Skip all to continue without saving. Open the note in Notifications",
+    )
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('target', '_blank')
+    expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
+
+    // The way out the notice names: Skip all stays beside it, enabled, and one
+    // press leaves without trying the save again.
+    const skip = screen.getByRole('button', { name: 'Skip all setup and onboarding' })
+    expect(skip).toBeVisible()
+    expect(skip).toBeEnabled()
+    expect(onComplete).not.toHaveBeenCalled()
+    fireEvent.click(skip)
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+    expect(patchConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('a pending config edit shows its reason and a new-tab review link while keeping answers and Skip', async () => {
+    patchConfig.mockRejectedValueOnce(new ApiError(
+      409, 'settings file changed outside Kiro Crew',
+      JSON.stringify({ error: 'settings file changed outside Kiro Crew', code: 'file_pending_review' }),
+    ))
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    expect(notice).toHaveTextContent(filePendingReviewMessage())
+    const link = screen.getByRole('link', { name: 'Review the change' })
+    expect(link).toHaveAttribute('href', FILE_PENDING_REVIEW_URL)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'UX Designer' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText('Work that runs on time')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Skip all setup and onboarding' })).toBeEnabled())
+    expect(onComplete).not.toHaveBeenCalled()
   })
 
   it('Next retries a failed write and advances once it succeeds', async () => {

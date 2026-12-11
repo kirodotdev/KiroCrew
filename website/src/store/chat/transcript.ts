@@ -960,6 +960,23 @@ export function isDurableRow(m: { role?: string }): boolean {
   return !CLIENT_ONLY_ROLES.has(m.role ?? '')
 }
 
+/** Whether a row ends a turn's trailing run of tool rows. A card, a client-only row or a message the
+ *  person typed into the running turn does not: none of them is the turn's own output. */
+export function endsTrailingToolRun(m: Pick<ChatMessage, 'role' | 'meta'>): boolean {
+  return m.role !== 'tool' && m.role !== 'card' && !m.meta?.steer && isDurableRow(m)
+}
+
+/** A running turn opened inside a tool call: a trailing tool row (`endsTrailingToolRun`, the rule the
+ *  tool card's `toolRowIndex` uses) has an id and no `meta.done`. */
+export function endsInRunningCall(rows: readonly ChatMessage[]): boolean {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i]
+    if (m.role === 'tool') { if (m.meta?.tool_call_id && m.meta.done !== true) return true }
+    else if (endsTrailingToolRun(m)) return false
+  }
+  return false
+}
+
 /** How many rows of a kept older head came from SERVER history, for shifting the
  *  paging cursor. The cursor is a row OFFSET, so client-only rows must not count
  *  toward it. Callers already strip `thinking`, so including it in the shared set

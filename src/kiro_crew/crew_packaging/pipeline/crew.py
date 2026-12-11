@@ -344,4 +344,11 @@ def read_agent_spec(crew: ResolvedCrew) -> dict:
         raise ExportRefused(f"agent spec {path} is not valid JSON: {exc}") from exc
     if not isinstance(parsed, dict):
         raise ExportRefused(f"agent spec {path} must be a JSON object")
+    try:
+        json.dumps(parsed, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ExportRefused(
+            f"agent spec {path} holds an unpaired surrogate escape (such as \\ud83d) in a "
+            f"string, which cannot be written as UTF-8. Complete the pair or remove the escape."
+        ) from None
     return parsed

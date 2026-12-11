@@ -210,12 +210,10 @@ def test_a_failed_promotion_restores_a_previous_report_verbatim(
     assert report.read_bytes() == first, "the previous build's report was not restored"
 
 
-# ---------------------------------------------------------------------------
 # Round-21 promotion/report ordering: the report is the proof an operator reads
 # instead of checking the bundle, so it is published AFTER promotion, never on an
 # assumed outcome. A failed promotion must leave no success report and keep the
 # prior bundle in place.
-# ---------------------------------------------------------------------------
 def test_the_report_is_published_after_the_promotion_not_before() -> None:
     """Source order: staging.rename(out_dir) precedes the report publish.
 
@@ -307,11 +305,9 @@ def test_a_failed_report_publication_does_not_leave_the_previous_report_behind(
     )
 
 
-# ---------------------------------------------------------------------------
 # Round-23 GPT: the ownership verifier must check the ANCHOR (the root) itself,
 # not only what is relative to it. A symlinked root would have its TARGET verified
 # and then the recursive delete keyed to that verdict would run through the link.
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="uses a symlink to stand in for a junction")
 def test_the_ownership_verifier_refuses_a_symlinked_root(tmp_path: pathlib.Path) -> None:
     mod = load_build()
@@ -358,11 +354,9 @@ def test_MUTATION_without_the_anchor_check_a_symlinked_root_is_verified_by_its_t
         )
 
 
-# ---------------------------------------------------------------------------
 # Round-24 GPT: an unreadable marker must not escape _marker_is_ours as a raw
 # OSError -- the function's contract is a bool, and "cannot read it" answers no
 # (not confirmably ours), which makes the caller refuse rather than delete.
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="uses chmod 000 to make a marker unreadable")
 def test_an_unreadable_marker_answers_not_ours_rather_than_crashing(
     tmp_path: pathlib.Path,
@@ -409,12 +403,10 @@ def test_an_unreadable_report_refusal_releases_the_staging_tree_and_marker(
         os.chmod(report, 0o644)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # lockdown-ok: test permission restore, not a publish  # noqa: E501  # fmt: skip
 
 
-# ---------------------------------------------------------------------------
 # Same object, different content: the fourth property. A concurrent process that
 # edits the report IN PLACE leaves the same readable object with different bytes;
 # a shape check alone says fine and the publish would supersede that edit. The build
 # owns the report exclusively for one build, so drift is REFUSED, not overwritten.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_concurrent_in_place_report_edit_is_refused_not_overwritten(
     tmp_path: pathlib.Path, monkeypatch
@@ -489,11 +481,9 @@ def test_the_rollback_preserves_a_drifted_report_instead_of_unlinking_it(
     assert report.read_bytes() == foreign
 
 
-# ---------------------------------------------------------------------------
 # Opus 4.8: the crew spec leaf agents/<name>.json is operator-named and must not
 # be caught by the final-component credential-name rule -- the shared validator
 # does not treat it as sensitive, so the standalone floor must not be stricter.
-# ---------------------------------------------------------------------------
 def test_the_floor_does_not_refuse_a_crew_named_like_a_credential() -> None:
     """A crew the operator named ``credentials`` (or ``client_secret``, ``service_account``)
     has a spec at ``agents/<name>.json`` whose basename matches the credential-name rule -- but
@@ -519,12 +509,10 @@ def test_the_floor_still_catches_credential_leaves_and_non_json_under_agents() -
     assert mod._looks_sensitive_standalone("home/user/.kiro/agents/id_rsa.pem") is True
 
 
-# ---------------------------------------------------------------------------
 # GPT 5.6 / Opus 4.8: a settle (disposal) that RAISES must not let the finally
 # recursively delete the verified tree in the private aside. On a rebuild that
 # tree is the operator's current bundle; a concurrent nonempty <out>.previous
 # makes the settling os.rename fail (ENOTEMPTY), which must NOT destroy it.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_raising_settle_restores_the_verified_tree_instead_of_deleting_it(
     tmp_path: pathlib.Path,
@@ -586,12 +574,10 @@ def test_a_settle_failure_with_a_blocked_restore_retains_the_aside(
     assert "NOT been deleted" in msg and "restoring it failed" in msg
 
 
-# ---------------------------------------------------------------------------
 # Round-GPT :5571 -- the publish side of the same inode rule the delete side earned.
 # The promote rename re-derives the staging entry by NAME under the pinned parent, so a
 # staging leaf swapped for another directory since staging_fd was opened would be promoted.
 # Verify the name still resolves to the captured inode BEFORE the rename.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_swapped_staging_entry_is_refused_before_promotion(
     tmp_path: pathlib.Path, monkeypatch

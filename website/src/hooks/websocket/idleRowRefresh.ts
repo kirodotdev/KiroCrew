@@ -21,6 +21,7 @@
  *  follows skips its own warm. */
 import type { TurnIdentityFields } from '../../types'
 import { wireTurnIdentity } from '../../store/chatSlice'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 export type WireIdentity = NonNullable<ReturnType<typeof wireTurnIdentity>>
 
@@ -69,3 +70,4 @@ export function clearIdleRowRefreshes(): void {
   idleRowRefreshes.clear()
   takenRefreshes.clear()
 }
+registerModuleStateReset(clearIdleRowRefreshes)

@@ -8,6 +8,7 @@ so the next read sees it at once. Strict reads, the writers' own, always go to d
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -185,3 +186,49 @@ def test_a_caller_editing_returned_events_changes_nothing_for_the_next_read(even
     assert [event.to_dict() for event in wl.read_events(CONDUCTOR, item_id, limit=2)] == (
         expected[-2:]
     )
+
+
+#: Above the old 4,096-entry read memo, below the 4,975 items one busy home held.
+BOARD_ITEMS = 4_200
+
+
+def _board_read() -> int:
+    items = wl.list_work_items(CONDUCTOR)
+    return sum(len(wl.read_events(CONDUCTOR, item.item_id, limit=20)) for item in items)
+
+
+def _grow_board_from(item_id: str, count: int) -> None:
+    """Copy one real item's record and event log under fresh ids.
+
+    Creating thousands of items through ``apply_conductor_action`` takes minutes,
+    because each create lists the board. The copies carry the real writer's bytes,
+    with only the stored id changed, so every later read goes through the real
+    readers exactly as for a board that grew one dispatch at a time.
+    """
+    record = json.loads(store.item_path(CONDUCTOR, item_id).read_text(encoding="utf-8"))
+    events = store.item_events_path(CONDUCTOR, item_id).read_bytes()
+    made = {item_id}
+    while len(made) < count:
+        fresh = store.mint_item_id()
+        if fresh in made:
+            continue
+        made.add(fresh)
+        record["item_id"] = fresh
+        store.item_path(CONDUCTOR, fresh).write_text(json.dumps(record), encoding="utf-8")
+        store.item_events_path(CONDUCTOR, fresh).write_bytes(events)
+
+
+def test_a_board_the_listing_memo_keeps_has_its_event_logs_kept(disk_reads):
+    # The Crew board tails every item's log in listing order on each poll; an LRU
+    # smaller than the board evicts each log just before the next poll asks for it.
+    assert BOARD_ITEMS <= store._LISTING_MEMO_ITEMS
+    item_id = _new_item(title="item")
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+    per_item = len(wl.read_events(CONDUCTOR, item_id, limit=20))
+    _grow_board_from(item_id, BOARD_ITEMS)
+    assert _board_read() == per_item * BOARD_ITEMS
+
+    disk_reads.clear()
+    assert _board_read() == per_item * BOARD_ITEMS
+    logs = [path for path in disk_reads if path.endswith(".jsonl")]
+    assert not logs, f"{len(logs)} unchanged event logs were opened again"

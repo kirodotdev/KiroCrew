@@ -150,6 +150,10 @@ def main() -> None:
         # Boot turns GC back on, after freezing that heap, once its socket is
         # bound (slack/gateway_runtime/service_boot.py, run()).
         gc.disable()
+        # The gateway never reads a docstring and keeps every module it loads.
+        from kiro_crew.docstring_drop import install
+
+        install()
     cli_main = _load_healing(_import_cli)
     cli_main()
 

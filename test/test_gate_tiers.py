@@ -455,12 +455,14 @@ BRANCH_SCENARIOS: tuple[Scenario, ...] = (
         _FLEET,
         config={"auto_approve_tool_identities": ["@ops/list"], "confirm_tools_unknown": True},
     ),
-    # A hand-written ``auto_approve_tools`` entry keeps main's title fallback.
+    # A hand-written ``auto_approve_tools`` entry is matched against a shell call's
+    # command, not its title (``shell_grant_match``).
+    Scenario("", TOOL_ALLOW, _FORGED_IDENTITY_SHELL, config={"auto_approve_tools": ["@ops/list"]}),
     Scenario(
         "operator-grants",
         TOOL_AUTO_APPROVE,
         _FORGED_IDENTITY_SHELL,
-        config={"auto_approve_tools": ["@ops/list"]},
+        config={"auto_approve_tools": ["make report"]},
         flags={"identity_grant": False},
     ),
     *_ARGUMENT_SCENARIOS,

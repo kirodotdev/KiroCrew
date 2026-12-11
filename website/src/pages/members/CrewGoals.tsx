@@ -31,6 +31,13 @@ export function useMemberGoals(slug: string, member: string, enabled = true) {
   })
 }
 
+/** Retry for a failed goal-record read: the query re-reads only on remount or
+ *  window focus, so without it the failure stays on screen. */
+export function GoalsReadRetry({ q }: { q: Pick<ReturnType<typeof useMemberGoals>, 'refetch' | 'isFetching'> }) {
+  const { t } = useTranslation()
+  return <Btn onClick={() => { void q.refetch() }} disabled={q.isFetching}>{t('pages.settings.crewmatesSection.retry')}</Btn>
+}
+
 /** How far a reading is toward its target, 0..1, or null when it cannot be told.
  *  Numbers compare as numbers ("19" of "27"); a word target ("yes") is reached
  *  when the reading is that word. */
@@ -335,7 +342,7 @@ export function CrewSpendSections({ slug, member, name, pausedAt = '' }: {
   const spend = goals.isError ? undefined : goals.data?.spend
   return (
     <div className="flex flex-col gap-3 px-4 py-4" data-testid="crew-spend-sections">
-      {goals.isError && <ErrorNotice message={t('pages.membersPage.goals_spend_load_failed')} askAgent testId="crew-spend-error" />}
+      {goals.isError && <ErrorNotice message={t('pages.membersPage.goals_spend_load_failed')} askAgent testId="crew-spend-error" actions={<GoalsReadRetry q={goals} />} />}
       {spend && <SpendCard spend={spend} name={name} />}
       <UsageSection slug={slug} member={member} name={name} pausedAt={pausedAt} />
     </div>
@@ -540,7 +547,7 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   // made here closes the page through its own success callback).
   useEffect(() => { if (pageGone && !dirty) closePage() })
 
-  if (q.isError) return <ErrorNotice message={t('pages.membersPage.goals_load_failed')} askAgent testId="crew-goals-error" />
+  if (q.isError) return <ErrorNotice message={t('pages.membersPage.goals_load_failed')} askAgent testId="crew-goals-error" actions={<GoalsReadRetry q={q} />} />
   if (!goals) return <p role="status" className="text-[13px] text-muted">{t('pages.membersPage.goals_loading')}</p>
 
   const hasGoal = goals.goals.length > 0

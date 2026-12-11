@@ -309,7 +309,7 @@ def one_spec_lock_wait() -> Iterator[None]:
 
 @contextlib.contextmanager
 def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
-    """Cross-process advisory lock serializing every template-spec write.
+    """Cross-process advisory lock serializing the template-spec writes that take it.
 
     One lock for the fork/publish endpoints, the agent-detail PATCH, and the
     background fork refresh: a read-modify-writer that skips it can interleave

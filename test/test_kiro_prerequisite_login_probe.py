@@ -336,7 +336,6 @@ async def test_oss_never_takes_the_carve_out(
     assert host.runs() == []
 
 
-# --------------------------------------------------------------------------- #
 # Reaping is opt-in on _run_process, default off
 
 

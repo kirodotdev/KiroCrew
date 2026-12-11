@@ -175,6 +175,21 @@ UNGUARDED_OTHER: dict[tuple[str, str], tuple[int, str]] = {
         404,
         "authenticated by the token in the URL, not the cookie; an unknown token is 404",
     ),
+    ("*", "/instance-pane/{tail}"): (
+        404,
+        "the remote-crew pane relay (RFC rfc-remote-crew-pane-relay): authenticated by the "
+        "capability in the URL path, not the hub cookie, so the hub auth gate exempts the "
+        "exact /instance-pane/ prefix. With the setting off (the fresh-home default) and for "
+        "any capability that does not validate, it answers the same plain 404 -- never a 401 "
+        "that would say the prefix is auth-exempt, nor a 403 that would be an oracle",
+    ),
+    ("GET", "/instance-doc/{tail}"): (
+        404,
+        "one model-written document of a relayed pane, authenticated by the per-document "
+        "capability in the URL path, not the hub cookie (the same exact-prefix exemption as "
+        "/instance-pane/). Off by default, and any capability that does not validate gets "
+        "the same plain 404",
+    ),
     ("GET", "/app-frame/{name}/{point}/{point_id}/{frame_id}/{token}"): (
         404,
         "an app frame (link preview, message action), authenticated by the token in the URL, not the "

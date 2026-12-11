@@ -25,7 +25,7 @@ from crew_log_drain import assert_drained, settle
 
 from kiro_crew import crew_log as lg
 from kiro_crew import session_ledger
-from kiro_crew.crew_log import emit, projection
+from kiro_crew.crew_log import eager, emit, projection
 from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log import store
 from kiro_crew.crew_log.entry_types import CUSTOM_FOLD_NAME, DASHBOARD_FOLD_NAME
@@ -71,6 +71,10 @@ def carrying(monkeypatch):
 
 def _cold_store(patch: pytest.MonkeyPatch) -> None:
     """The store's slot index, its proved headers and the slots' orders, as in a new process."""
+    # The setup's commits woke the eager folder and the primes it schedules, and each reads
+    # the slot's listing and order: one that read them after the reset would cache the
+    # proved order the carry must read again, so they finish before it.
+    assert eager.drain(timeout=FALLBACK_TIMEOUT_SECS), "the eager folder never settled"
     patch.setattr(store, "_slot_index", None)
     # Fresh cells, written through the facade, which reaches the owner that reads them.
     patch.setattr(store, "_PROVED_ROWS", [None])

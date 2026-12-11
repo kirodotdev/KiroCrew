@@ -212,6 +212,52 @@ def _saturates(spellings: Iterable[str]) -> bool:
     return any(_is_short_term(spelling) for spelling in spellings)
 
 
+def spelling_is_bounded(folded_text: str, text: str, found: int) -> bool:
+    """Whether the *text* found at *found* in *folded_text* is not part of a longer number.
+
+    The digit boundary of a ``digit_bounded`` needle (:func:`count_needle`), kept in one
+    place so the search that lists a match and the page that marks it agree. The LEFT
+    guard applies only to a spelling that starts with a digit: for a delimited spelling
+    the character before it says nothing about the number's length, and demanding a
+    non-digit there would refuse the ``#`` spelling inside ``owner/repo2#4411``.
+    """
+    end = found + len(text)
+    before_ok = not text[0].isdigit() or found == 0 or not folded_text[found - 1].isdigit()
+    return before_ok and (end >= len(folded_text) or not folded_text[end].isdigit())
+
+
+class BoundedSpelling(str):
+    """A snippet anchor spelled by a ``digit_bounded`` needle (:func:`snippet_needle_tiers`).
+
+    The gate counts such a spelling only outside a longer number, so an excerpt that
+    anchors on it skips the same matches (:func:`find_spelling`). A ``str`` subclass,
+    so the tiers read, compare and ``repr`` (the snippet memo's key) as plain strings.
+    shortcut: any string operation on the needle (folding, slicing, ``str()``) returns
+    a plain ``str`` and drops the tag; carry a ``(text, bounded)`` record if a reader
+    between the tiers and :func:`find_spelling` ever has to transform it.
+    """
+
+    __slots__ = ()
+
+
+def find_spelling(folded_text: str, needle: str, *, after_digit: bool = False) -> int:
+    """The first index of *needle* in *folded_text* the gate would count, else -1.
+
+    A :class:`BoundedSpelling` skips a match inside a longer number, as
+    :func:`count_needle` does; any other needle is a plain :meth:`str.find`.
+    *after_digit* says *folded_text* is cut from a longer text right after a digit,
+    so a spelling that starts with a digit at index 0 is inside a longer number.
+    """
+    if not needle or not isinstance(needle, BoundedSpelling):
+        return folded_text.find(needle)
+    start = 1 if after_digit and needle[0].isdigit() else 0
+    while (found := folded_text.find(needle, start)) >= 0:
+        if spelling_is_bounded(folded_text, needle, found):
+            return found
+        start = found + 1
+    return -1
+
+
 def count_needle(needle: SearchNeedle, folded_text: str) -> int:
     """Occurrences of any of *needle*'s spellings in *folded_text*.
 
@@ -236,23 +282,15 @@ def count_needle(needle: SearchNeedle, folded_text: str) -> int:
             continue
         # Non-overlapping scan, matching str.count, skipping a hit that sits
         # inside a longer number (``4411`` in ``1544110293``, ``pull/4411`` in
-        # ``pull/44110``). The LEFT guard applies only to a spelling that starts with
-        # a digit: for a delimited spelling the character before it says nothing
-        # about the number's length, and demanding a non-digit there would refuse
-        # the ``#`` spelling inside ``owner/repo2#4411`` — a repository whose name ends in
-        # a digit, matched against the very reference the query named.
-        left_bounded = text[0].isdigit()
+        # ``pull/44110``): see :func:`spelling_is_bounded`.
         start = 0
         while True:
             found = folded_text.find(text, start)
             if found < 0:
                 break
-            end = found + len(text)
-            before_ok = not left_bounded or found == 0 or not folded_text[found - 1].isdigit()
-            after_ok = end >= len(folded_text) or not folded_text[end].isdigit()
-            if before_ok and after_ok:
+            if spelling_is_bounded(folded_text, text, found):
                 total += 1
-            start = end
+            start = found + len(text)
     return total
 
 
@@ -1308,6 +1346,21 @@ def _snippet_tiers(needles: Sequence[SearchNeedle], phrase: str) -> list[list[st
         tiers = [[phrase, *spellings(short)]]
     if quoted:
         tiers.insert(0, [phrase, *quoted])
+    # The spellings the gate counts only outside a longer number: a digit-bounded
+    # needle's, unless an unbounded needle also spells the same text. A phrase that
+    # ends in one (``fix pr 4411``) ends where that number does, so it is one too,
+    # unless a longer unbounded spelling ends it (``x4411``). shortcut: a phrase that
+    # starts with a digit stays plain, as the tag bounds both edges and a bare leading
+    # number has none, so ``4411 pr 4412`` may anchor in ``pr 44120``; tag edges apart
+    # if that shows up.
+    unbounded = set(spellings(n for n in needles if not n.digit_bounded))
+    bounded = set(spellings(n for n in needles if n.digit_bounded)) - unbounded
+
+    def longest_end(texts: set[str]) -> int:
+        return max((len(t) for t in texts if t and phrase.endswith(t)), default=0)
+
+    if not phrase[:1].isdigit() and longest_end(bounded) > longest_end(unbounded):
+        bounded.add(phrase)
     seen: set[str] = set()
     out: list[list[str]] = []
     for tier in tiers:
@@ -1315,7 +1368,7 @@ def _snippet_tiers(needles: Sequence[SearchNeedle], phrase: str) -> list[list[st
         for text in tier:
             if text not in seen:
                 seen.add(text)
-                kept.append(text)
+                kept.append(BoundedSpelling(text) if text in bounded else text)
         if kept:
             out.append(kept)
     return out
@@ -1362,7 +1415,11 @@ def tiered_first_hit(
             folded = fold_text(text)
             for rank in range(best[0] if best is not None else len(tiers)):
                 hit = next(
-                    ((pos, needle) for needle in tiers[rank] if (pos := folded.find(needle)) >= 0),
+                    (
+                        (pos, needle)
+                        for needle in tiers[rank]
+                        if (pos := find_spelling(folded, needle)) >= 0
+                    ),
                     None,
                 )
                 if hit is not None:

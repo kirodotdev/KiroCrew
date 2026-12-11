@@ -23,6 +23,7 @@ from kiro_crew.sel import sel
 
 from .dedup import SCHEDULED_FUZZY_BUCKET_CAP, dedup_sweep
 from .embedder import embedder_signature
+from .extractor import _is_harness_refusal
 from .folder_watcher import FolderWatcher, folder_chunk_budget
 from .ingestion import (
     FileTooLargeError,
@@ -262,6 +263,7 @@ class KnowledgeWatcher:
             rows = sorted(rows, key=_attempt_order_key)
 
             deferred = 0
+            harness_refused = False
             for row in rows:
                 try:
                     uri = row["uri"]
@@ -296,8 +298,9 @@ class KnowledgeWatcher:
                     # from it. This gate is what bounds the loop: without it a
                     # library with many changed local_file sources re-ingests all
                     # of them in one unpaced burst -- the burst the sweep budget
-                    # exists to spread.
-                    if sweep_budget and sweep_chunks_used >= sweep_budget:
+                    # exists to spread. A harness refusal defers the rest the same
+                    # way: no file can be extracted until the harness is fixed.
+                    if harness_refused or (sweep_budget and sweep_chunks_used >= sweep_budget):
                         deferred += 1
                         continue
 
@@ -310,7 +313,7 @@ class KnowledgeWatcher:
                     # an mtime that never advanced, so the gate reports 'unchanged'
                     # about a file it has not read. Deletion is exactly the event
                     # that breaks the mtime heuristic, so read the content instead.
-                    if mtime > stored_mtime or row["sync_status"] == "missing":
+                    if mtime != stored_mtime or row["sync_status"] == "missing":
                         # The gate is held from the hash hop through the pipeline
                         # call: those awaits are where an itemless row with a
                         # terminal status ('missing', or 'error' from an earlier
@@ -450,13 +453,22 @@ class KnowledgeWatcher:
                         await asyncio.to_thread(
                             self.store.update_source, row["id"],
                             sync_status="synced", if_sync_status="missing")
-                except Exception:
+                except Exception as exc:
+                    if _is_harness_refusal(exc):
+                        # The refusal says nothing about the file: one warning for the
+                        # sweep, and the rows after this one wait for the next one.
+                        harness_refused = True
+                        logger.warning(
+                            "Knowledge extraction refused for %s; the remaining single-file "
+                            "sources wait for the next sweep: %s", row["uri"] or row["id"], exc,
+                        )
+                        continue
                     # sqlite3.Row has no .get(): the previous spelling raised
                     # AttributeError from inside the handler, which replaced the real
                     # error with a confusing one AND escaped the loop, abandoning
                     # every source after this one for the rest of the sweep.
                     logger.exception("Error checking source %s", row["uri"] or row["id"])
-            if deferred:
+            if deferred and not harness_refused:
                 logger.info(
                     "Sweep chunk budget exhausted (%d/%d); deferred %d local_file "
                     "source(s) to next sweep", sweep_chunks_used, sweep_budget, deferred,

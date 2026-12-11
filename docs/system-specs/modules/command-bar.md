@@ -686,7 +686,7 @@ Both directions are one toggle: Settings, Display, View, "Use Command Bar", whic
 `dashboard.command_bar_enabled` through `PATCH /api/config/kirocrew`. The shell and the toggle
 read the same `['kirocrewConfig']` cache, so the gesture follows the switch at once with no
 reload. The recovery row at the bar's dead end opens that toggle, highlighted, through the
-settings registry entry (`display.use-command-bar`), so turning the bar off never needs the reader to
+settings registry entry (`general.use-command-bar`), so turning the bar off never needs the reader to
 know where the switch is. While the bar was an app this lived on its Library card, which
 `keepInLibrary` in `website/src/pages/apps/useAppsData.ts` kept listed while it was disabled.
 

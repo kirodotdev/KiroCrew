@@ -105,8 +105,6 @@ or control that run through their tools.
 
 If the member's memory is missing, damaged or archived, the run stops rather
 than switching to Global memory. Restore the member's memory before retrying.
-Private execution needs the supported Linux/WSL namespace sandbox or macOS outer
-Seatbelt sandbox; turning the sandbox off is not a recovery path.
 
 ## Who can start one
 

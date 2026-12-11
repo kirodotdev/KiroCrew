@@ -25,7 +25,7 @@ from kiro_crew import sandbox as _sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
 from kiro_crew.deploy.engine import aws_spawn_env, resolve_aws_bin
-from kiro_crew.platform_compat import IS_POSIX
+from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
 from kiro_crew.sandbox import cgroup_scope_argv, popen_limited, without_python_env, wrap_argv
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -223,6 +223,11 @@ def assert_chokepoint_allowed(args: list[str]) -> None:
         )
 
 
+AWS_CLI_INSTALL_URL = (
+    "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+)
+
+
 class AWSError(Exception):
     """An ``aws`` CLI call failed.
 
@@ -274,21 +279,25 @@ def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
     return cmd
 
 
-# Bound on the drain after a timed-out CLI is killed. ``proc.kill()`` stops only the
-# CLI, and a process it started that inherited the piped stdout/stderr keeps their
-# write ends open, so a drain with no bound lasts until that process exits.
+# Bound on the drain after a timed-out CLI is killed. On POSIX only the CLI is killed,
+# and a process it started that inherited the piped stdout/stderr keeps their write
+# ends open, so a drain with no bound lasts until that process exits.
 _POST_KILL_DRAIN_SECS = 5
 
 
 def _drain_killed_call(proc: "subprocess.Popen[str]") -> str:
     """Collect a killed CLI's stdout, waiting at most :data:`_POST_KILL_DRAIN_SECS`.
 
-    Returns "" when the bound expires. A process the CLI started still holds the
-    pipes then, and it is not signalled: it runs until it exits. Reaching it would
-    need the CLI in a group of its own, and neither form is safe here. A new session
-    has no controlling terminal, so a prompt on ``/dev/tty`` cannot open it. A new
-    group in the terminal's session is a background group, which the terminal stops
-    when it reads (``SIGTTIN``), so the prompt would wait out the timeout instead.
+    Returns "" when the bound expires. On POSIX a process the CLI started still
+    holds the pipes then, and it is not signalled: it runs until it exits. Reaching
+    it would need the CLI in a group of its own, and neither form is safe here. A new
+    session has no controlling terminal, so a prompt on ``/dev/tty`` cannot open it.
+    A new group in the terminal's session is a background group, which the terminal
+    stops when it reads (``SIGTTIN``), so the prompt would wait out the timeout
+    instead. On Windows the caller ends the CLI's whole tree first (``taskkill /T``
+    walks it by parent pid, so no group is needed), so a ``credential_process``
+    helper ends with the CLI; the bound still returns the call when a process that
+    left the tree before the kill holds a pipe.
 
     On POSIX our read ends are closed when the bound expires, so the descriptors do
     not stay open for that process. On Windows ``communicate`` leaves a reader thread
@@ -381,19 +390,26 @@ def run_aws(
             # `aws` (or the sandbox wrapper) is not installed — return the
             # conventional 127 instead of a raw traceback so the first
             # `cloud launch` on a bare install gets an actionable message.
-            return (
-                127,
-                "",
-                (
-                    "aws CLI not found — install it first "
-                    "(https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) "
-                    "or run cloud-install.sh / install.ps1, then retry"
-                ),
+            missing = (
+                "aws CLI not found — install it first "
+                f"({AWS_CLI_INSTALL_URL}) "
+                "or run cloud-install.sh / install.ps1, then retry"
             )
+            if not IS_POSIX:
+                # Only the default install folder is searched beyond the PATH this
+                # process started with.
+                missing += (
+                    " (if you installed it to a folder other than the default, "
+                    "restart Kiro Crew first)"
+                )
+            return 127, "", missing
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            if IS_POSIX:
+                proc.kill()
+            else:
+                kill_popen_tree(proc)
             out = _drain_killed_call(proc)
             return 124, out, f"aws call timed out after {timeout}s: {' '.join(args[:2])}"
         return proc.returncode or 0, out or "", err or ""

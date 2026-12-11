@@ -43,6 +43,8 @@ class _FakeSlot:
         self.model = "pinned-model"
         self.agent = "default"
         self._app = ""
+        # The spawn verdict on the pin, unknown as on a fresh ``_ChatSlot``.
+        self.model_withheld = None
 
 
 @pytest.fixture

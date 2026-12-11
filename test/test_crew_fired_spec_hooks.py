@@ -328,7 +328,7 @@ def test_every_skipped_spec_hook_is_audited_once(monkeypatch):
 
     audited: list = []
     monkeypatch.setattr(
-        agent_mod, "_sel_hook_rejected", lambda event, value, reason: audited.append(reason)
+        agent_mod, "_sel_hook_rejected", lambda event, value, reason, **_: audited.append(reason)
     )
     docs = [
         {
@@ -479,7 +479,7 @@ def test_a_command_past_the_bound_is_dropped_with_its_length_and_the_fix(monkeyp
 
     audited: list = []
     monkeypatch.setattr(
-        agent_mod, "_sel_hook_rejected", lambda event, value, reason: audited.append(reason)
+        agent_mod, "_sel_hook_rejected", lambda event, value, reason, **_: audited.append(reason)
     )
     command = "x" * (spec_hooks._MAX_COMMAND_LEN + 1)
     with caplog.at_level("WARNING", logger=spec_hooks.logger.name):
@@ -1369,6 +1369,13 @@ def test_no_unread_steering_notice_where_resources_are_read_or_nothing_is_ruled(
 def test_the_default_agent_gets_no_unread_steering_notice(agents_dir, notices, project):
     _write_spec(agents_dir, "kirocrew", resources=["file://.kiro/steering/**/*.md"])
     _prepare(_in(ACP_BACKEND_CODEX, project), "kirocrew", is_new=True)
+    assert not any(_UNREAD_STEERING in t for t in notices)
+
+
+@pytest.mark.parametrize("agent", ["kirocrew-team-lead", "kirocrew-conductor"])
+def test_an_agent_crew_ships_gets_no_unread_steering_notice(agent, agents_dir, notices, project):
+    _write_spec(agents_dir, agent, resources=["file://.kiro/steering/**/*.md"])
+    _prepare(_in(ACP_BACKEND_CLAUDE, project), agent, is_new=True)
     assert not any(_UNREAD_STEERING in t for t in notices)
 
 

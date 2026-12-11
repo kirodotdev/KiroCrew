@@ -42,16 +42,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/tests/test_clone_setup_windows_longpaths.py::_git",
         "apps/builtins/auto_improvement/tests/test_clone_setup_windows_longpaths.py"
         "::_bare_with_deep_path",
-        # Ops Mission Control ledger-sync tests: fixed `git` argv (init --bare / ls-files)
-        # against a per-test tempdir. Nothing here is agent-influenced — the repo path is
-        # `tempfile.mkdtemp()` and every argument is a literal in the test file. These are
-        # the TEST harness, not shipped code; the module under test (`ledger_sync._git`)
-        # is itself routed through `sandboxed_spawn_argv` and is asserted to be.
-        # Sandboxing them would defeat the point: the tests exist to exercise real git
-        # against a real bare remote, which is how four fatal sync bugs were found that
-        # every mocked-git test passed.
-        "apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py::_git",
-        "apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py::setUp",
         # auto-improvement: fixed `git`/`gh`/`ruff` argv against the OPERATOR-chosen
         # repository. Same class as code_reviewer/git.py: the repo is selected by
         # the operator through the Connect endpoint,
@@ -173,7 +163,7 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/spine/agent_runner.py::run",
         # Test harnesses: fixed `git init/add/commit` argv against pytest tmp_path
         # fixtures. Nothing agent-influenced, and these are tests rather than shipped
-        # code — same basis as the ops-mission-control ledger-sync test entries.
+        # code.
         "apps/builtins/auto_improvement/tests/test_agent_discovery_focus.py::_git",
         "apps/builtins/auto_improvement/tests/test_github_profile.py::test_push_disabled_reads_the_sentinel",
         "apps/builtins/auto_improvement/tests/test_perf_track_propose.py::_git",

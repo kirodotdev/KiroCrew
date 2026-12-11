@@ -65,6 +65,9 @@ EXPECTED = [
     + ["TagSet=[{Key=kirocrew:managed,Value=true},{Key=kirocrew:drive,Value=default}]"],
 ]
 
+#: What every step carries after its own argv: the consent ticket's account as owner.
+OWNER_PIN = ["--expected-bucket-owner", ACCOUNT]
+
 #: The four bucket-hardening puts an app's own ``run`` may never send.
 HARDENING_PUTS = [list(argv) for argv in EXPECTED[1:]]
 
@@ -228,6 +231,10 @@ def test_a_bucket_nothing_created_is_refused(granted, calls, consent, rows) -> N
     assert calls == [] and calls.probes == 0
     _refused(rows, cli.NOT_JUST_CREATED)
     assert rows[-1]["resources"] == f"bucket={BUCKET}"
+    # A value that is not a bucket name adds no token of its own to the row.
+    with pytest.raises(cli.AwsCliRefused):
+        cli.AwsCliSDK(APP).harden_bucket("x profile=other")
+    assert rows[-1]["resources"] == ""
 
 
 def test_a_name_other_than_the_one_created_is_refused(granted, calls, consent, rows) -> None:
@@ -331,7 +338,8 @@ def test_a_bucket_that_existed_before_its_create_is_refused(
 def test_only_a_create_asks_whether_its_bucket_is_new(granted, calls, consent) -> None:
     sdk, ticket = _created()
     assert calls.heads == [["s3api", "head-bucket", "--bucket", BUCKET, "--region", REGION]]
-    sdk.run(["s3api", "list-objects-v2", "--bucket", BUCKET], PROFILE, consent=ticket)
+    owned = ["--expected-bucket-owner", ACCOUNT]
+    sdk.run(["s3api", "list-objects-v2", "--bucket", BUCKET, *owned], PROFILE, consent=ticket)
     assert len(calls.heads) == 1
 
 
@@ -371,7 +379,9 @@ def test_the_gateway_runs_its_fixed_steps_in_order(granted, calls, consent) -> N
     sdk, _ticket_ = _created()
     assert sdk.harden_bucket(BUCKET) == STEPS
     hardening = calls[1:]
-    assert [args for args, *_rest in hardening] == [[*a, "--region", REGION] for a in EXPECTED]
+    assert [args for args, *_rest in hardening] == [
+        [*a, *OWNER_PIN, "--region", REGION] for a in EXPECTED
+    ]
     for _args, profile, timeout, extra in hardening:
         assert profile == PROFILE and timeout == harden.STEP_TIMEOUT_SECS
         assert extra == {}, "no staging window and no stdin for a hardening step"
@@ -392,8 +402,8 @@ def test_the_steps_after_versioning_are_the_engines_own(granted, calls, consent,
     assert [args for args, _action in seen] == EXPECTED[1:]
     assert [action for _args, action in seen] == list(STEPS[1:])
     sent = [args for args, *_rest in calls[2:]]
-    assert all(args[-2:] == ["--region", REGION] for args in sent)
-    assert [args[:-2] for args in sent] == [args for args, _action in seen]
+    assert all(args[-4:] == [*OWNER_PIN, "--region", REGION] for args in sent)
+    assert [args[:-4] for args in sent] == [args for args, _action in seen]
 
 
 def test_no_argument_but_the_bucket_reaches_the_cli(granted, calls, consent) -> None:
@@ -415,7 +425,7 @@ def test_no_argument_but_the_bucket_reaches_the_cli(granted, calls, consent) -> 
         sdk.harden_bucket(BUCKET, "--acl public-read")
     assert calls.verbs() == ["create-bucket"], "a rejected call ran nothing"
     sdk.harden_bucket(BUCKET)
-    fixed = {value for argv in EXPECTED for value in argv} | {"--region", REGION}
+    fixed = {value for argv in EXPECTED for value in argv} | {*OWNER_PIN, "--region", REGION}
     for args, *_rest in calls[1:]:
         assert set(args) <= fixed, args
         assert not {"--acl", "--policy", "--grant-full-control"} & set(args)
@@ -434,6 +444,26 @@ def test_each_step_writes_its_own_row(granted, calls, consent, rows) -> None:
     for row in steps:
         assert row["outcome"] == "ok" and row["error"] == ""
         assert row["caller"] == f"app:{APP}" and row["source"] == "app_context"
+
+
+def test_no_account_to_pin_runs_no_step(monkeypatch) -> None:
+    """An empty owner account refuses the first step: nothing is sent unpinned."""
+    sent: list[list[str]] = []
+    audited: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(engine, "run_aws", lambda argv, *_a, **_k: sent.append(argv))
+    with pytest.raises(harden.BucketHardeningFailed) as caught:
+        harden.run_steps(
+            BUCKET,
+            PROFILE,
+            REGION,
+            account="",
+            refusal=lambda: "",
+            audit=lambda *row: audited.append(row),
+        )
+    assert caught.value.step == VERSIONING and caught.value.completed == ()
+    assert caught.value.reason == cli.BUCKET_OWNER_REQUIRED
+    assert sent == []
+    assert [outcome for outcome, *_rest in audited] == ["denied"]
 
 
 def test_every_step_checks_the_live_account_first(granted, calls, consent) -> None:

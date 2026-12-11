@@ -73,7 +73,7 @@ async def pre_tool_refusal(
         # Deferred, as in messaging.tool_hooks: tool_permission imports llm_helpers.
         from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-        return SPEC_HOOKS_UNREADABLE
+        return spec.unreadable_reason or SPEC_HOOKS_UNREADABLE
     if not spec.hooks:
         return None
     sid = getattr(client, "session_id", "")

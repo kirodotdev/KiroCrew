@@ -723,6 +723,16 @@ def _save_slot_to_history(
                 if tail is not None:
                     _transcript_merge.append_tail(path, tail)
                 else:
+                    if rewrite and isinstance(payload, str):
+                        # Decided from the rows this rewrite writes, against the
+                        # file under the lock. A failed read fails the save like
+                        # a failed write, so the retry decides again.
+                        kept = _metadata_line.consolidated_rows_kept(path, meta_line, payload)
+                        if kept is not None:
+                            meta_line["last_consolidated"] = kept
+                            kept_meta_str = json.dumps(meta_line) + "\n"
+                            payload = kept_meta_str + payload[len(meta_str) :]
+                            meta_str = kept_meta_str
                     # A streamed payload copies its frozen prefix from the
                     # transcript instead of holding it in memory.
                     _transcript_merge.write_payload(

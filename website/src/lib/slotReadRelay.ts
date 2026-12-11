@@ -23,6 +23,7 @@
  * a burst always reach the wire.
  */
 import type { ChatMessage } from '../types'
+import { registerModuleStateReset } from './moduleStateReset'
 
 const READ_RELAY_QUIET_MS = 1_000
 
@@ -154,3 +155,4 @@ export function _resetSlotReadRelayForTest(): void {
   shownHereTs.clear()
   sendSlotReadImpl = () => {}
 }
+registerModuleStateReset(_resetSlotReadRelayForTest)

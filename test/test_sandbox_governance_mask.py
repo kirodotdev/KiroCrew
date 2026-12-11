@@ -1335,8 +1335,11 @@ class TestAPodChildsRemappedHomeIsMasked:
         monkeypatch.delenv("KIROCREW_OS_HOME", raising=False)
         ordinary = self._masked(backend)
         monkeypatch.setenv("KIROCREW_POD", "1")
+        # A pod also masks the host data home's secrets; that rule has its own file
+        # (``test_sandbox_pod_host_secret_mask``), so it is set aside here.
+        host_secrets = set(sandbox._pod_host_crew_secret_targets())
 
-        assert self._masked(backend) == ordinary
+        assert [m for m in self._masked(backend) if m not in host_secrets] == ordinary
 
     @pytest.mark.parametrize("backend", _BACKENDS)
     def test_a_remap_target_equal_to_the_real_home_adds_no_duplicate(
@@ -1350,8 +1353,11 @@ class TestAPodChildsRemappedHomeIsMasked:
         monkeypatch.delenv("KIROCREW_POD", raising=False)
         ordinary = self._masked(backend)
         monkeypatch.setenv("KIROCREW_POD", "1")
+        # A pod also masks the host data home's secrets; that rule has its own file
+        # (``test_sandbox_pod_host_secret_mask``), so it is set aside here.
+        host_secrets = set(sandbox._pod_host_crew_secret_targets())
 
-        assert self._masked(backend) == ordinary
+        assert [m for m in self._masked(backend) if m not in host_secrets] == ordinary
 
     @pytest.mark.parametrize("backend", _BACKENDS)
     def test_both_mask_builders_mask_the_remapped_home(

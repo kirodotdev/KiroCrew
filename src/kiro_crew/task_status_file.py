@@ -86,7 +86,10 @@ def declared_failure(work_dir: Path, status_file: str) -> str:
     if data is None:
         return f"Status file {shown_name} could not be read safely"
     try:
-        doc = json.loads(data.decode("utf-8"))
+        # The bytes, not a UTF-8 decode: json.loads reads UTF-8, UTF-16 and UTF-32
+        # with or without a byte-order mark (RFC 8259 section 8.1), so a report
+        # written by Windows PowerShell 5.1 (``>``, ``Out-File``) is read as written.
+        doc = json.loads(data)
     except (UnicodeDecodeError, ValueError):
         return f"Status file {shown_name} is not valid JSON"
     if not isinstance(doc, dict):

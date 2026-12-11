@@ -24,7 +24,7 @@
 vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter, type NavigateFunction } from 'react-router-dom'
@@ -63,6 +63,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { idleCompactionPct } from '../pages/settings/useIdleCompactionFields'
 import { i18next } from '../i18n/all'
 import { i18nT } from '../i18n/t'
@@ -96,7 +97,7 @@ function tree(qc: QueryClient) {
     <MemoryRouter initialEntries={['/settings?tab=chat&sub=advanced']}>
       <Provider store={createTestStore()}>
         <QueryClientProvider client={qc}>
-          <ChatPanel />
+          <UIModeProvider><ChatPanel /></UIModeProvider>
         </QueryClientProvider>
       </Provider>
     </MemoryRouter>
@@ -159,11 +160,11 @@ describe('ChatPanel — idle compaction switch', () => {
     const input = await enabledField(65)
     const row = minRowHolder(input)
     expect(row.className).not.toContain('opacity-40')
-    // The range line is back and the locked reason is gone. It opens with
-    // which idle chats are skipped and how this differs from Auto-Compact
-    // Threshold on the same card, then says where a chat's context fill shows.
-    expect(screen.getByText(RANGE)).toHaveTextContent(
-      /^Idle chats that use less of their context than this are not summarized\. Unlike Auto-Compact Threshold, this applies only to idle chats\. The context meter by the message box shows how full a chat is\. 40% to 90%\. Default 50%\.$/,
+    // The locked reason is gone, and the row's tip says which idle chats are
+    // skipped, the range and the default.
+    expect(within(row).getByTitle(RANGE)).toHaveAttribute(
+      'title',
+      'Idle chats that use less of their context than this are not summarized. 40% to 90%, default 50%.',
     )
     expect(row).not.toHaveTextContent(LOCKED)
   })
@@ -222,26 +223,24 @@ describe('ChatPanel — idle compaction switch', () => {
   it('leads the row with the benefit and the cost in replies, and keeps the details in the hint', async () => {
     wrap()
     await settledSwitch()
-    const line = screen.getByText(/^Summarizes a long chat that you leave idle/)
+    const line = screen.getByText(/^Summarizes a long idle chat/)
     expect(line).toBeInTheDocument()
-    // Two visible sentences: what the user gets, then what each summary costs
-    // sized against a reply in the same chat. The row names no cache term and
-    // no threshold, so a first-time reader can decide from it alone.
+    // Two short visible sentences: what the user gets, then what each summary
+    // costs sized against a reply. The row names no cache term and no
+    // threshold, so a first-time reader can decide from it alone.
     expect(line).toHaveTextContent(
-      /^Summarizes a long chat that you leave idle, so your next message in it costs less\. Each summary costs about as much as one or two replies in that chat, even if you never return\.$/,
+      /^Summarizes a long idle chat so your next message costs less\. Each summary costs about one or two replies, even if you never return\.$/,
     )
     expect(line.textContent).not.toMatch(/cache|minimum context/i)
     // The hint carries the timing, says what the cache is in the sentence
-    // that names it, and keeps the condition, the trade-off, the cost and
-    // where a reply's cost shows. A reply with no known cost shows none.
+    // that names it, and keeps the condition and the trade-off.
     const hint = i18nT('pages.settings.chatPanel.idle_compaction_hint')
-    expect(hint).toMatch(/^After each reply, a chat's history stays in a cache, a short-term copy that makes your next message cheaper\. That copy lasts 5 minutes to 1 hour, depending on the Agent Harness\./)
-    expect(hint).toContain('Only chats whose context is at least Idle Compaction Minimum Context full are summarized.')
-    expect(hint).toContain('The summary keeps less detail from early in the chat.')
-    expect(hint).toContain('one or two replies in that chat, even if you never return. When the cost of a reply is known, it shows below the reply.')
+    expect(hint).toMatch(/^A chat's cache is a short-term copy of its history that lasts 5 minutes to 1 hour, depending on the Agent Harness\./)
+    expect(hint).toContain('at least Idle Compaction Minimum Context full is summarized once')
+    expect(hint).toContain('The summary keeps less early detail.')
     // The descriptions and hints call the action a summary; only the two
     // fixed row labels and other settings' names say compact.
-    for (const key of ['idle_compaction_description', 'idle_compaction_hint', 'idle_compaction_min_context_description', 'idle_compaction_min_context_hint']) {
+    for (const key of ['idle_compaction_description', 'idle_compaction_hint', 'idle_compaction_min_context_hint']) {
       const text = i18nT(`pages.settings.chatPanel.${key}`, { min: '40%', max: '90%', default: '50%' })
         .replace(/Compact Idle Chats Before Cache Expiry|Idle Compaction Minimum Context|Auto-Compact Threshold|Compaction Time Limit/g, '')
       expect(text, key).not.toMatch(/compact/i)

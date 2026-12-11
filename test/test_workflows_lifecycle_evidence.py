@@ -70,9 +70,7 @@ GOOD_SCRIPT = (
 )
 
 
-# --------------------------------------------------------------------------- #
 # (1) HOST per-event clock, separate from the fixed script ctx.now
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -110,9 +108,7 @@ async def test_host_event_clock_is_deterministic_when_patched(monkeypatch) -> No
     assert all(s != NOW_SENTINEL for s in stamps)
 
 
-# --------------------------------------------------------------------------- #
 # (2) Restart writeback through a real WorkflowRunStore on disk
-# --------------------------------------------------------------------------- #
 
 
 def _seed_running(base_dir, run_id: str = "wf_r1", **overrides) -> None:
@@ -216,9 +212,7 @@ def test_demoted_host_run_remains_reopenable_after_writeback(tmp_path) -> None:
     assert reg.get("wf_host").status == STATUS_RUNNING
 
 
-# --------------------------------------------------------------------------- #
 # (3) Caller cancellation drains cleanup BEFORE the terminal event
-# --------------------------------------------------------------------------- #
 
 
 def _assert_terminal_after_cleanup(res) -> None:
@@ -346,9 +340,7 @@ async def test_cancel_drains_async_cleanup_that_raises_without_unhandled_error()
     assert unhandled == []
 
 
-# --------------------------------------------------------------------------- #
 # (4a) Agent-return matrix: the engine pins the payload, not its business meaning
-# --------------------------------------------------------------------------- #
 
 _ONE_CALL = (
     'META = {"name": "one"}\n' "async def workflow(ctx):\n" '    return await ctx.agent("go")\n'
@@ -394,9 +386,7 @@ async def test_agent_return_matrix_pins_payloads_and_errors(
         assert res.agent_errors.get(0) == expected_error
 
 
-# --------------------------------------------------------------------------- #
 # (4b) One held call must not starve independent fast calls at concurrency=2
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -449,9 +439,7 @@ async def test_concurrency_two_one_held_call_does_not_block_later_fast_calls() -
     assert res.result[1:] == ["fast:f0", "fast:f1", "fast:f2", "fast:f3", "fast:f4"]
 
 
-# --------------------------------------------------------------------------- #
 # (4c) A FINISHED run exposes its settled per-call outputs additively
-# --------------------------------------------------------------------------- #
 
 
 def test_finished_snapshot_exposes_agent_results_in_full_detail() -> None:

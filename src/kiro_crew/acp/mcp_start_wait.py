@@ -35,29 +35,65 @@ def own_app_servers(params: dict[str, Any], agent: str, app: str) -> tuple[str, 
     An app's servers are registered as ``<app>:<server>``. *app* comes from the
     app manifests (:func:`owning_app_for_start`), never from the agent's name,
     which keeps the name the manifest declared. Read from the session array and
-    the agent's own block. No app, no servers.
+    the agent's own block (:func:`sent_server_names`). No app, no servers.
     """
+    return servers_of(sent_server_names(params, agent), app) if app else ()
+
+
+def servers_of(sent: tuple[str, ...], app: str) -> tuple[str, ...]:
+    """The names in *sent* that are *app*'s servers (``<app>:<server>``), in order."""
     if not app:
         return ()
+    prefix = f"{app}{_APP_SERVER_SEP}"
+    return tuple(name for name in sent if name.startswith(prefix))
+
+
+def sent_server_names(params: dict[str, Any], agent: str) -> tuple[str, ...]:
+    """The server names this start sent: the session array and the agent's own block.
+
+    Cleaned and capped as the start's report keeps them (``roster_names``).
+    """
     servers = params.get("mcpServers")
     sent = [*(servers if isinstance(servers, list) else []), *_own_servers(params, agent)]
-    prefix = f"{app}{_APP_SERVER_SEP}"
-    return tuple(name for name in roster_names(sent, STATUS_CAP) if name.startswith(prefix))
+    return roster_names(sent, STATUS_CAP)
 
 
-def owning_app_for_start(agent: str) -> str:
+def sent_server_prefixes(sent: tuple[str, ...]) -> frozenset[str]:
+    """The text before each separator in the names *sent*, when it is not empty.
+
+    ``a:b:c`` gives ``a`` and ``a:b``; ``:solo`` gives nothing. These are the only
+    names an owner can have for :func:`servers_of` to return one of *sent*. A
+    user's server ``docker:mcp`` gives ``docker``: a name, not an installed app.
+    No file is read.
+    """
+    names: set[str] = set()
+    for name in sent:
+        end = name.find(_APP_SERVER_SEP)
+        while end >= 0:
+            if end:
+                names.add(name[:end])
+            end = name.find(_APP_SERVER_SEP, end + 1)
+    return frozenset(names)
+
+
+def owning_app_for_start(agent: str, stop_after: frozenset[str] | None = None) -> str:
     """The installed app that declares *agent*, or ``""``. Blocking file I/O.
 
-    The ownership lookup the rest of Kiro Crew uses
-    (``apps.manager.owning_app_for_agent``). Never raises: a start whose owner
+    Through the ownership lookup the rest of Kiro Crew uses
+    (``apps.manager.owning_app_for_agent``), which walks the apps in name order
+    to the first owner. *stop_after* is the names the start sent servers under
+    (:func:`sent_server_prefixes`): the walk then also ends at the last entry of
+    the apps folder named in it, because an owner after that entry has no sent
+    server to wait for, and such an owner reads as ``""``. With *stop_after*
+    empty the apps folder is not even listed. Never raises: a start whose owner
     cannot be read waits as any other agent's.
     """
-    if not agent:
+    if not agent or (stop_after is not None and not stop_after):
         return ""
     try:
         from kiro_crew.apps.manager import owning_app_for_agent  # circular import
 
-        owner = owning_app_for_agent(agent)
+        owner = owning_app_for_agent(agent, stop_after=stop_after)
     except Exception:  # noqa: BLE001 - an unreadable owner only loses the longer wait
         logger.debug("owning app lookup failed for %s", agent, exc_info=True)
         return ""

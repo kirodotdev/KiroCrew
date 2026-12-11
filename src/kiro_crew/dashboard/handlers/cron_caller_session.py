@@ -70,6 +70,7 @@ async def _recognize_session(
     operation: str,
     *,
     blocks_persisted_mode: Callable[[str], bool],
+    memory_route: bool = False,
 ) -> web.Response | None:
     """Session-recognition gate shared by the lessons and memory routes.
 
@@ -88,6 +89,10 @@ async def _recognize_session(
     (``missing_session_key`` / ``unknown_session`` on the 400s,
     ``restricted_session`` on the 403), so clients dispatch on the
     identifier rather than the prose.
+
+    ``memory_route`` is passed only by the lesson, recall and memory routes: a key
+    recognized only through its binding to a Bot's own store is recognized for them
+    alone, and every other caller answers it ``unknown_session``, as on main.
     """
     if not sk:
         _sel().log_api_access(
@@ -144,6 +149,17 @@ async def _recognize_session(
         and sessions is not None
         and sessions.has_session(sk) is True
     ) or (subagents is not None and subagents.has_live_shared_session(sk) is True)
+    # A Bot's terminal chat runs in its own process, so no live session here owns
+    # its ``cli_chat:<run>`` key; the run's binding to the Bot's store stands for it.
+    if memory_route and not in_live_session and sk.startswith("cli_chat:"):
+        from kiro_crew.context import store_of_session
+        from kiro_crew.memory_stores import named_store_or_empty
+
+        try:
+            run_store = await asyncio.to_thread(store_of_session, None, sk)
+        except (OSError, ValueError):
+            run_store = ""
+        in_live_session = bool(named_store_or_empty(run_store))
     if in_live_session:
         refusal = await _headless_mode_refusal(state, sk, operation, blocks_persisted_mode)
         if refusal is not None:

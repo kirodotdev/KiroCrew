@@ -124,9 +124,7 @@ async def _as(client: TestClient, user: str, **labels: str) -> dict[str, Any]:
     return await resp.json()
 
 
-# ---------------------------------------------------------------------------
 # Teammates on a team Crew
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -284,9 +282,7 @@ async def test_a_relayed_teammate_is_never_a_collaborator_or_the_owner() -> None
     assert pid not in owner.owner_principal_ids()
 
 
-# ---------------------------------------------------------------------------
 # The relayed owner of a personal Crew
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -341,7 +337,6 @@ async def test_a_tailnet_peer_keeps_its_tailscale_provenance() -> None:
     assert body["principal"]["provider"] == "local"
 
 
-# ---------------------------------------------------------------------------
 # Every owner check that compares principal ids only, for the relayed owner
 #
 # The relayed owner of a personal Crew shares the owner's principal id, so each
@@ -350,7 +345,6 @@ async def test_a_tailnet_peer_keeps_its_tailscale_provenance() -> None:
 # same answers the owner gets over Tailscale. The checks that keep something
 # refused remotely read the local-operator provenance, which a relayed principal
 # never has, and stay refused.
-# ---------------------------------------------------------------------------
 
 
 def _relayed_owner(owner_subject: str = "local-app"):
@@ -441,9 +435,7 @@ def test_a_relayed_owner_counts_as_a_network_path() -> None:
     assert crew_is_shared(SimpleNamespace(), relayed) is True
 
 
-# ---------------------------------------------------------------------------
 # The relay's email and name never reach the audit record
-# ---------------------------------------------------------------------------
 
 MARK_EMAIL = "zq7-relay-mark@example.com"
 MARK_NAME = "Zq7 Relay Marker Name"
@@ -515,9 +507,7 @@ def test_an_action_audit_record_as_written_holds_no_relayed_email_or_name(
     assert MARK_NAME not in written
 
 
-# ---------------------------------------------------------------------------
 # A principal read back from a transcript loses its provenance
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("labels", ["both", "email-only"])
@@ -565,9 +555,7 @@ def test_an_audit_record_from_a_relayed_turn_holds_no_relayed_email_or_name(
     assert MARK_NAME not in written
 
 
-# ---------------------------------------------------------------------------
 # The relayed owner never flips the owner's People entry
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -616,9 +604,7 @@ async def test_alternating_relayed_and_local_requests_keep_the_owners_people_ent
             assert row["member"]["alias"] == "Boss", step
 
 
-# ---------------------------------------------------------------------------
 # The relayed owner's typing lease is the owner's on every local tab
-# ---------------------------------------------------------------------------
 
 
 def test_the_relayed_owners_lease_is_the_owners_on_the_startup_tab() -> None:
@@ -653,9 +639,7 @@ def test_a_relayed_teammates_lease_names_only_them() -> None:
     assert leases.blocks("s1", local_operator_principal("local-startup")) == teammate
 
 
-# ---------------------------------------------------------------------------
 # The relay branch comes before the SSM guest branch
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

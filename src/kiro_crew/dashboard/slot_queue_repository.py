@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
+from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
 if TYPE_CHECKING:
@@ -96,6 +97,17 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
+#: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
+PUT_BACK_KEY = "_signout_put_back"
+#: How many put-back entries share one row: it is theirs only when they drain together.
+SHARED_ROW_KEY = "_signout_shared_row"
+#: The durable spelling of a put-back entry's group and the ``meta.mid`` of the row
+#: it went back under, kept only for an entry with that row to itself: a restored
+#: card is sent on its own, so a merged group's cards could never reuse their row.
+#: It only names a row the transcript already holds, so a restored entry reuses that
+#: row instead of writing its words twice; it grants nothing, and the restored entry
+#: still waits for a person.
+DURABLE_PUT_BACK_KEY = "put_back"
 
 #: The durable spelling of :data:`SOURCE_CHANNELS_KEY` on a persisted entry.
 DURABLE_SOURCE_CHANNELS_KEY = "source_channels"
@@ -298,6 +310,9 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
         channels = source_channels_of(item)
         if channels:
             entry[DURABLE_SOURCE_CHANNELS_KEY] = list(channels)
+        put_back = _durable_put_back(item)
+        if put_back:
+            entry[DURABLE_PUT_BACK_KEY] = put_back
         cost = len(json.dumps(entry))
         if cost > budget:
             continue
@@ -431,6 +446,32 @@ def _restored_source_channels(item: dict[str, Any]) -> tuple[str, ...]:
     return tuple(raw)
 
 
+def _durable_put_back(item: dict[str, Any]) -> dict[str, Any] | None:
+    """The :data:`DURABLE_PUT_BACK_KEY` value of a put-back entry with a row to itself."""
+    if isinstance(pending := item.get(DURABLE_PUT_BACK_KEY), dict):
+        # Restored and not yet put back under its row: the window has not loaded.
+        return dict(pending)
+    row = item.get("_responsive_row")
+    mid = (row.get("meta") or {}).get("mid") if isinstance(row, dict) else None
+    group = item.get(PUT_BACK_KEY)
+    if item.get(SHARED_ROW_KEY, 1) != 1:
+        return None
+    if not (isinstance(group, str) and group and isinstance(mid, str) and mid):
+        return None
+    return {"group": group, "row": mid}
+
+
+def _restored_put_back(item: dict[str, Any]) -> dict[str, Any] | None:
+    """A persisted entry's :data:`DURABLE_PUT_BACK_KEY` value, when well formed."""
+    raw = item.get(DURABLE_PUT_BACK_KEY)
+    if not isinstance(raw, dict):
+        return None
+    group, row = raw.get("group"), raw.get("row")
+    if not all(isinstance(v, str) and 0 < len(v) <= 64 for v in (group, row)):
+        return None
+    return {"group": group, "row": row}
+
+
 def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     """Validate a persisted ``queued_prompts`` value back into queue entries.
 
@@ -539,6 +580,10 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         restriction = _restored_source_channels(item)
         if restriction:
             entry[SOURCE_CHANNELS_KEY] = restriction
+        # Put back under its row once the window loads (:func:`relink_restored_put_backs`).
+        put_back = _restored_put_back(item)
+        if put_back:
+            entry[DURABLE_PUT_BACK_KEY] = put_back
         meta = item.get("meta")
         if isinstance(meta, dict):
             # The admission-time containment snapshot is stripped for the same
@@ -633,6 +678,29 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
             len(entries),
         )
     return entries
+
+
+def relink_restored_put_backs(slot: Any) -> None:
+    """Put each restored put-back entry back under the row it persisted, once the
+    window is loaded. An entry whose row the window does not hold stays a plain
+    restored card."""
+    pending = [item for item in slot._queue if DURABLE_PUT_BACK_KEY in item]
+    if not pending:
+        return
+    # circular import: responsive_chat imports this module.
+    from kiro_crew.dashboard.responsive_chat import remember_row
+
+    rows = {
+        (row.get("meta") or {}).get("mid"): row
+        for row in slot.messages
+        if isinstance(row, dict) and row.get("role") == "user"
+    }
+    for item in pending:
+        link = item.pop(DURABLE_PUT_BACK_KEY)
+        row = rows.get(link["row"])
+        if row is not None:
+            item[PUT_BACK_KEY] = link["group"]
+            remember_row(slot, item, row)
 
 
 async def drain_restored_parked_sends(state: Any) -> None:
@@ -1006,6 +1074,18 @@ class SlotQueueRepository:
         """Remove and return the exact entry at *index*."""
         return owner._queue.pop(index)
 
+    def queue_restore(self, owner: Any, items: list[dict[str, Any]]) -> int:
+        """Put popped entries back at the head, in order, as the same dicts.
+
+        Not an enqueue: the entries keep their ids, callbacks and row pointers,
+        so the drain treats them as the sends they were. An id already queued is
+        skipped. Returns how many went back.
+        """
+        queued = {item.get("id") for item in owner._queue}
+        restored = [item for item in items if item.get("id") not in queued]
+        owner._queue[0:0] = restored
+        return len(restored)
+
     def note_pending_subagent_delivery(
         self,
         owner: Any,
@@ -1086,12 +1166,14 @@ class SlotQueueRepository:
             # (`isNonInteractiveQueued`).
             from kiro_crew.dashboard.chat_delivery import (
                 EXPANSIONS_OFF_META_KEY,
+                MIRROR_REPLY_ONLY_META_KEY,
                 SOUND_AUTOMATION_META_KEY,
             )
             from kiro_crew.dashboard.chat_utils import MCP_APP_MESSAGE_KIND
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
                 GATEWAY_PROMPT_INJECT_KINDS,
+                MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
                 TEXT_INJECTED_META_KEY,
             )
@@ -1147,6 +1229,9 @@ class SlotQueueRepository:
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
+                item["meta"].pop(SENDER_META_KEY, None)
+                # Nor are they a thread reply that may go unanswered: the editor is owed a reply.
+                item["meta"].pop(MIRROR_REPLY_ONLY_META_KEY, None)
                 # Nor are the editor's words in the linked thread, so they echo.
                 item["meta"].pop(PROMPT_ON_CHANNEL_META_KEY, None)
                 # Nor did any prompt hook see them: the edited entry is a new prompt.
@@ -1155,6 +1240,7 @@ class SlotQueueRepository:
                 item["meta"].pop(EXPANSIONS_OFF_META_KEY, None)
                 # And they are the editor's own, so a picture they name attaches.
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
+                item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

@@ -1,0 +1,38 @@
+{
+  "name": "@aws/kiro-crew",
+  "version": "1.0.0-preview.0",
+  "private": true,
+  "description": "TypeScript client for the Crew API of a Kiro Crew (preview)",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kirodotdev/KiroCrew.git",
+    "directory": "packages/crew-sdk/typescript"
+  },
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "files": [
+    "dist/src"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/offline.test.js",
+    "test:live": "npm run build && node --test dist/test/live.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "typescript": "5.9.3"
+  }
+}

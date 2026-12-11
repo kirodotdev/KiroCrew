@@ -3,8 +3,9 @@
 The gateway's Windows sharing-violation retries for a read, a replace and a rename
 are here too (seam level 21), its owner-only creation helpers (an opener, a
 directory chain, a SQLite database) and its tolerant JSON read (seam level 22),
-the atomic write through a pinned parent (seam level 27), and the no-follow read of a
-file's first bytes (seam level 46).
+the atomic write through a pinned parent (seam level 27), the no-follow read of a
+file's first bytes (seam level 46), and the no-follow copy of a file into a private one
+(seam level 62).
 """
 
 from __future__ import annotations
@@ -104,6 +105,28 @@ def read_prefix_nofollow(
         allow_truncate=True,
         within_root_is_canonical=within_root_is_canonical,
     )
+
+
+def copy_file_nofollow(path: str, dest_dir: str) -> str | None:
+    """Copy *path* into a new private file in *dest_dir*; its path, or ``None`` when refused.
+
+    ``kiro_crew.hooks.safe_copy_file_nolink``, looked up at call time (seam level 62). It
+    refuses what :func:`read_bytes_nofollow` refuses: the path is resolved once, every link
+    followed, and its real target is what is judged and copied; the open then refuses a
+    link swapped in at the last component after that check, the opened descriptor must be
+    a regular file with one link, and the descriptor's own real path must pass the
+    sensitive-path gate, so a folder swapped for a link after the check cannot carry the
+    copy to a sensitive file. The bytes stream from that descriptor into a new owner-only
+    file created in *dest_dir*, with the extension of the file opened, so a library or a
+    child process can read the copy by name and the original is never opened again.
+    Nothing caps the size: it is for media too large to hold in memory. It runs on Windows
+    too, where the open refuses a reparse point and the real path comes from the handle,
+    unlike :func:`pin_parent`. ``None`` for a refusal, which writes nothing, or for an
+    ``OSError`` while copying; the caller deletes a copy it is handed. Blocking: call it
+    off the event loop.
+    """
+    copied = hooks.safe_copy_file_nolink(path, dest_dir)
+    return copied if isinstance(copied, str) else None
 
 
 def atomic_write(

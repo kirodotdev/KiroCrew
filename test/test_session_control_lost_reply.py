@@ -65,7 +65,7 @@ def _admitted_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     """For tests of the replay table alone, driven with no gateway state: every
     replay passes the caller gate, which the route tests below pin."""
 
-    async def _admit(_request, _op, _body):
+    async def _admit(_request, _op, _body, *, to_crew):
         return None
 
     monkeypatch.setattr(session_control_replay, "_readmit", _admit)
@@ -320,6 +320,13 @@ def test_a_create_resent_after_its_reply_was_lost_opens_one_session(tmp_path) ->
             "/api/session-control/create",
             {"title": "worker"},
             id="create",
+        ),
+        pytest.param(
+            handlers_sc.api_session_control_retry,
+            "retry_target",
+            "/api/session-control/retry",
+            {"target": "chat-2"},
+            id="retry",
         ),
     ],
 )

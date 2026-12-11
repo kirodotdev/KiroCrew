@@ -249,7 +249,7 @@ def _crew_archive_dir() -> Path:
 
 def _validate_unit_id(uid: str) -> str:
     """Return *uid* unchanged, or raise if it could address a file outside the stores."""
-    if not _UNIT_ID_RE.match(uid):
+    if not _UNIT_ID_RE.fullmatch(uid):
         raise SessionStorageError(f"not a valid session id: {uid!r}")
     return uid
 

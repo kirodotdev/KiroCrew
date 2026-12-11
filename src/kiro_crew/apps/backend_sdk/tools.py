@@ -7,11 +7,13 @@ already read (a few ``stat`` calls on fixed directories, the caller's own ``PATH
 home directory), so none of them adds reach; they only stop an app from running a
 tool that a planted ``PATH`` entry chose. The Node lookups and the argv for a Python
 child of the gateway's own interpreter are here too (seam level 22); the argv is a list
-the caller runs, and building it starts nothing. So is the gateway's provenance check
+the caller runs, and building it starts nothing; the Node search walks again on request
+after a Node install (seam level 72). So is the gateway's provenance check
 of an executable the caller already found (seam level 46), which only refuses, and,
 for an app that runs a provider CLI (``glab``, ``az``) itself, the gateway's list of
 the places to look for one and the session-bus pin it gives such a child's
-environment (seam level 52), neither of which runs anything.
+environment (seam level 52), neither of which runs anything. The ``aws`` CLI's lookup
+(seam level 60) answers the same place the gateway's own ``aws`` spawns start from.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from kiro_crew import constants, env, github_runner, platform_compat, provider_c
 __all__ = [
     "agent_template_host_values",
     "apply_session_bus_address",
+    "aws_executable",
     "find_node_tool",
     "isolated_python_argv",
     "node_bin_dirs",
@@ -72,6 +75,23 @@ def uv_executable() -> str | None:
     return found if isinstance(found, str) and found else None
 
 
+def aws_executable() -> str | None:
+    """The absolute path of the ``aws`` CLI the gateway would run, or ``None`` (level 60).
+
+    ``kiro_crew.deploy.engine.resolve_aws_bin``, the one ``aws`` lookup every gateway
+    spawn of it shares: the caller's ``PATH`` first, then the well-known install
+    directories, where a hit only those directories find must pass the gateway's
+    executable provenance check, so a shim planted in a user-writable install
+    directory is refused. Where that lookup falls back to the bare name (nothing
+    found, or every candidate refused), and for a hit through a relative ``PATH``
+    entry, this answers ``None``: treat it as "not installed". It runs nothing.
+    """
+    from kiro_crew.deploy import engine
+
+    found = engine.resolve_aws_bin()
+    return found if isinstance(found, str) and os.path.isabs(found) else None
+
+
 def nvm_version_bin_dirs() -> tuple[str, ...]:
     """Every existing nvm version ``bin`` directory, newest first per root (level 18).
 
@@ -82,7 +102,7 @@ def nvm_version_bin_dirs() -> tuple[str, ...]:
     return tuple(env.nvm_version_bin_dirs())
 
 
-def node_bin_dirs() -> tuple[str, ...]:
+def node_bin_dirs(*, refresh: bool = False) -> tuple[str, ...]:
     """Every folder holding a version-manager-installed ``node``, best first (level 22).
 
     ``kiro_crew.env.node_bin_dirs``, looked up at call time: the operator's
@@ -91,7 +111,18 @@ def node_bin_dirs() -> tuple[str, ...]:
     asdf, nvm, fnm, and Volta and the nodejs.org installer on Windows), then the
     standalone Node trees. It walks the filesystem once per process and keeps the
     answer, so call it off the event loop.
+
+    ``refresh=True`` (level 72) drops the kept answer first and walks again, so a Node
+    installed since the first walk (``ensure-node.sh`` recording the folder it chose) is
+    found without a restart. The new answer is kept for every later call in this process,
+    :func:`find_node_tool` and, in a hooks backend, the gateway's own lookups included.
+    Pass it after a Node install, not on every call: each refresh walks the filesystem
+    again. ``refresh`` must be a ``bool`` (``TypeError`` otherwise).
     """
+    if not isinstance(refresh, bool):
+        raise TypeError(f"refresh must be a bool, not {type(refresh).__name__}")
+    if refresh:
+        env.node_bin_dirs.cache_clear()
     return tuple(env.node_bin_dirs())
 
 

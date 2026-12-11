@@ -4,8 +4,9 @@
 behind reclaiming a recorded child (``process_argv_matches_exact``), the start
 time every PID-reuse guard compares, this process's own cached start identity,
 the three-way ``pid_liveness`` probe, the thread-group-leader reads that
-narrow liveness on Linux, and the ``supervision_shape_failure`` rule over
-stood-in readings of this process. A topic of the ``test_platform_compat``
+narrow liveness on Linux, the ``supervision_shape_failure`` rule over
+stood-in readings of this process, and the uid at the other end of a unix
+socket (``unix_socket_peer_uid``). A topic of the ``test_platform_compat``
 family; see ``test_platform_compat.py``.
 """
 
@@ -16,6 +17,7 @@ import errno
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -1161,3 +1163,40 @@ class TestSupervisionShapeReadings:
         self._readings(monkeypatch, pid=1, group=5, parent=0, parent_group=5)
 
         assert pc.supervision_shape_failure() == pc.SUPERVISION_OWN_GROUP
+
+
+needs_peercred = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="SO_PEERCRED is read on Linux only"
+)
+
+
+class _PeerCredAnswer:
+    """A socket whose ``SO_PEERCRED`` read raises or returns the given bytes."""
+
+    def __init__(self, answer: bytes | OSError) -> None:
+        self._answer = answer
+
+    def getsockopt(self, *_args: int) -> bytes:
+        if isinstance(self._answer, OSError):
+            raise self._answer
+        return self._answer
+
+
+class TestUnixSocketPeerUid:
+    @needs_peercred
+    def test_the_peer_of_a_socketpair_is_this_process(self):
+        left, right = socket.socketpair()
+        with left, right:
+            assert pc.unix_socket_peer_uid(left) == os.geteuid()
+
+    def test_off_linux_the_os_does_not_say(self, monkeypatch):
+        monkeypatch.setattr(pc, "IS_LINUX", False)
+        left, right = socket.socketpair()
+        with left, right:
+            assert pc.unix_socket_peer_uid(left) is None
+
+    @needs_peercred
+    def test_a_failed_or_short_read_is_unverifiable(self):
+        failed = _PeerCredAnswer(OSError(errno.ENOTCONN, "not connected"))
+        assert pc.unix_socket_peer_uid(failed) is None
+        assert pc.unix_socket_peer_uid(_PeerCredAnswer(bytes(8))) is None

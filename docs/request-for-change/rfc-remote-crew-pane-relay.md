@@ -1,12 +1,12 @@
 ---
 title: Remote Crew pane relay — open a remote crew's pane through the hub's own origin
-status: draft
+status: partial
 author: RohanK6
 created: 2026-12-01
-last-audited: 2026-12-01
-audited-at: 82c1f47f32
+last-audited: 2026-12-09
+audited-at: e1b0d43fad
 doc-pr: null
-implementation-prs: []
+implementation-prs: [46231]
 tracking-issues: [28937]
 supersedes: []
 superseded-by: []
@@ -14,14 +14,22 @@ superseded-by: []
 
 # RFC: Remote Crew pane relay — open a remote crew's pane through the hub's own origin
 
-**Status:** draft. Nothing is built, and this document changes no code. It is the
+**Status:** partial. On main (e1b0d43fad) a relay is built and ships dark behind
+`instances.pane_relay` (default `false`): the capability store and owner-only mint
+(`dashboard/instance_pane_relay.py`), the HTTP and WebSocket relay under
+`/instance-pane/<capability>/` (`dashboard/instance_pane_relay_route.py`), the route
+classification (`dashboard/instance_pane_route_class.py`), a server-side rewrite of
+the remote's shell so the pane boots under the prefix
+(`dashboard/instance_pane_shell_rewrite.py`) where Phases 2a-2c proposed SPA changes, and the
+parent's mint and renew in `InstancesViewport.tsx`. Not built: the MessagePort
+channel (Phase 3; the pane still talks over `postMessage`) and the `auto` default
+(Phase 4). The text below is the design as proposed. It was the
 request for change that maintainer iamwhatever asked for when closing
 [#15720](https://github.com/kirodotdev/KiroCrew/pull/15720) ("an RFC for the
 same-origin relay (capability format, auth, what the remote pane can reach),
 followed by smaller PRs"), and that bolichen97 pointed to on
-[#28937](https://github.com/kirodotdev/KiroCrew/issues/28937). No implementation PR
-opens until a maintainer records a decision here. Every main-side reference was
-read at `82c1f47f32`.
+[#28937](https://github.com/kirodotdev/KiroCrew/issues/28937). The relay shipped as one PR, not as the
+phases below. Every main-side reference below was read at `82c1f47f32`.
 
 **The decision asked for:** accept the design in §1–§6 and Phase 1a (a relay that
 ships dark and default-off). Each later phase still goes through its own review.

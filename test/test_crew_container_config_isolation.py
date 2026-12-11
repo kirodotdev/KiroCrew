@@ -27,10 +27,7 @@ BACKEND_SRC = (
     REPO_ROOT
     / "src"
     / "kiro_crew"
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
+    / "crew_image"
     / "runtime"
     / "container"
     / "supervisor"

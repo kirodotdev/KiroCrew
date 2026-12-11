@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 
 import { screen, waitFor, within, fireEvent, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DisplayPanel } from '../pages/settings/DisplayPanel'
+import { GeneralSettings } from '../pages/settings/GeneralSettings'
+import { SessionColorsSettings } from '../pages/settings/SessionColorsSettings'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import { experiencePack, readExperience, saveExperienceChoice } from '../utils/themeConsent'
@@ -13,6 +15,9 @@ import { waitForMenuFocusRestore } from './focusRestore'
 // in its beforeEach and renders through this helper.
 let displaySub = 'view'
 const renderPanel = () => renderWithProviders(<DisplayPanel />, { route: `/settings?tab=display&sub=${displaySub}` })
+// The desktop-app rows moved to Settings > General (GeneralSettings.tsx); their
+// blocks below render that page instead of the Display panel.
+const renderGeneral = () => renderWithProviders(<GeneralSettings />, { route: '/settings/general' })
 
 // Mock useZoomCtx — DisplayPanel uses it for zoom/font controls. The object is
 // module-scoped and mutable so individual tests can flip zoomSupported to
@@ -552,16 +557,15 @@ describe('DisplayPanel – plain diffs setting lives on the Chat tab', () => {
   })
 })
 
-// Settings > Display > View > Desktop app (#12204). The row mounts only after
+// Settings > General > Desktop app (#12204). The row mounts only after
 // the main window's close-action read succeeds, so these drive it through the
-// real panel: its late-mount highlight anchor and its save-failure notice are
+// real page: its late-mount highlight anchor and its save-failure notice are
 // composed here, not in the hook or the toggle primitive.
-describe('DisplayPanel – desktop app close-button row', () => {
+describe('GeneralSettings – desktop app close-button row', () => {
   const ROW_ID = 'display.keep-running-in-the-background-after-closing-the-window'
   const LABEL = 'Keep running in the background after closing the window'
 
   beforeEach(() => {
-    displaySub = 'view'
     vi.clearAllMocks()
     localStorage.clear()
   })
@@ -570,7 +574,7 @@ describe('DisplayPanel – desktop app close-button row', () => {
   })
 
   it('stays absent without the bridge (browser, PWA)', () => {
-    renderPanel()
+    renderGeneral()
     expect(screen.queryByRole('switch', { name: LABEL })).toBeNull()
   })
 
@@ -584,7 +588,7 @@ describe('DisplayPanel – desktop app close-button row', () => {
       })),
     }
     ;(window as unknown as { closeActionAPI?: unknown }).closeActionAPI = closeActionAPI
-    const { container } = renderPanel()
+    const { container } = renderGeneral()
 
     // Not yet answered: no row, so a deep link must wait for its anchor.
     expect(container.querySelector(`[data-setting-id="${ROW_ID}"]`)).toBeNull()
@@ -609,11 +613,11 @@ describe('DisplayPanel – desktop app close-button row', () => {
   })
 })
 
-// Settings > Display > View > Desktop app > Show tray icon (#21924). Off macOS
+// Settings > General > Desktop app > Show tray icon (#21924). Off macOS
 // the icon is the way back to a window the close button hid, so the main
 // process locks it on until the close button quits; the row reads its state
 // again whenever the close-button value changes.
-describe('DisplayPanel – desktop app tray icon row', () => {
+describe('GeneralSettings – desktop app tray icon row', () => {
   const CLOSE_LABEL = 'Keep running in the background after closing the window'
   const TRAY_LABEL = 'Show tray icon'
 
@@ -638,7 +642,6 @@ describe('DisplayPanel – desktop app tray icon row', () => {
   }
 
   beforeEach(() => {
-    displaySub = 'view'
     vi.clearAllMocks()
     localStorage.clear()
   })
@@ -650,7 +653,7 @@ describe('DisplayPanel – desktop app tray icon row', () => {
 
   it('is locked on with its reason while the close button hides the window, and unlocks once it quits', async () => {
     const trayIconAPI = fakeMain()
-    renderPanel()
+    renderGeneral()
 
     const tray = await screen.findByRole('switch', { name: TRAY_LABEL })
     expect(tray).toHaveAttribute('aria-checked', 'true')
@@ -668,10 +671,10 @@ describe('DisplayPanel – desktop app tray icon row', () => {
   })
 })
 
-// Settings > Display > View > Desktop app > Minimize to tray (#21924). Offered
+// Settings > General > Desktop app > Minimize to tray (#21924). Offered
 // only where a tray can bring the window back, and locked off while the tray
 // icon is hidden; the row reads its state again whenever the icon changes.
-describe('DisplayPanel – desktop app minimize to tray row', () => {
+describe('GeneralSettings – desktop app minimize to tray row', () => {
   const TRAY_LABEL = 'Show tray icon'
   const MINIMIZE_LABEL = 'Minimize to tray'
   const BRIDGES = ['closeActionAPI', 'trayIconAPI', 'minimizeToTrayAPI'] as const
@@ -698,7 +701,6 @@ describe('DisplayPanel – desktop app minimize to tray row', () => {
   }
 
   beforeEach(() => {
-    displaySub = 'view'
     vi.clearAllMocks()
     localStorage.clear()
   })
@@ -709,7 +711,7 @@ describe('DisplayPanel – desktop app minimize to tray row', () => {
 
   it('turns on, and is locked off with its reason while the tray icon is hidden', async () => {
     const minimizeToTrayAPI = fakeMain(true)
-    renderPanel()
+    renderGeneral()
 
     fireEvent.click(await screen.findByRole('switch', { name: MINIMIZE_LABEL }))
     expect(minimizeToTrayAPI.set).toHaveBeenCalledWith(true)
@@ -725,7 +727,7 @@ describe('DisplayPanel – desktop app minimize to tray row', () => {
 
   it('is not offered where no tray can bring the window back', async () => {
     const minimizeToTrayAPI = fakeMain(false)
-    renderPanel()
+    renderGeneral()
 
     await screen.findByRole('switch', { name: TRAY_LABEL })
     await waitFor(() => expect(minimizeToTrayAPI.get).toHaveBeenCalled())
@@ -773,7 +775,7 @@ describe('DisplayPanel – zoom setting', () => {
     renderPanel()
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
-    expect(screen.getByText(/Use your browser's zoom/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Use your browser's zoom/)).toBeInTheDocument()
     // No zoom % value button renders in browser mode (other steppers keep theirs).
     expect(screen.queryByText(/^\d+%$/)).not.toBeInTheDocument()
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
@@ -1072,9 +1074,10 @@ describe('DisplayPanel – Font Family picker (OpenDyslexic option)', () => {
   })
 })
 
-describe('DisplayPanel – sidebar session colors', () => {
+// Session colors now sit at the foot of Settings > Chat > Sessions
+// (SessionColorsSettings.tsx), so this block renders that section.
+describe('SessionColorsSettings – sidebar session colors', () => {
   beforeEach(() => {
-    displaySub = 'sidebar'
     vi.clearAllMocks()
   })
 
@@ -1083,7 +1086,7 @@ describe('DisplayPanel – sidebar session colors', () => {
   // slice back proves the wiring end to end — the fixed-color swatches and the
   // No color / Auto choices are one exclusive group over the same field.
   it('dispatches palette, intensity, display mode and default color to the store', () => {
-    const { store } = renderPanel()
+    const { store } = renderWithProviders(<SessionColorsSettings />, { route: '/settings?tab=chat&sub=sessions' })
     const state = () => store.getState().dashboard
 
     fireEvent.click(screen.getByRole('radio', { name: 'Gradient' }))
@@ -1203,7 +1206,7 @@ describe('DisplayPanel – Scheduled mode times', () => {
     rerender(<DisplayPanel />)
     expect(screen.getByLabelText('Latitude')).toBeInTheDocument()
     expect(screen.getByLabelText('Longitude')).toBeInTheDocument()
-    expect(screen.getByText('The location and this choice are kept only in this browser or app, at this address; anywhere else the two fixed times apply until a location is typed there.')).toBeInTheDocument()
+    expect(screen.getByText('Your location and this choice stay in this browser or app, at this address. Other addresses use the fixed times.')).toBeInTheDocument()
     expect(screen.getByTestId('theme-schedule-sun-status')).toHaveTextContent('Without a valid latitude and longitude, the Light from and Dark from times below apply.')
 
     const latitude = screen.getByLabelText('Latitude')

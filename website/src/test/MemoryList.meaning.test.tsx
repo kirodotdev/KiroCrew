@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { ApiError } from '../api/apiError'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { memoryRecordParams } from '../api/client/memory'
@@ -100,7 +101,7 @@ describe('search by meaning', () => {
 
   it('offers Search by words when the store has no embedding model', async () => {
     api.memoryRecords.mockImplementation(async (_store: string, _query: unknown, _offset: number, _limit: number, view: { meaning?: boolean }) => {
-      if (view.meaning) throw Object.assign(new Error('Search by meaning needs the embedding model, which is not ready.'), { status: 409 })
+      if (view.meaning) throw new ApiError(409, 'Search by meaning needs the embedding model, which is not ready.', JSON.stringify({ code: 'meaning_unavailable', error: 'Search by meaning needs the embedding model, which is not ready.' }))
       return { entries: [FACT], total: 1, has_more: false, facets: FACETS }
     })
     renderWithProviders(<List />)

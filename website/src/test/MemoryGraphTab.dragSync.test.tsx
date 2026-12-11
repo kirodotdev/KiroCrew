@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // A drag against a canvas that draws the way cosmos.gl does: a camera or a render
@@ -95,7 +96,7 @@ type FakeGraph = InstanceType<typeof cosmos.FakeGraph>
 vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 vi.mock('../api/client', () => ({
   api: {
-    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
+    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
     memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
   },
 }))
@@ -103,7 +104,16 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
+import { captureMockDefaults } from './mockDefaults'
+
+// The picture's dots pages answer as these tests' node pages do.
+// First of this file's hooks: every later one sets its answers on clean api mocks.
+beforeEach(() => { restoreApi() })
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
 import MemoryGraphTab from '../pages/overview/MemoryGraphTab'
+
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number) => ({
   id, kind, x, y, cluster: 0, weight: 1, label: `${id} text`, ref: `${id.padEnd(10, '0')}`.slice(0, 10),
@@ -132,7 +142,7 @@ beforeEach(() => {
  *  placed, and a clock the test owns. Zoomed in further, no memory is on screen and the topic gets no
  *  name: a topic name stands on one of its memories on screen. */
 async function atRest() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = graphClient()
   render(<QueryClientProvider client={client}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
   await waitFor(() => expect(cosmos.instances.at(-1)?.positions.length).toBe(NODES.length * 2), LAZY_INIT)
   const g = cosmos.instances.at(-1)!
@@ -149,7 +159,8 @@ async function atRest() {
   const start = performance.now()
   animationFrames.takeControl()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
-  vi.advanceTimersByTime(start + 1000)
+  // A whole-millisecond start keeps every frame time exact, so a PAINT_MS step between frames is never 99.999 ms.
+  vi.advanceTimersByTime(Math.ceil(start) + 1000)
   onTestFinished(() => { vi.useRealTimers(); animationFrames.release(); client.clear() })
   const frame = async () => { await act(async () => { vi.advanceTimersByTime(16); animationFrames.step(performance.now()) }) }
   const settle = async () => { await act(async () => { vi.advanceTimersByTime(125); animationFrames.step(performance.now()) }) }

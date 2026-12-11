@@ -184,6 +184,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/lessons", handlers.api_lessons_create)
     app.router.add_delete("/api/lessons", handlers.api_lessons_delete)
     app.router.add_patch("/api/lessons", handlers.api_lessons_update)
+    app.router.add_put("/api/lessons/trigger", handlers.api_lessons_trigger)
     # MCP resource subscriptions (rfc-mcp-resource-subscriptions §4.9.3): feature-
     # flagged, so the handlers module loads on first request, never at boot.
     app.router.add_get(
@@ -235,6 +236,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
+    # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
+    # attested session only.
+    app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -256,6 +260,16 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/crew-board/action",
         _deferred("work_ledger_board", "api_work_ledger_board_action"),
+    )
+    # The conductor chat's worker guidance chip (``conductor_worker_guidance``
+    # preview). Cookie-authed and owner-only like the board, for the same reason.
+    app.router.add_get(
+        "/api/crew-board/guidance",
+        _deferred("worker_guidance_chip", "api_worker_guidance_get"),
+    )
+    app.router.add_put(
+        "/api/crew-board/guidance",
+        _deferred("worker_guidance_chip", "api_worker_guidance_put"),
     )
     # The write half of the agent panel surface -- MCP-only, like the ledger
     # above. The READ, "/api/members/{slug}/panel", is registered here too and

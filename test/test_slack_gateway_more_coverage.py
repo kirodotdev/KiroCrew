@@ -910,7 +910,8 @@ class TestStartEmbeddings:
         orch = _make_orchestrator()
         orch.vector_memory = MagicMock()
         orch.vector_memory.embed_fn = None
-        sentinel = object()
+        # A stand-in for the download task: boot adds a done-callback to whatever it gets.
+        sentinel = asyncio.get_running_loop().create_future()
         with caplog.at_level("WARNING"):
             with patch.object(gw, "model_file_present", return_value=False):
                 with patch.object(gw, "embedding_model_is_custom", return_value=True):
@@ -1657,15 +1658,20 @@ class TestNotifyNudgeExpired:
         assert priority == ("passive" if (pending or delivered) == "success" else None)
 
     @pytest.mark.parametrize(
-        ("outcome", "expected_title", "priority"),
+        ("outcome", "expected_title"),
         [
-            ("success", "Patrol finished — every task was accepted", "passive"),
-            ("blocked", "Patrol finished — some tasks were not accepted", None),
+            ("success", "Patrol finished — every task was accepted"),
+            ("blocked", "Patrol finished — some tasks were not accepted"),
         ],
     )
     def test_a_finished_work_ledger_patrol_names_tasks_not_a_pull_request(
-        self, outcome, expected_title, priority
+        self, outcome, expected_title
     ):
+        """Both ends of a closed board land passive: no banner, sound, badge or push.
+
+        The conductor closed every item itself and reported in its own chat, and
+        the not-accepted end counts items abandoned long before this finish.
+        """
         from kiro_crew.autonudge import MONITOR_TERMINAL_REASON
         from kiro_crew.monitoring.models import MonitorOutcome
 
@@ -1693,7 +1699,64 @@ class TestNotifyNudgeExpired:
         title, body, _meta, got_priority = _monitor_notice(ds)
         assert title == expected_title
         assert "pull request" not in body.lower()
-        assert got_priority == priority
+        assert got_priority == "passive"
+
+    @pytest.mark.parametrize("owed", ["success", "blocked"])
+    def test_a_channel_conductors_owed_patrol_finish_lands_passive(self, owed):
+        """A Slack conductor's patrol settles through an owed turn, not an outcome."""
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(
+            id=f"loop-ledger-owed-{owed}",
+            slot_key="slack:C123:456.792",
+            message="patrol the work ledger",
+            max_cycles=4,
+            cycle_count=4,
+            stopped_reason="cycle_cap",
+            gate=True,
+            monitor=MonitorState(
+                kind="work-ledger",
+                target="slack:C123:456.792",
+                objective="patrol the work ledger",
+                created_ts=0.0,
+                terminal_pending=owed,
+            ),
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        title, _body, _meta, got_priority = _monitor_notice(ds)
+        assert title.startswith("Patrol finished")
+        assert got_priority == "passive"
+
+    def test_a_work_ledger_patrol_stopped_short_keeps_the_channel_priority(self):
+        """The runaway backstop stops a patrol whose board may still be open: it rings."""
+        orch = _make_orchestrator()
+        ds = _mock_dashboard_state()
+        orch.dashboard_state = ds
+        loop = NudgeLoop(
+            id="loop-ledger-budget",
+            slot_key="chat-ledger",
+            message="patrol the work ledger",
+            cycle_count=9,
+            max_runtime_secs=60,
+            created_ts=time.time() - 600,
+            gate=True,
+            monitor=MonitorState(
+                kind="work-ledger",
+                target="chat-ledger",
+                objective="patrol the work ledger",
+                created_ts=0.0,
+            ),
+        )
+
+        assert orch._notify_nudge_expired(loop) is True
+
+        title, _body, _meta, got_priority = _monitor_notice(ds)
+        assert title == "Monitoring loop spent its time budget"
+        assert got_priority is None
+        ds.notify.assert_called_once()
 
     def test_a_legacy_cap_with_no_owed_turn_still_reports_the_cap(self):
         orch = _make_orchestrator()

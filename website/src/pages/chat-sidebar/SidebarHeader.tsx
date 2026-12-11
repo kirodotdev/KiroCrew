@@ -2,7 +2,7 @@
  *  toggle, cleanup, model switch, tags, PR status refresh) and the split New
  *  button with its create menu (folders, private chats, import, chat in a folder
  *  or on a crew), then, on a team Crew, the identity row (`SidebarIdentityRow`). */
-import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw } from 'lucide-react'
+import { Plus, Monitor, FolderPlus, FolderX, MessageSquarePlus, Folder, ChevronRight, ChevronDown, ChevronsDownUp, BrushCleaning, MoreVertical, Tag as TagIcon, Columns3, Loader2, Cpu, Server, Megaphone, RefreshCw, Settings2 } from 'lucide-react'
 import { api } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
 import ErrorNotice, { ErrorNoticeMenuItem } from '../../components/ErrorNotice'
@@ -160,6 +160,11 @@ export function renderSidebarHeader(shell: SidebarScope): React.ReactNode {
               }}>
                 <RefreshCw size={14} className="text-muted" />
                 {i18nT('pages.chatSidebar.refresh_pr_status')}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => navigate('/settings/chat/sessions')} data-testid="sessions-settings">
+                <Settings2 size={14} className="text-muted" />
+                {i18nT('pages.chatSidebar.sessions_settings')}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

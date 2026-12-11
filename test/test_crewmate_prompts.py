@@ -397,7 +397,7 @@ def test_the_worker_hands_a_blocked_command_back_for_the_user() -> None:
 _PATROL_MARKS = (
     'watch="work-ledger"',
     "every 300 seconds",
-    "7-day runaway backstop",
+    "7 days with no ledger activity",
     "ONE final report",
 )
 #: The ledger verbs the tracking sentence names only where they are mounted.

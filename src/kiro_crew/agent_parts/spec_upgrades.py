@@ -160,9 +160,8 @@ def migrate_agent_specs() -> int:
         if not _spec_path_is_safe(spec_path, agents_dir):
             continue
         # The hardened reader (size cap, AppleDouble/sensitive-symlink and
-        # non-object refusal). This site also WRITES below: a spec the reader
-        # refuses is now never rewritten at all, whereas the old read_text
-        # path read -- and then rewrote -- whatever the file or link named.
+        # non-object refusal). This site also WRITES below, and a spec the reader
+        # refuses is skipped, never rewritten.
         data = _read_agent_spec(
             spec_path,
             operation="migrate_agent_specs",
@@ -242,7 +241,7 @@ def migrate_relocated_skill_uris() -> int:
     if not moves:
         return 0
     rewritten = 0
-    # Every template-spec writer holds this lock, and the read sits INSIDE it:
+    # The dashboard's spec PATCH holds this lock too, and the read sits INSIDE it:
     # a snapshot taken before a concurrent PATCH saved would otherwise be
     # written back over that edit.
     try:
@@ -344,7 +343,7 @@ def clear_model_pin(config: MutableMapping[str, object], name: str) -> None:
     The in-place half of "return this agent to the default model", shared by
     every caller that offers it, so the dashboard's Agent Templates editor and
     the CLI cannot drift on what clearing a model means (the same reason
-    :func:`agent_state.lift_and_strip_bookkeeping` is shared by four writers).
+    :func:`agent_state.lift_and_strip_bookkeeping` is one helper the spec writers share).
     The caller persists *config* itself.
 
     Deliberately the ONLY way a spec's ``model`` becomes managed after install:

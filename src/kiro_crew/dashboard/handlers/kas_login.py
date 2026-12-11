@@ -12,6 +12,7 @@ from aiohttp import web
 from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
 from kiro_crew.auth.login.device import DeviceAuthError
 from kiro_crew.auth.service import (
+    InvalidExternalIdpInputError,
     InvalidRegionError,
     InvalidStartUrlError,
     KasLoginService,
@@ -80,6 +81,14 @@ async def _require_owner(request: web.Request, operation: str) -> web.Response |
     return _owner_denial_response(request, "Only the dashboard owner can manage Kiro sign-in.")
 
 
+async def _refuse_not_machine_owner(
+    request: web.Request, operation: str, message: str
+) -> web.Response:
+    """The audited refusal of a caller who passed :func:`_require_owner` but is not the machine owner."""
+    await _audit(request, operation, "denied", error="not the machine owner")
+    return _owner_denial_response(request, message)
+
+
 async def _refuse_profile_change(request: web.Request, operation: str) -> web.Response:
     """The audited refusal of a profile change by anyone but the machine owner.
 
@@ -87,8 +96,25 @@ async def _refuse_profile_change(request: web.Request, operation: str) -> web.Re
     to another credit pool or Region stays the machine owner's, so the listing and
     the stored pick ask ``is_host_owner_dashboard_request`` as well.
     """
-    await _audit(request, operation, "denied", error="not the machine owner")
-    return _owner_denial_response(request, "Only the machine owner can change the Kiro profile.")
+    return await _refuse_not_machine_owner(
+        request, operation, "Only the machine owner can change the Kiro profile."
+    )
+
+
+async def _require_machine_owner(request: web.Request, operation: str) -> web.Response | None:
+    """:func:`_require_owner`, then the machine owner alone, for a sign-in start or sign-out.
+
+    Which account the Crew runs as, and so which credit pool and Region every
+    session uses, is the machine owner's choice, as the profile change is: a
+    Shared Crew teammate gets the audited ``403 owner_only`` before anything is
+    started, read or removed.
+    """
+    denied = await _require_owner(request, operation)
+    if denied is not None or is_host_owner_dashboard_request(request):
+        return denied
+    return await _refuse_not_machine_owner(
+        request, operation, "Only the Crew's owner can sign this Crew in to Kiro or out of it."
+    )
 
 
 def _caller(request: web.Request) -> str:
@@ -183,7 +209,8 @@ async def api_kas_login_status(request: web.Request) -> web.Response:
     starts with (both ``""`` when nothing supplies one). ``local_agent_off_start_urls``
     lists the start URLs an edition gives its own sign-in profile, so the form can
     say before sign-in that no local agent runs on them (``[]`` while the
-    ``crew_client`` preview is off). Owner-gated like the sign-in routes beside it.
+    ``crew_client`` preview is off). Owner-gated like the poll and the cancel;
+    starting a sign-in and signing out are the machine owner's.
     """
     denied = await _require_owner(request, "kas_login_status")
     if denied is not None:
@@ -216,7 +243,7 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
     ``start_url`` and ``region`` apply to the ``idc`` provider only (the company's
     IAM Identity Center portal); other providers ignore them.
     """
-    denied = await _require_owner(request, "kas_login_begin_device")
+    denied = await _require_machine_owner(request, "kas_login_begin_device")
     if denied is not None:
         return denied
     service = _service(request)
@@ -436,7 +463,7 @@ def _close_browser_relay_crews() -> None:
 
 async def api_kas_login_logout(request: web.Request) -> web.Response:
     """POST /api/kas-login/logout {identity} — sign out: delete that slot and every other stored one."""
-    denied = await _require_owner(request, "kas_login_logout")
+    denied = await _require_machine_owner(request, "kas_login_logout")
     if denied is not None:
         return denied
     service = _service(request)
@@ -506,13 +533,17 @@ async def _retire_runtimes_after_sign_out(request: web.Request) -> None:
 
 
 async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
-    """POST /api/kas-login/loopback {provider} — start a loopback (PKCE) sign-in.
+    """POST /api/kas-login/loopback {provider, ...} — start a loopback (PKCE) sign-in.
 
     Returns the portal URL for the dashboard to open plus the polling handle. A
     coded 409 ``loopback_unavailable`` means "start the device flow instead": the
-    install shape does not support loopback or every allowlisted port is busy.
+    install shape does not support loopback or every allowlisted port is busy. For
+    ``provider: external_idp`` (the organization sign-in, which has no device flow)
+    the optional ``external_idp_domain``, ``external_idp_start_url`` and ``region``
+    are the portal's lookup hints, and the same 409 means the sign-in cannot run on
+    this install at all.
     """
-    denied = await _require_owner(request, "kas_login_begin_loopback")
+    denied = await _require_machine_owner(request, "kas_login_begin_loopback")
     if denied is not None:
         return denied
     service = _service(request)
@@ -521,6 +552,9 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
     body = await _read_json(request)
     provider = str((body or {}).get("provider") or "")
     replaces = str((body or {}).get("replaces") or "")
+    domain = str((body or {}).get("external_idp_domain") or "")
+    start_url = str((body or {}).get("external_idp_start_url") or "")
+    region = str((body or {}).get("region") or "")
     if not provider:
         return web.json_response(
             {"error": "Missing 'provider'.", "code": "invalid_provider"}, status=400
@@ -529,7 +563,26 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     try:
-        result = await service.begin_loopback(provider, replaces=replaces)
+        result = await service.begin_loopback(
+            provider,
+            replaces=replaces,
+            external_idp_domain=domain,
+            external_idp_start_url=start_url,
+            region=region,
+        )
+    except InvalidExternalIdpInputError:
+        return web.json_response(
+            {
+                "error": "Enter a work e-mail domain or a Kiro start URL (https://...).",
+                "code": "invalid_external_idp",
+            },
+            status=400,
+        )
+    except InvalidRegionError:
+        return web.json_response(
+            {"error": "Not a valid AWS region name.", "code": "invalid_region"},
+            status=400,
+        )
     except UnknownIdentityError:
         return web.json_response(
             {"error": f"Unknown identity: {replaces}", "code": "invalid_identity"},

@@ -42,6 +42,7 @@ import ChatEmbed, {
   EMBED_PUSH_BACKSTOP_IDLE_MS,
   EMBED_PUSH_BACKSTOP_RUNNING_MS,
   EMBED_PUSH_MIN_GAP_MS,
+  EMBED_MISSING_RECHECK_MS,
   EMBED_STALL_MS,
   EMBED_STALL_POLL_MAX_MS,
   embedPollInterval,
@@ -356,7 +357,7 @@ describe('ChatEmbed push reads', () => {
     expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
   })
 
-  it('stops polling a slot that answers 404, and brings it back on a push re-read that succeeds', async () => {
+  it('stops polling a slot that answers 404 past the re-check window, and brings it back on a push re-read that succeeds', async () => {
     const notFound = new ApiError(404, 'API 404: {"error":"slot not found","code":"slot_not_found"}')
     mockGet.mockResolvedValueOnce(IDLE_PAGE).mockRejectedValue(notFound)
     const host = fakePush(true)
@@ -364,6 +365,7 @@ describe('ChatEmbed push reads', () => {
     host.signal()
     await advance(EMBED_STALL_MS + 6000)
     expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
+    await advance(EMBED_MISSING_RECHECK_MS + EMBED_STALL_POLL_MAX_MS)
     const stopped = mockGet.mock.calls.length
     await advance(EMBED_STALL_POLL_MAX_MS * 5)
     expect(mockGet.mock.calls.length).toBe(stopped)

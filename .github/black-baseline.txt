@@ -21,14 +21,6 @@ src/kiro_crew/apps/builtins/auto_improvement/tests/test_profile_capture.py
 src/kiro_crew/apps/builtins/auto_improvement/tests/test_runner.py
 src/kiro_crew/apps/builtins/auto_improvement/tests/test_spine_scope_cov80.py
 src/kiro_crew/apps/builtins/dev_fleet/skills/pod-e2e/scripts/pod-playwright.py
-src/kiro_crew/apps/builtins/ops_mission_control/backend/ledger_sync.py
-src/kiro_crew/apps/builtins/ops_mission_control/backend/notify_out.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_notify_out.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_providers_datadog_cov80.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_slack_out.py
-src/kiro_crew/apps/builtins/ops_mission_control/tests/test_webhook.py
 src/kiro_crew/apps/builtins/workflows/server.py
 src/kiro_crew/apps/cron_sdk.py
 src/kiro_crew/apps/dependencies.py
@@ -188,7 +180,6 @@ test/test_bench_round5.py
 test/test_bench_round6.py
 test/test_bench_scorers.py
 test/test_bench_windows_symlink.py
-test/test_bootstrap.py
 test/test_brand_name_gate.py
 test/test_browser_recording_skill.py
 test/test_bug_validation_send_message_schema.py
@@ -220,7 +211,6 @@ test/test_cli_lazy_imports.py
 test/test_cloud_ec2.py
 test/test_computer_use_apps.py
 test/test_computer_use_overlay.py
-test/test_computer_use_skylight.py
 test/test_config_meta_stamp.py
 test/test_connections_kiro_spec_fields.py
 test/test_connections_l0_probe.py
@@ -228,7 +218,6 @@ test/test_connections_tool_aliases.py
 test/test_consolidate_cmd.py
 test/test_continuable_followups.py
 test/test_crash_dump_store.py
-test/test_crash_guard.py
 test/test_cron.py
 test/test_cron_acp_retry.py
 test/test_cron_approval_mode.py
@@ -250,7 +239,6 @@ test/test_dashboard_file_io.py
 test/test_dashboard_files_coverage.py
 test/test_dashboard_no_legacy.py
 test/test_dashboard_sessions_memory.py
-test/test_dashboard_sessions_search.py
 test/test_dashboard_themes_coverage.py
 test/test_dashboard_ws_offloop_fanout.py
 test/test_dashboard_yolo_startup.py

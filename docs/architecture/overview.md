@@ -556,7 +556,8 @@ becomes a way to decline a feature while appearing to accept it. Three gaps are
 open against that standard today:
 
 - Apps add, and cannot intervene. `backend.hooks` (`routes`, `on_startup`,
-  `on_shutdown`, and the `on_browser_media_ended` notice) and
+  `on_shutdown`, and the `on_browser_media_ended` and `on_session_title_ready`
+  notices) and
   `setup.onEnable` / `onDisable` are the in-gateway entry points, and none of
   them lets an app take a position in a flow the core owns.
   `HookManager` is built only from `config.json`'s `hooks` section
@@ -681,7 +682,7 @@ entries:
 ├── memory_stores/          # member/named stores (SQLite memory + lessons)
 ├── sessions/               # JSONL conversation logs (+ archive/)
 ├── lessons.jsonl           # Global V1 learned corrections
-├── crons.json              # scheduled jobs
+├── cron-store/             # crons.json: scheduled jobs (read-only in the sandbox)
 ├── crons/                  # cron script bodies
 ├── hooks.json              # webhook workflow context
 ├── instances.json          # remote instance registry

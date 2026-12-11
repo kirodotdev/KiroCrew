@@ -167,7 +167,7 @@ class _Provider:
     async def approve_tool(self, request_id) -> None:
         self.approved.append(request_id)
 
-    async def reject_tool(self, request_id) -> None:
+    async def reject_tool(self, request_id, reason: str = "") -> None:
         self.rejected.append(request_id)
 
 

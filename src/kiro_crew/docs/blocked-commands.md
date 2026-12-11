@@ -199,6 +199,12 @@ narrow them and export them.
 | `--format F` | `text` (default), `jsonl` or `csv` |
 | `--out FILE` | writes a `jsonl` or `csv` export to `FILE` and `FILE.manifest.json` |
 
+`--by-type` prints totals instead of rows: for the window and field filters given,
+the count and stored bytes of each event type, most bytes first, then the total and
+the oldest and newest time counted. It reads the live log and the closed segments,
+is not held to the 50,000-row budget below, and writes nothing; `-n`, `--format` and
+`--out` do not apply to it and each prints a warning.
+
 Flags combine, and a row must match every field filter. A value is compared as
 whole text, never as a pattern, and case matters: `--outcome Denied` finds
 nothing. A time is an age (a number and `s`, `m`, `h`, `d` or `w`, such as `7d`)

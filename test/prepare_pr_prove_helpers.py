@@ -13,6 +13,8 @@ import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import no_bytecode
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROVE = str(
     REPO_ROOT
@@ -96,6 +98,7 @@ def _git(repo: Path, *args: str) -> None:
         text=True,
         encoding="utf-8",
         env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 

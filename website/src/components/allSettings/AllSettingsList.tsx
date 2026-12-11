@@ -151,7 +151,7 @@ function OwnControlLink({ rec }: { rec: AllSettingsRecord }) {
   const target = entry
     ? { tab: entry.tab, params: entry.params, highlight: entry.id }
     : rec.page
-      ? { tab: rec.page.tab, sub: rec.page.sub, highlight: rec.page.highlight }
+      ? { tab: rec.page.tab, sub: rec.page.sub, highlight: rec.page.highlight, params: rec.page.params }
       : null
   if (!target) return null
   return (

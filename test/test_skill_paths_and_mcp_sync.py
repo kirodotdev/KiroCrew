@@ -9,9 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from aiohttp import web
 
-# ---------------------------------------------------------------------------
 # api_sessions_restart: syncs MCP servers before restarting
-# ---------------------------------------------------------------------------
 
 
 def _make_restart_request():
@@ -333,7 +331,6 @@ class TestApiSessionsRestartMcpSync:
         assert body["mcp_synced"] == 3
 
 
-# ---------------------------------------------------------------------------
 # NOTE: The former TestInjectSkillPathsPreservesFlagValues class was removed.
 # It covered builder-mcp flag injection (--include-tool-tags / --exclude-tools
 # for @builder-mcp) and AIM skill-path injection via the agent.py helpers
@@ -341,4 +338,3 @@ class TestApiSessionsRestartMcpSync:
 # machinery is Amazon-internal and was removed from the public fork: the default
 # agent config does not inject @builder-mcp or AIM skill paths, so the helpers
 # and their tests do not apply.
-# ---------------------------------------------------------------------------

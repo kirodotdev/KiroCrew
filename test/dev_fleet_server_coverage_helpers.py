@@ -23,9 +23,7 @@ import pytest
 from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime, worktree_ops
 
 
-# --------------------------------------------------------------------------
 # helpers
-# --------------------------------------------------------------------------
 class _CapturingSel:
     """Minimal SEL stand-in that records every audit call."""
 

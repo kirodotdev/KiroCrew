@@ -1028,6 +1028,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SEARCH_KEYWORD_ONLY_STALE_SPACE,
         _SEARCH_MODEL_LOAD_TIMEOUT_SECS,
         _admitted_store_path,
+        _dream_row_texts,
         _finding_store_suffix,
         _forget_shown_value,
         _import_skip_hint,
@@ -1038,6 +1039,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _memory_cmd,
         _memory_create_store,
         _memory_dream,
+        _memory_dream_label,
         _memory_forget,
         _memory_forget_file,
         _memory_search_embedding,
@@ -1058,6 +1060,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.cli_commands_security import (  # noqa: F401
         _TIME_SELECTOR_RE,
         _TIME_SELECTOR_UNITS,
+        _control_text,
         _explain_batch,
         _explain_record,
         _policy,

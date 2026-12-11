@@ -5,7 +5,7 @@ import { api } from '../../api/client'
 
 vi.mock('../../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../../api/client')>()
-  return { ...mod, api: { ...mod.api, kiroPrerequisite: vi.fn() } }
+  return { ...mod, api: { ...mod.api, kiroPrerequisite: vi.fn(), viewerOwnerOk: vi.fn(async () => true) } }
 })
 
 const kiroPrerequisite = vi.mocked(api.kiroPrerequisite)
@@ -23,7 +23,10 @@ const SIGNED_OUT = {
 }
 
 describe('KiroCliSignInRow', () => {
-  beforeEach(() => kiroPrerequisite.mockReset())
+  beforeEach(() => {
+    kiroPrerequisite.mockReset()
+    vi.mocked(api.viewerOwnerOk).mockReset()
+  })
 
   it('shows the two labelled commands the gateway serves', async () => {
     kiroPrerequisite.mockResolvedValue(SIGNED_OUT as never)
@@ -62,6 +65,24 @@ describe('KiroCliSignInRow', () => {
     expect(screen.getByText('fallback text')).toBeInTheDocument()
     expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
     expect(screen.queryByText(SIGNED_OUT.login_command)).toBeNull()
+  })
+
+  it("on the relay a Shared Crew teammate reads the Crew's-owner notice in place of the Sign in button", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    kiroPrerequisite.mockResolvedValue(SIGNED_OUT as never)
+    renderWithProviders(<KiroCliSignInRow fallback="fallback text" crewSignIn />)
+    // The prerequisite read and the owner read answer separately: wait for each.
+    expect(await screen.findByRole('button', { name: /Check sign-in again/ }, { timeout: READ_TIMEOUT_MS })).toBeInTheDocument()
+    expect(await screen.findByTestId('kas-login-owner-only', {}, { timeout: READ_TIMEOUT_MS })).toHaveTextContent(
+      "Only the Crew's owner can sign this Crew in to Kiro or out of it.",
+    )
+    expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
+    // The commands run on the Crew's machine, and the turn's text says to sign in:
+    // the teammate reads the Crew's state instead.
+    expect(screen.queryByText(SIGNED_OUT.login_command)).toBeNull()
+    expect(screen.queryByText(SIGNED_OUT.sso_login_command)).toBeNull()
+    expect(screen.getByText("This Crew isn't signed in to Kiro")).toBeInTheDocument()
+    expect(screen.queryByText('fallback text')).toBeNull()
   })
 
   it('keeps the row text when the status cannot name the commands (a viewer sees not installed)', async () => {

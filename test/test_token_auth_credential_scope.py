@@ -14,11 +14,13 @@ internal path gate, and the other siblings are ``test_token_auth_signing_secret.
 from __future__ import annotations
 
 import pytest
+from aiohttp.test_utils import make_mocked_request
 from token_auth_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _make_request,
     _ok_handler,
     clear_nonces,
 )
+from yarl import URL
 
 from kiro_crew.dashboard.crew_api_errors import CREDENTIAL_HINT
 from kiro_crew.dashboard.token_auth import (
@@ -95,6 +97,62 @@ async def test_an_app_token_granted_one_cron_route_is_refused_the_others(monkeyp
         req = _make_request(path=path, query={"token": token}, method=method)
         resp = await mw(req, _ok_handler)
         assert resp.status == status, (method, path)
+
+
+@pytest.mark.parametrize(
+    ("method", "raw_path"),
+    [("DELETE", "/api/crons/j1%2Fenable"), ("PATCH", "/api/crons/j1%2fenable")],
+)
+@pytest.mark.asyncio
+async def test_an_escaped_slash_does_not_stand_in_for_an_inner_star_segment(
+    monkeypatch, method, raw_path
+) -> None:
+    # The router reads `j1%2Fenable` as one `{job_id}`, so the decoded path the
+    # scope check sees must not let `/api/crons/*/enable` admit another route.
+    import kiro_crew.dashboard.token_auth as _ta
+
+    monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: ("/api/crons/*/enable",))
+    mw = token_auth_middleware()
+    token = generate_token("cron-page", app="cron-page")
+    req = _make_request(path="/api/crons/j1/enable", query={"token": token}, method=method)
+    req.raw_path = f"{raw_path}?token={token}"
+    req.rel_url = URL(req.raw_path, encoded=True)
+    resp = await mw(req, _ok_handler)
+    assert resp.status == 403, (method, raw_path)
+
+
+def test_an_absolute_form_target_is_judged_by_its_path(monkeypatch) -> None:
+    # `raw_path` keeps an absolute-form target's scheme and host, whose two extra
+    # slashes would cancel two escaped ones; the router reads only the path.
+    import kiro_crew.dashboard.token_auth as _ta
+
+    monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: ("/api/crons/*/enable",))
+    for target, refused in (
+        ("http://x/api/crons/j1%2Fenable%2Fx", True),
+        ("http://x/api/crons/j1/enable", False),
+    ):
+        req = make_mocked_request("POST", target)
+        denied = _ta._enforce_app_scope(req, "cron-page", req.path)
+        assert (denied is not None) is refused, target
+
+
+def test_an_absolute_form_target_names_its_app_by_its_path() -> None:
+    import kiro_crew.dashboard.token_auth as _ta
+
+    req = make_mocked_request("GET", "http://x/api/apps/cron-page%2F..%2Fother/config")
+    assert _ta._enforce_app_scope(req, "cron-page", req.path) is not None
+
+
+def test_an_escaped_slash_keeps_every_other_entry_shape() -> None:
+    # Only an inner `*` reads the raw path; a prefix, trailing-`*` or exact entry
+    # keeps matching the decoded path, so `%2F` inside a file path still works.
+    raw = "/api/files/docs%2Freadme.md"
+    path = "/api/files/docs/readme.md"
+    for entry in ("/api/files", "/api/files/*", "/api/files/docs/*", "=" + path):
+        assert _api_pattern_matches(entry, path, raw), entry
+    entry, path = "/api/crons/*/enable", "/api/crons/j1/enable"
+    assert _api_pattern_matches(entry, path, path)
+    assert _api_pattern_matches(entry, path, "/api/crons/j%31/enable")
 
 
 def test_app_owns_path_boundaries() -> None:

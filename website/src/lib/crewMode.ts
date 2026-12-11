@@ -23,6 +23,7 @@ import { featurePreviewLockKnown } from '../utils/editionLocks'
 import { tabStatus } from './sessionTabs'
 import type { ProfileTab } from '../pages/members/CrewProfilePanel'
 import type { ViewKind } from '../hooks/usePanelTabs'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /** Whether this build offers conductor mode: every build but LTS, the one that
  *  turns every Feature Preview off. Off until the gateway's lock is known (a cached
@@ -188,6 +189,7 @@ export function resetCrewModeCatalog(): void {
   catalogKnown = false
   catalogDefaultAgent = ''
 }
+registerModuleStateReset(resetCrewModeCatalog)
 
 /** Whether an agent catalog has landed since load (or the last reset). */
 export function crewModeCatalogKnown(): boolean {

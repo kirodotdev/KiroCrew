@@ -66,9 +66,7 @@ def _png(name: str = "chart.png") -> OutboundFile:
     )
 
 
-# ---------------------------------------------------------------------------
 # The security row: a credential markup reassembles after byte-level redaction
-# ---------------------------------------------------------------------------
 
 
 class TestDisplayFormRedaction:
@@ -244,9 +242,7 @@ class TestDisplayFormRedaction:
         )
 
 
-# ---------------------------------------------------------------------------
 # Outbound images
-# ---------------------------------------------------------------------------
 
 
 class TestOutboundImages:
@@ -472,9 +468,7 @@ class TestOutboundImages:
         )
 
 
-# ---------------------------------------------------------------------------
 # Reasoning
-# ---------------------------------------------------------------------------
 
 
 class TestUploadRejections:
@@ -616,9 +610,7 @@ class TestThinking:
         assert renderer._redacted_creds == expected
 
 
-# ---------------------------------------------------------------------------
 # Stall marks
-# ---------------------------------------------------------------------------
 
 
 class TestStallMarks:
@@ -707,9 +699,7 @@ class TestStallMarks:
         assert "🥱" not in final and "😨" not in final
 
 
-# ---------------------------------------------------------------------------
 # The reaction allow-list
-# ---------------------------------------------------------------------------
 
 
 class TestReactionAllowList:
@@ -755,9 +745,7 @@ class TestReactionAllowList:
         assert seen[0][1]["reaction"] == [{"type": "emoji", "emoji": "❤"}]
 
 
-# ---------------------------------------------------------------------------
 # The durable getUpdates cursor
-# ---------------------------------------------------------------------------
 
 
 class TestOffsetDurability:
@@ -953,9 +941,7 @@ class TestOffsetDurability:
         assert client._offset_path.parent.read_text(encoding="utf-8") == "i am a file"
 
 
-# ---------------------------------------------------------------------------
 # Multipart upload shape
-# ---------------------------------------------------------------------------
 
 
 class TestMultipartShape:

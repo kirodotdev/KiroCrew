@@ -1,6 +1,7 @@
 import { isChatPageSurface } from '../../utils/channelOrigin'
 import { activeElementIsEditable } from '../../utils/editableTarget'
 import { isTouchDevice } from '../../utils/isTouchDevice'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * Putting the caret in the chat composer after creating a session.
@@ -262,15 +263,27 @@ export function focusComposer(): void {
  * safe in DOM environments that do not implement it.
  */
 export function revealComposer(): void {
+  requestAnimationFrame(() => queryComposerOrExpand(revealComposerElement))
+}
+
+/**
+ * The same, for the composer inside `root`: a surface that mounts its own
+ * composer over the page (the crew window) reveals that one, never the page's
+ * composer behind it, which a document-wide lookup could pick.
+ */
+export function revealComposerIn(root: HTMLElement | null): void {
   requestAnimationFrame(() => {
-    queryComposerOrExpand(ta => {
-      if (isTouchDevice()) {
-        if (typeof ta.scrollIntoView === 'function') ta.scrollIntoView({ block: 'nearest' })
-      } else {
-        focusComposerElement(ta)
-      }
-    })
+    const ta = root?.querySelector<HTMLElement>('[data-composer-input]')
+    if (ta) revealComposerElement(ta)
   })
+}
+
+function revealComposerElement(ta: HTMLElement): void {
+  if (isTouchDevice()) {
+    if (typeof ta.scrollIntoView === 'function') ta.scrollIntoView({ block: 'nearest' })
+  } else {
+    focusComposerElement(ta)
+  }
 }
 
 /**
@@ -530,6 +543,11 @@ export function focusComposerForResumedSession(
  * for what is a single-frame handshake.
  */
 let composerReleaseArmedAt = 0 // 0 = unarmed; else Date.now() at arming
+/** Test seam: the release unarmed, as at load. */
+function __resetComposerReleaseForTests(): void {
+  composerReleaseArmedAt = 0
+}
+registerModuleStateReset(__resetComposerReleaseForTests)
 
 /**
  * The legitimate consumer (ChatInput's autoFocusKey effect) runs in the same

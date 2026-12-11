@@ -236,7 +236,7 @@ const PAGES = [
   },
   {
     route: 'settings',
-    tabs: ['overview', 'imports', 'chat', 'display', 'voice', 'notifications', 'shortcuts',
+    tabs: ['general', 'usage', 'chat', 'display', 'voice', 'notifications', 'shortcuts',
       'skills', 'agent', 'channels', 'browser', 'computer-use', 'webhooks', 'instances',
       'privacy', 'security', 'developer', 'releases', 'about'],
   },

@@ -5,7 +5,9 @@ fixes to a pinned app (one on papyrus's backend, one on file-explorer's server)
 are flagged, so each must name its app-repo commit. The second is the pin
 drift guard: a PR that adds or changes a pin row fails when the app's wheel
 copy moved after the base its app-repo port names, and holds a row whose app
-ships no wheel copy at the base tip to nothing.
+ships no wheel copy at the base tip to nothing. The third is the deleted-copy
+guard: a file added under a tree whose row carries ``deletedCopy`` fails, even
+with an ``App repo:`` line, while the base tip holds no copy in that tree.
 Owning spec: docs/system-specs/modules/app-kit-platform.md § Former built-in
 adoption.
 """
@@ -22,6 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "adopted_wheel_copy_check.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "pr-hygiene.yml"
@@ -29,6 +33,7 @@ SHIPPED_PINS = ROOT / "src" / "kiro_crew" / "apps" / "adoption-pins.json"
 
 PAPYRUS = "KiroCrewCaptain/kirocrew-app-papyrus"
 FILE_EXPLORER = "KiroCrewCaptain/kirocrew-app-file-explorer"
+MEETINGS = "KiroCrewCaptain/kirocrew-app-meetings"
 SHA = "54b741668eab5735106e6c594051559946bf1564"
 
 
@@ -98,17 +103,22 @@ class TestDetection:
         names = ["caf\u00e9.py", 'say"hi".py', "tab\there.py"]
         paths = [f"src/kiro_crew/apps/builtins/papyrus/{name}" for name in names]
         run = {"cwd": tmp_path, "check": True, "capture_output": True, "text": True}
-        subprocess.run(["git", "init", "-q", "-b", "main"], **run)
-        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "base"], **run)
+        subprocess.run(["git", "init", "-q", "-b", "main"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+        subprocess.run(
+            ["git", "commit", "-q", "--allow-empty", "-m", "base"],
+            **run,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
         for path in paths:
             (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / path).write_text("x = 1\n", encoding="utf-8")
-        subprocess.run(["git", "add", "-A"], **run)
-        subprocess.run(["git", "commit", "-q", "-m", "copy"], **run)
+        subprocess.run(["git", "add", "-A"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+        subprocess.run(["git", "commit", "-q", "-m", "copy"], **run, timeout=FALLBACK_TIMEOUT_SECS)
         ns = subprocess.run(
             ["git", "diff", "--name-status", "--no-renames", "HEAD^1", "HEAD"],
             encoding="utf-8",
             **run,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout
         assert mod.changed_apps(ns, mod.load_pins([_pins("papyrus")])) == {"papyrus": sorted(paths)}
 
@@ -288,6 +298,111 @@ class TestPinDriftGuard:
         assert len(errors) == 1 and errors[0].startswith("file-explorer:"), errors
 
 
+def _deleted_row(name: str) -> dict:
+    return {**_row(name), mod.DELETED_COPY_KEY: {}}
+
+
+def _absent(_tree: str) -> bool:
+    return False
+
+
+def _unasked(tree: str) -> bool:
+    raise AssertionError(f"the base tip was read for {tree}")
+
+
+class TestDeletedCopy:
+    """A copy core already deleted: an added file fails whatever the body says."""
+
+    BACKEND, FRONTEND = mod.wheel_copy_dirs("meetings")
+    ADDED = _ns(("A", f"{BACKEND}new.py"))
+
+    def test_an_added_file_fails_even_with_an_app_repo_line(self) -> None:
+        texts = [_table(_deleted_row("meetings"))]
+        errors = mod.check_resurrections(self.ADDED, texts, _absent)
+        assert len(errors) == 1 and errors[0].startswith("meetings:"), errors
+        assert (
+            f"{self.BACKEND}new.py" in errors[0] and f"send the change to {MEETINGS}" in errors[0]
+        )
+        for body in ("", f"App repo: {MEETINGS}@{SHA}\n"):
+            assert mod.check(self.ADDED, texts, body, _absent) == [], "it gets no App repo advice"
+
+    def test_a_deleted_copy_at_the_base_tip_only_counts(self) -> None:
+        """A branch cut before the deletion: its merge base and head rows carry none."""
+        texts = [
+            _table(_row("meetings")),
+            _table(_deleted_row("meetings")),
+            _table(_row("meetings")),
+        ]
+        assert len(mod.check_resurrections(self.ADDED, texts, _absent)) == 1
+
+    def test_a_deletion_passes(self) -> None:
+        ns = _ns(("D", f"{self.BACKEND}server.py"), ("D", f"{self.FRONTEND}Page.tsx"))
+        texts = [_table(_deleted_row("meetings"))]
+        assert mod.check_resurrections(ns, texts, _unasked) == []
+        assert mod.check(ns, texts, "", _unasked) == []
+
+    def test_a_modification_keeps_the_app_repo_rule(self) -> None:
+        """A modify hunk conflicts with the deletion; a resolve that keeps the file is an add."""
+        ns = _ns(("M", f"{self.BACKEND}server.py"))
+        texts = [_table(_deleted_row("meetings"))]
+        assert mod.check_resurrections(ns, texts, _unasked) == []
+        assert len(mod.check(ns, texts, "", _unasked)) == 1
+        assert mod.check(ns, texts, f"App repo: {MEETINGS}#7", _unasked) == []
+
+    def test_a_live_copy_keeps_the_app_repo_rule(self) -> None:
+        backend, _frontend = mod.wheel_copy_dirs("dev-fleet")
+        ns = _ns(("M", f"{backend}server.py"), ("A", f"{backend}new.py"))
+        texts = [_table(_row("dev-fleet"))]
+        assert mod.check_resurrections(ns, texts, _unasked) == []
+        errors = mod.check(ns, texts, "", _unasked)
+        assert len(errors) == 1 and errors[0].startswith("dev-fleet:") and "new.py" in errors[0]
+        body = f"App repo: KiroCrewCaptain/kirocrew-app-dev-fleet@{SHA}"
+        assert mod.check(ns, texts, body, _unasked) == []
+
+    def test_a_row_without_deleted_copy_is_unaffected(self) -> None:
+        texts = [_table(_row("meetings"))]
+        assert mod.check_resurrections(self.ADDED, texts, _unasked) == []
+        errors = mod.check(self.ADDED, texts, "", _unasked)
+        assert len(errors) == 1 and f"App repo: {MEETINGS}@<commit>" in errors[0], errors
+
+    def test_test_files_pass(self) -> None:
+        ns = _ns(
+            ("A", f"{self.BACKEND}tests/test_new.py"),
+            ("A", f"{self.FRONTEND}Page.test.tsx"),
+        )
+        texts = [_table(_deleted_row("meetings"))]
+        assert mod.check_resurrections(ns, texts, _unasked) == []
+        assert mod.check(ns, texts, "", _unasked) == []
+
+    def test_each_tree_is_read_on_its_own(self) -> None:
+        """A row can carry deletedCopy while its page still ships; that page keeps the old rule."""
+        backend, frontend = mod.wheel_copy_dirs("mochi")
+        ns = _ns(("A", f"{backend}server.py"), ("A", f"{frontend}Widget.tsx"))
+        texts = [_table(_deleted_row("mochi"))]
+        asked: list[str] = []
+
+        def ships(tree: str) -> bool:
+            asked.append(tree)
+            return tree == frontend
+
+        errors = mod.check_resurrections(ns, texts, ships)
+        assert len(errors) == 1 and "server.py" in errors[0] and "Widget" not in errors[0], errors
+        assert asked == [backend, frontend]
+        errors = mod.check(ns, texts, "", ships)
+        assert len(errors) == 1 and "Widget.tsx" in errors[0] and "server.py" not in errors[0]
+
+    def test_an_unreadable_table_fails_closed(self) -> None:
+        no_repository = json.dumps({"pins": [{"name": "meetings", mod.DELETED_COPY_KEY: {}}]})
+        for bad in ("{not json", no_repository):
+            with pytest.raises(ValueError):
+                mod.check_resurrections(self.ADDED, [bad], _absent)
+
+    def test_the_key_is_the_pin_tables_own(self) -> None:
+        from kiro_crew.apps.builtin_adoption_pins import DELETED_COPY_KEY
+
+        assert mod.DELETED_COPY_KEY == DELETED_COPY_KEY
+
+
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args],
@@ -296,6 +411,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -383,6 +499,16 @@ class TestGitCompare:
         with pytest.raises(mod.CannotCompare):
             mod.git_wheel_copy_ships("d" * 40)("papyrus")
 
+    def test_the_tree_probe_reads_one_tree(self, repo: Path) -> None:
+        backend, frontend = mod.wheel_copy_dirs("papyrus")
+        ships = mod.git_tree_ships(_commit(repo, f"{backend}server.py", None))
+        assert not ships(backend) and ships(frontend)
+        tip = _commit(repo, f"{backend}tests/test_server.py", "t\n")
+        assert not mod.git_tree_ships(tip)(backend), "a test file is no copy"
+        for revision in ("", "d" * 40):
+            with pytest.raises(mod.CannotCompare):
+                mod.git_tree_ships(revision)(backend)
+
 
 class TestShippedTable:
     def test_every_pinned_wheel_package_sits_where_the_check_looks(self) -> None:
@@ -417,10 +543,12 @@ class TestCli:
         pins: list[str],
         cwd: Path,
         base_tip: str,
+        ns: str = "",
+        body: str = "",
     ) -> tuple[int, str]:
         """Run the script's ``main`` in this interpreter; env and cwd revert on teardown."""
-        argv = cls._argv(tmp_path, "", pins)
-        monkeypatch.setenv("PR_BODY", "")
+        argv = cls._argv(tmp_path, ns, pins)
+        monkeypatch.setenv("PR_BODY", body)
         monkeypatch.setenv("BASE_TIP", base_tip)
         monkeypatch.chdir(cwd)
         code = mod.main(argv)
@@ -508,6 +636,43 @@ class TestCli:
             tmp_path, "", ["", _table(_row("papyrus"))], f"Wheel-copy base: papyrus@{SHA}"
         )
         assert r.returncode == 1 and "cannot be compared" in r.stdout, r.stdout
+
+    def test_a_branch_cut_before_the_deletion_cannot_add_to_the_copy(
+        self,
+        tmp_path: Path,
+        wheel_repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """A brand-new file merges cleanly after the deletion; the merge base still holds the copy."""
+        backend, frontend = mod.wheel_copy_dirs("papyrus")
+        merge_base = _git(wheel_repo, "rev-parse", "HEAD")
+        _commit(wheel_repo, f"{backend}server.py", None)
+        tip = _commit(wheel_repo, f"{frontend}Page.tsx", None)
+        _git(wheel_repo, "checkout", "-q", "-b", "old-branch", merge_base)
+        head = _commit(wheel_repo, f"{backend}new.py", "x = 1\n")
+        ns = _git(wheel_repo, "diff", "--name-status", "--no-renames", merge_base, head)
+        pins = [_table(_row("papyrus")), _table(_deleted_row("papyrus")), _table(_row("papyrus"))]
+        body = f"App repo: {PAPYRUS}@{SHA}\n"
+        code, out = self._main(monkeypatch, capsys, tmp_path, pins, wheel_repo, tip, ns, body)
+        assert code == 1 and "already deleted" in out, out
+        assert f"{backend}new.py" in out and f"send the change to {PAPYRUS}" in out
+        code, out = self._main(
+            monkeypatch, capsys, tmp_path, pins, wheel_repo, merge_base, ns, body
+        )
+        assert code == 0, out
+
+    def test_an_added_file_with_no_base_tip_fails_closed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        ns = _ns(("A", f"{mod.wheel_copy_dirs('meetings')[0]}new.py"))
+        body = f"App repo: {MEETINGS}@{SHA}"
+        pins = [_table(_deleted_row("meetings"))]
+        code, out = self._main(monkeypatch, capsys, tmp_path, pins, tmp_path, "", ns, body)
+        assert code == 1 and "cannot be compared" in out, out
 
     def test_body_is_data_not_code(self, tmp_path: Path) -> None:
         body = '$(touch pwned) `touch pwned` "; import os; os.system("touch pwned")'
