@@ -7397,7 +7397,36 @@ only when `_proven_death_cause` matches a registration-throttle line, the
 unavailable` signature (each of the last two adds its `kirocrew doctor` hint, and
 the first wins when both appear);
 otherwise the redacted last stderr line goes to DEBUG, and the card keeps its
-separate `stderr_tail` field. The reader's empty-read EOF branch composes that
+separate `stderr_tail` field. The tail it redacts is built by
+`stderr_tail.join_redacting_wrapped`, as are `redacted_stderr_tail` and
+`AcpClient`'s `_registration_throttle_line` and `_sandbox_init_failure` detail:
+a secret the child wrapped across lines has a break inside it, which the joined
+redaction cannot see. So the original lines are read with the breaks removed, in
+bounded character windows (`_WRAP_WINDOW_CHARS`, sized above the longest token of
+a format with a length limit, a signed web token of about 16,000 characters; a
+longer run of a format without one is read only inside its windows): around each
+break, and as every run of whole lines that fits one, since text glued onto either
+end of a secret can hide it. Each window is read by the credential redaction's own
+plan, past control codes and default-ignorable characters and with its exemptions,
+so a window finds only what that redaction would mask. A secret the text before a
+break already shows whole, up to characters one of that redaction's readings of
+control codes reads past in that line, read from its start (each also reads past
+default-ignorable characters), is not read past that break (the next line's first
+word may only be glued on), and is redacted as the joined text is. The masks are
+written in one rewrite with the credential redaction of the newline-joined text,
+in every reading it applies (control codes, default-ignorable characters), so a
+mask that covers part of a secret it finds grows to that whole secret and no cut
+leaves an unrecognisable tail. Every other
+detected secret that crosses or starts at a break is masked in each line it
+touches. The breaks always stay, so a signature after the secret keeps its own
+line and still classifies, and two separate secrets never merge their lines'
+evidence. Pinned by
+`test_exit_reason_quotes_no_half_of_a_key_wrapped_over_two_lines`,
+`test_redacted_stderr_tail_redacts_a_key_wrapped_over_two_lines`,
+`test_client_reader_quotes_no_half_of_a_key_wrapped_over_two_lines`,
+`test_a_key_wrapped_over_two_lines_is_redacted_in_the_shown_tail` and the
+`join_redacting_wrapped` tests in `test/test_acp_stderr_tail_redaction.py`.
+The reader's empty-read EOF branch composes that
 reason only after waiting for the exit under `_KILL_REAP_TIMEOUT`, because EOF
 usually lands before the reap and the reason is the text every pending request
 fails with. A status still unread when the wait ends reads `rc=<not reaped>`,

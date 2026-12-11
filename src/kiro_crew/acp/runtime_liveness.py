@@ -447,12 +447,15 @@ def redacted_stderr_tail(self: AcpRuntime) -> str:
     test -- sees nothing in that shape, so it needs the lines as lines.
 
     Redacted like every other path out of this buffer: child stderr is
-    untrusted subprocess output that can echo a credential. Empty for a
-    restricted session, which retains nothing.
+    untrusted subprocess output that can echo a credential, wrapped across two
+    lines as well (``join_redacting_wrapped``). Empty for a restricted session,
+    which retains nothing.
     """
     if not self._stderr_lines:
         return ""
-    tail = "\n".join(self._stderr_lines)
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped
+
+    tail = join_redacting_wrapped(self._stderr_lines)
     from kiro_crew.security import redact
 
     tail = redact(tail)
@@ -582,10 +585,12 @@ def _exit_reason(self: AcpRuntime, rc: object) -> str:
     # both sinks below are real -- the reason travels to the session card and
     # the SEL, the debug line lands in the gateway log -- so redact before
     # either, and before any cut, which then cannot split a secret into a
-    # half the redactor fails to recognise.
+    # half the redactor fails to recognise. A secret the child wrapped across
+    # two lines is one such split, so it is redacted rejoined first.
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped
     from kiro_crew.security import redact
 
-    tail = redact(tail)
+    tail = redact(join_redacting_wrapped(self._stderr_lines))
     last = next((ln for ln in reversed(tail.splitlines()) if ln.strip()), "")
     if last:
         logger.debug(
