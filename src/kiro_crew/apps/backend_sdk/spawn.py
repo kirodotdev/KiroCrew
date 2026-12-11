@@ -33,7 +33,7 @@ import contextlib
 import os
 import stat
 import subprocess
-from collections.abc import Iterable, Iterator
+from collections.abc import Awaitable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -135,6 +135,9 @@ def stricter_sandbox_mode(mode: str, floor: str) -> str:
 #: Bytes one step of a capped drain reads from a pipe. It bounds one allocation, so a
 #: child is stopped within one step of passing its cap.
 _PIPE_CHUNK_BYTES = 64 * 1024
+
+#: Seconds between two looks at a ``reap_group=True`` child's exit status.
+_EXIT_POLL_SECS = 0.05
 
 
 class OutputLimitExceeded(subprocess.SubprocessError):
@@ -295,6 +298,16 @@ def _checked_output_cap(cap: int | None) -> int | None:
     if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
         raise ValueError(f"max_output_bytes must be a positive int or None, not {cap!r}")
     return cap
+
+
+def _checked_reap_group(reap_group: object) -> bool:
+    # Only a real bool turns the kill on. The child gets a process group of its own on
+    # POSIX alone, so Windows refuses the keyword rather than doing nothing.
+    if type(reap_group) is not bool:
+        raise TypeError(f"reap_group must be a bool, not {type(reap_group).__name__}")
+    if reap_group and not platform_compat.IS_POSIX:
+        raise ValueError("reap_group=True needs POSIX process groups; it is refused on Windows")
+    return reap_group
 
 
 def _ceiling_targets() -> tuple[str, ...]:
@@ -820,6 +833,67 @@ async def _stop_capped(proc: "asyncio.subprocess.Process", group: int | None) ->
     await platform_compat._run_cleanup_shielded(_cleanup())
 
 
+def _kill_exited_group(proc: "asyncio.subprocess.Process", group: int | None) -> None:
+    """Kill the process group *proc* leads, once *proc* has exited (``reap_group=True``).
+
+    The same kill :func:`_kill_tree` sends. *group* was read while the child was alive, and
+    a group's id is not handed to another process while any member of the group lives.
+    When it could not be read then, the child's own pid is that id (it started a session
+    of its own), signalled only while a member still holds it. A group with no member
+    left is not signalled.
+    """
+    if group is None:
+        if not platform_compat.pgroup_exists(proc.pid):
+            return
+        group = proc.pid
+    with contextlib.suppress(Exception):
+        platform_compat.kill_process_group(group, platform_compat.SIGKILL)
+
+
+async def _exited(proc: "asyncio.subprocess.Process") -> None:
+    """Return once *proc* has exited, whether or not its pipes are still open.
+
+    ``proc.wait()`` cannot serve: asyncio wakes its waiters only after every pipe has
+    closed, and a member left holding stdout keeps one open. ``proc.returncode`` is set
+    the moment the loop reaps the child, so it is polled instead, as the ACP runtime's
+    exit watcher does.
+    """
+    while proc.returncode is None:
+        await asyncio.sleep(_EXIT_POLL_SECS)
+
+
+async def _read_then_reap_group(
+    proc: "asyncio.subprocess.Process",
+    read: Awaitable[tuple[bytes, bytes]],
+    group: int | None,
+) -> tuple[bytes, bytes]:
+    """*read*, with the child's process group killed as soon as the child exits.
+
+    The read drains both pipes from the start, so a child that writes more than a pipe
+    holds before it exits is never held back. The group is killed at the child's exit,
+    not at the end of its pipes: a member left holding a pipe ends with the group,
+    instead of keeping the read open until the timeout. A read that fails first (past the
+    output cap) raises before any kill, and the caller's stop handles it as before.
+    """
+    reader = asyncio.ensure_future(read)
+    exited = asyncio.ensure_future(_exited(proc))
+    try:
+        await asyncio.wait((reader, exited), return_when=asyncio.FIRST_COMPLETED)
+        if not reader.done():
+            # The child exited with its pipes still open: end the group, which closes
+            # them unless a member left it with setsid().
+            _kill_exited_group(proc, group)
+            return await reader
+        output = reader.result()
+        # The read ended, so the child has exited: end what it left running.
+        _kill_exited_group(proc, group)
+        return output
+    finally:
+        for task in (reader, exited):
+            if not task.done():
+                task.cancel()
+
+
 def run_sandboxed(
     argv: list[str],
     *,
@@ -938,6 +1012,7 @@ async def run_sandboxed_async(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    reap_group: bool = False,
 ) -> "subprocess.CompletedProcess[bytes]":
     """:func:`run_sandboxed` for an event loop, with output captured.
 
@@ -964,8 +1039,19 @@ async def run_sandboxed_async(
     are checked and resolved as :func:`sandboxed_argv` does it, off the loop and before
     anything is prepared, and *hide_data_home* (seam level 71) as :func:`run_sandboxed`
     does it, *cwd* included.
+
+    ``reap_group=True`` (seam level 82) kills that group when the child exits normally
+    too, before this returns, so nothing the child left running in its group outlives
+    the call. Both pipes are read while the child runs; once it exits the group is
+    killed, and what is still in the pipes is read to their end under what is left of
+    *timeout*, so a member left holding a pipe ends with the group instead of turning
+    the run into a timeout. A descendant that ``setsid()``-ed is outside the group, as
+    above. ``False``, the default, changes nothing. Anything but a bool raises
+    ``TypeError``, and ``True`` raises ``ValueError`` on Windows, where the child has no
+    process group of its own; both before anything is prepared.
     """
     cap = _checked_output_cap(max_output_bytes)
+    reap = _checked_reap_group(reap_group)
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
     tier = await _resolved_mode_off_loop(checked)
@@ -998,6 +1084,8 @@ async def run_sandboxed_async(
         else:
             read = _communicate_capped(proc, input, cap)
             stop = _stop_capped
+        if reap:
+            read = _read_then_reap_group(proc, read, group)
         try:
             stdout, stderr = await asyncio.wait_for(read, timeout)
         except asyncio.TimeoutError:

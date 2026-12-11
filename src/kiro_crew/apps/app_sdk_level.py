@@ -567,6 +567,15 @@ level 70 checks it. It answers ``""`` only when every probe finished and found n
 and a refusal otherwise; it raises ``SandboxUnavailableError`` with no git started where
 the chokepoint would. It adds no reach: it runs only read-only git subcommands an app
 could already run through ``run_sandboxed``, and its answer only refuses.
+
+Level 82 adds ``reap_group=True`` on the backend SDK's ``run_sandboxed_async``: on POSIX,
+once the child exits normally, the process group it leads is killed before the call
+returns, the same kill a timeout or a cancel already sends, so nothing the child left
+running in that group outlives the call. The read ends at the child's exit and then
+drains the pipes, so a member left holding one does not turn the answer into a timeout.
+It grants nothing: the signal reaches only the group the call's own child leads, and a
+descendant that ``setsid()``-ed stays outside it. A value that is not a bool, and
+``True`` on Windows, are refused before anything is prepared.
 """
 
-APP_SDK_LEVEL = 81
+APP_SDK_LEVEL = 82
