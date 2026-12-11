@@ -1066,7 +1066,9 @@ describe('a store switch keeps the tab on screen', () => {
   const shownTab = () => screen.getAllByRole('tab').find(tab => tab.getAttribute('aria-selected') === 'true')?.textContent
   const pick = async (name: string) => {
     fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
-    fireEvent.click(await screen.findByRole('option', { name }))
+    const option = await screen.findByRole('option', { name })
+    // Global's cards start their reads on mount: let the ones that answer at once land inside act.
+    await act(async () => { fireEvent.click(option) })
   }
 
   it('from one bot\'s store to another, without reading the Graph of a store nobody opened it on', async () => {
