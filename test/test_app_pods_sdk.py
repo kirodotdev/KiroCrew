@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import inspect
 import json
 import logging
@@ -31,10 +32,10 @@ import re
 import socket
 import socketserver
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterator, cast
+from typing import Any, Callable, Iterator, cast
 
 import pytest
 from aiohttp import web
@@ -73,7 +74,7 @@ from kiro_crew.shared_crew import owner as crew_owner
 from kiro_crew.shared_crew import people
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET, github_classic
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 APP = "pod-app"
 POD = "wt"
@@ -909,86 +910,101 @@ def test_a_teammate_who_passes_the_owner_gate_is_refused(
 _CALLER_MARK: contextvars.ContextVar[str] = contextvars.ContextVar("pods_caller_mark", default="")
 
 
-def test_a_pod_read_finishes_while_every_shared_worker_is_held(
-    granted, rows, events, checkout
+#: The pod exchanges, as the bound methods ``asyncio.to_thread`` would hand a pool.
+_EXCHANGES = {pods.AppPodsSDK._api: "_api", pods.AppPodsSDK._mint: "_mint"}
+
+
+def _pod_exchange_in(*callables: Any) -> str:
+    """The pod exchange among *callables*, or ``""``.
+
+    ``asyncio.to_thread`` submits ``functools.partial(Context.run, func, *args)``, so a
+    partial's callee and arguments are searched too.
+    """
+    pending = list(callables)
+    while pending:
+        item = pending.pop()
+        if isinstance(item, functools.partial):
+            pending += [item.func, *item.args]
+        name = _EXCHANGES.get(getattr(item, "__func__", None))
+        if name:
+            return name
+    return ""
+
+
+class _SharedPoolTripwire(ThreadPoolExecutor):
+    """A loop's default executor for one test: it runs what it is given, except a pod
+    exchange, which it records and refuses. The seam hands its exchange to its own pool,
+    so on the seam's pool nothing is refused, while ``asyncio.to_thread`` lands here."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1, thread_name_prefix="shared-pool-tripwire")
+        self.refused: list[str] = []
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        exchange = _pod_exchange_in(fn, *args)
+        if exchange:
+            self.refused.append(exchange)
+            raise AssertionError(f"the pod exchange {exchange} reached the loop's shared pool")
+        return super().submit(fn, *args, **kwargs)
+
+
+def test_a_pod_read_never_runs_its_exchange_on_the_shared_pool(
+    granted, rows, events, checkout, monkeypatch
 ) -> None:
-    """The loop's shared pool has one worker and other work holds it: a read still ends,
-    because its exchange runs on the seam's own pool. Reads only: a sign-in checks its
-    arguments on the shared pool before it takes the pod's lock."""
-    _run(_api(checkout))  # the process's first call builds the seam's pool
-    events.clear()
-    rows.clear()
-    release = threading.Event()
+    """A read's exchange runs on a thread of the seam's own pool and never reaches the
+    loop's shared one, with the same steps, answer and row."""
+    ran_on: list[str] = []
+    stub_api = rt.pod_api
+
+    def _api_on(*args: Any, **kw: Any) -> tuple[int, str]:
+        ran_on.append(threading.current_thread().name)
+        return stub_api(*args, **kw)
+
+    monkeypatch.setattr(rt, "pod_api", _api_on)
+    shared = _SharedPoolTripwire()
 
     async def _scenario() -> Any:
-        loop = asyncio.get_running_loop()
-        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
-        busy = loop.run_in_executor(None, release.wait, FALLBACK_TIMEOUT_SECS)
-        try:
-            return await finished(_api(checkout), "a read while the shared pool is busy")
-        finally:
-            release.set()
-            await finished(busy, "the shared pool's own work")
+        asyncio.get_running_loop().set_default_executor(shared)
+        return await _api(checkout)
 
-    assert asyncio.run(_scenario()) == pods.PodApiAnswer(200, '{"ok": true}')
+    assert _run(_scenario()) == pods.PodApiAnswer(200, '{"ok": true}')
+    assert shared.refused == []
+    assert len(ran_on) == 1 and ran_on[0].startswith("mc-pods_"), ran_on
     assert events == ["lock", "pin", "pod_api GET /api/status write=False data=", "unlock"]
     assert [(r["operation"], r["outcome"]) for r in rows] == [("pod.api", "allowed")]
 
 
 @pytest.mark.parametrize("call", ["api", "sign-in"])
-def test_a_call_waiting_on_the_pod_lock_leaves_the_shared_pool_free(
+def test_a_call_takes_the_pod_lock_on_the_seams_own_pool(
     granted, rows, checkout, monkeypatch, call: str
 ) -> None:
-    """Another thread holds the pod's real lock and the loop's shared pool has one worker.
-    While the call waits for the lock that worker still runs other work, because the wait
-    is on the seam's own pool, and once the lock is let go the call ends as it does when
-    it never waited: the same answer and the same one row."""
-    cfg = PodConfig.load()
+    """The pod's lock is taken, and so waited for, on a thread of the seam's own pool,
+    never on the loop's shared one; the call ends with the same answer and the same one
+    row."""
     real_mutex = rt.pod_name_mutex
-    held, release, queued = threading.Event(), threading.Event(), threading.Event()
-
-    def _hold() -> None:
-        with real_mutex(cfg, POD):
-            held.set()
-            release.wait(FALLBACK_TIMEOUT_SECS)
+    locked_on: list[str] = []
 
     @contextlib.contextmanager
-    def _queue(config: PodConfig, name: str) -> Iterator[None]:
-        queued.set()
+    def _mutex(config: PodConfig, name: str) -> Iterator[None]:
+        locked_on.append(threading.current_thread().name)
         with real_mutex(config, name):
             yield
 
-    monkeypatch.setattr(rt, "pod_name_mutex", _queue)
+    monkeypatch.setattr(rt, "pod_name_mutex", _mutex)
     monkeypatch.setattr(rt, "pod_api", lambda *a, **k: (200, '{"ok": true}'))
     monkeypatch.setattr(rt, "mint_token", lambda *a, **k: MINTED)
     monkeypatch.setattr(rt, "derive_port", lambda cfg, name: 18423)
+    shared = _SharedPoolTripwire()
 
-    async def _scenario() -> tuple[bool, Any]:
-        loop = asyncio.get_running_loop()
-        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
-        pending = asyncio.ensure_future(
-            _api(checkout) if call == "api" else _mint(checkout, _request("owner"))
-        )
-        try:
-            await async_wait_until(queued.is_set, describe=lambda: "the call at the pod's lock")
-            await finished(
-                loop.run_in_executor(None, threading.current_thread),
-                "a shared-pool call while the pod call waits for the lock",
-            )
-            waiting = not pending.done()
-        finally:
-            release.set()
-        return waiting, await finished(pending, "the pod call once the lock is free")
+    async def _scenario() -> Any:
+        asyncio.get_running_loop().set_default_executor(shared)
+        if call == "api":
+            return await _api(checkout)
+        return await _mint(checkout, _request("owner"))
 
-    holder = threading.Thread(target=_hold, daemon=True)
-    holder.start()
-    try:
-        assert held.wait(FALLBACK_TIMEOUT_SECS)
-        waiting, answer = asyncio.run(_scenario())
-    finally:
-        release.set()
-        holder.join(FALLBACK_TIMEOUT_SECS)
-    assert waiting and not holder.is_alive()
+    answer = _run(_scenario())
+    assert shared.refused == []
+    assert locked_on and all(name.startswith("mc-pods_") for name in locked_on), locked_on
     if call == "api":
         assert answer == pods.PodApiAnswer(200, '{"ok": true}')
     else:
