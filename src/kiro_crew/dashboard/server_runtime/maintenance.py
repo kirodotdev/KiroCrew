@@ -134,6 +134,29 @@ def _kick_display_verdicts(state: DashboardState) -> None:
     task.add_done_callback(state._background_tasks.discard)
 
 
+def _kick_kiro_files_helper_publish(state: DashboardState) -> None:
+    """Publish the Kiro Files credential helper's argv, post-bind, on a worker thread.
+
+    ``kiro_files_helper.publish`` stats, reads and may write one small file under the data
+    home, so it is not an ``on_startup`` hook (``no-new-work-on-gateway-boot-path``): both
+    entrypoints call this only after ``_start_site`` has returned. A Kiro Files client that
+    asks before it lands finds no helper and tries its next sign-in source.
+    """
+    from kiro_crew import kiro_files_helper
+    from kiro_crew.config.paths import data_home as _data_home
+
+    def _publish_in_thread() -> None:
+        # data_home() may create the directory, so it resolves on the worker thread too.
+        kiro_files_helper.publish(_data_home())
+
+    async def _publish() -> None:
+        await asyncio.to_thread(_publish_in_thread)
+
+    task = asyncio.create_task(_publish())
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
 def _kick_owner_only_sweep(state: DashboardState) -> None:
     """Repair the data home's file modes as a tracked background task, post-bind.
 

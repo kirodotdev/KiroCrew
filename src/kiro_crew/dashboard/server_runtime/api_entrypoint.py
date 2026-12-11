@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         _kick_config_watch,
         _kick_connections_warm_scavenge,
         _kick_display_verdicts,
+        _kick_kiro_files_helper_publish,
         _kick_local_decision_model,
         _kick_owner_only_sweep,
         _kick_pinned_order_load,
@@ -526,6 +527,7 @@ async def start_api_server(
     _kick_local_decision_model(state)
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)
+    _kick_kiro_files_helper_publish(state)
     # Parity with start_dashboard: a start with no engine for this pin installs it.
     from kiro_crew.agent_sdk import kas_bundle as _kas_bundle
 

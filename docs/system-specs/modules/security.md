@@ -2893,6 +2893,23 @@ confirm. Nothing is written to disk as a grant.
   reaches it) is refused by the gateway, also for a confirmed identity.
 - Each `aws` command costs two runs of the host setup in the gateway.
 
+### Kiro Files credential helper (`kiro_files_helper`, `handlers/kiro_files_session.py`)
+
+A Kiro Files client on the machine (the `kiro-files` CLI or MCP server) runs
+`python -m kiro_crew.kiro_files_helper` and reads one Files session from it. The
+helper asks `POST /api/kiro-files/session`, a strict-internal route the handler
+also refuses to an app-scoped caller. The route reads the vault's Kiro sign-in
+(no ambient API key), sends it only to the production Files edge
+(`FILES_API_ORIGINS`), follows no redirect, and answers only the short-lived
+Files session and its expiry. The Kiro bearer stays in the gateway and nothing
+is written but the published argv.
+
+The argv is published after the listener binds to the `kiro-files` data-home
+leaf (`credential-helper.json`, owner-only, through `atomic_write`, POSIX only).
+A client outside the sandbox executes what it names, so the leaf is classified
+like `aws-handout`: pre-created, sealed read-only and no-follow, readable by
+every child, and fenced from the agent's file tools. Only the gateway writes it.
+
 ### OS-Level Sandbox (`sandbox.py`)
 
 `kiro_crew.sandbox` is the import and patch surface. What one spawn masks, seals and

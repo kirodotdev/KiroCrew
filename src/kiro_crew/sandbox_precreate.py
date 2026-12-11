@@ -203,6 +203,10 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # reads as "no hand-out", and the bind is live, so the helper the gateway writes
     # at the first wired spawn is seen.
     "aws-handout",
+    # The Kiro Files credential helper's published argv: an empty directory means no
+    # helper, which a Kiro Files client reads as "try the next sign-in source", and the
+    # bind is live, so the file the gateway publishes after it binds is seen.
+    "kiro-files",
     # Empty directories are absent-equivalent to the approval and resolution readers.
     # Pre-creation gives Linux concrete bind targets on a fresh install.
     "mcp-launch-approvals",
@@ -262,6 +266,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "kas-mcp-launch",
     "crew-oauth-bridge",
     "aws-handout",
+    "kiro-files",
     "mcp-launch-approvals",
     "mcp/resolved",
     "template-mcp-additions",
@@ -382,6 +387,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "sealed AWS hand-out helper",
         "the agent could replace the helper every chat's aws command runs with that "
         "chat's hand-out bearer",
+    ),
+    "kiro-files": (
+        "sealed Kiro Files credential helper",
+        "the agent could choose the command a Kiro Files client runs outside the sandbox",
     ),
     "mcp-launch-approvals": (
         "sealed MCP launch approvals",

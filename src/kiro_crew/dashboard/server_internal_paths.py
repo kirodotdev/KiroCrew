@@ -84,6 +84,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # marks an AWS identity confirmed for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
         "/api/aws-access",
+        # The Kiro Files credential helper's gateway leg (``kiro_crew.kiro_files_helper``).
+        # Its only caller is that helper, loopback with the internal secret; it answers a
+        # short-lived Files session minted from the vault's sign-in, so no browser and no
+        # cookie may reach it. The handler re-asserts ``internal_auth``.
+        "/api/kiro-files/session",
         # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
         # pinned memory of the caller's attested session. No browser caller.
         "/api/pinned-memory",

@@ -819,6 +819,11 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # command in every chat runs with that chat's hand-out bearer in its environment.
     # Pre-created and no-follow for the ``pi-gate`` reasons above.
     "aws-handout",
+    # The Kiro Files credential helper's published argv (``kiro_files_helper.PUBLISHED_PARTS``).
+    # It holds no secret, but a Kiro Files client outside the sandbox executes the argv it
+    # names, so a write would choose what that client runs as the user. The gateway is the
+    # only writer. Pre-created and no-follow for the ``aws-handout`` reasons.
+    "kiro-files",
     # The app dev-mode AUTHORIZATION record (operator grants binding each dev
     # app to its resolved ui root — see apps/dev_mode.py). Sealing it makes
     # "operator, not agent" kernel-enforced: a sandboxed process cannot mint,
@@ -1207,6 +1212,9 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # is one script with no secret in it; the bearer it presents is in the child's
     # own environment.
     "aws-handout",
+    # The Kiro Files credential helper's published argv. A Kiro Files client in an
+    # enforced child reads it to find the helper; it holds no secret.
+    "kiro-files",
     # The KAS engine bundle a sandboxed KAS process must read and execute. The only
     # entry here the read gate also fences, so the only one whose exclusion changes
     # what an enforced child can open; the rest are already outside the mask. (The

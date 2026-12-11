@@ -819,6 +819,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # The AWS hand-out helper (``aws_vend.helper``): the same split. A session's AWS
     # SDK runs it; the agent's own file tools have no reason to open or change it.
     "aws-handout",
+    # The Kiro Files credential helper's published argv (``kiro_files_helper``): the
+    # same split. A Kiro Files client reads it; the agent's file tools have no reason to.
+    "kiro-files",
     # Encrypted secret vault directory — denylists the entire subdirectory so
     # the key file, ciphertext store, lock, and atomic-write temp files are all
     # unreadable to the agent through any Kiro Crew-mediated channel.
