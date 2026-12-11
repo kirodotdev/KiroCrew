@@ -206,6 +206,15 @@ def _gone_slot_lifecycles(slots: "Sequence[str]") -> dict[str, dict[str, Any]]:
 #: a lost worker finished, so it stops looking for it.
 _FINISHED_CLOSE_REASONS = frozenset({END_REASON_REMOVED})
 
+#: ``(last_stop_reason, last_error)`` of the turn a self-close cancels. ``_close_slot``
+#: cancels ``slot.task`` bare, so the turn's ``finally`` closes it with
+#: ``on_turn_failed`` (``failed``, ``CancelledError``); a turn whose agent answered
+#: the cancel itself completes ``cancelled`` with no error. Any other stop reason or
+#: error is a turn that went wrong before the close, and still reads ``lost``. The
+#: closer's error is pinned by ``test/test_chat_runner_turn_cancel.py`` and its
+#: ``failed`` default by ``test/test_session_status_self_close.py``.
+_SELF_CLOSE_CANCELLED_TURNS = frozenset({("failed", "CancelledError"), ("cancelled", None)})
+
 
 def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
     """Whether a folded slot status means the worker finished and closed its tab.
@@ -227,7 +236,11 @@ def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
     cleanly (:func:`turn_outcome` other than ``"ok"``) therefore reads ``lost``.
     A clean ``end_turn`` and the ``None`` of a tab closed before any turn ran both
     classify ``"ok"`` -- a session that genuinely finished (or never started work)
-    stays ``closed``.
+    stays ``closed``. The one exception is a session that closed ITSELF
+    (``close_by_self``, ``session/closed`` ``by: self``): its close always runs in
+    its own turn and cancels it, so a newest turn ended by that cancel
+    (:data:`_SELF_CLOSE_CANCELLED_TURNS`) is the close, not cut-off work. Any other
+    abnormal end still reads ``lost``.
 
     A close whose reason is a recycle, a close with a turn still open, a newest
     turn that did not end cleanly, or any non-closed lifecycle all read as
@@ -240,7 +253,10 @@ def _lifecycle_is_closed(value: "Mapping[str, Any]") -> bool:
         # torn down -- the projection leaves the open turn set on a close for
         # exactly this reader to see (crew_log/projection_side_panel.py::_status_render).
         return False
-    if turn_outcome(value.get("last_stop_reason")) != "ok":
+    self_cancelled = value.get("close_by_self") is True and (
+        (value.get("last_stop_reason"), value.get("last_error")) in _SELF_CLOSE_CANCELLED_TURNS
+    )
+    if turn_outcome(value.get("last_stop_reason")) != "ok" and not self_cancelled:
         # The newest completed turn did not end cleanly. A deliberate mid-turn
         # close cancels the running turn, whose ``finally`` records a
         # ``turn/completed`` with an abnormal ``stop_reason`` and clears
