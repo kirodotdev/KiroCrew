@@ -405,11 +405,16 @@ def test_a_stop_during_the_specs_prompt_hooks_never_opens_the_stream(tmp_path, r
 
     class _Sessions(FakeSessionManager):
         stops = 0
+        rearmed: list[str] = []
 
         def stop_generation(self, key):
             return self.stops
 
+        def rearm_first_turn(self, key, provider, *, resumed):
+            self.rearmed.append(key)
+
     sessions = _Sessions(provider)
+    sessions.rearmed = []
     hook_run = hooks_mod.run_script_hook
 
     async def run(hook, context="", hook_event=None, **kwargs):
@@ -425,3 +430,5 @@ def test_a_stop_during_the_specs_prompt_hooks_never_opens_the_stream(tmp_path, r
     )
     assert runs == ["spawn", "prompt"]
     assert provider.prompts == []
+    # The new session's first turn never reached the model, so it is handed back.
+    assert len(sessions.rearmed) == 1
