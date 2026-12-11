@@ -1117,10 +1117,13 @@ async def api_spawn(request: web.Request) -> web.Response:
         from kiro_crew.subagent import _selection_kind
 
         try:
-            # Only a template run can ever take the shared arm.
+            # Only a template run can ever take the shared arm. This reporting
+            # callback runs in ``asyncio.to_thread``; load a non-crew request's
+            # snapshot here rather than letting the placement helper touch disk.
             if _selection_kind(info) != "template":
                 return ""
-            plan = manager._sharing_plan(info, cfg=config, child_aws_profile=child_aws_profile)
+            plan_cfg = config if config is not None else KiroCrewConfig.load()
+            plan = manager._sharing_plan(info, cfg=plan_cfg, child_aws_profile=child_aws_profile)
             pins = (getattr(plan, "eff_model", ""), getattr(plan, "eff_effort", ""))
             if not any(isinstance(p, str) and p for p in pins):
                 return ""

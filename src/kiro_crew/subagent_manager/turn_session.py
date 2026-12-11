@@ -316,8 +316,16 @@ async def start_kwargs(
     # (``decisions.model_route_derive``, off by default). Decided before the
     # sharing plan, which reads the routed model as a pin.
     await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = await asyncio.to_thread(
+        load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
+    )
     plan = self._manager._sharing_plan(
-        info, child_aws_profile=await self._resolve_child_aws_profile(info)
+        info,
+        cfg=cfg,
+        child_aws_profile=await self._resolve_child_aws_profile(info),
     )
     eff_model = plan.eff_model
     # Record the EFFECTIVE pin (per-spawn OR the role_models['subagent']

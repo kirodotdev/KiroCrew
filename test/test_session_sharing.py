@@ -319,16 +319,16 @@ class TestPinnedModelSharing:
     def test_a_pinned_run_shares_on_a_per_session_model_backend(self, backend, pin):
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions, backend)
-        with _pin_cfg_patch():
-            plan = self._manager(sessions)._sharing_plan(self._info(**pin))
+        with _pin_cfg_patch() as load:
+            plan = self._manager(sessions)._sharing_plan(self._info(**pin), cfg=load.return_value)
         assert plan.shared is True
         assert plan.eff_model == _PIN
 
     def test_a_role_model_shares_like_a_per_spawn_one(self):
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions)
-        with _pin_cfg_patch(role_model=_PIN):
-            plan = self._manager(sessions)._sharing_plan(self._info())
+        with _pin_cfg_patch(role_model=_PIN) as load:
+            plan = self._manager(sessions)._sharing_plan(self._info(), cfg=load.return_value)
         assert (plan.eff_model, plan.shared) == (_PIN, True)
 
     def test_a_backend_without_the_capability_takes_a_dedicated_process(self):
@@ -336,16 +336,22 @@ class TestPinnedModelSharing:
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions, takes_model_per_session=False)
         manager = self._manager(sessions)
-        with _pin_cfg_patch():
-            assert manager._sharing_plan(self._info(model=_PIN)).shared is False
+        with _pin_cfg_patch() as load:
+            cfg = load.return_value
+            assert manager._sharing_plan(self._info(model=_PIN), cfg=cfg).shared is False
             # The same run without its model would share, so the pin is the reason.
-            assert manager._sharing_plan(self._info()).shared is True
+            assert manager._sharing_plan(self._info(), cfg=cfg).shared is True
 
     def test_a_parent_that_cannot_answer_takes_a_dedicated_process(self):
         """A double with no capability record reads as every capability withheld."""
         sessions = _mock_sessions(sharing_eligible=True)
-        with _pin_cfg_patch():
-            assert self._manager(sessions)._sharing_plan(self._info(model=_PIN)).shared is False
+        with _pin_cfg_patch() as load:
+            assert (
+                self._manager(sessions)
+                ._sharing_plan(self._info(model=_PIN), cfg=load.return_value)
+                .shared
+                is False
+            )
 
     @pytest.mark.parametrize(
         "effort",
@@ -359,9 +365,9 @@ class TestPinnedModelSharing:
         """A level is applied when a process starts, never to a session that joins one."""
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions)
-        with _pin_cfg_patch(**effort.get("cfg", {})):
+        with _pin_cfg_patch(**effort.get("cfg", {})) as load:
             plan = self._manager(sessions)._sharing_plan(
-                self._info(model=_PIN, **effort.get("info", {}))
+                self._info(model=_PIN, **effort.get("info", {})), cfg=load.return_value
             )
         assert plan.shared is False
 
@@ -370,8 +376,10 @@ class TestPinnedModelSharing:
         where the same pin is applied by the same function."""
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions)
-        with _pin_cfg_patch():
-            plan = self._manager(sessions)._sharing_plan(self._info(model=_PIN, keep=True))
+        with _pin_cfg_patch() as load:
+            plan = self._manager(sessions)._sharing_plan(
+                self._info(model=_PIN, keep=True), cfg=load.return_value
+            )
         assert (plan.eff_model, plan.shared) == (_PIN, False)
 
     @pytest.mark.asyncio
@@ -1611,7 +1619,7 @@ class TestPlacementLogLine:
             agent="kirocrew",
             **info_kwargs,
         )
-        with _pin_cfg_patch():
-            plan = manager._sharing_plan(info)
+        with _pin_cfg_patch() as load:
+            plan = manager._sharing_plan(info, cfg=load.return_value)
 
         assert (plan.shared, plan.reason) == (not reason, reason)

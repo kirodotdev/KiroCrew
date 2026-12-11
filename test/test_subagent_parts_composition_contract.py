@@ -782,7 +782,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_settle_digest_holds": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_sharing_plan": (
         "method",
-        "(self, info: 'SubagentInfo', *, cfg: 'Any' = None, child_aws_profile: 'ResolvedAwsProfile | None' = None) -> '_SharingPlan'",
+        "(self, info: 'SubagentInfo', *, cfg: 'Any', child_aws_profile: 'ResolvedAwsProfile | None' = None) -> '_SharingPlan'",
     ),
     "_should_stagger_queue": (
         "method",
