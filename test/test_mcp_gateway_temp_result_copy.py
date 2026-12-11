@@ -426,7 +426,10 @@ class TestPathFallback:
         assert [p.name for p in folder_copy.iterdir()] == ["n.md"]
         text, note = _content(out)
         assert text["text"] == f"saved to {file_copy} and {folder_copy}"
-        assert "1 entry that are not plain files" in note["text"]
+        assert note["text"] == (
+            "[Kiro Crew: copied the files of doc so you can read them. 1 entry that is not "
+            "a plain file (a subfolder or a link) was left out.]"
+        )
 
     def test_a_link_on_the_way_and_outside_paths_are_refused(self, home, temp_dir, tmp_path):
         outside = tmp_path / "outside"
@@ -621,6 +624,124 @@ class TestPathFormsAndNotes:
 
         uri = copy._rewrite_uri("file://C:/srv/run/t/abcd1234/a.md", None, Stub())
         assert asked == [["a.md"]] and uri == Path("/copied/a.md").as_uri()
+
+
+_RESERVE_NOTE = (
+    "[Kiro Crew: {name} stays in the server's temp folder, which file tools cannot open: "
+    "a copy would leave less than 1 GiB of free disk. Free some space, then call the tool "
+    "again.]"
+)
+
+
+def _too_big_note(name: str) -> str:
+    return (
+        f"[Kiro Crew: {name} stays in the server's temp folder, which file tools cannot open: "
+        "it is larger than 256 MiB, the most one copy takes. To read it, set TMPDIR, TMP and "
+        "TEMP in this server's env to a folder outside the data home, then call the tool "
+        "again.]"
+    )
+
+
+class TestANoteIsNeverLost:
+    """A refused copy keeps its note, whatever the file is named."""
+
+    @pytest.fixture(autouse=True)
+    def _no_room(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(copy._Dest, "free_bytes", lambda self: copy._DISK_RESERVE_BYTES)
+
+    @pytest.mark.parametrize("name", ["my%20file.md", "100%.txt", "notes_"])
+    def test_under_the_reserve(self, home, temp_dir, name):
+        (temp_dir / name).write_text("x", encoding="utf-8")
+        text = f"saved to {temp_dir}/{name}"
+        first, note = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text)
+        assert note == _text(_RESERVE_NOTE.format(name=name))
+        assert _copies(home) == []
+
+    def test_a_percent_name_that_fits_copies(self, home, temp_dir, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(copy._Dest, "free_bytes", lambda self: 1024**4)
+        (temp_dir / "100%.txt").write_text("x", encoding="utf-8")
+        out = _run(_line(_text(f"saved to {temp_dir}/100%.txt")), temp_dir)
+        (copied,) = _copies(home)
+        assert _content(out) == [_text(f"saved to {copied}")]
+
+    def test_a_decoded_name_that_exists_copies_that_file(self, home, temp_dir, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(copy._Dest, "free_bytes", lambda self: 1024**4)
+        (temp_dir / "my file.md").write_text("decoded", encoding="utf-8")
+        out = _run(_line(_text(f"saved to {temp_dir}/my%20file.md")), temp_dir)
+        (copied,) = _copies(home)
+        assert copied.read_text(encoding="utf-8") == "decoded"
+        assert len(_content(out)) == 1
+
+
+def test_the_caps_are_the_ones_the_notes_name():
+    assert copy._MAX_FILE_BYTES == 256 * 1024**2
+    assert copy._MAX_FOLDER_ENTRIES == 500
+
+
+class TestOneCopyIsBounded:
+    @pytest.fixture(autouse=True)
+    def _small_cap(self, _floor_monkeypatch):
+        # A small stand-in, so no test writes 256 MiB; the notes name the real cap.
+        _floor_monkeypatch.setattr(copy, "_MAX_FILE_BYTES", 4096)
+
+    def _sparse(self, path: Path, size: int) -> None:
+        with open(path, "wb") as handle:
+            handle.truncate(size)
+
+    def test_a_file_of_exactly_the_cap_is_copied(self, home, temp_dir):
+        self._sparse(temp_dir / "big.bin", copy._MAX_FILE_BYTES)
+        out = _run(_line(_text(f"saved to {temp_dir}/big.bin")), temp_dir)
+        (copied,) = _copies(home)
+        assert copied.stat().st_size == copy._MAX_FILE_BYTES
+        assert _content(out) == [_text(f"saved to {copied}")]
+
+    def test_one_byte_over_the_cap_keeps_the_path_and_says_why(self, home, temp_dir):
+        self._sparse(temp_dir / "big.bin", copy._MAX_FILE_BYTES + 1)
+        text = f"saved to {temp_dir}/big.bin"
+        first, note = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text) and note == _text(_too_big_note("big.bin"))
+        assert _copies(home) == []
+
+    @pytest.mark.parametrize("kind", ["resource_link", "resource"])
+    def test_a_uri_item_over_the_cap(self, home, temp_dir, kind):
+        self._sparse(temp_dir / "big.bin", copy._MAX_FILE_BYTES + 1)
+        uri = (temp_dir / "big.bin").as_uri()
+        item = {"type": kind, "uri": uri}
+        if kind == "resource":
+            item = {"type": kind, "resource": {"uri": uri}}
+        first, note = _content(_run(_line(item), temp_dir))
+        assert first == item and note == _text(_too_big_note("big.bin"))
+        assert _copies(home) == []
+
+    def test_a_folder_file_over_the_cap_is_named_and_the_rest_kept(self, home, temp_dir):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        (folder / "a.md").write_text("a", encoding="utf-8")
+        self._sparse(folder / "z.bin", copy._MAX_FILE_BYTES + 1)
+        first, note = _content(_run(_line(_text(f"saved to {folder}")), temp_dir))
+        (copied,) = _copies(home)
+        assert [p.name for p in copied.iterdir()] == ["a.md"]
+        assert first == _text(f"saved to {copied}")
+        assert note == _text(_too_big_note("z.bin"))
+
+    @pytest.mark.parametrize("count", [500, 501])
+    def test_a_folder_reads_at_most_500_entries(self, home, temp_dir, count):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        for index in range(count):
+            (folder / f"{index:04d}.md").write_text("x", encoding="utf-8")
+        out = _content(_run(_line(_text(f"saved to {folder}")), temp_dir))
+        (copied,) = _copies(home)
+        names = sorted(p.name for p in copied.iterdir())
+        assert names == [f"{index:04d}.md" for index in range(500)]
+        if count == 500:
+            assert len(out) == 1
+        else:
+            assert out[1] == _text(
+                "[Kiro Crew: copied the first 500 entries of doc, the most one copy reads. "
+                "1 more left out.]"
+            )
 
 
 def test_two_chats_on_one_shared_backend_at_once(home, temp_dir):

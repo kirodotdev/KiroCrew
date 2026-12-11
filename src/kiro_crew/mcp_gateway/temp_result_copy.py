@@ -24,10 +24,11 @@ Every copy is created, and every copied folder removed, relative to one handle o
 ``mcp_spill/`` opened without following a link (:class:`_Dest`).
 
 A named FOLDER gets its regular files copied, one level: subfolders and other
-entries are left out, and one line in the result says how many. A file is copied
-at the size it had when it was checked, and only while the disk keeps
-``_DISK_RESERVE_BYTES`` free. A copy that would cross that, or that fails on the
-disk, keeps the result and adds one line saying why.
+entries are left out, and one line in the result says how many; at most
+``_MAX_FOLDER_ENTRIES`` entries are read. A file is copied at the size it had when
+it was checked, only up to ``_MAX_FILE_BYTES``, and only while the disk keeps
+``_DISK_RESERVE_BYTES`` free. A copy that would cross a limit, or that fails on
+the disk, keeps the result and adds one line saying why.
 """
 
 from __future__ import annotations
@@ -94,6 +95,10 @@ class _NoRoom(Exception):
     """A copy would leave less than ``_DISK_RESERVE_BYTES`` free; the result says so."""
 
 
+class _TooBig(Exception):
+    """A file is larger than ``_MAX_FILE_BYTES``; the result says so."""
+
+
 class _NothingToCopy(Exception):
     """A named folder holds no plain file; the argument says how many entries it has."""
 
@@ -151,6 +156,16 @@ def _check_regular(info: os.stat_result) -> None:
 #: huge file that costs it nothing and would cost the copy its full size. A copy
 #: that would cross it is not made; the result is kept and one line says why.
 _DISK_RESERVE_BYTES = 1024**3
+
+#: The largest file one copy takes. It guards the backend's reply handling, which
+#: waits for the copy before the result goes on to the chat (every chat on a shared
+#: backend waits with it), and the disk, which keeps each copy until the spill
+#: sweep. A larger file is not copied; the result is kept and one line says why.
+_MAX_FILE_BYTES = 256 * 1024**2
+
+#: The most entries of one named folder a copy reads, for the same two reasons.
+#: The first ones by name are copied; one line counts the rest.
+_MAX_FOLDER_ENTRIES = 500
 
 
 class _Dest:
@@ -269,6 +284,8 @@ def _copy_fd(fd: int, size: int, dest: _Dest, name: str) -> None:
     it was checked, so a file the server keeps growing is copied as it was then.
     """
     try:
+        if size > _MAX_FILE_BYTES:
+            raise _TooBig()
         if size > dest.free_bytes() - _DISK_RESERVE_BYTES:
             raise _NoRoom()
         out = dest.create(name)
@@ -295,6 +312,16 @@ def _copy_regular(fd: int, dest: _Dest, name: str) -> None:
         os.close(fd)
         raise
     _copy_fd(fd, info.st_size, dest, name)
+
+
+def _too_big_note(names: list[str]) -> str:
+    stays, it = ("stays", "it is") if len(names) == 1 else ("stay", "each is")
+    return (
+        f"[Kiro Crew: {', '.join(names)} {stays} in the server's temp folder, which file "
+        f"tools cannot open: {it} larger than 256 MiB, the most one copy takes. To read "
+        f"{'it' if len(names) == 1 else 'them'}, set TMPDIR, TMP and TEMP in this server's "
+        "env to a folder outside the data home, then call the tool again.]"
+    )
 
 
 class _Copier:
@@ -333,6 +360,9 @@ class _Copier:
                 "cannot open: a copy would leave less than 1 GiB of free disk. Free some "
                 "space, then call the tool again.]"
             )
+            return None
+        except _TooBig:
+            self.notes.append(_too_big_note([parts[-1]]))
             return None
         except _NothingToCopy as exc:
             self.notes.append(
@@ -391,12 +421,14 @@ class _Copier:
         folder = dest.subfolder(name)
         left_out = 0
         no_room: list[str] = []
+        too_big: list[str] = []
         failed: list[str] = []
         first_error: Optional[OSError] = None
         copied = 0
+        over_cap = max(0, len(names) - _MAX_FOLDER_ENTRIES)
         try:
             used: set[str] = set()
-            for index, child_name in enumerate(names):
+            for index, child_name in enumerate(names[:_MAX_FOLDER_ENTRIES]):
                 try:
                     child = open_child(child_name)
                 except (_Refused, ValueError):
@@ -420,6 +452,8 @@ class _Copier:
                     left_out += 1
                 except _NoRoom:
                     no_room.append(child_name)
+                except _TooBig:
+                    too_big.append(child_name)
                 except OSError as exc:
                     failed.append(child_name)
                     first_error = first_error or exc
@@ -430,6 +464,8 @@ class _Copier:
                     raise first_error
                 if no_room:
                     raise _NoRoom()
+                if too_big:
+                    raise _TooBig()
                 if left_out:
                     raise _NothingToCopy(f"{left_out} entries" if left_out != 1 else "1 entry")
         except BaseException:
@@ -444,6 +480,8 @@ class _Copier:
                 f"which file tools cannot open: copying {pronoun} would leave less than "
                 "1 GiB of free disk. Free some space, then call the tool again.]"
             )
+        if too_big:
+            self.notes.append(_too_big_note(too_big))
         if failed and first_error is not None:
             verb = "stays" if len(failed) == 1 else "stay"
             self.notes.append(
@@ -452,10 +490,18 @@ class _Copier:
                 " Call the tool again.]"
             )
         if left_out:
-            entries = "entry" if left_out == 1 else "entries"
+            what = (
+                "1 entry that is not a plain file (a subfolder or a link) was"
+                if left_out == 1
+                else f"{left_out} entries that are not plain files (a subfolder or a link) were"
+            )
             self.notes.append(
-                f"[Kiro Crew: copied the files of {label} so you can read them. {left_out} "
-                f"{entries} that are not plain files (a subfolder or a link) were left out.]"
+                f"[Kiro Crew: copied the files of {label} so you can read them. {what} left out.]"
+            )
+        if over_cap:
+            self.notes.append(
+                f"[Kiro Crew: copied the first {_MAX_FOLDER_ENTRIES} entries of {label}, the most "
+                f"one copy reads. {over_cap} more left out.]"
             )
 
 
@@ -481,23 +527,27 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
                 continue
             if not encoded:
                 out.append((candidate, candidate, False))
-            if encoded or "%" in candidate:
+            if encoded or ("%" in candidate and unquote(candidate) != candidate):
                 out.append((candidate, unquote(candidate), True))
         return out
 
     def replace(match: re.Match[str]) -> str:
         root, rest = match.group("root"), match.group("rest")
-        tries = attempts(root, rest)
-        for number, (candidate, name, as_uri) in enumerate(tries, start=1):
+        # When no spelling copies, the notes of the last one that said something
+        # are kept, so a refused copy is never silent. A spelling that copies
+        # drops the earlier ones and keeps only its own.
+        kept: list[str] = []
+        for candidate, name, as_uri in attempts(root, rest):
             try:
                 parts = _parts(name)
             except _Refused:
                 continue
             mark = len(copier.notes)
             copied = copier.copy(parts)
+            said = copier.notes[mark:]
+            del copier.notes[mark:]
             if copied is None:
-                if number < len(tries):
-                    del copier.notes[mark:]  # a probe of one spelling says nothing
+                kept = said or kept
                 continue
             if as_uri:
                 copied = quote(copied.replace("\\", "/"), safe="/:")
@@ -506,7 +556,9 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
             elif _WINDOWS and "\\" not in root:
                 # Named with forward slashes (a file URI in text): answer alike.
                 copied = copied.replace("\\", "/")
+            copier.notes.extend(said)  # what the copy itself reports (a folder's left-outs)
             return copied + rest[len(candidate) :]
+        copier.notes.extend(kept)
         return match.group(0)
 
     return pattern.sub(replace, text)
