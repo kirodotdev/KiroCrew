@@ -12034,6 +12034,7 @@
     "graph_changed": "The graph changed since this box was drawn. Draw it again.",
     "graph_selected": "{{formatted}} selected",
     "graph_found": "{{formatted}} found",
+    "graph_details": "Details",
     "show_in_memories": "Show in Memories",
     "filters_width": "Filter width",
     "select": "Select",
