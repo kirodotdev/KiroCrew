@@ -272,5 +272,8 @@
  * tier; a page gains nothing at that level.
  * Level 82 adds `reap_group=True` on the backend SDK's `run_sandboxed_async`, which kills
  * the child's process group once the child exits; a page gains nothing at that level.
+ * Level 83 sets `KIROCREW_APP_NAME` and `KIROCREW_APP_DATA_DIR`, the app's name and its
+ * own data folder, on every stdio MCP server an app's manifest declares; a page gains
+ * nothing at that level.
  */
-export const APP_SDK_LEVEL = 82
+export const APP_SDK_LEVEL = 83

@@ -603,9 +603,9 @@ def _caller_of(
     neither, no app is named and no working directory in the data home is exempt.
     """
     if isinstance(data_home, bool):
-        from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV
+        from kiro_crew.apps.backend_sdk.audit import spawned_app_name
 
-        name = app_name if app_name is not None else os.environ.get(APP_NAME_ENV, "").strip()
+        name = app_name if app_name is not None else spawned_app_name()
         return (name, None) if name else None
     if app_name is not None and data_home.name != app_name:
         raise ValueError("hide_data_home was given another app's context")
