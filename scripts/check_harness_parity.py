@@ -475,6 +475,9 @@ X_FEATURE_SETS: dict[str, frozenset[str] | None] = {
     # The set above under the name of what it means; the same three captures.
     "ACP_BACKENDS_COMPACTION_REPORTED": frozenset({"codex", "kas", "kiro"}),
     "ACP_BACKENDS_APPROVE_FOR_ME": None,
+    # kiro-cli: the tool_call `_meta.kiro` server and tool names and the terminal
+    # update's `rawOutput` MCP result text a relayed spawn mark is confirmed by.
+    "ACP_BACKENDS_SPAWN_CALL_RECEIPTS": None,
 }
 
 # Coverage is opt-out: every ``ACP_BACKENDS_*`` set is in X_FEATURE_SETS, here, or

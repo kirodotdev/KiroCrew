@@ -5060,8 +5060,8 @@ when the parent's own call already returned every member it carries:
   path. The gateway refuses a relayed mark whose `tool_call_id` is not printable
   ASCII without spaces, at most 128 characters, or whose `digest` is not 64
   lowercase hex characters (`400 invalid_relayed_mark`). It holds one only for a
-  parent whose provider is kiro-cli on its ACP runtime handle
-  (`is_kiro_backend`, `is_acp_runtime_backend`), under the spawning attempt like
+  parent whose provider's capabilities say `reports_spawn_call_receipts`
+  (`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`: kiro-cli), under the spawning attempt like
   a written one, keeping on the record (`_inline_relay`) the call's key in the
   parent's ACP session (`(provider.session_id, tool_call_id)`) and
   the digest; for any other parent it flags nothing, so those completions are

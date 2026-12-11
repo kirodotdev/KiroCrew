@@ -64,7 +64,7 @@ from kiro_crew import install_liveness, mcp_core
 from kiro_crew.acp._dispatch_parts.session_update_parser import parse_session_update
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import JsonRpcMessage
-from kiro_crew.acp_backends import ACP_BACKEND_KIRO
+from kiro_crew.acp_backends import ACP_BACKEND_KIRO, ACP_BACKENDS_KNOWN
 from kiro_crew.testing.wait import wait_until
 
 CHANNEL = CHANNEL_PARENTS[0]
@@ -427,8 +427,10 @@ def test_the_handle_notes_no_report_for_an_id_no_mark_can_name(call: str) -> Non
 
 
 def test_the_kiro_cli_provider_names_the_session_its_handle_reports_under() -> None:
-    """The route reads the parent's real provider; the report is keyed by its handle."""
+    """The route reads the parent's real provider, wrapped or bare (a task run's or a
+    sub-agent's session); the report is keyed by its handle."""
     from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.agent_sdk.capabilities import capabilities_of
     from kiro_crew.providers.acp import AcpProvider
 
     with patch("kiro_crew.providers.acp.AcpClient"):
@@ -436,21 +438,33 @@ def test_the_kiro_cli_provider_names_the_session_its_handle_reports_under() -> N
     handle = _kiro_cli_handle()
     provider._client = AcpSessionProvider(handle, handle._runtime)  # type: ignore[assignment]
 
-    assert provider.is_kiro_backend is True
-    assert provider.is_acp_runtime_backend is True
+    assert capabilities_of(provider).reports_spawn_call_receipts is True
     assert provider.session_id == handle._session_id == SCOPE
+    bare = provider._client
+    assert capabilities_of(bare).reports_spawn_call_receipts is True
+    assert bare.session_id == SCOPE
+    assert capabilities_of(None).reports_spawn_call_receipts is False
+
+
+@pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_KNOWN))
+def test_only_kiro_cli_reports_spawn_call_receipts(backend: str) -> None:
+    from kiro_crew.agent_sdk.capabilities import UNKNOWN_BACKEND_CAPABILITIES, capabilities_for
+
+    assert capabilities_for(backend).reports_spawn_call_receipts is (backend == ACP_BACKEND_KIRO)
+    assert UNKNOWN_BACKEND_CAPABILITIES.reports_spawn_call_receipts is False
 
 
 # ── the gateway: the real route, the real ledger, the real channel route ─────
 
 
 def _on_kiro_cli(sessions: Any, key: str) -> None:
-    """The parent's provider says what the real kiro-cli provider on its ACP runtime
-    handle says: only such a session reports the call, so only it holds a relayed
-    mark, scoped to its ACP session."""
+    """The parent's provider carries kiro-cli's capabilities record: only such a
+    session reports the call, so only it holds a relayed mark, scoped to its ACP
+    session."""
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
     provider = sessions.get_provider(key)
-    provider.is_kiro_backend = True
-    provider.is_acp_runtime_backend = True
+    provider.capabilities = capabilities_for(ACP_BACKEND_KIRO)
     provider.session_id = SCOPE
 
 

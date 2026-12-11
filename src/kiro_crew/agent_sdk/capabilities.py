@@ -73,6 +73,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_PERMISSION_REQUESTS_NAME_CHILD,
     ACP_BACKENDS_PLAN_CHECKLIST,
     ACP_BACKENDS_REMOTE_MCP_OAUTH,
+    ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     ACP_BACKENDS_TOOL_TITLE_REFINEMENT,
     model_registry_namespace,
 )
@@ -419,6 +420,15 @@ class SessionCapabilities:
     #: other harness lends those trees, so Crew delivers them itself or not at all.
     inherits_kiro_default_resources: bool
 
+    #: Whether the parent's ACP stream reports a stubbed ``kirocrew-core``
+    #: ``spawn_sub_agents`` call's raw MCP result under its ``toolCallId``
+    #: (:data:`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`), so ``mark-collected`` may hold
+    #: a brokered reply's relayed mark until that report confirms it.
+    #:
+    #: True for kiro-cli. False everywhere else, an unknown backend included: the
+    #: mark is refused and the completions are delivered.
+    reports_spawn_call_receipts: bool
+
 
 def capabilities_for(backend: str) -> SessionCapabilities:
     """The capabilities of *backend*, fail-closed for an id this build cannot name.
@@ -466,6 +476,7 @@ def capabilities_for(backend: str) -> SessionCapabilities:
         crew_merges_user_hook_files=backend == ACP_BACKEND_KAS,
         keeps_session_across_compaction=is_claude_backend_name(backend),
         inherits_kiro_default_resources=backend == ACP_BACKEND_KIRO,
+        reports_spawn_call_receipts=backend in ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     )
 
 
@@ -516,6 +527,7 @@ UNKNOWN_BACKEND_CAPABILITIES = SessionCapabilities(
     crew_merges_user_hook_files=False,
     keeps_session_across_compaction=False,
     inherits_kiro_default_resources=False,
+    reports_spawn_call_receipts=False,
 )
 
 

@@ -728,14 +728,15 @@ def _flag_collected_inline(
         return flagged
     held_relay: tuple[tuple[str, str], str] | None = None
     if relay is not None:
-        # Only kiro-cli on its ACP runtime handle reports the call a relayed mark
-        # needs, and only in the parent's own ACP session; on any other session,
-        # holding it would only delay the completion.
+        from kiro_crew.agent_sdk.capabilities import capabilities_of
+
+        # Only a harness whose stream reports the call a relayed mark needs, and
+        # only in the parent's own ACP session; on any other session, holding it
+        # would only delay the completion.
         provider = getattr(state.sessions, "get_provider", lambda _key: None)(parent_session)
         scope = getattr(provider, "session_id", "")
         if (
-            getattr(provider, "is_kiro_backend", False) is not True
-            or getattr(provider, "is_acp_runtime_backend", False) is not True
+            capabilities_of(provider).reports_spawn_call_receipts is not True
             or not isinstance(scope, str)
             or not scope
         ):

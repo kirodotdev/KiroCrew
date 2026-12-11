@@ -50,7 +50,7 @@ from kiro_crew.acp.types import (
     UPDATE_TOOL_CALL_UPDATE,
     AcpEvent,
 )
-from kiro_crew.acp_backends import ACP_BACKEND_KIRO
+from kiro_crew.acp_backends import ACP_BACKENDS_SPAWN_CALL_RECEIPTS
 from kiro_crew.metrics.tool_calls import note_tool_call_started
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS
 
@@ -657,7 +657,7 @@ def parse_session_update(
         result = _build_tool_result_event(update, cache_scope)
         if result is not None:
             events.append(result)
-        if spawn_receipts and harness_backend == ACP_BACKEND_KIRO:
+        if spawn_receipts and harness_backend in ACP_BACKENDS_SPAWN_CALL_RECEIPTS:
             # Read before the caller releases the call's caches at its terminal.
             note_spawn_call_receipt(update, mcp_server_name_cache, tool_name_cache, cache_scope)
         refine = _build_tool_refinement_event(
