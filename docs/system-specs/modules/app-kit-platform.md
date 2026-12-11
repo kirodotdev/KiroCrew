@@ -16696,7 +16696,7 @@ conversation store, which it built by private name (`snapshot.snapshot_main`,
 `identity_stores`, `hooks.emit_internal_read_audit`). The ruling's shape is that the gateway
 makes each copy, redacts it before it is written, and writes it into the app's own data
 folder. Four more `hostData` entries give it: `export.snapshot` is `snapshot()`, the
-snapshot `kirocrew snapshot` builds, then always redacted by the snapshot format's own egress
+snapshot `kirocrew snapshot` builds with every default component but `app-data`, then always redacted by the snapshot format's own egress
 pass (`snapshot.redacted_bundle_copy`: credentials and exfiltration URLs through the
 tool-output redactor's shared pair and then the active credential policy (`snapshot_redact.for_app_policy`,
 `apps.app_redaction.redacted_for_app`), the signing key and salt dropped, and a file that cannot

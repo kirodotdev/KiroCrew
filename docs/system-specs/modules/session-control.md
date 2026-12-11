@@ -2178,7 +2178,8 @@ item. Three refusals had to move for that, and one deliberately did not:
   fence read, so they cannot drift). A cron reaches the sessions it created and
   nothing else, fail-closed on an unowned slot. `unattended_target` still stands,
   so a cron cannot reach another job's tab. A slot a script cron opens through
-  the chat routes carries `_created_by` as well, set to its `cron:<job id>` key,
+  the chat routes carries `_created_by` as well, set to its `cron:<job id>` key
+  (`cron:app:<app>/<job name>` for an app's job, `cron_creator_stamp`),
   so that slot reads as the job's and never as the user's own tab, and the chat
   routes apply the same fence: a `cron:` caller that names another creator's
   slot, live or persisted, is refused with `not_creator`.
