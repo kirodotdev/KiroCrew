@@ -47,6 +47,7 @@ from kiro_crew import agent_scratch, build_reuse, member_essential_context, plat
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_cli_settings,
+    kas_engine_loader,
     kas_mcp_apps,
     kas_memory,
     kas_secret_storage,
@@ -1375,7 +1376,11 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     for a host that reads it (``client_meta_settings``) and only with values
     the operator threaded in. Today that is MCP Tool Search, and the value
     sent is gated on the spawn agent's spec granting the ``tool_search``
-    loader. KAS's deferral path ignores ``enabled`` and defers every MCP tool
+    loader, or on a KAS spec that names none keeping the engine's own
+    (:func:`kas_engine_loader.defers_behind_engine_loader`): such a spec then
+    keeps loaded only its one-by-one picks, the still-starting wait, its
+    Connection servers and its job tools (:func:`kas_engine_loader.never_defer_ids`).
+    KAS's deferral path ignores ``enabled`` and defers every MCP tool
     not on ``toolSearch.neverDefer``, so for a spec without the grant the
     payload lists every MCP tool that spec can call there
     (``kas_never_defer_ids``, expanding whole-server grants from
@@ -1453,9 +1458,31 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     self._spawn_spec = spec
     loader_granted = spec_grants_tool_search(spec)
     never_defer: list[str] = []
+    # A spec that names no loader may still keep KAS's own (``kas_engine_loader``).
+    engine_loader = (
+        self._tool_search.enabled
+        and not loader_granted
+        and bool(self._harness.client_meta_settings)
+        and await asyncio.to_thread(
+            kas_engine_loader.defers_behind_engine_loader,
+            self._harness,
+            self._agent,
+            spec,
+            self._work_dir,
+        )
+    )
+    if engine_loader:
+        never_defer = await asyncio.to_thread(
+            kas_engine_loader.never_defer_ids,
+            self._agent,
+            spec,
+            added,
+            self._acp_backend,
+            _known_server_tool_names,
+        )
     # KAS defers on ``neverDefer`` alone, so Tool Search turned off must list what
     # stays direct exactly as a spec without the loader does.
-    if not (loader_granted and self._tool_search.enabled):
+    elif not (loader_granted and self._tool_search.enabled):
         if added:
             never_defer = await asyncio.to_thread(
                 custom_agent_never_defer_ids, spec, _known_server_tool_names, added
@@ -1467,16 +1494,19 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
     elif operator_mandatory_mcps() is None:
         never_defer = job_tool_ids(self._agent, spec, custom=bool(added))
     settings = kas_client_meta_settings(
-        self._tool_search, loader_granted=loader_granted, never_defer=never_defer
+        self._tool_search,
+        loader_granted=loader_granted or engine_loader,
+        never_defer=never_defer,
     )
     self._tool_search_wire = settings
     logger.info(
         "AcpRuntime handshake: MCP Tool Search %s for agent=%s "
-        "(configured=%s, spec grants tool_search=%s, never-defer ids=%d)",
+        "(configured=%s, spec grants tool_search=%s, engine loader=%s, never-defer ids=%d)",
         "enabled" if settings["toolSearch"]["enabled"] else "disabled",
         self._agent or "<none>",
         self._tool_search.enabled,
         loader_granted,
+        engine_loader,
         len(never_defer),
     )
     return with_client_meta_settings(base, settings)

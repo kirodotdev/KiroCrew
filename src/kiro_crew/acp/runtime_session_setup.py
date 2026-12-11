@@ -41,6 +41,7 @@ from kiro_crew.acp import runtime_start
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.harness.codex import drop_config_transport_clashes
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
+from kiro_crew.acp.kas_engine_loader import session_reaches_deferred_tools
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
 from kiro_crew.acp.mcp_prune import seed_lag_dropped, spec_dropped_servers
 from kiro_crew.acp.mcp_ref_guard import (
@@ -71,7 +72,6 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
 from kiro_crew.agent_sdk.project_mcp_holds import hold_project_servers
-from kiro_crew.agent_sdk.tool_search import spec_grants_tool_search
 from kiro_crew.config import live
 from kiro_crew.mcp_gateway.claim import (
     mint_stub_session_token,
@@ -470,13 +470,11 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     wire = getattr(self, "_tool_search_wire", {}).get("toolSearch")
     if not (isinstance(wire, dict) and wire.get("enabled")) or not kas_agents:
         return
-    # The session's own entry only: a sub-agent registered beside it
-    # (``kas_subagent_targets``) lends the session none of its tools.
-    if any(
-        spec_grants_tool_search(a)
-        for a in kas_agents
-        if isinstance(a, dict) and a.get("id") == active_agent
-    ):
+    # The session's own grant, else the engine's own loader for the session and
+    # every sub-agent registered beside it (``kas_engine_loader``), on the engine
+    # this process's spawn placed.
+    harness = getattr(self, "_harness_resolved", None)
+    if session_reaches_deferred_tools(active_agent, kas_agents, harness):
         return
     raise AcpToolSurfaceBindingError(
         f"agent {active_agent!r} grants no tool_search loader, but this process "

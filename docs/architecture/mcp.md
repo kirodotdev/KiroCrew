@@ -6160,7 +6160,17 @@ mid-conversation and a signed thinking block stays valid. Measured on the bundle
 0.66.33 with thinking models across 9-turn chats that loaded `kirocrew-*` and
 third-party tools on separate turns: no rejection, and the first request's MCP share
 fell from 156,746 characters to 0. KAS ignores the toggle and the
-thresholds and defers every MCP tool not on its `toolSearch.neverDefer` list, so for an
+thresholds and defers every MCP tool not on its `toolSearch.neverDefer` list. It also
+gives every session its own loader tools (`load_resource`, `tool_load`, `tool_call`)
+whatever `tools` names: its tool filter unions each `@mcp-disclosure` tool in before it
+subtracts `excludedTools`. So an agent whose `tools` names no `tool_search` defers too,
+on an engine known to give the loader (`kas_engine_loader.ENGINE_LOADER_MIN_ENGINE_VERSION`),
+when its `excludedTools`, every sub-agent its `availableAgents` registers, and the
+absence of an operator's `ASBX_KIRO_MANDATORY_MCPS` all leave that loader
+(`kas_engine_loader.defers_behind_engine_loader`). Such an agent keeps loaded only its
+one-by-one picks (`@server/tool`), `mcp_server_wait`, every tool of a Crew-owned
+Connection server (a Connection tool called through the loader is refused today) and
+its job tools (`kas_engine_loader.never_defer_ids`). Otherwise, for an
 agent whose `tools` grants no `tool_search`, and for every agent while `agent.tool_search`
 is off, Crew sends that list with each of the
 agent's MCP tools as `<server>::<tool>`, expanding `@server` grants from the tool names
