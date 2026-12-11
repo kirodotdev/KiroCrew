@@ -33,7 +33,7 @@ const TABS: [MemoryPageTab, string][] = [
   ['failures', 'memoryPage.tab_failures'], ['audit', 'memoryPage.tab_audit'], ['settings', 'memoryPage.tab_settings'],
 ]
 
-export default function MemoryPageShell({ id, label, botName, switcher, switcherLine, notices, embedded, initialTab = 'memories', mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
+export default function MemoryPageShell({ id, label, botName, switcher, switcherLine, notices, embedded, initialTab = 'memories', onTabChange, mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
   /** The store's id: Test recall reads it, and it keeps this store's tab underline apart from another store's as it slides. */
   id: string
   /** The store's name: the tab list's accessible name and the phone sheet's title. */
@@ -49,6 +49,8 @@ export default function MemoryPageShell({ id, label, botName, switcher, switcher
   /** The embedded count line, shown while vector memory is on. */
   embedded?: ReactNode
   initialTab?: MemoryPageTab
+  /** The tab on screen, each time it changes: the page keeps it for the next store's frame. Pass a stable callback. */
+  onTabChange?: (tab: MemoryPageTab) => void
   /** Mount every panel at once (the global page, whose Settings cards report
    *  state the other panels read); otherwise a panel mounts when first opened.
    *  The graph always waits for its first visit: it reads the whole store. */
@@ -108,6 +110,8 @@ export default function MemoryPageShell({ id, label, botName, switcher, switcher
   const hidden = (key: MemoryPageTab) => key === 'profile' && panels.profile === null
   // A hidden tab (a store switch can hide the open one) falls back to Memories.
   const shown = hidden(tab) ? 'memories' : tab
+  // The shown tab, not the clicked one: after a fallback the next store opens on Memories too.
+  useEffect(() => { onTabChange?.(shown) }, [shown, onTabChange])
   // A phone scrolls the tab row sideways: a fade marks each cut edge, and the open tab scrolls into view.
   const [attachTabs, tabEdges] = useScrollEdges<HTMLDivElement>()
   const tabRow = useRef<HTMLDivElement | null>(null)
