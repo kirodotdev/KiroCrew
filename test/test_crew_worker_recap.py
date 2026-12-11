@@ -467,3 +467,33 @@ async def test_the_task_is_redacted_before_it_is_cut(recap, monkeypatch):
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
     assert "ghp_" not in body["task"] and secret not in body["task"]
     assert len(body["task"]) <= crew_worker_recap.RECAP_TASK_MAX
+
+
+@pytest.mark.asyncio
+async def test_only_the_bot_or_the_workers_own_dispatcher_counts_as_the_task(recap, monkeypatch):
+    """A person typing the envelope by hand (human-turn marker) and a sibling's
+    message are not the Bot's task; the sub-conductor that dispatched a grandchild is."""
+    typed = _sent(MATE, "typed by hand")
+    typed["meta"] = {"human": True}
+    bare = WorkItem(item_id="it_ffff6666", title="t", worker_session_key="m1")
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_ledger_work_items", lambda board: {"m1": bare})
+    # m2 is in the Bot's crew but did not dispatch m1: its message is not m1's task.
+    _closed_with(monkeypatch, [_sent("m2", "From another crew member"), typed])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert body["task"] == ""
+    _closed_with(monkeypatch, [_sent("m1", "From my dispatcher"), typed])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert body["task"] == "From my dispatcher"
+
+
+@pytest.mark.asyncio
+async def test_a_live_session_reads_the_task_from_its_own_window(recap, monkeypatch):
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_rows", lambda state, key: pytest.fail("read"))
+    state = _state(_TREE)
+    state.get_slot = lambda key: SimpleNamespace(messages=[_sent(MATE, "Live task")])
+    body = json.loads((await _get(recap, state, MATE, "m2")).text)
+    assert body["task"] == "Live task"

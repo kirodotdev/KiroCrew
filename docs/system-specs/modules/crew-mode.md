@@ -3242,8 +3242,9 @@ else a reported artifact that `urlsplit` parses as a GitHub pull-request page), 
 `last_report_at` (else the session's newest `turn/completed`), plus the pending
 requests of its `approvals` fold and the count of open `ask_question` calls in
 its `tools` fold. A session with no report (no item, or an item with no summary or
-status) carries `task` and `task_at`: up to four lines of the newest message a session
-of the Bot's crew sent it (a `[sent by session <crew key> via session_*]` row), markdown
+status) carries `task` and `task_at`: up to four lines of the newest message the Bot (the root, or the
+worker's own dispatcher on a live row) sent it: a `[sent by session <key> via
+session_send|create|broadcast]` row with no human-turn marker, markdown
 stripped, redacted, then cut to 400 characters, with the row's time, shown as "Last
 task given" (`2026-11-12-a-bots-sessions-tab-opens-a-session-and-shows-the-task-it-was-last-given.md`).
 It says "No report yet" only when the Bot never sent one; open
