@@ -1137,9 +1137,9 @@ async def _send(request: web.Request) -> web.Response:
     ):
         # What this send delivered, for the caller's own ``session_send`` row:
         # the outgoing card reads it as typed fields (``session_send_receipts``)
-        # instead of out of the tool's result text. Parked under the target as
-        # the call spelled it, unstripped, since the call's own arguments are
-        # what claim it.
+        # instead of out of the tool's result text. ``selector`` digests the
+        # pair as the tool's schema cleans it, so the call's raw arguments
+        # claim it however the target was spelled.
         session_send_receipts.park(
             _read_session_key(request),
             body.get("target"),
