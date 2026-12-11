@@ -5286,6 +5286,9 @@ self-contained file with no WAL to pair.
   the pre-update copy, so an operator asking for a copy gets one; only the heartbeat
   keeps the interval guard. Its summary line prints all four counters, `skipped`
   included, so a pass that copied nothing says so rather than reading as three zeros.
+  `kirocrew memory backup --store <name>` runs the same loop over that one declared
+  store, so a sandboxed job can back up the default store while member stores stay
+  read-only there.
   Neither uses a glob of `memory_stores/`: a glob
   would adopt an abandoned or restored directory the operator never declared and then
   copy it forever. Each resolved path is confirmed to belong to the store that asked for
