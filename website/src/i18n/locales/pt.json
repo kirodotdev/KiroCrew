@@ -8531,6 +8531,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Não foi possível carregar a memória fixada deste chat."
+    },
+    "workerGuidance": {
+      "missing": "Não há mais nenhum arquivo com esse nome.",
+      "chip": "Orientações para workers: {{n}}",
+      "chip_hint": "Escolha quais orientações para workers este conductor pode usar",
+      "title": "Orientações para workers deste chat",
+      "intro": "O conductor pode dar a um worker as notas de um arquivo marcado. Os arquivos só acrescentam notas; não podem dar a um worker novas ferramentas nem acessos.",
+      "load_failed": "Não foi possível carregar os arquivos de orientação.",
+      "save_failed": "Não foi possível salvar sua escolha. Tente de novo.",
+      "no_files": "Ainda não há arquivos de orientação. Adicione um em {{global}} ou {{project}} do espaço de trabalho.",
+      "layer_project": "projeto",
+      "layer_global": "global",
+      "ignored": "Configurações ignoradas: {{keys}}",
+      "error_unreadable": "Verifique se o arquivo existe, se é um arquivo real e não um link, se tem menos de 32 KB e se está salvo em UTF-8.",
+      "error_no_name": "Adicione ao front matter do arquivo uma linha `name:` com o nome do arquivo ({{stem}}).",
+      "error_name_mismatch": "Defina `name:` como o nome do arquivo ({{stem}}).",
+      "error_bad_name": "Renomeie o arquivo e o `name:` dele para palavras minúsculas unidas por hífens.",
+      "error_no_description": "Adicione ao front matter do arquivo uma linha `description:`.",
+      "default_label": "Padrão",
+      "default_none": "Nenhuma",
+      "rules_label": "Regras do conductor",
+      "rules_none": "Ainda não há. Adicione conductor.md em {{global}} ou {{project}} do espaço de trabalho.",
+      "edit_by_hand": "Edite os arquivos à mão. As mudanças valem a partir da próxima tarefa que o conductor atribuir.",
+      "item_chip_hint": "Orientações para workers de {{path}}",
+      "omitted": "Há mais {{n}} arquivos não listados. O conductor ainda pode usá-los pelo nome."
     }
   },
   "hooks": {
@@ -13511,7 +13536,9 @@
         "crew_reply_status": "Status dos trabalhadores sob a resposta",
         "crew_reply_status_desc": "Uma linha sob a resposta mais recente de um conductor diz o que os trabalhadores estão fazendo. Clique para abrir Trabalhadores.",
         "kas_subagents_permissions": "Um subagente executa sem aprovação só o que o chat dele executa sem aprovação. Uma lista denyByDefault continua valendo mesmo quando o shell está pré-aprovado.",
-        "chat_runtime_sharing_harness_desc": "Ativado: novos chats neste harness compartilham um programa em segundo plano. Desativado: cada chat roda o seu."
+        "chat_runtime_sharing_harness_desc": "Ativado: novos chats neste harness compartilham um programa em segundo plano. Desativado: cada chat roda o seu.",
+        "conductor_worker_guidance": "Orientações para workers em chats de conductor",
+        "conductor_worker_guidance_desc": "Permite que um chat de conductor dê a um tipo de worker notas de um arquivo em {{global}} ou {{project}} do espaço de trabalho e acrescenta regras de conductor.md para o conductor. Você escolhe os arquivos em cada chat. Os arquivos só acrescentam notas; não podem dar a um worker novas ferramentas nem acessos."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",

@@ -3145,6 +3145,17 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "decisions.nudge_wake.provider"
   },
   {
+    "id": "developer.worker-guidance-for-conductor-chats",
+    "label": "Worker guidance for conductor chats",
+    "labelKey": "pages.developer.featurePreviewsTab.conductor_worker_guidance",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.worker-status-under-the-reply",
     "label": "Worker status under the reply",
     "labelKey": "pages.developer.featurePreviewsTab.crew_reply_status",

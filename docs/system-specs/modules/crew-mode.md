@@ -7770,6 +7770,29 @@ Known limit: a custom agent with `includeCrewContext: false` gets no CRITICAL
 RULES, so the `work_report` schema's "(a)-(e) in your CRITICAL RULES" points
 at nothing for it. None of the four kinds sets the flag.
 
+## Worker guidance and conductor rules (Feature Preview)
+
+Behind `dashboard.feature_previews.conductor_worker_guidance`, default off
+(`docs/request-for-change/rfc-conductor-worker-profiles.md`, v0). One owner:
+`src/kiro_crew/worker_guidance.py`. Off, no guidance or rules file is read,
+`work_dispatch` does not list `guidance` and refuses one with
+`guidance_preview_off` before anything is created, the chat and Board chips
+are not drawn, and every prompt is the one `main` sends.
+
+| Piece | Where | Rule |
+|---|---|---|
+| Guidance file | `~/.kiro/crew/workers/<name>.md`, `<workspace root>/.kiro/crew/workers/<name>.md` | Frontmatter `name` (the file's stem, lower-case words joined by hyphens) and `description`, then a body. Every other key is ignored and listed as ignored. A project file replaces a global one of the same name. Read through `safe_read_file_bytes_nolink` inside its folder, at most 32 KiB: a link or a file outside the folder is `unreadable`. |
+| Chat choice | `ConductorRecord.worker_guidance` (`{allowed, default}`) | Written only by the owner's `PUT /api/crew-board/guidance` (cookie auth, owner gate), which opens the ledger the way a first goal does when there is none. Never written to a file. Rides no crew-log entry; a rebuild keeps the cache's. A child conductor is held to its parent's list, narrowed by its own (`effective_settings`). |
+| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` with `agent_kind` omitted or `template`), `guidance_not_allowed`, `guidance_unresolved` (no usable file). Omitted takes the chat's default, for a stock worker template only. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). |
+| Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
+| Conductor rules | `~/.kiro/crew/conductor.md`, then `<workspace root>/.kiro/crew/conductor.md` | Appended after a shipped conductor's (`CONDUCTOR_TEMPLATES`) whole contract in `_resolve_agent_prompt`, each under `## Conductor rules (from <path>)`. |
+| Conductor note | `context_assembly/turn.interactive_guidance` | The allowed files' names, layers, paths and descriptions and the default, while at least one is allowed. |
+| Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat (allowed list and default), and each Board item's guidance name with its path on hover. |
+
+A guidance or rules file is text only. It never grants a tool, an MCP server, a
+skill, a model, an approval, a sandbox tier or a memory change; the heading
+above each one says so. Tests: `test/test_worker_guidance.py`.
+
 ## Boundaries
 
 - A crew's `triggers` is free text read by a model. It is not a matcher, and no

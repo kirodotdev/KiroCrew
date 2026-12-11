@@ -4736,6 +4736,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Couldn't load this chat's pinned memory."
+    },
+    "workerGuidance": {
+      "missing": "No file with this name now.",
+      "chip": "Worker guidance: {{n}}",
+      "chip_hint": "Choose which worker guidance this conductor may use",
+      "title": "Worker guidance for this chat",
+      "intro": "The conductor may give a worker the notes in a ticked file. Files only add notes; they cannot give a worker new tools or access.",
+      "load_failed": "Could not load the guidance files.",
+      "save_failed": "Could not save your choice. Try again.",
+      "no_files": "No guidance files yet. Add one under {{global}} or the workspace's {{project}}.",
+      "layer_project": "project",
+      "layer_global": "global",
+      "ignored": "Ignored settings: {{keys}}",
+      "error_unreadable": "Check that the file exists, is a real file and not a link, is under 32 KB and is saved as UTF-8.",
+      "error_no_name": "Add a `name:` line set to the file name ({{stem}}) to the file's front matter.",
+      "error_name_mismatch": "Set `name:` to the file name ({{stem}}).",
+      "error_bad_name": "Rename the file and its `name:` to lower-case words joined by hyphens.",
+      "error_no_description": "Add a `description:` line to the file's front matter.",
+      "default_label": "Default",
+      "default_none": "None",
+      "rules_label": "Conductor rules",
+      "rules_none": "None yet. Add conductor.md under {{global}} or the workspace's {{project}}.",
+      "edit_by_hand": "Edit the files by hand. Changes apply to the next task the conductor hands out.",
+      "item_chip_hint": "Worker guidance from {{path}}",
+      "omitted": "{{n}} more files are not listed. The conductor can still use one by its name."
     }
   },
   "hooks": {
@@ -11038,7 +11063,9 @@
         "crew_reply_status": "Worker status under the reply",
         "crew_reply_status_desc": "One line under a conductor's latest reply says what its workers are doing. Click it to open Workers.",
         "chat_runtime_sharing_harness_desc": "When on, new chats on this harness share one background program. When off, each chat runs its own.",
-        "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved."
+        "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
+        "conductor_worker_guidance": "Worker guidance for conductor chats",
+        "conductor_worker_guidance_desc": "A conductor chat can hand a worker notes from a file in {{global}} or the workspace's {{project}}, and follows conductor.md rules. You pick files per chat. Files only add notes; they cannot give a worker new tools or access."
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",

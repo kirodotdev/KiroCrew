@@ -557,6 +557,9 @@ def _rebuild_locked(
             record = dataclasses.replace(record, goal_id=existing.goal_id)
         if not record.round_started_at and existing.round_started_at:
             record = dataclasses.replace(record, round_started_at=existing.round_started_at)
+        if existing.worker_guidance and not record.worker_guidance:
+            # The owner's choice rides no entry, so the cache's is kept.
+            record = dataclasses.replace(record, worker_guidance=dict(existing.worker_guidance))
         if existing.recorded_at:
             record = dataclasses.replace(record, recorded_at=existing.recorded_at)
         # The goal's concurrency cap and where its count starts ride no crew-log
@@ -596,6 +599,9 @@ def _rebuild_locked(
             item.recorded_at = cached_item.recorded_at
         else:
             item.recorded_at = _now_iso()
+        if cached_item is not None and cached_item.guidance and not item.guidance:
+            # No entry carries it, so the cache's record is kept (WorkItem.guidance).
+            item.guidance = dict(cached_item.guidance)
         parsed = (WorkEvent.from_dict(entry) for entry in raw.get("events") or ())
         events = [event for event in parsed if event is not None][-MAX_EVENTS_PER_ITEM:]
         # Every lock these writes need is held by the caller for the whole rebuild
@@ -1073,6 +1079,7 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     _parse_iso,
     _settle_goal_base,
     _stored_concurrency_cap,
+    coerce_guidance,
     logger,
     parse_stamp,
 )
@@ -1146,6 +1153,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     _BINDINGS_DIR,
     _CONDUCTOR_FILE,
     _DIRTY_FILE,
+    _GUIDANCE_DIR,
     _ITEM_ID_RE,
     _ITEMS_DIR,
     _KEY_FILE,
@@ -1213,6 +1221,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     conductor_lock,
     event_id,
     forget_undelivered_for_item,
+    guidance_dir,
     item_events_path,
     item_lock,
     item_path,
@@ -1264,6 +1273,7 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     ensure_conductor,
     read_binding,
     read_work_brief,
+    set_worker_guidance,
 )
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.

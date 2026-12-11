@@ -8531,6 +8531,31 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Impossibile caricare la memoria fissata di questa chat."
+    },
+    "workerGuidance": {
+      "missing": "Non c’è più un file con questo nome.",
+      "chip": "Indicazioni per i worker: {{n}}",
+      "chip_hint": "Scegli quali indicazioni per i worker può usare questo conductor",
+      "title": "Indicazioni per i worker di questa chat",
+      "intro": "Il conductor può dare a un worker le note di un file selezionato. I file aggiungono solo note; non possono dare a un worker nuovi strumenti o accessi.",
+      "load_failed": "Impossibile caricare i file di indicazioni.",
+      "save_failed": "Impossibile salvare la tua scelta. Riprova.",
+      "no_files": "Ancora nessun file di indicazioni. Aggiungine uno in {{global}} o {{project}} del workspace.",
+      "layer_project": "progetto",
+      "layer_global": "globale",
+      "ignored": "Impostazioni ignorate: {{keys}}",
+      "error_unreadable": "Controlla che il file esista, sia un file vero e non un link, pesi meno di 32 KB e sia salvato in UTF-8.",
+      "error_no_name": "Aggiungi al front matter del file una riga `name:` con il nome del file ({{stem}}).",
+      "error_name_mismatch": "Imposta `name:` sul nome del file ({{stem}}).",
+      "error_bad_name": "Rinomina il file e il suo `name:` in parole minuscole unite da trattini.",
+      "error_no_description": "Aggiungi al front matter del file una riga `description:`.",
+      "default_label": "Predefinita",
+      "default_none": "Nessuna",
+      "rules_label": "Regole del conductor",
+      "rules_none": "Ancora nessuno. Aggiungi conductor.md in {{global}} o {{project}} del workspace.",
+      "edit_by_hand": "Modifica i file a mano. Le modifiche valgono dalla prossima attività che il conductor assegna.",
+      "item_chip_hint": "Indicazioni per i worker da {{path}}",
+      "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome."
     }
   },
   "hooks": {
@@ -13511,7 +13536,9 @@
         "crew_reply_status": "Stato degli esecutori sotto la risposta",
         "crew_reply_status_desc": "Una riga sotto l’ultima risposta di un conductor dice cosa fanno i suoi esecutori. Un clic apre Esecutori.",
         "kas_subagents_permissions": "Un sub-agente esegue senza approvazione solo ciò che la sua chat esegue senza approvazione. Una lista denyByDefault vale comunque, anche se la shell è pre-approvata.",
-        "chat_runtime_sharing_harness_desc": "Attivo: le nuove chat su questo harness condividono un programma in background. Disattivo: ogni chat esegue il proprio."
+        "chat_runtime_sharing_harness_desc": "Attivo: le nuove chat su questo harness condividono un programma in background. Disattivo: ogni chat esegue il proprio.",
+        "conductor_worker_guidance": "Indicazioni per i worker nelle chat conductor",
+        "conductor_worker_guidance_desc": "Permette a una chat conductor di dare a un tipo di worker note da un file in {{global}} o {{project}} del workspace e aggiunge le regole di conductor.md per il conductor. Scegli i file in ogni chat. I file aggiungono solo note; non possono dare a un worker nuovi strumenti o accessi."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",

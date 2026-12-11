@@ -70,6 +70,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "bot_chat_app_tools",
     "bridge_approvals",
     "chat_runtime_sharing",
+    # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
+    # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
+    "conductor_worker_guidance",
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
