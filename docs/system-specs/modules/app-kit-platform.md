@@ -7832,7 +7832,9 @@ its own. `POST /api/chat/slots` and the auto-create on `POST /api/chat` accept
   question notices (`chatStream.ts` chime and OS toast, the bridge note, the expiry bell
   note) read no mode, so hiding a row never hides a request. The trust prompt (`TrustAppModal`) and the detail page show
   it (`HiddenSessionsBox`); the `chatSlots` copy is unchanged, since chats opened through `ctx.chat_slots.open` stay listed unless the app passes `hidden=True`, which asks `may_hide_sessions` off the loop, creates the slot with `mode` equal to the app's id and `_app` stamped as for any SDK slot, and raises `ChatSlotRefused` (nothing created) when the app may not hide. An open chat lists by `hidden_sessions.listed_surface`, the resume rule: its slot `surface` turns `""` once its app may not hide it, so it shows in the sidebar and on /chat again. A mode that names no app (a built-in's worker mode, any other mode) mirrors as before. The listing reads only the set of hiding apps that `refresh_hiding_apps` computes in a worker thread at startup and after each app record write, owner disable, uninstall, trust write and live edit of an `agent.apps_*` trust setting (`watch_trust_config`), then resends the slots frame when the set changes; before a set is published, or when the refresh fails, the chat is shown. It grants nothing: the app's page already runs with the dashboard's
-  authority, and the mode only moves a chat the app itself creates out of a list.
+  authority, and the mode only moves a chat the app itself creates out of a list. For
+  that reason adoption's E9 leaves it to the pinned tree, the one on/off permission it
+  does not hold to the copy (`builtin_adoption_checks._LEFT_TO_ANOTHER_READING`, § 33).
   Writers: `apps/hidden_sessions.py`, `apps/chat_slot_sdk.py`, `dashboard/chat_api/slot_create.py`,
   `dashboard/chat_api/chat_send.py`,
   `dashboard/handlers/sessions_parts/history_reads.py`. Tests:
@@ -9446,7 +9448,9 @@ core surface uses.
 **Agent turns** (`apps/agent_turn_sdk.AgentTurnSDK`, `ctx.turns`). Built only when
 the manifest declares `permissions.agentTurns` as the literal `true` and the
 gateway's Application is wired in (`turn_host`, passed by both context builders,
-like `crewmate_host`); otherwise `None`. `run(key, text, *, agent, timeout_secs,
+like `crewmate_host`); otherwise `None`. An adopted former built-in may declare it only
+where the copy it replaces does (E9, `builtin_adoption_checks.widening_refusal`, § 33).
+`run(key, text, *, agent, timeout_secs,
 cancel_ack_secs)` runs one turn under `ToolApprovalPolicy.HOOK_BASED` with
 `app=<ctx.name>`, so the PreToolUse gate resolves `POLICY ∩ PROFILE` for this app,
 and passes the gateway's approval prompt as `on_tool_approval`: `_init_task_runner`
@@ -9809,8 +9813,9 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   held. E9 and the swap read that one baseline (`builtin_adoption_apply._apply_verified`).
   An approval leaves the set when a copy stops declaring the flag, and a later copy that
   declares it again waits for the owner. E9 passes a pinned tree that declares it where
-  the copy does, and so does the swap's own held check, which skips this family as E9
-  does (`manager_install.update_app`). With no approval stored, the swap carries the
+  the copy does, and so does the swap's own held check, which carries this family held
+  as E9 does (both read `builtin_adoption_checks.ADOPTION_CARRIED_FAMILIES`,
+  `manager_install.update_app`). With no approval stored, the swap carries the
   entry as held (`_approved_grants_after_manifest_change` keeps only approved entries)
   and succeeds with it staged, so the adopted app's unattended tasks are refused
   (`not_approved`) until the owner approves them. Only this family is held: a built-in
@@ -10508,8 +10513,8 @@ With no wheel copy, E9
 (`permission_refusal` through `widening_refusal`) and the swap's own re-check in
 `update_app` (`AdoptionProvenance.baseline`) both read the one `no_copy_baseline(pin)`
 that `_apply_verified` reads for them, instead of the record: the direct checks
-(`sessionApproval`, `memberThreads`, `chatSlots`, `chatLaunch`) read the frozen
-`permissions`, the held-back check starts from `builtin_approved_grants(grants, stored)`,
+(each on/off flag E9 holds to the copy, session control and `chatLaunch`) read the
+frozen `permissions`, the held-back check starts from `builtin_approved_grants(grants, stored)`,
 *stored* being the record's set as the protected store holds it, and the swap stores
 what that leaves of the pinned tree's declaration. A host that skipped the last release
 with the copy thus
@@ -10730,9 +10735,30 @@ keeps is `data/`" above), while the ledger keeps its state; then:
 | E10 no `ui.overlays`, `defaultEnabled: true`, a name a core table keys on, nor a model-turn cron whose agent is not one of the tree's own `agents` (this host refuses an app cron that names no agent); an `mcpServers` entry only as a stdio server started from the tree within the wheel copy's declaration (the row's frozen `mcpServers` once the copy is gone; below) | `pinned_feature_unsupported` | never |
 | E3/E5 host version, `APP_SDK_LEVEL`, `platform.os` | `host_too_old`, `host_sdk_too_old`, `platform_mismatch` | every STAGE pass |
 | E4 admission (`action="update"`, no exemption) | `admission_denied` | every STAGE pass |
-| E9 permission parity: nothing held back, no new `sessionApproval` or `chatSlots`, a `chatLaunch` within the wheel copy's (the row's `deletedCopy` once the copy is gone) | `permission_widening` | every STAGE pass |
+| E9 permission parity: nothing held back outside the families the swap carries as E9 does (`ADOPTION_CARRIED_FAMILIES`); no on/off permission of `update_consent._BOOL_FIELDS`, the list an automatic update waits for the owner on, that the copy does not declare, session control judged as the swap judges it (`memberThreads` only on a held `sessionApproval`) and `hiddenSessions`, which grants nothing (§ 23a), left to the pinned tree; a `chatLaunch` within the wheel copy's (the row's `deletedCopy` once the copy is gone); "E9 reads the automatic update's own list" below | `permission_widening` | every STAGE pass |
 | E6 trust: a grant to another repository is never overwritten | `trust_conflict`, `trust_overlay_owned`, `config_unreadable` | every STAGE pass |
 | a transient failure (the config or the disk) | `config_unreadable`, `disk_full` | every STAGE pass, from the kept staged artifact |
+
+**E9 reads the automatic update's own list.** An adoption has no owner step, like an
+automatic update, so `builtin_adoption_checks.widening_refusal` holds each flag of
+`update_consent._BOOL_FIELDS` to the copy, read from that list: a flag added there is
+held at adoption with no edit. `_LEFT_TO_ANOTHER_READING` names the three the loop
+leaves to another reading, each with its reason: `sessionApproval` and its member-thread
+scope `memberThreads`, judged together by `manager._session_control_widening` exactly as
+the swap judges them, so STAGE's re-check and the swap give one answer; and
+`hiddenSessions`, which grants nothing (§ 23a). The held-back check of E9 and the one of
+the swap carry the same families, `builtin_adoption_checks.ADOPTION_CARRIED_FAMILIES`:
+`agentTools` and `workflows`, each held to the copy's own declaration, and `members`,
+`unattended`, `slack` and `pods`, each flag held to the copy's and its approval read where
+it is used. E9 runs on the same verified tree just before the swap, so a tree E9 passes is
+one the swap adopts. The swap stores only what the baseline's approval already covers
+(`_approved_grants_after_manifest_change`), so a carried entry stays unapproved until the
+owner approves it. The reason code stays `permission_widening`. Pinned by
+`test/test_builtin_adoption_widening_parity.py` (every flag of the list, the three named
+exceptions, and the real swap agreeing with E9 on each carried family while leaving its
+held entries unapproved), the `update_gated_flag` and `member_threads` cases of
+`test_a_pin_that_declares_more_than_the_frozen_copy_is_held_back`, and, on the record
+path of the shipped copies, `test/test_builtin_permission_parity.py`.
 
 A `config.json` write refused because the file has a change made outside Kiro Crew
 pending review (`PendingEditBlocksSave`) is not a refusal of the pin: the outcome is
@@ -11875,6 +11901,8 @@ platform's.
   `workerAutoApproveGrant` reads `{approved: false, staged: true}`, and the detail
   page's "Approve new permissions" sends `grantsConsent.workerAutoApprove = ["ownSlots"]`.
   A built-in stores no approved-grants file, so its packaged declaration is approved.
+  An adopted former built-in may declare it only where the copy it replaces does: E9
+  holds the flag to the copy and holds the family back like any staged grant (§ 33).
 - **Re-read on every grant.** `app_holds_worker_auto_approve(app)` reads the live
   manifest, the approval and the record's `enabled` (in that order), and fails closed.
   `hold` checks it before the mint and again after it, so a disable that lands between
