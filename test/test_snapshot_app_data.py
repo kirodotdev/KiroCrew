@@ -445,6 +445,64 @@ def test_a_bundle_masks_record_that_does_not_read_cleanly_refuses_the_restore(
     assert not (dst / "apps" / "tracker" / "data").exists()
 
 
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_masks_record_the_snapshot_could_not_carry_refuses_the_restore(
+    tmp_path, monkeypatch, mode
+):
+    """A record that is not a regular file fences the data on its source host, and rides
+    in no bundle; the bundle must not restore that data without it."""
+    _source(tmp_path, monkeypatch)
+    (tmp_path / "source" / _MASKS_RECORD).mkdir()
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    dst = _home(tmp_path, monkeypatch, "target")
+
+    assert _restore(bundle, mode, "app-data") == 1
+
+    assert not (dst / "apps" / "tracker" / "data").exists()
+
+
+def test_a_restore_merges_an_overlapping_mask_into_a_record_that_reads_cleanly(
+    tmp_path, monkeypatch
+):
+    """A file entry the bundle's directory entry covers is dropped, not written beside it."""
+    from kiro_crew.apps.credential_masks import declaration_errors
+
+    _source(tmp_path, monkeypatch)
+    _write_masks(tmp_path / "source", "secrets/")
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    dst = _home(tmp_path, monkeypatch, "target")
+    (dst / "apps").mkdir(exist_ok=True)
+    _write_masks(dst, "secrets/a.json")
+
+    assert _restore(bundle, "replace", "app-data") == 0
+
+    record = json.loads((dst / _MASKS_RECORD).read_text(encoding="utf-8"))
+    assert record["credentialMasks"] == ["secrets/"]
+    assert declaration_errors(record["credentialMasks"]) == []
+
+
+def test_a_restore_refuses_a_merged_masks_record_past_the_entry_cap(tmp_path, monkeypatch):
+    """A record over the cap declares nothing to the sandbox, so it is never written."""
+    _source(tmp_path, monkeypatch)
+    _write_masks(tmp_path / "source", *(f"b{i}.json" for i in range(20)))
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    dst = _home(tmp_path, monkeypatch, "target")
+    (dst / "apps").mkdir(exist_ok=True)
+    live = _write_masks(dst, *(f"a{i}.json" for i in range(20)))
+    before = live.read_text(encoding="utf-8")
+
+    assert _restore(bundle, "replace", "app-data") == 1
+
+    assert live.read_text(encoding="utf-8") == before
+    assert not (dst / "apps" / "tracker" / "data").exists()
+
+
 def test_a_restore_without_app_data_installs_no_masks_record(tmp_path, monkeypatch):
     bundle = _bundle_with_masks(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "target")

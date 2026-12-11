@@ -911,8 +911,9 @@ def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> b
     fences the whole data folder. True when the record was written. Raises ``OSError``
     when it cannot be written, or when the bundle's record is there but does not read
     cleanly: on its source host that record fences the whole data folder, and the sandbox
-    masks no entry of it, so the data must not land without it. The caller refuses before
-    any data moves.
+    masks no entry of it, so the data must not land without it. Raises it too when the
+    union would not read cleanly (past :data:`MAX_ENTRIES`), since the sandbox would then
+    mask none of it. The caller refuses before any data moves.
 
     shortcut: the masks last until the app's install here rewrites the record from its own
     ``app.json`` (:func:`remember_declaration`), as an update does; carry them past that
@@ -933,7 +934,14 @@ def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> b
         # written over it would narrow that fence, so it stays as it is.
         logger.warning("app %s: kept its unreadable %s as it is", app, live_record)
         return False
-    merged = list(dict.fromkeys((*live, *incoming)))
+    # `valid_entries` drops an entry a directory entry now covers, so the union reads
+    # cleanly; past the entry cap it declares nothing, so the restore refuses instead.
+    merged = list(valid_entries([*live, *incoming]))
+    if not merged or declaration_errors(merged):
+        raise OSError(
+            f"{app}'s credential masks here and in the bundle together exceed "
+            f"{MAX_ENTRIES} entries or overlap"
+        )
     if merged == list(live):
         return False
     body = json.dumps({"name": app, MANIFEST_KEY: merged}, indent=2) + "\n"

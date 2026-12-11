@@ -334,6 +334,10 @@ def _build_snapshot(
                             continue
                     else:
                         if not src.is_file():
+                            if comp == APP_DATA and os.path.lexists(src):
+                                # A masks record that does not ride must say so: restore
+                                # refuses that app's data without it.
+                                _record_skip(pinned_fs.SKIP_NOT_REGULAR, str(src))
                             continue
                         # Fallback without a descriptor: `is_file()` and `os.open` follow
                         # links, so screen explicitly; `is_reparse_point` also catches a
