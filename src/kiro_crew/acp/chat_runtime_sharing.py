@@ -86,9 +86,30 @@ CHAT_RUNTIME_SHARING_PREVIEW: Final[str] = "chat_runtime_sharing"
 #: answered in parallel, and while one ran ``sleep 60`` the other two answered.
 KAS_CHAT_SHARING_MIN_ENGINE: Final[tuple[int, int, int]] = (0, 66, 104)
 
-#: The engine package's manifest below one kiro-cli ``kas/<version>-<sha256>``
-#: extract (``kas_extract_repair.SERVER_ENTRY_PARTS`` names its server entry).
+#: The engine package's manifest below one kiro-cli engine extract
+#: (``kas_extract_repair.SERVER_ENTRY_PARTS`` names its server entry).
 _RELAY_ENGINE_PACKAGE_PARTS: Final = ("node_modules", "@kiro", "agent", "package.json")
+
+#: Where kiro-cli unpacks its engine below its data dir, as ``(folder, below the
+#: version folder)``: ``kas/<version>-<sha256>/`` through 3.9, and
+#: ``runtime/<version>-<sha256>/kas/`` from 3.10, whose version folder also holds
+#: kiro-cli's own node and bun.
+_RELAY_ENGINE_LAYOUTS: Final = (("kas", ()), ("runtime", ("kas",)))
+
+
+def _relay_engine_extracts(data_dir: Path, prefix: str) -> list[Path]:
+    """Every engine extract under kiro-cli's *data_dir* whose version folder starts
+    with *prefix* (``"3.10.2-"``), in both layouts. Files beside the version
+    folders (kiro-cli's ``.lock``) are not extracts."""
+    extracts: list[Path] = []
+    for folder, below in _RELAY_ENGINE_LAYOUTS:
+        root = data_dir / folder
+        if not root.is_dir():
+            continue
+        for entry in root.iterdir():
+            if entry.name.startswith(prefix) and entry.is_dir():
+                extracts.append(entry.joinpath(*below))
+    return extracts
 
 
 def chat_runtime_sharing_enabled(cfg: Any) -> bool:
@@ -149,12 +170,14 @@ def relay_engine_version(cli: tuple[int, int, int] | None = None) -> str | None:
     here (``installed_kiro_cli_version``).
 
     kiro-cli unpacks its embedded engine into ``<data dir>/kas/<version>-<sha256>/``
-    (:mod:`kiro_crew.acp.kas_extract_repair`) and runs it from there; kiro-cli's
-    ``--version`` names no engine and the relay's ``initialize`` carries no
-    ``agentInfo``. So the version is that extract's ``@kiro/agent`` manifest, for
-    the kiro-cli version Crew spawns. No extract yet (kiro-cli never ran v3 here),
-    or a manifest that does not read, is unknown. Several extracts for one
-    kiro-cli version answer the OLDEST, so a stale one can only refuse.
+    (through 3.9, :mod:`kiro_crew.acp.kas_extract_repair`) or
+    ``<data dir>/runtime/<version>-<sha256>/kas/`` (from 3.10) and runs it from
+    there; kiro-cli's ``--version`` names no engine and the relay's ``initialize``
+    carries no ``agentInfo``. So the version is that extract's ``@kiro/agent``
+    manifest, for the kiro-cli version Crew spawns. No extract yet (kiro-cli never
+    ran v3 here), or a manifest that does not read, is unknown. Several extracts for
+    one kiro-cli version, in either layout, answer the OLDEST, so a stale one can
+    only refuse.
     """
     from kiro_crew.identity_stores import state_db_candidates  # noqa: PLC0415
     from kiro_crew.kiro_cli import installed_kiro_cli_version  # noqa: PLC0415
@@ -168,13 +191,8 @@ def relay_engine_version(cli: tuple[int, int, int] | None = None) -> str | None:
     found: list[tuple[tuple[int, int, int], str]] = []
     data_dirs = {db.parent for db in state_db_candidates(sys.platform, Path.home(), os.environ)}
     for data_dir in data_dirs:
-        extracts = data_dir / "kas"
-        if not extracts.is_dir():
-            continue
-        for entry in extracts.iterdir():
-            if not entry.name.startswith(prefix) or not entry.is_dir():
-                continue
-            manifest = entry.joinpath(*_RELAY_ENGINE_PACKAGE_PARTS)
+        for extract in _relay_engine_extracts(data_dir, prefix):
+            manifest = extract.joinpath(*_RELAY_ENGINE_PACKAGE_PARTS)
             try:
                 data = json.loads(manifest.read_text(encoding="utf-8"))
             except (OSError, ValueError):
