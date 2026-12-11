@@ -58,7 +58,7 @@ declares more than the free space where it extracts.
 |-----------|-------|
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
 | crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
-| cron-scripts | `crons/` directory: the scripts script jobs run (without `__pycache__`). When a restore changes `crons/`, it pauses and names every enabled script or command job, except app-owned script-only jobs that use their app bundle |
+| cron-scripts | `crons/` directory: the scripts script jobs run (without `__pycache__`). A restore that changes `crons/` is refused while the gateway runs, even with `--force`. Otherwise it pauses and names every enabled script or command job, except an app's script-only job whose script is in that app's own folder |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
 | skills | `skills/` directory |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |

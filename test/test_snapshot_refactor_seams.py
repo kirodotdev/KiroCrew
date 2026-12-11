@@ -328,7 +328,6 @@ LATE_BOUND = frozenset(
         "_report_skip",
         "_restage_databases",
         "_restore_everything_from_rollback",
-        "_run_before_install",
         "_staging_is_pinned",
         "datetime",
         "hold_stores_for_replace",

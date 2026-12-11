@@ -16,6 +16,7 @@ from __future__ import annotations
 import filecmp
 import functools
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew import pinned_fs
@@ -86,7 +87,12 @@ def _copy_notifications(src_path: Path, dst_path: Path) -> None:
 
 
 def _do_merge(
-    snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
+    snap: Path,
+    mc: Path,
+    components: list[str] | None,
+    *,
+    allow_unpinned: bool = False,
+    before_install: Callable[[], None] | None = None,
 ) -> None:
     facade = _facade()
     # BOTH restore modes refuse an unsafe destination tree root up front: a merge that
@@ -116,7 +122,8 @@ def _do_merge(
     # way, at entry.
     facade._staging_is_pinned(allow_unpinned=allow_unpinned, what="merge restore")
     # Every refusal above wrote nothing; the first write is below.
-    facade._run_before_install()
+    if before_install is not None:
+        before_install()
     print("🔀 Merge mode — importing...")
 
     if _want(components, "memory") and (snap / "memory.db").is_file():

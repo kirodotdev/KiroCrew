@@ -19,6 +19,12 @@ from kiro_crew import snapshot as snap
 SCRIPT = "def run(ctx):\n    return 'ok'\n"
 
 
+@pytest.fixture(autouse=True)
+def _no_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No gateway runs unless a test says so: a restore that changes crons/ needs it stopped."""
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+
+
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> Path:
     home = tmp_path / name
     home.mkdir()
@@ -275,8 +281,8 @@ def test_an_unexpected_install_error_still_names_the_paused_jobs(tmp_path, monke
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
 
-    def merge_then_crash(*_a, **_k):
-        snap._run_before_install()  # the pause runs, then the first write crashes
+    def merge_then_crash(*_a, before_install, **_k):
+        before_install()  # the pause runs, then the first write crashes
         raise RuntimeError("unexpected")
 
     monkeypatch.setattr(snap, "_do_merge", merge_then_crash)
@@ -340,8 +346,8 @@ def test_executable_jobs_are_paused_only_when_a_script_changes(
     }
     svc = CronService(base_dir=dst)
     svc.add_job("executable", "", every_secs=600, **specs[spec_kind])
-    app_script = tmp_path / "app-bundle" / "digest.py"
-    app_script.parent.mkdir()
+    app_script = dst / "apps" / "x" / "digest.py"  # in the app's own folder
+    app_script.parent.mkdir(parents=True)
     app_script.write_text(SCRIPT, encoding="utf-8")
     svc.add_job("app-script", "", every_secs=600, script=f"{app_script}:run", created_by="app:x")
     assert _jobs(dst) == {"executable": True, "app-script": True}
@@ -399,8 +405,8 @@ def test_an_app_job_whose_script_path_reaches_crons_is_paused(tmp_path, monkeypa
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "host")
     (dst / "crons").mkdir()
-    app = tmp_path / "app-bundle"
-    app.mkdir()
+    app = dst / "apps" / "x"
+    app.mkdir(parents=True)
     (app / "job.py").write_text(SCRIPT, encoding="utf-8")
     (dst / "crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
     if link == "crons-to-bundle":
@@ -431,8 +437,8 @@ def test_an_app_job_whose_link_cannot_be_read_is_paused(tmp_path, monkeypatch, m
     dst = _home(tmp_path, monkeypatch, "host")
     (dst / "crons").mkdir()
     (dst / "crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
-    app = tmp_path / "app-bundle"
-    app.mkdir()
+    app = dst / "apps" / "x"
+    app.mkdir(parents=True)
     (app / "link.py").symlink_to(dst / "crons" / "job.py")
     real_realpath = os.path.realpath
 
@@ -456,35 +462,56 @@ def test_an_app_job_whose_link_cannot_be_read_is_paused(tmp_path, monkeypatch, m
 
 
 @pytest.mark.parametrize("mode", ["replace", "merge"])
-def test_an_app_job_spelling_crons_in_another_case_is_paused(tmp_path, monkeypatch, mode):
-    import os
-
+def test_an_app_job_is_exempt_only_for_a_script_in_its_own_app_folder(tmp_path, monkeypatch, mode):
     from kiro_crew.cron import CronService
 
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "host")
     (dst / "crons").mkdir()
-    # A case-insensitive file system: `Crons/` is the same folder as `crons/`.
-    (dst / "Crons").mkdir(exist_ok=True)
-    (dst / "Crons" / "job.py").write_text(SCRIPT, encoding="utf-8")
-    app = tmp_path / "app-bundle"
-    app.mkdir()
-    (app / "job.py").write_text(SCRIPT, encoding="utf-8")
-    real_samefile = os.path.samefile
-
-    def samefile(a, b):
-        return str(a).lower() == str(b).lower() or real_samefile(a, b)
-
-    monkeypatch.setattr(os.path, "samefile", samefile)
+    outside = tmp_path / "elsewhere" / "job.py"  # neither crons/ nor the app's folder
+    for path in (dst / "apps" / "x" / "job.py", dst / "apps" / "y" / "job.py", outside):
+        path.parent.mkdir(parents=True)
+        path.write_text(SCRIPT, encoding="utf-8")
     svc = CronService(base_dir=dst)
-    spec = f"{dst / 'Crons' / 'job.py'}:run"
-    svc.add_job("app-job", "", every_secs=600, script=spec, created_by="app:x")
-    bundle_spec = f"{app / 'job.py'}:run"
-    svc.add_job("bundle-job", "", every_secs=600, script=bundle_spec, created_by="app:x")
+    for name, script in (
+        ("own", dst / "apps" / "x" / "job.py"),
+        ("other-app", dst / "apps" / "y" / "job.py"),
+        ("outside", outside),
+    ):
+        svc.add_job(name, "", every_secs=600, script=f"{script}:run", created_by="app:x")
 
     assert _restore(bundle, mode) == 0
 
-    assert _jobs(dst) == {"app-job": False, "bundle-job": True}
+    assert _jobs(dst) == {"own": True, "other-app": False, "outside": False}
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize("force", [False, True])
+def test_a_restore_that_changes_crons_is_refused_while_the_gateway_runs(
+    tmp_path, monkeypatch, capsys, mode, force
+):
+    """A run the gateway already claimed would still start the new script after its delay."""
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "1")
+    capsys.readouterr()
+
+    argv = [str(bundle), "--mode", mode, "--components", "cron-scripts", *unpinnable_argv()]
+    assert snap.restore_main(argv + (["--force"] if force else [])) != 0
+
+    assert not (dst / "crons" / "digest.py").exists()
+    assert _jobs(dst) == {"digest": True, "other": True}
+    assert "kirocrew stop" in capsys.readouterr().out
+
+
+def test_a_forced_restore_that_leaves_crons_alone_runs_beside_the_gateway(tmp_path, monkeypatch):
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=SCRIPT)
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "1")
+
+    assert _restore(bundle, "merge") == 0
+
+    assert _jobs(dst) == {"digest": True, "other": True}
 
 
 @pytest.mark.parametrize("mode", ["replace", "merge"])
@@ -494,7 +521,8 @@ def test_an_app_job_whose_bundle_script_is_gone_is_paused(tmp_path, monkeypatch,
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "host")
     (dst / "crons").mkdir()
-    spec = f"{tmp_path / 'app-bundle' / 'gone.py'}:run"
+    (dst / "apps" / "x").mkdir(parents=True)
+    spec = f"{dst / 'apps' / 'x' / 'gone.py'}:run"
     CronService(base_dir=dst).add_job(
         "app-job", "", every_secs=600, script=spec, created_by="app:x"
     )
