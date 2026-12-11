@@ -7511,8 +7511,9 @@ kept on round-trip and never read, the same as the older
 `dashboard.crewmate_dynamic_capabilities`. `PUT /api/agents/{name}` reads only
 the keys it knows, so a body that still carries the field is answered 200 and
 the field is ignored. A `crewmate.update` card an older build raised as the
-opt-in (`fields: {dynamic_capabilities: true}`) and left pending fails its
-apply with `invalid_param`; nothing is written.
+opt-in (`fields: {dynamic_capabilities: true}`) is dropped when the card store
+loads (`change_cards_records.rebuild_record` re-validates its params), so no
+button is left and nothing is written.
 
 | Entry point | What a Bot gets |
 | --- | --- |
