@@ -552,6 +552,9 @@ if mode == "leak":
     print(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": {str(SUITE)!r}}}]}}}}))
 if mode == "hang":
     time.sleep(30)
+if mode == "kirolog":
+    os.makedirs(os.path.join(os.environ["KIRO_HOME"], "logs", "1"))
+    open(os.path.join(os.environ["KIRO_HOME"], "logs", "1", "kiro.log"), "w").write("call duration_ms=812 retries=1\\n")
 if mode == "link":
     os.symlink("/nonexistent/secret", os.path.join("..", "out", "dangling"))
 if mode.startswith("plant:"):
@@ -1054,6 +1057,91 @@ def test_a_link_the_agent_left_at_the_log_destination_is_replaced_not_followed(t
     assert (target / "security_policy.json").read_text() == '{"real": true}'
     assert not (dirs.out / "crew").is_symlink()
     assert (dirs.out / "crew" / "sessions" / "security_policy.json").is_file()
+
+
+#: A credential the redactor removes, written as kiro-cli might log a request header.
+_LOGGED_SECRET = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privilege on Windows")
+def test_kept_run_logs_are_redacted_owner_only_text_and_never_follow_a_link(tmp_path):
+    dirs = tasks.RunDirs(tmp_path / "r")
+    (dirs.kiro / "logs" / "1").mkdir(parents=True)
+    (dirs.kiro / "logs" / "1" / "kiro.log").write_text(f"Authorization: Bearer {_LOGGED_SECRET}\n")
+    (dirs.kiro / "sessions" / "s1").mkdir(parents=True)
+    (dirs.kiro / "sessions" / "s1" / "messages.jsonl").write_text('{"acp_session_id": "s1"}\n')
+    (dirs.kiro / "sessions" / "s1" / "blob.bin").write_bytes(b"\xff\xfe\x00")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the run's")
+    (dirs.kiro / "sessions" / "s1" / "link.jsonl").symlink_to(outside)
+    os.link(outside, dirs.kiro / "sessions" / "s1" / "hard.jsonl")
+    (dirs.crew / "usage" / "tokens").mkdir(parents=True)
+    (dirs.crew / "usage" / "tokens" / "2026-12-11.jsonl").write_text('{"credits": 1.5}\n')
+    (dirs.crew / "gateway.log").write_text("turn_timing first_byte_ms=12\n")
+    run_dir = tmp_path / "results" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run-logs").symlink_to(tmp_path / "victim")  # the agent's planted link
+
+    kept = tasks._keep_run_logs(dirs, run_dir)
+
+    logs = run_dir / "run-logs"
+    assert not logs.is_symlink() and not (tmp_path / "victim").exists()
+    assert kept == {
+        "files": 4,
+        "skipped": [
+            "kiro/sessions/s1/blob.bin",
+            "kiro/sessions/s1/hard.jsonl",
+            "kiro/sessions/s1/link.jsonl",
+        ],
+    }
+    log = (logs / "kiro" / "logs" / "1" / "kiro.log").read_text()
+    assert _LOGGED_SECRET not in log and "[REDACTED" in log
+    assert (logs / "kiro/sessions/s1/messages.jsonl").read_text() == '{"acp_session_id": "s1"}\n'
+    assert (logs / "crew/usage/tokens/2026-12-11.jsonl").read_text() == '{"credits": 1.5}\n'
+    assert (logs / "crew" / "gateway.log").read_text() == "turn_timing first_byte_ms=12\n"
+    for path in [logs, *logs.rglob("*")]:
+        assert path.stat().st_mode & 0o077 == 0, path
+    assert not list(run_dir.glob(".run-logs.*"))  # the staging dir was renamed into place
+
+
+def test_a_run_keeps_its_kiro_cli_logs_only_with_the_flag(tmp_path, monkeypatch):
+    """Off by default: the run directory goes with its logs; with the flag they stay."""
+    _fake_claude(tmp_path / "bin", "kirolog", tmp_path)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(tasks.Case, "caps", lambda self: tasks.Caps(default_timeout() / 2, 30, 3))
+    case = tasks.load_case(S1)
+    root, out = tmp_path / "evalroot", tmp_path / "results"
+    root.mkdir()
+    plain = tasks.run_one(case, ARMS["claude-code"], 1, root, out, SUITE, "", dict(os.environ))
+    assert "kept_logs" not in plain
+    assert not (out / "runs" / plain["run_id"] / "run-logs").exists()
+    kept = tasks.run_one(
+        case, ARMS["claude-code"], 2, root, out, SUITE, "", dict(os.environ), keep_logs=True
+    )
+    assert kept["kept_logs"] == {"files": 1, "skipped": []}
+    log = out / "runs" / kept["run_id"] / "run-logs" / "kiro" / "logs" / "1" / "kiro.log"
+    assert log.read_text() == "call duration_ms=812 retries=1\n"
+    assert list(root.iterdir()) == []  # the run directory is still deleted
+
+
+def test_keep_run_logs_needs_eval_run_and_reaches_the_batch(tmp_path, monkeypatch, capsys):
+    args = _parse(["--keep-run-logs"])
+    assert (
+        cli_commands_eval._eval_run_flag_refusal(args) == "--keep-run-logs needs kirocrew eval run"
+    )
+    seen = {}
+
+    def run_batch(*a, keep_logs=False):
+        seen["keep_logs"] = keep_logs
+        return []
+
+    monkeypatch.setattr(tasks, "preflight", lambda arms, env: [])
+    monkeypatch.setattr(tasks, "run_batch", run_batch)
+    argv = ["run", "--suite", str(SUITE), "--harness", "codex", "--keep-run-logs"]
+    argv += ["--eval-home", str(tmp_path / "h"), "--out", str(tmp_path / "out")]
+    cli_commands_eval._run_eval_tasks(_parse(argv))
+    assert seen == {"keep_logs": True}
+    assert tasks.KEEP_RUN_LOGS_LINE in capsys.readouterr().err
 
 
 def test_a_submission_that_raises_its_own_limit_still_fails_the_check(tmp_path):

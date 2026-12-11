@@ -49,6 +49,14 @@ if either fails. The agents can then reach your credentials; the CLI says so bef
 it starts and every run record carries `credentials`. Each run still gets its own
 work directory and Crew data home.
 
+`--keep-run-logs` (off by default) keeps more of each run beside its result, under
+`runs/<run>/run-logs/`: kiro-cli's own `logs/` and `sessions/` from the run's
+`KIRO_HOME` (per-call duration, first-token time, credits, retries), and the Crew
+data home's usage rows and gateway log, so they can be joined on `acp_session_id`.
+Only text files are kept, each redacted for credentials and written owner-only; a
+link, a hard-linked file, a binary file or one over 64 MB is left out and named in
+the run record's `kept_logs`. The sessions still hold whole prompts and tool output.
+
 Exit codes: 0 every scored run passed, 1 a run failed or none was scored, 2
 usage, 3 preflight refused.
 

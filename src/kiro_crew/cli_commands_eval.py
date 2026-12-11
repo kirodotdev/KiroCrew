@@ -424,6 +424,7 @@ _EVAL_RUN_ONLY = (
     "json",
     "check",
     "use_operator_credentials",
+    "keep_run_logs",
 )
 #: Scenario flags ``kirocrew eval run`` does not take (dest names).
 _SCENARIO_ONLY = (
@@ -507,6 +508,9 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
         for arm in arms:
             arm.operator_credentials = True
         print(safe_terminal_line(tasks.OPERATOR_RISK_LINE), file=sys.stderr)
+    keep_logs = bool(getattr(args, "keep_run_logs", False))
+    if keep_logs:
+        print(tasks.KEEP_RUN_LOGS_LINE, file=sys.stderr)
     if not args.eval_home:
         print(
             "Error: --suite tasks needs --eval-home DIR; each run gets a fresh home under it.",
@@ -534,7 +538,15 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
     mkdirs_owner_only(eval_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     records = tasks.run_batch(
-        cases, arms, args.repeat, eval_root, out_dir, suite_dir, args.model or "", env
+        cases,
+        arms,
+        args.repeat,
+        eval_root,
+        out_dir,
+        suite_dir,
+        args.model or "",
+        env,
+        keep_logs=keep_logs,
     )
     rows = tasks.summarize(records, tasks.requested_runs(cases, args.repeat))
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
