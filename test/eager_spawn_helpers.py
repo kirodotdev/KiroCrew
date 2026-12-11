@@ -41,8 +41,8 @@ def _isolate_armed_registry():
 
 
 @pytest.fixture(autouse=True)
-def _fresh_eager_spawn_sem(monkeypatch):
-    monkeypatch.setattr(
+def _fresh_eager_spawn_sem(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(
         chat_runner,
         "_eager_spawn_sem",
         asyncio.Semaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT),
