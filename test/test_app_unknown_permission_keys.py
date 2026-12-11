@@ -60,6 +60,10 @@ def test_install_and_enable_name_unknown_keys(tmp_path, app_home):
     assert enabled.ok, enabled.error
     assert enabled.message.startswith("enabled test-app; ignored unknown")
     assert "permissions.chat, permissions.sessionControl" in enabled.message
+    again = enable_app("test-app")
+    assert again.ok, again.error
+    assert again.message.startswith("test-app is already enabled; ignored unknown")
+    assert "permissions.chat, permissions.sessionControl" in again.message
 
 
 def test_update_names_unknown_keys(tmp_path, app_home):

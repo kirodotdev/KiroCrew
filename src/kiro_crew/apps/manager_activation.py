@@ -251,7 +251,9 @@ def enable_app(
         # governance and execution checks above have already passed.
         if not grant_host_exec(name):
             return _owner_enable_unrecorded(name)
-        return AppResult(ok=True, name=name, message=f"{name} is already enabled")
+        return AppResult(
+            ok=True, name=name, message=_with_permissions_notice(name, f"{name} is already enabled")
+        )
 
     still_staged = False
     if approve_grants and grants_consent is not None and current_grants is not None:
@@ -333,15 +335,14 @@ def enable_app(
         return _owner_enable_unrecorded(name)
 
     logger.info("Enabled app %s", name)
-    enabled_manifest = get_app_manifest(name)
-    permissions_notice = (
-        unknown_permissions_notice(enabled_manifest.permissions) if enabled_manifest else ""
-    )
-    return AppResult(
-        ok=True,
-        name=name,
-        message=f"enabled {name}" + (f"; {permissions_notice}" if permissions_notice else ""),
-    )
+    return AppResult(ok=True, name=name, message=_with_permissions_notice(name, f"enabled {name}"))
+
+
+def _with_permissions_notice(name: str, message: str) -> str:
+    """*message*, then ``; `` and the unknown-permission notice when the manifest has one."""
+    manifest = get_app_manifest(name)
+    notice = unknown_permissions_notice(manifest.permissions) if manifest else ""
+    return f"{message}; {notice}" if notice else message
 
 
 @holds_app_record_locks
