@@ -511,7 +511,7 @@ class TestFetchAppManifest:
         monkeypatch.setattr(registry, "_context_clone_sandbox_mode", lambda url: "standard")
         # Read no host git config: a Windows runner's system config names a
         # ``credential.helper`` that would join the owner subset.
-        monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda git_bin, env, url: [])
+        monkeypatch.setattr(registry, "_read_owner_transfer_config", lambda *_a, **_kw: [])
         monkeypatch.setattr(registry, "minimal_env", lambda **kw: {"SENTINEL": "owner"})
 
         seen_env: list[dict[str, str]] = []

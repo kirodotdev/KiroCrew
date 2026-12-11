@@ -50,7 +50,7 @@ def _pin_transfer_git(monkeypatch: pytest.MonkeyPatch) -> None:
     """Read no host git config and name one git, so the env compared is the code's own."""
     import kiro_crew.apps.registry_pipeline.checkout as checkout_mod
 
-    monkeypatch.setattr(checkout_mod, "_read_owner_transfer_config", lambda git_bin, env, url: [])
+    monkeypatch.setattr(checkout_mod, "_read_owner_transfer_config", lambda *_a, **_kw: [])
     monkeypatch.setattr(checkout_mod, "_trusted_git", lambda: "/usr/bin/git")
     monkeypatch.setattr(routes_mod, "_trusted_git", lambda: "/usr/bin/git", raising=False)
 

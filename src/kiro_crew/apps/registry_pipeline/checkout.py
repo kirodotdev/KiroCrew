@@ -434,7 +434,8 @@ def _trusted_git() -> str:
     (see :func:`_git_fetch_ref`), and the owner config read, which runs outside
     the sandbox, uses only the system-folder git (see :func:`_transfer_env`).
     """
-    return shutil.which("git") or ""
+    found = shutil.which("git")
+    return os.path.abspath(found) if found else ""
 
 
 logger = logging.getLogger(__name__)
@@ -452,6 +453,13 @@ _OWNER_TLS_CONFIG_KEYS: tuple[str, ...] = (
     "http.sslCert",
     "http.sslKey",
     "http.proxy",
+)
+
+
+#: Environment names that point git at a repository or a config file. They are
+#: dropped from the http-key read so only the system and global files count.
+_GIT_REPO_ENV_KEYS: frozenset[str] = frozenset(
+    {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_NAMESPACE"}
 )
 
 
@@ -489,7 +497,7 @@ def _append_git_config_pairs(env: dict[str, str], pairs: list[tuple[str, str]]) 
 
 
 def _read_owner_transfer_config(
-    git_bin: str, clone_env: dict[str, str], git_url: str
+    git_bin: str, clone_env: dict[str, str], git_url: str, *, system_http_only: bool = False
 ) -> list[tuple[str, str]]:
     """The vetted subset of the OPERATOR's real git config to re-inject into an
     owner-designated transfer env.
@@ -502,7 +510,9 @@ def _read_owner_transfer_config(
     plus ``credential.useHttpPath`` so a path-scoped helper still gets the path)
     the host's TLS and proxy (``http.sslCAInfo`` / ``sslCAPath`` / ``sslBackend`` /
     ``sslVerify`` / ``sslCert`` / ``sslKey`` / ``proxy``) as they apply to
-    *git_url* (``--get-urlmatch``).
+    *git_url* (``--get-urlmatch``). With *system_http_only* those keys come from
+    the system config alone: the fetch that carries the ``gh`` token must not take
+    a proxy or a CA from the global config, which an agent can write.
     NOTHING else -- no ``http.<url>.followRedirects``, ``url.<x>.insteadOf`` or
     ``include`` / ``includeIf`` of its own -- so a redirect, an
     insteadOf rewrite or an include can never reach the transfer. Best-effort:
@@ -530,12 +540,12 @@ def _read_owner_transfer_config(
         and not key.startswith("GIT_CONFIG_VALUE_")
     }
 
-    def _config(*args: str) -> subprocess.CompletedProcess | None:
+    def _config(*args: str, env: dict[str, str] = read_env) -> subprocess.CompletedProcess | None:
         try:
             return subprocess.run(
                 [git_bin, "config", *args],
                 capture_output=True,
-                env=read_env,
+                env=env,
                 cwd=neutral_cwd,
                 timeout=10,
                 **UTF8_TEXT,
@@ -548,18 +558,18 @@ def _read_owner_transfer_config(
     # repository config is ever read: a ``.git`` an agent planted in the temp
     # directory, or above it, cannot add a helper or a CA to the owner's transfer.
     scopes = ("--system", "--global")
-    # ``--get-urlmatch`` applies git's own URL matching (wildcard hosts, the most
-    # specific URL wins) inside one scope. A key the global scope sets, even to an
-    # empty value, replaces the system one, as git's own scope order does.
-    # shortcut: a system URL-scoped key loses to a global plain key here, where
-    # git would keep the more specific one; read both scopes in one call if a
-    # host needs that.
+    # The http keys are read in ONE call over the system and global files, so
+    # git's own URL matching applies across both (wildcard hosts, the most
+    # specific URL wins, then the later scope). ``GIT_DIR`` names a directory
+    # that does not exist, so no repository config is read in that call.
+    http_env = {k: v for k, v in read_env.items() if k not in _GIT_REPO_ENV_KEYS}
+    http_env["GIT_DIR"] = os.path.join(neutral_cwd, f"kirocrew-no-repo-{uuid.uuid4().hex}")
+    if system_http_only:
+        http_env["GIT_CONFIG_GLOBAL"] = os.devnull
     http: dict[str, tuple[str, str]] = {}
     wanted = {key.lower(): key for key in _OWNER_TLS_CONFIG_KEYS}
-    for scope in scopes:
-        proc = _config(scope, "--includes", "-z", "--get-urlmatch", "http", git_url)
-        if proc is None or proc.returncode != 0:
-            continue
+    proc = _config("--includes", "-z", "--get-urlmatch", "http", git_url, env=http_env)
+    if proc is not None and proc.returncode == 0:
         for record in proc.stdout.split("\0"):
             key, value = _config_record(record)
             if key.lower() in wanted:
@@ -586,6 +596,7 @@ async def _transfer_env(
     *,
     owner_designated: bool,
     forward_applied: list[bool],
+    gh_signed: bool = False,
 ) -> dict[str, str]:
     """Environment for a network TRANSFER (``clone --no-checkout`` / ``fetch``).
 
@@ -600,7 +611,8 @@ async def _transfer_env(
     ``forward_ssh_auth_sock_out`` for the same spawn: the transfer keeps (and
     repairs) the operator's ssh-agent socket only when the wrap actually applied
     the forward, and starts with neither ``SSH_AUTH_SOCK`` nor ``SSH_AGENT_PID``
-    otherwise.
+    otherwise. *gh_signed* marks the fetch that carries the ``gh`` token: its
+    proxy and TLS keys come from the system config only.
     """
     base = clone_env
     if owner_designated:
@@ -618,7 +630,9 @@ async def _transfer_env(
                 "operator's credential helper, proxy and TLS settings are ignored "
                 "for this transfer."
             )
-        pairs = await asyncio.to_thread(_read_owner_transfer_config, git_bin, clone_env, git_url)
+        pairs = await asyncio.to_thread(
+            _read_owner_transfer_config, git_bin, clone_env, git_url, system_http_only=gh_signed
+        )
         if credential_target != git_url:
             pairs = [(k, v) for k, v in pairs if not k.lower().startswith("credential.")]
         base = _append_git_config_pairs(base, pairs)
@@ -904,6 +918,7 @@ async def _git_fetch_ref(
                 credential_target,
                 owner_designated=not index_originated,
                 forward_applied=forward_applied,
+                gh_signed=bool(gh_path),
             )
             if gh_path:
                 process_env = _gh_credential_env(process_env, gh_path)

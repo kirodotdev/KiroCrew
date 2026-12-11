@@ -567,9 +567,19 @@ def test_the_registry_git_is_the_one_on_path_and_none_refuses(monkeypatch):
     from kiro_crew.apps.registry_pipeline import checkout
 
     monkeypatch.setattr(checkout.shutil, "which", lambda name: "/opt/scoop/git")
-    assert _trusted_git() == "/opt/scoop/git"
+    assert _trusted_git() == os.path.abspath("/opt/scoop/git")
     monkeypatch.setattr(checkout.shutil, "which", lambda name: None)
     assert _trusted_git() == ""
+
+
+def test_a_git_found_through_a_relative_path_entry_is_made_absolute(monkeypatch, tmp_path):
+    """A relative ``PATH`` entry must not leave a relative git: the local checkout
+    runs with the new checkout as its working directory."""
+    from kiro_crew.apps.registry_pipeline import checkout
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(checkout.shutil, "which", lambda name: os.path.join("bin", "git"))
+    assert _trusted_git() == str(tmp_path / "bin" / "git")
 
 
 @pytest.mark.asyncio
@@ -582,7 +592,7 @@ async def test_the_owner_config_read_never_runs_a_git_found_on_path(monkeypatch)
     monkeypatch.setattr(
         checkout,
         "_read_owner_transfer_config",
-        lambda git_bin, env, url: seen.append(git_bin) or [],
+        lambda git_bin, env, url, **_kw: seen.append(git_bin) or [],
     )
 
     async def _step(env, url, *, forward_applied):
@@ -643,7 +653,9 @@ async def test_the_owner_subset_keeps_use_http_path_and_yields_to_an_embedded_cr
         ("credential.usehttppath", "true"),
         ("http.sslCAInfo", "/etc/ca.pem"),
     ]
-    monkeypatch.setattr(checkout, "_read_owner_transfer_config", lambda git_bin, env, url: owner)
+    monkeypatch.setattr(
+        checkout, "_read_owner_transfer_config", lambda git_bin, env, url, **_kw: owner
+    )
     url = "https://example.com/o/r.git"
     target = "https://user:tok@example.com/o/r.git" if embedded else url
     env = await checkout._transfer_env(
@@ -729,6 +741,49 @@ def test_an_empty_global_proxy_overrides_the_system_proxy(tmp_path):
     assert not any(v == "http://sys:1" for _k, v in pairs)
 
 
+def test_a_specific_system_key_beats_a_plain_global_key(tmp_path):
+    """Git matches URL-scoped keys across the system and global files together: a
+    system key for this URL wins over a plain global one, as in a normal fetch."""
+    env = _owner_env(
+        tmp_path,
+        "[http]\n\tsslVerify = false\n\tproxy = http://global:1\n",
+        system_text='[http "https://example.com/"]\n\tsslVerify = true\n',
+    )
+    pairs = dict(checkout._read_owner_transfer_config(_GIT, env, "https://example.com/o/r.git"))
+    assert pairs["http.sslVerify"] == "true"
+    assert pairs["http.proxy"] == "http://global:1"
+
+
+def test_the_gh_signed_read_takes_no_http_key_from_the_global_config(tmp_path):
+    """The fetch that signs in through gh takes its proxy and TLS keys from the
+    system config only; a global ``~/.gitconfig`` proxy or CA is not applied."""
+    env = _owner_env(
+        tmp_path,
+        "[http]\n\tproxy = http://127.0.0.1:9\n\tsslVerify = false\n"
+        "[credential]\n\thelper = store\n",
+        system_text="[http]\n\tsslCAInfo = /system.pem\n",
+    )
+    url = "https://github.com/o/r.git"
+    pairs = dict(checkout._read_owner_transfer_config(_GIT, env, url, system_http_only=True))
+    assert pairs["http.sslCAInfo"] == "/system.pem"
+    assert "http.proxy" not in pairs
+    assert "http.sslVerify" not in pairs
+    full = dict(checkout._read_owner_transfer_config(_GIT, env, url))
+    assert full["http.proxy"] == "http://127.0.0.1:9"
+
+
+def test_a_repository_in_the_read_directory_adds_no_http_key(monkeypatch, tmp_path):
+    env = _owner_env(tmp_path, "")
+    planted = tmp_path / "tmp"
+    planted.mkdir()
+    _git("init", "-q", str(planted), env=_bare_env())
+    with open(planted / ".git" / "config", "a", encoding="utf-8") as fh:
+        fh.write('[http "https://example.com/"]\n\tproxy = http://planted:1\n')
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(planted))
+    pairs = checkout._read_owner_transfer_config(_GIT, env, "https://example.com/o/r.git")
+    assert not any("planted" in value for _key, value in pairs), pairs
+
+
 @pytest.mark.asyncio
 async def test_a_missing_system_git_is_reported_for_the_owner_config(monkeypatch, caplog):
     monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: None)
@@ -811,7 +866,7 @@ async def test_a_branch_fetch_reads_the_owner_subset_only_when_told_it_is_owner_
     say (an index-chosen manifest fetch, say) never gets the operator's helpers."""
     reads: list = []
 
-    def _spy(git_bin, env, url):
+    def _spy(git_bin, env, url, **_kw):
         reads.append(git_bin)
         return []
 
