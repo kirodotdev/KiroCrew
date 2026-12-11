@@ -55,7 +55,7 @@ describe('the live view turned off', () => {
 describe('a chat send ends only the steps that waited at the press', () => {
   it('sends the press-time bound, not the one when the receipt came back', () => {
     act(() => browserLiveStore.applyEvent(ev()))
-    const atPress = captureBrowserStepsAtSend(S)
+    const atPress = captureBrowserStepsAtSend(S, 'composer')
     // The message's own turn opens a step before the receipt comes back.
     act(() => browserLiveStore.applyEvent(ev({ approval: approval({ id: 's2', upto: 9, position: 1, count: 2 }) })))
     releaseBrowserStepsAfterSend({ ok: true }, S, atPress)
@@ -63,7 +63,7 @@ describe('a chat send ends only the steps that waited at the press', () => {
   })
 
   it('sends nothing when no step waited at the press', () => {
-    const atPress = captureBrowserStepsAtSend(S)
+    const atPress = captureBrowserStepsAtSend(S, 'composer')
     act(() => browserLiveStore.applyEvent(ev()))
     releaseBrowserStepsAfterSend({ ok: true }, S, atPress)
     expect(answerStep).not.toHaveBeenCalled()

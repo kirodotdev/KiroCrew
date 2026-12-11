@@ -189,7 +189,7 @@ export function useBusyTurnControls({
       return false
     }
     const askAtSteer = capturePendingAskId(store.getState().chat.pendingQuestions, activeSlot)
-    const stepsAtSteer = captureBrowserStepsAtSend(activeSlot)
+    const stepsAtSteer = captureBrowserStepsAtSend(activeSlot, 'composer_steer')
     const raw = inputRef.current.trim()
     const files = pendingFilesRef.current
     // Dropped session references ride the steer as links, exactly as on a

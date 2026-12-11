@@ -496,7 +496,7 @@ interface AutoSendIntakeOptions {
   send: (
     optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean, sendNow?: boolean,
     onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void,
-    ownFiles?: readonly string[], launchOrigin?: LaunchOrigin,
+    ownFiles?: readonly string[], launchOrigin?: LaunchOrigin, autoSent?: boolean,
   ) => Promise<boolean>
   autoSendTick: number
   autoSendRef: MutableRefObject<string | null>
@@ -527,9 +527,10 @@ export function useAutoSendIntake({
     appLaunchSendRef.current = null
     // A launch's text was not typed by the person, so it goes out as context,
     // forwarded from a pop-out or not.
+    // Either way the routed chat sends it by itself, so it ends no waiting browser step.
     const start = () => appLaunch
-      ? send(txt, appLaunch.slotKey, undefined, true, false, undefined, undefined, undefined, 'software')
-      : send(txt, undefined, undefined, false)
+      ? send(txt, appLaunch.slotKey, undefined, true, false, undefined, undefined, undefined, 'software', true)
+      : send(txt, undefined, undefined, false, false, undefined, undefined, undefined, undefined, true)
     // A channel challenge link's prompt is already in its thread (`channelChallengeSend`).
     if (takeChallengeAutoSend(autoSendRef, txt)) void sendAsChallenge(start)
     else void start()

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderHook } from '@testing-library/react'
 
-const captureBrowserStepsAtSend = vi.hoisted(() => vi.fn(() => 0))
+const captureBrowserStepsAtSend = vi.hoisted(() => vi.fn((_slot: string, _send: string) => 0))
 vi.mock('../../../lib/resolveAskAfterSend', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../lib/resolveAskAfterSend')>()),
   captureBrowserStepsAtSend,
@@ -13,9 +13,9 @@ import { useComposerDraftStores } from './composerDrafts'
 /**
  * Which composer sends may end a browser step waiting on the chat's live view.
  *
- * An app's text launched into the chat does not end one: it is not the person's
- * answer, as it does not answer a pending question card. An isolated send that
- * reports its own failure is a person's press, so it does.
+ * Each kind of composer send names itself to the one table
+ * (`lib/stepEndingSends`): a typed send, an app's text, a card's Start and an
+ * armed auto-send. The table's own test holds each kind's answer.
  */
 
 const SLOT = 'chat-1'
@@ -30,7 +30,8 @@ const mountSend = () => {
       drafts: stores.drafts, fileDrafts: stores.fileDrafts, pasteDrafts: stores.pasteDrafts, sessionRefDrafts: stores.sessionRefDrafts,
       saveDrafts: stores.saveDrafts,
       composerSlotRef: ref<string | null>(SLOT), composerMountedRef: ref(true), activeSlotRef: ref<string | null>(SLOT),
-      inputRef: ref(''), pendingSessionsRef: ref([]), messageQuote: { recoverInto: (text: string) => text },
+      inputRef: ref(''), pendingSessionsRef: ref([]), pendingFilesRef: ref([]), composerRef: ref(null), widgetPrefillRef: ref(null),
+      messageQuote: { recoverInto: (text: string) => text, consume: () => ({ quote: null }), restage: vi.fn() },
       setInput: vi.fn(), installPasteBlocks: vi.fn(), setPendingSessions: vi.fn(), readPasteBlocks: () => [],
       mergeSlotTokens: vi.fn(), knowledgeFetchRef: ref({ clearResults: vi.fn(), inject: vi.fn(), pendingKnowledge: null }),
     } as never).send
@@ -46,13 +47,14 @@ const start = (send: ReturnType<typeof mountSend>, ...args: Parameters<ReturnTyp
 describe('a composer send and the browser steps waiting on its chat', () => {
   afterEach(() => { captureBrowserStepsAtSend.mockClear() })
 
-  it('leaves them alone for an app\'s text launched into the chat', () => {
-    start(mountSend(), 'from an app', SLOT, undefined, true, false)
-    expect(captureBrowserStepsAtSend).not.toHaveBeenCalled()
-  })
-
-  it('reads them for an isolated press that reports its own failure', () => {
-    start(mountSend(), 'start', SLOT, undefined, true, false, vi.fn())
-    expect(captureBrowserStepsAtSend).toHaveBeenCalledWith(SLOT)
+  it('names each kind of composer send to the one table', () => {
+    const send = mountSend()
+    start(send, 'typed', SLOT)
+    start(send, 'from an app', SLOT, undefined, true, false)
+    start(send, 'start', SLOT, undefined, true, false, vi.fn())
+    start(send, 'from a link', SLOT, undefined, false, false, undefined, undefined, undefined, undefined, true)
+    expect(captureBrowserStepsAtSend.mock.calls).toEqual([
+      [SLOT, 'composer'], [SLOT, 'app_text'], [SLOT, 'card_start'], [SLOT, 'armed_auto_send'],
+    ])
   })
 })

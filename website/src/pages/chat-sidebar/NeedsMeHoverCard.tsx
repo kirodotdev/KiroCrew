@@ -530,7 +530,7 @@ function QuickReply({ slotKey, title, replyRef, draftRef, drafts, inFlight, iden
   const deliver = async (message: string): Promise<ReplyState> => {
     // As the composer does: a reply answers the open question card, so capture it now.
     const askAtSend = capturePendingAskId(store.getState().chat.pendingQuestions, slotKey)
-    const stepsAtSend = captureBrowserStepsAtSend(slotKey)
+    const stepsAtSend = captureBrowserStepsAtSend(slotKey, 'needs_me_reply')
     // First submit wins, as in the composer: the revision is read at the press.
     const baseAtPress = baseRevisionFor(slotKey)
     const baseRevision = await baseRevisionForPress(slotKey, baseAtPress)

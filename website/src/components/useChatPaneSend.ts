@@ -297,7 +297,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // no capture: the server retires it when this send's user row lands and
     // announces it with `question_card_resolved`.
     const askAtSend = capturePendingAskId(store.getState().chat.pendingQuestions, slotKey)
-    const stepsAtSend = captureBrowserStepsAtSend(slotKey)
+    const stepsAtSend = captureBrowserStepsAtSend(slotKey, 'pane_send')
     // Staged text and files belong to the COMPOSER, so only a send that
     // consumes the composer may clear or carry them. An `optionText` send (the
     // follow-up bar's direct-send gesture) supplies its own text and leaves the
@@ -531,7 +531,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     if (interceptPaneSlash()) return
     const raw = input.trim()
     const askAtSteer = capturePendingAskId(store.getState().chat.pendingQuestions, slotKey)
-    const stepsAtSteer = captureBrowserStepsAtSend(slotKey)
+    const stepsAtSteer = captureBrowserStepsAtSend(slotKey, 'pane_steer')
     const files = pendingFiles
     const sentQuote = consumeQuote('').quote
     // A steer cannot restore what it cleared on an empty payload, so refuse a
@@ -679,6 +679,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     // drain differ between the two routes.
     const steerLive = (busy || (!!crewmate && (running || !!paneSlot?.running))) && pendingQuestion?.native === true
     const sendId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    const stepsAtSend = captureBrowserStepsAtSend(slotKey, 'pane_card_answer')
     // Drain the per-frame chunk buffer before the append, as `doSteer`
     // does: a pre-steer chunk still buffered means the finalize-on-steer
     // finds no streaming row, so the bubble would flush BELOW it and
@@ -719,6 +720,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
         // Text-only card answer: no queued-stash binding to carry.
         stashDemoted: () => undefined,
       })
+      // An answer typed in this chat ends its waiting browser steps, as the main page's does.
+      if (receipt.status === 'dispatched' || receipt.status === 'queued') releaseBrowserStepsAfterSend(receipt.body, slotKey, stepsAtSend)
     })
   }
 

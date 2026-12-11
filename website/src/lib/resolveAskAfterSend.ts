@@ -1,5 +1,6 @@
 import { api, ApiError } from '../api/client'
 import { browserLiveStore } from '../hooks/useBrowserLive'
+import { endsWaitingSteps, type ChatSend } from './stepEndingSends'
 import { store } from '../store'
 import { markQuestionSettled, resolveQuestionCard, setQuestionNotice, setQuestionRequestInFlight, shouldResolveAskOnSend, isAnsweredQuestionEnding } from '../store/chatSlice'
 import type { ChatState } from '../store/chatSlice'
@@ -95,9 +96,13 @@ export async function resolveAskAfterSend(
   return settled
 }
 
-/** The browser steps waiting on *slot*'s live view at a send's press, for `releaseBrowserStepsAfterSend`. */
-export function captureBrowserStepsAtSend(slot: string | null | undefined): number {
-  return slot ? browserLiveStore.stepsUpto(slot) : 0
+/**
+ * The browser steps waiting on *slot*'s live view at a send's press, for
+ * `releaseBrowserStepsAfterSend`: 0 unless *send* ends waiting steps
+ * (`stepEndingSends.ENDS_WAITING_STEPS`).
+ */
+export function captureBrowserStepsAtSend(slot: string | null | undefined, send: ChatSend): number {
+  return slot && endsWaitingSteps(send) ? browserLiveStore.stepsUpto(slot) : 0
 }
 
 /**

@@ -29,6 +29,7 @@ import { loadChatConfig } from '../ChatSettings'
 import { api } from '../../../api/client'
 import type { LaunchOrigin } from '../../../api/client/chat'
 import { captureBrowserStepsAtSend, releaseBrowserStepsAfterSend, resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
+import type { ChatSend } from '../../../lib/stepEndingSends'
 import { uniqueNotificationTs } from './notificationTs'
 import { CHANNEL_CHALLENGE_ORIGIN, takeChallengeSend } from '../../../utils/channelChallengeSend'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
@@ -338,7 +339,9 @@ export function useComposerSend({
   // `launchOrigin` is for an isolated send of text the person did not type (an
   // armed launch, a one-click follow-up Start): it goes out as context. A typed
   // send never passes it.
-  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin): Promise<boolean> => {
+  // `autoSent` marks text the routed chat sends by itself (an armed auto-send:
+  // a link, a palette send, a one-click Start): it ends no waiting browser step.
+  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin, autoSent = false): Promise<boolean> => {
     const ownsFailureReport = !!onUndelivered
     // Defense-in-depth: ChatInput already gates Send/Optimize buttons and
     // the keyboard Enter shortcut on `connected`, but a future caller (a
@@ -428,11 +431,12 @@ export function useComposerSend({
     // isolated send that reports its own failure is a person's press (a
     // discussion card's Start, a follow-up Start): like a typed send it
     // releases a blocking question, or a queued send waits behind the parked
-    // turn until the question expires. The same holds for a browser step
-    // waiting on the chat's live view: an app's text does not end it.
-    const answersPending = !isolated || ownsFailureReport
-    const askAtSend = answersPending ? capturePendingAskId(store.getState().chat.pendingQuestions, entrySendSlot) : null
-    const stepsAtSend = answersPending ? captureBrowserStepsAtSend(entrySendSlot) : 0
+    // turn until the question expires.
+    const askAtSend = isolated && !ownsFailureReport ? null : capturePendingAskId(store.getState().chat.pendingQuestions, entrySendSlot)
+    // A browser step waiting on the chat's live view ends by the one table
+    // (`stepEndingSends`): what this send is decides it.
+    const sendKind: ChatSend = isolated ? (ownsFailureReport ? 'card_start' : 'app_text') : autoSent ? 'armed_auto_send' : 'composer'
+    const stepsAtSend = captureBrowserStepsAtSend(entrySendSlot, sendKind)
     // Entry-time capture of the folder-suggestion card, ONLY when it was
     // actually on screen for this send: the card renders solely in this page's
     // composer band for the ACTIVE slot, so a targeted send into another slot —
