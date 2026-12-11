@@ -63,9 +63,31 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
     // Every open reads again, cached or not: an answer from an earlier open is not shown.
     refetchOnMount: 'always',
   })
+  // A ref that arrives (or changes) on the mounted card, as a tap's place read names it, is
+  // read again too: `refetchOnMount` acts only at the mount, and a fresh cached answer from an
+  // earlier open would otherwise be taken without a read. The card stays mounted for it, so a
+  // phone keeps one sheet. Read once: a read already under way for this ref is the read.
+  const lastRef = useRef(nodeRef)
+  /** Whether the ref has changed since the mount: from then on only a read made for the
+   *  current ref (`confirmed`) shows its record. */
+  const movedRef = useRef(false)
+  const [confirmed, setConfirmed] = useState<string | null>(null)
+  const { refetch } = read
+  useEffect(() => {
+    const arrived = nodeRef !== lastRef.current
+    lastRef.current = nodeRef
+    if (!arrived) return
+    movedRef.current = true
+    setConfirmed(null)
+    if (!nodeRef) return
+    let live = true
+    // `cancelRefetch: false`: a read the new key started already is joined, not asked twice.
+    void refetch({ cancelRefetch: false }).then(r => { if (live && !r.error) setConfirmed(nodeRef) })
+    return () => { live = false }
+  }, [nodeRef, refetch])
   // The exact record, read for this open: a cached answer from an earlier open
   // shows nothing until the read made now confirms it is still there.
-  const checked = read.isFetchedAfterMount ? read.data : undefined
+  const checked = (movedRef.current ? confirmed === nodeRef : read.isFetchedAfterMount) ? read.data : undefined
   const row = checked?.entries.find(r => r.kind === record.kind && r.id === record.id) ?? null
   const [feedback, setFeedback] = useState('')
   // The Memories list's reads, not the graph's: a forget already took the dot

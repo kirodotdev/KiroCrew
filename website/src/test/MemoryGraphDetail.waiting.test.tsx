@@ -45,6 +45,74 @@ describe('the phone sheet of a tapped memory', () => {
   })
 })
 
+describe('a waiting card whose record ref arrives after it mounted', () => {
+  const RECORD = { kind: 'directive', id: 'bb', text: 'bb the whole lesson', revision: 'r1', source: 'manual' }
+  /** The card opened at a tap (no ref), then the place read names its ref, as the graph does.
+   *  `cached`: an answer for that ref already in the cache, as from an earlier open within gcTime. */
+  async function refArrives(phone: boolean, cached: unknown) {
+    // The app's own client keeps answers fresh for good (staleTime Infinity).
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    onTestFinished(() => client.clear())
+    if (cached) client.setQueryData(['memory-records', 'member-a', 'graph-detail', 'bb00000000'], cached)
+    const card = (nodeRef: string) => <QueryClientProvider client={client}><MemoryGraphDetail store="member-a" record={{ kind: 'directive', id: 'bb' }} nodeRef={nodeRef} label="a title" phone={phone} onClose={() => {}} /></QueryClientProvider>
+    const view = render(card(''))
+    expect(screen.getByTestId('memory-graph-detail-pending')).toBeTruthy()
+    vi.mocked(api.memoryRecords).mockResolvedValue({ entries: [RECORD], total: 1, has_more: false } as never)
+    view.rerender(card('bb00000000'))
+    return view
+  }
+
+  it('reads the record again even when an earlier open left a fresh answer in the cache', async () => {
+    // The cached answer is the one an open before a forget saw: it may be gone now.
+    await refArrives(false, { entries: [RECORD], total: 1, has_more: false })
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalledTimes(1))
+    await screen.findByTestId('memory-record-detail')
+    expect(screen.queryByTestId('memory-graph-detail-pending')).toBeNull()
+  })
+
+  it('reads it when nothing is cached, on a phone in the same sheet', async () => {
+    await refArrives(true, null)
+    const sheet = screen.getByRole('dialog')
+    await waitFor(() => expect(within(sheet).queryByTestId('memory-graph-detail-pending')).toBeNull())
+    expect(api.memoryRecords).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('dialog')).toBe(sheet)
+  })
+
+  it('closes when the read finds the memory gone, whatever the cache held', async () => {
+    const closed = vi.fn(), forgotten = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    onTestFinished(() => client.clear())
+    client.setQueryData(['memory-records', 'member-a', 'graph-detail', 'bb00000000'], { entries: [RECORD], total: 1, has_more: false })
+    const card = (nodeRef: string) => <QueryClientProvider client={client}><MemoryGraphDetail store="member-a" record={{ kind: 'directive', id: 'bb' }} nodeRef={nodeRef} label="a title" phone={false} onClose={closed} onForgotten={forgotten} /></QueryClientProvider>
+    const view = render(card(''))
+    vi.mocked(api.memoryRecords).mockResolvedValue({ entries: [], total: 0, has_more: false } as never)
+    view.rerender(card('bb00000000'))
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
+    expect(forgotten).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('memory-record-detail')).toBeNull()
+  })
+})
+
+describe('an open card tapped again on a dot whose ref the picture lost (after a Refresh)', () => {
+  it('waits, then reads the record again: one forgotten meanwhile closes', async () => {
+    const RECORD = { kind: 'directive', id: 'bb', text: 'bb the whole lesson', revision: 'r1', source: 'manual' }
+    const closed = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    onTestFinished(() => client.clear())
+    const card = (nodeRef: string) => <QueryClientProvider client={client}><MemoryGraphDetail store="member-a" record={{ kind: 'directive', id: 'bb' }} nodeRef={nodeRef} label="a title" phone={false} onClose={closed} onForgotten={() => {}} /></QueryClientProvider>
+    vi.mocked(api.memoryRecords).mockResolvedValue({ entries: [RECORD], total: 1, has_more: false } as never)
+    const view = render(card('bb00000000'))
+    await screen.findByTestId('memory-record-detail')
+    // The second tap: the card waits (no ref), then the place read names the same ref again.
+    view.rerender(card(''))
+    expect(screen.getByTestId('memory-graph-detail-pending')).toBeTruthy()
+    vi.mocked(api.memoryRecords).mockResolvedValue({ entries: [], total: 0, has_more: false } as never)
+    view.rerender(card('bb00000000'))
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1))
+    expect(api.memoryRecords).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('the waiting card of a tapped memory', () => {
   it('ends a title the server cut with an ellipsis', () => {
     const cut = 'w'.repeat(GRAPH_LABEL_CHARS)
