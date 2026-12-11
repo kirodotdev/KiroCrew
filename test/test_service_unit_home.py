@@ -69,7 +69,7 @@ def _env(*pairs: str) -> list[str]:
 
 def test_systemd_matching_home_not_up_is_allowed(run, monkeypatch) -> None:
     _systemd(
-        monkeypatch, {"Id": ID, "Environment": _env("HOME=/home/x", f"KIROCREW_HOME={run.caller}")}
+        monkeypatch, {"Id": ID, "Environment": _env("HOME=/srv/x", f"KIROCREW_HOME={run.caller}")}
     )
     assert run() == 0
     run.disable.assert_called_once()
@@ -83,10 +83,10 @@ def test_systemd_default_home_matches_the_units_own_home(run, tmp_path, monkeypa
 
 
 def test_systemd_mismatching_home_not_up_is_refused_naming_both(run, monkeypatch, capsys) -> None:
-    _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/home/svc")})
+    _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/srv/svc")})
     assert run() == 1
     err = capsys.readouterr().err
-    assert "/home/svc/.kiro/crew" in err and str(run.caller) in err
+    assert "/srv/svc/.kiro/crew" in err and str(run.caller) in err
     run.disable.assert_not_called()
 
 
@@ -173,8 +173,8 @@ def test_a_plist_that_cannot_be_checked_is_refused(run, tmp_path, monkeypatch, c
 
 
 def test_the_callers_environment_is_not_the_proof(run, monkeypatch) -> None:
-    _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/home/svc")})
-    monkeypatch.setenv("HOME", "/home/svc")  # looks like the unit's; must not matter
+    _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/srv/svc")})
+    monkeypatch.setenv("HOME", "/srv/svc")  # looks like the unit's; must not matter
     assert run() == 1
 
 
@@ -247,9 +247,9 @@ def test_launchd_plist_proof(run, tmp_path, monkeypatch, kind, rc) -> None:
     monkeypatch.setattr(controller, "current_platform", lambda: Platform.LAUNCHD)
     monkeypatch.setattr(macos, "PLIST_PATH", plist)
     if kind == "match":
-        _plist(plist, {"HOME": "/Users/u", "KIROCREW_HOME": str(run.caller)})
+        _plist(plist, {"HOME": "/srv/u", "KIROCREW_HOME": str(run.caller)})
     elif kind == "mismatch":
-        _plist(plist, {"HOME": "/Users/u"})
+        _plist(plist, {"HOME": "/srv/u"})
     elif kind == "no_env":
         _plist(plist, None)
     else:
