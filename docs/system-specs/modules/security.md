@@ -8264,6 +8264,41 @@ imported function-locally to avoid the `kiro_crew.dashboard` package cycle.
 - **React text children** instead of `esc()` + `sanitize()` HTML strings
 - **No regex URL linkification in HTML strings** — use React elements via `.split()`
 
+### How approvals work explainer (Settings -> Security)
+
+A read-only section of Settings -> Security (`website/src/pages/settings/SecurityPanelApprovalFlow.tsx`) that shows how Kiro Agent's permission rules and Kiro Crew's approvals combine on one tool call. It tells eight fixed cases with **hypothetical** rules, one rule per scope; it reads none of the user's rules, calls no endpoint and changes nothing. User-facing text names the engine "Kiro Agent".
+
+The figure is a two-bench ball run, drawn with isometric primitives adapted from the MIT-licensed Anatomy kit (`approvalFlow/isoKit.ts`, which carries the license). One ball is one call. On the Kiro Agent bench every scope's pin rises at once under one merge beam, so the strictest rule wins wherever it lives; a turntable sends the ball to a cup (runs or refused inside Kiro Agent), to the trust classifier, or across the `request_permission` bridge. On the Kiro Crew bench it meets the person-only latch, the deny rows, the read-only row, the PreToolUse hook press and the chat-mode selector, and ends in a cup or at the approval card. At the result every part the call never reached is dimmed. Under `prefers-reduced-motion` every step is a jump to its final pose; Step, Play and Reset are buttons, and the stage is a slider over the steps (arrows step, 1-8 pick a case, Space plays, Home resets, End shows the result).
+
+The case model is data (`approvalFlow/model.ts`). It restates the decision chain as these rules; `approvalFlow/model.test.ts` pins each case's outcome, where it stopped and the deciding layer, so a change to the real chain the explainer no longer matches has a test to update here.
+
+| Rule | Behaviour | Where Kiro Crew implements its side |
+|---|---|---|
+| S2 | A PreToolUse hook on the tool makes Kiro Crew project an Agent-scope `ask`, which outranks a User-scope `allow`, so the call comes back to Kiro Crew | `acp/kas_hook_coverage.py` |
+| S3 | Approve for me adds a blanket `evaluate`, the weakest effect | `acp/kas_approve_for_me.py` |
+| S4 | Kiro Agent compiles every scope into one engine: any `deny` wins, else any `ask`, else `allow`, else `evaluate`; no match is an implicit ask. An `allow` raises no permission request, so Kiro Crew's gate does not see it | `acp/kas_permissions.py` (Kiro Crew never projects an `allow` for shell or file tools) |
+| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is refused inside Kiro Agent ("Blocked by Kiro Agent"); unsure is a plain ask | `acp/kas_approve_for_me.py` |
+| S6 | Only an ask reaches Kiro Crew, as `request_permission`, carrying the consent scope of an organization or administration ask | `acp/_dispatch_parts/permission_requests.py` |
+| S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark | `web_ask_rule.py`, `person_ask.py` |
+| S8 | A gate deny row (deny floor, sensitive paths, governance, spec limits) refuses | `hooks.py` `on_tool_call` |
+| S9 | The read-only row approves a provable read in every mode, unless a person must decide | `hook_runtime/gate_tiers.py` |
+| S10 | A PreToolUse hook that blocks refuses, also on an auto-approval | `dashboard/chat_turn/pre_tool_gate.py` |
+| S11 | Chat mode: Trust and YOLO approve; Approve for me approves only a tagged request; Reads and Normal leave the card | `dashboard/chat_turn/tool_approval.py` `_decide_permission_request` |
+| S12 | Approve for me picked on LTS without a policy listing it behaves as Normal | `approval_mode_policy.py` |
+
+| Case | Outcome | Decided by |
+|---|---|---|
+| User allow on a write, chat in Reads | runs inside Kiro Agent; Kiro Crew is never asked | the User rule |
+| Same write with a PreToolUse hook on writes | approval card | Reads mode, after the hook's projected ask |
+| Organization deny (same on OSS and LTS) | refused inside Kiro Agent | the Organization rule |
+| Organization ask on OSS, chat in Trust | runs after Kiro Crew's checks | Trust mode |
+| Organization ask on LTS, chat in Trust | approval card | the person-only check |
+| No rule, Approve for me, classifier safe | runs after Kiro Crew's checks | the classifier's tag and Kiro Crew's checks |
+| No rule, Approve for me, classifier unsafe | refused inside Kiro Agent | the classifier |
+| No rule, Normal | approval card | Normal mode |
+
+Not modelled (the section's footnote says so): preset allows and explicit asks under Approve for me, the override card for the owner's own deny rules, Approve for me's strike breaker, Kiro Agent's protected paths and untrusted-workspace shell asks, sub-agents, and the OS sandbox, which can still refuse a write below this chain.
+
 ## Security Rules for Development
 
 When writing new code, these rules MUST be followed:
