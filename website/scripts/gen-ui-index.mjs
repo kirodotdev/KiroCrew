@@ -102,6 +102,7 @@ import {
   scanMarkerSource,
   shownOnArrival,
   trustRootFileSet,
+  serializeGuideIndex,
   serializeGuidePlans,
   serializeIndex,
   SHELL_SURFACE,
@@ -115,6 +116,7 @@ const REPO = path.resolve(ROOT, '..')
 const SRC = path.join(ROOT, 'src')
 const OUT = path.join(REPO, 'src/kiro_crew/docs/ui-index.generated.json')
 const PLANS_OUT = path.join(SRC, 'uiLocations/guidePlans.gen.ts')
+const GUIDE_INDEX_OUT = path.join(SRC, 'uiLocations/guideIndex.gen.ts')
 
 const args = process.argv.slice(2)
 const CHECK = args.includes('--check')
@@ -441,6 +443,7 @@ const autoDigest = createHash('sha256')
   .update(`${committedDigest}\0auto\0${JSON.stringify(autoPlan.candidates.map(({ page, pages, tab, key, kind, siteId, primitive, spread, danger, inContainer, trustRoot }) => [page, pages ?? null, tab, key, kind, siteId, primitive, spread, danger, inContainer, trustRoot]))}\0`)
   .digest('hex')
 const planBytes = serializeGuidePlans(built.index)
+const guideIndexBytes = serializeGuideIndex(built.index)
 const guidable = built.index.locations.filter((l) => l.guide_plan).length
 const counts = built.stats.counts
 const tiers = built.stats.tiers
@@ -480,7 +483,7 @@ if (REPORT_PATH) writeReport(REPORT_PATH)
 
 if (CHECK) {
   const stale = []
-  for (const [file, want] of [[OUT, bytes], [PLANS_OUT, planBytes]]) {
+  for (const [file, want] of [[OUT, bytes], [PLANS_OUT, planBytes], [GUIDE_INDEX_OUT, guideIndexBytes]]) {
     const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null
     if (current !== want) stale.push({ file: path.relative(REPO, file), missing: current === null })
   }
@@ -500,7 +503,8 @@ if (CHECK) {
 } else {
   fs.writeFileSync(OUT, bytes)
   fs.writeFileSync(PLANS_OUT, planBytes)
-  console.log(`gen-ui-index: wrote ${path.relative(REPO, OUT)} and ${path.relative(REPO, PLANS_OUT)} — ${summary}`)
+  fs.writeFileSync(GUIDE_INDEX_OUT, guideIndexBytes)
+  console.log(`gen-ui-index: wrote ${path.relative(REPO, OUT)}, ${path.relative(REPO, PLANS_OUT)} and ${path.relative(REPO, GUIDE_INDEX_OUT)} — ${summary}`)
 }
 // Last, so a failing --check never leaves a fresh auto tier behind (its
 // base_input_digest would not match the shipped index anyway). Under

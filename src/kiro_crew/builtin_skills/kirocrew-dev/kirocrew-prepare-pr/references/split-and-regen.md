@@ -45,7 +45,7 @@ Run `regen_shared.py --list` for the current table. At the time of writing:
 
 | File | Generator |
 |---|---|
-| `src/kiro_crew/docs/ui-index.generated.json`, `website/src/uiLocations/guidePlans.gen.ts` | `npm --prefix website run gen:ui` (needs `npm ci` in `website/`) |
+| `src/kiro_crew/docs/ui-index.generated.json`, `website/src/uiLocations/guidePlans.gen.ts`, `website/src/uiLocations/guideIndex.gen.ts` | `npm --prefix website run gen:ui` (needs `npm ci` in `website/`) |
 | `.github/file-line-cap-baseline.txt` | `scripts/check_file_line_cap.py --update-baseline` (deletes rows and lowers counts for files you touched, never adds) |
 | `.github/black-baseline.txt` | `scripts/check_black_formatting.py --update-baseline` (checks the whole tree with `black --check` to find rows that are now clean; takes minutes, rewrites no source file) |
 

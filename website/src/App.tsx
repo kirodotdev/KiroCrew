@@ -24,7 +24,6 @@ import ChatPage from './pages/ChatPage'
 import PopoutFrame from './pages/PopoutFrame'
 import ArtifactPopoutFrame from './pages/ArtifactPopoutFrame'
 import TerminalPopoutFrame from './pages/TerminalPopoutFrame'
-import FilePopoutFrame from './pages/FilePopoutFrame'
 import CrewPopoutFrame from './pages/CrewPopoutFrame'
 import { CREW_POPOUT_ROUTE } from './lib/crewPopout'
 import AppPopoutFrame, { AppPopoutHardExit } from './pages/AppPopoutFrame'
@@ -134,6 +133,9 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 // first load. Pages another eager module imports statically stay eager above
 // (LogsPage via the chat ActivityViewer, ArtifactDetailPage via the artifact
 // popout frame): a lazy boundary there would not move their code.
+// A file popout window's frame: it holds the side panel's file tab body, which
+// the dashboard's first load does not draw.
+const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))

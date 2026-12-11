@@ -522,12 +522,12 @@ def test_the_baseline_generators_accept_the_flag_the_table_passes() -> None:
         assert "--update-baseline" in (ROOT / entry["argv"][1]).read_text(encoding="utf-8")
 
 
-def test_the_ui_index_generator_is_the_npm_script_that_writes_both_files() -> None:
+def test_the_ui_index_generator_is_the_npm_script_that_writes_its_three_files() -> None:
     package = (ROOT / "website" / "package.json").read_text(encoding="utf-8")
     assert '"gen:ui": "node scripts/gen-ui-index.mjs"' in package
     entry = next(e for e in rs.REGEN if e["argv"][-1] == "gen:ui")
     assert entry["argv"] == ["npm", "--prefix", "website", "run", "gen:ui"]
-    assert len(entry["files"]) == 2
+    assert len(entry["files"]) == 3
 
 
 def test_no_covered_file_is_also_listed_as_uncovered() -> None:

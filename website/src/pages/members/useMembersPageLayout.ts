@@ -15,7 +15,7 @@ import { safeGetItem, safeGetSessionItem, safeSetItem, safeSetSessionItem } from
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { hasNoCrewmates } from './rosterFilter'
 import { useMobileRosterBar, type MobileRosterBarState } from '../../components/MobileNavRailContext'
-import { SIDE_PANEL_MIN_W } from '../chat/SidePanel'
+import { SIDE_PANEL_MIN_W } from '../chat/LazySidePanel'
 import { useColumnResize } from '../../hooks/useColumnResize'
 import { loadRosterWidth, panelChrome, panelSitsBeside, ROSTER_MAX, ROSTER_MIN, ROSTER_WIDTH_KEY } from './membersPageModel'
 import { ROSTER_KEEP_OPEN_KEY } from './rosterKeepOpen'

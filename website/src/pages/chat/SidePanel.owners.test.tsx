@@ -6,7 +6,7 @@ import * as addMenuModule from './SidePanelAddMenu'
 import * as sizeModule from './useSidePanelSize'
 
 /* ── SidePanel's module boundary. `pages/chat/SidePanel.tsx` is the only import
- *    path: hosts import it, and the specs that mount a host mock it by that id,
+ *    path (or its lazy form, LazySidePanel.tsx): hosts import it, and the specs that mount a host mock it by that id,
  *    so a module that imported an owner directly would slip past those mocks.
  *    Imports run one way: the facade imports its owners, and no owner imports
  *    the facade. The facade exports every value name its consumers import, each
@@ -17,6 +17,9 @@ const WEBSITE = join(__dirname, '..', '..', '..')
 const ROOTS = ['src', 'capture']
 const CHAT = __dirname
 const FACADE = 'SidePanel.tsx'
+/** The facade's lazy form (`LazySidePanel.tsx`): hosts render the panel through
+ *  it, and it re-exports the sizes they read, so it may import the sizing owner. */
+const LAZY_FACADE = 'LazySidePanel.tsx'
 const OWNER_RE = /^(use)?SidePanel/
 const OWNERS = readdirSync(CHAT)
   .filter(f => OWNER_RE.test(f) && f !== FACADE && !/\.test\.tsx?$/.test(f))
@@ -67,7 +70,7 @@ describe('SidePanel module boundary', () => {
 
   it('outside the facade and its owners, no source module imports an owner', () => {
     const owners = new Set(OWNERS.map(f => f.replace(/\.tsx?$/, '')))
-    const family = new Set([FACADE, ...OWNERS].map(f => `src/pages/chat/${f}`))
+    const family = new Set([FACADE, LAZY_FACADE, ...OWNERS].map(f => `src/pages/chat/${f}`))
     const offenders: string[] = []
     for (const root of ROOTS) {
       for (const rel of sourceFiles(root)) {

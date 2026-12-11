@@ -20,6 +20,7 @@ import {
   GUIDE_CAUTION_IDS,
   GUIDE_DENY_IDS,
   OPENER_FACT_PREDICATES,
+  serializeGuideIndex,
   serializeGuidePlans,
   collectKeyMap,
   collectObjectList,
@@ -1068,6 +1069,7 @@ describe('ui.show guide plans', () => {
   it('the committed browser module carries exactly the committed plans', () => {
     const file = path.join(__dirname, 'guidePlans.gen.ts')
     expect(fs.readFileSync(file, 'utf-8')).toBe(serializeGuidePlans(committed))
+    expect(fs.readFileSync(path.join(__dirname, 'guideIndex.gen.ts'), 'utf-8')).toBe(serializeGuideIndex(committed))
   })
 })
 

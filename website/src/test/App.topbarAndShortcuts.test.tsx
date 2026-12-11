@@ -254,18 +254,23 @@ describe('Show search in the top bar setting', () => {
     }
   })
 
-  it('still opens Search everywhere from the shortcut when the trigger is hidden', () => {
+  it('still opens Search everywhere from the shortcut when the trigger is hidden', async () => {
+    // Command Bar off: the palette loads on the first open, after the setting is read.
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { command_bar_enabled: false } } as never)
     localStorage.setItem('mc-topbar-search', '0')
     try {
       renderWithProviders(<App />, { route: '/chat' })
       act(() => { fireEvent.keyDown(window, { key: 'k', ctrlKey: true }) })
-      expect(screen.getByRole('dialog', { name: 'Search everywhere' })).toBeInTheDocument()
+      // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+      expect(await screen.findByRole('dialog', { name: 'Search everywhere' }, { timeout: 5000 })).toBeInTheDocument()
     } finally {
       localStorage.removeItem('mc-topbar-search')
     }
   })
 
-  it('keeps the trigger while keyboard shortcuts are off, since nothing else opens search', () => {
+  it('keeps the trigger while keyboard shortcuts are off, since nothing else opens search', async () => {
+    // Command Bar off: the palette loads on the first open, after the setting is read.
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { command_bar_enabled: false } } as never)
     localStorage.setItem('mc-topbar-search', '0')
     localStorage.setItem('mc-keyboard-shortcuts', '0')
     try {
@@ -274,7 +279,8 @@ describe('Show search in the top bar setting', () => {
       expect(trigger.parentElement!.parentElement).toHaveAttribute('data-topbar-overlay')
       expect(document.querySelector('header.topbar')).not.toHaveClass('topbar-no-search')
       fireEvent.click(trigger)
-      expect(screen.getByRole('dialog', { name: 'Search everywhere' })).toBeInTheDocument()
+      // Waits across QuickSearchSurface's lazyRetry import of CommandPalette.
+      expect(await screen.findByRole('dialog', { name: 'Search everywhere' }, { timeout: 5000 })).toBeInTheDocument()
     } finally {
       localStorage.removeItem('mc-keyboard-shortcuts')
       localStorage.removeItem('mc-topbar-search')

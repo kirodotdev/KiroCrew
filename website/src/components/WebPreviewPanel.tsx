@@ -8,7 +8,7 @@ import {
 import ErrorNotice from './ErrorNotice'
 import { safeSetItem } from '../utils/safeStorage'
 import { Btn } from './ui'
-import { SettingRef } from './settingRef/SettingRef'
+import { SettingRef } from './settingRef/LazySettingRef'
 import { api } from '../api/client'
 import { isScreenSnipSupported } from '../hooks/useScreenSnip'
 import { useIsMobile } from '../hooks/useIsMobile'
