@@ -11,6 +11,7 @@ import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '.
 import SidePanelLayout from '../components/SidePanelLayout'
 import CrewAvatar, { seededTraits } from '../components/CrewAvatar'
 import { useLocation } from 'react-router-dom'
+import { useState } from 'react'
 
 /** Copy lives in the page's ⋯ menu. */
 async function openCopy() {
@@ -1105,6 +1106,51 @@ describe('a store switch keeps the tab on screen', () => {
     rerender(<MemoryTab refreshTrigger={0} selectedStore={OTHER_STORE} focus="failures" />)
     await screen.findByRole('tablist', { name: 'Memory for writer' })
     expect(shownTab()).toBe('Failures')
+  })
+
+  /** The Settings route's wiring: the store and the lesson live in the URL, and a link can change either. */
+  function Routed({ focus: startFocus, start }: { focus: string | null; start: string }) {
+    const [store, setStore] = useState(start)
+    const [focus, setFocus] = useState(startFocus)
+    const [lesson, setLesson] = useState<string | null>(null)
+    return <>
+      <button onClick={() => setStore('')}>follow a Global link</button>
+      <button onClick={() => setLesson('lesson.other')}>follow a lesson link</button>
+      {/* The settings search: another store and another focus in one navigation. */}
+      <button onClick={() => { setStore(''); setFocus('settings') }}>follow a Settings link</button>
+      <MemoryTab refreshTrigger={0} selectedStore={store} onStoreNavigate={setStore} focus={focus} focusLessonKey={lesson} />
+    </>
+  }
+
+  it('keeps the tab through its own pick on the routed page, and lets a link to another store open the link\'s tab', async () => {
+    renderWithProviders(<Routed focus="failures" start={MEMBER_STORE} />)
+    await screen.findByRole('tablist', { name: 'Memory for reviewer' })
+    expect(shownTab()).toBe('Failures')
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    await chooseWriter()
+    await screen.findByRole('tablist', { name: 'Memory for writer' })
+    expect(shownTab()).toBe('Recovery')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'follow a Global link' })) })
+    await screen.findByRole('tablist', { name: 'Memory for Global memory' })
+    expect(shownTab()).toBe('Failures')
+  })
+
+  it('opens Global memory on Settings when one link changes the store and the focus together', async () => {
+    renderWithProviders(<Routed focus={null} start={MEMBER_STORE} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'follow a Settings link' })) })
+    await screen.findByRole('tablist', { name: 'Memory for Global memory' })
+    expect(shownTab()).toBe('Settings')
+  })
+
+  it('lets a lesson link on the same store and focus open Memories again', async () => {
+    renderWithProviders(<Routed focus="lessons" start={MEMBER_STORE} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    expect(shownTab()).toBe('Recovery')
+    fireEvent.click(screen.getByRole('button', { name: 'follow a lesson link' }))
+    await waitFor(() => expect(shownTab()).toBe('Memories'))
   })
 
   it('still drops an unsaved draft on a confirmed switch, and holds tab and draft when the person keeps editing', async () => {

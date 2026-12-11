@@ -248,10 +248,19 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   }, [dirty])
   const [pendingStore, setPendingStore] = useState<string | null>(null)
   // The tab on screen, kept above the keyed panels so another store opens on it.
-  // Null until a tab shows; a new deep link resets it, so the link's tab wins.
+  // Null until a tab shows; any link that lands from outside resets it, so the
+  // link's tab wins: a new `focus`, a new lesson, or a store this page did not
+  // pick (its own pick sets `store` before the URL follows). The linked store is
+  // taken in this same render, so the outgoing store's frame never renders
+  // with the reset and reports its own tab back.
   const [keptTab, setKeptTab] = useState<MemoryPageTab | null>(null)
-  const [linkedFocus, setLinkedFocus] = useState(focus)
-  if (linkedFocus !== focus) { setLinkedFocus(focus); setKeptTab(null) }
+  const [linked, setLinked] = useState({ focus, focusLessonKey, selectedStore })
+  if (linked.focus !== focus || linked.focusLessonKey !== focusLessonKey || linked.selectedStore !== selectedStore) {
+    setLinked({ focus, focusLessonKey, selectedStore })
+    const linkedStore = selectedStore === undefined || selectedStore === linked.selectedStore ? store : selectedStore === 'default' ? '' : selectedStore
+    if (linked.focus !== focus || (focusLessonKey && focusLessonKey !== linked.focusLessonKey) || linkedStore !== store) setKeptTab(null)
+    if (linkedStore !== store) setStore(linkedStore)
+  }
   const selected = stores.data?.stores.find(s => s.name === store)
   // Content may already be cached while its catalog is still loading. Never
   // turn a private directory name into a member identity, or expose actions
