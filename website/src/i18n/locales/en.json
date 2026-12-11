@@ -1590,7 +1590,8 @@
       "used": "Used",
       "sketch": "Sketch",
       "sketch_desc": "Draw on a whiteboard, send it as an image",
-      "more_actions": "More actions"
+      "more_actions": "More actions",
+      "appSpotLabel": "{{app}} controls"
     },
     "chatPane": {
       "agent_list": "Agent list",

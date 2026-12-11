@@ -594,6 +594,12 @@ that chat's ``chat_done``.
 Level 85 makes the dashboard's ``deriveFollowUpOptions(...).followUpNotes`` offer exactly
 the note chip ``note_offer_is_current`` takes, so an app that draws its own chip bar from it
 is not refused with ``option_action_stale``; the backend gains nothing at that level.
+
+Level 86 adds ``useComposerSpots`` to the dashboard SDK: a startup component (``ui.startup``)
+gets its own box just right of the main chat page's docked composer's send button, with the
+session that composer shows, whether its draft is empty and whether its send slot offers a
+send. At most two apps get a box, first come, first served. The host clips each box and
+names it with the app's name. It adds no permission, route or backend SDK name: the hook cannot send, change the draft or read it.
 """
 
-APP_SDK_LEVEL = 85
+APP_SDK_LEVEL = 86

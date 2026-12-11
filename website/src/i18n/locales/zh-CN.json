@@ -3094,7 +3094,8 @@
       "composer_action_footer_host": "{{productName}} 检查了草稿。{{app}} 仍然看不到它。",
       "composer_action_needs_empty": "{{app}} 只能插入到空消息中。请先清空草稿。",
       "composer_action_would_resolve": "{{app}} 的文本以 /、! 或 @ 开头，或包含 $skill、文件或图片，因此会被执行而不是作为文本发送。没有插入。",
-      "composer_action_footer": "{{app}} 看不到你的草稿。它的文字按原样插入，是否发送由你决定。"
+      "composer_action_footer": "{{app}} 看不到你的草稿。它的文字按原样插入，是否发送由你决定。",
+      "appSpotLabel": "{{app}} 控件"
     },
     "chatPane": {
       "agent_list": "代理列表",

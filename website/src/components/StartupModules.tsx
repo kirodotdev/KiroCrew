@@ -13,6 +13,9 @@
  * fresh relative module graph, even when the other parts are unchanged. Older
  * gateways omit the digest; their rows keep the legacy entry URL.
  *
+ * Each mount is the caller `useComposerSpots` answers for (`ComposerSpotCallerContext`):
+ * an app's box beside send exists only for its startup component.
+ *
  * Nothing mounts on a `?safe=1` load or inside an embedded instance pane.
  */
 import { useRef, useState } from 'react'
@@ -22,7 +25,9 @@ import { useInstalledAppsWhen } from '../hooks/panelTabRegistry'
 import { i18nT } from '../i18n/t'
 import { isSafeReload } from '../lib/safeReload'
 import { isEmbeddedPane } from '../lib/embedded'
+import { ComposerSpotCallerContext } from '../app-sdk/composerSpots'
 import AppHost, { type AppHostProps } from './AppHost'
+import { appDisplayName } from './appstore/appManifest'
 import ErrorNotice from './ErrorNotice'
 import { useGuardedLeave } from './NavigationLeaveGuard'
 import { Btn } from './ui'
@@ -57,16 +62,20 @@ export default function StartupModules() {
         .filter(app => app.enabled !== false && !app.unavailable
           && app.startup?.state === 'admitted' && app.startup.entry)
         .map(app => (
-          <AppHost
+          <ComposerSpotCallerContext.Provider
             key={`${app.name}@${app.version}:${app.startup!.entry}:${app.startup!.digest}`}
-            app={app as AppHostProps['app']}
-            entry={app.startup!.digest
-              ? `startup:${app.startup!.digest}/${app.startup!.entry}`
-              : app.startup!.entry}
-            sessionKey="dashboard:ui"
-            onFailure={logFailure(app.name)}
-            suppressReload
-          />
+            value={{ name: app.name, displayName: appDisplayName(app) }}
+          >
+            <AppHost
+              app={app as AppHostProps['app']}
+              entry={app.startup!.digest
+                ? `startup:${app.startup!.digest}/${app.startup!.entry}`
+                : app.startup!.entry}
+              sessionKey="dashboard:ui"
+              onFailure={logFailure(app.name)}
+              suppressReload
+            />
+          </ComposerSpotCallerContext.Provider>
         ))}
       {(loadError != null || failedApps.size > 0) && (
         <div
