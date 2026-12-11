@@ -238,6 +238,8 @@ def test_shortcut_is_optional_and_must_be_an_action_id() -> None:
         "source": "https://example.com/x",
     }
     assert "shortcut" not in (_clean(base) or {"shortcut": 1})
-    assert (_clean({**base, "shortcut": "toggle-terminal"}) or {}).get("shortcut") == "toggle-terminal"
+    assert (_clean({**base, "shortcut": "toggle-terminal"}) or {}).get(
+        "shortcut"
+    ) == "toggle-terminal"
     for bad in ("", "Ctrl+K", 5, ["a"], "x" * 65):
         assert _clean({**base, "shortcut": bad}) is None
