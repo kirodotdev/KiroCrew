@@ -6,7 +6,7 @@ created: 2026-12-08
 last-audited: 2026-12-09
 audited-at: 41fc0c77648
 doc-pr: 49321
-implementation-prs: []
+implementation-prs: [51114]
 tracking-issues: [49320]
 supersedes: []
 superseded-by: []
@@ -88,8 +88,9 @@ For a spec that grants no loader itself and whose engine loader survives,
    picked it (section 8, answer 2);
 2. `kirocrew-core::mcp_server_wait` (`_MCP_LOADING` in `agent_sdk/tool_search.py`)
    when mounted, as today;
-3. every tool of a granted Connection server (`serves_connection` in
-   `connections/crew_oauth_proxy.py`), until Connection tools called through the
+3. every tool of a granted Connection server (at the handshake the projection's own
+   test, `crew_connection_slug` in `acp/kas_env_launch.py`; a bridge is registered
+   only later, per session), until Connection tools called through the
    loader stop being refused (#40609, section 8, answer 1). That line then goes, in
    its own PR.
 
@@ -117,7 +118,7 @@ refusal and process sharing read it from the wire (`_tool_search_wire`), and the
 |---|---|---|
 | handshake, `_handshake_client_capabilities` (`acp/runtime_spawn_launch.py`) and `kas_client_meta_settings` (`agent_sdk/tool_search.py`) | loaderless: everything pinned, `enabled: false` | loader survives: the branch above and `enabled: true`; else unchanged |
 | session refusal, `_refuse_if_loader_unreachable` (`acp/runtime_session_setup.py`) | refuses a spec with no `tool_search` | on KAS refuses only a spec whose loader does not survive |
-| process sharing, `agent_pins_tool_surface` (`acp/chat_runtime_sharing.py`) | keys a spec with no `tool_search` | on KAS keys only a spec whose loader does not survive |
+| process sharing, `agent_pins_tool_surface` (`acp/chat_runtime_sharing.py`) | keys a spec with no `tool_search` | unchanged (section 10) |
 | projection, `_project_tools` (`acp/kas_agents.py`) | - | unchanged |
 | cloud workspace, the loader re-append in `acp/runtime_remote_workspace.py` | authored grant | unchanged |
 | app servers, the app-server branch of `acp/default_crew_servers.py` | authored grant | **unchanged**: it mounts app servers only for a spec that grants the loader itself |
@@ -444,3 +445,28 @@ One PR against main: the predicate, the handshake branches (default and custom
 agent) with `enabled`, the refusal and sharing call sites, the sub-agent rule, the
 version gate, the capability-deny check of 3.B, unit tests for each, and the engine
 test of section 4. A `git revert` undoes it; nothing persisted changes.
+
+## 10. What the build changed in this design
+
+Found while building the implementation PR (#51114), on `origin/main` `ec7179bc7383`:
+
+- **Version gate.** The gate reads the engine's own version, the one the harness
+  places before the spawn (`bundle_engine_version` on the bundle route, the relay
+  extract's `relay_engine_version`), not the kiro-cli version. The floor is 0.66.104:
+  the oldest engine whose filter was run. Unknown or older keeps today's pinning.
+- **Engine test.** Minified names differ between engine builds, so the test now finds
+  each function by the bundle's own label and copies what it reads on demand. It
+  ran on 0.66.104 and 0.66.157 (the pin). The first run's spec listed `read`, which
+  grants the loader by its tag alone and hid the `@mcp-disclosure` union; a case
+  with no `read` and no `@builtin` was added, and passes on both. A 35-case table of
+  `excludedTools` entries, run through each engine's own filter, matches Crew's
+  predicate on every case (`[` is a literal to the engine).
+- **Process sharing** stays on the authored grant: `agent_pins_tool_surface` cannot
+  know which engine a founder process runs, so it cannot apply the gate. A spec that
+  names no loader keeps sharing only with its own agent's sessions, as today.
+- **Session refusal.** `neverDefer` is set at spawn from one spec, so a session that
+  keeps the engine loader is admitted only when its own picks and the tools of each
+  Connection its projection bridged are on that list, the operator set no list, and
+  no entry denies `mcp` by capability. Otherwise it gets a runtime of its own.
+- **3.B, capability denies.** Not run against the engine. The build takes the RFC's
+  fallback: a spec whose `permissions` deny `mcp` or `all` keeps today's pinning.
