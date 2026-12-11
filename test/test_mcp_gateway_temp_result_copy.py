@@ -451,6 +451,68 @@ class TestPathFallback:
         assert _run(line, temp_dir) == line
         assert list(elsewhere.iterdir()) == []
 
+    @pytest.fixture
+    def folders_refuse_open(self, temp_dir, _floor_monkeypatch):
+        """Opening a folder fails with EACCES, as ``os.open`` does on Windows."""
+        real_open = os.open
+
+        def fake_open(path, flags, *args, **kwargs):
+            if (
+                kwargs.get("dir_fd") is None
+                and Path(path).is_dir()
+                and temp_dir in Path(path).parents
+            ):
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        _floor_monkeypatch.setattr(copy.os, "open", fake_open)
+
+    def test_a_final_dot_is_never_part_of_the_name(self, home, temp_dir):
+        # Windows cannot hold ``a.md.`` (it opens ``a.md``); the dot stays text.
+        (temp_dir / "a.md.").write_text("dotted", encoding="utf-8")
+        (temp_dir / "a.md").write_text("plain", encoding="utf-8")
+        out = _run(_line(_text(f"saved to {temp_dir}/a.md.")), temp_dir)
+        (copied,) = _copies(home)
+        assert copied.read_text(encoding="utf-8") == "plain"
+        assert _content(out) == [_text(f"saved to {copied}.")]
+
+    def test_files_and_a_subfolder_leave_the_subfolder_out(
+        self, home, temp_dir, folders_refuse_open
+    ):
+        (temp_dir / "doc" / "sub").mkdir(parents=True)
+        (temp_dir / "doc" / "a.md").write_text("a", encoding="utf-8")
+        out = _content(_run(_line(_text(f"saved to {temp_dir}/doc")), temp_dir))
+        (copied,) = _copies(home)
+        assert [p.name for p in copied.iterdir()] == ["a.md"]
+        assert out == [
+            _text(f"saved to {copied}"),
+            _text(
+                "[Kiro Crew: copied the files of doc so you can read them. 1 entry that is "
+                "not a plain file (a subfolder or a link) was left out.]"
+            ),
+        ]
+
+    def test_only_subfolders_say_none_is_a_plain_file(self, home, temp_dir, folders_refuse_open):
+        (temp_dir / "doc" / "a").mkdir(parents=True)
+        (temp_dir / "doc" / "b").mkdir()
+        text = f"saved to {temp_dir}/doc"
+        first, note = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text)
+        assert "none of its 2 entries is a plain file" in note["text"]
+        assert _copies(home) == []
+
+    def test_a_linked_child_is_left_out(self, home, temp_dir, tmp_path, folders_refuse_open):
+        (tmp_path / "outside").mkdir()
+        (tmp_path / "outside.md").write_text("s", encoding="utf-8")
+        (temp_dir / "doc").mkdir()
+        (temp_dir / "doc" / "a.md").write_text("a", encoding="utf-8")
+        os.symlink(tmp_path / "outside", temp_dir / "doc" / "dirlink")
+        os.symlink(tmp_path / "outside.md", temp_dir / "doc" / "filelink.md")
+        out = _content(_run(_line(_text(f"saved to {temp_dir}/doc")), temp_dir))
+        (copied,) = _copies(home)
+        assert [p.name for p in copied.iterdir()] == ["a.md"]
+        assert "2 entries that are not plain files" in out[1]["text"]
+
     def test_the_copied_folder_cleanup(self, home):
         spill_dir = home / spill._SPILL_DIR_NAME
         old = spill_dir / "browser-copy-00000000-doc"
@@ -782,13 +844,96 @@ class TestOneCopyIsBounded:
             )
         ]
 
-    def test_a_uri_after_a_text_probe_of_the_same_path_keeps_the_note(self, home, temp_dir):
+    @pytest.mark.parametrize("named", ["notes_", "notes_."])
+    def test_a_refused_file_that_is_there_is_not_replaced_by_a_shorter_name(
+        self, home, temp_dir, named
+    ):
         self._sparse(temp_dir / "notes_", copy._MAX_FILE_BYTES + 1)
         (temp_dir / "notes").write_text("x", encoding="utf-8")
         link = {"type": "resource_link", "uri": (temp_dir / "notes_").as_uri()}
-        out = _content(_run(_line(_text(f"see {temp_dir}/notes_"), link), temp_dir))
+        text = f"see {temp_dir}/{named}"
+        out = _content(_run(_line(_text(text), link), temp_dir))
+        assert out == [_text(text), link, _text(_too_big_note("notes_"))]
+        assert _copies(home) == []
+
+    def test_a_trailing_mark_after_each_refusal_kind(self, home, temp_dir, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(copy, "_MAX_FOLDER_ENTRIES", 2)
+        self._sparse(temp_dir / "big.bin", copy._MAX_FILE_BYTES + 1)
+        (temp_dir / "dirs").mkdir()
+        (temp_dir / "dirs" / "sub").mkdir()
+        (temp_dir / "many").mkdir()
+        for name in ("a.md", "b.md", "c.md"):
+            (temp_dir / "many" / name).write_text("x", encoding="utf-8")
+        text = f"see {temp_dir}/big.bin. and {temp_dir}/dirs. and {temp_dir}/many."
+        first, *notes = _content(_run(_line(_text(text)), temp_dir))
         (copied,) = _copies(home)
-        assert out == [_text(f"see {copied}_"), link, _text(_too_big_note("notes_"))]
+        assert sorted(p.name for p in copied.iterdir()) == ["a.md", "b.md"]
+        assert first == _text(text.replace(f"{temp_dir}/many.", f"{copied}."))
+        assert notes == [
+            _text(
+                _too_big_note("big.bin") + "\n"
+                "[Kiro Crew: dirs stays in the server's temp folder, which file tools cannot "
+                "open: none of its 1 entry is a plain file, and only plain files are copied. "
+                "To read it, set TMPDIR, TMP and TEMP in this server's env to a folder outside "
+                "the data home, then call the tool again.]\n"
+                "[Kiro Crew: read only the first 2 entries of many, the most one copy reads. "
+                "1 more left out.]"
+            )
+        ]
+
+    @posix_only
+    def test_a_trailing_mark_after_a_link_keeps_the_text(self, home, temp_dir, tmp_path):
+        (tmp_path / "outside.md").write_text("s", encoding="utf-8")
+        os.symlink(tmp_path / "outside.md", temp_dir / "link.md")
+        (temp_dir / "link").write_text("not this one", encoding="utf-8")
+        line = _line(_text(f"see {temp_dir}/link.md."))
+        assert _run(line, temp_dir) == line
+        assert _copies(home) == []
+
+    def test_a_subfolder_two_levels_down_is_left_out(self, home, temp_dir):
+        (temp_dir / "doc" / "sub" / "inner").mkdir(parents=True)
+        (temp_dir / "doc" / "a.md").write_text("a", encoding="utf-8")
+        (temp_dir / "doc" / "sub" / "b.md").write_text("b", encoding="utf-8")
+        out = _content(_run(_line(_text(f"{temp_dir}/doc and {temp_dir}/doc/sub")), temp_dir))
+        doc, sub = sorted(_copies(home), key=lambda p: p.name.endswith("-sub"))
+        assert [p.name for p in doc.iterdir()] == ["a.md"]
+        assert [p.name for p in sub.iterdir()] == ["b.md"]
+        assert out[1]["text"].count("1 entry that is not a plain file") == 2
+
+    def test_a_long_run_of_marks_costs_a_few_tries(self, home, temp_dir, _floor_monkeypatch):
+        (temp_dir / "a.md").write_text("x", encoding="utf-8")
+        tried: list[tuple[str, ...]] = []
+        real_copy = copy._Copier._copy
+
+        def counting(self, parts):
+            tried.append(tuple(parts))
+            return real_copy(self, parts)
+
+        _floor_monkeypatch.setattr(copy._Copier, "_copy", counting)
+        out = _run(_line(_text(f"saved to {temp_dir}/a.md" + "." * 8000)), temp_dir)
+        (copied,) = _copies(home)
+        assert _content(out) == [_text(f"saved to {copied}" + "." * 8000)]
+        assert len(tried) <= 5
+
+    @posix_only
+    def test_a_stop_keeps_only_the_notes_of_the_name_that_is_there(
+        self, home, temp_dir, tmp_path, _floor_monkeypatch
+    ):
+        # A missing longer name that says something, then a link that is there
+        # and refused without a word: the missing name's note must not show.
+        (tmp_path / "outside.md").write_text("s", encoding="utf-8")
+        os.symlink(tmp_path / "outside.md", temp_dir / "x.md")
+        real_copy = copy._Copier._copy
+
+        def noisy(self, parts):
+            if parts[-1] == "x.md_":
+                self.notes.append("[stale]")
+                return None
+            return real_copy(self, parts)
+
+        _floor_monkeypatch.setattr(copy._Copier, "_copy", noisy)
+        line = _line(_text(f"see {temp_dir}/x.md_"))
+        assert _run(line, temp_dir) == line
 
     def test_a_refused_path_named_twice_gets_one_note(self, home, temp_dir):
         self._sparse(temp_dir / "big.bin", copy._MAX_FILE_BYTES + 1)

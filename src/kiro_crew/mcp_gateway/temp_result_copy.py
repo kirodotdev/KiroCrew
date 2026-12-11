@@ -347,6 +347,10 @@ class _Copier:
         self.notes.extend(notes)
         return copied
 
+    def exists(self, parts: list[str]) -> bool:
+        """Whether the named entry is there (a link counts), copied or not."""
+        return os.path.lexists(os.path.join(self.temp_dir, *parts))
+
     def _copy(self, parts: list[str]) -> Optional[str]:
         name = f"{self.prefix}{secrets.token_hex(4)}-{_safe_name(parts[-1])}"
         try:
@@ -382,9 +386,7 @@ class _Copier:
             )
             return None
         except OSError as exc:
-            if exc.errno == errno.ENOENT and not os.path.lexists(
-                os.path.join(self.temp_dir, *parts)
-            ):
+            if exc.errno == errno.ENOENT and not self.exists(parts):
                 return None  # the named file is gone: nothing to copy, nothing to say
             self.notes.append(
                 f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
@@ -420,7 +422,10 @@ class _Copier:
             return
 
         def open_child(child: str) -> int:
-            return os.open(_windows_path(self.temp_dir, [*parts, child]), _READ_FLAGS)
+            path = _windows_path(self.temp_dir, [*parts, child])
+            if os.path.isdir(path):  # Windows refuses to open a folder; left out, as on POSIX
+                raise _Refused("a subfolder")
+            return os.open(path, _READ_FLAGS)
 
         self._copy_folder(parts[-1], sorted(os.listdir(source)), open_child, dest, name)
 
@@ -526,17 +531,25 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
     def attempts(root: str, rest: str) -> list[tuple[str, str, bool]]:
         """``(candidate, name to copy, written as a URI)`` in the order they are tried.
 
-        The whole match first, then without a closing punctuation mark or a
-        ``:line`` suffix, so a real name that ends in one of those still wins.
+        The whole match first, then one closing punctuation mark shorter at a
+        time, then without a ``:line`` suffix, so a real name that ends in one
+        of those still wins. A spelling that is there stops the search.
         A %-escaped spelling (a ``file://`` URI in text) is also tried unescaped.
         """
         encoded = fold(root) in encoded_roots
+        # One closing mark at a time, so ``notes_.`` tries ``notes_`` before ``notes``.
+        # shortcut: only the last three marks step one at a time, then all of them
+        # go at once, so a run of marks costs a few tries, not one per mark.
         stripped = rest.rstrip(_TRAILING)
+        last = max(len(rest) - 4, len(stripped))
+        shorter = [rest[:end] for end in range(len(rest) - 1, last, -1)] + [stripped]
         out: list[tuple[str, str, bool]] = []
         for candidate in dict.fromkeys(
-            (rest, stripped, _LINE_SUFFIX.sub("", rest), _LINE_SUFFIX.sub("", stripped))
+            (rest, *shorter, _LINE_SUFFIX.sub("", rest), _LINE_SUFFIX.sub("", stripped))
         ):
-            if not candidate:
+            # Windows drops a final dot or space from a name, so ``a.md.`` would
+            # open ``a.md`` and keep the sentence's dot; the shorter try names it.
+            if not candidate or (_WINDOWS and candidate.endswith((".", " "))):
                 continue
             if not encoded:
                 out.append((candidate, candidate, False))
@@ -560,6 +573,11 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
             said = copier.notes[mark:]
             del copier.notes[mark:]
             if copied is None:
+                if copier.exists(parts):
+                    # It is there and was refused: no shorter name stands in for
+                    # it, and only its own notes say why.
+                    kept = said
+                    break
                 kept = said or kept
                 continue
             if as_uri:
