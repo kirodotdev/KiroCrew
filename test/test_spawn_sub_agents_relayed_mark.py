@@ -425,6 +425,16 @@ def test_reports_are_bounded_and_each_is_taken_once() -> None:
     assert spawn_call_receipts.take([keys[1]]) == set(), "a report was taken twice"
 
 
+def _drop_reports(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The drop reports the receipt store logged, without its prefix."""
+    prefix = "spawn_sub_agents receipts: "
+    return [
+        record.getMessage().removeprefix(prefix)
+        for record in caplog.records
+        if record.name == "kiro_crew.spawn_call_receipts" and record.getMessage().startswith(prefix)
+    ]
+
+
 def test_dropped_reports_are_counted_and_said_once_by_the_release_that_misses_one(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -435,12 +445,15 @@ def test_dropped_reports_are_counted_and_said_once_by_the_release_that_misses_on
         spawn_call_receipts.note_terminal("s", f"c{i}", text)
     with caplog.at_level("WARNING", logger="kiro_crew.spawn_call_receipts"):
         assert spawn_call_receipts.take([_key(texts[-1], "s")]) == {_key(texts[-1], "s")}
-        assert caplog.records == [], "a release that missed nothing reported a drop"
+        assert _drop_reports(caplog) == [], "a release that missed nothing reported a drop"
         assert spawn_call_receipts.take([_key(texts[0], "s")]) == set()
         assert spawn_call_receipts.take([_key(texts[1], "s")]) == set()
 
-    (record,) = caplog.records
-    assert "2 report(s) and 2 call record(s) dropped at the 1024 cap" in record.getMessage()
+    assert _drop_reports(caplog) == [
+        "2 report(s) and 2 call record(s) dropped at the 1024 cap since the last such "
+        "report; 1 reply(ies) this release asked about had no report, so their children's "
+        "completions are delivered"
+    ]
 
 
 def test_call_records_past_the_cap_do_not_report_a_reply_drop(
@@ -456,7 +469,7 @@ def test_call_records_past_the_cap_do_not_report_a_reply_drop(
     with caplog.at_level("WARNING", logger="kiro_crew.spawn_call_receipts"):
         assert spawn_call_receipts.take([_key("never noted", "s")]) == set()
 
-    assert caplog.records == []
+    assert _drop_reports(caplog) == []
 
 
 @pytest.mark.parametrize(
