@@ -264,3 +264,19 @@ def test_a_card_that_ends_unanswered_posts_nothing_more(monkeypatch: pytest.Monk
     parked = tool.browser("browser", {"op": "cdp", "args": _CDP})
     assert "not_allowed" in _drive(parked)
     assert posts == [("cdp", _CDP, "")]
+
+
+@pytest.mark.parametrize(
+    ("ending", "where"),
+    [("composer", "follows as the next user message"), ("queued", "once this turn ends")],
+)
+def test_a_reply_in_chat_runs_nothing_and_points_the_agent_at_the_message(
+    monkeypatch: pytest.MonkeyPatch, ending: str, where: str
+) -> None:
+    from kiro_crew.mcp_tools import browser as tool
+
+    posts = _shim(monkeypatch, [{"status": ending}])
+    parked = tool.browser("browser", {"op": "upload", "args": {"path": "/x/a.png"}})
+    text = _drive(parked)
+    assert posts == [("upload", {"path": "/x/a.png"}, "")]
+    assert "replied in chat" in text and where in text and "not_allowed" not in text
