@@ -78,11 +78,13 @@ _RUNNING_PREFIX = "Running: "
 
 #: The tool as each backend's wire title spells it when the call carries no
 #: ``_meta`` identity: KAS (``@<server>/<tool>``), claude-agent-acp
-#: (``mcp__<server>__<tool>``) and opencode (``<server>_<tool>``).
+#: (``mcp__<server>__<tool>``), pi (the same with the server's ``-`` written as
+#: ``_``) and opencode (``<server>_<tool>``).
 _WIRE_TITLES = frozenset(
     {
         f"@{SESSION_SEND_SERVER}/{SESSION_SEND_TOOL}",
         f"mcp__{SESSION_SEND_SERVER}__{SESSION_SEND_TOOL}",
+        f"mcp__{SESSION_SEND_SERVER.replace('-', '_')}__{SESSION_SEND_TOOL}",
         f"{SESSION_SEND_SERVER}_{SESSION_SEND_TOOL}",
     }
 )

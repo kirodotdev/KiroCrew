@@ -434,6 +434,7 @@ def test_receipts_share_the_directive_mechanism_but_not_its_records():
         "@kirocrew-dashboard/session_send",
         "Running: @kirocrew-dashboard/session_send",
         "mcp__kirocrew-dashboard__session_send",
+        "mcp__kirocrew_dashboard__session_send",
         "kirocrew-dashboard_session_send",
     ],
 )
