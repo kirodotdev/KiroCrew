@@ -739,9 +739,62 @@ class TestOneCopyIsBounded:
             assert len(out) == 1
         else:
             assert out[1] == _text(
-                "[Kiro Crew: copied the first 500 entries of doc, the most one copy reads. "
+                "[Kiro Crew: read only the first 500 entries of doc, the most one copy reads. "
                 "1 more left out.]"
             )
+
+    def test_a_folder_of_only_too_big_files_names_the_files(self, home, temp_dir):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        for name in ("a.bin", "b.bin"):
+            self._sparse(folder / name, copy._MAX_FILE_BYTES + 1)
+        text = f"saved to {folder}"
+        first, note = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text)
+        assert note == _text(
+            "[Kiro Crew: a.bin, b.bin stay in the server's temp folder, which file tools "
+            "cannot open: each is larger than 256 MiB, the most one copy takes. To read "
+            "them, set TMPDIR, TMP and TEMP in this server's env to a folder outside the "
+            "data home, then call the tool again.]"
+        )
+        assert _copies(home) == []
+
+    def test_a_folder_whose_read_entries_are_not_files_names_the_cap(
+        self, home, temp_dir, _floor_monkeypatch
+    ):
+        _floor_monkeypatch.setattr(copy, "_MAX_FOLDER_ENTRIES", 3)
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        for name in ("a", "b", "c"):
+            (folder / name).mkdir()
+        (folder / "z.md").write_text("x", encoding="utf-8")
+        text = f"saved to {folder}"
+        first, *notes = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text)
+        assert notes == [
+            _text(
+                "[Kiro Crew: read only the first 3 entries of doc, the most one copy reads. "
+                "1 more left out.]\n"
+                "[Kiro Crew: doc stays in the server's temp folder, which file tools cannot "
+                "open: none of its first 3 entries is a plain file, and only plain files are "
+                "copied. To read it, set TMPDIR, TMP and TEMP in this server's env to a folder "
+                "outside the data home, then call the tool again.]"
+            )
+        ]
+
+    def test_a_uri_after_a_text_probe_of_the_same_path_keeps_the_note(self, home, temp_dir):
+        self._sparse(temp_dir / "notes_", copy._MAX_FILE_BYTES + 1)
+        (temp_dir / "notes").write_text("x", encoding="utf-8")
+        link = {"type": "resource_link", "uri": (temp_dir / "notes_").as_uri()}
+        out = _content(_run(_line(_text(f"see {temp_dir}/notes_"), link), temp_dir))
+        (copied,) = _copies(home)
+        assert out == [_text(f"see {copied}_"), link, _text(_too_big_note("notes_"))]
+
+    def test_a_refused_path_named_twice_gets_one_note(self, home, temp_dir):
+        self._sparse(temp_dir / "big.bin", copy._MAX_FILE_BYTES + 1)
+        text = f"saved to {temp_dir}/big.bin, again {temp_dir}/big.bin"
+        out = _content(_run(_line(_text(text)), temp_dir))
+        assert out == [_text(text), _text(_too_big_note("big.bin"))]
 
 
 def test_two_chats_on_one_shared_backend_at_once(home, temp_dir):

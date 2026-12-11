@@ -330,14 +330,22 @@ class _Copier:
     def __init__(self, temp_dir: Path, server_name: str) -> None:
         self.temp_dir = temp_dir
         self.prefix = spill._sanitize_server_name(server_name) + COPY_TAG
-        self.done: dict[tuple[str, ...], Optional[str]] = {}
+        self.done: dict[tuple[str, ...], tuple[Optional[str], list[str]]] = {}
         self.notes: list[str] = []
 
     def copy(self, parts: list[str]) -> Optional[str]:
+        """The copy's path, or None. Its notes are added on every call, so a
+        path named again after a caller dropped them still says why;
+        ``copy_named_temp_files`` drops the repeats."""
         key = tuple(parts)
         if key not in self.done:
-            self.done[key] = self._copy(parts)
-        return self.done[key]
+            mark = len(self.notes)
+            copied = self._copy(parts)
+            self.done[key] = (copied, self.notes[mark:])
+            del self.notes[mark:]
+        copied, notes = self.done[key]
+        self.notes.extend(notes)
+        return copied
 
     def _copy(self, parts: list[str]) -> Optional[str]:
         name = f"{self.prefix}{secrets.token_hex(4)}-{_safe_name(parts[-1])}"
@@ -361,8 +369,9 @@ class _Copier:
                 "space, then call the tool again.]"
             )
             return None
-        except _TooBig:
-            self.notes.append(_too_big_note([parts[-1]]))
+        except _TooBig as exc:
+            # A folder names the files that are too big; a file names itself.
+            self.notes.append(_too_big_note(exc.args[0] if exc.args else [parts[-1]]))
             return None
         except _NothingToCopy as exc:
             self.notes.append(
@@ -426,6 +435,10 @@ class _Copier:
         first_error: Optional[OSError] = None
         copied = 0
         over_cap = max(0, len(names) - _MAX_FOLDER_ENTRIES)
+        cap_note = (
+            f"[Kiro Crew: read only the first {_MAX_FOLDER_ENTRIES} entries of {label}, the "
+            f"most one copy reads. {over_cap} more left out.]"
+        )
         try:
             used: set[str] = set()
             for index, child_name in enumerate(names[:_MAX_FOLDER_ENTRIES]):
@@ -460,14 +473,17 @@ class _Copier:
                 else:
                     copied += 1
             if not copied:
+                if over_cap:
+                    self.notes.append(cap_note)
                 if first_error is not None:
                     raise first_error
                 if no_room:
                     raise _NoRoom()
                 if too_big:
-                    raise _TooBig()
+                    raise _TooBig(too_big)
                 if left_out:
-                    raise _NothingToCopy(f"{left_out} entries" if left_out != 1 else "1 entry")
+                    count = f"{left_out} entries" if left_out != 1 else "1 entry"
+                    raise _NothingToCopy(f"first {count}" if over_cap else count)
         except BaseException:
             folder.close()
             dest.remove_tree(name)
@@ -499,10 +515,7 @@ class _Copier:
                 f"[Kiro Crew: copied the files of {label} so you can read them. {what} left out.]"
             )
         if over_cap:
-            self.notes.append(
-                f"[Kiro Crew: copied the first {_MAX_FOLDER_ENTRIES} entries of {label}, the most "
-                f"one copy reads. {over_cap} more left out.]"
-            )
+            self.notes.append(cap_note)
 
 
 def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
@@ -632,7 +645,7 @@ def copy_named_temp_files(line: bytes, temp_dir: Path, server_name: str) -> byte
         copier = _Copier(temp_dir, server_name)
         rewritten = [_rewrite_item(item, pattern, copier) for item in content]
         if copier.notes:
-            rewritten.append({"type": "text", "text": "\n".join(copier.notes)})
+            rewritten.append({"type": "text", "text": "\n".join(dict.fromkeys(copier.notes))})
         if rewritten == content:
             return line
         out = {**msg, "result": {**result, "content": rewritten}}
