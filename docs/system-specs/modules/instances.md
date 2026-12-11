@@ -1767,7 +1767,8 @@ without a shell). Its `CreateProcessW failed error:2` line is not used, because
 `error:2` also begins unrelated codes such as `error:225`. When that program is a refused
 `session-manager-plugin`, they name its file, the refusal, for an ownership
 refusal every file and folder the provenance check refuses on the way to it
-(each path terminal-escaped), and
+(each path terminal-escaped), every other copy the same walk refused with its
+reason, and
 the fix instead (`cloud.ssm.session_manager_plugin_unavailable_message`), and the
 proxy's own output is logged at warning level, not shown: it is the plugin's "not installed, run setup"
 line, and that setup reinstalls the refused file (`token_mint.with_proxy_output`).
