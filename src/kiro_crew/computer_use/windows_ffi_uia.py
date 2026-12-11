@@ -61,7 +61,7 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_ValuePatternId,
     UIA_ValueValuePropertyId,
     _libraries,
-    automation,
+    held_automation,
     logger,
     release,
     release_all,
@@ -511,13 +511,13 @@ def element_from_hwnd(hwnd: int) -> Any:
     than a fallback to the desktop root — a desktop-scoped element would walk
     every application's tree while looking like it worked.
     """
-    auto = automation()
     out = ctypes.c_void_p()
-    hr = int(
-        vcall(auto, "IUIAutomation", "ElementFromHandle")(
-            auto, ctypes.c_void_p(int(hwnd)), ctypes.byref(out)
+    with held_automation() as auto:
+        hr = int(
+            vcall(auto, "IUIAutomation", "ElementFromHandle")(
+                auto, ctypes.c_void_p(int(hwnd)), ctypes.byref(out)
+            )
         )
-    )
     if hr != S_OK or not out:
         raise ComputerUseUnsupported(
             f"could not resolve window 0x{int(hwnd):X} (0x{hr & 0xFFFFFFFF:08X})"
@@ -581,9 +581,9 @@ def create_cache_request(
     measured 4.4s against 0.75s cached for the identical 1294 nodes — and a
     mutating action walks the tree twice.
     """
-    auto = automation()
     out = ctypes.c_void_p()
-    hr = int(vcall(auto, "IUIAutomation", "CreateCacheRequest")(auto, ctypes.byref(out)))
+    with held_automation() as auto:
+        hr = int(vcall(auto, "IUIAutomation", "CreateCacheRequest")(auto, ctypes.byref(out)))
     if hr != S_OK or not out:
         raise ComputerUseUnsupported(f"CreateCacheRequest failed (0x{hr & 0xFFFFFFFF:08X})")
     # Every HRESULT here is checked, and a failure RAISES rather than returning a
