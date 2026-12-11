@@ -11298,8 +11298,10 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
   by the hook's own timeout, on its own two-worker pool
   (`hook_fire_timing.hook_audit_executor`), so appends stalled on a stuck
-  filesystem never hold the hop pool every hook's governance checks run on; a symlink, a FIFO or a second hard link at the name is
-  refused, so a person who points `audit.log` elsewhere with a symlink gets a warned
+  filesystem never hold the hop pool every hook's governance checks run on, nor
+  hold up the gateway's exit (the pool is left out of the exit join); a symlink, a
+  FIFO or a second hard link at the name is refused, so a person who points
+  `audit.log` elsewhere with a symlink gets a warned
   failed run there while kiro-cli still follows it. The same command in a Hooks-page hook, a user's
   `kiro_hooks` or any other slot still runs as a sandboxed hook, and kiro-cli,
   which runs the spec's hooks itself, is unchanged

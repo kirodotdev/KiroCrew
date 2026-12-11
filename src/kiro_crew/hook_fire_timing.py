@@ -65,14 +65,22 @@ _audit_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker thread
 _pool_lock = threading.Lock()
 
 
-def _lazy_pool(name: str, workers: int, prefix: str) -> ThreadPoolExecutor:
-    """Return the module global *name*, creating its pool on first use."""
+def _lazy_pool(
+    name: str, workers: int, prefix: str, *, join_at_exit: bool = True
+) -> ThreadPoolExecutor:
+    """Return the module global *name*, creating its pool on first use.
+
+    *join_at_exit* is :class:`EnqueueOnlyThreadPoolExecutor`'s: ``False`` for a pool
+    whose work may never return, so a stuck worker cannot hold up interpreter exit.
+    """
     pool: ThreadPoolExecutor | None = globals()[name]
     if pool is None:
         with _pool_lock:
             pool = globals()[name]
             if pool is None:
-                pool = EnqueueOnlyThreadPoolExecutor(max_workers=workers, thread_name_prefix=prefix)
+                pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=workers, thread_name_prefix=prefix, join_at_exit=join_at_exit
+                )
                 atexit.register(pool.shutdown, wait=False, cancel_futures=True)
                 globals()[name] = pool
     return pool
@@ -102,9 +110,11 @@ def hook_audit_executor() -> ThreadPoolExecutor:
 
     Threads are named ``mc-hookaudit``. Kept off :func:`hook_hop_executor` so an
     append stalled on a stuck filesystem never takes a worker the governance and
-    deny-list hops of other hooks need.
+    deny-list hops of other hooks need. Left out of the exit join, so a stuck
+    append cannot hold up the gateway's shutdown; an append still in flight then is
+    one audit line lost.
     """
-    return _lazy_pool("_audit_pool", _MAX_AUDIT_APPEND_WORKERS, "mc-hookaudit")
+    return _lazy_pool("_audit_pool", _MAX_AUDIT_APPEND_WORKERS, "mc-hookaudit", join_at_exit=False)
 
 
 def _gc_collections() -> list[int]:

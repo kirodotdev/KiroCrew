@@ -243,6 +243,13 @@ async def test_stalled_appends_leave_the_hook_hop_pool_free(tmp_path, monkeypatc
         release.set()
 
 
+def test_a_stuck_append_cannot_hold_up_the_gateways_exit() -> None:
+    from kiro_crew import hook_fire_timing
+
+    assert hook_fire_timing.hook_audit_executor()._join_at_exit is False
+    assert hook_fire_timing.hook_hop_executor()._join_at_exit is True
+
+
 @pytest.mark.asyncio
 async def test_the_same_command_as_a_persons_hook_still_runs_sandboxed(tmp_path, monkeypatch):
     from kiro_crew import sandbox
