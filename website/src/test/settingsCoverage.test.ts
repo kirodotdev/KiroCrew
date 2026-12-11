@@ -368,6 +368,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'add/edit form for one vault item (name, value, login fields, a website to add, note text, rotate-by date) ' +
       '— transient CRUD, not persistent knobs',
   },
+  'SecurityPanelApprovals.tsx': {
+    counts: { input: 1 },
+    reason: "the YOLO confirmation's Don't show again checkbox -- a one-off acknowledgement of the confirmation, not a persistent setting; the card's duration radiogroup carries the data-setting-label anchor",
+  },
   'SecurityPanelDeniedCommands.tsx': {
     counts: { Toggle: 4, Checkbox: 1, Input: 5 },
     reason:

@@ -708,7 +708,10 @@ window after expiry allows renewal instead of a fresh activation.
 
 The one non-expiring grant is `agent.dangerously_skip_permissions` in
 operator-owned config: a standing instruction, deliberately config-file-only with
-no dashboard toggle, re-established and re-audited on every startup. An
+no dashboard toggle to turn it on, re-established and re-audited on every startup.
+Settings > Security's YOLO card can end it (Turn off, `POST /api/chat/yolo-off`)
+until the next start, as a Normal pick in a chat does; its Turn on starts only the
+ad-hoc grant, for the duration saved on the same card. An
 enterprise policy can deny it via the `yolo_duration` scope's `permanent` member,
 which downgrades it to the ordinary ad-hoc duration.
 

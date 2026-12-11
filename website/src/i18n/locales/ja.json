@@ -17691,6 +17691,11 @@
           "unknown_registry": "このレジストリはアプリから削除されたため、信頼できません。"
         },
         "yolo_duration_load_failed": "保存済みの期間を読み込めませんでした。強調表示されている選択肢は保存値ではなくデフォルトです。",
+        "yolo_turn_on": "オンにする",
+        "yolo_turn_off": "オフにする",
+        "yolo_turn_off_keeps_modes": "各チャットはそれぞれの標準・読み取り・信頼を保ちます。",
+        "yolo_turn_on_failed": "自動承認をオンにできませんでした。",
+        "yolo_turn_off_failed": "自動承認をオフにできませんでした。",
         "tailnet_copy_failed": "コピーできませんでした。アドレスを選択して手動でコピーしてください。",
         "distribution_error_misconfigured_detail": "このホストの中央ポリシー宣言を解析できなかったため、上限は取得されていません。",
         "distribution_refresh_rejected_detail": "前回のポリシー更新はソースにより拒否されました。",

@@ -17691,6 +17691,11 @@
           "unknown_registry": "此注册表已从“应用”中移除，因此无法信任。"
         },
         "yolo_duration_load_failed": "无法加载已保存的时长。高亮的选项是默认值，而非已保存的值。",
+        "yolo_turn_on": "开启",
+        "yolo_turn_off": "关闭",
+        "yolo_turn_off_keeps_modes": "每个聊天保留各自的常规、读取或信任模式。",
+        "yolo_turn_on_failed": "无法开启自动批准。",
+        "yolo_turn_off_failed": "无法关闭自动批准。",
         "tailnet_copy_failed": "复制失败。请选中地址后手动复制。",
         "distribution_error_misconfigured_detail": "无法解析此主机上的中央策略声明，因此未获取任何上限。",
         "distribution_refresh_rejected_detail": "上一次策略刷新被来源拒绝。",
