@@ -831,10 +831,16 @@ def update_app(
                 error=f"app {name!r} is not a built-in record",
                 error_code="not_builtin_owned",
             )
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
+
         # An adopted record's agent tools are held to the wheel copy's
         # (``app_agent_tools._within_wheel_copy``), never to an approved set.
         adoption_held = _held_back_entries(approved_grants, grant_source(manifest))
         adoption_held.pop("agentTools", None)
+        # Its approval is read before every unattended task (``FlagGrant.refusal``), so
+        # the swap carries it held, as E9 does.
+        adoption_held.pop(UNATTENDED_GRANT_FAMILY, None)
         if widened_session_approval or any(adoption_held.values()):
             return AppResult(
                 ok=False,
