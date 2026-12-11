@@ -14,7 +14,9 @@ the dashboard does, as its owner:
    /api/chat/mode``, which the gateway audits as a mode change); workers it creates
    inherit it at ``session_create``;
 4. send the seed, then poll until the run is done, asks a person, or hits
-   ``--timeout`` / ``--budget``.
+   ``--timeout`` / ``--budget``. With ``--detach`` the CLI waits only until the
+   seed's turn has started, prints the chat and exits: the run is then the
+   gateway's, as a chat opened from the dashboard is, and nothing here stops it.
 
 Design: docs/request-for-change/rfc-builtin-eval.md §12. Nothing on the gateway
 side changes: every request is one the dashboard owner can already make.
@@ -63,6 +65,7 @@ STATUS_EXIT = {
     "no_gateway": EXIT_NO_GATEWAY,
     "incomplete": EXIT_INCOMPLETE,
     "interrupted": EXIT_INTERRUPTED,
+    "detached": EXIT_DONE,
 }
 
 #: The flags that only mean something with ``--headless``.
@@ -77,7 +80,11 @@ HEADLESS_ONLY = (
     "idle_grace",
     "keep_open",
     "continue_slot",
+    "detach",
 )
+#: The flags that only mean something while the CLI owns the run, so a
+#: ``--detach`` run refuses them: it hands the run to the gateway and exits.
+_OWNED_RUN_FLAGS = ("until_done", "idle_grace", "timeout", "budget", "keep_open", "continue_slot")
 #: What a ``--continue-slot`` key may hold: it goes into request paths.
 _SLOT_KEY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-")
 
@@ -89,6 +96,11 @@ DEFAULT_TIMEOUT_SECS = 6 * 3600.0
 #: How long a finished background agent's result can be held before it reaches its
 #: parent: ``subagent_parts.run_limits._RESET_TIMEOUT + _TEARDOWN_REPORT_GRACE``.
 _DELIVERY_GRACE_SECS = 60.0
+#: How long a ``--detach`` run waits for the agent's first output on its seed (a
+#: row, its answer still streaming, or live thinking, :func:`seed_turn_started`)
+#: before it gives up and closes the chat. It covers admission, the backend spawn
+#: and the wait on the agent's MCP servers, and the agent's first output after them.
+_DETACH_START_SECS = 180.0
 #: How long each sign-in request waits: as long as ``kirocrew token`` waits for the
 #: same mint, since a gateway that is up but busy can take 12-14 s to answer.
 _SIGN_IN_TIMEOUT_SECS = 20.0
@@ -132,6 +144,8 @@ class Options:
     keep_open: bool = False
     #: The open chat whose next turn this run sends, instead of opening one.
     continue_slot: str = ""
+    #: Return once the seed's turn has started and leave the run to the gateway.
+    detach: bool = False
 
 
 @dataclass
@@ -220,6 +234,21 @@ def options_from_args(args: argparse.Namespace) -> Options:
             "--continue-slot takes no --agent, --cwd, --model or --approval-mode: "
             "the chat keeps its own"
         )
+    detach = bool(getattr(args, "detach", False))
+    if detach:
+        # Supplied is what counts, a zero (`--timeout 0`) included: each of these
+        # parses to None, False or "" when it was not given. Compared by identity,
+        # since `0.0 == False` would read a supplied zero as absent.
+        def supplied(value: Any) -> bool:
+            return value is not None and value is not False and value != ""
+
+        owned = next((f for f in _OWNED_RUN_FLAGS if supplied(getattr(args, f, None))), "")
+        if owned:
+            # A detached run is the gateway's: no CLI is left to enforce a cap,
+            # wait for done or close the chats, so a flag that promises one is refused.
+            raise UsageError(
+                f"--detach takes no --{owned.replace('_', '-')}: the run is not watched"
+            )
     return Options(
         message=message,
         mode=mode,
@@ -234,6 +263,7 @@ def options_from_args(args: argparse.Namespace) -> Options:
         json=bool(args.json),
         keep_open=bool(getattr(args, "keep_open", False)),
         continue_slot=continue_slot,
+        detach=detach,
     )
 
 
@@ -494,6 +524,40 @@ def last_agent_turn(messages: list[dict[str, Any]]) -> tuple[str, str]:
         if files_row is not None and role in TURN_ROW_ROLES:
             break  # a later turn (a tool row, no opener) ended quietly on it
     return ("assistant", "") if files_row is not None else ("", "")
+
+
+#: The rows only an agent that ran writes for its turn: its answer, the slot read's
+#: ``streaming`` row of that answer while it is still being written, its tool steps,
+#: and the asks its event stream raises for a person (a ``permission`` row before a
+#: tool step, an ``elicitation`` row for an MCP server's question), either of which
+#: can be the stream's first event.
+_AGENT_RAN_ROLES = frozenset(
+    {"assistant", "streaming", "tool", "tool_call", "tool_result", "permission", "elicitation"}
+)
+
+
+def seed_turn_started(detail: dict[str, Any]) -> bool:
+    """Whether one slot read shows the agent running the newest user row's turn.
+
+    The evidence is the agent's own output: a row in :data:`_AGENT_RAN_ROLES` after
+    the newest user row (a ``streaming`` row only with text), or the live
+    ``thinking`` the read carries while a turn task streams it. ``running`` and
+    ``activity`` are not evidence: the slot reads
+    as running (``activity`` as ``admission`` or ``turn``) from the moment the
+    gateway accepts the turn, through the backend spawn, its handshake and the MCP
+    readiness wait, and a turn that fails there writes its error row only later.
+    """
+    if detail.get("thinking"):
+        return True
+    for msg in reversed(detail.get("messages") or []):
+        role = _turn_role(msg)
+        if role == "user":
+            return False
+        if role == "streaming" and not msg.get("content"):
+            continue
+        if role in _AGENT_RAN_ROLES:
+            return True
+    return False
 
 
 def newest_user_text(messages: list[dict[str, Any]]) -> str:
@@ -778,7 +842,8 @@ def run(
     poll = POLL_SECS if poll_secs is None else poll_secs
     res = Result(mode=opts.mode, approval_mode=opts.approval_mode or "none", cwd=opts.cwd)
     t0 = clock()
-    if getattr(getattr(cfg, "work_ledger", None), "remote_dispatch", False) is True:
+    remote = getattr(getattr(cfg, "work_ledger", None), "remote_dispatch", False) is True
+    if remote and not opts.detach:
         # A worker placed on a remote crew is reachable only through the conductor's
         # own session tools, so this CLI could not stop it on timeout or budget.
         # shortcut: refused while `work_ledger.remote_dispatch` is on (read once, at
@@ -964,7 +1029,48 @@ def _seed_and_poll(
             "run_id": res.run_id,
         },
     )
+    if opts.detach:
+        return _detach(client, res, run_slots, t0, clock, sleep, poll)
     return _poll(opts, client, res, run_slots, t0, clock, sleep, poll, since, settled)
+
+
+def _detach(
+    client: GatewayClient,
+    res: Result,
+    run_slots: set[str],
+    t0: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    poll: float,
+) -> Result:
+    """Hand the started run to the gateway and return without owning it.
+
+    The seed's turn must be seen starting first (:func:`seed_turn_started`: the
+    agent wrote a row for it or is streaming its thinking), so a refused seed is
+    reported once its chat is idle, as is one that fails before the agent runs
+    (backend spawn, sign-in, MCP readiness). Its chat is stopped and closed while
+    this run still owns it. Once the turn has started nothing here stops or closes
+    anything: the chat runs on the gateway as one opened from the dashboard does,
+    its own loops and wakes keep it going, and the person stops it from the dashboard.
+    """
+    while True:
+        sleep(poll)
+        res.wall_s = clock() - t0
+        # One read: its rows and its thinking are the same moment, so a turn that
+        # is refused between two reads cannot pass as started.
+        detail = client.call("GET", f"/api/chat/slots/{res.slot}") or {}
+        role, text = last_agent_turn(detail.get("messages") or [])
+        if seed_turn_started(detail):
+            res.status = "detached"
+            res.started = True
+            return res
+        if not turn_busy(detail) and role in ("error", "system") and text:
+            # Once the same slot read is idle, the gateway refused or failed the seed.
+            res.error = text[:300]
+            return _stop(client, run_slots, res, classify_failure(text))
+        if res.wall_s >= _DETACH_START_SECS:
+            res.error = f"the seed's turn did not start within {int(_DETACH_START_SECS)} s"
+            return _stop(client, run_slots, res, "error")
 
 
 def _poll(
