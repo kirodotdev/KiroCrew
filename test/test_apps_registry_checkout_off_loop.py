@@ -105,7 +105,9 @@ async def test_update_in_place_probes_dest_off_loop(monkeypatch, tmp_path):
 
     assert await registry._git_clone_or_pull(_URL, "main", dest, []) is None
 
-    assert any("pull" in argv for argv in git.spawned)
+    # An update re-clones at the checked URL instead of pulling in place.
+    assert any("clone" in argv for argv in git.spawned)
+    assert not any("pull" in argv for argv in git.spawned)
     assert len([m for m, _ in threads if m == "is_dir"]) >= 6  # 3 probes, 2 stats each
     assert [m for m, on_loop in threads if on_loop] == []
 

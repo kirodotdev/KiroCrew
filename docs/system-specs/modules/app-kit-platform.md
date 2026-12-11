@@ -7414,7 +7414,7 @@ change lands in its owner.
 | `registry_pipeline/install_rollback.py` | Putting a refused checkout back: the rejected-checkout rollback (`_unpoison_rejected_checkout`), the layout snapshot taken before `onInstall` (`_desktop_layout_present`), and the post-script removal or set-aside of the layout files the script created (`_roll_back_post_script_refusal`) |
 | `registry_pipeline/install_clone.py` | Clone and build under the per-app lock: clone or pull, the identity, admission and downgrade gates before the build (`_refuse_identity_mismatch`, `_downgrade_refusal`), the facade's build step, the restore of a same-origin previous checkout when the build fails, the verb-named refusal lines (`_refusal_line`), and the report of the move-asides the install's exits leave retained (`_report_retained_stale_checkouts`) |
 | `registry_pipeline/install.py` | The install transaction: every gate before repository bytes run, the clone and build through `install_clone`, the sandboxed `setup.onInstall` run, the checks after the build and after the script, registration, provenance, and the single restore-and-report `finally` |
-| `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether `git` resolves on the `PATH` every registry git spawn inherits (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
+| `registry_git_preflight.py` | Outside the pipeline order, importing nothing from it: whether the trusted git resolver every registry git spawn uses finds a git (`git_unavailable_refusal`, code `git_unavailable`). `install.py` asks it once the row's clone URL is known, before the trust gate, and the registry branch of the update route asks it before it stops the backend |
 
 Imports only point down this order: `subprocess_env`, `git_targets`, `gh_credential`, `caches`,
 `sources`, `recovery`, `clone_metadata`, `checkout`, `store_art`, `indexes`, `manifests`, `catalog`,
@@ -10931,14 +10931,14 @@ for the gateway host's OS (`downloadUrl`), before anything changes: the install
 before its trust gate, the update before it stops the backend, so the app keeps
 running. The App Store detail page shows that refusal as its own notice
 (`GitMissingNotice`, wired by `AppDetailPageGitMissingNotice`), with the download
-link and a Retry that runs the same install or update again. On Windows the
-gateway's `PATH` predates a git installed after it started, so `git_on_path` also
-asks `trusted_git_bin` (Git for Windows' fixed install folders) and puts a hit at
-the front of the process `PATH`, which is what lets that Retry, and the git spawns
-after it, find it. That `PATH` change is deliberate and process-wide: every child
-the gateway spawns afterwards inherits it. A git outside those folders (a per-user
-install, or one on another drive) is found only once the gateway restarts with
-the new `PATH`. Pin-follow is deferred to the first release that bumps a pin.
+link and a Retry that runs the same install or update again. `git_on_path` asks
+`trusted_git_bin`, the resolver every registry git spawn uses (fixed system
+folders, and Git for Windows' install folders on Windows), not `PATH`, so the
+preflight never passes on a git the spawn would refuse. A host whose only git
+is elsewhere (`/usr/local/bin`, Linuxbrew, a per-user install) gets the same
+`git_unavailable` code with a different sentence (`GIT_UNTRUSTED_ERROR`) that
+names the system folders git must live in, instead of saying git is missing.
+Pin-follow is deferred to the first release that bumps a pin.
 
 **An adopted former built-in renders its own bundle at its legacy route.** When the
 gateway's `/api/apps` row carries `adoption.state === 'adopted'` with a `legacyNav`

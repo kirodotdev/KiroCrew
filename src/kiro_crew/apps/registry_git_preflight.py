@@ -15,6 +15,7 @@ is not one the pipeline would run, so it does not count.
 
 from __future__ import annotations
 
+import shutil
 import sys
 from typing import Any
 
@@ -25,6 +26,12 @@ GIT_UNAVAILABLE_CODE = "git_unavailable"
 GIT_UNAVAILABLE_ERROR = (
     "Installing or updating an App Store app needs git, which is not installed "
     "on this machine. Install git and retry."
+)
+
+GIT_UNTRUSTED_ERROR = (
+    "Installing or updating an App Store app needs a git in a system folder "
+    "(such as /usr/bin, or Git for Windows in Program Files). The git on this "
+    "machine is somewhere else, so it is not used. Install git there and retry."
 )
 
 _GIT_DOWNLOAD_PAGE = "https://git-scm.com/downloads/"
@@ -70,6 +77,6 @@ def git_unavailable_refusal(name: str) -> dict[str, Any] | None:
         "ok": False,
         "name": name,
         "code": GIT_UNAVAILABLE_CODE,
-        "error": GIT_UNAVAILABLE_ERROR,
+        "error": GIT_UNTRUSTED_ERROR if shutil.which("git") else GIT_UNAVAILABLE_ERROR,
         "downloadUrl": git_download_url(),
     }

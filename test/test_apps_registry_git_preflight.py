@@ -98,6 +98,8 @@ def test_git_only_on_path_outside_the_trusted_directories_refuses(tmp_path, monk
     assert _preflight("git_on_path")() is False
     refusal = git_unavailable_refusal("demo")
     assert refusal is not None and refusal["code"] == GIT_UNAVAILABLE_CODE
+    assert refusal["error"] == _preflight("GIT_UNTRUSTED_ERROR")
+    assert "not installed" not in refusal["error"]
 
 
 def test_refusal_names_the_app_and_says_what_to_do(tmp_path, monkeypatch):
