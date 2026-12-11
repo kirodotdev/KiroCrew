@@ -4673,8 +4673,17 @@ stdout while no request waits. Design record:
   pending holds each frame of the kind that starts a turn, the start frame
   included, instead of handling it. When that reader returns, the held frames
   go back to the front of `_buffer` in arrival order, so the turn still starts
-  on its first frame and the hand-off stands. A request from the agent is held
-  in the same list, so a permission request keeps its place among the chunks
+  on its first frame and the hand-off stands. A reader that claims stdout
+  between turns with no hand-off pending (an effort or model write's
+  `session/set_config_option` wait) stops the idle reader, so it holds the
+  same way from the first frame that starts a turn: a turn the agent starts
+  while it reads goes back to `_buffer`, and the restarted idle reader hands it
+  off. Not inside a prompt, whose turn reads those frames as its own, nor in a
+  nested claim or a session's own start, nor in a wait that closes or replaces
+  the session (`session/close` and the session-start methods, as in a
+  fresh-conversation reset): between turns such a wait starts no hold of its
+  own and keeps its own handling (`_claiming_stdout`). A request from
+  the agent is held in the same list, so a permission request keeps its place among the chunks
   around it, and so is the autonomous `usage_update` that closes the turn, so
   the turn still ends on it; a response is never held. Every other frame gets that reader's own handling: a request wait
   still files a `usage_update` or `session_info_update` in
