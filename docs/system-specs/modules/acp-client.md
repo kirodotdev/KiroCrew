@@ -7368,8 +7368,11 @@ A dropped frame can be the reply to an awaited request -- a `session/new` or
 `session/load` reply lists every agent in `~/.kiro/agents` with its description
 and `welcomeMessage`, so an agent package with very large welcomeMessage text
 pushes it over the limit. The drain therefore keeps the line's first
-`_OVERSIZE_HEAD_BYTES` (never parsed as a frame), and when that head is a reply
-envelope (no `"method"`) whose numeric `id` is a pending awaited request, that
+`_OVERSIZE_HEAD_BYTES` and its last `_OVERSIZE_TAIL_BYTES` (neither parsed as a
+frame). The envelope `id` is read from the head or, for a result-first or
+error-first frame, from the line's closing `,"id":N}`: kiro-cli writes a reply
+as `{"jsonrpc":"2.0","result":{...},"id":N}`. When the frame is a reply envelope
+(no `"method"`) whose numeric `id` is a pending awaited request, that
 request fails at once with `AcpFrameTooLarge`, naming the frame's size and the
 limit. It is not `transient`, and the `session/new` and `session/load` arms tag it
 `session_start_failed`, so a self-driving caller counts it and backs off as it
@@ -7385,7 +7388,7 @@ structured `errorKind` reader) and `frame_is_unknown_session` (the ACP SDK's
 unknown-session answer, read for the `session_unknown` tag) live in the same module,
 which keeps `transport_errors.py` under the file-line cap. Without the `AcpFrameTooLarge` fast-fail the caller would instead time out much
 later under an unrelated name (a `session/new` timeout reads as slow MCP
-servers). A frame whose head names no
+servers). A frame whose head or tail names no
 pending request keeps the timeout path, and the warning still lists the ids in
 flight.
 
