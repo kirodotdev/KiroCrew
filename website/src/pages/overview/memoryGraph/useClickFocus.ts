@@ -14,7 +14,7 @@ import { connectedOf, keptIds, rowTitle, type ClickFocus } from './clickFocus'
 /** Titles read at once for a hub's unnamed neighbours: a 40-link hub sends no 40 reads together. */
 export const NAMING_LANES = 4
 
-export function useClickFocus({ openedId, dim, pick, rowOf, nameDot, focus, repaint }: {
+export function useClickFocus({ openedId, dim, pick, rowOf, nameDot, focus, repaint, grow }: {
   openedId: string | null
   /** A standing Select all: its memories keep their colour and the rest stays dim, card open or not. */
   pick: ReadonlySet<string> | null
@@ -26,6 +26,8 @@ export function useClickFocus({ openedId, dim, pick, rowOf, nameDot, focus, repa
   focus: React.MutableRefObject<ClickFocus | null>
   /** Draw the canvas again from `focus`. */
   repaint: () => void
+  /** Another memory opened, or its lines arrived after the open (true: they grow from it), or none is open now (false); called before that repaint. */
+  grow: (open: boolean) => void
 }): { rows: ConnectedRow[]; kept: ReadonlySet<string> | null; ids: readonly string[] } {
   // Bumped when a connected memory's title lands, so the list reads it.
   const [, setNamed] = useState(0)
@@ -36,17 +38,21 @@ export function useClickFocus({ openedId, dim, pick, rowOf, nameDot, focus, repa
   const connected = useMemo(() => (openedId ? connectedOf({ id: openedId, links }) : []), [openedId, linksKey])
   const kept = useMemo(() => (openedId ? keptIds(openedId, connected) : null), [openedId, connected])
   const painted = useRef(false)
+  const grownFor = useRef<string | null>(null)
   useEffect(() => {
     // A standing pick shapes the canvas. An opened memory lights its lines only when it and
     // every memory they reach are in the pick, so no bright line ends on a memory it dims.
     const lights = !!openedId && !!pick?.has(openedId) && connected.every(c => pick.has(c.id))
     focus.current = pick ? { id: lights ? openedId : '', connected: lights ? connected : [], kept: pick, dim: true, pick: true }
       : openedId && kept ? { id: openedId, connected, kept, dim } : null
+    // Lines read after the open grow then, instead of appearing whole.
+    const key = openedId ? `${openedId}:${connected.length > 0}` : null
+    if (grownFor.current !== key) { grownFor.current = key; grow(!!openedId) }
     // Nothing opened before or now: the canvas has nothing to change.
     if (!focus.current && !painted.current) return
     painted.current = !!focus.current
     repaint()
-  }, [openedId, connected, kept, dim, pick, focus, repaint])
+  }, [openedId, connected, kept, dim, pick, focus, repaint, grow])
   // Leaving the tab leaves nothing dimmed.
   useEffect(() => () => { focus.current = null }, [focus])
   // The memories of this open whose title read ended, whatever it brought: a failed or empty

@@ -520,4 +520,7 @@ decisions were made while building it, in
     neighbouring topics;
   - in the middle levels, links inside a topic only; close up, also a short
     link to a neighbouring topic, never a long one across the map.
+  - a clicked memory's own lines grow out of it to the memories they join, all
+    at once, on the curve and time the phone's sidebar opens with (owner
+    decision 2026-12-11); with reduced motion they are there at once.
 - **Later, in their own changes:** group-by, colour-by and density contours.
