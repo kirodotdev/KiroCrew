@@ -2,9 +2,12 @@
  * One memory opened from the Graph tab, over the graph: the same detail view
  * the Memories tab shows (MemoryRecordDetail: a side panel on a wide screen, a
  * sheet on a phone), with the same edit, forget and history actions. The graph
- * stays mounted behind it, so closing returns to the same zoom and place.
+ * stays mounted behind it, so closing returns to the same zoom and place. On a
+ * phone a tap first shows only a small card in the controls' box (GraphPeek),
+ * so the canvas and the memory's lines stay in sight; its Details opens the sheet.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
@@ -16,16 +19,18 @@ import Modal from '../../../components/Modal'
 import { fmtNumber } from '../../../i18n/format'
 import type { MemoryRecordRef } from '../../../types/memoryEditing'
 import { MEMORY_QUERY_PREFIXES, memoryQueryRetry, storeDisplayName, useMemoryStores } from '../MemoryStoreCard'
-import { MEMORY_RECORD_LABELS, errorText } from '../memoryRecordParts'
+import { MEMORY_RECORD_LABELS, errorText, memoryRecordBody } from '../memoryRecordParts'
 import { useMemoryRecordEdit, type MemoryEditSelection } from '../useMemoryRecordEdit'
+import { GraphPeek } from './GraphPeek'
 import { MemoryRecordActions, MemoryRecordDetail, memoryRecordTitle } from './MemoryRecordDetail'
 import { MORE_BELOW_MASK } from '../../../components/ModelEffortDropdown'
 import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
+import { useEscapeLayer } from '../../../hooks/useEscapeLayer'
 
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
 export const PANEL_PX = 360
 
-export function MemoryGraphDetail({ store, record, nodeRef, label, topic, related, focusOnOpen, phone, top, onClose, onEdited, onForgotten, onEditing }: {
+export function MemoryGraphDetail({ store, record, nodeRef, label, topic, related, focusOnOpen, phone, peekHost, onPeek, top, onClose, onEdited, onForgotten, onEditing }: {
   store: string
   /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
   record: MemoryRecordRef; nodeRef: string
@@ -38,6 +43,10 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
   /** Opened from another card's list: this card takes the focus once it shows, so the keyboard keeps its place. */
   focusOnOpen?: boolean
   phone: boolean
+  /** A phone's controls box above the canvas: the small card covers it until Details opens the sheet. None: the sheet at once. */
+  peekHost?: HTMLElement | null
+  /** Whether that small card covers the controls now. */
+  onPeek?: (shown: boolean) => void
   /** A wide screen's panel top, in px from the graph area's, when notices stand above it; else 12. */
   top?: number
   onClose: () => void
@@ -152,15 +161,30 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
     onEdit={onEdit} onForget={onForget}
     onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
     onProposal={(proposal, operation) => edit.takeProposal(row, proposal, operation)} />
-  if (phone) {
-    // One sheet from the tap to the record: its title, body and actions change in place,
-    // so the dialog never leaves and comes back when the record arrives.
-    if (waiting || row) {
-      content = <Modal open title={row ? memoryRecordTitle(t, row) : kindTitle} onClose={onClose}
-        footer={row ? <MemoryRecordActions row={row} onEdit={onEdit} onForget={onForget} /> : undefined}>
-        {row ? recordBody : <div data-testid="memory-graph-detail-pending" aria-busy="true">{waitingBody}</div>}
-      </Modal>
-    }
+  // One sheet from the tap to the record: its title, body and actions change in place,
+  // so the dialog never leaves and comes back when the record arrives.
+  const sheet = (close: () => void) => <Modal open title={row ? memoryRecordTitle(t, row) : kindTitle} onClose={close}
+    footer={row ? <MemoryRecordActions row={row} onEdit={onEdit} onForget={onForget} /> : undefined}>
+    {row ? recordBody : <div data-testid="memory-graph-detail-pending" aria-busy="true">{waitingBody}</div>}
+  </Modal>
+  // A phone's sheet opened from the small card; closing it goes back to that card. A memory
+  // pressed in the sheet's list opens in a sheet too: the person was reading the full detail.
+  const [expanded, setExpanded] = useState(!!focusOnOpen)
+  const peeking = phone && !!peekHost && (waiting || !!row)
+  // In the commit that shows or drops the card, so the controls are never hidden with nothing over them.
+  useLayoutEffect(() => { onPeek?.(peeking) }, [peeking, onPeek])
+  useLayoutEffect(() => () => onPeek?.(false), [onPeek])
+  // Escape on the sheet goes back to the card, before the graph's own layer ends the open.
+  useEscapeLayer(peeking && expanded, () => setExpanded(false))
+  if (peeking) {
+    // The card changes in place as the record arrives: the graph's label first, then its text. It
+    // stays mounted under the sheet, so the sheet's close gives the focus back to its Details.
+    const peek = createPortal(<GraphPeek title={row ? memoryRecordTitle(t, row) : kindTitle} topic={topic} text={row ? memoryRecordBody(row) : cutLabel}
+      waiting={waiting} onExpand={() => setExpanded(true)} onClose={onClose} />, peekHost)
+    content = <>{peek}{expanded && sheet(() => setExpanded(false))}</>
+  } else if (phone) {
+    // No controls' box to hold the card (the graph is not drawn): the sheet at once.
+    if (waiting || row) content = sheet(onClose)
   } else if (waiting) {
     content = <aside aria-label={kindTitle} aria-busy="true" className="w-full space-y-4 rounded-2xl border border-border bg-card p-5" data-testid="memory-graph-detail-pending">
       <div className="flex items-center justify-between gap-2"><h3 className="m-0 text-[15px] font-semibold text-text">{kindTitle}</h3>{closeButton}</div>

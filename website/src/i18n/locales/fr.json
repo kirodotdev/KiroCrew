@@ -21937,6 +21937,7 @@
     "graph_changed": "Le graphe a changé depuis que tu as tracé ce rectangle. Trace-le à nouveau.",
     "graph_selected": "{{formatted}} sélectionnés",
     "graph_found": "{{formatted}} trouvés",
+    "graph_details": "Détails",
     "show_in_memories": "Voir dans Mémoires",
     "filters_width": "Largeur des filtres",
     "select": "Sélectionner",
