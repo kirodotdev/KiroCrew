@@ -9,7 +9,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
 ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
-``_cancelled``, ``_compaction_terminal_seen``, ``_goose_active_run_id``,
+``_cancelled``, ``_compaction_terminal_seen``, ``_first_event_due_since``, ``_goose_active_run_id``,
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
 ``_kas_compact_turn``, ``_kas_subagent_roster``, ``_last_stop_reason``, ``_legacy_subagent_tool_ids``,
 ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
@@ -1121,6 +1121,7 @@ async def _run_turn(
                         _method, _params, before_write=prompt_gate
                     )
                 self._prompt_written = True
+                self._first_event_due_since = time.monotonic()
                 # getattr: a handle built with ``__new__`` has no count of its own yet.
                 self.prompts_written = getattr(self, "prompts_written", 0) + 1
             else:
@@ -1204,6 +1205,7 @@ async def _run_turn(
                 # co-tenant's fanned frame is not this turn starting, and a
                 # terminal the watchdog made up is not the backend answering.
                 _share_started = True
+                self._first_event_due_since = None
                 record_turn_started(
                     tenants=_share_tenants,
                     delay_secs=time.monotonic() - _sent_at,
@@ -1374,6 +1376,7 @@ async def _run_turn(
         if _mark is not None:
             _mark(self._session_id, False)
         self._agent_turn_reading = False
+        self._first_event_due_since = None
         if not self._turn_done.is_set():
             self._turn_done.set()
         # A cycle the agent began while this turn read is handed off now, on a host

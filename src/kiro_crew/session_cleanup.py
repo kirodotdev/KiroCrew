@@ -36,6 +36,7 @@ from kiro_crew.runtime_reconcile import build_reconciler
 from kiro_crew.session_background_hold import background_hold_secs, hold_expired_reason
 from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
+from kiro_crew.session_parts.provider_probes import _watchdog_handle_of
 from kiro_crew.session_rss_rebound import (
     RssFootprint,
     RssHold,
@@ -1087,18 +1088,22 @@ class SessionCleanup:
                 for key, session in self._owner._sessions.items():
                     if not session.semaphore.locked():
                         continue
-                    handle = getattr(session.provider, "_handle", None)
+                    handle = _watchdog_handle_of(session.provider)
                     if handle is None:
                         continue
                     parked_for = getattr(handle, "parked_for_secs", None)
                     if not callable(parked_for):
                         continue
                     parked = float(parked_for())
+                    since_attr = "parked_since"
+                    if parked <= self._deps.get_stuck_turn_report_secs():  # time the first event
+                        parked = float(getattr(handle, "first_event_wait_secs", lambda: 0.0)())
+                        since_attr = "first_event_due_since"
                     if parked <= self._deps.get_stuck_turn_report_secs():
                         continue
                     if getattr(handle, "awaiting_permission", False):
                         continue
-                    began = getattr(handle, "parked_since", None)
+                    began = getattr(handle, since_attr, None)
                     ident = float(began) if isinstance(began, (int, float)) else parked
                     live_parks[key] = ident
                     if self.state.stuck_reported.get(key) == ident:
@@ -1111,7 +1116,7 @@ class SessionCleanup:
             for key, parked in stuck:
                 self._deps.logger.warning(
                     "Turn on session %s has not been pulled for %.0fs — its "
-                    "consumer is parked, so the in-band watchdog cannot run",
+                    "consumer is parked or no first event came, so the in-band watchdog cannot run",
                     key,
                     parked,
                 )
