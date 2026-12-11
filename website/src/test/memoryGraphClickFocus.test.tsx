@@ -123,6 +123,15 @@ describe('the card\'s list of connected memories', () => {
     expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
   })
 
+  it('offers Select all in its header only when given, and a press calls it', () => {
+    const onSelectAll = vi.fn()
+    const { rerender } = render(<ConnectedMemories rows={[{ id: 'a', title: 'arrive early' }]} onPick={() => {}} />)
+    expect(screen.queryByRole('button', { name: 'Select all' })).toBeNull()
+    rerender(<ConnectedMemories rows={[{ id: 'a', title: 'arrive early' }]} onPick={() => {}} onSelectAll={onSelectAll} />)
+    fireEvent.click(within(screen.getByTestId('panel-section-header')).getByRole('button', { name: 'Select all' }))
+    expect(onSelectAll).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps each row a full tap target at a phone width', () => {
     render(<div style={{ width: 360 }}><ConnectedMemories rows={[{ id: 'a', title: 'a very long memory title '.repeat(8) }]} onPick={() => {}} /></div>)
     const button = screen.getByRole('button')
