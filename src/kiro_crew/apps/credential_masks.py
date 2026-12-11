@@ -901,6 +901,41 @@ def _remember_declaration(app: str, kind: DeclarationKind) -> None:
         record.unlink(missing_ok=True)
 
 
+def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> bool:
+    """Add the masks a restored bundle's record for *app* declares to *live_record*.
+
+    A restore calls this before it moves the app's data, so a credential the data holds is
+    masked on this host before it lands, the app's own ``app.json`` there or not. Tightening
+    only, like every record: the live record's entries stay and the bundle's are added after
+    them; a live record that does not read cleanly is left as it is, since it already
+    fences the whole data folder. A bundle record that does not read cleanly adds nothing
+    (the data then rides as any app data does). True when the record was written. Raises ``OSError`` when it
+    cannot be written, so the caller refuses before any data moves.
+    """
+    if not _APP_NAME_RE.fullmatch(app):
+        return False
+    incoming = _clean_declaration(bundle_record, app)
+    if not incoming:
+        return False
+    live, clean = _read_declaration(live_record, app)
+    if not clean:
+        # A record that does not read cleanly fences the app's whole data folder; a list
+        # written over it would narrow that fence, so it stays as it is.
+        logger.warning("app %s: kept its unreadable %s as it is", app, live_record)
+        return False
+    merged = list(dict.fromkeys((*live, *incoming)))
+    if merged == list(live):
+        return False
+    body = json.dumps({"name": app, MANIFEST_KEY: merged}, indent=2) + "\n"
+    try:
+        # A host that has never installed an app has no `apps/` yet.
+        live_record.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(live_record, body, restrict_to_owner=True)
+    finally:
+        _bump_generation()
+    return True
+
+
 def clear_cache() -> None:
     """Forget every parsed manifest and the shipped packages' listing (tests)."""
     global _builtin_listing

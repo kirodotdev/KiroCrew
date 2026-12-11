@@ -463,6 +463,18 @@ def component_trees(name: str) -> tuple[str, ...]:
     return COMPONENTS[name].trees
 
 
+def app_mask_record(tree: str) -> str:
+    """The credential-masks record beside the ``apps/<name>/data`` tree *tree*.
+
+    The name ``apps.credential_masks.record_path`` gives it, relative to the data home.
+    """
+    name = PurePosixPath(tree).parts[1]
+    # Function-local, so loading this module does not load the app package.
+    from kiro_crew.apps.credential_masks import RECORD_SUFFIX
+
+    return f"{APPS_DIR}/.{name}{RECORD_SUFFIX}"
+
+
 def app_data_trees(root: Path) -> tuple[str, ...]:
     """The ``apps/<name>/data`` trees under *root* (a data home or a bundle), sorted.
 

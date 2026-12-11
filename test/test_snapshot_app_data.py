@@ -304,6 +304,138 @@ def test_a_merge_onto_a_host_with_the_app_installed_gives_the_chat_back(tmp_path
     assert _creator(dst, _APP_CHAT) == _APP_IDENTITY
 
 
+_MASKS_RECORD = "apps/.tracker-credential-masks.json"
+
+
+def _members(bundle: Path) -> tuple[set[str], dict]:
+    with tarfile.open(bundle) as tf:
+        names = {"/".join(Path(m.name).parts[1:]) for m in tf.getmembers()}
+        manifest = json.loads(
+            tf.extractfile(next(m for m in tf.getmembers() if m.name.endswith("MANIFEST.json")))
+            .read()
+            .decode()
+        )
+    return names, manifest
+
+
+def test_a_redacted_copy_carries_no_app_data_and_does_not_declare_it(tmp_path, monkeypatch):
+    """An app keeps whatever it was given, so no copy leaving the host carries it."""
+    bundle = _source(tmp_path, monkeypatch)
+    work = tmp_path / "redact"
+    work.mkdir()
+
+    redacted, report = snap.redacted_bundle_copy(bundle, work)
+
+    names, manifest = _members(redacted)
+    assert not any(n == "apps" or n.startswith("apps/") for n in names)
+    # A restore of this copy must not read it as carrying app data it does not hold.
+    assert "app-data" not in manifest["components"]
+    assert "apps/" in report.dropped
+    # The local bundle still carries it.
+    assert "apps/tracker/data/settings.json" in _members(bundle)[0]
+
+
+def test_an_apps_own_export_does_not_refuse_its_next_export(tmp_path, monkeypatch):
+    """A previous export is a gzip in the app's data; the copy for the app leaves it out."""
+    _source(tmp_path, monkeypatch)
+    exports = tmp_path / "source" / "apps" / "tracker" / "data" / "exports"
+    exports.mkdir()
+    (exports / "snapshot-1.tar.gz").write_bytes(b"\x1f\x8b\x08\x00" + bytes(range(256)))
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    work = tmp_path / "redact"
+    work.mkdir()
+
+    redacted, _ = snap.redacted_bundle_copy(
+        next(out.glob("kirocrew-snapshot-*.tar.gz")), work, for_app=True
+    )
+
+    assert not any(n.startswith("apps/") for n in _members(redacted)[0])
+
+
+def _write_masks(home: Path, *entries: str) -> Path:
+    record = home / _MASKS_RECORD
+    record.write_text(
+        json.dumps({"name": "tracker", "credentialMasks": list(entries)}), encoding="utf-8"
+    )
+    return record
+
+
+def test_a_snapshot_carries_each_apps_credential_masks_record(tmp_path, monkeypatch):
+    _source(tmp_path, monkeypatch)
+    _write_masks(tmp_path / "source", "secrets.json")
+    out = tmp_path / "out2"
+
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+
+    assert _MASKS_RECORD in _members(next(out.glob("kirocrew-snapshot-*.tar.gz")))[0]
+
+
+def _bundle_with_masks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    _source(tmp_path, monkeypatch)
+    _write_masks(tmp_path / "source", "secrets.json")
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    return next(out.glob("kirocrew-snapshot-*.tar.gz"))
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_restore_installs_the_masks_record_before_the_data(tmp_path, monkeypatch, mode):
+    """The data may hold the credential the record masks, so the mask lands first."""
+    bundle = _bundle_with_masks(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "target")
+    seen: list[bool] = []
+    name = "_do_replace" if mode == "replace" else "_do_merge"
+    real = getattr(snap, name)
+
+    def _spy(snap_dir, mc, *args, **kwargs):
+        seen.append((mc / _MASKS_RECORD).is_file())
+        return real(snap_dir, mc, *args, **kwargs)
+
+    monkeypatch.setattr(snap, name, _spy)
+
+    assert _restore(bundle, mode, "app-data") == 0
+
+    assert seen == [True]
+    record = json.loads((dst / _MASKS_RECORD).read_text(encoding="utf-8"))
+    assert record == {"name": "tracker", "credentialMasks": ["secrets.json"]}
+    assert (dst / "apps" / "tracker" / "data" / "settings.json").is_file()
+
+
+def test_a_restore_keeps_the_hosts_own_masks_as_well(tmp_path, monkeypatch):
+    """A record only ever adds masks: the host's own entries stay beside the bundle's."""
+    bundle = _bundle_with_masks(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "target")
+    (dst / "apps").mkdir(exist_ok=True)
+    _write_masks(dst, "local.json")
+
+    assert _restore(bundle, "replace", "app-data") == 0
+
+    record = json.loads((dst / _MASKS_RECORD).read_text(encoding="utf-8"))
+    assert record["credentialMasks"] == ["local.json", "secrets.json"]
+
+
+def test_a_restore_leaves_an_unreadable_live_masks_record_alone(tmp_path, monkeypatch):
+    """An unreadable record fences the app's whole data folder; a list would narrow it."""
+    bundle = _bundle_with_masks(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "target")
+    (dst / "apps").mkdir(exist_ok=True)
+    (dst / _MASKS_RECORD).write_text("{not json", encoding="utf-8")
+
+    assert _restore(bundle, "replace", "app-data") == 0
+
+    assert (dst / _MASKS_RECORD).read_text(encoding="utf-8") == "{not json"
+
+
+def test_a_restore_without_app_data_installs_no_masks_record(tmp_path, monkeypatch):
+    bundle = _bundle_with_masks(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "target")
+
+    assert _restore(bundle, "replace", "crons") == 0
+
+    assert not (dst / _MASKS_RECORD).exists()
+
+
 def test_app_cron_creator_names_only_an_app_job():
     from kiro_crew.cron_service.identity import app_cron_creator
 

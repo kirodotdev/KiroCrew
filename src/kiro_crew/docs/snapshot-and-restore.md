@@ -68,7 +68,7 @@ declares more than the free space where it extracts.
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
-| app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) — an app the target has not installed keeps its folder until it is |
+| app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) and its credential-masks record, which a restore installs before the data — an app the target has not installed keeps its folder until it is. A redacted copy (an upload with redaction on, an app's own export) leaves it out |
 | named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
 | *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
 

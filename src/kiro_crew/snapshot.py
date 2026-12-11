@@ -127,6 +127,7 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _estimate_selected_bytes,
     _fsize,
     _report_named_workspaces_left_out,
+    _staged_files,
     _staged_trees,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
@@ -179,6 +180,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _want,
     adopt_archive_crons_name,
     app_data_trees,
+    app_mask_record,
     archive_member_path,
     component_trees,
     is_named_workspace_tree,
@@ -1684,6 +1686,24 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 _audit("state_restore_rejected", f"reason=approvals_record_failed detail={exc}")
                 print(f"❌ Could not write the project MCP approvals record: {exc}")
                 print("   Nothing was restored; your current state is unchanged.")
+                return 1
+        # Each app's credential-masks record lands BEFORE its data, so a credential the
+        # data holds is masked here before it is on disk. Like the seal above, a record
+        # stays if the restore then stops: it only ever adds masks.
+        if _want(components, APP_DATA) and component_trees(APP_DATA):
+            from kiro_crew.apps.credential_masks import adopt_restored_record
+
+            try:
+                for tree in component_trees(APP_DATA):
+                    rel = app_mask_record(tree)
+                    if safe_tree_root(mc / APPS_DIR, what="destination root", home=mc) is None:
+                        raise OSError(f"{APPS_DIR}/ does not resolve inside {mc}")
+                    if adopt_restored_record(PurePosixPath(tree).parts[1], snap / rel, mc / rel):
+                        print(f"  🔒 {_safe_name(rel)}")
+            except OSError as exc:
+                _audit("state_restore_rejected", f"reason=masks_record_failed detail={exc}")
+                print(f"❌ Could not write an app's credential-masks record: {exc}")
+                print("   Nothing was restored; your app data is unchanged.")
                 return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and

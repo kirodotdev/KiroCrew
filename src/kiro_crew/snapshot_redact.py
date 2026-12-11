@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1180,6 +1181,17 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     report = RedactionReport()
     opaque: list[str] = []
     unprovable_payload: list[str] = []
+    # Each app's data folder (`app-data`) holds whatever the app was given, in formats no
+    # redactor reads (an app's own earlier export is a gzip), so no copy leaving the host
+    # carries it; `_stamp_manifest` drops the component too, so a restore of this copy
+    # leaves the target's app data alone. The local bundle keeps it.
+    # Through the facade, the only way into the snapshot owners from outside the family.
+    from kiro_crew.snapshot import APPS_DIR  # noqa: PLC0415
+
+    apps = stage / APPS_DIR
+    if apps.is_dir() and not apps.is_symlink():
+        shutil.rmtree(apps)
+        report.dropped.append(f"{APPS_DIR}/")
     # Directory members carry names too, and the archive stores them. A directory holding
     # files is already covered by those files' own paths, but an EMPTY one is a member no
     # file names -- so scanning only files let a credential written into a directory name
@@ -1291,4 +1303,8 @@ def _stamp_manifest(stage: Path, report: RedactionReport) -> None:
     if not isinstance(data, dict):
         return
     data["redaction"] = report.as_manifest_entry()
+    if isinstance(data.get("components"), dict):
+        from kiro_crew.snapshot import APP_DATA  # noqa: PLC0415
+
+        data["components"].pop(APP_DATA, None)
     mf.write_text(json.dumps(data, indent=2), encoding="utf-8")
