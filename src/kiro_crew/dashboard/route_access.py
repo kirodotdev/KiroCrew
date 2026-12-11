@@ -494,6 +494,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate, never another dashboard session).
     ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
     ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
+    # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
+    # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.
+    ("GET", "/api/usage/wrapped"): RouteAccess("usage.wrapped.read", UNSTABLE),
 }
 
 

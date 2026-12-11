@@ -54,7 +54,7 @@ const NO_SESSION_KEY = [
   'mcpActive', 'connectionsMintState', 'connectionsMintServerState', 'connectionsStatus', 'connectionsOAuthClients',
   'mcpGatewayStatus', 'mcpGatewayFootprint', 'mcpGatewayMetrics', 'mcpGatewayServers', 'mcpGatewayLaunchPreview',
   'mcpMeasureProgress', 'agentConfig', 'defaultAgent', 'kirocrewConfig',
-  'patchConfig', 'acpBackends', 'kiroUsage', 'capabilityMcpList',
+  'patchConfig', 'acpBackends', 'kiroUsage', 'usageWrapped', 'capabilityMcpList',
   'capabilitySkillsList', 'capabilityAgentsList', 'capabilityPluginsList', 'capabilityMcpRegistry',
   'sttConfig', 'sttStatus', 'sttVocabularies', 'sttTranscribe', 'chatSlots',
   'chatSlotsUnrestored', 'autonudgeList', 'autonudgeForSlot', 'monitorsList', 'monitorForSlot',
