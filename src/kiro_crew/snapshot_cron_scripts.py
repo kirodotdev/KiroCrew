@@ -141,6 +141,27 @@ def _pause_one(svc: Any, job: Any, held: dict[str, list[str]]) -> None:
     except (CronStoreBusy, CronStoreUnreadable, CronStoreMigrationError, OSError):
         paused = False
     held["script_paused" if paused else "script_pause_failed"].append(job.name)
+    if paused:
+        held.setdefault("script_paused_ids", []).append(job.id)
+
+
+def _undo_pauses(mc: Path, held: dict[str, list[str]]) -> None:
+    """Switch back on the jobs this restore paused, for a restore that then refuses.
+
+    A job that cannot be switched back on stays listed as paused, so it is still named.
+    """
+    from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
+    from kiro_crew.cron_service.store_location import CronStoreMigrationError
+
+    still: list[str] = []
+    for job_id, name in zip(held.get("script_paused_ids", []), held["script_paused"]):
+        try:
+            resumed = CronService(base_dir=mc).enable_job(job_id, enabled=True)
+        except (CronStoreBusy, CronStoreUnreadable, CronStoreMigrationError, OSError):
+            resumed = False
+        if not resumed:
+            still.append(name)
+    held["script_paused"], held["script_paused_ids"] = still, []
 
 
 def _still_paused(mc: Path, names: list[str]) -> list[str]:
@@ -194,8 +215,9 @@ def _report_script_pauses(held: dict[str, list[str]], mc: Path) -> None:
         for name in names:
             print(f"     {_safe_name(_terminal_safe(name))}")
     if failed:
+        unchanged = "crons/ and cron jobs are" if not held.get("script_paused") else "crons/ is"
         print(
-            "   Your crons/ and cron jobs are unchanged. Restore again once the cron store "
+            f"   Your {unchanged} unchanged. Restore again once the cron store "
             "can be read and written."
         )
     # Printed once: a refusal and the final summary both call this.

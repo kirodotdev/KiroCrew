@@ -667,6 +667,34 @@ def test_a_store_that_cannot_migrate_refuses_the_restore_cleanly(tmp_path, monke
     assert "stopped before writing anything" in out and "changed crons/" not in out, out
 
 
+def test_a_pause_that_fails_partway_switches_the_paused_jobs_back_on(tmp_path, monkeypatch, capsys):
+    """The restore refuses with nothing written, so no job it paused may stay off."""
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+    real_enable = CronService.enable_job
+    pauses: list[str] = []
+
+    def second_pause_fails(self, job_id, enabled=True):
+        if not enabled:
+            pauses.append(job_id)
+            if len(pauses) == 2:
+                return False
+        return real_enable(self, job_id, enabled=enabled)
+
+    monkeypatch.setattr(CronService, "enable_job", second_pause_fails)
+    capsys.readouterr()
+
+    assert _restore(bundle, "merge") == 1
+
+    assert len(pauses) == 2
+    assert not (dst / "crons" / "digest.py").exists()
+    assert _jobs(dst) == {"digest": True, "other": True}
+    out = capsys.readouterr().out
+    assert "crons/ and cron jobs are unchanged" in out and "PAUSED:" not in out, out
+
+
 def test_an_unreadable_file_with_no_name_is_named_by_its_component(tmp_path, monkeypatch, capsys):
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# old\n")

@@ -206,6 +206,7 @@ from kiro_crew.snapshot_cron_scripts import (  # noqa: F401 - facade re-exports
     _restore_changes_cron_scripts,
     _runs_its_own_app_script,
     _still_paused,
+    _undo_pauses,
 )
 from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
     _MERGE_ALLOWED_TABLES,
@@ -1745,6 +1746,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             # wrote under an enabled job.
             _pause_jobs_on_restored_scripts(mc, held_back)
             if held_back["script_pause_failed"]:
+                # Nothing is installed, so the jobs paused before the failure go back on.
+                _undo_pauses(mc, held_back)
                 raise ScriptJobPauseFailed()
 
         pause = pause_or_refuse if changes_scripts else None
