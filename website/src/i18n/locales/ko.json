@@ -9677,6 +9677,7 @@
         "click_to_take_over": "클릭하여 제어 넘겨받기",
         "close_live": "실시간 보기 닫기",
         "connecting_to": "{{browser}}에 연결 중",
+        "copy_url_failed": "페이지 주소를 복사하지 못했습니다. 아래에서 선택해 직접 복사하세요.",
         "edge": "Edge",
         "error_generic": "브라우저가 중지되었습니다.",
         "expand": "라이브 보기 확대",

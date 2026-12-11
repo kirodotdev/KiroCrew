@@ -4403,6 +4403,7 @@
         "click_to_take_over": "Click to take over",
         "close_live": "Close live view",
         "connecting_to": "connecting to {{browser}}",
+        "copy_url_failed": "Couldn't copy the page address. Select it below and copy it yourself.",
         "edge": "Edge",
         "error_generic": "The browser stopped.",
         "expand": "Expand the live view",

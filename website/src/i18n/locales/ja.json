@@ -9677,6 +9677,7 @@
         "click_to_take_over": "クリックして操作を引き継ぐ",
         "close_live": "ライブ表示を閉じる",
         "connecting_to": "{{browser}} に接続中",
+        "copy_url_failed": "ページのアドレスをコピーできませんでした。下で選択して、ご自身でコピーしてください。",
         "edge": "Edge",
         "error_generic": "ブラウザーが停止しました。",
         "expand": "ライブ表示を拡大",

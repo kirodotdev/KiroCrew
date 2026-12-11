@@ -97,11 +97,83 @@ describe('BrowserLiveCard faces', () => {
     expect(writes.open).not.toHaveBeenCalled()
   })
 
+  it('live: Copy URL copies the page URL as sent (already scrubbed) and follows navigation', async () => {
+    const writeText = vi.fn(async () => undefined)
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    act(() => browserLiveStore.applyEvent(ev({ url: 'https://example.com/cb?token=[REDACTED: credential]' })))
+    render(card())
+    fireEvent.click(screen.getByTestId('browser-live-copy-url'))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('https://example.com/cb?token=[REDACTED: credential]'))
+    expect(await screen.findByLabelText(i18nT('components.redaction.copied'))).toBeInTheDocument()
+    act(() => browserLiveStore.applyEvent(ev({ url: 'https://next.example.org/page' })))
+    fireEvent.click(screen.getByTestId('browser-live-copy-url'))
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith('https://next.example.org/page'))
+    // Unmount before afterEach resets the store, so the reset is not an update outside act().
+    cleanup()
+  })
+
+  it('live: a refused copy says it failed instead of claiming it copied', async () => {
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => { throw new Error('denied') }) } })
+    const realExec = Object.getOwnPropertyDescriptor(document, 'execCommand')
+    Object.defineProperty(document, 'execCommand', { value: vi.fn(() => false), configurable: true })
+    try {
+      act(() => browserLiveStore.applyEvent(ev()))
+      render(card())
+      fireEvent.click(screen.getByTestId('browser-live-copy-url'))
+      const notice = await screen.findByTestId('browser-live-copy-error-notice')
+      expect(notice).toHaveTextContent(i18nT('pages.chat.browserLiveCard.copy_url_failed'))
+      // The pill shows only the host, so the notice carries the full address to select.
+      expect(screen.getByTestId('browser-live-copy-url-text')).toHaveTextContent('https://jspaint.app/')
+      expect(screen.queryByLabelText(i18nT('components.redaction.copied'))).toBeNull()
+      // A retry that fails again inside the 1.5s window keeps the notice up.
+      fireEvent.click(screen.getByTestId('browser-live-copy-url'))
+      await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+      expect(screen.getByTestId('browser-live-copy-error-notice')).toBeInTheDocument()
+      // Dismissed, then retried inside the same window: the notice comes back.
+      fireEvent.click(within(screen.getByTestId('browser-live-copy-error')).getByRole('button', { name: /dismiss/i }))
+      expect(screen.queryByTestId('browser-live-copy-error-notice')).toBeNull()
+      fireEvent.click(screen.getByTestId('browser-live-copy-url'))
+      await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+      expect(screen.getByTestId('browser-live-copy-error-notice')).toBeInTheDocument()
+      // The notice outlives the 1.5s acknowledgement; the page moving on clears it.
+      act(() => browserLiveStore.applyEvent(ev({ url: 'https://next.example.org/page' })))
+      expect(screen.queryByTestId('browser-live-copy-error-notice')).toBeNull()
+      // Unmount before afterEach resets the store, so the reset is not an update outside act().
+      cleanup()
+    } finally {
+      if (realExec) Object.defineProperty(document, 'execCommand', realExec)
+      else delete (document as unknown as Record<string, unknown>).execCommand
+    }
+  })
+
+  it('live: Copied resets when the page changes', async () => {
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => undefined) } })
+    act(() => browserLiveStore.applyEvent(ev()))
+    render(card())
+    fireEvent.click(screen.getByTestId('browser-live-copy-url'))
+    expect(await screen.findByLabelText(i18nT('components.redaction.copied'))).toBeInTheDocument()
+    act(() => browserLiveStore.applyEvent(ev({ url: 'https://next.example.org/page' })))
+    expect(screen.getByLabelText(i18nT('components.redaction.link_copy_url'))).toBeInTheDocument()
+    cleanup()
+  })
+
+  it('live: no Copy URL before the page has a URL', () => {
+    act(() => browserLiveStore.applyEvent(ev({ url: '' })))
+    render(card())
+    expect(screen.queryByTestId('browser-live-copy-url')).toBeNull()
+    // Unmount before afterEach resets the store, so the reset is not an update outside act().
+    cleanup()
+  })
+
   it('live: address, browser chip, current action, Take over, no step list', () => {
     act(() => browserLiveStore.applyEvent(ev()))
     render(card())
     // The header row holds Take over and one overflow menu trigger: two controls.
-    expect(screen.getByTestId('browser-live-live').querySelector('.border-b')!.querySelectorAll('button')).toHaveLength(2)
+    // Copy URL is the address pill's own affordance, inside the pill.
+    const header = screen.getByTestId('browser-live-live').querySelector('.border-b')!
+    const copy = screen.getByTestId('browser-live-copy-url')
+    expect([...header.querySelectorAll('button')].filter(b => b !== copy)).toHaveLength(2)
+    expect(copy.closest('.rounded-md')).toContainElement(screen.getByText('jspaint.app'))
     expect(screen.getByLabelText(i18next.t('pages.chat.browserLiveCard.more_actions'))).toBeInTheDocument()
     expect(screen.getByTestId('browser-live-card')).toHaveAttribute('data-state', 'live')
     expect(screen.getByText('jspaint.app')).toBeInTheDocument()
@@ -540,7 +612,7 @@ describe('the finished card reopens live', () => {
     fireEvent.click(screen.getByTestId('browser-live-take-over'))
     expect(writes.claim).toHaveBeenCalledWith(S)
     expect(screen.getByTestId('browser-live-card')).toHaveAttribute('data-state', 'in_control')
-    await act(async () => { await Promise.resolve() })
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   })
 
   it('user Chrome: Open live replaces Open in Chrome in the done row (two actions)', () => {
@@ -630,7 +702,7 @@ describe('the done card thumbnail without a frame in memory', () => {
     done()
     render(card(false))
     act(() => intersect(true))
-    await act(async () => { await Promise.resolve() })
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
     expect(screen.queryByTestId('browser-live-recording-failed')).toBeNull()
   })
 
@@ -639,7 +711,7 @@ describe('the done card thumbnail without a frame in memory', () => {
     done()
     render(card(false))
     act(() => intersect(true))
-    await act(async () => { await Promise.resolve() })
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
     expect(screen.queryByTestId('browser-live-done-recorded')).toBeNull()
     expect(screen.queryByTestId('browser-live-replay')).toBeNull()
   })
