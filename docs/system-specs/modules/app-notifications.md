@@ -759,7 +759,7 @@ them late.
   banner or hosts the dashboard's routes, so none is probed or focused. A click
   on a banner with a `slot` focuses a dashboard tab (a visible one first) and
   posts it `kc-notification-click` with the slot; `lib/notificationClick.ts`
-  receives it and `useNotificationClickRouting` switches to that session, so the
+  receives it and the app shell opens that session through its nav-intent applier, so the
   page is not reloaded. With no dashboard tab open the click opens
   `/chat?sid=<slot>`. A banner the page makes itself with `new Notification`
   has no worker in between, so its `onclick` emits the same request. Pinned by

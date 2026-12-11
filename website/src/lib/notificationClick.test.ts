@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   NOTIFICATION_CLICK_MESSAGE,
+  bannerClickIntent,
   emitNotificationClick,
   installSwNotificationClick,
-  onNotificationClick,
   parseNotificationClickMessage,
+  setNotificationClickHandler,
 } from './notificationClick'
+import { safeInternalUrl } from '../components/notifications/notifMeta'
 
 describe('parseNotificationClickMessage', () => {
   it('reads the worker message', () => {
@@ -34,27 +36,71 @@ describe('parseNotificationClickMessage', () => {
 })
 
 describe('emitNotificationClick', () => {
-  it('reaches every handler, survives a throwing one, and stops after unsubscribe', () => {
+  it('reaches the registered handler, and stops after it is unset', () => {
     const seen = vi.fn()
-    const offThrowing = onNotificationClick(() => {
-      throw new Error('boom')
-    })
-    const off = onNotificationClick(seen)
+    const unset = setNotificationClickHandler(seen)
     emitNotificationClick({ slot: 'cron-ab12cd34' })
     expect(seen).toHaveBeenCalledWith({ slot: 'cron-ab12cd34', url: undefined })
-    off()
-    offThrowing()
+    unset()
     emitNotificationClick({ slot: 'cron-ab12cd34' })
     expect(seen).toHaveBeenCalledTimes(1)
   })
 
+  it('does not clear a newer handler when an older registration is unset', () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const unsetFirst = setNotificationClickHandler(first)
+    const unsetSecond = setNotificationClickHandler(second)
+    unsetFirst()
+    emitNotificationClick({ slot: 'chat-1-2' })
+    expect(second).toHaveBeenCalledTimes(1)
+    expect(first).not.toHaveBeenCalled()
+    unsetSecond()
+  })
+
+  it('survives a throwing handler and a missing one', () => {
+    expect(() => emitNotificationClick({ slot: 'chat-1-2' })).not.toThrow()
+    const unset = setNotificationClickHandler(() => {
+      throw new Error('boom')
+    })
+    expect(() => emitNotificationClick({ slot: 'chat-1-2' })).not.toThrow()
+    unset()
+  })
+
   it('drops a click that names neither a slot nor a url', () => {
     const seen = vi.fn()
-    const off = onNotificationClick(seen)
+    const unset = setNotificationClickHandler(seen)
     emitNotificationClick({})
     emitNotificationClick({ slot: '', url: '' })
-    off()
+    unset()
     expect(seen).not.toHaveBeenCalled()
+  })
+})
+
+describe('bannerClickIntent', () => {
+  it('opens a session on the chat page', () => {
+    expect(bannerClickIntent({ slot: 'cron-ab12cd34', url: '/' }, safeInternalUrl)).toEqual({
+      path: '/chat',
+      slotKey: 'cron-ab12cd34',
+    })
+  })
+
+  it('follows a dashboard deep link, with its query split off', () => {
+    expect(bannerClickIntent({ url: '/notifications' }, safeInternalUrl)).toEqual({ path: '/notifications' })
+    expect(bannerClickIntent({ url: '/chat?sid=chat-1-2' }, safeInternalUrl)).toEqual({
+      path: '/chat',
+      search: '?sid=chat-1-2',
+    })
+  })
+
+  it('leaves the page alone for a note with no link, as the worker does for "/"', () => {
+    expect(bannerClickIntent({ url: '/' }, safeInternalUrl)).toBeNull()
+    expect(bannerClickIntent({}, safeInternalUrl)).toBeNull()
+  })
+
+  it('ignores a link that leaves the dashboard', () => {
+    expect(bannerClickIntent({ url: '//evil.example/x' }, safeInternalUrl)).toBeNull()
+    expect(bannerClickIntent({ url: 'https://evil.example/x' }, safeInternalUrl)).toBeNull()
   })
 })
 
@@ -65,7 +111,7 @@ describe('installSwNotificationClick', () => {
     else Reflect.deleteProperty(navigator, 'serviceWorker')
   })
 
-  it('forwards the worker message to the handlers and uninstalls cleanly', () => {
+  it('forwards the worker message to the handler and uninstalls cleanly', () => {
     const listeners = new Set<(e: MessageEvent) => void>()
     const container = {
       addEventListener: (_: string, fn: (e: MessageEvent) => void) => listeners.add(fn),
@@ -73,7 +119,7 @@ describe('installSwNotificationClick', () => {
     }
     Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: container })
     const seen = vi.fn()
-    const off = onNotificationClick(seen)
+    const unset = setNotificationClickHandler(seen)
     const uninstall = installSwNotificationClick()
     expect(listeners.size).toBe(1)
     const [listener] = Array.from(listeners)
@@ -83,6 +129,6 @@ describe('installSwNotificationClick', () => {
     expect(seen).toHaveBeenCalledWith({ slot: 'chat-3-4', url: undefined })
     uninstall()
     expect(listeners.size).toBe(0)
-    off()
+    unset()
   })
 })

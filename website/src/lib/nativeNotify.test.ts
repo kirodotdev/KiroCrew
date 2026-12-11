@@ -13,7 +13,7 @@ vi.mock('./electron', () => ({
   },
 }))
 import { isEmbeddedPane } from './embedded'
-import { onNotificationClick } from './notificationClick'
+import { setNotificationClickHandler } from './notificationClick'
 import {
   NATIVE_NOTIFY_MAX_BODY,
   NATIVE_NOTIFY_MAX_TITLE,
@@ -201,7 +201,7 @@ describe('nativeNotify', () => {
     it('top-level: a click on the banner focuses the window and opens its session', () => {
       stubNotification('granted')
       const clicks: Array<{ slot?: string; url?: string }> = []
-      const off = onNotificationClick((target) => clicks.push(target))
+      const off = setNotificationClickHandler((target) => { clicks.push(target) })
       const focus = vi.spyOn(window, 'focus').mockImplementation(() => {})
       try {
         postNativeNotification('Done', { body: 'b', data: { url: '/', slot: 'chat-1-2' } })

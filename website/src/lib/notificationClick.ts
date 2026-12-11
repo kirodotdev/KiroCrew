@@ -8,9 +8,8 @@
  * A banner the page made itself with `new Notification(...)` has no worker in
  * between, so its `onclick` emits the same request locally.
  *
- * No React and no store imports: the shell wires the handler
- * (`hooks/useNotificationClickRouting.ts`) and this module only carries the
- * request.
+ * No React and no store imports: the app shell registers the handler and this
+ * module only carries the request.
  */
 
 export const NOTIFICATION_CLICK_MESSAGE = 'kc-notification-click'
@@ -27,13 +26,17 @@ export interface NotificationClickTarget {
 
 type Handler = (target: NotificationClickTarget) => void
 
-const handlers = new Set<Handler>()
+let handler: Handler | null = null
 
-/** Listen for banner clicks. Returns the unsubscribe function. */
-export function onNotificationClick(handler: Handler): () => void {
-  handlers.add(handler)
+/**
+ * Register the one handler that opens what a clicked banner is about. Returns
+ * the unset function, which clears the slot only while this handler still holds
+ * it, so a later registration is never cleared by an earlier one's cleanup.
+ */
+export function setNotificationClickHandler(next: Handler | null): () => void {
+  handler = next
   return () => {
-    handlers.delete(handler)
+    if (handler === next) handler = null
   }
 }
 
@@ -43,13 +46,29 @@ export function emitNotificationClick(target: NotificationClickTarget): void {
   const slot = typeof target.slot === 'string' && target.slot ? target.slot : undefined
   const url = typeof target.url === 'string' && target.url ? target.url : undefined
   if (!slot && !url) return
-  for (const handler of Array.from(handlers)) {
-    try {
-      handler({ slot, url })
-    } catch {
-      /* one handler's failure must not stop the others or the click */
-    }
+  try {
+    handler?.({ slot, url })
+  } catch {
+    /* a failing handler must not break the click */
   }
+}
+
+/**
+ * The navigation a banner click asks for, or null when it asks for none. A
+ * session opens on the chat page. A note with only a deep link goes to that
+ * path (query split off, as a `NavIntent` carries it); "/" is the stamp of a
+ * note with no link, so a click on it leaves the page where it is, as the
+ * service worker does. `safeLink` is the dashboard-internal path check.
+ */
+export function bannerClickIntent(
+  { slot, url }: NotificationClickTarget,
+  safeLink: (url: string | undefined) => string | null,
+): { path: string; search?: string; slotKey?: string } | null {
+  if (slot) return { path: '/chat', slotKey: slot }
+  const link = safeLink(url)
+  if (!link || link === '/') return null
+  const query = link.indexOf('?')
+  return query === -1 ? { path: link } : { path: link.slice(0, query), search: link.slice(query) }
 }
 
 /**
@@ -66,7 +85,7 @@ export function parseNotificationClickMessage(data: unknown): NotificationClickT
   return { slot, url }
 }
 
-/** Forward the service worker's banner-click messages to the handlers above.
+/** Forward the service worker's banner-click messages to the handler above.
  *  Returns the uninstall function. */
 export function installSwNotificationClick(): () => void {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return () => {}
