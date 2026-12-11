@@ -30,7 +30,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from urllib.parse import quote
 
 import pytest
 from apps_registry_helpers import _catalog_absent  # noqa: F401 - fixture
@@ -72,7 +71,8 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
         self.paths.append(self.path)
         self.send_response(self.status)
         if self.location:
-            self.send_header("Location", self.location + quote(self.path, safe="/?=&:@%"))
+            # A fixed target: the tests only count the requests it receives.
+            self.send_header("Location", self.location + "/redirected")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
