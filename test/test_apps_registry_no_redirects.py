@@ -46,9 +46,11 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import anonymous_git_env, m
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+# Production runs only the git that `_trusted_git()` finds in fixed system
+# directories, so the tests gate on and use that same executable.
+_GIT = _trusted_git() or ""
 
-_GIT = shutil.which("git") or ""
+pytestmark = pytest.mark.skipif(not _GIT, reason="needs a trusted git executable")
 
 
 class _LoopbackServer(http.server.ThreadingHTTPServer):
@@ -731,3 +733,49 @@ async def test_a_branch_fetch_reads_the_owner_subset_only_when_told_it_is_owner_
     )
     assert result is None, result
     assert bool(reads) is (index_originated is False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("applied", "repaired"), [(True, True), (False, False), (None, False)])
+async def test_the_local_checkout_repairs_only_the_agent_socket_when_the_wrap_kept_it(
+    monkeypatch, tmp_path, applied, repaired
+):
+    """The LFS smudge reaches ssh through the agent, so the checkout takes the same
+    live socket the transfer repaired, but only when the wrap applied the forward,
+    and it copies no transfer credential or config."""
+    seen: dict = {}
+
+    class _Proc:
+        returncode = 0
+        pid = 1
+
+        async def communicate(self):
+            return b"", b""
+
+    async def _spawn(*argv, **kwargs):
+        seen["env"] = kwargs.get("env")
+        return _Proc()
+
+    async def _wrap(argv, **kwargs):
+        out = kwargs.get("forward_ssh_auth_sock_out")
+        if out is not None and applied is not None:
+            out.append(applied)
+        return list(argv), None
+
+    monkeypatch.setattr(checkout, "wrap_argv_async", _wrap)
+    monkeypatch.setattr(checkout, "cgroup_scope_argv", lambda argv: list(argv))
+    monkeypatch.setattr(checkout, "create_subprocess_limited", _spawn)
+    monkeypatch.setattr(checkout, "_found_agent_socket", lambda named: "/run/live/agent.sock")
+    code, _out = await checkout._local_checkout(
+        "/usr/bin/git",
+        "git@example.com:o/r.git",
+        "main",
+        tmp_path,
+        "strict",
+        {"SSH_AUTH_SOCK": "/gone/agent.sock"},
+        True,
+    )
+    assert code == 0
+    expected = "/run/live/agent.sock" if repaired else "/gone/agent.sock"
+    assert seen["env"]["SSH_AUTH_SOCK"] == expected
+    assert not any(k.startswith("GIT_CONFIG_") for k in seen["env"])

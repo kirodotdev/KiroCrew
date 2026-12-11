@@ -56,6 +56,7 @@ from kiro_crew.apps.registry_pipeline.sources import (
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _GIT_CLONE_LOCALE,
     _GIT_NETWORK_ENV_KEYS,
+    _found_agent_socket,
     _git_network_step_env,
     _proxy_env_has_credentials,
     _uses_http_proxy,
@@ -560,14 +561,27 @@ async def _local_checkout(
         "--force",
         checkout_target,
     ]
+    forward_applied: list[bool] = []
     sandboxed, _cleanup = await wrap_argv_async(
         checkout_cmd,
         mode=sandbox_mode,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
+        forward_ssh_auth_sock_out=forward_applied if forward_ssh_auth_sock else None,
         _prepare=wrap_argv,
     )
     sandboxed = cgroup_scope_argv(sandboxed)
     env = {**clone_env, "LC_ALL": _GIT_CLONE_LOCALE}
+    # The LFS smudge may authenticate over ssh through the agent. When the wrap
+    # actually kept the forward, point SSH_AUTH_SOCK at the same live socket the
+    # transfer step uses (only the socket: no transfer credential or config is
+    # copied). A failed scan leaves the gateway's own value.
+    if forward_applied and forward_applied[-1]:
+        try:
+            found = await asyncio.to_thread(_found_agent_socket, env.get("SSH_AUTH_SOCK", ""))
+        except OSError:
+            found = ""
+        if found:
+            env["SSH_AUTH_SOCK"] = found
     # The LFS smudge downloads objects, so it needs the operator's proxy and CA
     # variables when the transfer had them. Only a password-free proxy: one that
     # holds a credential stays off this step, as a filter driver inherits the env.

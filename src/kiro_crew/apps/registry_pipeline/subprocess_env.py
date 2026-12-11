@@ -14,6 +14,7 @@ import contextlib
 import logging
 import os
 import sys
+import time
 from tempfile import mkdtemp
 
 from kiro_crew import platform_compat
@@ -287,15 +288,25 @@ def isolated_git_home():
     patches ``tempfile.mkdtemp`` to steer the CLONE's throwaway dir does not also
     steer this isolated HOME onto that same path and then delete it on cleanup.
     """
-    import shutil
-
     home = mkdtemp(prefix="kirocrew-git-home-")
     xdg = mkdtemp(prefix="kirocrew-git-xdg-")
     try:
         yield {"HOME": home, "XDG_CONFIG_HOME": xdg}
     finally:
-        shutil.rmtree(home, ignore_errors=True)
-        shutil.rmtree(xdg, ignore_errors=True)
+        # Not ``shutil.rmtree(ignore_errors=True)``: on Windows a read-only entry git
+        # wrote, or one a just-killed git still holds open, makes that swallow the
+        # failure and leave the directory behind. Retry while another process holds
+        # a file, like the clone removal does.
+        for path in (home, xdg):
+            for _ in range(platform_compat._RMTREE_MAX_ATTEMPTS - 1):
+                stuck: list[str] = []
+                if platform_compat.rmtree_force(path, failures=stuck):
+                    break
+                if not any(map(platform_compat.file_held_open_elsewhere, stuck)):
+                    break
+                time.sleep(platform_compat._RMTREE_BACKOFF_SECONDS)
+            else:
+                platform_compat.rmtree_force(path)
 
 
 @contextlib.contextmanager
