@@ -1303,8 +1303,18 @@ def _stamp_manifest(stage: Path, report: RedactionReport) -> None:
     if not isinstance(data, dict):
         return
     data["redaction"] = report.as_manifest_entry()
-    if isinstance(data.get("components"), dict):
-        from kiro_crew.snapshot import APP_DATA  # noqa: PLC0415
+    from kiro_crew.snapshot import APP_DATA, APPS_DIR  # noqa: PLC0415
 
+    if isinstance(data.get("components"), dict):
         data["components"].pop(APP_DATA, None)
+    if isinstance(data.get("skipped"), list):
+        # The copy carries no `apps/`, so it names no app path either.
+        data["skipped"] = [
+            s
+            for s in data["skipped"]
+            if not (
+                isinstance(s, dict)
+                and PurePosixPath(str(s.get("path", ""))).parts[:1] == (APPS_DIR,)
+            )
+        ]
     mf.write_text(json.dumps(data, indent=2), encoding="utf-8")

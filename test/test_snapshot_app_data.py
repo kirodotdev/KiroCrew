@@ -463,6 +463,81 @@ def test_a_masks_record_the_snapshot_could_not_carry_refuses_the_restore(
     assert not (dst / "apps" / "tracker" / "data").exists()
 
 
+@pytest.mark.parametrize("staging", ["pinned", "by-name"])
+@pytest.mark.parametrize("kind", ["directory", "link"])
+def test_each_staging_path_records_a_masks_record_it_could_not_carry(
+    tmp_path, monkeypatch, staging, kind
+):
+    """Both staging walks leave the record out and say so, and the restore refuses."""
+    from kiro_crew import pinned_fs
+
+    if staging == "pinned" and not pinned_fs.supports_pinned_tree_walk():
+        pytest.skip("this platform has no pinned staging walk")
+    _source(tmp_path, monkeypatch)
+    record = tmp_path / "source" / _MASKS_RECORD
+    if kind == "directory":
+        record.mkdir()
+    else:
+        target = tmp_path / "elsewhere.json"
+        target.write_text(
+            json.dumps({"name": "tracker", "credentialMasks": ["secrets.json"]}),
+            encoding="utf-8",
+        )
+        record.symlink_to(target)
+    argv: list[str] = []
+    if staging == "by-name":
+        monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+        argv = ["--allow-unpinned-staging"]
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *argv]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    names, manifest = _members(bundle)
+    assert _MASKS_RECORD not in names
+    assert _MASKS_RECORD in {s["path"] for s in manifest["skipped"]}
+    dst = _home(tmp_path, monkeypatch, "target")
+
+    assert _restore(bundle, "replace", "app-data") == 1
+
+    assert not (dst / "apps" / "tracker" / "data").exists()
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_bundle_masks_record_naming_another_app_refuses_the_restore(
+    tmp_path, monkeypatch, mode
+):
+    """A record for `tracker` that says it is `other`'s does not read cleanly."""
+    _source(tmp_path, monkeypatch)
+    (tmp_path / "source" / _MASKS_RECORD).write_text(
+        json.dumps({"name": "other", "credentialMasks": ["secrets.json"]}), encoding="utf-8"
+    )
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    dst = _home(tmp_path, monkeypatch, "target")
+
+    assert _restore(bundle, mode, "app-data") == 1
+
+    assert not (dst / "apps" / "tracker" / "data").exists()
+    assert not (dst / _MASKS_RECORD).exists()
+
+
+def test_a_redacted_copy_lists_no_app_path_as_skipped(tmp_path, monkeypatch):
+    """The copy leaves app data out, so its skip list names no app path either."""
+    _source(tmp_path, monkeypatch)
+    (tmp_path / "source" / _MASKS_RECORD).mkdir()
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    assert any(s["path"].startswith("apps/") for s in _members(bundle)[1]["skipped"])
+    work = tmp_path / "redact"
+    work.mkdir()
+
+    redacted, _ = snap.redacted_bundle_copy(bundle, work)
+
+    skipped = _members(redacted)[1].get("skipped") or []
+    assert not any(str(s.get("path", "")).startswith("apps/") for s in skipped)
+
+
 def test_a_restore_merges_an_overlapping_mask_into_a_record_that_reads_cleanly(
     tmp_path, monkeypatch
 ):
