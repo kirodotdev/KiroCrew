@@ -83,6 +83,8 @@ class CancellationCoordinator(ManagerComponent):
         recovery_key = f"{info.id}:recovery"
 
         async def _resume() -> None:
+            from kiro_crew.subagent_manager import recovery_reasons
+
             try:
                 # Explicit handshake: wait for the original task's finally
                 # (session release/reset, slot decrement, task-registry pop)
@@ -100,6 +102,7 @@ class CancellationCoordinator(ManagerComponent):
                 if info.done or info._reap_started or info.reaped or self._manager._shutting_down:
                     info._recovering = False
                     return
+                await recovery_reasons.refuse_beside_unended_kill(info)
                 if reason in ("context_overflow", "backend_failover"):
                     # Reset preserves a dedicated session's durable pointer so
                     # an ordinary keep run can resume it. This session was
@@ -238,15 +241,13 @@ class CancellationCoordinator(ManagerComponent):
                     # arm with it so a sibling cannot read this member as
                     # done-but-unarmed. The report's own arm is a backstop.
                     self._manager.arm_report_in_flight(info)
-                    from kiro_crew.subagent_manager.recovery_reasons import recovery_failed
-
-                    info.error, tombstone_cause = recovery_failed(reason, info)
+                    info.error, tombstone_cause = recovery_reasons.recovery_failed(reason, info)
                     info.elapsed = time.time() - info.started
                     Stats().inc_subagent_failed()
                     # The shutdown's cancel under a tab is left to the next start; a give-up is not.
                     cancelled = tombstone_cause == "cancelled"
                     if not (cancelled and self._manager._leave_for_next_start(info)):
-                        self._manager._write_tombstone(info, tombstone_cause)
+                        await self._manager._write_tombstone_off_loop(info, tombstone_cause)
                     self._manager._record_cost(info)
                 if not info.elapsed:
                     # Report needs an elapsed even when the record above was
@@ -317,7 +318,7 @@ class CancellationCoordinator(ManagerComponent):
                     # Under a tab, the next start's orphan sweep announces a run
                     # the shutdown cancelled here; a tombstone would hide it.
                     if not self._manager._leave_for_next_start(info):
-                        self._manager._write_tombstone(info, "cancelled")
+                        await self._manager._write_tombstone_off_loop(info, "cancelled")
                 raise
 
         _t = asyncio.create_task(_resume_guarded())
@@ -577,11 +578,9 @@ class CancellationCoordinator(ManagerComponent):
         """
         if not parent_session_key:
             return ()
-        mine = [
-            info
-            for info in self._manager._agents.values()
-            if info.parent_session_key == parent_session_key
-        ]
+        # A dismissed card the wave digest still holds left ``_agents`` undelivered.
+        records = [*self._manager._agents.values(), *self._manager._dismissed_held_infos.values()]
+        mine = [info for info in records if info.parent_session_key == parent_session_key]
 
         # Parked on a spawn-approval prompt and never started: NOT this teardown's to
         # stop, which is the rule ``cancel_for_parent_impl`` already applies one method
@@ -1979,6 +1978,7 @@ class CancellationCoordinator(ManagerComponent):
                     if owner._reported_to_parent:
                         continue
                     try:
+                        owner._report_abandoned = True  # a write still in flight clears itself
                         marker = (read_tombstone(owner.id) or {}).get("cause")
                         if marker == QUEUED_STOP_TOMBSTONE_CAUSE:
                             # The marker a stop whose cancel did not land leaves:

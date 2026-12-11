@@ -44,6 +44,7 @@ from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
 from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.imessage.plaintext import _grapheme_end
 from kiro_crew.label_guard import (
+    TITLE_WRAP_CHARS,
     ends_like_sentence,
     is_verdict_reply,
     looks_like_prose,
@@ -292,12 +293,6 @@ _TITLE_TRUNCATION_NOTE = (
     "damaged: name the topic from what remains, and never remark on the "
     "shortening.\n\n"
 ).format(marker=_TITLE_TRUNCATION_MARKER.strip())
-
-#: Punctuation an LLM wraps a name in, or ends it with. The full-width and CJK
-#: quote forms matter because titles are generated in the UI language: a zh/ja
-#: reply wraps in 「」 or “” and ends with 。, none of which an ASCII-only strip
-#: removes, so those titles would reach the sidebar still quoted.
-_TITLE_WRAP_CHARS = "\"'“”‘’「」『』《》.。．"
 
 # The refusal/prose and verdict checks are shared with every other label path
 # (Slack/Telegram title, nav link chips, session summary) so they cannot drift;
@@ -739,7 +734,7 @@ def _clean_title(s: str) -> str:
     whitespace BEFORE the split, so a reply opening with a blank line keeps its
     title rather than reducing to the blank line.
     """
-    return s.strip().split("\n", 1)[0].strip().strip(_TITLE_WRAP_CHARS).strip()
+    return s.strip().split("\n", 1)[0].strip().strip(TITLE_WRAP_CHARS).strip()
 
 
 def _title_reveal_prefixes(title: str) -> list[str]:

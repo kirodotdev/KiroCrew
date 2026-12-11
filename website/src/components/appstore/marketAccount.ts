@@ -20,6 +20,7 @@ import { api } from '../../api/client'
 import type {
   MarketListingResponse, MarketListingsResponse, MarketRegistriesResponse, MarketRegistryStatus,
 } from './types'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 export const MARKET_REGISTRIES_QUERY_KEY = ['market-registries'] as const
 /** How often a visible page re-reads the store statuses. */
@@ -56,6 +57,7 @@ export function resetMarketAccountsForTests(): void {
   loadedUnder.clear()
   heldView = { stores: new Set(), status: null }
 }
+registerModuleStateReset(resetMarketAccountsForTests)
 
 /** The account the page recorded for *registry*: what the Install dialog sends with prepare. */
 export function pageAccount(registry: string): string | undefined {

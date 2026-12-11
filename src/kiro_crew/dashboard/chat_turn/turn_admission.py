@@ -24,6 +24,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
+from kiro_crew.dashboard.harness_project_config_notice import surface_harness_project_config
 from kiro_crew.dashboard.project_mcp_cards import (
     offer_cards_for_refused_start,
     offer_project_mcp_cards,
@@ -338,6 +339,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # compare-and-clears only an identity this turn actually published, so a
     # successor's key is never wiped.
     slot._active_turn_session_key = session_key
+    # The hold guard pins a write to the TRANSCRIPT authorized at enqueue, which
+    # is not the session key: an unbound channel slot resolves a phantom one.
+    slot._active_turn_history_key = slot_history_key(slot)
 
     if slot.mode == DM_SLOT_MODE and not is_dispatchable_member_name(slot.agent):
         logger.warning(
@@ -1493,6 +1497,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         await deliver_kas_telemetry_note(state, client)
         await _notice_seed_declined(state, slot, client)
         await _notice_unresolved_control_plane(state, slot, client)
+        await surface_harness_project_config(state, slot, client)
         _notice_crew_left_out_mcp(state, slot, client)
         await _notice_unread_prompt_file(state, slot, client, turn)
         await offer_project_mcp_cards(
@@ -1676,6 +1681,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # After the take, because the walk starts from the log this one supersedes:
         # the predecessor named here is exactly the one this entry will cite.
         _creator_key = _crew_log_inherited_parent(slot, _crew_log_edge.sid)
+    from kiro_crew.kas_record_retirement import minted_session
+
     crew_log_emit.on_session_opened(
         _crew_log_sid,
         agent=slot.agent or "",
@@ -1715,6 +1722,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # The key this turn acquired its session under (the slot's effective session
         # key), which a linked tab's ledger callers are keyed by; the slot carry joins it.
         session_key=session_key,
+        minted=minted_session(client, _crew_log_sid),
     )
     agent_label = kiro_agent or slot.agent or "default"
     # The label states what the session RUNS on, so a withheld pin reports the
@@ -1890,7 +1898,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 outcome="ok",
                 metadata={"mention": original.split()[0], "slot": slot.key},
             )
-        elif _status in ("blocked", "too_large"):
+        elif _status in ("blocked", "too_large", "wrong_encoding"):
             sel().log_tool_invocation(
                 session_key=session_key,
                 agent=slot.agent or "kirocrew",
@@ -1900,13 +1908,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 outcome=_status,
                 metadata={"mention": original.split()[0], "slot": slot.key},
             )
-            label = (
-                "sensitive path"
-                if _status == "blocked"
-                else f"size limit ({MAX_PROMPT_BYTES // 1000}KB)"
-            )
-            slot.append("system", f"Prompt blocked — {label}.", "msg msg-info")
-            state.push_slots_update()
+            if _status != "wrong_encoding":  # that refusal's line came back as the chip
+                label = (
+                    "sensitive path"
+                    if _status == "blocked"
+                    else f"size limit ({MAX_PROMPT_BYTES // 1000}KB)"
+                )
+                slot.append("system", f"Prompt blocked — {label}.", "msg msg-info")
+                state.push_slots_update()
             # Append-only the session's log (flag-gated, fail-soft). This gate
             # returns before the normal emit block in _turn_dispatch_gates, so without
             # these two calls a refused expansion would leave the accepted turn with no entry at

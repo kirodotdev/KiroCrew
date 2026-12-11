@@ -399,7 +399,7 @@ def available_templates() -> list[str]:
                     continue
             except OSError:
                 continue
-            if TEMPLATE_ID_RE.match(entry.stem):
+            if TEMPLATE_ID_RE.fullmatch(entry.stem):
                 found.add(entry.stem)
     return sorted(found)
 
@@ -436,7 +436,7 @@ def template_for_crew(name: str) -> str:
     slug. It also matches how the crew's own record path is addressed.
     """
     candidate = _slug_candidate(name)
-    if TEMPLATE_ID_RE.match(candidate) and candidate in available_templates():
+    if TEMPLATE_ID_RE.fullmatch(candidate) and candidate in available_templates():
         return candidate
     return DEFAULT_TEMPLATE_ID
 
@@ -462,7 +462,7 @@ def resolve_template(template_id: str) -> str:
     exist, so a typo in a publish call is reported rather than rendering the
     fallback and looking like the template is broken.
     """
-    if not TEMPLATE_ID_RE.match(template_id or ""):
+    if not TEMPLATE_ID_RE.fullmatch(template_id or ""):
         raise PanelError("bad_template_id", f"invalid template id: {template_id!r}")
     for root in (override_templates_dir(), shipped_templates_dir()):
         candidate = root / f"{template_id}.html"
@@ -780,7 +780,7 @@ def publish(
     not unique, and ``record_activity`` matches on BOTH the session and the exact
     ``member`` name for exactly this reason.
     """
-    if not TEMPLATE_ID_RE.match(template or ""):
+    if not TEMPLATE_ID_RE.fullmatch(template or ""):
         raise PanelError("bad_template_id", f"invalid template id: {template!r}")
     # SHAPE AND DEPTH BEFORE ANYTHING RECURSES.
     #
@@ -933,7 +933,7 @@ def read(slug: str) -> dict[str, Any] | None:
     raw = read_json_or(path, None, logger=logger, what="crew panel record")
     if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
         return None
-    if not TEMPLATE_ID_RE.match(str(raw.get("template", ""))):
+    if not TEMPLATE_ID_RE.fullmatch(str(raw.get("template", ""))):
         return None
     return raw
 

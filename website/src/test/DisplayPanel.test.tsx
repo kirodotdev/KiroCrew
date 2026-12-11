@@ -775,7 +775,7 @@ describe('DisplayPanel – zoom setting', () => {
     renderPanel()
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
-    expect(screen.getByText(/Use your browser's zoom/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Use your browser's zoom/)).toBeInTheDocument()
     // No zoom % value button renders in browser mode (other steppers keep theirs).
     expect(screen.queryByText(/^\d+%$/)).not.toBeInTheDocument()
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
@@ -1206,7 +1206,7 @@ describe('DisplayPanel – Scheduled mode times', () => {
     rerender(<DisplayPanel />)
     expect(screen.getByLabelText('Latitude')).toBeInTheDocument()
     expect(screen.getByLabelText('Longitude')).toBeInTheDocument()
-    expect(screen.getByText('The location and this choice are kept only in this browser or app, at this address; anywhere else the two fixed times apply until a location is typed there.')).toBeInTheDocument()
+    expect(screen.getByText('Your location and this choice stay in this browser or app, at this address. Other addresses use the fixed times.')).toBeInTheDocument()
     expect(screen.getByTestId('theme-schedule-sun-status')).toHaveTextContent('Without a valid latitude and longitude, the Light from and Dark from times below apply.')
 
     const latitude = screen.getByLabelText('Latitude')

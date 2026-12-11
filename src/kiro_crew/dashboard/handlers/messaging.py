@@ -177,6 +177,8 @@ from kiro_crew.dashboard.messaging_api.notifications import (  # noqa: F401
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
+    api_notification_dnd_get,
+    api_notification_dnd_put,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -363,7 +365,7 @@ from kiro_crew.messaging.renderer import (  # noqa: F401
 from kiro_crew.messaging.transport import (  # noqa: F401
     DM_TARGET_PREFIX,
     delivery_confirmed,
-    sole_direct_target,
+    owner_direct_target,
 )
 from kiro_crew.milestones import record_when as record_milestone_when  # noqa: F401
 from kiro_crew.notifications.bus import (  # noqa: F401

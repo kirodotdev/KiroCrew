@@ -22,6 +22,35 @@ export const SWEEP_AFTER_MS = 3000
 
 export function GraphLoading({ progress, steps }: { progress?: number | null; steps?: GraphLoadSteps | null }) {
   const id = useId()
+  // The status element mounts empty and gets its text a frame later: a screen
+  // reader announces a live region's change, not the text it arrived with.
+  const [filled, setFilled] = useState(false)
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setFilled(true))
+    return () => cancelAnimationFrame(frame)
+  }, [])
+  return <div className="w-full">
+    {/* The one live region: the title and the current stage's name, so a screen
+        reader hears each stage change and never each new count. */}
+    <p id={id} role="status" data-testid="memory-graph-loading-status" className="text-muted text-sm">
+      {!filled ? null : steps
+        ? <>{steps.title}<span className="sr-only"> {steps.current}</span></>
+        : i18nT('pages.overview.memoryGraphTab.loading_graph_data')}
+    </p>
+    <GraphBar progress={progress} labelledBy={id} stages={steps?.stages} className="mt-2 animate-rise-late" />
+  </div>
+}
+
+/**
+ * The bar alone, named by `labelledBy`, with the build's stages under it when
+ * given: the status line's bar above, and the bar under the graph's age while a
+ * Refresh reads. The same rules either way: never back, an empty track before
+ * a number, a sweep only after SWEEP_AFTER_MS, and a sweep fades before a fill.
+ */
+export function GraphBar({ progress, labelledBy, stages, className }: {
+  progress?: number | null; labelledBy: string; stages?: GraphLoadStage[] | null; className?: string
+}) {
+  const id = labelledBy
   const [most, setMost] = useState<number | null>(null)
   const given = typeof progress === 'number' && Number.isFinite(progress)
     ? Math.max(0, Math.min(1, progress))
@@ -42,21 +71,7 @@ export function GraphLoading({ progress, steps }: { progress?: number | null; st
   }, [value])
   // Once the sweep has shown, a later number fades it out before the fill shows.
   const [swept, setSwept] = useState(false)
-  // The status element mounts empty and gets its text a frame later: a screen
-  // reader announces a live region's change, not the text it arrived with.
-  const [filled, setFilled] = useState(false)
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => setFilled(true))
-    return () => cancelAnimationFrame(frame)
-  }, [])
-  return <div className="w-full">
-    {/* The one live region: the title and the current stage's name, so a screen
-        reader hears each stage change and never each new count. */}
-    <p id={id} role="status" data-testid="memory-graph-loading-status" className="text-muted text-sm">
-      {!filled ? null : steps
-        ? <>{steps.title}<span className="sr-only"> {steps.current}</span></>
-        : i18nT('pages.overview.memoryGraphTab.loading_graph_data')}
-    </p>
+  return <>
     {/* The entrance sits on a wrapper, so it does not replace the sweep on the indicator.
         The fill glides to each new share over the 1 s between two polls, linear, so it
         moves steadily instead of stepping (reduced motion: no glide, in progress.tsx).
@@ -64,7 +79,7 @@ export function GraphLoading({ progress, steps }: { progress?: number | null; st
         the fill appears only after (`animate-bar-enter`), so a solid segment and a fill
         are never seen one after the other; reduced motion: the fill replaces the dashes
         at once. The fill is a new bar, so it never glides out of the sweep. */}
-    <div className="mt-2 animate-rise-late">
+    <div className={className}>
       <div className="relative">
         {value === null
           // Before the sweep starts the indicator is not drawn: an empty track,
@@ -84,9 +99,9 @@ export function GraphLoading({ progress, steps }: { progress?: number | null; st
             ><Progress value={null} /></div>}
           </>}
       </div>
-      {steps && <StageList stages={steps.stages} />}
+      {stages && <StageList stages={stages} />}
     </div>
-  </div>
+  </>
 }
 
 /** One stage of the wait, as its source reports it. */

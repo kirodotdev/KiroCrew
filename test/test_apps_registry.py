@@ -70,6 +70,25 @@ class TestMinimalEnvHonorsWindowsCaseInsensitivity:
         assert registry.minimal_env().get("PROGRAMDATA") == r"C:\ProgramData"
         assert registry.anonymous_git_env().get("PROGRAMDATA") == r"C:\ProgramData"
 
+    def test_git_for_windows_home_hints_reach_the_owner_clone_env(self, monkeypatch) -> None:
+        """With `HOME` unset, Git for Windows finds its home through `HOMEDRIVE` plus
+        `HOMEPATH` before `USERPROFILE`; dropping them points an owner clone at another
+        folder's global config and `~/.ssh` than the operator's own git reads."""
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            registry.os,
+            "environ",
+            {
+                "HOMEDRIVE": "H:",
+                "HOMEPATH": "\\",
+                "USERPROFILE": r"C:\Users\me",
+                "HTTPS_PROXY": "http://proxy.example:8080",
+            },
+        )
+        env = registry.minimal_env()
+        assert (env.get("HOMEDRIVE"), env.get("HOMEPATH")) == ("H:", "\\")
+        assert "HTTPS_PROXY" not in env
+
     def test_folding_did_not_admit_secrets(self, monkeypatch) -> None:
         """The fold widens CASE, never the key set."""
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
@@ -176,6 +195,17 @@ class TestApplyTrustFields:
         (out,) = registry._apply_trust_fields([entry])
         assert "stargazersCount" not in out
 
+    def test_updated_at_survives_on_catalog_rows_and_is_stripped_from_external_ones(self):
+        """``updatedAt`` orders the "Recently updated" sort. An external index
+        could pin its apps to the top with a future date, so only non-external
+        rows keep it."""
+        (cat,) = registry._apply_trust_fields([{"name": "cat-app", "updatedAt": "2026-10-27T21:33:03Z"}])
+        assert cat["updatedAt"] == "2026-10-27T21:33:03Z"
+        (ext,) = registry._apply_trust_fields(
+            [{"name": "ext-app", "_registry": "labs", "updatedAt": "2026-10-27T21:33:03Z"}]
+        )
+        assert "updatedAt" not in ext
+
     def test_builtin_row_without_stargazers_count_is_unaffected(self):
         entry = {"name": "demo", "origin": "builtin"}
         (out,) = registry._apply_trust_fields([entry])
@@ -198,7 +228,7 @@ class TestApplyTrustFields:
             "trustRepository": "https://evil.example/spoof",
         }
         (out,) = registry._apply_trust_fields([entry])
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
     def test_clone_target_normalization_strips_userinfo_preserves_port_and_path(self):
         target = "HTTPS://User:SeCrEt@EXAMPLE.COM:08443/Owner/Repo.git/"
@@ -378,7 +408,7 @@ class TestApplyTrustFields:
 
         (out,) = registry._apply_trust_fields([entry])
 
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
         assert out["gitUrl"] == "HTTPS://Clone.Example.test/Owner/App.git"
         assert out["repo"] == "https://display.example.test/Owner/App"
         assert secret not in str(out)
@@ -474,7 +504,7 @@ class TestApplyTrustFields:
         )
 
         assert out["trustRepository"] == (
-            "https://clone.example.test/Owner/current-app"
+            "https://clone.example.test/Owner/current-app.git"
         )
 
     def test_local_installed_row_does_not_inherit_same_named_registry_target(self):
@@ -714,6 +744,37 @@ def _pinned_catalog_entry(name: str) -> dict[str, Any]:
 
 
 class TestCatalogAppsIncludesExternalRegistries:
+    @pytest.mark.asyncio
+    async def test_online_listing_carries_updated_at(self, monkeypatch):
+        """The storefront's main path is ``list_catalog_apps`` over
+        ``list_catalog_rows``, not ``inventory()``: a date missing here makes the
+        "Recently updated" sort fall back to name order for every official app."""
+        sha = "a" * 40
+        entry = {
+            "name": "dated-app",
+            "version": "1.0.0",
+            "source": {"type": "git", "url": "https://github.com/acme/dated-app", "ref": sha},
+            "updatedAt": "2026-10-27T21:33:03Z",
+        }
+        undated = {**entry, "name": "undated-app"}
+        del undated["updatedAt"]
+        monkeypatch.setattr(registry.official_catalog, "load_official_catalog", lambda: [entry, undated])
+        # Seeded, so the git-installability filter keeps both rows without a fetch.
+        monkeypatch.setattr(
+            registry,
+            "_load_registry_file",
+            lambda: [{"name": "dated-app"}, {"name": "undated-app"}],
+        )
+        monkeypatch.setattr(registry, "list_installed_apps", lambda: [])
+
+        async def _no_external():
+            return []
+
+        monkeypatch.setattr(registry, "_load_external_registries", _no_external)
+        rows = {r["name"]: r for r in await registry.list_catalog_apps()}
+        assert rows["dated-app"]["updatedAt"] == "2026-10-27T21:33:03Z"
+        assert "updatedAt" not in rows["undated-app"]
+
     @pytest.mark.asyncio
     async def test_external_registry_app_appears_when_catalog_is_online(self, monkeypatch):
         """With a NON-EMPTY catalog (so the catalog path is taken), a configured
@@ -1005,7 +1066,7 @@ class TestCatalogAppsIncludesExternalRegistries:
         assert calls == [], "the seed already answers, so no fetch may be paid"
         assert "seeded-app" in rows
         assert rows["seeded-app"]["trustRepository"] == (
-            "https://clone.example.test/owner/seeded-app"
+            "https://clone.example.test/owner/seeded-app.git"
         )
 
 
@@ -1292,6 +1353,7 @@ class TestMergeManifestProjectsRegistryKeys:
             ("managed", True),
             ("featured", 2),
             ("stargazersCount", 42),
+            ("updatedAt", "2026-10-27T21:33:03Z"),
             ("_registry", "labs"),
         ],
     )

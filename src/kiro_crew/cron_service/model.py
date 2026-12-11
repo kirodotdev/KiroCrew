@@ -396,6 +396,10 @@ class CronJob:
     # be treated as "not filed"; the run still delivers and the skip is recorded
     # once (``cron_inject.chat_folder_for_minted_tab``).
     chat_folder_id: str = ""
+    # The dashboard chat (``dashboard:<slot>``) a result is ALSO posted into,
+    # named on ``POST /api/crons``. Delivery only: the job keeps its own tab,
+    # session and identity. ``""`` posts into no other chat.
+    target_session_key: str = ""
     # Optional project directory an agent job's session runs in.
     # ``""`` (and a record written before the field existed) keeps
     # today's cwd: the bound agent's workspace, else the per-session scratch
@@ -729,9 +733,10 @@ class CronJob:
         silently resumed it. A user pause stays: ``user_paused`` is never changed
         by execution; lifting it is ``enable_job``'s job.
 
-        This is the ONE place that resets the failure-alert dedup fields: every
-        success path routes here, so a relapse after recovery alerts fresh instead
-        of being suppressed for up to ``_FAILURE_REMINDER_SECS``.
+        Every success path resets the failure-alert dedup fields here, so a
+        relapse after recovery alerts fresh instead of being suppressed for up to
+        ``_FAILURE_REMINDER_SECS``. A resume that lifts an auto-pause resets them
+        too (``CronService._enable_job_locked``), and so does a timeout.
 
         Drops ``auto_paused_at_start``: a pause this run lifts itself is not an
         outside resume, so a later failure of the same run still counts.

@@ -41,6 +41,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_apply import WHEN_CANCEL  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import WHEN_NEXT_START  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _audit_restart_denied  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import _busy_census  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _quiescence_of  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _read_force_flag  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _read_update_request  # noqa: F401
@@ -50,10 +51,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_apply import _restart_running  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _start_gateway_restart  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import _update_record_busy  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import _work_in_flight_response  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import api_gateway_restart  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import api_gateway_restart_census  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import api_update_apply  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import api_update_cancel  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_apply import api_update_simulate  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_apply import restart_can_run  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_channel import _changelog_cache  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_channel import _changelog_path  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_channel import _overlay_refusal  # noqa: F401
@@ -195,6 +199,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import shutdown_event  # noqa: F401
     from kiro_crew import update_boot_apply  # noqa: F401
     from kiro_crew import update_next_start  # noqa: F401
+    from kiro_crew import update_overnight  # noqa: F401
     from kiro_crew import update_ownership  # noqa: F401
     from kiro_crew import update_restart_ready  # noqa: F401
     from kiro_crew.changelog import Release  # noqa: F401

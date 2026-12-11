@@ -444,7 +444,13 @@ async def run_bg_oneliner(
                     await _close_cut_turn(session, sel_source)
                 except asyncio.CancelledError as exc:
                     close_cancelled = exc
-                usage = provider_last_turn_usage(session, since=stats_before)
+                # A handle queued on a shared permit records the stats its own turn
+                # found there: empty, that turn was cut while it waited and ran nothing.
+                since = stats_before
+                at_permit = getattr(session, "stats_at_permit", None)
+                if isinstance(at_permit, tuple):
+                    since = at_permit[0] if at_permit else _billing_stats(session)
+                usage = provider_last_turn_usage(session, since=since)
                 # The shared predicate: a claude-seam turn can bill cost or cache
                 # tokens with zero credits AND zero fresh tokens, which a gate on
                 # the kiro dimensions alone would drop.
@@ -639,8 +645,9 @@ async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> Non
     The cheap path is ``new_conversation()``: a fresh session on the SAME running
     process and the old session's teardown, which removes that one session's
     backend record (KAS ``_kiro/session/delete``; kiro-cli terminate plus the
-    guarded unlink of ``sessions/cli/<sid>.json(+.jsonl)``) or, on claude, ends it
-    with ``session/close``. If the provider has none or it raises (a backend on
+    guarded unlink of ``sessions/cli/<sid>.json(+.jsonl)``) or, on a backend on its
+    own ``AcpClient``, ends it with the harness's teardown verb (``session/close`` on
+    claude). If the provider has none or it raises (a backend on
     its own ``AcpClient`` outside ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION`` raises
     ``NotImplementedError``), ``reset`` replaces the process,
     and the key's stateless classification means the next turn starts with no

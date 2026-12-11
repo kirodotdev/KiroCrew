@@ -250,6 +250,11 @@ class RunEventCoordinator(ManagerComponent):
     _append_result_chunk_impl = _run_records._append_result_chunk_impl
     _drain_state_writer_impl = _run_records._drain_state_writer_impl
     _hold_for_detached_writer_impl = _run_records._hold_for_detached_writer_impl
+    _write_tombstone_off_loop_impl = _run_records._write_tombstone_off_loop_impl
+    _tombstone_landed_impl = _run_records._tombstone_landed_impl
+    _write_record_in_order_impl = _run_records._write_record_in_order_impl
+    _await_record_writer_impl = _run_records._await_record_writer_impl
+    _await_spawn_record_impl = _run_records._await_spawn_record_impl
     _cap_unclaimed_result_impl = _run_records._cap_unclaimed_result_impl
     _remember_identity_off_loop = _run_records._remember_identity_off_loop
     _await_identity_write = _run_records._await_identity_write
@@ -282,6 +287,7 @@ class RunEventCoordinator(ManagerComponent):
     _taskq_note_stop_recovery_impl = _run_yields._taskq_note_stop_recovery_impl
     _stop_recovery_note_db = staticmethod(_run_yields._stop_recovery_note_db)
     _stop_error_text_impl = _run_yields._stop_error_text_impl
+    _shared_reap_echo = _run_yields._shared_reap_echo
     # How a run gets its session (shared or dedicated, priced, gated, adopted late): ``run_start``.
     _should_use_session_sharing_impl = _run_start._should_use_session_sharing_impl
     _sharing_plan_impl = _run_start._sharing_plan_impl

@@ -43,6 +43,7 @@ from kiro_crew.mcp_tools.catalog import loaded_binding
 from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS
 from kiro_crew.validation import (
     MAX_LONG_STRING,
+    MAX_MEDIUM_STRING,
     SPAWN_STATUS_LIMIT_MAX,
     SPAWN_STATUS_OFFSET_MAX,
 )
@@ -805,7 +806,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 },
                                 "prompt": {
                                     "type": "string",
-                                    "description": "Task/prompt for the sub-agent",
+                                    # The handler keeps only this many characters of a
+                                    # prompt (``spawn_sub_agents`` in ``wave.py``), so the
+                                    # model is told the bound before it writes, as
+                                    # ``_BRIEF_LIMIT`` tells it for spawn_run's brief.
+                                    "maxLength": MAX_MEDIUM_STRING,
+                                    "description": "Task/prompt for the sub-agent. HARD "
+                                    f"LIMIT: {MAX_MEDIUM_STRING} characters; put a longer "
+                                    "brief in a file.",
                                 },
                             },
                             "required": ["prompt"],

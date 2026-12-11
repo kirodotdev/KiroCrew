@@ -1,4 +1,5 @@
 import { safeGetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * Shortcut registry — the ONE table behind every built-in dashboard chord.
@@ -466,14 +467,20 @@ export type LayoutMap = ReadonlyMap<string, string>
  */
 let layoutMap: LayoutMap | null = null
 const layoutListeners = new Set<() => void>()
+/** Bumped by the test reset, so a read an earlier test started cannot set this test's layout. */
+let layoutResets = 0
 
 export async function loadKeyboardLayout(): Promise<void> {
+  const startedIn = layoutResets
   const keyboard = (globalThis.navigator as { keyboard?: { getLayoutMap?: () => Promise<LayoutMap> } } | undefined)?.keyboard
+  let next: LayoutMap | null
   try {
-    layoutMap = (await keyboard?.getLayoutMap?.()) ?? null
+    next = (await keyboard?.getLayoutMap?.()) ?? null
   } catch {
-    layoutMap = null
+    next = null
   }
+  if (startedIn !== layoutResets) return
+  layoutMap = next
   for (const listener of layoutListeners) listener()
 }
 void loadKeyboardLayout()
@@ -486,6 +493,13 @@ export function subscribeKeyboardLayout(listener: () => void): () => void {
 export function keyboardLayoutSnapshot(): LayoutMap | null {
   return layoutMap
 }
+
+/** Test seam: no layout read, the US glyphs, as at load where the API is missing. */
+export function __resetKeyboardLayoutForTests(): void {
+  layoutResets += 1
+  layoutMap = null
+}
+registerModuleStateReset(__resetKeyboardLayoutForTests)
 
 /** What the layout prints on the key that fires `token`, or undefined when no key of `layout` does. */
 function layoutGlyph(token: string, positional: boolean, layout: LayoutMap | null): string | undefined {

@@ -883,7 +883,16 @@ def child_warm(state: Any, job: dict[str, Any]) -> dict[str, Any]:
 
     store = _bound_store(state, job)
     state.bind(store, {**job, "embed_available": False})
-    store.recall("warm up", cap=3000, conversation_id="")
+    # The warm-up recall reads every row, as the gateway's first recall does, so the
+    # per-row term caches are full before the first job; the index opens after it.
+    settings = getattr(store, "_index_settings", None)
+    if settings is not None:
+        store._index_settings = dataclasses.replace(settings, mode="off")
+    try:
+        store.recall("warm up", cap=3000, conversation_id="")
+    finally:
+        if settings is not None:
+            store._index_settings = settings
     index = store_index.index_for(store)
     deadline = time.monotonic() + WARM_TIMEOUT_SECS
     state_name = "scan"

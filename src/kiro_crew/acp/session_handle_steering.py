@@ -14,7 +14,8 @@ Instance fields written: ``_abandoned_steering``, ``_goose_active_run_id``,
 ``_steers_proven``, ``_turn_steering_denied``.
 
 Instance fields read: ``_awaiting_permission``, ``_batch_window``, ``_cancelled``,
-``_prompt_starts``, ``_prompt_written``, ``_runtime``, ``_session_id``, ``_turn_done``.
+``_prompt_starts``, ``_prompt_written``, ``_queue``, ``_runtime``, ``_session_id``,
+``_turn_done``.
 """
 
 from __future__ import annotations
@@ -38,12 +39,15 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_STEERING,
     OWN_STEERING_REQUEST_METHODS,
     STEER_CLEAR_ANSWER_WAIT_SECS,
+    STEERING_ANSWER_READ,
     STEERING_ANSWER_WAIT_SECS,
     STEERING_INJECTED,
     STEERING_STARTED_NEW_TURN,
+    STOP_REASON_CANCELLED,
     STOP_REASON_END_TURN,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_advertised,
@@ -104,7 +108,7 @@ async def steer(self: AcpSessionHandle, message: str, *, origin: str = STEER_ORI
             return False
         # A session whose own harness state carries the per-chat client's steering
         # floor (claude's ``ClaudeSharedSession``) is steered as that client steers.
-        claude = callable(getattr(_harness_state(self), "_steering_adapter_floor_met", None))
+        claude = _is_claude(self)
         if claude and not _claude_steer_ready(self):
             # As the per-chat client: below the adapter release that takes the
             # request, or while a tool call of the turn is open (claude moves a
@@ -182,6 +186,11 @@ def _harness_state(handle: AcpSessionHandle) -> Any:
     """This session's own harness state on the shared runtime, or None."""
     states = getattr(handle._runtime, "_session_harness_states", None) or {}
     return states.get(handle._session_id)
+
+
+def _is_claude(handle: AcpSessionHandle) -> bool:
+    """Whether this session's own harness state is claude's (``ClaudeSharedSession``)."""
+    return callable(getattr(_harness_state(handle), "_steering_adapter_floor_met", None))
 
 
 def _claude_steer_ready(handle: AcpSessionHandle) -> bool:
@@ -272,10 +281,28 @@ async def _steer_via_steering_request(
     # loop must already hold it when the turn's next frame arrives.
     entry: list[tuple[asyncio.Future[dict[str, Any]], int, str]] = []
 
+    marked: list[int] = []
+
     def _register(fut: "asyncio.Future[dict[str, Any]]") -> None:
         entry.append((fut, aimed_at, wrap_user_message(text)))
         self._steering_answers.append(entry[0])
         self._steering_settled[fut] = asyncio.get_running_loop().create_future()
+        if idle_prompt_required:
+            marked.append(claude_steer_runs(self).expect(fut, entry[0][2]))
+
+    def _answered() -> None:
+        # Run by the runtime's reader as it resolves the answer, before it reads
+        # the next line: the marker sits in this session's queue at the answer's
+        # place among its frames, so the turn reads it in stdout order
+        # (``ClaudeSteerRuns.answer_read``). Not once its turn is over: the next
+        # turn would only read it as a stale frame.
+        if marked and not turn_done.is_set() and self._prompt_starts == aimed_at:
+            self._queue.put_nowait(
+                JsonRpcMessage(
+                    method=STEERING_ANSWER_READ,
+                    params={"sessionId": session_id, "token": marked[0]},
+                )
+            )
 
     def _unregister() -> None:
         # Every exit that does not return True revokes the steer, wherever the
@@ -307,11 +334,16 @@ async def _steer_via_steering_request(
     if idle_prompt_required:
         params["_meta"] = {"steering": {"idleBehavior": "promptRequired"}}
     try:
-        answer = await self._runtime.send_request_for_answer(
-            METHOD_SESSION_STEERING,
-            params,
-            on_registered=_register,
-        )
+        if idle_prompt_required:
+            answer = await self._runtime.send_request_for_answer(
+                METHOD_SESSION_STEERING, params, on_registered=_register, on_answered=_answered
+            )
+        else:
+            answer = await self._runtime.send_request_for_answer(
+                METHOD_SESSION_STEERING,
+                params,
+                on_registered=_register,
+            )
     except BaseException as exc:
         # The request may already be registered (``_register`` runs before the
         # write, and the write's ``drain()`` can suspend). Drop that registration
@@ -556,7 +588,8 @@ def _take_injected_steers(self: AcpSessionHandle, can_settle: bool = True) -> li
 
 
 def _release_proven_steers(self: AcpSessionHandle, reason: str, refusal: Any) -> list[str]:
-    """Echo text for this turn's proven codex steers, at a clean terminal only.
+    """Echo text for this turn's proven steers, at a clean terminal, or the ones a
+    stopped claude turn ran.
 
     codex's reject and ``session/cancel`` both end the turn and drop what was
     injected into it, so a steer is reported consumed only once the turn it
@@ -576,12 +609,28 @@ def _release_proven_steers(self: AcpSessionHandle, reason: str, refusal: Any) ->
     pending: the caller resumes after the turn is done and returns False,
     and the teardown queues the text. That is the requeue path's visible
     duplicate, not a loss, and nothing on the terminal path waits on it.
+
+    claude keeps a steer a model cycle has started on through ``session/cancel``
+    (the adapter drops only the steers Claude Code still holds queued), so a
+    stopped claude turn (a cancel, or a ``cancelled`` stop reason) reports those
+    steers, as the per-chat client does: queueing one again would run it twice.
+    Only a claude session notes them (:class:`ClaudeSteerRuns`), so a codex turn
+    still reports nothing on a Stop. They are matched against every steer this turn
+    accepted, not only the proven ones: the tracker's own frame order is the
+    evidence, and a Stop can land while frames are still buffered, before the
+    dispatch loop proves anything.
     """
     proven, self._steers_proven = self._steers_proven, []
     accepted, self._steers_accepted = self._steers_accepted, []
-    if self._cancelled or self._turn_steering_denied or refusal or reason != STOP_REASON_END_TURN:
+    released = [p for p in proven if any(p is a for a in accepted)]
+    ran = claude_steer_runs(self).take(accepted)
+    if self._turn_steering_denied or refusal:
         return []
-    return [p for p in proven if any(p is a for a in accepted)]
+    if self._cancelled or reason == STOP_REASON_CANCELLED:
+        return ran
+    if reason != STOP_REASON_END_TURN:
+        return []
+    return released
 
 
 def _note_steering_denial(self: AcpSessionHandle) -> None:

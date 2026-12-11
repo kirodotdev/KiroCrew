@@ -9,7 +9,7 @@ import asyncio
 import getpass
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
@@ -37,6 +37,9 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     logger,
 )
 from kiro_crew.publish_provider import DEFAULT_PROVIDER, Capability, CommentAnchor, get_provider
+
+if TYPE_CHECKING:
+    from kiro_crew.artifact_store.model import CommentScope
 
 
 # ── Comments ──────────────────────────────────────────────────────────────────
@@ -319,7 +322,7 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
         id=comment_id,
         origin="local",
         provider=None,
-        scope=scope,
+        scope=cast("CommentScope", scope),
         author=author,
         is_agent=is_agent,
         body=text,

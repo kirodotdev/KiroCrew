@@ -22,6 +22,8 @@ import pytest
 from git_maintenance_helpers import git_global_config_text
 from refusing_git_hook_helpers import refusing_hooks_config
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCRIPT_PATH = os.path.join(_REPO_ROOT, "scripts", "check_focus_cue.py")
 
@@ -47,6 +49,7 @@ def _git(repo: str, *args: str) -> str:
         encoding="utf-8",
         errors="replace",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
 
 

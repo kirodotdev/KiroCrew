@@ -301,7 +301,7 @@ async def test_only_the_machine_owner_cancels_and_nothing_is_read_for_another(
 @pytest.mark.asyncio
 async def test_the_spec_says_what_is_served_and_what_is_not(client) -> None:
     assert OPERATION["x-crew-status"] == "available"
-    assert OPERATION["x-crew-available-to"] == "owner"
+    assert OPERATION["x-crew-available-to"] == ["owner", "app"]
     assert OPERATION["x-crew-stability"] == "preview"
     mark = OPERATION["x-crew-not-served-yet"]
     assert set(mark) == {"request-headers", "response-headers"}

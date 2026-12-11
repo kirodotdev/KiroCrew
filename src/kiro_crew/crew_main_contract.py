@@ -81,7 +81,8 @@ __all__ = [
 # --------------------------------------------------------------------------
 
 NOT_RECORDED: Final[str] = "not recorded"
-"""The fold was read and carries no such key. Shown to the reader, in words."""
+"""The fold was read and carries no such key, or (for credits) a total no source
+reported. Shown to the reader, in words."""
 
 UNREADABLE: Final[str] = "could not be read"
 """The fold could not be read. NOT the same fact as nothing being recorded."""
@@ -677,10 +678,14 @@ def _work_fields(work: WorkBoardView | FoldUnreadable) -> _WorkFields:
     )
     open_total = len(open_items)
 
-    def of_open(status: str, phrase: str) -> Phrase:
+    def of_open(status: str, phrase: str, *, waiting: bool = False) -> Phrase:
         if not open_total:
             return Phrase(phrase + "_none", {})
-        count = sum(1 for item in open_items if item.get("status") == status)
+        count = sum(
+            1
+            for item in open_items
+            if item.get("status") == status and not (waiting and _answered(item))
+        )
         return Phrase(phrase, {"k": count, "open": open_total})
 
     return {
@@ -688,9 +693,25 @@ def _work_fields(work: WorkBoardView | FoldUnreadable) -> _WorkFields:
         "items_progress": of_open("progress", "items_progress"),
         "items_blocked": of_open("blocked", "items_blocked"),
         "items_done": Phrase("items_accepted", {"k": accepted, "total": total}),
-        "items_question": of_open("question", "items_question"),
+        "items_question": of_open("question", "items_question", waiting=True),
         "board_omitted": omitted,
     }
+
+
+def _answered(item: Mapping[str, Any]) -> bool:
+    """Whether the fold *item*'s last report has been answered, so the move is the worker's.
+
+    The Board's own rule (``work_ledger_board.item_answered``) over the fold's item and
+    its event tail: a ``decision`` or a person's ``steer`` after the newest report
+    answers it, and a tail without the report falls back to ``decided_at`` at or after
+    the report's clock. Imported here, not at module level, so reading this contract
+    does not load the dashboard's handlers.
+    """
+    from kiro_crew.dashboard.handlers.work_ledger_board import item_answered
+
+    events = item.get("events")
+    tail = [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
+    return item_answered(item, tail)
 
 
 def _forgotten_count(block: object, key: str) -> int:
@@ -747,7 +768,7 @@ def _usage_fields(
     tokens = fold.get("tokens")
     total_tokens = tokens.get("total") if isinstance(tokens, Mapping) else None
     return {
-        "credits": _crew_credits(charge),
+        "credits": _crew_credits(charge, by_source),
         "credits_subagents": _subagent_credits(subagent),
         "tokens": _tokens(total_tokens, turns_completed),
     }
@@ -773,15 +794,38 @@ def _tokens(total: object, turns_completed: int | None) -> Phrase:
     return _plain(total, "tokens")
 
 
-def _crew_credits(charge: object) -> Phrase:
-    """The crew's whole charge, or why there is no number for it."""
+def _crew_credits(charge: object, by_source: object) -> Phrase:
+    """The crew's whole charge, or why there is no number for it.
+
+    A zero total whose per-source split shows NO source reporting a charge is an
+    unmetered crew, not a free one: a provider that does not bill in credits writes no
+    ``credits`` key, and the fold's total stays at its 0.0 start. Shown as a charge,
+    that zero states a measurement nobody made, the rule :func:`_subagent_credits`
+    already applies to its own bucket.
+    """
     if not isinstance(charge, (int, float)) or isinstance(charge, bool):
+        return _NOT_RECORDED
+    if charge == 0 and _nothing_reported(by_source):
         return _NOT_RECORDED
     shown = _credits(charge)
     if shown is None:
         return _UNREADABLE
     tiny, amount = shown
     return Phrase("credits_tiny" if tiny else "credits", {"amount": amount})
+
+
+def _nothing_reported(by_source: object) -> bool:
+    """Whether the fold's per-source split says no source reported any charge.
+
+    ``False`` when there is no split to read, so a fold without one keeps its total.
+    """
+    if not isinstance(by_source, Mapping) or not by_source:
+        return False
+    for bucket in by_source.values():
+        reported = bucket.get("reported") if isinstance(bucket, Mapping) else None
+        if not isinstance(reported, int) or isinstance(reported, bool) or reported != 0:
+            return False
+    return True
 
 
 def _subagent_credits(bucket: object) -> Phrase:

@@ -19,10 +19,12 @@ from chat_test_helpers import _make_app, _make_state
 from teammate_caller import enable_teammates, publish_relay_teammate, publish_teammate
 
 from kiro_crew import redaction_seams
+from kiro_crew.context_management import STREAMING_TEXT_MAX_CHARS
 from kiro_crew.dashboard import redaction_audience
+from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.security import StreamRedactor, redact
-from kiro_crew.testing.synthetic_credentials import ALNUM, github_classic, synth
+from kiro_crew.testing.synthetic_credentials import ALNUM, aws_secret, github_classic, synth
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 _SLOT = "audience-slot"
@@ -234,6 +236,95 @@ async def test_a_history_read_is_raw_only_for_the_owner_with_redaction_off(state
         body = await response.text()
     assert "the token is " in body
     assert (_CREDENTIAL in body) is (off and user == "local-app")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user", ["local-app", "teammate-7"], ids=["owner", "teammate"])
+async def test_every_reader_gets_redacted_running_turn_reasoning(state, off, user):
+    slot = state.get_slot(_SLOT)
+    for wire in _streamed(_SLICES):
+        note_live_thinking(slot, wire)
+    flush_live_thinking(slot)
+    slot.task = asyncio.get_running_loop().create_future()
+    app = _make_app(state)
+    app.middlewares.insert(0, _as_caller(user))
+    app.middlewares.insert(2, redaction_audience.redaction_audience_middleware)
+    try:
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(f"/api/chat/slots/{_SLOT}")
+            assert response.status == 200
+            thinking = (await response.json())["thinking"]
+    finally:
+        slot.task.cancel()
+    assert thinking.startswith("the token is ")
+    assert _CREDENTIAL not in thinking, (off, user)
+
+
+@pytest.mark.asyncio
+async def test_a_bound_cut_between_an_aws_label_and_value_is_safe_for_every_reader(
+    state, monkeypatch
+):
+    monkeypatch.setattr(redaction_seams, "_redaction_off", True)
+    credential = aws_secret(seed=73)
+    suffix = "x" * (STREAMING_TEXT_MAX_CHARS - 21 - len(credential) - 1) + "."
+    slot = state.get_slot(_SLOT)
+    note_live_thinking(slot, f"pad SecretAccessKey = {credential} {suffix}")
+    flush_live_thinking(slot)
+    live = slot._live_thinking
+    assert credential not in live.text + live.stream.held
+
+    slot.task = asyncio.get_running_loop().create_future()
+
+    async def read_as(user: str) -> str:
+        app = _make_app(state)
+        app.middlewares.insert(0, _as_caller(user))
+        app.middlewares.insert(2, redaction_audience.redaction_audience_middleware)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(f"/api/chat/slots/{_SLOT}")
+            assert response.status == 200
+            return (await response.json())["thinking"]
+
+    try:
+        owner = await read_as("local-app")
+        teammate = await read_as("teammate-7")
+    finally:
+        slot.task.cancel()
+
+    assert credential not in owner
+    assert credential not in teammate
+    assert owner == teammate == live.text
+    assert (teammate + live.stream.held).endswith(suffix)
+
+
+@pytest.mark.asyncio
+async def test_an_owner_read_after_enabling_redaction_uses_the_pre_redacted_reasoning(
+    state, monkeypatch
+):
+    monkeypatch.setattr(redaction_seams, "_redaction_off", True)
+    credential = aws_secret(seed=74)
+    suffix = "x" * (STREAMING_TEXT_MAX_CHARS - 21 - len(credential) - 1) + "."
+    slot = state.get_slot(_SLOT)
+    note_live_thinking(slot, f"pad SecretAccessKey = {credential} {suffix}")
+    flush_live_thinking(slot)
+    live = slot._live_thinking
+    assert credential not in live.text + live.stream.held
+
+    monkeypatch.setattr(redaction_seams, "_redaction_off", False)
+    slot.task = asyncio.get_running_loop().create_future()
+    app = _make_app(state)
+    app.middlewares.insert(0, _as_caller("local-app"))
+    app.middlewares.insert(2, redaction_audience.redaction_audience_middleware)
+    try:
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(f"/api/chat/slots/{_SLOT}")
+            assert response.status == 200
+            thinking = (await response.json())["thinking"]
+    finally:
+        slot.task.cancel()
+
+    assert credential not in thinking
+    assert thinking == live.text
+    assert (thinking + live.stream.held).endswith(suffix)
 
 
 # ── who the reader is ──

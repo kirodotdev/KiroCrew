@@ -2,6 +2,7 @@ import React from 'react'
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
 import { MoreBelowCue } from './MoreBelowCue'
+import { keepRowInMenuView } from '../lib/menuRowReveal'
 import { NavBackBar } from './NavBackBar'
 import { useRegisterNavigationLeaveGuard, usePublishNavigationStake } from './NavigationLeaveGuard'
 import { hasSubSelection, deleteSubSelection, COARSE_TOUCH_TARGET, SUBNAV_PUSH_STATE, toPathSegment, parsePathSegments } from './subNavParams'
@@ -16,6 +17,7 @@ import { safeGetSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { Glass } from './Glass'
+import { guideAnchor } from '../uiLocations/targetRegistry'
 export interface SidePanelTab {
   key: string
   label: string
@@ -347,6 +349,28 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
   )
 
   const tab = rawTab && tabs.some(t => t.key === rawTab) ? rawTab : (fallbackTab || first)
+  // Keep the open tab's row inside the list. A page opened on a tab below the
+  // fold (a deep link such as /settings/security/docs) otherwise leaves the
+  // highlighted row clipped at the bottom of the scroller. The rail mounts only
+  // on desktop, so a switch from the phone layout starts the reveal too. Only this list's
+  // scrollTop moves, never the page. The helper also follows the list's own
+  // resize, which covers the "More below" strip mounting after the first
+  // measurement, and stops at the person's first wheel, touch, key or press.
+  React.useLayoutEffect(() => {
+    const list = tabListRef.current
+    if (!list) return
+    const stop = keepRowInMenuView(list, () => list.querySelector<HTMLElement>('[aria-current="page"]'))
+    // The "More below" cue sits beside the list, outside it, and scrolls it with
+    // scrollBy, so the helper's own listeners never see that click or its key.
+    // Listen on the enclosing nav too, so the person's own scroll is never undone.
+    const nav = list.parentElement
+    const takeovers = ['pointerdown', 'keydown'] as const
+    for (const type of takeovers) nav?.addEventListener(type, stop, { passive: true })
+    return () => {
+      stop()
+      for (const type of takeovers) nav?.removeEventListener(type, stop)
+    }
+  }, [tab, tabs.length, isMobile])
   // Mobile is a two-level iOS-style navigation: NO explicit ?tab= means the
   // ROOT LIST (all tabs, grouped, tap to drill), an explicit one means the
   // drilled-in detail. The remembered tab deliberately does NOT auto-drill on
@@ -567,14 +591,14 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             <div className="text-2xl font-bold tracking-tight text-text-strong">{title}</div>
             {headerRight && headerRightDock === 'header' && headerRight}
           </div>
-          {/* role=list, not listbox: these rows NAVIGATE (push a level), they
-            * are not a selection — and a listbox may contain only options and
-            * groups, which the separators and headers here are not. Groups
-            * carry the header text as their accessible name; the visual header
-            * stays aria-hidden so it is not announced twice. No row is
-            * `aria-current`: nothing is open at the root, and `tab` is only the
-            * default for the pane. */}
-          <div role="list" aria-label={title} className="flex flex-col gap-0.5 pb-2">
+          {/* A group of lists, not one list and not a listbox: these rows
+            * NAVIGATE (push a level), they are not a selection, and a list may
+            * own only listitems, so the section groups cannot sit between the
+            * list and its items. Each section is a labelled group holding its
+            * own list; the visual header stays aria-hidden so it is not
+            * announced twice. No row is `aria-current`: nothing is open at the
+            * root, and `tab` is only the default for the pane. */}
+          <div role="group" aria-label={title} className="flex flex-col gap-0.5 pb-2">
             {groupedTabs.map(({ group, items }, gi) => {
               const rows = items.map(t => (
                 <div key={t.key} role="listitem">
@@ -598,10 +622,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                   <div className="text-[11px] text-muted uppercase tracking-wider font-medium px-2.5 pt-3 pb-1 select-none" aria-hidden="true">
                     {group}
                   </div>
-                  {rows}
+                  <div role="list">{rows}</div>
                 </div>
               ) : (
-                <React.Fragment key={`g${gi}`}>{rows}</React.Fragment>
+                <div key={`g${gi}`} role="list" className="flex flex-col gap-0.5">{rows}</div>
               )
             })}
           </div>
@@ -643,7 +667,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden">
-      {!isMobile && <nav className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
+      {!isMobile && <nav aria-label={title} className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
           <div data-testid="side-panel-nav-title" className="text-sm font-semibold text-muted px-2.5 py-2 mb-1 shrink-0">{title}</div>
           {/* Pinned sidebar-top slot: stays put while the tab list scrolls. The
             * dropdown it may open renders full-rail-width and downward (dock
@@ -717,7 +741,8 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             * page using either does NOT also stamp headerRight in this row. */}
           {headerRightDock === 'header' && headerRight}
         </div>}
-        <div data-testid="side-panel-pane" className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
+        {/* The tab the page shows open, which a guide's page-tab find waits for: a URL can name a tab this page does not draw. */}
+        <div data-testid="side-panel-pane" {...guideAnchor(`open-tab:${tab}`)} className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
           {renderPane()}
         </div>
       </div>

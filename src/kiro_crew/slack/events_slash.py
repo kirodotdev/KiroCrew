@@ -973,5 +973,4 @@ async def _handle_slash(orch: GatewayOrchestrator, payload: dict) -> None:
         _spawn(_respond(f"📨 Track request sent for #{channel_name or channel_id}."))
         return
 
-    # Unknown sub-command → help
     _spawn(_respond(_build_help_text(orch.slack_command)))

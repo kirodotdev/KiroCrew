@@ -168,10 +168,9 @@ async def enabled_refusal() -> web.Response | None:
             "ok": False,
             "code": "app_not_enabled",
             "error": (
-                "dev-fleet is not enabled. Turn the Dev Fleet app on in the "
-                "dashboard App Store before using the pod tools. (If it was "
-                "enabled before this version, re-enable it once so the "
-                "host-exec grant is recorded.)"
+                "Turn the Dev Fleet app on in the dashboard App Store (if it "
+                "already shows on, turn it off and on again), then try again. "
+                "Dev Fleet holds no grant to start pods on this machine yet."
             ),
         },
         status=403,

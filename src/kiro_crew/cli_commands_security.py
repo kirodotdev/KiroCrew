@@ -2,7 +2,8 @@
 
 ``_security`` prints the deny lists, audits history and memory, lists security events
 in a window (``parse_time_selector`` reads ``--since`` and ``--until``) or counts them
-by type (``--by-type``), and verifies the event log; ``_policy`` shows, validates and
+by type (``--by-type``), verifies the event log, and runs ``report``, which
+``cli_security_report`` implements; ``_policy`` shows, validates and
 explains the governance policy and profile and where they came from. ``_policy_fetch``
 (``policy fetch``) is the one verb that writes: it fetches the central policy and caches
 it as this host's own.
@@ -148,7 +149,7 @@ def _print_type_counts(
 
 
 def _security(args: argparse.Namespace) -> None:
-    """Security audit and deny list commands."""
+    """Security audit, deny list and evidence report commands."""
 
     action = getattr(args, "sec_action", None)
     if action == "deny-list":
@@ -160,8 +161,8 @@ def _security(args: argparse.Namespace) -> None:
             _denied_state,
             _read_denied_data,
             build_denied_commands_snapshot,
+            profile_only_rule_ids,
         )
-        from kiro_crew.security import pinned_builtin_command_ids
 
         rows = {
             r["pattern"]: r
@@ -174,19 +175,12 @@ def _security(args: argparse.Namespace) -> None:
         # therefore not enforced everywhere and gets its own section.
         state = _denied_state(_read_denied_data())
         opted_out = set(state["disabled_ids"])
-        ceiling_pins = pinned_builtin_command_ids()
-
-        def _profile_only(p: str) -> bool:
-            row = rows.get(p, {})
-            rid = row.get("id")
-            return (
-                row.get("lock_reason") == "policy"
-                and rid not in ceiling_pins
-                and (state["disable_all"] or rid in opted_out)
-            )
+        profile_only_ids = profile_only_rule_ids(rows.values(), state)
 
         lock_notes = {"floor": "  (always on: floor rule)", "policy": "  (kept on: governance pin)"}
-        profile_only = [p for p in BUILTIN_DENY_PATTERNS if _profile_only(p)]
+        profile_only = [
+            p for p in BUILTIN_DENY_PATTERNS if rows.get(p, {}).get("id") in profile_only_ids
+        ]
         enforced = [
             p
             for p in BUILTIN_DENY_PATTERNS
@@ -473,7 +467,8 @@ def _security(args: argparse.Namespace) -> None:
             print(f"❌ {key_problem} The chain cannot be verified without it.", file=sys.stderr)
             raise SystemExit(1)
         result = log.verify_integrity(detailed=True)
-        if not result.history_verifiable:
+        status = result.status
+        if status == "unverifiable":
             # The live-log clause is derived from the SAME pass's counts, so
             # it can never claim "intact" over entries that did not verify.
             if result.total and result.total != result.valid:
@@ -490,9 +485,9 @@ def _security(args: argparse.Namespace) -> None:
                 f"Rotated segments were not checked — {live}."
             )
             raise SystemExit(1)
-        elif result.total == 0:
+        elif status == "empty":
             print("No security events to verify.")
-        elif result.total == result.valid:
+        elif status == "intact":
             print(f"✅ HMAC chain intact: {result.total} entries verified.")
         else:
             print(
@@ -500,8 +495,13 @@ def _security(args: argparse.Namespace) -> None:
                 f"valid, {result.total - result.valid} tampered."
             )
             raise SystemExit(1)
+    elif action == "report":
+        from kiro_crew.cli_security_report import security_report_cmd
+
+        if rc := security_report_cmd(args):
+            raise SystemExit(rc)
     else:
-        print("Usage: kirocrew security {audit|deny-list|events|verify}")
+        print("Usage: kirocrew security {audit|deny-list|events|verify|report}")
 
 
 def _print_denied_command_summary(*, ids: bool) -> None:
@@ -538,6 +538,41 @@ def _print_denied_command_summary(*, ids: bool) -> None:
         print("     (add --ids for rule ids, or see Settings → Security)")
 
 
+def _control_text(control: object) -> str:
+    """One governed control in words, such as ``allow only: a, b``, never a dataclass repr."""
+    from kiro_crew.platform.governance import (
+        MODE_ALLOW,
+        CapabilityGate,
+        OrdinalControl,
+        ScopedMap,
+        ScopedRuleset,
+        _AndRuleset,
+    )
+
+    if isinstance(control, ScopedRuleset):
+        if control.mode == MODE_ALLOW:
+            listed = ", ".join(map(safe_terminal_line, control.allow))
+            return f"allow only: {listed}" if control.allow else "allow nothing"
+        listed = ", ".join(map(safe_terminal_line, control.deny))
+        return f"allow all except: {listed}" if control.deny else "allow all"
+    if isinstance(control, _AndRuleset):
+        return f"{_control_text(control.outer)}, and {_control_text(control.inner)}"
+    if isinstance(control, OrdinalControl):
+        return safe_terminal_line(control.value)
+    if isinstance(control, CapabilityGate):
+        return ("enabled" if control.enabled else "disabled") + "".join(
+            f"; {safe_terminal_line(name)}: {_control_text(rule)}"
+            for name, rule in sorted(control.scopes.items())
+        )
+    if isinstance(control, ScopedMap):
+        return _control_text(control.members) + "".join(
+            f"; {safe_terminal_line(f'{member}.{leaf}')}: {_control_text(rule)}"
+            for member, leaves in sorted(control.posture.items())
+            for leaf, rule in sorted(leaves.items())
+        )
+    return safe_terminal_line(str(control))
+
+
 def _policy(args: argparse.Namespace) -> None:
     """Governance policy + profile inspection (read-only; safe to expose to LLM).
 
@@ -570,7 +605,7 @@ def _policy(args: argparse.Namespace) -> None:
         if not ceiling.controls:
             print("   (no governed scopes)")
         for scope in sorted(ceiling.controls):
-            print(f"   • {scope}: {ceiling.controls[scope]}")
+            print(f"   • {scope}: {_control_text(ceiling.controls[scope])}")
         _print_denied_command_summary(ids=getattr(args, "ids", False))
 
     elif action == "validate":
@@ -608,6 +643,7 @@ def _policy(args: argparse.Namespace) -> None:
         from kiro_crew.platform.governance_profiles import (
             _STORE,
             _profiles_dir,
+            fallback_profile_cause,
             fallback_profile_names,
         )
 
@@ -643,6 +679,9 @@ def _policy(args: argparse.Namespace) -> None:
                 if status != "OK":
                     ok = False
                 print(f"   profile {f.name}: {status}")
+                cause = safe_terminal_line(fallback_profile_cause(f.stem)) if failed else ""
+                if cause:
+                    print(f"      cause: {cause}")
         else:
             print("   (no profiles directory)")
         if not ok:
@@ -692,12 +731,17 @@ def _policy(args: argparse.Namespace) -> None:
         # Without this warning the broken file reads as a deliberate, normal one. Enforcement is correct
         # either way; the warning only lets the operator tell a lockdown they
         # wrote from a file that failed to load.
-        from kiro_crew.platform.governance_profiles import fallback_profile_names
+        from kiro_crew.platform.governance_profiles import (
+            fallback_profile_cause,
+            fallback_profile_names,
+        )
 
         if args.name in fallback_profile_names():
+            cause = safe_terminal_line(fallback_profile_cause(args.name)) or (
+                "unreadable, invalid, or a missing, chained or broken 'extends' parent"
+            )
             print(
-                f"⚠️  profile {args.name!r} failed to load (unreadable, invalid, or a "
-                "missing, chained or broken 'extends' parent) and is running as the "
+                f"⚠️  profile {args.name!r} failed to load ({cause}) and is running as the "
                 "fallback profile shown below. Fix the file, or the parent it extends, "
                 "in ~/.kiro/crew/profiles/.",
                 file=sys.stderr,
@@ -707,7 +751,7 @@ def _policy(args: argparse.Namespace) -> None:
         if not prof.controls:
             print("   (no governed scopes — inherits policy ceiling unchanged)")
         for scope in sorted(prof.controls):
-            print(f"   • {scope}: {prof.controls[scope]}")
+            print(f"   • {scope}: {_control_text(prof.controls[scope])}")
 
     elif action == "source":
         _print_policy_source()

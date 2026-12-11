@@ -22,6 +22,8 @@ import yaml
 from git_maintenance_helpers import git_global_config_text, git_maintenance_off_entries
 from test_ai_review_workflows_code_review_greps import _pcre_grep_path
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 SCRIPT = ROOT / ".github" / "scripts" / "code-review-history.sh"
@@ -142,6 +144,7 @@ class _Origin:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout
 
     def commit(self, files: dict[str, str | None]) -> str:

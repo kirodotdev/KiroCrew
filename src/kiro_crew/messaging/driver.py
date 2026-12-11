@@ -773,6 +773,11 @@ class TurnDriver:
         # or a reasoning chunk. Decides between the two end-of-turn notices; a
         # replayed message would re-run what these already did.
         productive = False
+        # True while every text chunk this turn was an adapter control notice
+        # (claude's "Compacting..."). The filters and the redactor below may
+        # hold text across chunks, so a released chunk is a notice only while
+        # nothing else was fed.
+        notices_only = True
         # Protocol framing runs BEFORE credential redaction. A steering marker
         # may split at any byte boundary; parsing it first ensures neither its
         # UUID nor its internal summary is ever committed to a renderer. The
@@ -812,6 +817,9 @@ class TurnDriver:
         tail_fed_at = 0
         pending_steer_events = 0
         unmatched_marker_events = 0
+        # The last compaction status this turn was ``started``, and its notice
+        # went out: the end that follows it is the same compaction.
+        compaction_started = False
         # Monotonic start of this turn, compared with the provider's stamp of
         # its last steer write (``last_steer_monotonic``, 0.0 when the provider
         # has none) to tell whether a steer entered THIS turn.
@@ -947,12 +955,19 @@ class TurnDriver:
                 accumulated += head
                 self.partial_text = accumulated
                 await self.renderer.dispatch(
-                    OutputEvent(kind=TEXT_CHUNK, text=head, continues_segment=True)
+                    OutputEvent(
+                        kind=TEXT_CHUNK,
+                        text=head,
+                        continues_segment=True,
+                        control_notice=notices_only,
+                    )
                 )
             if safe:
                 accumulated += safe
                 self.partial_text = accumulated
-                await self.renderer.dispatch(OutputEvent(kind=TEXT_CHUNK, text=safe))
+                await self.renderer.dispatch(
+                    OutputEvent(kind=TEXT_CHUNK, text=safe, control_notice=notices_only)
+                )
 
         async def settle_echo_hold() -> None:
             """End the placeholder hold: drop the whole placeholder, emit anything else.
@@ -963,7 +978,10 @@ class TurnDriver:
             nonlocal echo_held
             held, echo_held = echo_held, ""
             if not is_echo(held):
-                await emit_text(held)
+                # A placeholder and the start of another that never ended: the
+                # start is the text.
+                cut = echo_prefix_len(held)
+                await emit_text(held[cut:].lstrip() if cut else held)
 
         def steer_entered_turn() -> bool:
             try:
@@ -1009,13 +1027,23 @@ class TurnDriver:
                             continue
                     if not fed_raw:
                         held = echo_held + payload
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
                         if could_be_echo(held):
                             echo_held = held
                             continue
-                        echo_held = ""
                         # The placeholder, then the model's own words after it.
-                        cut = echo_prefix_len(held)
                         payload = held[cut:].lstrip() if cut else held
+                        if cut and payload and could_be_echo(payload):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
                     await emit_text(payload)
                     continue
                 # An inline steer marker is a consumption echo: a steer is in
@@ -1083,6 +1111,10 @@ class TurnDriver:
                     logger.debug("driver: event tap failed; the turn goes on", exc_info=True)
             kind = event.kind
             if kind == EVENT_TEXT_CHUNK:
+                # Compared against True: an event type without the flag, or a
+                # stand-in that auto-creates it, is the model's text.
+                if event.text and getattr(event, "control_notice", False) is not True:
+                    notices_only = False
                 filtered = quoted_marker_filter.feed(compaction_filter.feed(event.text or ""))
                 if filtered:
                     await dispatch_frames(steering_filter.feed(filtered))
@@ -1309,6 +1341,11 @@ class TurnDriver:
                             if _gate == _GATE_UNJUDGED
                             else "reason=hook_deny"
                         )
+                        # The gate rule that refused, as the other surfaces'
+                        # rows record it (``build_tool_gate``'s ``last_deny_rule``).
+                        _rule = getattr(self.tool_gate, "last_deny_rule", "")
+                        if _gate == "deny" and _rule:
+                            _audit_reason += f" rule_id={_rule}"
                         sel().log_api_access(
                             caller="turn_driver",
                             operation="tool_permission",
@@ -1532,9 +1569,15 @@ class TurnDriver:
                 # Before the dispatch, so a renderer that raises cannot lose it.
                 if event.text == "completed":
                     self.compaction_completed = True
-                await self.renderer.dispatch(
-                    OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
-                )
+                # One COMPACTION per compaction: a backend reports a start and
+                # then its end, and Telegram and Discord post a notice for each
+                # COMPACTION. An end with no start before it keeps its notice.
+                same_compaction = compaction_started and event.text in ("completed", "failed")
+                compaction_started = event.text == "started"
+                if not same_compaction:
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
+                    )
             elif kind == EVENT_COMPLETE:
                 # Exposed for the dispatcher's post-turn bookkeeping: a
                 # COMPACTION_FAILED terminal is synthetic (the backend never

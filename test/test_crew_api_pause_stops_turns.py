@@ -37,6 +37,7 @@ def _view(status: str = "paused") -> dict:
         "client_name": "Notely",
         "scopes": ["bots:chat"],
         "bots": {"mode": "selected", "ids": []},
+        "entitlements": [],
         "memory": "read",
         "chat_titles": None,
         "status": status,

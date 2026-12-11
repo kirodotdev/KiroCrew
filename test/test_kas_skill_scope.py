@@ -18,6 +18,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import types
 import weakref
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -31,6 +32,7 @@ from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.agent_discovery import session_skill_globs
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: The replica layers whose skills KAS loads (``kiro_crew.kiro_cloud_skills``).
 _CLOUD_LAYERS = ("organization", "user")
@@ -313,14 +315,12 @@ async def test_a_default_tree_scope_past_the_exclude_bound_denies_the_projects_s
     assert not any(_denied(rules, f"global-{i}") for i in range(count))
 
 
-@pytest.mark.parametrize(
-    "extra, held", [(0, True), (kas_skill_scope._MAX_PATTERNS_PER_RULE, False)]
-)
+@pytest.mark.parametrize("extra", [0, kas_skill_scope._MAX_PATTERNS_PER_RULE])
 @pytest.mark.asyncio
-async def test_a_platform_that_cannot_walk_holds_a_default_tree_scope_up_to_the_bound(
-    home, monkeypatch, extra, held
+async def test_the_pinned_walk_holds_a_default_tree_scope_up_to_and_past_the_bound(
+    home, monkeypatch, extra
 ):
-    # Past the bound only a deny of every skill could hold the tree back there.
+    # Without descriptor-relative opens (Windows) the pinned walk names the tree.
     kiro, checkout, _package = home
     _untrusted_project_skill(checkout)
     for i in range(5, 5 + extra):
@@ -331,7 +331,7 @@ async def test_a_platform_that_cannot_walk_holds_a_default_tree_scope_up_to_the_
     entry = await _entry("kirocrew-worker", checkout)
 
     rules = _skill_rules(entry)
-    assert _denied(rules, "proj-front") is held
+    assert _denied(rules, "proj-front")
     assert not any(_denied(rules, f"global-{i}") for i in range(5 + extra))
 
 
@@ -589,38 +589,48 @@ async def _wide_session_rules(kiro: Path, package: Path, checkout: Path) -> list
 
 
 @pytest.mark.asyncio
-async def test_a_platform_that_cannot_walk_the_workspace_denies_every_skill(home, monkeypatch):
-    # canonical_key answers None there too, which must not read as "no tree".
+async def test_the_pinned_walk_keeps_a_wide_scope_and_denies_the_projects_skill(home, monkeypatch):
+    # canonical_key answers None there, which must not read as "no tree".
     kiro, checkout, package = home
     _untrusted_project_skill(checkout)
     monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
 
-    await _assert_wide_session_denies_every_skill(kiro, package, checkout)
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert _denied(rules, "proj-front")
+
+
+@pytest.mark.asyncio
+async def test_the_pinned_walk_keeps_a_wide_scope_in_the_home_folder(home, monkeypatch, tmp_path):
+    # A chat in the home folder: the workspace tree is the person's own ~/.kiro/skills.
+    _kiro, _checkout, package = home
+    user_home = tmp_path / "user-home"
+    kiro = user_home / ".kiro"
+    monkeypatch.setattr(paths_mod, "kiro_home", lambda: kiro)
+    _skill(kiro / "skills", "mine")
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+
+    rules = await _wide_session_rules(kiro, package, user_home)
+
+    assert _denied(rules, "mine")  # outside the agent's scope, as on POSIX
 
 
 def _census_cannot_list(*_a, **_k):
     raise kas_skill_scope.WorkspaceSkillCensusIncomplete("workspace x could not be listed")
 
 
-@pytest.mark.parametrize("cannot_walk", [True, False])
 @pytest.mark.asyncio
-async def test_only_a_platform_that_cannot_walk_says_a_new_chat_will_not_help(
-    home, monkeypatch, cannot_walk
-):
+async def test_a_failed_census_says_to_start_a_new_chat(home, monkeypatch):
     kiro, checkout, package = home
     _untrusted_project_skill(checkout)
-    if cannot_walk:
-        monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
-    else:
-        monkeypatch.setattr(kas_skill_scope, "_census", _census_cannot_list)
+    monkeypatch.setattr(kas_skill_scope, "_census", _census_cannot_list)
     _wide_agent(kiro, package)
 
     extras = await KasHarness().session_extras("wide", work_dir=str(checkout))
     notice = extras.withheld_credentials_notice
 
     assert notice.count(_SCOPE_FAILED) == 1
-    assert ("Start a new chat to try again" in notice) is not cannot_walk
-    assert ("starting a new chat will not change that" in notice) is cannot_walk
+    assert "Start a new chat to try again" in notice
 
 
 @pytest.mark.asyncio
@@ -644,20 +654,220 @@ def _upper_case_kiro(cwd: Path) -> None:
     (cwd / ".KIRO").mkdir()
 
 
-@pytest.mark.parametrize("cwd", ["kiro-without-skills", "upper-case-kiro", "gone", "relative"])
-def test_a_platform_that_cannot_walk_proves_no_absence_past_the_cwd_listing(
-    tmp_path, monkeypatch, cwd
-):
-    # Proving .kiro/skills absent under a real .kiro resolves .kiro by path.
+@pytest.mark.parametrize("make", [_kiro_without_skills, _upper_case_kiro])
+def test_the_pinned_walk_finds_no_skill_under_a_kiro_without_skills(tmp_path, monkeypatch, make):
     monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
-    work_dir = {"gone": str(tmp_path / "gone"), "relative": "checkout"}.get(cwd, str(tmp_path))
-    if cwd == "kiro-without-skills":
-        _kiro_without_skills(tmp_path)
-    elif cwd == "upper-case-kiro":
-        _upper_case_kiro(tmp_path)
+    make(tmp_path)
+
+    assert kas_skill_scope._workspace_skill_names(str(tmp_path)) == set()
+
+
+@pytest.mark.parametrize("listed", [".kiro", ".KIRO", ".Kiro", ".k\u0131ro"])
+def test_windows_matches_every_spelling_ntfs_opens_as_kiro(listed):
+    assert kas_skill_scope._windows_same_name(listed, ".kiro")
+
+
+@pytest.mark.parametrize("cwd", ["gone", "relative"])
+def test_the_pinned_walk_refuses_a_cwd_it_cannot_verify(tmp_path, monkeypatch, cwd):
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    work_dir = {"gone": str(tmp_path / "gone"), "relative": "checkout"}[cwd]
 
     with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
         kas_skill_scope._workspace_skill_names(work_dir)
+
+
+def _reparse_at(monkeypatch, name: str) -> None:
+    """Make the census's listings report *name* as a reparse point that is neither a
+    symlink nor a junction (a cloud-files or other tag), as Windows find data would."""
+    real = os.scandir
+
+    class _Entry:
+        def __init__(self, entry):
+            self._entry = entry
+            self.name = entry.name
+
+        def is_symlink(self):
+            return self._entry.is_symlink()
+
+        def is_junction(self):
+            return False
+
+        def is_dir(self, *, follow_symlinks=True):
+            return self._entry.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, *, follow_symlinks=True):
+            return self._entry.is_file(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks=True):
+            attributes = kas_skill_scope._FILE_ATTRIBUTE_REPARSE_POINT if self.name == name else 0
+            return types.SimpleNamespace(st_file_attributes=attributes)
+
+    class _Scan:
+        def __init__(self, target):
+            self._scan = real(target)
+
+        def __enter__(self):
+            return (_Entry(e) for e in self._scan)
+
+        def __exit__(self, *exc):
+            self._scan.close()
+
+    # The census module's own ``os`` is swapped, never the stdlib module itself.
+    fake_os = types.SimpleNamespace(
+        **{k: getattr(os, k) for k in dir(os) if not k.startswith("__")}
+    )
+    fake_os.scandir = _Scan
+    monkeypatch.setattr(kas_skill_scope, "os", fake_os)
+
+
+@pytest.mark.parametrize("name", [".kiro", "skills", "proj-dir", "SKILL.md"])
+def test_the_pinned_walk_refuses_a_reparse_point_on_the_path_kas_reads(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    _skill(tmp_path / ".kiro" / "skills", "proj-dir", name="proj-front")
+    _reparse_at(monkeypatch, name)
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_names(str(tmp_path))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink needs no privilege here")
+@pytest.mark.parametrize("level", ["kiro", "skills", "folder"])
+def test_the_pinned_walk_refuses_a_real_link_on_the_path_kas_reads(tmp_path, monkeypatch, level):
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    project, outside = _project_with_a_link_to_outside(tmp_path, level, os.symlink)
+    opened = _record_census_opens(monkeypatch)
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_names(str(project))
+    assert not [p for p in opened if p.startswith(str(outside))]
+
+
+def _project_with_a_link_to_outside(tmp_path: Path, level: str, link) -> tuple[Path, Path]:
+    """A project whose ``.kiro``, ``.kiro/skills`` or one skill folder is a link to a
+    folder outside it that holds a skill; returns ``(project, outside)``."""
+    project, outside = tmp_path / "project", tmp_path / "outside"
+    _skill(project / ".kiro" / "skills", "proj-ok")
+    target = {
+        "kiro": outside / "kiro",
+        "skills": outside / "skills",
+        "folder": outside / "folder",
+    }[level]
+    _skill(target / "skills" if level == "kiro" else target, "elsewhere")
+    if level == "folder":
+        target = target / "elsewhere"
+    at = {
+        "kiro": project / ".kiro",
+        "skills": project / ".kiro" / "skills",
+        "folder": project / ".kiro" / "skills" / "proj-linked",
+    }[level]
+    if level != "folder":
+        _move_aside(at, tmp_path)
+    link(str(target), str(at))
+    return project, outside
+
+
+def _move_aside(path: Path, tmp_path: Path) -> None:
+    path.rename(tmp_path / f"aside-{path.name}")
+
+
+def _record_census_opens(monkeypatch) -> list[str]:
+    """Every path the census lists, pins or reads, as strings."""
+    from kiro_crew import hooks, platform_compat_links
+
+    opened: list[str] = []
+    real_scandir, real_pin = os.scandir, platform_compat_links.pin_directory
+    real_read = hooks.safe_read_file_bytes_nolink
+
+    def scandir(target):
+        opened.append(str(target))
+        return real_scandir(target)
+
+    def pin(path, **kw):
+        opened.append(os.fspath(path))
+        return real_pin(path, **kw)
+
+    def read(path, *a, **kw):
+        opened.append(str(path))
+        return real_read(path, *a, **kw)
+
+    fake_os = types.SimpleNamespace(
+        **{k: getattr(os, k) for k in dir(os) if not k.startswith("__")}
+    )
+    fake_os.scandir = scandir
+    monkeypatch.setattr(kas_skill_scope, "os", fake_os)
+    monkeypatch.setattr(platform_compat_links, "pin_directory", pin)
+    monkeypatch.setattr(hooks, "safe_read_file_bytes_nolink", read)
+    return opened
+
+
+def test_the_pinned_walk_opens_a_cloud_files_cwd_but_no_reparse_point_below_it(
+    tmp_path, monkeypatch
+):
+    # A OneDrive cwd carries a reparse tag that is no link; only that resolved root
+    # may be opened as itself, never .kiro or anything under it.
+    from kiro_crew import platform_compat_links
+
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    _skill(tmp_path / ".kiro" / "skills", "proj-dir", name="proj-front")
+    calls: list[tuple[str, bool]] = []
+    real_pin = platform_compat_links.pin_directory
+
+    def pin(path, *, links_only=False):
+        calls.append((os.fspath(path), links_only))
+        return real_pin(path, links_only=links_only)
+
+    monkeypatch.setattr(platform_compat_links, "pin_directory", pin)
+    # Each child is pinned with its parent's links_only (pin_directory on Windows,
+    # an O_NOFOLLOW open on POSIX), so the parents' setting is what decides.
+    parents: list[bool] = []
+    real_child = platform_compat_links.PinnedDirectory.child
+
+    def child(self, name):
+        parents.append(self._links_only)
+        return real_child(self, name)
+
+    monkeypatch.setattr(platform_compat_links.PinnedDirectory, "child", child)
+
+    assert kas_skill_scope._workspace_skill_names(str(tmp_path)) == {"proj-front"}
+    assert calls[0] == (os.path.realpath(tmp_path), True)
+    assert parents == [False, False, False]
+
+
+def _junction(target: str, link: str) -> None:
+    import subprocess
+
+    # ``mklink /J`` needs no privilege; the target is a local folder, never a share.
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", link, target],
+        check=True,
+        capture_output=True,
+        cwd=os.path.dirname(link),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a real junction exists only on Windows")
+@pytest.mark.parametrize("level", ["kiro", "skills", "folder"])
+def test_windows_refuses_a_real_junction_on_the_path_kas_reads(tmp_path, level, monkeypatch):
+    assert not skill_trust.project_skill_traversal_supported()
+    project, outside = _project_with_a_link_to_outside(tmp_path, level, _junction)
+    opened = _record_census_opens(monkeypatch)
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_names(str(project))
+    assert not [p for p in opened if p.lower().startswith(str(outside).lower())]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the real Windows walk")
+@pytest.mark.asyncio
+async def test_windows_keeps_a_wide_scope_and_denies_the_projects_skill(home):
+    assert not skill_trust.project_skill_traversal_supported()
+    kiro, checkout, package = home
+    _untrusted_project_skill(checkout)
+
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert _denied(rules, "proj-front")
 
 
 @_NO_PROJECT_WALK

@@ -560,14 +560,18 @@ def build_outcome_line(
     session_key: str,
     store: str,
     ids: Iterable[object],
+    lessons: int = 0,
+    fact_ranks: Iterable[int] = (),
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """One outcome line for :func:`schedule_write`, or ``None`` when it names no key.
 
     The line carries the session's tag (:func:`kiro_crew.memory_shadow_trace.session_tag`),
     never its key, and at most ``OUTCOME_IDS_CAP`` memory keys, never a query or a
-    rule. The caller writes one only while a memory stage is on and never for an
-    incognito or temporary session.
+    rule. A ``recall`` line also carries *lessons*, how many of its leading keys
+    are lessons, and *fact_ranks*, each remaining fact key's position in the
+    delivered facts block, so the report can rank each key within its own block. The caller writes one only
+    while a memory stage is on and never for an incognito or temporary session.
     """
     if kind not in OUTCOME_KINDS:
         raise ValueError(f"unknown outcome kind {kind!r}")
@@ -575,16 +579,19 @@ def build_outcome_line(
     if not keys:
         return None
     stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    keys = keys[: _trace.OUTCOME_IDS_CAP]
+    field: dict[str, Any] = {"mode": "trace", "policy": _trace.TRACE_VERSION, "ids": keys}
+    if kind == RECALL:
+        field["lessons"] = min(max(lessons, 0), len(keys))
+        ranks = [r for r in fact_ranks if isinstance(r, int) and not isinstance(r, bool)]
+        if len(ranks) == len(keys) - field["lessons"]:
+            field["fact_ranks"] = ranks
     return {
         "ts": stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "sk": _trace.session_tag(session_key),
         "phase": kind,
         "memory_store": store or "",
-        kind: {
-            "mode": "trace",
-            "policy": _trace.TRACE_VERSION,
-            "ids": keys[: _trace.OUTCOME_IDS_CAP],
-        },
+        kind: field,
     }
 
 
@@ -683,9 +690,14 @@ def _cap_stage_fields(line: dict[str, Any], now: datetime) -> dict[str, Any]:
         stage = _as_dict(stages.get(kind))
         raw_start = stage.get("started_at")
         started = _caps._parse_instant(raw_start) if isinstance(raw_start, str) else None
-        if stage.get("policy") != entry.get("policy") or started is None:
+        # The shadow report scores the store-counted stages only on samples of the
+        # current trace version, so a new trace version restarts their window too.
+        retraced = kind in _STORE_COUNTED_KINDS and stage.get("trace") != _trace.TRACE_VERSION
+        if stage.get("policy") != entry.get("policy") or started is None or retraced:
             started = now
             stage = {"policy": entry.get("policy"), "started_at": now.isoformat()}
+            if kind in _STORE_COUNTED_KINDS:
+                stage["trace"] = _trace.TRACE_VERSION
         # ``{day: [lines, bytes]}`` of fields written under this policy version.
         samples = _as_dict(stage.get("samples"))
         if kind in OUTCOME_KINDS:

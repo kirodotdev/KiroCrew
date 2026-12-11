@@ -275,13 +275,13 @@ class AgentConfig:
             "Which ACP agent to drive. Omitted or '' means no choice: KAS is the "
             "default. 'kiro' selects kiro-cli; any other value must be a registered "
             "selectable backend id. The live list is served by GET /api/config/schema.",
-            # Deliberately NO ``enum``. A literal here was frozen at import and fed
+            # Deliberately NO ``enum``. A literal here would be frozen at import into
             # two import-time structures (``JSON_SCHEMA`` and ``SCHEMA_REGISTRY``),
             # both strictly earlier than an edition registering a backend at boot.
-            # That made the enum actively harmful rather than merely stale —
+            # That makes an enum harmful rather than merely stale:
             # ``validate_config_data`` DELETES an out-of-enum value before the
-            # loader ever sees it, so a registered backend was stripped from
-            # config.json on the way in. ``resolve_selected_backend`` is now the
+            # loader ever sees it, so a registered backend would be stripped from
+            # config.json on the way in. ``resolve_selected_backend`` is the
             # single gate (it logs the reason it degrades), and
             # ``GET /api/config/schema`` supplies the live values the dashboard
             # renders. See harness-parity H4.
@@ -339,8 +339,8 @@ class AgentConfig:
             "installed the gateway installs the pinned engine at the first spawn. "
             "With false, KAS still takes this route when kiro-cli's relay cannot "
             "run on the host (no kiro-cli, or one that is not signed in). "
-            "When unset, a packaged build (desktop app, wheel or image, not a "
-            "source checkout) prefers the built-in engine: KAS runs on it once Kiro "
+            "When unset, every build (desktop app, wheel, image or source "
+            "checkout) prefers the built-in engine: KAS runs on it once Kiro "
             "Crew's own sign-in is usable, and a host signed in only to kiro-cli "
             "keeps kiro-cli until then (acp.kas_build_default). If that first move "
             "to the engine fails, the chat runs on kiro-cli. A saved value always "

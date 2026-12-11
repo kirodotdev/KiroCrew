@@ -8,7 +8,7 @@ good, and an index that only grows ends with an engine that cannot read it.
 
 The rule this module holds: a KAS record lives as long as Kiro Crew's own transcript
 of that chat or run, and ends once nothing in Kiro Crew can load it.
-Three paths call in here:
+Four paths call in here:
 
 - **A stateless cron run.** :func:`note_stateless_run_session` registers the run's
   session when the run claims it, as a ``released_sessions`` entry owned by the run
@@ -30,19 +30,25 @@ Three paths call in here:
   handle never sent a prompt or a KAS command and was not loaded with turns
   (``AcpSessionHandle.holds_engine_state``), the session map is told not to resume
   the id (durably, first), and after a confirmed shutdown the record is deleted.
+- **A deleted chat.** A chat delete (one row, or "Delete all") reads
+  :func:`proven_chat_records` before its teardown and calls
+  :func:`retire_deleted_chat` after it (``sessions_parts.slot_teardown``).
 
 Every delete goes through ``released_sessions``, whose sweep sends
-``_kiro/session/delete`` on the background runtime. An id is taken only from the
-live provider's own ``session_id``, never from a file an agent can write (the
-session map, a transcript), because an entry has the engine delete the record it
-names.
+``_kiro/session/delete`` on the background runtime. An entry has the engine delete
+the record it names, so an id is taken only from the live provider's own
+``session_id`` or proved by the crew log, a gateway-only leaf: a deleted chat's id
+must have an opening entry that names one of the chat's own keys and records
+``minted`` (the engine created that id for the chat's own ``session/new``,
+:func:`minted_session`). A file an agent can write (the session map, a transcript)
+supplies candidates only, never the proof.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from kiro_crew import released_sessions, sandbox_launch_mark
@@ -254,3 +260,184 @@ async def shutdown_retiring_unused(session_map: Any, key: str, provider: Any) ->
             await asyncio.to_thread(retire_never_prompted, provider, sid)
         except Exception:
             logger.warning("could not schedule the delete of KAS record %s", sid, exc_info=True)
+
+
+def minted_session(provider: Any, session_id: str) -> bool:
+    """Whether *provider*'s live handle got *session_id* from its own ``session/new``.
+
+    Read through ``provider._client._handle``, owned and shared runtime alike. Only on
+    KAS; a ``session/load`` handle records no mint, so a chat that loaded an id never
+    proves it.
+    """
+    if not session_id:
+        return False
+    if getattr(provider, "is_kas_backend", False) is not True:  # harness-ok: KAS record store
+        return False
+    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    return getattr(handle, "minted_session_id", "") == session_id
+
+
+#: How long the proof read waits for queued crew-log entries (a just-written opening).
+_CREW_LOG_FLUSH_SECS = 2.0
+
+
+def _own_stems(history_key: str) -> set[str]:
+    from kiro_crew.history import transcript_stem, transcript_stems
+
+    return set(transcript_stems(history_key)) | {transcript_stem(history_key)}
+
+
+def _is_own(key: str, stems: set[str]) -> bool:
+    from kiro_crew.history import transcript_stem
+
+    return transcript_stem(key) in stems
+
+
+def proven_chat_records(session_map: Any, history_key: str, extra: Iterable[str]) -> frozenset[str]:
+    """The ids a chat delete may retire, read BEFORE its teardown destroys the evidence.
+
+    Candidates are the ids the live *session_map* maps under the chat's own keys (its
+    transcript stem is the deleted transcript's) and *extra*. A candidate is kept only
+    when its crew-log opening names one of those keys and records ``minted``. Blocking
+    file I/O. Never raises: anything unreadable proves nothing.
+    """
+    try:
+        from kiro_crew.crew_log import emit as crew_log_emit
+        from kiro_crew.crew_log import store as crew_log_store
+        from kiro_crew.crew_log.schema import KIND_SESSION
+
+        crew_log_emit.flush(timeout=_CREW_LOG_FLUSH_SECS)
+        stems = _own_stems(history_key)
+        candidates = {
+            sid for key, sid in session_map.mapped_sids_by_key().items() if _is_own(key, stems)
+        }
+        candidates.update(sid for sid in extra if isinstance(sid, str) and sid)
+        proven = set()
+        for sid in candidates:
+            opened_key = crew_log_store.unit_opened_session_key(KIND_SESSION, sid)
+            if not opened_key or not _is_own(opened_key, stems):
+                continue
+            if crew_log_store.unit_opened_minted(KIND_SESSION, sid) is True:
+                proven.add(sid)
+        return frozenset(proven)
+    except Exception:
+        logger.warning(
+            "could not read the KAS records of deleted chat %s", history_key, exc_info=True
+        )
+        return frozenset()
+
+
+def _held_elsewhere(
+    session_map: Any, stems: set[str], sid: str
+) -> "tuple[list[str], list[str]] | None":
+    """The chat's own keys mapping *sid*, and every own key the map holds.
+
+    None when anyone else may need *sid*: a key outside the chat that maps it (an
+    imported copy, a channel thread, another spelling), a map that cannot be read, or
+    a crew-log unit the trash holds. Both lists come from one read of the map.
+    Blocking file I/O.
+    """
+    from kiro_crew.crew_log import store as crew_log_store
+    from kiro_crew.crew_log.schema import KIND_SESSION
+
+    try:
+        mapping = session_map.mapped_sids_by_key()
+    except Exception:
+        return None
+    own_keys: list[str] = []
+    own_mapped: list[str] = []
+    for key, mapped in mapping.items():
+        own = _is_own(key, stems)
+        if mapped == sid and not own:
+            return None
+        if own:
+            own_mapped.append(key)
+            if mapped == sid:
+                own_keys.append(key)
+    directory = crew_log_store.unit_dir_for(KIND_SESSION, sid)
+    if directory is not None and crew_log_store.is_trash_held(directory):
+        return None
+    return own_keys, own_mapped
+
+
+def _served_or_starting(sessions: Any, sid: str, own_mapped: Iterable[str]) -> bool:
+    """Whether a live session serves *sid* or one of the chat's own keys has a start in flight.
+
+    Synchronous, with no ``await`` between the two reads, so a start cannot register
+    in a gap between them. Raises when the live key list cannot be read.
+    """
+    if sid in _live_session_ids(sessions):
+        return True
+    return any(sessions.restoring_start_in_flight(key) for key in own_mapped)
+
+
+def _carries_mark(session_map: Any, key: str, sid: str) -> bool:
+    """Whether *key* maps *sid* and carries the unlanded marker for it."""
+    return bool(session_map.sid_unlanded_pending(key)) and session_map.mapped_sid(key) == sid
+
+
+async def _retire_deleted_chat_record(
+    sessions: Any, stems: set[str], sid: str, served: dict[str, Any]
+) -> bool:
+    session_map = sessions._session_map
+    held = await asyncio.to_thread(_held_elsewhere, session_map, stems, sid)
+    if held is None:
+        return False
+    own_keys, own_mapped = held
+    provider = served.get(sid)
+    if provider is not None and getattr(provider, "_kas_shutdown_unconfirmed", True) is not False:
+        return False
+    if _served_or_starting(sessions, sid, own_mapped):
+        return False
+    unmarked = [key for key in own_keys if not _carries_mark(session_map, key, sid)]
+    try:
+        for key in own_keys:
+            session_map.mark_sid_unlanded(key, sid)
+        await session_map.aflush()
+        landed = all(session_map.sid_unlanded_pending(key) for key in own_keys)
+        # A start that read the map before the mark can register while the flush runs.
+        if landed and not _served_or_starting(sessions, sid, own_mapped):
+            if await asyncio.to_thread(_schedule, sid, delay_secs=0.0):
+                return True
+    except Exception:
+        logger.warning("could not retire KAS record %s; keeping it", sid, exc_info=True)
+    # The record is kept, so the map must still resume it: drop the markers this call
+    # wrote, and only those.
+    try:
+        for key in unmarked:
+            if _carries_mark(session_map, key, sid):
+                session_map.clear_sid_unlanded(key)
+        await session_map.aflush()
+    except Exception:
+        logger.warning(
+            "could not clear the not-resume marker of kept KAS record %s", sid, exc_info=True
+        )
+    return False
+
+
+async def retire_deleted_chat(
+    sessions: Any, history_key: str, proven: Collection[str], served: dict[str, Any]
+) -> None:
+    """After a chat delete's teardown: schedule each *proven* id's record delete.
+
+    *proven* comes from :func:`proven_chat_records`, read before the teardown. An id
+    is kept, with nothing written, when a key outside the chat maps it, the map cannot
+    be read or its unit is trash-held; for an id the torn-down slot served (*served*:
+    id to the provider captured before the teardown, None when no session was live),
+    when that shutdown was not confirmed; and when a live session serves it or an own
+    key has a start in flight.
+    Otherwise the chat's own keys that still map it are durably marked not to resume
+    it, and it is still kept when a mark does not read back, when the live and
+    in-flight check, run again after the mark, finds one, or when its delete cannot be
+    scheduled. A keep after the mark removes the markers this call wrote, so the map
+    still resumes a kept record. Never raises.
+    """
+    stems = _own_stems(history_key)
+    for sid in sorted(proven):
+        try:
+            if await _retire_deleted_chat_record(sessions, stems, sid, served):
+                logger.info(
+                    "deleted chat %s: its KAS record %s is due for delete", history_key, sid
+                )
+        except Exception:
+            logger.warning("could not retire KAS record %s; keeping it", sid, exc_info=True)

@@ -304,10 +304,11 @@ def _caller_is_owner(request: web.Request) -> bool:
     redaction seam treats them.
     """
     from kiro_crew.dashboard.handlers.source_providers import (  # lazy: import cycle
-        is_host_owner_dashboard_request,
+        owner_view_for_request,
     )
 
-    return bool(is_host_owner_dashboard_request(request))
+    # A request the pane relay forwarded is scanned too (owner_view_for_request).
+    return owner_view_for_request(request)
 
 
 async def api_outbox_download(request: web.Request) -> web.StreamResponse:

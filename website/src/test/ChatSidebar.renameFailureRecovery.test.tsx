@@ -365,6 +365,25 @@ describe('sidebar rename failure recovery (#10151)', () => {
     expect(titleInStore(store)).toBe('Optimistic Draft')
   })
 
+  // After a refusal whose recovery read also failed, the row keeps the refused
+  // name. Saving that same name again is a retry and must reach the gateway,
+  // whose own check (not the row) decides whether the title changed.
+  it('retries a same-name save after the refusal and its recovery read both failed', async () => {
+    const X = 'Kept Draft X'
+    renameSlotMock.mockRejectedValueOnce(new Error('rename refused')).mockResolvedValueOnce({})
+    chatSlotsMock.mockRejectedValue(new Error('gateway unreachable'))
+    const { store, container } = renderSidebar()
+
+    commitRename(container, X)
+    await waitFor(() => expect(container.querySelector('[data-testid="rename-error"]')).toBeTruthy())
+    await waitFor(() => expect(chatSlotsMock).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(titleInStore(store)).toBe(X)
+
+    commitRename(container, X)
+    await waitFor(() => expect(renameSlotMock).toHaveBeenNthCalledWith(2, SLOT_KEY, X))
+  })
+
   // #31286: a notice naming a title must not outlive a newer attempt. Two
   // attempts at the same name, the second accepted: a late refusal of the
   // first would name the very title the row now holds as saved.

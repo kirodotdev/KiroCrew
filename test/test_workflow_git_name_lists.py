@@ -19,6 +19,8 @@ import pytest
 from ai_review_workflows_helpers import _bash, _github_outputs, _step_script, _workflow
 from git_maintenance_helpers import git_global_config_text
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="a Windows file name cannot hold a double quote"
 )
@@ -44,6 +46,7 @@ def _git(repo: Path, env: dict[str, str], *args: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

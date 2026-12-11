@@ -196,6 +196,7 @@ async def _memory_write_gate(
         sk,
         operation,
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -1722,6 +1723,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,
+        _unopened_store_rebuilt,
         _write_embed_model_config,
         api_memory_disable_embeddings,
         api_memory_embedding_model,

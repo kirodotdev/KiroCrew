@@ -102,7 +102,7 @@ function onImageClick(e: React.MouseEvent<HTMLImageElement>, src: string | undef
 function BrokenImage({ path, alt, probeUrl, media }: { path: string; alt?: string; probeUrl?: string; media?: 'video' | 'audio' }) {
   // Names the path's tail, as the path chip does, so the reader knows WHICH
   // image's path failed to copy (#14294).
-  const { copied, press, failureBubble } = useTitleCuedCopy(path, i18nT('components.markdownRenderer.couldnt_copy_the_image_path_label', { label: basenameOf(path.replace(/[\\/]+$/, '')) || path }))
+  const { copied, press, failureBubble } = useTitleCuedCopy(path, () => i18nT('components.markdownRenderer.couldnt_copy_the_image_path_label', { label: basenameOf(path.replace(/[\\/]+$/, '')) || path }))
   const [confirmedGone, setConfirmedGone] = useState(false)
   useEffect(() => {
     // The verdict belongs to THIS probeUrl. A reused instance handed a different

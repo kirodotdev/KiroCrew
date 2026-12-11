@@ -1,6 +1,6 @@
 ---
 title: Transcript Section Markers — chapter breaks for one-at-a-time work
-status: draft
+status: accepted
 author: rnoack
 created: 2026-08-29
 last-audited: 2026-11-19
@@ -13,8 +13,10 @@ superseded-by: []
 ---
 # RFC: Transcript Section Markers — chapter breaks for one-at-a-time work
 
-- Status: draft — nothing implemented. All four phases are proposals; phases 3
-  and 4 are blocked on open questions.
+- Status: accepted, with one condition: section markers sit behind a chat
+  setting that is off by default (§5.7). Decided by a maintainer on
+  [#36104](https://github.com/kirodotdev/KiroCrew/pull/36104). Phases 3 and 4
+  are still blocked on open questions.
 - Author: rnoack
 - Created: 2026-08-29
 - Verified on `main` at `202770d13`. Code is cited by symbol; where a file is
@@ -289,8 +291,9 @@ which are **session directives**: the MCP tool returns an encoded marker in its
 own result string, and the turn loop decodes and applies it in-process.
 
 - Registry: `DIRECTIVE_TOOLS` (`session_directive.py`) — add `section_marker`.
-- Tool side: return `session_directive.encode(kind, validated_args, human)`
-  (`session_directive.py`); see `mcp_tools/control_parts/directive.py` for the pattern.
+- Tool side: return through `_emit_directive` (`mcp_tools/control_parts/directive.py`),
+  which encodes the marker with `session_directive.encode` and also publishes the
+  call out of band for backends without `_meta.kiro`.
 - Consumer side: `_on_tool_result` (`dashboard/chat_turn/tool_results.py`) decodes at the
   tool-result event and calls `apply_session_directive`.
 - Applier: a new branch in `dashboard/session_directive_apply.py` alongside
@@ -310,6 +313,34 @@ must never do. There is no visible-only mode, and the docstring says why — "th
 is no visible-only mode, because no caller wanted one"
 (`dashboard/chat_api/slot_note.py`). Adding one would graft a second, quieter feature
 onto an endpoint whose contract is "both writes always happen".
+
+**Beyond kiro-cli.** Raised on
+[#7163](https://github.com/kirodotdev/KiroCrew/pull/7163). A marker reaches the
+consumer by the same two paths every session directive uses today, and which one
+works depends on the harness.
+
+- **Marker in the result (trusted identity).** `dashboard/chat_turn/tool_rows.py`
+  records a directive tool call only from a trusted, harness-authored `_meta`
+  identity, such as kiro-cli's `_meta.kiro` (the channels are listed in
+  `_MCP_IDENTITY_META_CHANNELS`, `acp/_dispatch_parts/tool_call_identity.py`).
+  `_on_tool_result` (`dashboard/chat_turn/tool_results.py`) decodes the marker
+  only for a call it recorded. On a backend whose call frame carries no trusted
+  identity, the marker in the result is display only (`directive_queue.py`).
+- **Out of band (no trusted identity).** The tool also POSTs the call to the gateway
+  (`_emit_directive` in `mcp_tools/control_parts/directive.py`), which parks it
+  in `directive_queue.py`. `_on_tool_result` claims the parked record by the
+  call's input digest. That needs the call frame to name the tool:
+  `directive_tool_from_call` (`session_directive.py`) resolves the title
+  spellings of KAS (`@kirocrew-core/<tool>`), Claude
+  (`mcp__kirocrew-core__<tool>`) and opencode (`kirocrew-core_<tool>`).
+
+So a marker applies on kiro-cli, KAS, Claude and opencode, the same harnesses
+where `suggest_followup` and `nothing_to_do` apply. It fails closed when the
+call has no trusted identity and either the frame carries no `rawInput`, the
+title is not one of those spellings, or the tool could not reach the gateway.
+`_on_tool_result` logs a `session-directive NOT APPLIED` warning for that case
+when the marker is still in the tool result. No other harness in `acp/harness/`
+has been traced.
 
 ### 5.6 MCP tool signature
 
@@ -341,6 +372,18 @@ requirement:
   `resolveRenderer` (`app-sdk/messageRenderers.tsx`) and
   `if (!entry) return null` (`app-sdk/ChatMessageList.tsx`) — an unclaimed
   role draws nothing.
+
+**Off by default, behind a chat setting.** Markers draw only when the user turns
+on `showSectionMarkers`, a boolean in `ChatConfig` (`pages/chat/ChatSettings.tsx`),
+listed next to `collapseAllSteps` and `false` in `DEFAULTS`. The renderer reads it
+with `useChatSetting`. With it off:
+
+- the tool and the stored row are unchanged, so turning the setting on later
+  shows markers already in a session;
+- both renderer paths draw nothing for the row: no rule and no collapse. The
+  `ChatPage` path must return nothing too, not fall through to the assistant
+  bubble;
+- the transcript renders exactly as it does today.
 
 So register in both: a default renderer in `app-sdk/messageRenderers.tsx`
 (alongside the `notice` entry) and a branch in `renderMessage`. Host
@@ -423,6 +466,7 @@ What changes, at a glance:
 | Frontend | renderer in `app-sdk/messageRenderers.tsx` **and** the `mergeRenderers` list in `pages/ChatPage.tsx` |
 | Frontend | collapse default derived in the turn grouper (`createTurnGrouper`, `pages/chat/groupDisplayItems.ts`) or in `displayItems` (`useTranscriptRows`, `pages/chat/page/transcriptRows.ts`) |
 | Frontend | summary bar component, sibling to `pages/chat/EarlierMessagesBar.tsx` |
+| Frontend | `showSectionMarkers` chat setting, off by default (`pages/chat/ChatSettings.tsx`); every renderer and the collapse default read it |
 
 Each phase is independently shippable and independently abandonable. Exit criteria
 are assertions, not intentions.
@@ -443,7 +487,9 @@ Exit criteria:
    final assistant row, not before it.
 4. `build_session_replay` and `_recall_rows` return no `section_marker` content
    for a session containing markers.
-5. Requesting 11 markers in one turn refuses the eleventh with the directive's
+5. With `showSectionMarkers` off (the default), a session with markers renders
+   in `ChatPage` and `ChatPane` exactly as it does with no markers.
+6. Requesting 11 markers in one turn refuses the eleventh with the directive's
    refusal string naming the full hold (the cap is inherited; `429
    deferred_notes_full` is the `/note` HTTP route's answer, and a directive has
    no HTTP status).
@@ -461,7 +507,9 @@ Exit criteria:
 2. Expanding shows every hidden row and every marker as an inline rule.
 3. Reload returns to the collapsed default.
 4. A session with zero markers renders byte-identically to today.
-5. The summary bar and `EarlierMessagesBar` never render as two similar stacked
+5. With `showSectionMarkers` off, nothing collapses, whatever markers the session
+   holds.
+6. The summary bar and `EarlierMessagesBar` never render as two similar stacked
    bars (§5.8).
 
 ### Phase 3 — persisted expand override *(blocked on open question 2)*
@@ -640,6 +688,26 @@ deliberate choice.
 serializer only for `role == "system"` (`chat_persistence.py`), so the
 marker would vanish on one of the two write paths.
 
+**Leave sections to the crew manager's section view.** Raised on
+[#7163](https://github.com/kirodotdev/KiroCrew/pull/7163): the crew manager
+work summarises session content into sections in a side panel. The two do
+different jobs and can share one source. The section view column below restates
+how #7163 describes that work. A search of `main` found no crew manager section
+view, so that column is not checked against code.
+
+| Part           | Section marker                         | Section view          |
+| -------------- | -------------------------------------- | --------------------- |
+| What it is     | a row in the transcript                | a summary in a panel  |
+| Who places it  | the agent, when it ends a unit of work | a summarizer, later   |
+| Where it shows | inline, in the chat                    | the side panel        |
+| What it holds  | a label and a time                     | summary text          |
+
+A summarizer that splits a session into sections has to guess where each one
+ends. A marker records the end at the moment it happens, so the section view
+could split on markers instead of guessing. That is open question 4 below. If
+the project wants one source of section boundaries, the marker row is a
+candidate for it, and the panel stays the place that shows summaries.
+
 ## 11. Open questions
 
 1. **`exclude_last_n`: positional or role-aware?** `flush_deferred_notes`'s
@@ -672,9 +740,9 @@ marker would vanish on one of the two write paths.
 6. **Fork and transfer.** `chat_fork` and `session_transfer` re-append historical
    rows with `broadcast=False` (`dashboard/state_parts/slot_transcript.py`). Should a fork
    inherit markers, and should the fork point itself become one?
-7. **Interaction with `collapseAllSteps`.** Should the global setting
-   (`pages/chat/ChatSettings.tsx`) gain a sibling for section collapse, or is
-   derive-from-transcript sufficient without a user-facing switch?
+7. **Interaction with `collapseAllSteps`.** *Settled:* a sibling setting,
+   `showSectionMarkers`, off by default, turns the whole feature on (§5.7). The
+   collapse default is still derived from the transcript once it is on.
 8. **Should the two turn-boundary mechanisms converge?** A marker would ride the
    `/note` deferral (`_deferred_notes`, flushed by `flush_deferred_notes`), while
    [#6853](https://github.com/kirodotdev/KiroCrew/pull/6853) introduces a second

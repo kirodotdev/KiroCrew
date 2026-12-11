@@ -1,5 +1,6 @@
 {
   "_about": {
+    "capabilities.already_has_not_loaded": "mate_capability_catalog.py:already_has_not_loaded, request_capabilities' refusal (code not_loaded) for a server the worker's spec has that a live worker session's MCP report names unusable (session_unusable). {server} the server, {how} how it is unusable.",
     "conductor.assignment_empty": "context_assembly/member.py:build_member_section, an empty briefing. No placeholders.",
     "conductor.assignment_empty_read_only": "context_assembly/member.py:build_member_section, an empty briefing a Bot cannot write. No placeholders.",
     "conductor.assignment_head": "context_assembly/member.py:build_member_section. {briefing_path}.",
@@ -134,6 +135,7 @@
     "worker_report.sign_in_link": "dashboard/mate_thread_wakes.py:_sign_in_where, the {where} of worker_report.sign_in. {url} the worker chat's dashboard link, never with a click token.",
     "worker_report.session": "dashboard/mate_thread_wakes.py:report_prompt, one per report. {title}, {key} the worker session, {ended} worker_report.ended_*."
   },
+  "capabilities.already_has_not_loaded": "{server} is in your worker's kit, but its session did not get it ({how}). Asking for it again changes nothing. Tell the user why, and the fix.",
   "conductor.assignment_empty": "(empty — write your first briefing there when you have priorities worth remembering)",
   "conductor.assignment_empty_read_only": "(empty — your template cannot write this file; keep your working memory in this DM thread instead)",
   "conductor.assignment_head": "\n\n[CURRENT ASSIGNMENT — yours to maintain, injected from {briefing_path}]\n",

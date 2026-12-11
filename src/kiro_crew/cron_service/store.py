@@ -407,6 +407,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         on_tab_close="fresh" if j.get("on_tab_close") == "fresh" else "resume",
         folder_id=_guard_str("folder_id"),
         chat_folder_id=_guard_str("chat_folder_id"),
+        target_session_key=_guard_str("target_session_key"),
         project_path=_guard_str("project_path"),
         model=_guard_str("model"),
         last_retry_count=_guard_num("last_retry_count", 0),
@@ -477,9 +478,11 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
 
     * ``OSError`` — no file at all (every fresh install), permissions, or a
       directory where the file should be.
-    * ``UnicodeError`` — invalid UTF-8 on disk. The explicit encoding matches
-      :func:`~kiro_crew.atomic_write.atomic_write`, not the caller's locale.
-    * ``ValueError`` / ``TypeError`` — unparseable JSON.
+    * ``ValueError`` / ``TypeError`` — unparseable JSON, or bytes that are not
+      JSON text (``UnicodeDecodeError`` is a ``ValueError``). The bytes are
+      parsed as :func:`decode_store` parses them for :meth:`CronService._load`
+      (UTF-8 with or without a byte-order mark, or UTF-16/32, never the
+      caller's locale), so a store the scheduler loads is read here too.
     * ``RecursionError`` — deeply nested JSON; it is a ``RuntimeError``, not a
       ``ValueError``, so a decode-error tuple would miss it.
     * Shape — not an object holding a ``jobs`` list (``[]``, a scalar,
@@ -495,11 +498,11 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
     store still aborts an import or snapshot merge.
     """
     try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+        raw = path.read_bytes()
+    except OSError:
         # An ABSENT store is the fresh-install case: nothing to load is not a
         # fault. A path that is PRESENT but unusable — a directory, a broken
-        # symlink, unreadable bytes — is the opposite, since the scheduler
+        # symlink, a permission refusal — is the opposite, since the scheduler
         # loads nothing from it either and only that is worth reporting.
         # ``is_file()`` cannot draw this line: it is False for a directory and
         # for a broken symlink just as it is for a missing file. Use the
@@ -638,6 +641,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # A job with no project directory saves to the bytes an older build wrote.
     if j.project_path:
         record["project_path"] = j.project_path
+    if j.target_session_key:
+        record["target_session_key"] = j.target_session_key
     # Written only when set, by the same rule.
     if j.new_chat_per_run:
         record["new_chat_per_run"] = True

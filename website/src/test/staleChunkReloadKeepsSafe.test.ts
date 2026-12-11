@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { transformWithOxc } from 'vite'
 
 import { _resetSafeReloadForTests, captureSafeReload, reloadKeepingSafe } from '../lib/safeReload'
+import { failedChunkUrl, takeReload } from '../lib/preloadReloadBudget'
 
 // The stale-chunk recovery in main.tsx: a lazy import 404s after a rebuild and
 // the tab reloads itself. On a crash-recovery load (`?safe=1`, #12907) that
@@ -55,8 +56,8 @@ async function harness(opts: { safe: boolean; speculativeRegistry?: boolean; spe
     setItem: (k: string, v: string) => { store.set(k, v) },
   }
   new Function(
-    'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError', 'isSpeculativePublishPanelChunkError', 'isKatexChunkError', 'reloadKeepingSafe', code,
-  )(win, sessionStorage, () => false, () => false, () => !!opts.speculativeRegistry, () => !!opts.speculativePublishPanel, () => !!opts.katex, () => reloadKeepingSafe(win as unknown as Window))
+    'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError', 'isSpeculativePublishPanelChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'runningEntryScript', 'failedChunkUrl', 'takeReload', 'preloadPageId', code,
+  )(win, sessionStorage, () => false, () => false, () => !!opts.speculativeRegistry, () => !!opts.speculativePublishPanel, () => !!opts.katex, () => reloadKeepingSafe(win as unknown as Window), () => null, failedChunkUrl, takeReload, 'page-1')
   expect(listener).not.toBeNull()
   const preventDefault = vi.fn()
   listener!({ payload: new Error('Failed to fetch dynamically imported module'), preventDefault })

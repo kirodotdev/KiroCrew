@@ -130,6 +130,8 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # own tests pin them, and pinning them off here keeps these goldens to the output they
     # were taken from.
     monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [])
+    # The internal-sandbox switch rides the same field and is pinned off the same way.
+    monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
     monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
     monkeypatch.setattr(sandbox, "carveout_chain_has_planted_link", lambda _path: False)
     # The seal-parent walk stops inside the pinned root, so no golden names this machine.

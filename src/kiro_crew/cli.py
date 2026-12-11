@@ -124,8 +124,10 @@ def _is_sign_in_command(args: argparse.Namespace) -> bool:
     )
 
 
-def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
-    """Gateway boot failed for *exc*: show the sign-in screen if nobody is signed in.
+def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException | None) -> None:
+    """Show the sign-in screen when nobody is signed in or the sign-in has lapsed.
+
+    *exc* is the gateway boot failure, or ``None`` when the boot passed.
 
     Returns, having done nothing, for any other failure and in an ``oss`` build.
     Otherwise it exits: 0 once a sign-in landed (start again to load the rules),
@@ -181,6 +183,21 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
         )
     finally:
         lock.release()
+
+
+def _sign_in_after_refusal(args: argparse.Namespace, refused: SystemExit | None) -> None:
+    """After a gateway its own sign-in check *refused*, the sign-in screen if it applies.
+
+    An LTS gateway whose rules loaded (from the cache, say) can still be refused
+    by its sign-in check before the bind (``lts_boot.SignInRefused``). Called once
+    the gateway has unwound and released its lock: nobody signed in or a lapsed
+    sign-in gets the sign-in screen, which exits; any other refusal is re-raised.
+    Returns when nothing was refused.
+    """
+    if refused is None:
+        return
+    _serve_sign_in_first(args, None)
+    raise refused
 
 
 def _restart_args(args: argparse.Namespace) -> tuple[str, ...]:
@@ -880,14 +897,18 @@ def main() -> None:
     # A member store written before member identities existed cannot be resolved
     # until its identity is published, and no command can do it later: the
     # resolvers refuse the store outright. So every CLI command runs it here, in
-    # the sync prologue, BEFORE it resolves a member. Three commands are exempt:
+    # the sync prologue, BEFORE it resolves a member. Four commands are exempt:
     # `gateway`, whose boot path admits no new work (the dashboard socket must
     # accept requests first) and which runs the same repair in its post-readiness
     # memory worker instead; `doctor`, the read-only triage command, which
-    # reports the same stores; and the mcp-* stdio servers, children of a gateway
-    # that already ran it. A no-op scan of the loaded config when there is
-    # nothing to repair; never raises.
-    if args.command not in ("gateway", "doctor") and not args.command.startswith("mcp-"):
+    # reports the same stores; `security report`, which writes only its own
+    # evidence file and so must not rewrite the config first; and the mcp-*
+    # stdio servers, children of a gateway that already ran it. A no-op scan of
+    # the loaded config when there is nothing to repair; never raises.
+    is_security_report = args.command == "security" and args.sec_action == "report"
+    if args.command not in ("gateway", "doctor") and not (
+        args.command.startswith("mcp-") or is_security_report
+    ):
         from kiro_crew.memory_stores import repair_legacy_member_stores
 
         repair_legacy_member_stores()
@@ -917,7 +938,10 @@ def main() -> None:
                 )
                 sys.exit(_headless_usage)
             sys.exit(_headless_main(args))
-        stray = _headless_stray(args)
+        if args.json and not args.message:
+            print("Error: --json needs -m with a message (or --headless)", file=sys.stderr)
+            sys.exit(_headless_usage)
+        stray = _headless_stray(argparse.Namespace(**{**vars(args), "json": False}))
         if stray:
             print(f"Error: {stray} needs --headless", file=sys.stderr)
             sys.exit(_headless_usage)
@@ -936,7 +960,11 @@ def main() -> None:
         try:
             if reopen:
                 cli_chat_runs.pick_resume(run, args.resume)
-            _run_chat(message, args.model, agent=args.agent, run=run)
+            # The runner keeps its own name at its call: the source scans that list
+            # every turn start find this one by that name.
+            _run_chat = _lazy_command("_run_chat")
+            json_kw = {"json_result": True} if args.json else {}
+            _run_chat(message, args.model, agent=args.agent, run=run, **json_kw)
         except cli_chat_runs.CannotContinue as exc:
             print(f"\nError: {exc}", file=sys.stderr)
             sys.exit(1)
@@ -1036,6 +1064,9 @@ def main() -> None:
             # the supervisor stand down. Every other refusal is one a later
             # attempt may find cleared, so it keeps the restartable exit 1.
             sys.exit(LIVE_HOLDER_EXIT_CODE if exc.live_holder else 1)
+        from kiro_crew.lts_boot import SignInRefused
+
+        sign_in_refused: SignInRefused | None = None
         try:
             # Only now, holding the lock, move the previous run's log aside: a
             # start refused above must never rotate a running gateway's log.
@@ -1044,10 +1075,14 @@ def main() -> None:
                 logger.info("live target in use; handed over by exec")
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
+        except SignInRefused as refused:
+            sign_in_refused = refused
         finally:
             _gw_lock.release()
+        # Once the lock is released: the sign-in screen takes its own.
+        _sign_in_after_refusal(args, sign_in_refused)
     elif args.command == "setup":
-        _setup(
+        _lazy_command("_setup")(
             agent_only=getattr(args, "agent_only", False),
             electron_only=getattr(args, "electron_only", False),
             clean=getattr(args, "clean", False),
@@ -1061,7 +1096,7 @@ def main() -> None:
         # row; written line by line, a record can fall only between rows.
         platform_compat.ensure_line_buffered_stdout()
         try:
-            _doctor(
+            _lazy_command("_doctor")(
                 platform_boot_error=_platform_boot_error,
                 bundle=getattr(args, "bundle", False),
                 reconcile_memory=getattr(args, "reconcile_memory", False),
@@ -1081,7 +1116,7 @@ def main() -> None:
             args.paths, dry_run=args.dry_run
         )
     elif args.command == "manifest":
-        _manifest(
+        _lazy_command("_manifest")(
             alias=getattr(args, "alias", None),
             output=getattr(args, "output", None),
             url=getattr(args, "url", False),
@@ -1433,13 +1468,11 @@ def main() -> None:
 # this: a new module-scope import that reaches them fails the suite.
 from kiro_crew import cli_parser_admin, cli_parser_agent, cli_parser_gateway  # noqa: E402
 from kiro_crew.cli_bench import bench_cmd, register_bench_parser  # noqa: E402
-from kiro_crew.cli_chat import _run_chat  # noqa: E402
 from kiro_crew.cli_chat_stdin import StdinMessageError, resolve_chat_message  # noqa: E402
 from kiro_crew.cli_cloud import add_size_choices as _cloud_size_choices  # noqa: E402, F401
 from kiro_crew.cli_cloud import handle_cloud  # noqa: E402
 from kiro_crew.cli_config import _config_cmd  # noqa: E402
 from kiro_crew.cli_desktop import desktop_cmd, register_desktop_parser  # noqa: E402
-from kiro_crew.cli_doctor import _doctor  # noqa: E402
 from kiro_crew.cli_gateway_boot import (  # noqa: E402
     _diagnostic_bind_address,
     _diagnostic_port,
@@ -1456,11 +1489,6 @@ from kiro_crew.cli_logging import (  # noqa: E402
     print_doctor_held_back_line,
 )
 from kiro_crew.cli_perf import perf_cmd, register_perf_parser  # noqa: E402
-from kiro_crew.cli_setup import (  # noqa: E402, F401
-    _fix_shell_profiles,
-    _manifest,
-    _setup,
-)
 
 # ── The split-out owners ──
 # This module is the ``kirocrew`` entry point and the facade of the code split out of it:
@@ -1495,6 +1523,44 @@ for _owner in _OWNERS:
         importlib.import_module(_owner)
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
+#: Command function -> the module that defines it. This module runs those modules only
+#: for ``chat``, ``setup``, ``doctor`` and ``manifest``, so each one loads on the first
+#: read of one of its names (``__getattr__`` below) instead of on every start, and
+#: ``main()`` reads each function through this module, so a patch set on it is what runs.
+_LAZY_COMMANDS = {
+    "_run_chat": "kiro_crew.cli_chat",
+    "_doctor": "kiro_crew.cli_doctor",
+    "_setup": "kiro_crew.cli_setup",
+    "_manifest": "kiro_crew.cli_setup",
+    "_fix_shell_profiles": "kiro_crew.cli_setup",
+}
+
+
+def __getattr__(name: str) -> object:
+    """Load a function of :data:`_LAZY_COMMANDS` from its module on its first read.
+
+    The function is then bound here, as an import at module scope binds it, so a later
+    write (a patch) stays on this module. Every other name is declined, and the mirror
+    answers the ones it holds; the install below refuses a resolver that answers one.
+    """
+    module = _LAZY_COMMANDS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """This module's names, the functions of :data:`_LAZY_COMMANDS` not read yet included."""
+    return sorted(set(globals()) | set(_LAZY_COMMANDS))
+
+
+def _lazy_command(name: str) -> Callable[..., object]:
+    """Command function *name*, read through this module: a patch set on it wins."""
+    return getattr(sys.modules[__name__], name)
+
+
 _EXPORTS.update(
     _facade_mirror.install(sys.modules[__name__], _OWNERS, excluded=(), lazy=_LAZY_OWNERS).served
 )
@@ -1540,6 +1606,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _held_back_by,
         _kept_on_console,
         _move_console_echo_off_loop,
+        _not_a_terminal_notice,
         _own_stream,
         _prune_older_boot_logs,
         _redirect_fds_to,
@@ -1550,6 +1617,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_log_queue_listener,
         drain_log_queue_before_hard_exit,
     )
+    from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
     from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
     from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401

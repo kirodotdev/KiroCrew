@@ -8,10 +8,12 @@ screen and the sign-in API, then boots again once a sign-in lands.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import socket
 import threading
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -27,7 +29,7 @@ from kiro_crew.dashboard import token_auth_tokens as tokens
 from kiro_crew.dashboard.token_auth_tokens import generate_token
 from kiro_crew.platform import enterprise_policy_fetch as epf
 from kiro_crew.platform.context import PlatformCompositionError
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 _NO_SIGN_IN = "no Kiro sign-in was found"
 _SIGNED_OUT = PlatformCompositionError(f"policy could not be loaded: {_NO_SIGN_IN}")
@@ -130,15 +132,118 @@ def test_a_failure_that_is_not_the_missing_sign_in_still_exits(
     assert not signin.applies(PlatformCompositionError("plugin metadata unreadable"))
 
 
-def test_other_errors_sandboxed_children_and_desktop_still_exit(
+def test_other_errors_and_sandboxed_children_still_exit(
     lts: None, signed_out: list[bool], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert not signin.applies(ValueError("x"))
-    monkeypatch.setenv(signin.DESKTOP_GATEWAY_ENV, "1")
-    assert not signin.applies(_SIGNED_OUT)
-    monkeypatch.delenv(signin.DESKTOP_GATEWAY_ENV)
     monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
     assert not signin.applies(_SIGNED_OUT)
+    assert not signin.applies(None)
+
+
+def test_the_desktop_app_gets_the_sign_in_screen(
+    lts: None, signed_out: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(signin.DESKTOP_GATEWAY_ENV, "1")
+    assert signin.applies(_SIGNED_OUT)
+
+
+_LAPSED_TEXT = "Kiro Crew's own sign-in has expired and cannot be renewed"
+_LAPSED = PlatformCompositionError(f"policy could not be loaded: {_LAPSED_TEXT}")
+
+
+def _stored(monkeypatch: pytest.MonkeyPatch, *, lapsed: bool) -> None:
+    """The vault holds a sign-in; *lapsed* when it expired and cannot be renewed."""
+    problem = (
+        sign_in.SignInError(_LAPSED_TEXT, sign_in.CAUSE_SIGN_IN_UNUSABLE, sign_in.Source.VAULT)
+        if lapsed
+        else None
+    )
+    chosen = sign_in.Selection(sign_in.Source.VAULT, "arn:aws:codewhisperer:x", problem)
+    monkeypatch.setattr(sign_in, "select", lambda **_kw: chosen)
+
+
+def _lapsed_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rules fetch recorded a sign-in that cannot be used."""
+    monkeypatch.setattr(epf, "_last_failure", ("", ""))
+    epf._note_cause(sign_in.CAUSE_SIGN_IN_UNUSABLE, _LAPSED_TEXT)
+
+
+@pytest.mark.parametrize("lapsed", [True, False])
+def test_a_lapsed_sign_in_reads_as_signed_out_a_renewable_one_as_signed_in(
+    monkeypatch: pytest.MonkeyPatch, lapsed: bool
+) -> None:
+    _stored(monkeypatch, lapsed=lapsed)
+    assert signin.signed_in() is not lapsed
+    assert signin.lapsed() is lapsed
+
+
+@pytest.mark.asyncio
+async def test_the_page_is_told_a_stored_sign_in_has_lapsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The sign-in API still reads a lapsed entry as signed in, so the page must
+    # learn it from the status to open the form over it.
+    _fast(monkeypatch)
+    _stored(monkeypatch, lapsed=True)
+    monkeypatch.setattr(signin, "signed_in", lambda: False)
+    apps: list[web.Application] = []
+    real_build = signin.build_app
+
+    async def build(port: int, owner_id: str) -> web.Application:
+        apps.append(await real_build(port, owner_id))
+        return apps[-1]
+
+    monkeypatch.setattr(signin, "build_app", build)
+    task = asyncio.ensure_future(signin.serve_until_signed_in(0, "", no_open=True))
+    try:
+        await async_wait_until(lambda: (apps and signin._LAPSED_KEY in apps[0]) or task.done())
+        if not apps:
+            await task
+        port = apps[0]["port"]
+        body: dict[str, Any] = {}
+        async with aiohttp.ClientSession(base_url=f"http://127.0.0.1:{port}") as http:
+            # The port is bound before the app is built, so this read waits in
+            # the backlog until the site starts.
+            resp = await http.get("/api/kiro-prerequisite", cookies=_owner_cookie(port))
+            body = await resp.json()
+        assert body["lts_sign_in_lapsed"] is True
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+def test_an_expired_sign_in_gets_the_sign_in_screen(
+    lts: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lapsed_failure(monkeypatch)
+    _stored(monkeypatch, lapsed=True)
+    assert signin.applies(_LAPSED)
+    # Rules that loaded anyway (the cache) with that sign-in: the screen too.
+    assert signin.applies(None)
+
+
+def test_a_renewable_sign_in_gets_no_sign_in_screen(
+    lts: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The refresh failed for a reason a sign-in cannot fix (the network, say):
+    # the stored sign-in still renews, so the start exits as before.
+    _lapsed_failure(monkeypatch)
+    _stored(monkeypatch, lapsed=False)
+    assert not signin.applies(_LAPSED)
+    assert not signin.applies(None)
+
+
+def test_oss_never_serves_the_sign_in_screen_for_a_lapsed_sign_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("kiro_crew.edition.EDITION", "oss")
+    _lapsed_failure(monkeypatch)
+    _stored(monkeypatch, lapsed=True)
+    monkeypatch.setenv(signin.DESKTOP_GATEWAY_ENV, "1")
+    assert not signin.applies(_LAPSED)
+    assert not signin.applies(None)
 
 
 def test_an_unreadable_vault_counts_as_signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -489,16 +594,19 @@ def test_a_busy_port_exits(
 
 
 def _cli_gateway(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, *argv: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    *argv: str,
+    boot_error: BaseException = _SIGNED_OUT,
 ) -> tuple[Any, list[int], MagicMock]:
-    """Run ``kirocrew gateway <argv>`` with a first boot that finds no sign-in."""
+    """Run ``kirocrew gateway <argv>`` with a first boot that fails with *boot_error*."""
     from kiro_crew import cli, cli_server
 
     boots: list[int] = []
 
     def boot(_cfg: Any) -> None:
         boots.append(1)
-        raise _SIGNED_OUT
+        raise boot_error
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr(cli, "boot_platform", boot)
@@ -774,3 +882,421 @@ def test_the_restart_command_names_the_data_home_it_signed_in(
         signin.start_command(platform="win32")
         == "$env:KIROCREW_HOME = '/tmp/crew home'; & kirocrew gateway"
     )
+
+
+# -- rules that loaded, and the desktop app -------------------------------------
+
+
+def test_cli_rules_loaded_with_a_lapsed_sign_in_signs_in_then_exits_0(
+    lts: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    # The rules loaded (the cache); the gateway's own sign-in check refuses.
+    import argparse
+
+    from kiro_crew import cli
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(signin, "signed_in", lambda: False)
+    served = _no_serve(monkeypatch)
+    _usable_sign_in(monkeypatch)
+    args = argparse.Namespace(command="gateway", no_open=True, port=None)
+    # Nothing refused: nothing happens.
+    cli._sign_in_after_refusal(args, None)
+    assert served == []
+    with pytest.raises(SystemExit) as exc:
+        cli._sign_in_after_refusal(args, lts_boot.SignInRefused(lts_boot.EXIT_CODE))
+    assert exc.value.code == 0
+    assert served == [4242]
+
+
+def test_cli_a_sign_in_refusal_a_sign_in_cannot_fix_still_exits(
+    lts: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+
+    from kiro_crew import cli
+
+    monkeypatch.setattr(signin, "signed_in", lambda: True)
+    served = _no_serve(monkeypatch)
+    with pytest.raises(lts_boot.SignInRefused) as exc:
+        cli._sign_in_after_refusal(
+            argparse.Namespace(command="gateway"), lts_boot.SignInRefused(lts_boot.EXIT_CODE)
+        )
+    assert exc.value.code == lts_boot.EXIT_CODE
+    assert served == []
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_sign_in_check_refuses_as_a_sign_in_refusal(
+    lts: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lapsed_resolve(**_kw: Any) -> None:
+        raise sign_in.SignInError(_LAPSED_TEXT, sign_in.CAUSE_SIGN_IN_UNUSABLE)
+
+    monkeypatch.setattr(sign_in, "resolve", lapsed_resolve)
+    with pytest.raises(lts_boot.SignInRefused) as exc:
+        await lts_boot.require_kiro_login()
+    assert exc.value.code == lts_boot.EXIT_CODE
+
+
+@pytest.mark.parametrize("edition_name, signed", [("lts", True), ("oss", False)])
+def test_cli_rules_loaded_serves_no_sign_in_screen_when_signed_in_or_oss(
+    monkeypatch: pytest.MonkeyPatch, edition_name: str, signed: bool
+) -> None:
+    import argparse
+
+    from kiro_crew import cli
+
+    monkeypatch.setattr("kiro_crew.edition.EDITION", edition_name)
+    monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+    monkeypatch.setattr(signin, "signed_in", lambda: signed)
+    served = _no_serve(monkeypatch)
+    # Returns, so the gateway starts as before.
+    assert cli._serve_sign_in_first(argparse.Namespace(command="gateway"), None) is None
+    assert served == []
+
+
+def test_desktop_after_sign_in_exits_for_the_app_to_restart(
+    lts: None,
+    signed_out: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(signin.DESKTOP_GATEWAY_ENV, "1")
+    _no_serve(monkeypatch)
+    _usable_sign_in(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        signin.sign_in_then_exit(_SIGNED_OUT, port=0, owner_id="", no_open=True)
+    assert exc.value.code == signin.SIGNED_IN_RESTART_EXIT_CODE
+    assert "Start Kiro Crew again:" not in capsys.readouterr().out
+
+
+def test_the_desktop_exit_code_matches_the_desktop_app() -> None:
+    from pathlib import Path
+
+    js = Path(__file__).resolve().parents[1] / "website/electron/gateway-supervisor.js"
+    expected = f"const SIGNED_IN_RESTART_EXIT_CODE = {signin.SIGNED_IN_RESTART_EXIT_CODE};"
+    assert expected in js.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_windows_withdraws_a_lost_listeners_credential_and_restores_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from kiro_crew.dashboard import server as facade
+    from kiro_crew.instances import run_marker
+
+    # The guards are the dashboard's own (``listener_claims``), tested there; this
+    # checks the sign-in app arms them over the sidecars it published.
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+    guards: list[Any] = []
+
+    class FakeGuard:
+        def __init__(self, _runner: Any, site: Any, _event: Any, **hooks: Any) -> None:
+            self.hooks, self.stopped = hooks, False
+            guards.append(self)
+
+        def arm(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            self.stopped = True
+
+        def listener_open(self) -> bool:
+            return True
+
+    monkeypatch.setattr(facade, "ListenerGuard", FakeGuard)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    port = int(sock.getsockname()[1])
+    runner = web.AppRunner(web.Application())
+    await runner.setup()
+    try:
+        primary = web.SockSite(runner, sock)
+        await primary.start()
+        state = await signin._publish_desktop_listeners(runner, primary, port, "s3")
+        assert state._listener_guard is guards[0]
+        assert len(guards) == len(state._listener_sidecars)
+        sidecar = run_marker.listener_secret_path(port, "127.0.0.1")
+        assert sidecar.read_text() == "s3"
+        # Lost: nobody holds the address, so no credential names it.
+        assert guards[0].hooks["on_listener_lost"]() is True
+        assert not sidecar.exists()
+        # Rebound: published again.
+        guards[0].hooks["on_listener_restored"]()
+        assert sidecar.read_text() == "s3"
+    finally:
+        await runner.cleanup()
+        sock.close()
+
+
+@pytest.mark.asyncio
+async def test_windows_arms_the_second_guard_before_publishing_and_skips_a_closed_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from kiro_crew.dashboard import server as facade
+    from kiro_crew.instances import run_marker
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+    events: list[str] = []
+
+    class Guard:
+        def __init__(self, _runner: Any, site: Any, _event: Any, **_hooks: Any) -> None:
+            self.primary = site is primary_site[0]
+            events.append("arm primary" if self.primary else "arm secondary")
+
+        def arm(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            events.append("stop primary" if self.primary else "stop secondary")
+
+        def listener_open(self) -> bool:
+            # The second listener is already closed when it is checked.
+            return self.primary
+
+    real_republish = facade._republish_listener_sidecar
+
+    def republish(state: Any, which: str) -> None:
+        events.append(f"publish {which}")
+        real_republish(state, which)
+
+    monkeypatch.setattr(facade, "ListenerGuard", Guard)
+    monkeypatch.setattr(facade, "_republish_listener_sidecar", republish)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    port = int(sock.getsockname()[1])
+    runner = web.AppRunner(web.Application())
+    await runner.setup()
+    primary_site: list[Any] = []
+    try:
+        primary_site.append(web.SockSite(runner, sock))
+        await primary_site[0].start()
+        state = await signin._publish_desktop_listeners(runner, primary_site[0], port, "s3")
+        if "arm secondary" not in events:
+            pytest.skip("no ::1 listener on this host")
+        # Both guards are armed before anything is published; the closed second
+        # listener is dropped and gets no sidecar.
+        assert events[:2] == ["arm primary", "arm secondary"]
+        assert "publish secondary" not in events
+        assert events.index("stop secondary") < events.index("publish primary")
+        assert state._secondary_listener_guard is None
+        assert not run_marker.listener_secret_path(port, "::1").exists()
+        assert run_marker.listener_secret_path(port, "127.0.0.1").read_text() == "s3"
+    finally:
+        await runner.cleanup()
+        sock.close()
+
+
+@pytest.mark.asyncio
+async def test_windows_publishes_nothing_for_a_listener_closed_before_its_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from kiro_crew.dashboard import server as facade
+    from kiro_crew.instances import run_marker
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+
+    class ClosedGuard:
+        def __init__(self, *_args: Any, **_hooks: Any) -> None:
+            self.stopped = False
+
+        def arm(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            self.stopped = True
+
+        def listener_open(self) -> bool:
+            return False
+
+    monkeypatch.setattr(facade, "ListenerGuard", ClosedGuard)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    port = int(sock.getsockname()[1])
+    runner = web.AppRunner(web.Application())
+    await runner.setup()
+    try:
+        primary = web.SockSite(runner, sock)
+        await primary.start()
+        with pytest.raises(OSError):
+            await signin._publish_desktop_listeners(runner, primary, port, "s3")
+        assert not run_marker.listener_secret_path(port, "127.0.0.1").exists()
+    finally:
+        await runner.cleanup()
+        sock.close()
+
+
+@pytest.mark.asyncio
+async def test_a_guards_listener_lost_exit_stops_the_sign_in_screen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    from kiro_crew.dashboard import server as facade
+    from kiro_crew.instances import run_marker
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setenv(signin.DESKTOP_GATEWAY_ENV, "1")
+    _fast(monkeypatch)
+    # Signed out for a few reads, then signed in, so the wait ends either way.
+    reads: list[int] = []
+
+    def read() -> bool:
+        reads.append(1)
+        return len(reads) > 3
+
+    monkeypatch.setattr(signin, "signed_in", read)
+    monkeypatch.setattr(signin, "_open_browser", lambda _url: None)
+    ports: list[int] = []
+    real_publish = signin._publish_desktop_listeners
+
+    async def publish(runner: Any, primary: Any, port: int, secret: str) -> Any:
+        state = await real_publish(runner, primary, port, secret)
+        assert "127.0.0.1" in run_marker.published_listeners(port)
+        ports.append(port)
+        return state
+
+    monkeypatch.setattr(signin, "_publish_desktop_listeners", publish)
+    # A guard asked for the exit (a sidecar it could not withdraw, say).
+    monkeypatch.setattr(facade, "shutdown_event", SimpleNamespace(is_set=lambda: True))
+    with pytest.raises(SystemExit) as exc:
+        await signin.serve_until_signed_in(0, "", no_open=True)
+    assert exc.value.code == facade.LISTENER_LOST_EXIT_CODE
+    # Its sidecars are withdrawn on the way out.
+    assert run_marker.published_listeners(ports[0]) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_window_that_cannot_mint_gets_the_printed_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No ``::1`` here: ``localhost`` is not covered, so the window cannot mint.
+    from kiro_crew.dashboard import server as facade
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setenv(signin.DESKTOP_GATEWAY_ENV, "1")
+    _fast(monkeypatch)
+    monkeypatch.setattr(signin, "_SEEN_WAIT_SECS", 0.0)
+    real_bind = facade._bind_once
+
+    def bind(host: str, port: int) -> socket.socket:
+        if host == "::1":
+            raise OSError("no IPv6 loopback here")
+        return real_bind(host, port)
+
+    monkeypatch.setattr(facade, "_bind_once", bind)
+    opened: list[str] = []
+    monkeypatch.setattr(signin, "_open_browser", opened.append)
+    reads: list[int] = []
+
+    def read() -> bool:
+        reads.append(1)
+        return len(reads) > 1
+
+    monkeypatch.setattr(signin, "signed_in", read)
+    port = await await_until(
+        asyncio.ensure_future(signin.serve_until_signed_in(0, "", no_open=True)),
+        what="the sign-in app to see the sign-in",
+    )
+    out = capsys.readouterr().out
+    # The link is printed and opened in the browser, though the desktop passes --no-open.
+    assert f"http://127.0.0.1:{port}?token=" in out
+    # The opener runs on its own thread: wait for it, bounded.
+    await async_wait_until(lambda: opened)
+    assert len(opened) == 1 and opened[0].startswith(f"http://127.0.0.1:{port}?token=")
+
+
+@pytest.mark.asyncio
+async def test_off_the_desktop_app_the_local_mint_is_not_available() -> None:
+    client, _port = await _client()
+    try:
+        resp = await client.get("/api/token/local", headers={"X-Local-Secret": "x"})
+        assert resp.status == 503
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_desktop_window_mints_its_session_and_is_told_the_app_restarts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from kiro_crew.dashboard import boot_id
+    from kiro_crew.dashboard.token_auth_tokens import validate_token
+    from kiro_crew.instances import run_marker
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setenv(signin.DESKTOP_GATEWAY_ENV, "1")
+    _fast(monkeypatch)
+    # Long enough that only the page's read ends the wait.
+    monkeypatch.setattr(signin, "_SEEN_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    # The caller is this test process, a host process the gateway may verify.
+    monkeypatch.setattr(
+        "kiro_crew.member_memory_auth.local_owner_bootstrap_provenance",
+        lambda _request: SimpleNamespace(app=None, basis="test"),
+    )
+    opened: list[str] = []
+    monkeypatch.setattr(signin.webbrowser, "open", opened.append)
+    answers = [False]
+    monkeypatch.setattr(signin, "signed_in", lambda: answers[-1])
+    apps: list[web.Application] = []
+    real_build = signin.build_app
+
+    async def build(port: int, owner_id: str) -> web.Application:
+        apps.append(await real_build(port, owner_id))
+        return apps[-1]
+
+    monkeypatch.setattr(signin, "build_app", build)
+    task = asyncio.ensure_future(signin.serve_until_signed_in(0, "", no_open=False))
+    await async_wait_until(lambda: apps or task.done())
+    if not apps:
+        await task
+    port = apps[0]["port"]
+    published = run_marker.listener_secret_path(port, "127.0.0.1")
+
+    def published_secret() -> str:
+        try:
+            return published.read_text().strip()
+        except FileNotFoundError:
+            return ""
+
+    # Waits on the content itself, so a file seen half-written is read again, and
+    # on the app holding its secret, which it does only after the build returns.
+    await async_wait_until(
+        lambda: published_secret() != "" and published_secret() == apps[0].get("local_secret")
+    )
+    secret = published_secret()
+    # A host with no ``::1`` cannot cover ``localhost``: the link fallback applies
+    # there (its own test below), so the no-link checks need both families.
+    both_families = run_marker.listener_secret_path(port, "::1").exists()
+    async with aiohttp.ClientSession(base_url=f"http://127.0.0.1:{port}") as http:
+        refused = await http.get("/api/token/local", headers={"X-Local-Secret": "wrong"})
+        assert refused.status == 403
+        resp = await http.get("/api/token/local", headers={"X-Local-Secret": secret})
+        assert resp.status == 200
+        minted = (await resp.json())["token"]
+    # Bound to this process, like the printed link: a later process refuses it.
+    assert validate_token(minted)[0]
+    real_boot = boot_id._boot_id
+    monkeypatch.setattr(boot_id, "_boot_id", "a-later-process")
+    assert not validate_token(minted)[0]
+    monkeypatch.setattr(boot_id, "_boot_id", real_boot)
+    answers.append(True)
+    await await_until(apps[0][signin._SIGNED_IN_KEY], what="the sign-in to be seen")
+    async with aiohttp.ClientSession(base_url=f"http://127.0.0.1:{port}") as http:
+        resp = await http.get("/api/kiro-prerequisite", cookies=_owner_cookie(port))
+        body = await resp.json()
+    assert body["lts_signed_in_restart"] is True
+    assert body["lts_restarting"] is True
+    assert "lts_start_command" not in body
+    await await_until(task, what="the app to stop after the page read")
+    # No browser, no link in the log, and no credential left behind.
+    if both_families:
+        assert opened == []
+        assert "token=" not in capsys.readouterr().out
+    assert not published.exists()
+    assert not run_marker.listener_secret_path(port, "::1").exists()

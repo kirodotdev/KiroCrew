@@ -76,8 +76,7 @@ An app's own calls back to its server go through the engine, with no permission
 prompt, like a web page calling its own backend: the server decides which tools
 an app may call (`_meta.ui.visibility`), and your organization's MCP policy still
 applies. If the chat's agent is not running when an app calls its server, the app
-is told to send a message in the chat to resume it. KAS sessions in a Kiro cloud
-sandbox do not render apps from the engine's servers.
+is told to send a message in the chat to resume it.
 
 When a sub-agent the engine runs (the **KAS sub-agents** feature preview) calls a
 tool that has an app, the app appears in the chat among the turn's steps, above

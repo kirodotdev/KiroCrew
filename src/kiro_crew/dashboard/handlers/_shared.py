@@ -73,6 +73,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers._shared_member_scope import (  # noqa: F401
         _MEMBER_SCOPE_KEY,
         MemberScope,
+        _audit_member_scope_decision,
         _audit_private_memory_denial,
         _cron_execution_from_registry,
         internal_memory_scope,
@@ -180,6 +181,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SkillCatalogSnapshot,
         _collect_skills_under,
         _dir_mtime_ns,
+        _resolved_path_is_sensitive,
         _skill_key_roots,
         _walk_package_roots,
         _walk_skill_root,
@@ -297,6 +299,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.messaging.privacy_mode import hydrate as _hydrate_conv_flags  # noqa: F401
     from kiro_crew.messaging.privacy_mode import is_incognito as is_thread_incognito  # noqa: F401
     from kiro_crew.messaging.privacy_mode import is_temporary as is_thread_temporary  # noqa: F401
+    from kiro_crew.platform_compat import is_link_or_junction  # noqa: F401
+    from kiro_crew.security import gate_expands_spelling  # noqa: F401
+    from kiro_crew.security import is_sensitive_canonical_path  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401

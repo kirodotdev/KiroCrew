@@ -271,6 +271,11 @@ class Gateway:
             body=json.dumps({"model": self.granted_bot, "input": "hello"}).encode(),
         )
 
+    def bot_app_kept_response(self) -> str:
+        """The id of a turn the app with Bots ran, which the gateway keeps to be read back."""
+        ran = self._must(self.bot_app_asks("read-back"), 200, "POST /v1/responses as the app")
+        return str(json.loads(ran.body)["id"])
+
     def bot_app_grant(self) -> str:
         """The id of the grant the app with Bots holds."""
         assert self._app_with_bots
@@ -374,6 +379,20 @@ class Gateway:
         """The id of a conversation the owner made, with no turn in it."""
         made = self._must(
             self._owner_call("POST", "/v1/conversations", {}), 200, "POST /v1/conversations"
+        )
+        return str(json.loads(made.body)["id"])
+
+    def app_conversation(self) -> str:
+        """The id of a conversation the app made, with no turn in it."""
+        made = self._must(
+            self._http(
+                "POST",
+                "/v1/conversations",
+                headers={"Authorization": f"Bearer {self._app}", "Content-Type": JSON},
+                body=b"{}",
+            ),
+            200,
+            "POST /v1/conversations as the app",
         )
         return str(json.loads(made.body)["id"])
 

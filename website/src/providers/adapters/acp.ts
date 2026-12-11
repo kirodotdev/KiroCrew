@@ -19,6 +19,7 @@ import type {
   PermissionMode,
 } from '../types'
 import type { ChatSlot } from '../../types'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 const MODEL_TOKENS: Record<string, number> = Object.fromEntries(
   Object.entries(modelTokensRaw).filter(([k]) => !k.startsWith('_')) as [string, number][]
@@ -107,6 +108,15 @@ let pageAccount: string | null = null
 /** Whether this page fetched the configured list before its first tag arrived: that
  *  answer may be for an account the first tag already replaced. */
 let fetchedBeforeTag = false
+/** Test seam: a page that has learned no route and no account yet, as at load. */
+function __resetPageRouteAndAccountForTests(): void {
+  pageRoute = null
+  savedBeforeRoute = false
+  routeMoved = false
+  pageAccount = null
+  fetchedBeforeTag = false
+}
+registerModuleStateReset(__resetPageRouteAndAccountForTests)
 
 function seenAccount(): string | null {
   try {

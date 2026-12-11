@@ -405,19 +405,16 @@ async def _cron_run_single(
             # Unattended: hold the first prompt (bounded) for the agent spec's
             # MCP servers, which nobody can reconnect by hand in this run.
             await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
-        # Skill triggers read the job's own prompt: the acknowledged-items list
-        # below is Kiro Crew's text, so its words must not load or veto a skill.
-        trigger_text = msg
-        if job.acked_items:
-            msg += (
-                "\n\n[User has seen and acknowledged ALL of the following — "
-                "do NOT repeat the same content]\n" + "\n".join(f"- {a}" for a in job.acked_items)
-            )
         _provider = self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"
         # A compaction drops session-start context. Read-and-clear the
         # one-shot flag so this turn re-injects it exactly once; the
         # finally re-arms it if the turn never lands.
         _needs_reinjection = consume_reinjection(self.sessions, session_key)
+        from kiro_crew.cron_service.identity import cron_acked_items_context
+
+        # The previous run's result and the results the user acknowledged,
+        # both framed as data, ahead of the request (as on the sequence site).
+        _prefix = cap.prior_result + cron_acked_items_context(job)
         # Off-loop: build_message embeds the episodic query.
         full_message, _ = await run_in_embed_pool(
             self.ctx_builder.build_message,
@@ -434,9 +431,8 @@ async def _cron_run_single(
             needs_reinjection=_needs_reinjection,
             provider_type=_provider,
             minimal_context=job.minimal_context,
-            # The previous run's result, framed as data, ahead of the request.
-            request_prefix_context=cap.prior_result or None,
-            skill_trigger_text=trigger_text,
+            request_prefix_context=_prefix or None,
+            skill_trigger_text=msg,
         )
         # The agent spec's own hooks on a backend that never runs them (KAS), as
         # on the sequence site: AgentSpawn and UserPromptSubmit on the job's own
@@ -449,7 +445,7 @@ async def _cron_run_single(
             client,
             _dispatch_agent or "",
             session_key,
-            trigger_text,
+            msg,
             fresh_session=is_new and not _resumed,
         )
         full_message = await with_hook_context(full_message, await _hook_turn.prompt_context())
@@ -684,6 +680,14 @@ async def _cron_run_single(
                 ),
             )
             job._acp_retried = True  # type: ignore[attr-defined]
+            # Hold the key from the release below until the retry is done. A sub-agent
+            # completion waiting on it would otherwise claim it after the reset, find
+            # no session, start one with none of the job's agent, folder, model or
+            # env, and leave its result to the bell. The retry runs in this task, so
+            # its own claims pass the gap; every other claim waits for it.
+            _open_gap = getattr(self.sessions, "open_replay_gap", None)
+            if callable(_open_gap):
+                _open_gap(session_key)
             try:
                 if _acquired:
                     self.sessions.release(session_key)
@@ -726,6 +730,9 @@ async def _cron_run_single(
                 job._acp_retried = False  # type: ignore[attr-defined]
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
+                _close_gap = getattr(self.sessions, "close_replay_gap", None)
+                if callable(_close_gap):
+                    _close_gap(session_key)
         # ── Transient backend errors: retry the whole callback with ──
         # backoff instead of counting a failure. stream_and_collect's
         # in-stream retry only covers errors raised INSIDE the prompt

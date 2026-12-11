@@ -1,9 +1,9 @@
 /**
  * Source-level ratchet: no new CSS `@keyframes`.
  *
- * website/AGENTS.md: animation is Framer Motion; do not add new CSS
- * `@keyframes`. Only an advisory grep and an AI review rule read that, so a new
- * keyframes block merged with a warning at most.
+ * website/AGENTS.md: animation is Framer Motion. website/docs/frontend-conventions.md:
+ * do not add a new CSS `@keyframes`. The `use-framer-motion` AI review rule is
+ * advisory, so this test is the check that fails on a new block.
  *
  * This counts the `@keyframes <name>` definitions in every non-test `.css`,
  * `.ts` and `.tsx` file under `src/` (CSS-in-JS strings included) and holds

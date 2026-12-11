@@ -1112,7 +1112,8 @@ def answer_then_stop(command, relayed=None):
 
 mcp_entry._relay_before_boot = relay_then_note
 mcp_entry._answer_before_handlers = answer_then_stop
-mcp_entry.slim_server([sys.argv[1]])
+if mcp_entry.slim_server([sys.argv[1]]) is mcp_entry._ended:
+    raise SystemExit(0)  # a relayed list and no request after it: nothing to boot
 raise SystemExit("the entry returned without answering")
 """
 

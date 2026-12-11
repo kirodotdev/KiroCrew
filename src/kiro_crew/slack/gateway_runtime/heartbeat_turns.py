@@ -74,11 +74,12 @@ async def _persist_turn_row(
     ``heartbeat`` for a heartbeat task, ``monitor`` for a monitor wake. A
     caller that passes nothing records ``other``, never ``user``.
 
-    The heartbeat and monitor surfaces — each with a success and a timeout twin —
-    share this one implementation rather than each carrying its own copy of the
-    block. Best-effort: a persistence failure is logged at debug and never
-    propagates into the background loop, since a dropped analytics row must not
-    abort a live turn.
+    The heartbeat and monitor surfaces — each with a success and a timeout twin,
+    the heartbeat also with a third writer for a turn that raises — share this
+    one implementation rather than each carrying its own copy of the block.
+    Best-effort: a persistence failure is logged at debug and never propagates
+    into the background loop, since a dropped analytics row must not abort a
+    live turn.
 
     ``agent_fallback`` is a zero-arg callable, invoked INSIDE the try/except and
     only when ``read_effective_agent`` yields nothing — the short-circuit
@@ -143,6 +144,8 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         # without a gateway restart (cross-surface consistency).
         heartbeat_hooks = _build_heartbeat_hooks(self.ctx_builder.hooks)
         _acquired = False
+        # Whether the turn began, so a raise before it writes no usage row.
+        _turn_started = False
         # A turn that timed out or wrote nothing has not said the task is
         # finished: its notice is delivered and the line is kept.
         kept_unfinished = False
@@ -237,6 +240,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
             # Clock started outside wait_for so BOTH the success path and the
             # TimeoutError branch below can report the real elapsed time.
             _turn_t0 = time.monotonic()
+            _turn_started = True
             result_text = await asyncio.wait_for(
                 stream_and_collect(
                     client,
@@ -355,6 +359,18 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
             )
         except Exception:
             logger.exception("Heartbeat task failed: %s", task_text[:80])
+            # A turn the backend billed and then failed spent real credits: its
+            # row is written before the exception propagates unchanged.
+            if _turn_started:
+                await _persist_turn_row(
+                    client,
+                    session_key,
+                    provider=(self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"),
+                    surface="heartbeat",
+                    agent_fallback=lambda: "kirocrew-heartbeat",
+                    t0=_turn_t0,
+                    trigger="heartbeat",
+                )
             raise
         finally:
             if _acquired:

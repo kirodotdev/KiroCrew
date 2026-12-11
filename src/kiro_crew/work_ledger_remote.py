@@ -472,6 +472,9 @@ def apply_remote_bind(
             )
         item.worker_session_key = slot
         item.worker_instance_id = crew
+        # The crew has not reported, and a wake_at on a released item was left by an
+        # earlier local worker (apply_local_release keeps it), never this one.
+        item.wake_at = None
         event = _commit_item_locked(slot_key, item, "bind", f"{slot} on crew {crew}")
     return {"conductor": None, "item": item, "event": event}
 

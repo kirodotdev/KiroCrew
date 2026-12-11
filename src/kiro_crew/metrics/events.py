@@ -292,9 +292,10 @@ WORKFLOW_RUNS = "kirocrew.workflow.runs"
 #: False when an in-place compaction failed and the session was recycled instead.
 CONTEXT_COMPACTIONS = "kirocrew.context.compactions"
 
-#: One per MCP stub reconnect to a restarted daemon. Each increment is a
-#: bridge that died and was rebuilt under a live session, so a rising rate is
-#: daemon instability that sessions are absorbing silently.
+#: One per replayed ``initialize`` the gateway daemon receives from a
+#: reconnecting MCP stub, so a retried replay counts again. Each increment is a
+#: bridge that died and was being rebuilt under a live session, so a rising rate
+#: is daemon instability that sessions are absorbing silently.
 MCP_RECONNECTS = "kirocrew.mcp.reconnects"
 
 #: One per tool-approval decision from the per-surface gate

@@ -22,7 +22,6 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import backend as backend_mod
 from kiro_crew.computer_use import index as index_mod
 from kiro_crew.computer_use.backend import (
-    LINUX_REASON,
     UNKNOWN_PLATFORM_REASON,
     ComputerUseBackend,
     UnsupportedBackend,
@@ -33,6 +32,7 @@ from kiro_crew.computer_use.backend import (
     select_default_backend,
     unsupported_snapshot,
 )
+from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import (
     PERMISSION_UNSUPPORTED,
     PLATFORM_FAKE,
@@ -315,8 +315,8 @@ class TestPlatformSelection:
         self._pin(monkeypatch, linux=True)
         monkeypatch.setattr(backend_mod, "_driver_choice", lambda: "native")
         driver = select_default_backend()
+        assert isinstance(driver, LinuxBackend)
         assert driver.platform_id == PLATFORM_LINUX
-        assert driver.status().reason == LINUX_REASON
 
     def test_windows_auto_never_selects_the_upstream_driver(self, monkeypatch):
         # Only ``driver: upstream`` reaches it on Windows; an install does not.
@@ -354,7 +354,9 @@ class TestPlatformSelection:
         register_computer_use_backend(None)
         reset_shared_backend()
         keystone.write_text(json.dumps({"driver": "native"}), encoding="utf-8")
-        assert get_shared_backend().status().reason == LINUX_REASON
+        native = get_shared_backend()
+        assert isinstance(native, LinuxBackend)
+        assert native.platform_id == PLATFORM_LINUX
         keystone.write_text(json.dumps({"driver": "upstream"}), encoding="utf-8")
         upstream = get_shared_backend()
         assert isinstance(upstream, CuaBackend)

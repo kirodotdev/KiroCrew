@@ -6,7 +6,8 @@ asks the kernel to drop this process's copy of those pages (Linux). The model,
 its context and the file mapping stay. A person showing up, or the next embed,
 maps the pages back from the page cache in one pass on a side thread, so the
 next embed reads them at its usual speed. The vectors are unchanged. The full
-unload after ``memory.embedding_idle_evict_secs`` still follows.
+unload after ``memory.embedding_idle_evict_secs`` still follows. On Windows a
+fresh load reads its mapped pages in before the model is published.
 
 Dropping the pages is safe at any time and from any thread: only read-only
 mappings of the model file are advised, and their pages are clean copies of the
@@ -21,7 +22,10 @@ import os
 import sys
 import threading
 import time
+from ctypes import wintypes
 from typing import TYPE_CHECKING
+
+from kiro_crew.platform_compat_links import _win_final_path
 
 if TYPE_CHECKING:
     from kiro_crew.embeddings_llama import LlamaCppEmbedder
@@ -31,6 +35,25 @@ logger = logging.getLogger("kiro_crew.embeddings")
 _MADV_WILLNEED = 3
 _MADV_DONTNEED = 4
 _MADV_POPULATE_READ = 22  # Linux 5.14+; an older kernel answers EINVAL
+_MEM_COMMIT = 0x1000
+_MEM_MAPPED = 0x40000
+_FILE_NAME_OPENED_NT = 0x8 | 0x2  # FILE_NAME_OPENED | VOLUME_NAME_NT, GetMappedFileNameW's spelling
+_READ_CHUNK_BYTES = 1 << 20
+
+
+class _MemoryBasicInformation(ctypes.Structure):
+    """kernel32 ``MEMORY_BASIC_INFORMATION`` (64-bit layout)."""
+
+    _fields_ = [
+        ("BaseAddress", ctypes.c_void_p),
+        ("AllocationBase", ctypes.c_void_p),
+        ("AllocationProtect", ctypes.c_ulong),
+        ("PartitionId", ctypes.c_ushort),
+        ("RegionSize", ctypes.c_size_t),
+        ("State", ctypes.c_ulong),
+        ("Protect", ctypes.c_ulong),
+        ("Type", ctypes.c_ulong),
+    ]
 
 
 def _madvise() -> "object | None":
@@ -63,6 +86,62 @@ def read_only_mappings(path: "str | os.PathLike[str]") -> "list[tuple[int, int]]
     except (OSError, ValueError):
         return []
     return ranges
+
+
+def _windows_views(path: str) -> "list[tuple[int, int]]":  # pragma: no cover - Windows
+    """Address ranges of this process's committed views of *path* (Windows); [] if unread."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return []
+    try:
+        target = _win_final_path(fd, _FILE_NAME_OPENED_NT)
+    finally:
+        os.close(fd)
+    if not target:
+        return []
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    query = kernel32.VirtualQuery
+    query.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MemoryBasicInformation), ctypes.c_size_t]
+    query.restype = ctypes.c_size_t
+    mapped_name = kernel32.K32GetMappedFileNameW
+    mapped_name.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.LPWSTR, wintypes.DWORD]
+    mapped_name.restype = wintypes.DWORD
+    process = kernel32.GetCurrentProcess()
+    name = ctypes.create_unicode_buffer(32768)
+    info = _MemoryBasicInformation()
+    ranges: list[tuple[int, int]] = []
+    address = 0
+    while query(address, ctypes.byref(info), ctypes.sizeof(info)):
+        base = info.BaseAddress or 0
+        if (
+            info.Type == _MEM_MAPPED
+            and info.State == _MEM_COMMIT
+            and mapped_name(process, base, name, len(name))
+            and name.value.casefold() == target.casefold()
+        ):
+            ranges.append((base, base + info.RegionSize))
+        address = base + info.RegionSize
+    return ranges
+
+
+def populate_weight_pages(path: "str | os.PathLike[str]") -> None:
+    """Read a just-loaded model's mapped weight pages into this process on Windows, as llama.cpp's
+    ``MAP_POPULATE`` load does on Linux (memory spec: "A load reads its weight pages in")."""
+    if sys.platform == "win32":
+        _read_windows_views_in(os.fspath(path))
+
+
+def _read_windows_views_in(path: str) -> None:  # pragma: no cover - Windows
+    chunk = ctypes.create_string_buffer(_READ_CHUNK_BYTES)
+    for lo, hi in _windows_views(path):
+        try:
+            # memmove releases the GIL while the pages fault in; string_at would hold it.
+            for address in range(lo, hi, _READ_CHUNK_BYTES):
+                ctypes.memmove(chunk, address, min(_READ_CHUNK_BYTES, hi - address))
+        except OSError:
+            logger.debug("Could not read a view of the embedding model in", exc_info=True)
 
 
 def _advise(ranges: "list[tuple[int, int]]", advice: int) -> bool:

@@ -67,6 +67,14 @@ class TestSkillDoc:
         assert "npx playwright install chromium" in body
         assert "ffmpeg" in body
 
+    def test_install_hints_have_no_ampersand_chain(self) -> None:
+        """Windows PowerShell 5.1 rejects ``&&``, so every install hint names
+        ``npm i -D playwright`` and ``npx playwright install chromium`` apart."""
+        for path in (SKILL, RUNNER, DRIVER):
+            text = path.read_text(encoding="utf-8")
+            assert "npm i -D playwright" in text, path.name
+            assert "playwright &&" not in text, path.name
+
     def test_run_command_parses_in_bash_and_powershell(self) -> None:
         """One run command per shell, one line each (PowerShell has no backslash
         continuation), through ``KIROCREW_RUNTIME_PYTHON`` (a desktop install has
@@ -145,6 +153,8 @@ class TestRunnerValidation:
         )
         assert p.returncode != 0
         assert "npm i -D playwright" in p.stderr
+        # Windows PowerShell 5.1 cannot parse `&&`: one command per line.
+        assert "&&" not in p.stderr
         # Fail-loud means nothing was created in the project.
         assert not (tmp_path / "node_modules").exists()
 

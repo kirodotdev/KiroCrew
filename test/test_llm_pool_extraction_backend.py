@@ -104,12 +104,17 @@ class TestAPick:
         assert built[0]["backend_key"] == KEY
 
     def test_a_pick_that_cannot_run_takes_the_existing_fallback(self):
-        # Codex fails the zero-tool question; KAS has no path without the runtime.
+        # Codex fails the zero-tool question; KAS has no path without a session manager.
         assert _get_acp_backend(_config(KAS, CODEX), pick_key=KEY) == KIRO
         assert _get_acp_backend(_config(CLAUDE, KAS), pick_key=KEY) == KIRO
 
     def test_a_kas_pick_runs_where_the_background_runtime_runs_kas(self):
         assert _get_acp_backend(_config(KAS, KAS), sessions=_sessions(KAS), pick_key=KEY) == KAS
+
+    @pytest.mark.parametrize("bg", [CLAUDE, None], ids=["chats-on-claude", "no-runtime"])
+    def test_a_kas_pick_runs_on_kas_while_chats_run_elsewhere(self, bg):
+        # The pool's own KAS process (``llm_pool_runtime``) runs it.
+        assert _get_acp_backend(_config(CLAUDE, KAS), sessions=_sessions(bg), pick_key=KEY) == KAS
 
 
 class TestAKiroCliPick:
@@ -261,13 +266,13 @@ class TestAKeyChange:
 
 
 class TestTheSchemaValues:
-    @pytest.mark.parametrize(
-        ("bg", "expected"),
-        [(None, [CLAUDE, "kiro", OPENCODE]), (KAS, [CLAUDE, KAS, "kiro", OPENCODE])],
-        ids=["no-kas-runtime", "kas-runtime"],
-    )
-    def test_only_harnesses_the_pool_can_run_now(self, bg, expected):
-        assert extraction_backend.choices(_sessions(bg)) == expected
+    @pytest.mark.parametrize("bg", [None, CLAUDE, KAS], ids=["no-runtime", "claude", "kas"])
+    def test_only_harnesses_the_pool_can_run_now(self, bg):
+        # In the gateway KAS runs on the background runtime or on the pool's own process.
+        assert extraction_backend.choices(_sessions(bg)) == [CLAUDE, KAS, "kiro", OPENCODE]
+
+    def test_without_the_gateway_kas_is_not_offered(self):
+        assert extraction_backend.choices(None) == [CLAUDE, "kiro", OPENCODE]
 
     def test_a_harness_the_sandbox_floor_refuses_is_not_offered(self, monkeypatch):
         monkeypatch.setattr(

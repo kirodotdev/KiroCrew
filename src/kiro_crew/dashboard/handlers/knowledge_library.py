@@ -11,7 +11,7 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime
 from functools import partial
 
 from aiohttp import web
@@ -204,13 +204,37 @@ def _load_items_by_id(store, item_ids: list[str]) -> dict[str, dict]:
 
 
 # The list's orders. The default groups by source; a date order sorts by the day
-# the item was added (``created_at``). Each ends on the rowid, so rows that tie
-# keep one order whatever plan SQLite picks and page edges stay stable.
+# the item was added (``created_at``), as the instant the stamp names, so a stamp
+# written while the local clock repeats an hour still sorts after the earlier one.
+# ``julianday`` rounds a fraction to milliseconds, so it reads the stamp without
+# its ``.ffffff`` (an exact second, offset applied) and the six digits order inside
+# that second. A stamp with no offset, written by an older build, is local time,
+# so ``'utc'`` converts it. Each ends on the rowid, so rows that tie keep one order
+# whatever plan SQLite picks and page edges stay stable.
+_HAS_FRACTION = "substr(i.created_at, 20, 1) = '.'"
+_ADDED_SECOND = (
+    "julianday(substr(i.created_at, 1, 19) || CASE WHEN "
+    f"{_HAS_FRACTION} THEN substr(i.created_at, 27) ELSE substr(i.created_at, 20) END, "
+    "CASE WHEN substr(i.created_at, 20) GLOB '*[-+Z]*' THEN '+0 days' ELSE 'utc' END)"
+)
+_ADDED_MICROS = f"CASE WHEN {_HAS_FRACTION} THEN substr(i.created_at, 21, 6) ELSE '000000' END"
 _SOURCE_ORDER = "s.updated_at DESC, i.chunk_index ASC, i.rowid ASC"
 _DATE_ORDER = {
-    "newest": "i.created_at DESC, i.rowid DESC",
-    "oldest": "i.created_at ASC, i.rowid ASC",
+    "newest": f"{_ADDED_SECOND} DESC, {_ADDED_MICROS} DESC, i.rowid DESC",
+    "oldest": f"{_ADDED_SECOND} ASC, {_ADDED_MICROS} ASC, i.rowid ASC",
 }
+
+
+def _added_instant(item: dict) -> float:
+    """The instant an item's ``created_at`` names, the key ``_DATE_ORDER`` sorts by.
+
+    A stamp with no offset, written by an older build, reads as local time, as
+    ``_ADDED_SECOND`` reads it; an unreadable one sorts first, as SQL's NULL does.
+    """
+    try:
+        return datetime.fromisoformat(item.get("created_at") or "").timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return float("-inf")
 
 
 def _is_day(value: str) -> bool:
@@ -373,7 +397,7 @@ async def list_items(request: web.Request) -> web.Response:
                 want = min(max(want * 2, _SCOPED_SEARCH_START), _SCOPED_SEARCH_MAX)
         if sort:
             # Stable, so items added at the same moment keep their relevance order.
-            filtered.sort(key=lambda i: i.get("created_at") or "", reverse=sort == "newest")
+            filtered.sort(key=_added_instant, reverse=sort == "newest")
         total = len(filtered)
         items = filtered[offset : offset + limit]
         await asyncio.to_thread(_attach_file_paths, store, items, source_id)

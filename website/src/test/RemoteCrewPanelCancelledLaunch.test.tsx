@@ -48,6 +48,7 @@ vi.mock('../api/client', () => {
       cloudStop: vi.fn(),
       cloudStart: vi.fn(),
       cloudDestroy: vi.fn(),
+      relayViewerCrews: vi.fn(async () => ({ crews: [] })),
     },
   }
 })

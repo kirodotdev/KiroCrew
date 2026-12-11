@@ -73,22 +73,26 @@ async def _deny_non_owner(request: web.Request, operation: str) -> web.Response 
     """
     if is_owner_dashboard_request(request):
         return None
+    claim = request.get("app")
     # Names the calling APP, never a credential -- worded to say so plainly, since
     # "token" in a logger literal reads as a possible secret to the SAST rule.
     logger.warning(
         "refused %s: confirming AWS charges is a dashboard owner action (app=%s)",
         operation,
-        request.get("app"),
+        claim,
     )
     # Off the event loop. ``audit_decision`` writes the security event log, and
     # the first write on a fresh gateway also initialises it, so a large or
     # corrupt log tail would make one refused request stall the requests behind
-    # it and the heartbeat.
+    # it and the heartbeat. The app claim lands as the row's ``metadata.app``, so
+    # a refused app's row names it, as the shared owner gate's row does; a
+    # dashboard session's ``""`` and an internal caller's absent claim add no key.
     await asyncio.to_thread(
         aws_consent.audit_decision,
         "*",
         outcome="denied",
         detail=f"{operation}: non-owner caller refused",
+        app=claim if isinstance(claim, str) else "",
     )
     # Deny decision made above; only the response label changes for a signed
     # pre-owner bootstrap subject (see stale_owner_session_response).

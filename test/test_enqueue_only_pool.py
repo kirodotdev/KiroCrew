@@ -241,12 +241,16 @@ def test_a_pool_dropped_without_shutdown_stops_its_threads() -> None:
     )
 
 
-#: A child that leaves two pools with work at a normal exit: a running call and a call
-#: queued behind it, and a running call on a pool already shut down without ``wait``
-#: and dropped. Each call waits until the exit hook shuts the pools down, so a pool
-#: whose work is not joined at exit prints nothing, whatever the timing. A non-daemon
-#: thread then builds a new pool while the hook runs: its submit is refused, as the
-#: stdlib refuses one after interpreter shutdown, rather than left to a worker no one joins.
+#: One child for every exit case, so this module starts one interpreter: several cold
+#: starts at once on parallel workers can stall a whole shard. At a normal exit it
+#: leaves three pools with work: a running call and a call queued behind it; a running
+#: call on a pool already shut down without ``wait`` and dropped; and a call that never
+#: returns on a pool built with ``join_at_exit=False``. Each joined call waits until the
+#: exit hook shuts the pools down, so a pool whose work is not joined at exit prints
+#: nothing, whatever the timing. A non-daemon thread then submits while the hook runs,
+#: to a new pool and to the unjoined one: both are refused, as the stdlib refuses one
+#: after interpreter shutdown, rather than left to a worker no one joins. The
+#: interpreter still exits, because nothing waits for the unjoined pool's call.
 _EXIT_CHILD = f"""
 import os
 import threading
@@ -279,6 +283,11 @@ def run_at_exit(entered, line):
         emit(line)
 
 
+def held_for_good(entered):
+    entered.set()
+    threading.Event().wait()  # never set: a call that never returns
+
+
 running = Pool(max_workers=1, thread_name_prefix="t-running")
 entered = threading.Event()
 running.submit(run_at_exit, entered, "running")
@@ -292,13 +301,23 @@ assert entered.wait(BOUND)
 dropped.shutdown(wait=False)
 del dropped
 
+unjoined = Pool(max_workers=1, thread_name_prefix="t-unjoined", join_at_exit=False)
+entered = threading.Event()
+unjoined.submit(held_for_good, entered)
+assert entered.wait(BOUND)
+
+
+def refused_as(line, submit):
+    try:
+        submit(emit, "late")
+    except RuntimeError as exc:
+        emit(line if "cannot schedule new futures" in str(exc) else exc)
+
 
 def late_submit():
     if exiting.wait(BOUND):
-        try:
-            Pool(max_workers=1, thread_name_prefix="t-late").submit(emit, "late")
-        except RuntimeError as exc:
-            emit("refused" if "cannot schedule new futures" in str(exc) else exc)
+        refused_as("refused", Pool(max_workers=1, thread_name_prefix="t-late").submit)
+        refused_as("unjoined-refused", unjoined.submit)
 
 
 threading.Thread(target=late_submit).start()  # joined after the exit hooks
@@ -307,15 +326,21 @@ body_done = True
 
 
 def test_a_normal_exit_finishes_running_and_queued_work_and_refuses_new_work() -> None:
-    done = subprocess.run(
-        [sys.executable, "-c", _EXIT_CHILD],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=default_timeout(),
-    )
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _EXIT_CHILD],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        pytest.fail(f"the exit waited for work it must not join: {exc.stdout!r}")
     assert done.returncode == 0, done.stderr
-    assert sorted(done.stdout.split()) == ["dropped", "queued", "refused", "running"], (
-        done.stdout,
-        done.stderr,
-    )
+    assert sorted(done.stdout.split()) == [
+        "dropped",
+        "queued",
+        "refused",
+        "running",
+        "unjoined-refused",
+    ], (done.stdout, done.stderr)

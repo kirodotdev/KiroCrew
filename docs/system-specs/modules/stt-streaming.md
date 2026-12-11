@@ -623,9 +623,10 @@ the live socket and `transcribe._transcribe_aws`, call
 configured region, and opens that client's connections as a CONNECT tunnel through
 the answer: a bare `host:port` reads as `http://`, userinfo becomes Basic proxy
 auth, and an `https://` proxy also gets TLS, verified with the client's own trust.
-A host in `NO_PROXY`, a SOCKS proxy value and no proxy at all leave the client
-dialing directly, as before. `.netrc` is never read, and the credential lookups the
-SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
+A host in `NO_PROXY` and no configured proxy leave the client dialing directly.
+A configured SOCKS or other unsupported scheme fails closed through the streaming
+path's existing safe error contract; it never routes the audio around that proxy.
+`.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
 pins each value and both paths.
 
 ### Custom vocabulary (`transcribe` only)
@@ -1542,7 +1543,7 @@ transcription surfaces are deliberately open to an app token):
   artifact exist. `os`/`arch` are the GATEWAY's, since a dashboard may be open
   against another machine and the agent hand-off has to name the host that needs
   fixing. `ffmpeg_missing` on `GET /api/config/stt` is kept for compatibility.
-- `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock.
+- `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock, and a call after a cancelled one follows the transfer that call left running instead of starting another.
 - `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture.
 - `POST /api/stt/ffmpeg/download`: starts or joins the decoder fetch, 202 then
   poll, the same contract as `prepare`. Refused 409 on a bundled interpreter

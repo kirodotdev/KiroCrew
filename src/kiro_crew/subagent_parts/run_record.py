@@ -6,7 +6,7 @@ One mutable record per run, shared by the manager, its coordinators and the gate
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Iterable, MutableMapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -425,6 +425,22 @@ class SubagentInfo:
     # can decide which runs to leave to that sweep without reading the disk on
     # the event loop.
     _folder_seeded: bool = False
+    # The newest write of this run's record handed to a worker thread: the spawn's
+    # ``state.json`` (``_log_spawned``), then each tombstone. ``queue_record_write``
+    # starts a write only once the one before it has landed, so a run has ONE record
+    # writer at a time and its writes land in the order they were asked for, while
+    # two runs still write in parallel. None until the first one.
+    _record_writer: Any = None
+    # An ``asyncio.Future`` ``seed_run_folder`` resolves once the spawn's write has
+    # landed AND ``_log_spawned`` has recorded the start (or the failure, on
+    # ``error``). The run and ``spawn_async`` wait on it: nothing reads the folder,
+    # and the spawn is not acknowledged, before then. None when the write ran inline.
+    _spawn_record: Any = None
+    # True once the shutdown gave up on this run's undelivered report
+    # (``cancel_all``) and cleared its tombstone so the next start's orphan sweep
+    # finds the folder. A tombstone write still on its worker thread reads it
+    # after it publishes and clears its own file, however late it lands.
+    _report_abandoned: bool = False
     # True when the gateway QUEUED this completion's injection because the
     # parent's slot was busy. Delivery is not consumption: the announce sits in
     # the slot queue until a turn drains it, and that wait is bounded only by the
@@ -458,6 +474,12 @@ class SubagentInfo:
     credits: float = 0.0
     # The run's summed dollar cost, from the same attempts; zero on a credit-billed harness.
     cost_usd: float = 0.0
+    # The run's summed token counts, from the same attempts; zero on a harness
+    # that reports none (kiro-cli).
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
     # Shared with terminal reporters so a reap need not wait for a cancelled
     # consumer's state-write drain before settling the active attempt.
     _credit_accounting: _RunCreditAccounting | None = field(default=None, repr=False, compare=False)
@@ -505,6 +527,10 @@ class SubagentInfo:
     # run on ``backend`` instead; ``None`` when no hop happened. Informational:
     # ``spawn_status`` and ``spawn_list`` show it, nothing decides on it.
     failover_from: str | None = None
+    # The harness guarantees an app run requires (``ctx.spawn.run(require=...)``,
+    # ``required_harness``): every cold start re-checks ``backend`` against them
+    # before the gate, and no failover hop moves the run. ``()`` = not required.
+    require: tuple[str, ...] = ()
     allowed_tools: list[str] = field(default_factory=list)
     bare: bool = False
     # Continuable conversations (spawn_run keep=True / spawn_continue):
@@ -594,8 +620,9 @@ class SubagentInfo:
     # stuck one; ``started`` stays wall-clock for display and state.json.
     _started_mono: float = field(default_factory=time.monotonic)
     # ``last_activity`` on the monotonic clock, written beside it. The
-    # first-prompt-silent watchdog measures from it; ``last_activity`` stays
-    # wall-clock for the dashboard's idle display and the stall flag.
+    # first-prompt-silent watchdog, the stall flag and the snapshot's idle span
+    # measure from it (``idle_since_activity``); ``last_activity`` stays
+    # wall-clock for state.json and runs without a monotonic start stamp.
     _last_activity_mono: float = field(default_factory=time.monotonic)
     # Wall-clock moment this execution's own session first answered its prompt
     # (``SubagentManager._leave_startup``): the first frame addressed to this
@@ -845,6 +872,13 @@ class SubagentInfo:
     # delivery the parent acknowledged writes the ``delivered`` tombstone with
     # ``leaked_process`` so the next start ends the process without a notice.
     _leaked_process: bool = False
+    # Set by the run's teardown whenever its kill reported a failure or had not
+    # decided at its bound, whatever the outcome. ``_late_kill`` is the kill
+    # task the bound stopped waiting for, which runs on. Recovery and a
+    # continuation read both (:meth:`process_stop_unconfirmed`), so neither
+    # starts the conversation again beside a process that may still run it.
+    _kill_unconfirmed: bool = False
+    _late_kill: Any = None
     # The run's final ACP ``stop_reason`` and its ``classify_stop_reason``
     # class (a ``STOP_CLASS_*`` value), recorded by ``_run_inner`` on the
     # completion that ended the run
@@ -887,6 +921,21 @@ class SubagentInfo:
         return self.tool_count == 0 and self.turns == 0
 
     @property
+    def process_stop_unconfirmed(self) -> bool:
+        """May this run's own process still be running after its teardown's kill?
+
+        True when the kill reported a failure, or stopped at its bound and has not
+        since ended every process (still running, cancelled, raised, or reported a
+        failure itself).
+        """
+        if not self._kill_unconfirmed:
+            return False
+        kill = self._late_kill
+        if kill is None or not kill.done() or kill.cancelled() or kill.exception() is not None:
+            return True
+        return kill.result()[0] is not None
+
+    @property
     def crew_tools_withheld_note(self) -> str:
         """The note on this run's result when its session had no Crew tools, else ``""``."""
         reason = self.crew_tools_withheld
@@ -924,6 +973,23 @@ class SubagentInfo:
         return (
             not is_unpinned_pick(self.requested_model) and not (self.resolved_model or "").strip()
         )
+
+    @property
+    def served_model_downgrade(self) -> str:
+        """``model <served> (asked for <requested>)`` when they are different models, else ``""``.
+
+        Decided by :func:`kiro_crew.model_registry.is_model_downgrade`, the rule the
+        dashboard card's downgrade chip uses. The ids are NOT redacted here: the
+        requested one comes from the caller, so each egress that shows this text
+        (``subagent_report`` and ``run_views``) redacts it, as it does the served id.
+        """
+        from kiro_crew.model_registry import is_model_downgrade
+
+        requested = self.requested_model or self.model or ""
+        served = self.resolved_model or ""
+        if not is_model_downgrade(requested, served):
+            return ""
+        return f"model {served.strip()} (asked for {requested.strip()})"
 
     @property
     def ending(self) -> SubagentEnding:
@@ -982,6 +1048,125 @@ async def wait_done(info: SubagentInfo, timeout: float) -> bool:
     finally:
         info._done_wakers.remove(wake)
     return info.done
+
+
+def idle_since_activity(info: Any, now: float, mono_now: float | None) -> float:
+    """Seconds since *info*'s last activity: on the monotonic clock when the
+    run carries its monotonic start stamp and *mono_now* is given, so a host
+    sleep, which moves only the wall clock, is not counted as silence."""
+    if mono_now is not None and getattr(info, "_exec_started_mono", None) is not None:
+        return mono_now - info._last_activity_mono
+    return now - info.last_activity
+
+
+def queue_record_write(info: "SubagentInfo", job: Callable[[], Any]) -> Any:
+    """Run *job*, a blocking write of *info*'s record, on a worker thread, in order.
+
+    Call it on the event loop; it answers the ``asyncio.Future`` of the write. The
+    write starts once the run's earlier one (``_record_writer``) has landed, so the
+    spawn's ``state.json`` is on disk before the run's first tombstone starts, and two
+    tombstones of one run land in the order they were asked for: the later one
+    replaces the file. Nothing here cancels a write, and an awaiter drains it
+    through ``_drain_state_writer``.
+    """
+    return queue_records_write((info,), job)
+
+
+def queue_records_write(infos: "Iterable[SubagentInfo]", job: Callable[[], Any]) -> Any:
+    """:func:`queue_record_write` for a *job* that writes the record of several runs.
+
+    A wave's delivery settle writes every held member's ``delivered`` tombstone
+    in one worker. It starts once the earlier record write of EACH run in *infos*
+    has landed, and becomes the newest write of each. With no run it just runs.
+    """
+    import asyncio
+
+    runs = list(infos)
+    earlier = {
+        writer
+        for writer in (run._record_writer for run in runs)
+        if writer is not None and not writer.done()
+    }
+
+    async def _in_order() -> Any:
+        if earlier:
+            # ``asyncio.wait`` neither cancels its members nor raises their errors.
+            await asyncio.wait(earlier)
+        return await asyncio.to_thread(job)
+
+    writer = asyncio.ensure_future(_in_order())
+    for run in runs:
+        run._record_writer = writer
+    return writer
+
+
+def seed_run_folder(
+    info: "SubagentInfo",
+    seed: Callable[..., Any],
+    recorded: "Callable[[BaseException | bool], None]",
+) -> "BaseException | bool | None":
+    """Write *info*'s folder with *seed* (``create_agent_folder``), off a running event loop.
+
+    With no running loop the write runs here, and the answer is True or the error
+    it raised. On the loop it is queued on a worker thread (``queue_record_write``)
+    and the answer is None: once it has landed, the loop calls *recorded* with True
+    or the error, and ``info._spawn_record`` resolves after that call returns, so a
+    waiter on it never runs ahead of what records the write's outcome. The fields
+    are read here, on the caller's thread: the worker gets values, not the live record.
+    """
+    import asyncio
+    import logging
+
+    fields: dict[str, Any] = dict(
+        task=info.task,
+        agent=info.agent,
+        parent_session=info.parent_session_key,
+        max_turns=info.max_turns,
+        context_groups=_context_groups_field(info),
+        delegation=info.delegation,
+        backend=info.backend,
+        require=info.require,
+        depth=info.depth,
+        silent=info.silent,
+        memory_store=info.memory_store,
+        execution_context=info.execution_context,
+        memory_mode=info.memory_mode,
+        app=info.app,
+    )
+
+    def _write() -> None:
+        seed(info.id, **fields)
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            _write()
+        except Exception as exc:
+            return exc
+        return True
+    settled: asyncio.Future[None] = loop.create_future()
+
+    def _settled(done: "asyncio.Future[Any]") -> None:
+        failure: BaseException | None = (
+            asyncio.CancelledError("the folder write was cancelled")
+            if done.cancelled()
+            else done.exception()
+        )
+        try:
+            recorded(failure or True)
+        except Exception:
+            # A done-callback's error reaches only the loop's handler.
+            logging.getLogger("kiro_crew.subagent").exception(
+                "Recording the start of subagent %s failed", info.id
+            )
+        finally:
+            if not settled.done():
+                settled.set_result(None)
+
+    info._spawn_record = settled
+    queue_record_write(info, _write).add_done_callback(_settled)
+    return None
 
 
 def _context_groups_of(info: "SubagentInfo") -> frozenset[str]:

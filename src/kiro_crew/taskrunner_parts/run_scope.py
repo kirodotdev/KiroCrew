@@ -14,20 +14,16 @@ Instance fields read: ``_ctx``, ``_sessions``.
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
 from kiro_crew.safety_override import safety_override
 from kiro_crew.task_models import SESSION_PREFIX, Project, TaskStatus
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.workflow_memory import capture_execution
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 _SESSION_PREFIX = SESSION_PREFIX

@@ -120,10 +120,13 @@ def runtime_hop_verdict(info: Any, exc: BaseException, *, shutting_down: bool) -
     too); no stop, reap or shutdown; and an enabled
     block whose ``triggers`` hold the verdict and whose chain has a member after
     this backend. Synchronous: the config read is the fingerprint-checked cache
-    ``_should_use_session_sharing`` reads too.
+    ``_should_use_session_sharing`` reads too. A run that requires a harness
+    guarantee (``info.require``) never hops: the chain is not consulted for it.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import is_unpinned_pick
 
+    if getattr(info, "require", ()):
+        return None
     verdict = runtime_verdict(exc)
     if verdict is None or info.backend is None:
         return None
@@ -165,11 +168,12 @@ def can_start(state: Any) -> bool:
 
     Installed (or not provably missing: an ``unknown`` probe does not block) and
     not installed after the gateway cached its absence (``restart_required``).
-    The spawn endpoint and the run-time hop read availability through this one rule.
+    The spawn endpoint and the run-time hop read availability through this one rule,
+    which lives in ``agent_sdk.backend_install.startable_now``.
     """
-    from kiro_crew.agent_sdk.backend_install import MISSING
+    from kiro_crew.agent_sdk.backend_install import startable_now
 
-    return bool(state.installed != MISSING and not state.restart_required)
+    return startable_now(state)
 
 
 def _available_backends() -> list[str]:

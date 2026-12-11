@@ -69,6 +69,7 @@ from kiro_crew.sandbox_staging import (
     _materialize_live_target_mask_target,
     _materialize_maskable_dirs,
     _materialize_md_notebook_mask_targets,
+    _materialize_pod_host_secret_mask_targets,
     _materialize_refresh_chains_mask_target,
     _materialize_signing_key_mask_target,
     _md_notebook_degraded_mask_dirs,
@@ -518,10 +519,14 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
+    from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
+        # kiro-cli's internal-sandbox switch, a protected settings file. macOS only: on
+        # Linux nothing reads it, and the name is writable from the sandbox.
+        *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
     )
@@ -606,10 +611,32 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         for parent in (os.path.dirname(os.path.normpath(target)),)
         if leaf not in _MD_NOTEBOOK_RETIRED_STATE_LEAVES or os.path.lexists(parent)
     )
+    # Seatbelt only: each existing folder above a tier mask (``~/.config`` above ``gcloud``)
+    # is rename-guarded like a hidden leaf's parent, so the masked tree stays at the path its
+    # rule names. As there, a tree this spawn lifts leaves its parents unguarded: it has no
+    # read deny to hold in place. The namespace backend replaces the tree with a mount and
+    # keeps its own pins.
+    # shortcut: a parent missing at spawn time is not guarded, since a deny on the absent
+    # name would stop the child creating it; it is guarded from the next spawn on. Upgrade
+    # to a regex rule per name if that window needs closing.
+    tier_mask_parents = (
+        ()
+        if namespace
+        else tuple(
+            parent
+            for rel in tier_dirs
+            for target in (os.path.join(home, rel),)
+            if not sandbox_plan.hidden_path_contains_visible_path(
+                target, request.extra_visible_dirs
+            )
+            for parent in (os.path.dirname(target),)
+            if os.path.lexists(parent)
+        )
+    )
     readonly_ancestor_guards = (
         _renameable_ancestor_guards((*seal_parents, *hidden_leaf_parents), uid)
         if namespace
-        else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents))
+        else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents, *tier_mask_parents))
     )
     # Their own field, so no operator exception, window or carve-out that holds the
     # project is checked against them (``PlanHost.project_ancestor_guards``).
@@ -1053,6 +1080,8 @@ def namespace_argv(
     _materialize_env_mask_target(_required_targets)
     _materialize_refresh_chains_mask_target(_required_targets)
     _materialize_signing_key_mask_target(_required_targets)
+    # In a pod, the host data home's secret leaves are masked too, so they need targets too.
+    _materialize_pod_host_secret_mask_targets(_required_targets)
     # The directories apps declare read-only to agents: a linked one refuses the spawn, and
     # an absent one is created so its seal is never vacuous.
     _establish_app_readonly_dirs(_required_targets)

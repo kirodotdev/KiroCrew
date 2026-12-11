@@ -63,6 +63,8 @@ DEFAULT_EXACT_ROWS = 20_000
 #: Scalar type of the stored vectors, and the HNSW graph's connectivity (M).
 VECTOR_DTYPE = "i8"
 CONNECTIVITY = 16
+#: How much of a saved words database a read-only reader maps (see ``_Generation``).
+_READ_ONLY_MMAP_BYTES = 256 * 1024 * 1024
 
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS docs (n INTEGER PRIMARY KEY, rel TEXT NOT NULL, ident TEXT NOT NULL, "
@@ -102,12 +104,50 @@ def _quote(token: str) -> str:
 
 
 class _Generation:
-    """One open generation: the words database and the vector index."""
+    """One open generation: the words database and the vector index.
 
-    def __init__(self, path: Path | None, space: EmbeddingSpace) -> None:
+    *read_only* opens another process's saved generation without writing it: the
+    words database through a ``mode=ro`` connection and the vectors memory-mapped
+    (``view=True``), so every process reading it shares those pages. Its writes go
+    to :attr:`overlay` instead (see :func:`_put`), and its seqs to :attr:`_own_meta`.
+    """
+
+    def __init__(
+        self, path: Path | None, space: EmbeddingSpace, *, read_only: bool = False
+    ) -> None:
         index_cls = _usearch()
         self.path = path
         self.space = space
+        #: Docs written to a read-only generation, by identity; ``None`` marks a removal.
+        #: Each shadows the saved doc of that identity. ``None`` on a writable one.
+        self.overlay: dict[Ident, IndexDoc | None] | None = None
+        self._own_meta: dict[str, str] = {}
+        #: The last vector search and the docs it named (see :func:`_nearest`).
+        #: Every write goes through _put or _drop, which clear it.
+        self.nearest: tuple[tuple[bytes, int, bool], _Nearest] | None = None
+        if read_only:
+            assert path is not None
+            from kiro_crew.sqlite_uri import read_only_uri
+
+            self.overlay = {}
+            self.db = sqlite3.connect(
+                read_only_uri(path / "words.db"), uri=True, check_same_thread=False
+            )
+            self.db.row_factory = sqlite3.Row
+            # Pages are read through a shared mapping rather than copied into this
+            # connection's own cache.
+            self.db.execute(f"PRAGMA mmap_size={_READ_ONLY_MMAP_BYTES}")
+            # Read the seq the saved vectors cover before the vectors: a save that
+            # lands in between leaves a newer file, and replaying changes it already
+            # holds into the overlay is harmless.
+            self._own_meta = {"applied_seq": self.meta("vectors_seq", "")}
+            saved = path / "vectors.usearch"
+            self.vectors_missing = not saved.exists()
+            #: ``None`` only when the file is gone (``open_saved`` then refuses it).
+            self.vectors: Any = (
+                None if self.vectors_missing else index_cls.restore(str(saved), view=True)
+            )
+            return
         if path is not None:
             from kiro_crew.owner_only_files import prepare_owner_only_sqlite
 
@@ -132,21 +172,31 @@ class _Generation:
             self.vectors = index_cls(
                 ndim=space.dim, metric="cos", dtype=VECTOR_DTYPE, connectivity=CONNECTIVITY
             )
-        #: The last vector search and the docs it named (see :func:`_nearest`).
-        #: Every write goes through _put or _drop, which clear it.
-        self.nearest: tuple[tuple[bytes, int, bool], _Nearest] | None = None
 
     def meta(self, key: str, default: str = "") -> str:
+        if key in self._own_meta:
+            return self._own_meta[key]
         row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return str(row[0]) if row else default
 
     def set_meta(self, **values: object) -> None:
+        if self.overlay is not None:
+            self._own_meta.update((key, str(value)) for key, value in values.items())
+            return
         self.db.executemany(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
             [(key, str(value)) for key, value in values.items()],
         )
 
+    def vector_count(self) -> int:
+        saved = len(self.vectors) if self.vectors is not None else 0
+        if self.overlay is None:
+            return saved
+        return saved + sum(1 for doc in self.overlay.values() if doc and doc.vector)
+
     def save_vectors(self) -> None:
+        if self.overlay is not None:
+            return  # another process's generation: never written here
         if self.path is not None:
             partial = self.path / "vectors.usearch.partial"
             self.vectors.save(str(partial))
@@ -188,9 +238,13 @@ def _nearest(gen: _Generation, vector: bytes, count: int, exact: bool) -> _Neare
     key = (vector, count, exact)
     if gen.nearest is not None and gen.nearest[0] == key:
         return gen.nearest[1]
-    found = gen.vectors.search(np.frombuffer(vector, dtype=np.float32), count, exact=exact)
-    keys = [int(n) for n in found.keys]
-    distances = [float(d) for d in found.distances]
+    query = np.frombuffer(vector, dtype=np.float32)
+    keys: list[int] = []
+    distances: list[float] = []
+    if gen.vectors is not None and len(gen.vectors):
+        found = gen.vectors.search(query, count, exact=exact)
+        keys = [int(n) for n in found.keys]
+        distances = [float(d) for d in found.distances]
     docs: dict[int, tuple[Ident, dict]] = {}
     for start in range(0, len(keys), 500):
         chunk = keys[start : start + 500]
@@ -198,7 +252,27 @@ def _nearest(gen: _Generation, vector: bytes, count: int, exact: bool) -> _Neare
         for row in gen.db.execute(
             f"SELECT n, rel, ident, filters FROM docs WHERE n IN ({marks})", chunk
         ):
-            docs[int(row["n"])] = ((row["rel"], row["ident"]), json.loads(row["filters"]))
+            ident = (row["rel"], row["ident"])
+            if gen.overlay is not None and ident in gen.overlay:
+                continue  # written since the saved vectors: the overlay answers for it
+            docs[int(row["n"])] = (ident, json.loads(row["filters"]))
+    if gen.overlay:
+        # Every overlay vector is compared (the overlay holds the few docs written
+        # since the save), under keys no saved doc has.
+        for index, doc in enumerate(gen.overlay.values()):
+            if doc is None or doc.vector is None:
+                continue
+            n = -1 - index
+            keys.append(n)
+            distances.append(
+                1.0 - float(np.dot(query, np.frombuffer(doc.vector, dtype=np.float32)))
+            )
+            docs[n] = (doc.ident, dict(doc.filters))
+        # Rank saved and overlay hits together and keep *count*, so far overlay docs
+        # never stand in for nearer saved ones and stop a deepening search early.
+        ranked = sorted(zip(distances, keys))[:count]
+        distances = [distance for distance, _n in ranked]
+        keys = [n for _distance, n in ranked]
     result = (keys, distances, docs)
     # A deepened search can name every row; keeping that would hold it until the next write.
     gen.nearest = (key, result) if count <= _NEAREST_KEEP_MAX else None
@@ -207,6 +281,9 @@ def _nearest(gen: _Generation, vector: bytes, count: int, exact: bool) -> _Neare
 
 def _drop(gen: _Generation, ident: Ident) -> None:
     gen.nearest = None
+    if gen.overlay is not None:
+        gen.overlay[ident] = None
+        return
     row = gen.db.execute(
         "SELECT n, terms, has_vector FROM docs WHERE rel = ? AND ident = ?", ident
     ).fetchone()
@@ -223,6 +300,9 @@ def _drop(gen: _Generation, ident: Ident) -> None:
 
 def _put(gen: _Generation, doc: IndexDoc) -> None:
     _drop(gen, doc.ident)  # also clears gen.nearest
+    if gen.overlay is not None:
+        gen.overlay[doc.ident] = doc
+        return
     cursor = gen.db.execute(
         "INSERT INTO docs (rel, ident, kind, terms, filters, has_vector) VALUES (?, ?, ?, ?, ?, ?)",
         (
@@ -314,6 +394,53 @@ class _LocalBuild(BuildHandle):
         self.gen = gen
         self.name = name
         self.build_seq = build_seq
+
+
+def open_saved(index_dir: str, space: EmbeddingSpace) -> BuildHandle | None:
+    """The generation another process saved under *index_dir*, opened read-only
+    for an in-memory index (one opened with no ``index_dir``) to ``swap`` in.
+
+    For a process that reads a store whose index another process owns (a recall
+    child): every such process maps the same saved pages instead of building and
+    holding its own copy. Its ``build_seq`` is the seq the saved vectors cover;
+    the caller catches up from the change log, and its writes stay in memory.
+    ``None`` when nothing usable is saved there (none yet, another space or
+    format, the vectors missing): the caller builds its own.
+    """
+    import os
+
+    if os.name == "nt":
+        # shortcut: Windows cannot replace a file another process maps, so the owner's
+        # next save would fail while a reader holds it; readers there build their own.
+        return None
+    root = Path(index_dir)
+    try:
+        pointer = root / "current"
+        name = pointer.read_text(encoding="utf-8").strip() if pointer.is_file() else ""
+        path = root / name
+        if not _is_generation_name(name) or path.is_symlink() or not path.is_dir():
+            return None
+        if not (path / "words.db").is_file():
+            return None
+        gen = _Generation(path, space, read_only=True)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError):
+        logger.debug("memory index: no saved generation to read in %s", index_dir, exc_info=True)
+        return None
+    try:
+        seq = gen.meta("applied_seq")
+        usable = (
+            not gen.vectors_missing
+            and seq.isdigit()
+            and gen.meta("space_signature") == space.signature
+            and gen.meta("format_version") == str(FORMAT_VERSION)
+            and gen.vectors.ndim == space.dim
+        )
+    except (sqlite3.Error, AttributeError):
+        usable = False
+    if not usable:
+        gen.close()
+        return None
+    return _LocalBuild(gen, None, int(seq))
 
 
 class LocalIndex:
@@ -456,7 +583,7 @@ class LocalIndex:
         if not isinstance(handle, _LocalBuild):
             return
         handle.gen.close()
-        if handle.gen.path is not None:
+        if handle.gen.path is not None and handle.gen.overlay is None:
             _remove_generation(self._root, handle.gen.path)
 
     def adopt(self, name: str, *, build_seq: int) -> BuildHandle:
@@ -476,6 +603,28 @@ class LocalIndex:
             raise MemoryIndexError("that generation is not the build it was said to be")
         return _LocalBuild(gen, name, build_seq)
 
+    def reads_saved(self) -> bool:
+        """Whether the open generation is another process's save (:func:`open_saved`)."""
+        with self._lock:
+            return self._gen is not None and self._gen.overlay is not None
+
+    def overlay_size(self) -> int:
+        """Docs written to a read-only generation (:func:`open_saved`); 0 otherwise."""
+        with self._lock:
+            gen = self._gen
+            return len(gen.overlay) if gen is not None and gen.overlay is not None else 0
+
+    def save_saved_vectors(self) -> None:
+        """Save the vectors when the saved file lags the applied changes, so a
+        process reading the saved generation (:func:`open_saved`) can catch up from
+        the change log the owner is about to trim."""
+        with self._lock:
+            gen = self._gen
+            if gen is None or gen.path is None or gen.overlay is not None or self._opened_stale:
+                return
+            if gen.meta("vectors_seq") != gen.meta("applied_seq", "0"):
+                gen.save_vectors()
+
     def swap(self, handle: BuildHandle) -> None:
         if not isinstance(handle, _LocalBuild):
             raise MemoryIndexError("swap takes a build this backend made")
@@ -488,7 +637,12 @@ class LocalIndex:
             self._opened_stale = False
             if old is not None:
                 old.close()
-            if old_path is not None and old_path != handle.gen.path:
+            if (
+                old_path is not None
+                and old_path != handle.gen.path
+                and old is not None
+                and old.overlay is None  # another process's save is never deleted here
+            ):
                 _remove_generation(self._root, old_path)
 
     # -- reads ------------------------------------------------------------
@@ -546,7 +700,7 @@ class LocalIndex:
         assert query.vector is not None
         if len(query.vector) != space.dim * 4:
             raise MemoryIndexError("the query vector has the wrong dimension")
-        total = len(gen.vectors)
+        total = gen.vector_count()
         if total == 0:
             return []
         exact = total < self._exact_rows
@@ -588,16 +742,23 @@ class LocalIndex:
             : len(wanted) - query.min_match + 1
         ]
         probe = [term for term in probe if counts[term]]
-        if not probe:
-            return []
-        ns = self._match(gen, "words_terms", " OR ".join(_quote(term) for term in probe), probe)
-        rows = self._filtered(gen, ns, query.filters)
         wanted_set = set(wanted)
         hits = []
-        for row in rows.values():
-            matched = len(wanted_set & set(str(row["terms"]).split()))
+        if probe:
+            ns = self._match(gen, "words_terms", " OR ".join(_quote(term) for term in probe), probe)
+            for row in self._filtered(gen, ns, query.filters).values():
+                ident = (row["rel"], row["ident"])
+                if gen.overlay is not None and ident in gen.overlay:
+                    continue  # written since the saved generation: the overlay answers for it
+                matched = len(wanted_set & set(str(row["terms"]).split()))
+                if matched >= query.min_match:
+                    hits.append((float(matched), ident))
+        for doc in (gen.overlay or {}).values():
+            if doc is None or any(doc.filters.get(f) != v for f, v in query.filters.items()):
+                continue
+            matched = len(wanted_set & set(doc.terms.split()))
             if matched >= query.min_match:
-                hits.append((float(matched), (row["rel"], row["ident"])))
+                hits.append((float(matched), doc.ident))
         hits.sort(key=lambda hit: (-hit[0], hit[1]))
         return [Hit(ident, score) for score, ident in hits[: query.k]]
 

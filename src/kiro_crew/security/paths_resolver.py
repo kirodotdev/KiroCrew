@@ -819,6 +819,15 @@ def _expanded_spellings(path_str: str) -> list[str]:
     return [tool] if host == tool else [tool, host]
 
 
+def gate_expands_spelling(path_str: str) -> bool:
+    """Whether the path gates judge *path_str* by an expansion of it (``~`` or a variable).
+
+    Such a spelling names a different path from the one written, so a caller's own
+    ``realpath`` of the written path does not stand in for the gate's resolution of it.
+    """
+    return _expanded_spellings(path_str) != [path_str]
+
+
 def _fold_windows_alias(path: str) -> str:
     """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
     if not _ON_WINDOWS:

@@ -16,6 +16,8 @@ const { default: MemoryPageShell } = await import('../pages/overview/memoryPage/
 const { DateRangeButton, rangeLabel } = await import('../pages/overview/memoryPage/MemoryDateRange')
 const { dayDate, dayKey, parseRange, rangeBounds, useLocalDay } = await import('../pages/overview/memoryPage/memoryDateRanges')
 const { fmtDate } = await import('../i18n/format')
+const { GraphTabShown } = await import('../pages/overview/memoryPage/graphTabShown')
+const { useContext } = await import('react')
 
 type ShellProps = Parameters<typeof MemoryPageShell>[0]
 function Shell(props: Partial<ShellProps>) {
@@ -41,6 +43,16 @@ describe('MemoryPageShell', () => {
     expect(selectedTab()).toBe('Graph')
     rerender(<Shell initialTab="failures" copyDisabled />)
     expect(selectedTab()).toBe('Graph')
+  })
+
+  it('tells the kept Graph panel whether it shows, so a return to it is an open', () => {
+    function GraphProbe() { return <p>graph {useContext(GraphTabShown) ? 'shown' : 'hidden'}</p> }
+    renderWithProviders(<Shell initialTab="graph" panels={{ graph: <GraphProbe />, profile: null, recovery: null, failures: null, settings: null }} />)
+    expect(screen.getByText('graph shown')).toBeInTheDocument()
+    pressMouse(screen.getByRole('tab', { name: 'Memories' }), { button: 0, ctrlKey: false })
+    expect(screen.getByText('graph hidden', { selector: 'p' })).toBeInTheDocument()
+    pressMouse(screen.getByRole('tab', { name: 'Graph' }), { button: 0, ctrlKey: false })
+    expect(screen.getByText('graph shown')).toBeInTheDocument()
   })
 
   it('keeps a fact draft guarded after switching New memory to an empty Lesson', async () => {

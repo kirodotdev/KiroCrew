@@ -79,7 +79,7 @@ def test_the_control_header_matches_the_containers_own_constant():
 
     config = (
         pathlib.Path(__file__).resolve().parents[1]
-        / "src/kiro_crew/apps/builtins/aws_control/crew/runtime/container/common/config.py"
+        / "src/kiro_crew/crew_image/runtime/container/common/config.py"
     )
     spec = importlib.util.spec_from_file_location("_container_config_probe", config)
     assert spec is not None and spec.loader is not None

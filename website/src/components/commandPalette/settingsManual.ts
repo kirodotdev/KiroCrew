@@ -152,6 +152,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     params: { section: 'safety' },
     configKey: 'mcp.honour_auto_approve',
   },
+  // The local-network switch (SecurityPanelBrowser.tsx) lives in the `browser`
+  // rail section; without `section=browser` the deep link mounts nothing.
+  {
+    id: 'security.let-the-agent-s-browser-reach-your-local-network',
+    labelKey: 'pages.settings.securityPanel.browserSection.local_network_label',
+    descriptionKey: 'pages.settings.securityPanel.browserSection.local_network_desc',
+    tab: 'security',
+    type: 'toggle',
+    occurrence: 1,
+    params: { section: 'browser' },
+    configKey: 'browser.local_network_access',
+  },
   // The review cards for settings files edited outside the dashboard
   // (SecurityPanelConfigPending.tsx). They render in the Security sub-nav's banner,
   // above every section, so any section mounts them: `posture` is the one a bare
@@ -551,5 +563,59 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     type: 'input',
     occurrence: 1,
     settingId: 'connections-oauth-client-google',
+  },
+  // Settings → Agent's Subagent Settings and Pre-started Sessions cards
+  // (AgentRunSettings in pages/overview/KiroCrewCfgTab.tsx). They are drawn from
+  // raw inputs and the tab's own CfgNumber and CfgSelect rows, not the Settings*
+  // primitives the extractor reads. The cards mount after a lazy import and the
+  // config read, so `settingId` makes the highlight wait for each row's anchor.
+  {
+    id: 'agent.max-turns-per-subagent',
+    labelKey: 'pages.overview.kiroCrewCfgTab.max_turns_per_subagent',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'agent.subagent_max_turns',
+    settingId: 'agent.max-turns-per-subagent',
+  },
+  {
+    id: 'agent.max-concurrent-subagents',
+    labelKey: 'pages.overview.kiroCrewCfgTab.max_concurrent_subagents',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'agent.max_subagents',
+    settingId: 'agent.max-concurrent-subagents',
+  },
+  {
+    id: 'agent.kept-ready',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_size',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.number_of_pre_spawned_processes_0_disables',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'session.pool_size',
+    settingId: 'agent.kept-ready',
+  },
+  {
+    id: 'agent.uses-bot',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_agent',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.agent_for_pool_processes_empty_uses_default_agent',
+    tab: 'agent',
+    type: 'select',
+    occurrence: 1,
+    configKey: 'session.pool_agent',
+    settingId: 'agent.uses-bot',
+  },
+  {
+    id: 'agent.retire-after',
+    labelKey: 'pages.overview.kiroCrewCfgTab.pool_ttl',
+    descriptionKey: 'pages.overview.kiroCrewCfgTab.max_age_for_pooled_processes_0_disables_expiry',
+    tab: 'agent',
+    type: 'input',
+    occurrence: 1,
+    configKey: 'session.pool_ttl_secs',
+    settingId: 'agent.retire-after',
   },
 ]

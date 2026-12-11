@@ -31,13 +31,14 @@ import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
 import { parseFileRecord } from '../lib/fileRecord'
 import UserMessage from '../pages/chat/UserMessage'
+import ThinkingBlock from '../pages/chat/ThinkingBlock'
 import { continuesAuthorRun } from '../api/sharedCrewUi'
 import { renderMcpOAuthMessage } from '../pages/chat/McpOAuthBanner'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import NudgeCard from '../pages/chat/NudgeCard'
 import ElicitationCard from '../pages/chat/ElicitationCard'
 import NoticeCard from '../pages/chat/NoticeCard'
-import { isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
+import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import SpecHooksRunNowhereNotice, {
   ProjectHookFilesNotice,
   isProjectHookFilesNotice,
@@ -774,6 +775,14 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     ),
   },
   {
+    id: 'live_thinking',
+    roles: ['*'],
+    match: m => typeof m.meta?.liveThinking === 'string',
+    render: (m, ctx) => ctx.row(
+      <ThinkingBlock content={m.content} disclosureKey={String(m.meta?.liveThinking)} />,
+    ),
+  },
+  {
     id: 'user',
     roles: ['user'],
     // The user bubble's CONTENT is drawn by the same helper ChatPage uses
@@ -943,7 +952,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     match: isProjectHooksNotice,
     render: (m, ctx) => ctx.row(
       <Suspense fallback={null}>
-        <ProjectHooksNotice message={m} askAgent={ctx.handOff !== false} />
+        <ProjectHooksNotice message={m} askAgent={ctx.handOff !== false} live={isNewestProjectHooksRow(m, ctx.messages)} />
       </Suspense>,
     ),
   },

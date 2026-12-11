@@ -3,6 +3,7 @@ import { Trans } from 'react-i18next'
 
 import type { AcpBackendProbe } from '../../api/client'
 import { Btn, SendBtn } from '../ui'
+import InfoTip from '../InfoTip'
 import { CopyCommand } from './CopyCommand'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -113,6 +114,7 @@ export function AgentDetailActions({
   onUse,
   useDisabled = false,
   useDescribedBy,
+  useHint,
   busy,
   switching,
   onRecheck,
@@ -124,6 +126,9 @@ export function AgentDetailActions({
   useDisabled?: boolean
   /** Id of the element stating WHY Use is dead, for `aria-describedby`. */
   useDescribedBy?: string
+  /** What pressing Use changes: an info tip right after the button, or one line
+   *  above the buttons when Check again shares the row. */
+  useHint?: string
   /** A switch or re-check is in flight anywhere on the picker: both buttons wait. */
   busy: boolean
   /** The switch is in flight for THIS harness: the label says so. */
@@ -135,10 +140,15 @@ export function AgentDetailActions({
   if (!onUse && !onRecheck) return null
   return (
     <div className="flex flex-wrap items-center gap-2 pt-1">
+      {/* A row holds at most two controls: beside Check again, what Use changes is
+          one line above the buttons instead of a third control. */}
+      {onUse && useHint && onRecheck && (
+        <p className="m-0 basis-full text-[12px] leading-relaxed text-muted">{useHint}</p>
+      )}
       {onUse && (
         <SendBtn
           type="button"
-          className="inline-flex items-center gap-1.5"
+          className="inline-flex items-center gap-1.5 whitespace-nowrap"
           disabled={busy || useDisabled}
           aria-describedby={useDescribedBy}
           onClick={onUse}
@@ -149,10 +159,11 @@ export function AgentDetailActions({
           <ArrowRight className="lucide-inline" />
         </SendBtn>
       )}
+      {onUse && useHint && !onRecheck && <InfoTip text={useHint} placement="top" />}
       {onRecheck && (
         <Btn
           type="button"
-          className="h-9 rounded-lg px-3"
+          className="h-9 rounded-lg px-3 whitespace-nowrap"
           disabled={busy || rechecking}
           onClick={onRecheck}
         >

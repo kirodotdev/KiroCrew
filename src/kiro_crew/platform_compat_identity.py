@@ -1,8 +1,9 @@
 """Who a process is.
 
 Its parent, image and command line, its start identity and start time (this
-process's own too), the user that owns it, its Linux namespaces and cgroups, its
-macOS sandbox, and whether its argv matches an expected one.
+process's own too), the user that owns it, the user at the other end of a unix
+socket, its Linux namespaces and cgroups, its macOS sandbox, and whether its argv
+matches an expected one.
 
 One of the owners ``kiro_crew.platform_compat`` is split into: every name here stays
 readable and patchable as ``kiro_crew.platform_compat.<name>``.
@@ -15,6 +16,7 @@ import enum
 import hashlib
 import os
 import re
+import socket
 import struct
 import subprocess
 import sys
@@ -25,6 +27,7 @@ from typing import Sequence
 
 from kiro_crew.platform_compat_native import (
     _SUBPROCESS_NO_WINDOW,
+    IS_LINUX,
     IS_POSIX,
     IS_WINDOWS,
     _close_process_handle,
@@ -963,6 +966,33 @@ def effective_uid() -> int | None:
     if not IS_POSIX:
         return None
     return os.geteuid()
+
+
+#: Linux ``struct ucred``, as ``SO_PEERCRED`` returns it: pid_t pid, uid_t uid, gid_t gid.
+_UCRED_FORMAT = "=iII"
+
+
+def unix_socket_peer_uid(sock: socket.socket) -> int | None:
+    """The effective uid of the process at the other end of a connected unix socket.
+
+    Linux only: ``SO_PEERCRED`` reports the credentials the kernel recorded when the
+    peer connected or started listening, which the peer cannot forge. ``None`` where
+    the OS does not say: another platform (OpenBSD's ``SO_PEERCRED`` has another
+    layout), or a read that failed or came back short. A caller that gates on the
+    uid decides what ``None`` means.
+    """
+    option = getattr(socket, "SO_PEERCRED", None)
+    if not IS_LINUX or option is None:
+        return None
+    size = struct.calcsize(_UCRED_FORMAT)
+    try:
+        raw = sock.getsockopt(socket.SOL_SOCKET, option, size)
+    except OSError:
+        return None
+    if len(raw) != size:
+        return None
+    _pid, uid, _gid = struct.unpack(_UCRED_FORMAT, raw)
+    return int(uid)
 
 
 #: Seconds before the ``ps`` start-time probe is abandoned. Only the BSD leg

@@ -1043,7 +1043,7 @@ async def test_a_waiting_request_is_answered_at_the_next_event(client) -> None:
     waiting = asyncio.ensure_future(_get(client, conversation=made["id"], wait=30))
 
     async def _held() -> bool:
-        return log.waits == 1
+        return log.waits == {"owner": 1}
 
     await async_wait_until(_held)
     client.turn.release = asyncio.Event()
@@ -1055,7 +1055,7 @@ async def test_a_waiting_request_is_answered_at_the_next_event(client) -> None:
         await await_until(running, what="the turn's answer")
     assert response.status == 200
     assert _types(page) == ["turn.started"]
-    assert log.waits == 0 and not log._waiting
+    assert log.waits == {} and not log._waiting
 
 
 @pytest.mark.asyncio
@@ -1069,7 +1069,7 @@ async def test_a_request_with_a_cursor_waits_only_when_nothing_is_after_it(clien
     waiting = asyncio.ensure_future(_get(client, conversation=made["id"], since=4, wait=30))
 
     async def _held() -> bool:
-        return log.waits == 1
+        return log.waits == {"owner": 1}
 
     await async_wait_until(_held)
     await _ask(client, {**ASK, "conversation": made["id"]})
@@ -1098,7 +1098,7 @@ async def test_a_wait_that_ends_with_no_event_answers_an_empty_page(client, monk
         200,
         {"events": [], "latest_seq": 0, "oldest_seq": 0, "has_more": False},
     )
-    assert _conversations(client).events.waits == 0
+    assert _conversations(client).events.waits == {}
 
 
 @pytest.mark.asyncio
@@ -1113,7 +1113,7 @@ async def test_no_more_requests_wait_than_the_ceiling(client, monkeypatch) -> No
     ]
 
     async def _both() -> bool:
-        return log.waits == 2
+        return log.waits == {"owner": 2}
 
     await async_wait_until(_both)
     # One more is refused at once; a request that does not wait is still served.
@@ -1132,7 +1132,7 @@ async def test_no_more_requests_wait_than_the_ceiling(client, monkeypatch) -> No
         assert (response.status, page["events"]) == (200, [])
     response, page = await _get(client, conversation=made["id"], since=0, wait=30)
     assert (response.status, page["events"]) == (200, [])
-    assert log.waits == 0 and not log._waiting
+    assert log.waits == {} and not log._waiting
 
 
 @pytest.mark.asyncio
@@ -1142,7 +1142,7 @@ async def test_a_waiting_request_on_a_conversation_that_is_deleted_is_not_found(
     waiting = asyncio.ensure_future(_get(client, conversation=made["id"], since=0, wait=30))
 
     async def _held() -> bool:
-        return log.waits == 1
+        return log.waits == {"owner": 1}
 
     await async_wait_until(_held)
     response = await client.delete(f"/v1/conversations/{made['id']}", headers=AS_OWNER)
@@ -1179,7 +1179,7 @@ async def test_only_the_machine_owner_reads_events_and_nobody_else_waits(
         answers.append(body)
     # A conversation that exists and one that does not read alike to such a caller.
     assert answers[0] == answers[1]
-    assert store.events.waits == 0
+    assert store.events.waits == {}
 
 
 # ── the contract ─────────────────────────────────────────────────────────────
@@ -1187,7 +1187,7 @@ async def test_only_the_machine_owner_reads_events_and_nobody_else_waits(
 
 def test_the_spec_says_what_is_served_and_what_is_not() -> None:
     assert OPERATION["x-crew-status"] == "available"
-    assert OPERATION["x-crew-available-to"] == "owner"
+    assert OPERATION["x-crew-available-to"] == ["owner", "app"]
     assert OPERATION["x-crew-stability"] == "preview"
     assert OPERATION["x-crew-not-served-yet"] == {"response-headers": QUOTA}
     # Every event type the route writes is one the contract names.

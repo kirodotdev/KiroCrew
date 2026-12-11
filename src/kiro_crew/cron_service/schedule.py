@@ -187,6 +187,11 @@ def never_fires_fix_hint(job_id: str) -> str:
     return f"change it with: kirocrew cron update {job_id} --cron <expression>"
 
 
+#: What a create answers when a one-shot time (``at``, ``delay`` or ``at_time``)
+#: arrives beside ``cron`` or ``every``: the repeating schedule is the one stored.
+ONE_SHOT_TIME_IGNORED_WARNING = "at/delay/at_time is not used; the job repeats"
+
+
 def raised_interval_warning(requested: object, schedule: CronSchedule) -> str:
     """A one-line caveat when *schedule* runs less often than the interval asked for, else ``""``.
 
@@ -233,8 +238,12 @@ def runs_more_than_once_a_day(schedule: CronSchedule) -> bool:
     return (second - first).total_seconds() < _DAY_SECS
 
 
-def _humanize_cron(expr: str, tz_name: str = "") -> str:
-    """Convert a 5-field cron expression to human-readable string with timezone."""
+def _humanize_cron(expr: str, tz_name: str = "", *, name_zone: bool = False) -> str:
+    """Convert a 5-field cron expression to human-readable string with timezone.
+
+    The zone reads as its abbreviation (``KST``), or with *name_zone* as its IANA
+    name (``Asia/Seoul``), the name the Schedule page shows.
+    """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if get_description is None:
@@ -259,7 +268,8 @@ def _humanize_cron(expr: str, tz_name: str = "") -> str:
             # job read "4:00 AM PST" through the day before a fall-back.
             base = seams.datetime.now(tz).replace(tzinfo=None)
             next_local = croniter(expr, base).get_next(seams.datetime).replace(tzinfo=tz)
-            local_time = platform_compat.strftime(next_local, "%-I:%M %p %Z")
+            zone_label = tz_name if name_zone else next_local.strftime("%Z")
+            local_time = f"{platform_compat.strftime(next_local, '%-I:%M %p')} {zone_label}"
             # cron_descriptor produces UTC-based text; replace the time portion
             utc_base = seams.datetime.now(timezone.utc)
             next_as_utc = croniter(expr, utc_base).get_next(seams.datetime)
@@ -279,8 +289,8 @@ def _humanize_cron(expr: str, tz_name: str = "") -> str:
     return desc
 
 
-def format_schedule(schedule: CronSchedule, tz_name: str = "") -> str:
-    """Human-readable schedule description."""
+def format_schedule(schedule: CronSchedule, tz_name: str = "", *, name_zone: bool = False) -> str:
+    """Human-readable schedule description; *name_zone* names a cron job's zone by its IANA name."""
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     # An empty or "local" name resolves through the published config default and
@@ -288,7 +298,7 @@ def format_schedule(schedule: CronSchedule, tz_name: str = "") -> str:
     # or the host's zone is what lets a loop-side caller omit tz_name safely.
     tz_name = resolve_timezone_name(tz_name)
     if schedule.kind == "cron" and schedule.cron_expr:
-        return _humanize_cron(schedule.cron_expr, tz_name)
+        return _humanize_cron(schedule.cron_expr, tz_name, name_zone=name_zone)
     if schedule.kind == "every" and schedule.every_secs:
         secs = schedule.every_secs
         if secs % 3600 == 0:
@@ -772,6 +782,29 @@ _BAD_CRON_WARNED_MAX = 1024
 _BAD_CRON_REFUSED = [0]  # evaluations the full memo refused a row
 
 
+def _first_bad_cron_warning(key: int, cron_expr: str) -> bool:
+    """True the first time ``key`` meets ``cron_expr``: its warning is written once.
+
+    Polls and page reads re-evaluate a bad job every few seconds, so each warning is
+    written once per job and expression; a full memo refuses new rows, said once.
+    """
+    val = hash(cron_expr)
+    if key in _BAD_CRON_WARNED or len(_BAD_CRON_WARNED) < _BAD_CRON_WARNED_MAX:
+        if _BAD_CRON_WARNED.get(key) == val:
+            return False
+        _BAD_CRON_WARNED[key] = val
+        return True
+    if not _BAD_CRON_REFUSED[0]:
+        logger.warning("Bad cron warn-once memo is full; further jobs are not logged")
+    _BAD_CRON_REFUSED[0] = min(_BAD_CRON_REFUSED[0] + 1, 2**31)  # saturating count
+    return False
+
+
+def _no_next_run_key(job_id: str) -> int:
+    """The memo key of ``_compute_next_run_ts_raw``'s line, apart from the boundary's."""
+    return hash(("no-next-run", job_id))
+
+
 def _next_wall_clock_ts(cron: croniter, tz: tzinfo, now: float) -> float:
     """The next run of ``cron``, started on ``tz``'s naive wall clock, as a UTC epoch.
 
@@ -809,24 +842,16 @@ def _next_cron_boundary_ts(job: CronJob, now: float) -> float | None:
         base = seams.datetime.fromtimestamp(now, tz=tz).replace(tzinfo=None)
         nxt = _next_wall_clock_ts(croniter(sched.cron_expr, base), tz, now)
     except Exception as exc:  # CroniterBadDateError for an unsatisfiable expression
-        # Re-armed every poll: warn once per job+expression; a full memo refuses rows, said once.
-        key, val = hash(job.id), hash(sched.cron_expr)
-        if key in _BAD_CRON_WARNED or len(_BAD_CRON_WARNED) < _BAD_CRON_WARNED_MAX:
-            if _BAD_CRON_WARNED.get(key) != val:
-                _BAD_CRON_WARNED[key] = val
-                if isinstance(exc, CroniterBadDateError):
-                    logger.warning(
-                        "Bad cron %r for job %s: it matches no calendar date, so the job never runs; %s",
-                        sched.cron_expr,
-                        job.id,
-                        never_fires_fix_hint(job.id),
-                    )
-                else:
-                    logger.warning("Bad cron %r for job %s: %r", sched.cron_expr, job.id, exc)
-        else:
-            if not _BAD_CRON_REFUSED[0]:
-                logger.warning("Bad cron warn-once memo is full; further jobs are not logged")
-            _BAD_CRON_REFUSED[0] = min(_BAD_CRON_REFUSED[0] + 1, 2**31)  # saturating count
+        if _first_bad_cron_warning(hash(job.id), sched.cron_expr):
+            if isinstance(exc, CroniterBadDateError):
+                logger.warning(
+                    "Bad cron %r for job %s: it matches no calendar date, so the job never runs; %s",
+                    sched.cron_expr,
+                    job.id,
+                    never_fires_fix_hint(job.id),
+                )
+            else:
+                logger.warning("Bad cron %r for job %s: %r", sched.cron_expr, job.id, exc)
         return None
     _BAD_CRON_WARNED.pop(hash(job.id), None)
     if isinstance(nxt, float) and not math.isfinite(nxt):
@@ -892,6 +917,7 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
             horizon = now + _MAX_SKIP_DATE_HORIZON_SECS
             for _ in range(_MAX_SKIP_DATE_LOOKAHEAD):
                 nxt = _next_wall_clock_ts(cron, tz, now)
+                _BAD_CRON_WARNED.pop(_no_next_run_key(job.id), None)
                 # The slot that repeats the last run's occurrence in a new host zone
                 # is not its next run (see _already_ran_by_wall_clock).
                 if _already_ran_by_wall_clock(job, seams.datetime.fromtimestamp(nxt, tz=tz)):
@@ -916,11 +942,12 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
     except CroniterBadDateError:
         # An expression that matches no date (``0 0 31 2 *``): one plain line,
         # since the traceback names croniter's internals and not the job's fault.
-        logger.warning(
-            "No next run for job %s: cron %r matches no calendar date",
-            job.id,
-            job.schedule.cron_expr,
-        )
+        if _first_bad_cron_warning(_no_next_run_key(job.id), job.schedule.cron_expr or ""):
+            logger.warning(
+                "No next run for job %s: cron %r matches no calendar date",
+                job.id,
+                job.schedule.cron_expr,
+            )
         return None
     except Exception:
         logger.warning("Failed to compute next run for job %s", job.id, exc_info=True)

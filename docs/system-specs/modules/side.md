@@ -558,7 +558,8 @@ Six prompt constants, two lifted from the upstream protocol:
 
 Eight aiohttp route handlers (`api_side_state`, `api_side_open`, `api_side_turn`,
 `api_side_stop`, `api_side_queue_cancel`, `api_side_queue_edit`, `api_side_close`,
-`api_side_tools`) + the `_run_side_turn` background driver.
+`api_side_tools`) + the `_run_side_turn` background driver. A side-queue
+edit's body is read and checked in `dashboard/handlers/side_queue_body.py`.
 `_run_side_turn` resolves the slot's agent, confines the side session for the
 selected harness — on kiro-cli it publishes the derived read-only spec (below)
 and binds the session to that derived agent, on claude it requests the session

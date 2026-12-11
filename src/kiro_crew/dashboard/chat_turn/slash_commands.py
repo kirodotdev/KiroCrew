@@ -57,6 +57,8 @@ if TYPE_CHECKING:
         ACP_BACKENDS_LOCAL_CLEAR,
         ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
         MAX_PROMPT_BYTES,
+        STOP_REASON_CANCELLED,
+        STOP_REASON_END_TURN,
         DashboardState,
         KiroCrewConfig,
         RepeatLoopTracker,
@@ -123,6 +125,7 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
             getattr(agent_cfg, "acp_backend", ""),
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except CrewmateHarnessUnavailable:
         # Only a pre-check: the turn goes on to the session start, which refuses
@@ -645,8 +648,11 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     # hand-off entry reaches the model as the text it is, whatever it opens with.
     first_word = message.split()[0] if message.strip() and not _commands_off else ""
     turn.first_word = first_word
-    _cfg_agent = KiroCrewConfig.load().agent
-    _is_cc_provider = is_claude_code(_cfg_agent.provider)
+    from kiro_crew.config import load_memo
+
+    _is_cc_provider = is_claude_code(
+        load_memo.memoized("agent.provider", KiroCrewConfig.load, lambda cfg: cfg.agent.provider)
+    )
     # Named rather than inlined so the quick-prompt exception is one testable rule
     # instead of a condition only reachable by driving the whole of _run_chat: a macro
     # must NOT be forwarded to the harness as a command.
@@ -828,6 +834,17 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     f"Warning: Prompt `{name}` exceeds size limit ({MAX_PROMPT_BYTES // 1000}KB).",
                 )
                 state.push_slots_update()
+            elif status == "wrong_encoding":
+                # Its refusal, naming the file's encoding, came back as the chip.
+                sel().log_tool_invocation(
+                    session_key="",
+                    agent=slot.agent or "kirocrew",
+                    source="dashboard",
+                    tool_name="prompt_expansion",
+                    tool_kind="prompt",
+                    outcome="wrong_encoding",
+                    metadata={"mention": f"@{name}", "slot": slot.key, "via": "/prompts get"},
+                )
             else:
                 sel().log_tool_invocation(
                     session_key="",
@@ -957,6 +974,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     getattr(_agent_cfg, "acp_backend", ""),
                     backend_override=_pick,
                     crew_backend=crewmate_backend_pin(_cfg, session_key) if _pick is None else None,
+                    required_pick=None,
                 )
             except CrewmateHarnessUnavailable:
                 # As in _slash_command_backend: the session start reports it.
@@ -980,10 +998,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 metadata={"backend": _compact_unsupported, "slot": slot.key},
             )
             # The shared three-arm reply, not a sentence of this surface's own.
-            # An inline copy here said the harness self-manages for EVERY backend
-            # outside ``ACP_BACKENDS_COMPACT``, which is true of one of them --
-            # and this is the dashboard, where the claim is most visible. The
-            # markdown register matches what that helper already emits.
+            # The harness self-manages for only one backend outside
+            # ``ACP_BACKENDS_COMPACT``, and this is the dashboard, where a wrong
+            # claim is most visible. The markdown register matches what that
+            # helper emits.
             note_regenerate_reply(
                 slot,
                 slot.append(
@@ -1199,10 +1217,19 @@ async def _turn_compact_command(turn: _ChatTurn) -> None:
             # lease and the first-turn history debt stay for the next prompt.
             _append_compaction_notice(state, slot, empty_notice)
         elif capabilities_of(client).compacts_inline:
-            _restore_skills_context_after_compaction(turn)
-            msg = "Conversation compacted."
-            _append_compaction_notice(state, slot, msg)
-            state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
+            # The turn's own end boundary is the whole evidence an inline harness
+            # gives, so the test is the one ``AcpClient.turn_finished_cleanly``
+            # makes: the harness itself must report ``end_turn``. A /compact that
+            # was cancelled, refused, cut at a limit, reported no reason, or ended
+            # on a synthesized completion compacted nothing. A cancelled turn
+            # already has its Stop card.
+            if turn._stop_reason == STOP_REASON_END_TURN and not turn._terminal_synthetic:
+                _restore_skills_context_after_compaction(turn)
+                msg = "Conversation compacted."
+                _append_compaction_notice(state, slot, msg)
+                state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
+            elif turn._stop_reason != STOP_REASON_CANCELLED:
+                _append_compaction_notice(state, slot, "Error: Compaction failed.")
         else:
             # Tell frontend to show compacting state and disable input
             logger.info("Deferred compaction: waiting for compaction result")

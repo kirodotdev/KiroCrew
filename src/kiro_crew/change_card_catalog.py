@@ -179,7 +179,8 @@ def extract_evidence(
             {"added": [a for a in added if isinstance(a, str)]} if isinstance(added, list) else {}
         )
     if kind == KIND_CONNECTION_CONNECT:
-        return pick("state")
+        # ``reason`` is a code word: the mint's own, or a provider OAuth code cut to code characters.
+        return pick("state", "reason")
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:
@@ -683,6 +684,11 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/api/members/{slug}/dashboard/template"),
         ("POST", "/api/mcp/discover/install"),
         ("POST", "/api/mcp/custom"),
+        ("PUT", "/api/mcp/custom/{name}"),
+        ("POST", "/api/mcp-gateway/enable"),
+        ("GET", "/api/mcp-gateway/servers/launch"),
+        ("POST", "/api/mcp-gateway/servers/stub"),
+        ("POST", "/api/sessions/restart"),
         ("POST", "/api/mcp/project-file"),
         ("POST", "/api/mcp/remove"),
         ("POST", "/api/mcp/apply"),
@@ -726,6 +732,13 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("POST", "/api/agents/detail/{name}/mcp-additions"),
     ("DELETE", "/api/agents/detail/{name}/mcp-additions/{server}"),
     ("POST", "/api/mcp/project-servers/approve"),
+    # Hooked only so an ``mcp.server`` card records these steps; they write no
+    # memory line, so a save from the MCP page behaves as before.
+    ("PUT", "/api/mcp/custom/{name}"),
+    ("POST", "/api/mcp-gateway/enable"),
+    ("GET", "/api/mcp-gateway/servers/launch"),
+    ("POST", "/api/mcp-gateway/servers/stub"),
+    ("POST", "/api/sessions/restart"),
     ("POST", "/api/agents/{name}/capabilities/preview"),
     # The hook reads a base64url twin as its path-form route
     # (``change_cards.route_key``), so only the path form is looked up here.

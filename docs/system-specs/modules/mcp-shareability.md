@@ -198,6 +198,8 @@ the one per-caller hook on the forward path):
   holds from the moment a confinable server asks for its roots: the answer
   waits on the tool list, and a call arriving first (two chats starting at once)
   would otherwise resolve against another chat's folder.
+  An absolute value, a `~` value and a value holding `://` (a URL or a file
+  URI) are left as they are (`folder_scope._absolute`).
   Nothing is refused: an absolute path into another chat's folder, or through a
   symlink, reads that file. All chats belong to one local user, so a shared
   folder server can read any attached chat's folder.
@@ -565,7 +567,13 @@ review dialog or folder question for such a server.
   digest the watch compares (`folder_use._launch_digest`) leaves that value out,
   as the MCP source-file digest does, so a launcher that re-stamps it into the
   agent specs on every launch changes no launch. The key itself and every other
-  env value still count. It forces a broker restart (`launch_approved=True`,
+  env value still count. The digest takes the command as the rewriter resolves
+  it (`rewriter_launch._resolve_target_command`), the value the daemon target and
+  the launch approval are keyed on, so a tool that rewrites an absolute command
+  to the bare name that resolves to it changes no launch; a command that
+  resolves nowhere keeps its written spelling, and a bare name that now resolves
+  to another file is a changed launch. No `args` and `[]`, and no `env` and `{}`,
+  are one launch. It forces a broker restart (`launch_approved=True`,
   which also resets open chats so they pick the change up) only when the pass
   changed the shared set or the launch of a server the broker routes moved
   (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing
@@ -576,7 +584,11 @@ review dialog or folder question for such a server.
   files that declare a routed server moved and its launch did not
   (`auto_share.edited_launch_names` names no routed server), the daemon already
   holds the launch, so the watch rewrites the agent overlays in place
-  (`_refresh_mcp_overlays`) and resets no chat. New chats of the agent that
+  (`_refresh_mcp_overlays`) and resets no chat. A reserved `kirocrew-*` name
+  is keyed by the managed invocation the rewriter launches in place of its
+  declared `command` and `args`, and by only the `env` keys its ownership rule
+  lets through (`folder_use._launch_digest`), so a spec that
+  hand-writes `kirocrew-core` takes this path too. New chats of the agent that
   gained the server get its stub, and an open chat whose backend applies an MCP
   change at its next turn is marked for it (`mark_sessions_for_mcp_change`), as
   after an MCP Servers write. A refresh that did not rewrite the overlays (it

@@ -183,6 +183,7 @@ def _dispatcher(sessions, client) -> TeamsDispatcher:
         sessions=sessions,
         ctx_builder=SimpleNamespace(hooks=SimpleNamespace(auto_approve_subagent_spawn=False)),
         cfg=_cfg(),
+        allowed_emails={_EMAIL},
     )
     d.client = client
     return d

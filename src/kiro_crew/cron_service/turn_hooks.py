@@ -116,7 +116,7 @@ class CronTurnHooks:
             # deferred: tool_permission imports llm_helpers, which reaches the cron path.
             from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-            return SPEC_HOOKS_UNREADABLE, False
+            return spec.unreadable_reason or SPEC_HOOKS_UNREADABLE, False
         sid = getattr(self._provider, "session_id", "")
         refused: list[bool] = []
         reason = await permission_pre_tool_block(

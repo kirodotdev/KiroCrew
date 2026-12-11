@@ -556,6 +556,7 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "client_id": ASK["client_id"],
         "app": {"name": row["app"]["name"], "icon_url": None},
         "scopes": ["conversations:read"],
+        "entitlements": [],
         "bots": {"mode": "selected", "ids": []},
         "memory": None,
         "chat_titles": None,

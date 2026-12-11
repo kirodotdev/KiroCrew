@@ -23,6 +23,8 @@
  * canvas is same-origin and never tainted.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** sRGB channel (0-255) → linear-light, per the WCAG relative-luminance definition. */
 function linearize(channel: number): number {
   const s = channel / 255
@@ -128,6 +130,12 @@ export function toneFromPixels(pixels: ArrayLike<number>): IconTone | null {
 /** One reused canvas: a transcript can hold dozens of chips, and each would
  *  otherwise allocate (and leak, until GC) a backing store of its own. */
 let sampler: HTMLCanvasElement | null = null
+
+/** Test seam: no canvas made yet, as at load. */
+export function __resetIconContrastForTests(): void {
+  sampler = null
+}
+registerModuleStateReset(__resetIconContrastForTests)
 
 /**
  * Sample a decoded `<img>`, or `null` when it cannot be read — not yet decoded,

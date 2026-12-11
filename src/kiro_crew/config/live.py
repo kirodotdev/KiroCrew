@@ -1032,6 +1032,22 @@ class ConfigWatch:
             return
         self._tear_sent, self._tear_failed = tear, None
 
+    async def report_tear_again(self) -> bool:
+        """Tell :attr:`tear_reporter` the current tear even when it was told; never raises.
+
+        For a refused save whose notice links the note after the person dismissed it:
+        the reporter picks the note that matches what this process loaded. False when
+        no reporter is wired, so the caller picks the note itself.
+        """
+        if self.tear_reporter is None:
+            return False
+        if self._cycle_lock is None:
+            self._cycle_lock = asyncio.Lock()
+        async with self._cycle_lock:
+            self._tear_sent = None
+            await self._report_tear()
+        return True
+
     async def _dispatch(self, change: ConfigChange) -> None:
         for sub in self._live_subscriptions():
             stale = self._stale.get(id(sub))

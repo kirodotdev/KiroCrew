@@ -347,9 +347,6 @@ export function TeamsPanel() {
             <h3 className="text-[15px] font-semibold text-text-strong">{i18nT('pages.settings.teamsPanel.microsoft_teams')}</h3>
             <StatusBadge config={data} />
           </div>
-          <p className="text-[12px] text-muted mt-1">
-            {i18nT('pages.settings.teamsPanel.talk_to_your_agents_from_a_teams_1_1_chat_self_h')}
-          </p>
           {/* No hand-off: `appPassword` (SecretField draft, never persisted) and
               the unsaved `draft` (tenant id, allowed emails, thresholds, session
               folder) live in this panel's local state — navigating to the chat
@@ -498,7 +495,6 @@ export function TeamsPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.teamsPanel.tenant_id')}
-            description={i18nT('pages.settings.teamsPanel.optional_only_for_single_tenant_bots')}
             placeholder={i18nT('pages.settings.teamsPanel.leave_empty_for_a_multi_tenant_bot')}
             value={draft.tenant_id}
             onChange={v => upd({ tenant_id: v })}
@@ -566,7 +562,7 @@ export function TeamsPanel() {
         <SettingsCard index={4}>
           <SettingsInput
             label={i18nT('pages.settings.botChannelPanel.soft_context_threshold')}
-            description={i18nT('pages.settings.channels.threshold_description', {
+            hint={i18nT('pages.settings.channels.threshold_description', {
               compact: TEAMS_COMMANDS.compact,
               new: TEAMS_COMMANDS.new,
             })}
@@ -583,7 +579,7 @@ export function TeamsPanel() {
           />
           <SettingsInput
             label={i18nT('pages.settings.channels.hard_threshold_label')}
-            description={i18nT('pages.settings.channels.hard_threshold_description')}
+            hint={i18nT('pages.settings.channels.hard_threshold_description')}
             type="number"
             min={PCT_MIN}
             max={PCT_MAX}

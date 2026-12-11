@@ -23,7 +23,7 @@ import { render, act, screen, fireEvent, within, cleanup } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
-import { createTestStore } from './helpers'
+import { createTestStore, openSessionSubmenu } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import { sseSlots, sseConnected } from '../store/dashboardSlice'
 import { setActiveSlot } from '../store/chatSlice'
@@ -172,6 +172,8 @@ describe('ChatPage on the phone: its share of the single top bar', () => {
     // Rename and Auto-title keep a touch home: both are items of that menu.
     fireEvent.pointerDown(menu, { button: 0, ctrlKey: false })
     fireEvent.click(menu)
+    // Both sit in that menu's Title submenu.
+    await openSessionSubmenu('session-menu-title')
     expect(await screen.findByRole('menuitem', { name: /Rename/ })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: /^Regenerate title/ })).toBeInTheDocument()
     // Pop out is NOT here: the bar's trailing ⋯ menu is the phone's window

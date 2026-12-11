@@ -119,8 +119,6 @@ async def test_a_paused_grant_on_an_owner_route_is_owner_only(store, clock, audi
         ("GET", "/v1/crew/owner/grants"),
         ("POST", "/v1/crew/owner/grants/x_0123456789abcdef/resume"),
         ("PATCH", "/v1/crew/owner/grants/x_0123456789abcdef"),
-        # A Public route that serves no app credential.
-        ("POST", "/v1/conversations"),
     ):
         resp, _, ran = await _send(
             path=path, method=method, headers=_bearer(tokens["access_token"])

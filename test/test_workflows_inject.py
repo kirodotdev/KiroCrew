@@ -45,6 +45,10 @@ class _FakeSlot:
         # link change (mirrors the real _ChatSlot so the injector can call it).
         self._dismissed_source_links: set[str] = set()
         self._dismissed_hydrated = True
+        # The tab's own settings a minted tab seeds from the line (tab_marks).
+        self.muted = False
+        self.mutes_opened = False
+        self.autocompact_pct: float | None = None
 
     def invalidate_source_links(self) -> None:
         pass
@@ -79,6 +83,7 @@ class _FakeState:
         self.broadcasts: list[tuple[str, dict]] = []
         self.created: list[str] = []
         self._folders: list[dict] = []
+        self.sessions = None
 
     def get_slot(self, name):
         return self._slots.get(name)

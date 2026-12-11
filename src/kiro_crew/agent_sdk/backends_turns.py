@@ -150,7 +150,9 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``later`` priority), and Crew's reject is the adapter's ``reject`` option, a
 # ``deny`` without ``interrupt`` that does not end the turn. So unlike codex a
 # denial drops nothing, and the steer is reported consumed when the turn ends
-# with ``end_turn``; a cancelled or failed turn queues it. claude runs one adapter per
+# with ``end_turn``; a failed turn queues it, and a cancelled turn queues every
+# steer except the ones a model cycle had already started on, which claude keeps
+# (``acp.steering_wire.ClaudeSteerRuns``). claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
 # advertised it. A LIVE capture against claude-agent-acp 0.113.0, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent
@@ -650,10 +652,16 @@ ACP_BACKENDS_NATIVE_TODOS = frozenset({ACP_BACKEND_CLAUDE})
 # 0.113.0 ``plans.js`` ``checklistPlanUpdate``), and its launch turns Claude Code's
 # checklist tools on (``acp.harness.claude.CLAUDE_TODO_TOOLS_ENV``). The shapes are
 # pinned by ``test/fixtures/acp_frames/claude/plan-checklist.jsonl`` (TodoWrite) and
-# ``plan-checklist-tasks.jsonl`` (the Task* tools). kiro-cli never sends ``plan``
-# (its list is a tool result), and a harness whose ``plan`` is not a checklist, or
-# whose shape no capture shows, stays out.
-ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE})
+# ``plan-checklist-tasks.jsonl`` (the Task* tools). codex is the second member:
+# codex-acp sends each list Codex's ``update_plan`` tool writes as the same legacy
+# ``plan`` to such a client (codex-acp 2.3.0 ``CodexPlanStream.ts``
+# ``structuredPlanUpdate``; ``inProgress`` mapped to ``in_progress``, priority always
+# ``medium``), and its launch turns that tool on, which Codex otherwise does not
+# offer the model (``acp.harness.codex.CODEX_PLAN_TOOL_CONFIG``). The shape is pinned
+# by ``test/fixtures/acp_frames/codex/plan-checklist-live.jsonl``. kiro-cli never
+# sends ``plan`` (its list is a tool result), and a harness whose ``plan`` is not a
+# checklist, or whose shape no capture shows, stays out.
+ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX})
 
 # Backends told that the client presents notices (``clientCapabilities.session
 # .notices``), whose ``notice`` and ``current_mode_update`` session updates

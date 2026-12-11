@@ -42,12 +42,16 @@ import type { ChatMessage } from '../types'
 import type { TurnItem, DisplayItem } from '../pages/chat/types'
 import { durableMessageId, type UnreadRun } from '../chat-core/transcript/caughtUpMarker'
 import NewMessagesDivider from './NewMessagesDivider'
+import { withLiveThinking } from './liveThinking'
 import { isToolRefusedRow } from '../lib/toolRowContract'
 
 // ── Types ──
 
 export interface ChatMessageListProps {
   messages: ChatMessage[]
+  /** The running turn's reasoning, the slot read's `thinking`: drawn as one
+   *  reasoning row where the turn's open burst sits. */
+  liveThinking?: string
   /** The session's queued entries when `messages` leaves them out; handed to
    *  the renderers as `ctx.queued`. */
   queued?: readonly ChatMessage[]
@@ -247,7 +251,8 @@ const ListRow = memo(function ListRow({ item, index, renderItem, collapseAllStep
 // ── Main component ──
 
 const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageListProps>(function ChatMessageList({
-  messages,
+  messages: rows,
+  liveThinking,
   queued,
   running,
   contentWidth = '900px',
@@ -276,6 +281,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   searchRows = false,
   transcript,
 }: ChatMessageListProps, ref) {
+  const messages = useMemo(() => withLiveThinking(rows, liveThinking), [rows, liveThinking])
   // Row indexing is inferred from the props that consume it, not a separate
   // flag: a host that reads indices supplies onDisplayItems (and hides through
   // hiddenRow); one that supplies neither gets the unwrapped DOM. A virtualized

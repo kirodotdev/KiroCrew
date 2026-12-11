@@ -6,7 +6,7 @@ state before the prompt goes out, and must settle both on EVERY exit path:
 * the post-compaction re-injection flag, read-and-cleared before
   ``build_message`` so the compacted session gets its session-start context back
   exactly once, put back when the turn never lands, and armed when the backend
-  compacted the session during the turn;
+  compacted the session during the turn or when a fresh start did not land;
 * the skill-body dedup writes ``build_message`` records at build time, committed
   when the prompt reached the window and rolled back when it did not.
 
@@ -265,7 +265,8 @@ class TurnBracket:
       ``compaction_completed``; it is kept current, so reading it in ``finally``
       covers an exit by exception. Not called means no compaction.
     * :meth:`settle` -- re-arm the flag when it was taken and the turn did not
-      land, or when the backend compacted the session, THEN commit or roll back
+      land, or when the backend compacted the session, or when the claim
+      :meth:`owe_resume` recorded is still owed, THEN commit or roll back
       the skill bodies and settle the tab notices the build read. Only the first
       call acts, and it never raises.
     """
@@ -278,6 +279,7 @@ class TurnBracket:
         self._resume_owed = False
         self._resume_latest = False
         self._fresh_latest = False
+        self._claimed_provider: Any = None
         self._landed = False
         self._compacted = False
         self._settled = False
@@ -289,20 +291,38 @@ class TurnBracket:
         self._consumed = consume_reinjection(self._sessions, self._session_key)
         return self._consumed
 
-    def owe_resume(self, *, is_new: bool, resumed: bool) -> None:
+    def owe_resume(self, provider: Any, *, is_new: bool, resumed: bool) -> None:
         """Record what this attempt's claim was.
 
         A slim resume (``is_new`` and ``resumed``) re-sends the lessons and
         steering a compacted restored history may have lost, and the next claim
         is warm, so the debt is paid only when the attempt that lands is itself
         the resume. A fresh start sends the full session-start context, which
-        pays any earlier resume's debt. A warm claim leaves the debt as it was.
+        pays any earlier resume's debt, and owes that context itself until it
+        lands: the claim took the session's one-shot first-turn observation, so
+        the next claim is warm, and a fresh start that did not land (a Stop, an
+        error, a prompt that never went out) left the session without it. That
+        debt is owed only while *provider*, the one the claim took, is still the
+        live session's: a reset successor starts fresh on its own. A warm claim
+        leaves the debt as it was.
         """
+        self._claimed_provider = provider
         self._resume_latest = bool(is_new and resumed)
         if is_new and not resumed:
             self._resume_owed = False
         self._resume_owed = self._resume_owed or self._resume_latest
         self._fresh_latest = bool(is_new and not resumed)
+
+    def give_back_first_turn(self, provider: Any, *, is_new: bool, resumed: bool) -> None:
+        """:func:`rearm_first_turn` for this attempt's claim, which then owes nothing more.
+
+        The next claim reads the session as new again and sends the full session
+        start, so the fresh start's own debt is not also re-armed as a re-injection.
+        """
+        rearm_first_turn(
+            self._sessions, self._session_key, provider, is_new=is_new, resumed=resumed
+        )
+        self._fresh_latest = False
 
     async def take_cancelled_turn(self) -> str:
         """Read-and-clear ``prev_turn_cancelled``; return the restore to prepend, or ``""``.
@@ -359,10 +379,14 @@ class TurnBracket:
         if self._settled:
             return
         self._settled = True
+        live = _live_session(self._sessions, self._session_key)
+        fresh_owed = self._fresh_latest and (
+            live is None or getattr(live, "provider", None) is self._claimed_provider
+        )
         rearm_reinjection(
             self._sessions,
             self._session_key,
-            consumed=self._consumed or self._resume_owed,
+            consumed=self._consumed or self._resume_owed or fresh_owed,
             landed=self._landed
             and (self._resume_latest or self._fresh_latest or not self._resume_owed),
             compacted=self._compacted,

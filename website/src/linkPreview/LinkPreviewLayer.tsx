@@ -28,6 +28,7 @@ import { withoutQuery } from '../appFrame/hosts'
 import { currentTheme } from '../appFrame/sandboxFrame'
 import { FrameHost, mintFrame, type FailureCause, type FrameHostOptions } from './linkPreviewFrames'
 import { resolveTextPreview, setLinkPreviewTextPatterns, setTextPatternsOff } from './textPatterns'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const HOVER_DELAY_MS = 300
 /** A provider whose frame failed to load or activate is tried again on a hover this long after. */
@@ -89,6 +90,7 @@ let mintForFrames: FrameHostOptions['mint'] = mintFrame
 export function setLinkPreviewMintForTest(mint?: FrameHostOptions['mint']): void {
   mintForFrames = mint ?? mintFrame
 }
+registerModuleStateReset(() => setLinkPreviewMintForTest())
 
 export default function LinkPreviewLayer() {
   const { data, isError, errorUpdateCount, refetch } = useQuery({

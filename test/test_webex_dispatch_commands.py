@@ -429,6 +429,11 @@ class ModelProvider(FakeProvider):
     def available_models(self) -> list[dict]:
         return list(self._models)
 
+    @property
+    def model_pin_refused(self) -> str:
+        # Delegates to the client, as the real ACP provider does.
+        return getattr(self.client, "model_pin_refused", "")
+
 
 class TestModelCommand:
     @pytest.mark.asyncio
@@ -555,6 +560,22 @@ class TestModelCommand:
         await d.handle_message(_inbound("/model 2"))
         body = d.client.sent[-1][1]
         assert "Couldn't switch" in body and "RuntimeError" in body
+
+    @pytest.mark.asyncio
+    async def test_a_refused_switch_that_raises_nothing_is_reported_honestly(self) -> None:
+        # The shared-runtime handle keeps its old model and records the refused
+        # id instead of raising; claiming "Now using" would be false.
+        provider = ModelProvider()
+
+        async def _refuse(model_id: str) -> None:
+            provider.client.model_pin_refused = model_id
+
+        provider.client.set_model = _refuse
+        d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient())
+        await d.handle_message(_inbound("/model 2"))
+        body = d.client.sent[-1][1]
+        assert "Couldn't switch this conversation to **Model One**" in body
+        assert "Now using" not in body
 
     @pytest.mark.asyncio
     async def test_picking_auto_records_without_claiming_a_live_switch(self) -> None:

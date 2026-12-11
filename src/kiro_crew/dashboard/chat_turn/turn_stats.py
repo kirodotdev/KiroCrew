@@ -72,7 +72,10 @@ if TYPE_CHECKING:
         _native_subagent_close_all,
     )
     from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
-    from kiro_crew.dashboard.chat_turn.stop_recovery import _stale_replay_vetoed
+    from kiro_crew.dashboard.chat_turn.stop_recovery import (
+        _stale_replay_vetoed,
+        _stop_vetoes_stall_recovery,
+    )
     from kiro_crew.dashboard.chat_turn.tool_rows import _MAX_TCID_SOURCES
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed, _wt_collect
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -382,6 +385,19 @@ def _session_selected_auto(slot: Any) -> str:
     """
     selected = getattr(slot, "_session_requested_model", None)
     return "auto" if isinstance(selected, str) and selected.strip().lower() == "auto" else ""
+
+
+def _turn_effort(turn: Any) -> str:
+    """The reasoning effort this turn asked its session for, for the usage row.
+
+    Read off the allocation the turn built at admission (``_allocation_kwargs``),
+    never off the slot when the turn ends: a level picked while the reply
+    streams is written to the slot at once and the session takes it at the next
+    turn, so the slot then names the NEXT turn's. ``""`` when the turn named
+    none: no level picked, or a turn that ended before its admission.
+    """
+    asked = getattr(turn, "_allocation_kwargs", None) or {}
+    return asked.get("reasoning_effort_override") or ""
 
 
 def _turn_outcome(stop_reason: str | None, *, exhausted: bool = False) -> str:
@@ -881,8 +897,8 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # turn that is actually re-driven in place, so a stall takes the
     # terminal stall_exhausted label when its 3-attempt budget is
     # already spent ("Session stuck") OR when it is a NESTED turn
-    # (depth > 0) or a stale replay the person's newer intent vetoes,
-    # which those branches never re-queue — it dies
+    # (depth > 0), a stale replay the person's newer intent vetoes or a
+    # stall the person stopped, which those branches never re-queue — it dies
     # with "please retry", a user-visible fault that must reach
     # fault_rate. Only this surface maintains such a budget; every
     # other surface's outcome comes from its stop reason alone.
@@ -897,7 +913,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
             or _stale_replay_vetoed(turn)
         )
     elif event.stop_reason == STOP_REASON_TOOL_STALL:
-        _turn_exhausted = _prompt_depth > 0 or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
+        _turn_exhausted = (
+            _prompt_depth > 0
+            or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
+            or _stop_vetoes_stall_recovery(turn)
+        )
     else:
         _turn_exhausted = False
     # Model + provider for the row AND the metric attributes, resolved
@@ -982,6 +1002,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         _crew_model = provider_active_model(client)
     elif _deferred_model_pick:
         _crew_model = _turn_model or provider_active_model(client)
+    elif slot.model_withheld is True:
+        # The session withheld the pin at spawn and runs on the backend default;
+        # the pin is kept only for a re-upgrade (``_settle_session_model``), so
+        # the row bills what served, as the cron path blanks a refused pin.
+        _crew_model = provider_active_model(client)
     else:
         _crew_model = slot.model
     _record_model = engine_attributed_model(_crew_model, client)
@@ -1150,6 +1175,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
                 emit_metric=False,
                 # Final: no text chunk can arrive after the terminal event.
                 delivered=turn._saw_text_chunk,
+                reasoning_effort=_turn_effort(turn),
             )
         )
     # The turn's crew log closers are STASHED, not emitted here. This
@@ -1375,6 +1401,7 @@ async def _persist_abnormal_turn_usage(
     since: object = _NO_PRIOR_STATS,
     usage: TurnUsage | None = None,
     delivered: bool | None = None,
+    reasoning_effort: str = "",
 ) -> bool:
     """Write the usage row for a turn ending without ``EVENT_COMPLETE``.
 
@@ -1420,6 +1447,10 @@ async def _persist_abnormal_turn_usage(
 
     ``delivered`` is whether the turn streamed any reply text, as on the
     complete path's row; ``None`` leaves the field off.
+
+    ``reasoning_effort`` is the level the turn asked its session for
+    (:func:`_turn_effort`), as on the complete path's row; ``""`` leaves the
+    key off.
     """
     try:
         if usage is None:
@@ -1427,7 +1458,9 @@ async def _persist_abnormal_turn_usage(
         if not usage_has_billing(usage):
             return False
         _provider_name = capabilities_of(client).provider_seam
-        _record_model = read_turn_model(client) or slot.model
+        # A pin the session withheld never ran (see ``_on_complete``).
+        _pin = "" if slot.model_withheld is True else slot.model
+        _record_model = read_turn_model(client) or _pin
         _ctx_used, _ctx_window = read_context_tokens(client)
         await persist_token_record_async(
             slot.key,
@@ -1443,6 +1476,7 @@ async def _persist_abnormal_turn_usage(
             elapsed_ms=elapsed_ms,
             model_source=client,
             delivered=delivered,
+            reasoning_effort=reasoning_effort,
             # Abnormal-turn histogram sampling is out of scope here
             # (the usage ROW is the deliverable); opt the row's persist out of
             # the metric so it does not file a sample under slot.key, which for a

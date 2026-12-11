@@ -288,7 +288,7 @@ class TestEnableGate:
     def test_default_off_when_the_config_field_is_absent(self, monkeypatch):
         """A build whose dataclass predates the field must not start drawing.
 
-        The field is owned by ``config/integration_sections.py``, so this module reads it through
+        The field is owned by ``config/sections_computer_use.py``, so this module reads it through
         ``getattr``; a missing field can only ever mean "no decoration".
         """
 
@@ -714,10 +714,10 @@ class TestShowPointerMotion:
         """The singleton must hold on the pool the pointer path actually runs on.
 
         ``show_pointer_motion`` is SYNC and is called from ``tools._perform`` inside
-        ``dispatch_tool``, which the gateway offloads onto ``subprocess_executor()``
-        — an 8-worker pool — so ``get_shared_overlay`` is reached concurrently from
-        real threads. Without a lock two callers both saw ``None``, built two
-        ``CursorOverlay`` objects and orphaned one: unreachable afterwards (``stop``
+        ``dispatch_tool``, which the gateway offloads onto computer use's dispatch
+        pool, which runs several calls at once, so ``get_shared_overlay`` is reached
+        concurrently from real threads. Without a lock two callers both saw ``None``,
+        built two ``CursorOverlay`` objects and orphaned one: unreachable afterwards (``stop``
         and ``reset_shared_overlay`` both go through the global), so its
         ``overlay_proc`` child leaks for the gateway's life, and the two fake cursors
         fight over the screen — the exact thing the singleton exists to prevent.

@@ -1037,3 +1037,50 @@ class TestKirocrewMcpInvocation:
             cmd, args = _kirocrew_mcp_invocation("mcp-core")
         assert cmd == sys.executable
         assert args == ["-s", "-P", "-m", "kiro_crew", "mcp-core"]
+
+    def test_chat_servers_unwrap_a_pip_console_script_to_python_oo(
+        self, tmp_path: Path, nonbundled_python_without_user_site
+    ):
+        """A console script cannot take ``-OO``, so a chat server runs its
+        shebang interpreter with ``-OO`` and the cache inside the sealed package on
+        the command line (never in the env); other servers, launcher shapes and an
+        install with no cache keep the script."""
+        from kiro_crew import opt2_pycache
+        from kiro_crew.agent import _kirocrew_mcp_invocation
+
+        python = tmp_path / "bin" / "python3"
+        python.parent.mkdir()
+        python.write_bytes(b"")
+        python.chmod(0o755)
+        script = tmp_path / "bin" / "kirocrew"
+        script.write_text(
+            f"#!{python}\nimport sys\nfrom kiro_crew._bootstrap import main\nsys.exit(main())\n"
+        )
+        wrapper = tmp_path / "bin" / "kirocrew-wrapper"
+        wrapper.write_text('#!/bin/bash\nexec "$DIR/python3.12" -s -P -m kiro_crew "$@"\n')
+
+        resolve = "kiro_crew.agent._resolve_kirocrew_bin"
+        cache = tmp_path / "site-packages" / "kiro_crew" / ".pycache-opt2" / "0.1-py312"
+        with (
+            patch(resolve, return_value=str(script)),
+            patch.object(opt2_pycache, "ready_cache_dir", return_value=cache),
+        ):
+            assert _kirocrew_mcp_invocation("mcp-core") == (
+                str(python),
+                ["-s", "-OO", "-X", f"pycache_prefix={cache}", "-P", "-m", "kiro_crew", "mcp-core"],
+            )
+            assert _kirocrew_mcp_invocation("mcp-secrets") == (str(script), ["mcp-secrets"])
+            with patch(resolve, return_value=str(wrapper)):
+                assert _kirocrew_mcp_invocation("mcp-core") == (str(wrapper), ["mcp-core"])
+        # No sealed, writable package to hold the cache: the console script stays.
+        with (
+            patch(resolve, return_value=str(script)),
+            patch.object(opt2_pycache, "ready_cache_dir", return_value=None),
+        ):
+            assert _kirocrew_mcp_invocation("mcp-core") == (str(script), ["mcp-core"])
+        python.unlink()  # a dead shebang interpreter keeps the console script
+        with (
+            patch(resolve, return_value=str(script)),
+            patch.object(opt2_pycache, "ready_cache_dir", return_value=cache),
+        ):
+            assert _kirocrew_mcp_invocation("mcp-core") == (str(script), ["mcp-core"])

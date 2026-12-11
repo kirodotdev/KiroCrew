@@ -16,6 +16,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from kiro_crew.dashboard.handlers import worktree as wt_mod
 from kiro_crew.slack.code_channels.workspace import git_ops
 from kiro_crew.slack.code_channels.workspace.store import _from_dict
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.mark.parametrize("recorded", ["refs/remotes/origin/HEAD", "origin/HEAD"])
@@ -41,7 +42,13 @@ def test_the_base_label_names_the_branch_beside_a_local_origin_main(tmp_path, mo
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["git", *args], capture_output=True, text=True, encoding="utf-8", env=env, cwd=tmp_path
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=tmp_path,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
 
     # Plain git, so this runs where no OS sandbox can: it checks which name git prints.

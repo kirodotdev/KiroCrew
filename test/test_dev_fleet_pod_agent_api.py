@@ -905,7 +905,7 @@ async def test_the_tool_route_refuses_without_the_grant_in_the_tools_own_words(
         _ToolReq({"tool": "pod_up", "arguments": {"worktree": "w"}})  # type: ignore[arg-type]
     )
     text = _payload(resp)["text"]
-    assert text.startswith("Error: pod up 'w' failed [app_not_enabled]: dev-fleet is not enabled.")
+    assert text.startswith("Error: pod up 'w' failed [app_not_enabled]: Turn the Dev Fleet app on")
 
 
 @pytest.mark.asyncio
