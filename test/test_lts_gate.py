@@ -780,3 +780,8 @@ def test_no_websocket_route_is_allowlisted() -> None:
     for method, canonical in _route_table():
         if canonical.endswith("/ws") or "/ws/" in canonical:
             assert not gate_mw.allowed_while_closed(method, _sample_path(canonical))
+
+
+def test_pwa_icon_allowlist_rejects_trailing_newline() -> None:
+    assert gate_mw.allowed_while_closed("GET", "/icon-192.png")
+    assert not gate_mw.allowed_while_closed("GET", "/icon-192.png\n")

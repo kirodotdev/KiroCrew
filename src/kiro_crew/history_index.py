@@ -896,8 +896,10 @@ class SessionSearchIndex:
 
     # ------------------------------------------------------------ maintenance
 
-    def optimize(self) -> None:
+    def optimize(self) -> bool:
         """Merge segments and reclaim the pages a delete left behind.
+
+        Returns whether the whole job ran, the WAL truncate included.
 
         Two separate jobs, both on this slow cadence rather than per write.
 
@@ -927,7 +929,7 @@ class SessionSearchIndex:
         fragments' lifetime to one maintenance interval.
         """
         if not self.available:
-            return
+            return False
         try:
             conn = self._ensure_open()
             with conn:
@@ -935,10 +937,48 @@ class SessionSearchIndex:
                 conn.execute("INSERT INTO session_cjk(session_cjk) VALUES('optimize')")
             # Outside the transaction: neither VACUUM nor a checkpoint runs inside one.
             conn.execute("VACUUM")
-            self._truncate_wal(conn)
+            return self._truncate_wal(conn)
         except Exception:
             # A failed pass runs again at the next maintenance interval.
-            pass
+            return False
+
+    def optimize_if_written(self, last: tuple[int, int, int] | None) -> tuple[int, int, int] | None:
+        """Run :meth:`optimize` unless no commit landed since the one that returned *last*.
+
+        Returns the marker to pass to the next call. An index nobody has written
+        since a complete optimize holds no tombstone and no freed page, so
+        rewriting it again would only cost the disk. The marker pairs the
+        ``PRAGMA data_version`` read BEFORE the optimize (another connection's
+        commit while it runs still counts as a change) with this connection's
+        ``total_changes`` after it (its own writes do not). ``None`` after a
+        failed or partial optimize, or when the marker cannot be read, so the
+        next call optimizes.
+        """
+        before = self._change_marker()
+        if before is not None and before == last:
+            return last
+        if not self.optimize():
+            return None
+        after = self._change_marker()
+        if before is None or after is None or after[0] != before[0]:
+            return None
+        return before[0], before[1], after[2]
+
+    def _change_marker(self) -> tuple[int, int, int] | None:
+        """``(connection id, PRAGMA data_version, total_changes)`` for this thread's connection.
+
+        ``data_version`` moves when ANOTHER connection commits and ``total_changes``
+        counts this connection's own writes; both restart on a new connection,
+        hence its identity. ``None`` when it cannot be read.
+        """
+        if not self.available:
+            return None
+        try:
+            conn = self._ensure_open()
+            version = conn.execute("PRAGMA data_version").fetchone()[0]
+            return id(conn), int(version), conn.total_changes
+        except Exception:
+            return None
 
     def close(self) -> None:
         """Release the CALLING thread's connection.

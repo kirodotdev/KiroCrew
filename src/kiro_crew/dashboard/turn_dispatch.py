@@ -58,6 +58,10 @@ logger = logging.getLogger(__name__)
 # call the resolvers directly), in which case callers fall back to the
 # ceiling-relative bound.
 _TURN_DEADLINE: ContextVar[float | None] = ContextVar("kirocrew_turn_deadline", default=None)
+# The running turn's limit hold (see hold_turn_limit), published by _bounded_turn.
+_TURN_LIMIT_HOLD: ContextVar[Callable[[], Callable[[], None]] | None] = ContextVar(
+    "kirocrew_turn_limit_hold", default=None
+)
 
 _NativeTimeoutCancel = Callable[["asyncio.Task[Any]"], Awaitable["CancelOutcome | None"]]
 
@@ -105,6 +109,18 @@ def _turn_budget_remaining() -> float | None:
         # cannot be compared to anything here.
         return None
     return deadline - loop.time()
+
+
+def hold_turn_limit() -> Callable[[], None]:
+    """Stop the running turn's time limit until the returned call starts it.
+
+    For a wait inside a bounded turn that comes before the turn itself starts
+    (``run_background_turn``'s permit wait): the wait spends none of the limit,
+    and the returned call arms the whole limit from that moment and moves
+    ``_TURN_DEADLINE`` with it. Outside a bounded turn both are no-ops.
+    """
+    hold = _TURN_LIMIT_HOLD.get()
+    return hold() if hold is not None else lambda: None
 
 
 def _acp_prompt_ceiling() -> float:
@@ -759,12 +775,37 @@ async def _bounded_turn(
     # cannot leak a spent deadline into the caller's context and starve the next
     # turn dispatched there. The limit itself is published beside it for the
     # transport, which sizes its prompt wait to outlive it.
-    previous_deadline = _TURN_DEADLINE.get()
-    previous_limit = TURN_LIMIT_SECS.get()
-    _TURN_DEADLINE.set(loop.time() + timeout_secs)
-    TURN_LIMIT_SECS.set(float(timeout_secs))
     task: "asyncio.Task[Any] | None" = None
     handle: "asyncio.TimerHandle | None" = None
+    limit_held = False
+
+    def _hold_limit() -> Callable[[], None]:
+        # Called from inside the turn (hold_turn_limit), so the deadline the
+        # starter sets lands in the turn's own context copy.
+        nonlocal handle, limit_held
+        # One hold per turn: code the turn runs after this cannot stop the timer.
+        _TURN_LIMIT_HOLD.set(None)
+        limit_held = True
+        if handle is not None:
+            handle.cancel()
+            handle = None
+
+        def _start_limit() -> None:
+            nonlocal handle, limit_held
+            if not limit_held or deadline_fired:
+                return
+            limit_held = False
+            _TURN_DEADLINE.set(loop.time() + timeout_secs)
+            handle = loop.call_later(timeout_secs, _on_deadline)
+
+        return _start_limit
+
+    previous_deadline = _TURN_DEADLINE.get()
+    previous_limit = TURN_LIMIT_SECS.get()
+    previous_hold = _TURN_LIMIT_HOLD.get()
+    _TURN_DEADLINE.set(loop.time() + timeout_secs)
+    TURN_LIMIT_SECS.set(float(timeout_secs))
+    _TURN_LIMIT_HOLD.set(_hold_limit)
     _generator_exit = False
     try:
         try:
@@ -778,7 +819,9 @@ async def _bounded_turn(
         # the real event loop almost never rejects ``call_later``, a closing or
         # instrumented loop can: the just-created Task must not outlive that
         # failed dispatch.
-        handle = loop.call_later(timeout_secs, _on_deadline)
+        # An eager task may already have held the limit in its first step.
+        if not limit_held:
+            handle = loop.call_later(timeout_secs, _on_deadline)
         try:
             # Shield keeps cancellation of this wrapper from unwinding the ACP
             # stream before the deadline's native-cancel phase can run. External
@@ -829,6 +872,7 @@ async def _bounded_turn(
         # down the whole worker because tokens are context-bound.
         _TURN_DEADLINE.set(previous_deadline)
         TURN_LIMIT_SECS.set(previous_limit)
+        _TURN_LIMIT_HOLD.set(previous_hold)
         if task is not None and not task.done():
             # The wrapper itself was cancelled, or setup failed after Task
             # creation.  Cancel AND join it: cancellation alone can leave an

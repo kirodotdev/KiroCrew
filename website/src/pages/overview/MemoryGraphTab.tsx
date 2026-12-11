@@ -36,7 +36,7 @@ import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
 import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
 import { NO_DIM, SELECTION_DIM_SHARE, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
-import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, ownLinesFrom, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
+import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, ownLinesFrom, searchKept, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
 import { useClickFocus } from './memoryGraph/useClickFocus'
 import { boxHoldsDot, checkReply, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
@@ -523,8 +523,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const linksRef = useRef<DrawnLink[]>([])
   const allLinksRef = useRef<DrawnLink[]>([])
   /** The drawn links' colours: their cluster's colour, faint with the whole store
-   *  in view and stronger zoomed in; a hovered or focused memory's own links lit
-   *  and the rest dimmed. A zoom frame (`zoomFrame`) sends them with no
+   *  in view and stronger zoomed in; with no selection, a hovered or focused
+   *  memory's own links lit and the rest dimmed. A zoom frame (`zoomFrame`) sends them with no
    *  `render()`, which would run cosmos.gl's whole data update on every frame
    *  and cut short a running motion; every other caller renders after. */
   const paintLinks = useCallback((zoomFrame = false) => {
@@ -537,8 +537,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const pointed = hoveredRef.current ?? (focusIndex >= 0 ? focusIndex : null)
     // A clicked memory's own links stand out and the rest dim with their memories (clickFocus).
     const click = clickRef.current, clickAt = click ? shown.items.findIndex(x => x.id === click.id) : -1
-    // A pointer or the keyboard on the clicked memory itself shows the click's look, not the hover's.
-    const at = pointed === clickAt ? null : pointed
+    // While a memory is clicked or a Select all stands, a pointer or the keyboard on any
+    // memory changes no line: the person is reading that selection's connections.
+    const at = clickAt >= 0 || click?.pick ? null : pointed
     const { from, to, t } = fadeRef.current, e = easeOut(t)
     const rgba = new Float32Array(links.length * 4)
     links.forEach((l, i) => {
@@ -1252,6 +1253,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     patchedRef.current = typeof (g as Partial<PatchedGraph>).setLinkColorsNow === 'function'
     // A search that answered before the canvas was up lights as soon as it is.
     if (litRef.current) activity.setSearch(litRef.current.matches)
+    activity.setKept(searchKept(clickRef.current))
     liveFns.current.syncActivity()
     // The WebGL device starts after the constructor returns, so a browser without
     // WebGL fails here rather than in the try above.
@@ -1678,7 +1680,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A memory as the picture holds it now: read for a view, drawn, or only placed (no title yet). */
   const rowOf = useCallback((id: string) => picRef.current.detail(id) ?? shownRef.current.items.find(n => n.id === id)
     ?? (placeOf(picRef.current.picture, id) ? { id, label: '' } as GraphNodeRow : undefined), [])
-  const repaintFocus = useCallback(() => { if (cosmosRef.current) { pickLinks(); paint(); draw() } }, [pickLinks, paint, draw])
+  const repaintFocus = useCallback(() => { activityRef.current?.setKept(searchKept(clickRef.current)); if (cosmosRef.current) { pickLinks(); paint(); draw() } }, [pickLinks, paint, draw])
   /** A standing Select all's memories, which the canvas keeps in colour until the selection clears. */
   const pickIds = useMemo(() => (isIdPick(picked) ? new Set(picked.ids) : null), [picked])
   // No canvas (WebGL failed): nothing to grow, and no frame loop to outlive the tab.
