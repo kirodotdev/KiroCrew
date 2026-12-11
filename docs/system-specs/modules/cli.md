@@ -1228,7 +1228,12 @@ Launch and connect require the local AWS Session Manager plugin for
 official package for the current local platform (macOS `.pkg`, Debian/Ubuntu
 `.deb`, or RPM Linux `.rpm`) before the wizard reaches sign-in/dashboard
 tunneling. `--yes` accepts this installer prompt. `cloud connect` performs the
-same check and installer prompt before opening the dashboard tunnel. Where there
+same check and installer prompt before opening the dashboard tunnel. A plugin
+refused inside AWS's install tree (`/usr/local/sessionmanagerplugin`) gets no
+installer prompt, `--yes` included, when an install over it does not clear the
+refusal (the ownership fix is known) or may not (any account can change the file
+or a folder above it, whose step is to uninstall it first): the command prints
+the refusal with its step and exits non-zero. Where there
 is no built-in install (Windows, or Linux with neither `dpkg` nor `rpm`) neither
 command prompts; each says so. The install steps run as they are; when one fails
 with no terminal for sudo to ask on and `sudo -n true` fails too, the installer

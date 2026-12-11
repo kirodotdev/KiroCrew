@@ -425,6 +425,31 @@ class TestSessionManagerPluginProbe:
         assert refusal.path in result.message
         assert refusal.remedy_command in result.message
 
+    def test_a_world_writable_plugin_in_aws_install_tree_is_not_reinstalled_over(
+        self, monkeypatch, tmp_path
+    ):
+        """Its step is to uninstall it first, and a reinstall over it may leave it as it is."""
+        prefix = tmp_path / "sessionmanagerplugin"
+        monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
+        refusal = ssm.PluginRefusal(
+            path=str(prefix / "bin" / "session-manager-plugin"),
+            reason="executable is world-writable",
+            remedy_command="",
+            code="world_writable",
+        )
+        monkeypatch.setattr(ssm, "session_manager_plugin_installed", lambda: False)
+        monkeypatch.setattr(ssm, "session_manager_plugin_refusal", lambda: refusal)
+
+        def _no_install(*_a, **_k):
+            raise AssertionError("a world-writable plugin in AWS's tree must not be installed over")
+
+        monkeypatch.setattr(ssm, "_session_manager_plugin_install_plan", _no_install)
+
+        assert ssm.reinstall_cannot_clear_refusal() is True
+        result = ssm.install_session_manager_plugin()
+        assert result.ok is False
+        assert "Uninstall it, have an administrator remove" in result.message
+
     def test_the_next_step_for_a_refusal_in_aws_install_tree_is_its_fix(self, monkeypatch):
         """An install that leaves AWS's tree refused must not end by offering a reinstall."""
         monkeypatch.setattr(ssm, "session_manager_plugin_refusal", _pkg_tree_refusal)
@@ -684,6 +709,10 @@ class TestSessionManagerPluginProbe:
         assert refusal is not None
         assert refusal.reason == "executable is world-writable"
         assert refusal.code == "world_writable"
+        # Any account could have changed it: the step never makes it pass as it is.
+        message = ssm.session_manager_plugin_unavailable_message()
+        assert "and rerun. Do not make it pass by changing its permissions" in message
+        assert ssm.REFUSAL_NEXT_STEP[""] not in message
 
     @pytest.mark.parametrize(
         ("reason", "expected"),
