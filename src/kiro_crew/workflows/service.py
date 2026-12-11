@@ -41,6 +41,7 @@ from kiro_crew.llm_helpers import (
 )
 from kiro_crew.member_memory_auth import private_memory_store_for_session
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.strict_json import json_plain
 from kiro_crew.task_planner import decompose_yaml
 from kiro_crew.taskrunner_switch import task_runner_off
 from kiro_crew.workflow_memory import (
@@ -1101,7 +1102,7 @@ class WorkflowService:
                     return {
                         "ok": True,
                         "source": source,
-                        "meta": vr.meta,
+                        "meta": json_plain(vr.meta),
                         "derived_from": derived_from,
                     }
                 errors = vr.errors
@@ -1245,6 +1246,8 @@ class WorkflowService:
         vr = validate(source)
         if not vr.ok:
             return {"error": "; ".join(vr.errors), "errors": vr.errors}
+        # META is any pure literal, so its name becomes text here (bytes, a set, a huge int).
+        label = name or str(json_plain((vr.meta or {}).get("name")) or "")
         from kiro_crew.workflow_memory import capture_admission_execution
 
         captured_execution = await capture_admission_execution(
@@ -1279,7 +1282,7 @@ class WorkflowService:
             memory_mode=memory_scope.memory_mode,
             run_id=run_id,
             now=self._now_fn(),
-            name=name or (vr.meta or {}).get("name", "") or run_id,
+            name=label or run_id,
             args=args or {},
             author=author,
             session_key=session_key,
@@ -1292,7 +1295,7 @@ class WorkflowService:
         )
         if not started:
             return {"error": "gateway admission is closed"}
-        return {"run_id": run_id, "name": name or (vr.meta or {}).get("name", "")}
+        return {"run_id": run_id, "name": label}
 
     def list_definitions(self, search: str = "") -> list[dict[str, Any]]:
         """List the global saved library, optionally ranked for a search intent."""
