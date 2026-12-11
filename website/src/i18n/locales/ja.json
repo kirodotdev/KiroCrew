@@ -4599,8 +4599,8 @@
       "expand_app": "アプリを展開",
       "full_screen": "フルスクリーン",
       "open_app_full_screen": "アプリを全画面で開く",
-      "relay_load_failed": "このクルーを別のアドレスから開いているため、このアプリをここで読み込めませんでした。",
-      "relay_load_retry": "再試行"
+      "load_failed": "このアプリを読み込めませんでした。ゲートウェイへの接続を確認してから、もう一度お試しください。",
+      "load_retry": "再試行"
     },
     "mcpBrowserModal": {
       "retry": "再試行",

@@ -510,7 +510,7 @@ export const FRAME_ALIVE_MESSAGE_TYPE = 'mc-frame-alive'
  * URL is single-use, so such a reload gets the gateway's 404, which has no
  * script and cannot answer (see `useFrameAliveRecovery`). Replies only to the
  * parent, and carries nothing but its type. */
-const FRAME_ALIVE_REPLY_BODY = `(function(){
+export const FRAME_ALIVE_REPLY_BODY = `(function(){
   window.addEventListener('message',function(e){
     var d=e.data;
     if(e.source!==parent||!d||d.type!=='${FRAME_PING_MESSAGE_TYPE}')return;

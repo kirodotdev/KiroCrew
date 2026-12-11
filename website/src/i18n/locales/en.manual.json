@@ -2494,8 +2494,8 @@
       "expand_app": "Expand app",
       "full_screen": "Full screen",
       "open_app_full_screen": "Open app full screen",
-      "relay_load_failed": "This app couldn't load here, because this crew is opened from another address.",
-      "relay_load_retry": "Retry"
+      "load_failed": "This app couldn't load. Check the connection to the gateway, then try again.",
+      "load_retry": "Retry"
     },
     "mcpBrowserModal": {
       "retry": "Retry",
