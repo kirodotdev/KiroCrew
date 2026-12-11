@@ -7865,7 +7865,12 @@ deletes the kiro-cli replay log (`agent_sdk/codex_transcripts.py`,
   that owns its runtime has already had it made (its delete is stored due now for the
   sweep and then the runtime is killed, so no delete is cut off mid-scan; a process the
   sandbox launched, or one whose entry cannot be stored, sends it from `destroy` before
-  the kill), and a persistent one keeps its record;
+  the kill; on a gateway whose sweep has run and serves another main backend
+  (`released_sessions.swept_elsewhere`), the delete is also sent before the kill and
+  the stored entry is dropped once it is answered, so only a delete that fails (one
+  that outlasts the teardown bound on a large store) or is cancelled leaves an entry
+  waiting for KAS to be selected again; before the first tick, or in a process with
+  no cleanup loop, only the entry is stored), and a persistent one keeps its record;
 - the subagent tombstone prune and `spawn_release`
   (`subagent_persistence._cleanup_session_files_sync` for `PROVIDER_LABEL_CODEX`);
 - the teardown of a session handle on the shared runtime
