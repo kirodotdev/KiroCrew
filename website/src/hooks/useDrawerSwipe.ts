@@ -177,9 +177,10 @@ const CLICK_SWALLOW_MS = 350
  * protects the exit from snapping is the travel matching the width, not a softer
  * curve.
  */
-const SETTLE_EASE = [0.32, 0.72, 0, 1] as const
-/** Reveal: the panel is disclosing something, so it takes its time. */
-const SETTLE_IN_SECS = 0.42
+export const SETTLE_EASE = [0.32, 0.72, 0, 1] as const
+/** Reveal: the panel is disclosing something, so it takes its time. The memory
+ *  graph grows a clicked memory's lines on this reveal too (memoryGraph/linkGrow.ts). */
+export const SETTLE_IN_SECS = 0.42
 
 /**
  * The band a finger-released settle may land in.

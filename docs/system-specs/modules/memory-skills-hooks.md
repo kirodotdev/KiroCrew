@@ -2810,7 +2810,13 @@ dims look alike. Its own links are drawn at every level, also at the overview, o
 every other link is 1/PHI (`CLICKED_LINK`, `REST_LINK_WIDTH`; with nothing clicked every link is 1 px), taken
 30% toward the text colour, and each starts at the clicked memory, so all of them bow to the same side
 (cosmos.gl bows a link to the left of its first point toward its second; every link bows `LINK_BOW`,
-PHI^-4 of its length). One dim shows at a time: while a box
+PHI^-4 of its length). On the open its links grow out of it (`memoryGraph/linkGrow.ts`): each is drawn
+from the clicked memory along its own bow to `share` of its curve, all together, eased by the phone sidebar's
+reveal (`SETTLE_EASE` over `SETTLE_IN_SECS`, 420 ms, in `hooks/useDrawerSwipe.ts`); the patched line shader
+reads the share as `kcGrow` (`LINK_GROW_GLSL`) for its own lines only, from `ownLinesFrom` on, so a topic link it
+is the hub of keeps still. Lines read after the open grow then, and during a position morph the growth waits for its
+end. At the end no frame is asked for; another open starts again from its memory, a close ends the growth, and
+reduced motion draws them whole at once. One dim shows at a time: while a box
 selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). The
 names of memories outside the kept set dim with their marks (`DIMMED_NAME_OPACITY`); topic names do not.
 A recall still lights a dimmed memory, from its dimmed colour, so on the light theme its light is paler.
