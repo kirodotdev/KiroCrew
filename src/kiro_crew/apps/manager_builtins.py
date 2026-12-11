@@ -35,6 +35,7 @@ from kiro_crew.apps.manager_records import (
     _declared_grant_entries,
     _is_sidecar_entry,
     _now_iso,
+    _read_approved_grants,
     _read_installed,
     _update_in_progress,
     _write_approved_grants,
@@ -508,14 +509,34 @@ def _adoption_pin_names() -> frozenset[str]:
         return frozenset()
 
 
-def builtin_approved_grants(grants: dict[str, list[str]] | None) -> dict[str, list[str]]:
-    """The approved set a built-in stores at every start: everything its copy declares.
+def builtin_approved_grants(
+    grants: dict[str, list[str]] | None,
+    owner_approved: dict[str, list[str]] | None = None,
+) -> dict[str, list[str]]:
+    """The approved set a built-in stores at every start: everything its copy declares,
+    except an unattended grant, which only the owner approves.
 
     *grants* is ``point_grants.grant_source`` of the wheel copy. A record adopted once
     that copy is gone is carried from the same set of the copy its pin row froze
     (``builtin_adoption_baseline``), so both paths end with the same grants.
+
+    ``permissions.unattended`` lets the app's own agents run tasks no one watches, so a
+    copy declaring it approves nothing: the family keeps only the entries
+    *owner_approved* (the record's stored set, which the owner's approval on the app's
+    page adds to) holds and the copy still declares. ``None``, or a set without the
+    entry, approves none, so a first record, an unreadable set and a caller that passes
+    no set all leave it held until the owner approves it.
     """
-    return _declared_grant_entries(grants)
+    # Deferred, as ``manager_records`` defers it: the ``manager`` facade imports this
+    # module on the MCP servers' listing path.
+    from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED  # noqa: PLC0415
+
+    approved = _declared_grant_entries(grants)
+    held = (owner_approved or {}).get(UNATTENDED)
+    owners = {e for e in held if isinstance(e, str)} if isinstance(held, list) else set()
+    if UNATTENDED in approved:
+        approved[UNATTENDED] = [e for e in approved[UNATTENDED] if e in owners]
+    return approved
 
 
 def _app_declares_backend(app_data: dict[str, Any]) -> bool:
@@ -819,8 +840,12 @@ def register_builtin_apps() -> int:
             existing.migratedTo = _effective_migrated_to(app_data)
             # A built-in approves what it SHIPS, stored here at every start so the set
             # follows an upgrade: the app.json copy below is agent-writable and grants
-            # nothing it adds.
-            _write_approved_grants(name, builtin_approved_grants(grant_source(app_data)))
+            # nothing it adds. An unattended grant is carried from the stored set, the
+            # owner's own approval, never from the copy (``builtin_approved_grants``).
+            _write_approved_grants(
+                name,
+                builtin_approved_grants(grant_source(app_data), _read_approved_grants(name)),
+            )
             _write_installed(name, existing)
         else:
             # Use defaultEnabled from definition (defaults to True for backward compat)
@@ -861,7 +886,8 @@ def register_builtin_apps() -> int:
             )
             # A built-in approves what it ships (see the branch above). Stored with the
             # first record, so one registered after the one-time import is not left
-            # approving nothing.
+            # approving nothing. No owner has approved anything yet, so an unattended
+            # grant starts held.
             _write_approved_grants(name, builtin_approved_grants(grant_source(app_data)))
             _write_installed(name, meta)
 

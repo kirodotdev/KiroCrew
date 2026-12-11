@@ -66,6 +66,7 @@ from kiro_crew.memory_graph_files import (
     BUILDING_SUFFIX,
     GRAPH_LAYOUT_FILE,
     STATUS_BUILDING,
+    STATUS_FAILED,
     STATUS_READY,
     building_name,
 )
@@ -324,7 +325,10 @@ class StoreGraph:
     ) -> str:
         """What a graph request does before it answers: return
         :data:`STATUS_READY` when a usable layout file exists, else
-        :data:`STATUS_BUILDING` (starting the build when none runs). Never waits
+        :data:`STATUS_BUILDING` (starting the build when none runs), or
+        :data:`STATUS_FAILED` when the last build failed and none runs. A
+        failed first build is started again after :data:`BUILD_RETRY_SECS`, or
+        at once on a forced request (Retry). Never waits
         for upkeep: when the store's files moved since the last pass, a build
         exited, the weights' day changed, or *force* (Refresh), it asks for a
         background pass (:meth:`_kick`) and answers from the file as it is.
@@ -354,10 +358,10 @@ class StoreGraph:
                     # here. A reconcile that fails raises, and the build stays for
                     # the next request.
                     self._finish_build(tier, datetime.now(tz=timezone.utc))
-                elif build is None and not self._retry_wait():
+                elif build is None and (force or not self._retry_wait()):
                     self._start_build()
                 if self.sidecar.meta() is None:
-                    return STATUS_BUILDING
+                    return self._unbuilt_status()
             # A rebuild the file's own meta asks for (drift, an old version
             # mark) starts here; one for another vector width needs a scan of the
             # store, so the pass checks that.
@@ -425,6 +429,12 @@ class StoreGraph:
         the background thread, tests and the command line, never a request."""
         with self._upkeep:
             return self._pass(tier, now, force)
+
+    def _unbuilt_status(self) -> str:
+        """The status with no layout file: :data:`STATUS_FAILED` when the last
+        build failed and none runs (the tab says so, instead of waiting for a
+        build that is not there), else :data:`STATUS_BUILDING`."""
+        return STATUS_FAILED if self._build is None and self._failed_at else STATUS_BUILDING
 
     def _retry_wait(self) -> bool:
         return bool(self._failed_at) and time.monotonic() - self._failed_at < BUILD_RETRY_SECS
@@ -545,7 +555,7 @@ class StoreGraph:
                 if self._build is None:
                     self._start_build()
         if self.sidecar.meta() is None:
-            return STATUS_BUILDING
+            return self._unbuilt_status()
         # The usual check: the store's file stamp, then its revision counter
         # (the stamp can hold still across a commit in the same mtime tick
         # with a WAL of the same size). A write that moves neither, made

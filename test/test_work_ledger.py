@@ -1653,6 +1653,18 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # instead of importing the store: the slot there is the crewmate's own
         # goal binding, never a supplied key.
         "dashboard/handlers/work_ledger_board.py",
+        # The conductor chat's worker guidance chip (``conductor_worker_guidance``
+        # Feature Preview): the Crew page's principal argument above. Its caller is
+        # the dashboard OWNER (cookie, owner-gated); it reads and sets only the
+        # header's ``worker_guidance`` choice of the conductor the owner named, and
+        # returns no session key.
+        "dashboard/handlers/worker_guidance_chip.py",
+        # The worker guidance owner. It resolves no caller: the dispatch decision
+        # reads the header of the conductor the record route already resolved from
+        # X-Session-Key (and its parents' through their bindings), and the prompt
+        # sections read the binding of the session whose context is being built.
+        # It writes nothing to the store but the content-addressed bodies.
+        "worker_guidance.py",
         # The work-ledger PROBE. A monitor whose subject is a conductor's own
         # ledger has to READ that ledger to observe it — folding its items into a
         # terminal/quiet verdict — and no HTTP route exists for the in-process

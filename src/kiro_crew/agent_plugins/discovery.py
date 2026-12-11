@@ -30,6 +30,7 @@ from kiro_crew.agent_plugins.paths import (
     powers_home,
 )
 from kiro_crew.agent_plugins.skills import discover_skills
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -69,7 +70,12 @@ def _read_index(home: Path) -> tuple[list[str], str | None]:
         if info.st_size > MAX_INDEX_BYTES:
             logger.warning("agent plugins: %s is too large to read", index)
             return [], None
-        data = loads_user_json(index.read_text(encoding="utf-8"))
+        with index.open("rb") as handle:
+            raw = bounded_read(handle, MAX_INDEX_BYTES + 1)
+        if len(raw) > MAX_INDEX_BYTES:
+            logger.warning("agent plugins: %s is too large to read", index)
+            return [], None
+        data = loads_user_json(raw.decode("utf-8"))
     except FileNotFoundError:
         return [], None
     except OSError as exc:

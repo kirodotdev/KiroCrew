@@ -232,3 +232,76 @@ def test_a_question_about_something_else_does_not_open_the_bots_model_field(
     get the Bot's model field."""
     ids = [r["id"] for r in ui_index.find_ui(query, lang).get("results", [])]
     assert "agents.model" not in ids
+
+
+# A bot's own chat draws none of the ordinary message box's session controls
+# (CrewComposer's SESSION_CHROME_PROPS). Its effort and the threshold at which
+# its chats are summarized are set on its Settings page, its approval mode on
+# that page's Permissions row and its workspace on its Profile tab, so a
+# question about one of them in a bot chat leads there.
+@pytest.mark.parametrize(
+    ("query", "target", "path"),
+    [
+        ("reasoning effort in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("change the Bot's effort", "members.settings", ["Bots", "Settings"]),
+        ("context window in a bot chat", "members.settings", ["Bots", "Settings"]),
+        ("approval mode in a bot chat", "members.permissions", ["Bots", "Permissions"]),
+        ("change the Bot's approval mode", "members.permissions", ["Bots", "Permissions"]),
+        ("workspace in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
+        ("project in a bot chat", "members.profile-tab", ["Bots", "Profile"]),
+    ],
+)
+def test_a_session_control_asked_for_in_a_bot_chat_leads_to_the_bots_profile_card(
+    query: str, target: str, path: list[str]
+) -> None:
+    d = ui_index.find_ui(query, "en")
+    assert d["status"] == "ok", d
+    top = d["results"][0]
+    assert top["id"] == target
+    assert top["match"] == "search_term"
+    (placement,) = top["placements"]
+    assert _path(placement) == path
+    assert _conditions(placement) == ["crewmate_selected"]
+
+
+_BOT_PROFILE_CARD = {"members.settings", "members.permissions", "members.profile-tab"}
+
+
+# The same controls asked about with no bot named belong to the ordinary chat.
+# A term with one bot word can answer these too, so each shape is pinned: the
+# bare name, the name in a chat, a possessive, the bare words "bot chat", and
+# mixed-script input that holds "bot" only inside "Robot".
+@pytest.mark.parametrize(
+    ("query", "lang"),
+    [
+        ("reasoning effort", "en"),
+        ("approval mode", "en"),
+        ("context window", "en"),
+        ("reasoning effort in chat", "en"),
+        ("approval mode in chat", "en"),
+        ("context window in chat", "en"),
+        ("workspace in chat", "en"),
+        ("project in chat", "en"),
+        ("how much context is left", "en"),
+        ("this chat's context window", "en"),
+        ("the agent's reasoning effort", "en"),
+        ("bot chat", "en"),
+        ("Robot workspace在哪里？", "zh-CN"),
+    ],
+)
+def test_a_session_control_asked_for_with_no_bot_named_never_leads_to_the_bots_profile_card(
+    query: str, lang: str
+) -> None:
+    ids = [r["id"] for r in ui_index.find_ui(query, lang).get("results") or []]
+    assert not _BOT_PROFILE_CARD & set(ids)
+
+
+# The Slack workspace a Bot answers in is a Slack channel setting, not the
+# Bot's own workspace: a question about it keeps the Slack card first.
+@pytest.mark.parametrize(
+    "query", ["which slack workspace is my bot in", "slack workspace for the bot"]
+)
+def test_a_question_about_a_bots_slack_workspace_keeps_the_slack_card_first(query: str) -> None:
+    d = ui_index.find_ui(query, "en")
+    assert d["status"] == "ok", d
+    assert d["results"][0]["id"] == "settings.sub.channels.slack"

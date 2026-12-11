@@ -38,15 +38,15 @@ Builds use plain `pip` + `npm`/Vite + `pytest`, driven by the repo-root
 |-------------|------------|-------|
 | **Python** | Backend | `>= 3.12` (`requires-python` in `pyproject.toml`; `make build` provisions a 3.12 `.venv` by default) |
 | **Node.js + npm** | Building the dashboard | `>= 22.12.0` (`website/package.json` `engines`; Node 24 LTS recommended); on x86_64 Amazon Linux 2, the glibc-217 fallback installs Node 24 because official builds need a newer glibc (no glibc-217 arm64 build is available) |
-| **`kiro-cli`** | Driving the LLM | Required; see below |
+| **`kiro-cli`** | Driving the LLM | Used by the default KAS backend when installed; required for the `kiro` backend; see below |
 
 Node is only needed to *build* the dashboard. The prebuilt wheel, the DMG, the
 AppImage, and the Linux `.deb` / `.rpm` packages all ship the dashboard already
 bundled, so end users of those artifacts need neither Node nor a compiler.
 
-### Default agent backend: `kiro-cli`
+### Default agent backend: KAS
 
-Kiro Crew drives the default agent through **`kiro-cli`** over the
+Kiro Crew drives its agent over the
 [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol)
 (ACP). Other ACP backends can be selected with `agent.acp_backend`. A fresh
 configuration uses the KAS harness: it runs through `kiro-cli`'s own ACP relay
@@ -608,12 +608,14 @@ and the three Linux formats come from one backend tree packaged three times.
 The published, signed apps ([prebuilt downloads](../../README.md#app-downloads))
 update themselves, and the gateway bundled inside them, through the
 app's own updater. By default a new release downloads in the background and
-installs the next time you quit the app (by default closing the window only hides
-it to the tray, and the first time it does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
-after closing the window** in Settings → General → Desktop app so the close button quits). To be asked first, turn off
-**Install app updates automatically** on the About page (an **Update the gateway
-automatically** switch beside it sets only an attached gateway's `auto_update`); the app then offers each release and
-downloads it when you click Download, in the update popup or on the About page.
+installs shortly after midnight in your time zone (on macOS and a Linux AppImage;
+on Windows and from a .deb or .rpm it waits for your quit), or the next time you
+quit the app, whichever comes first; chats that were running pick up where they stopped
+(by default closing the window only hides it to the tray, and the first time it
+does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
+after closing the window** in Settings → General → Desktop app so the close button quits). To update only when you
+choose, turn off **Update overnight** on the About page; the app then shows each
+release on the About page, and downloads it when you click Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
 another read-only volume, from a macOS translocated copy (move it to

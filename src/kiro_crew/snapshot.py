@@ -131,6 +131,7 @@ from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _BOM_TOLERANT_JSON_OBJECTS,
+    _BYTES_PARSED_JSON_OBJECTS,
     _CONFIG_SETTINGS_DOCUMENTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
@@ -1126,8 +1127,8 @@ def _cron_names(path: Path) -> set[str]:
     name cannot hang the restore, and anything but one regular file is refused.
     """
     try:
-        text, _seen, _fd = _read_cron_store_once(path, what="cron store")
-        data = json.loads(text)
+        raw, _seen, _fd = _read_cron_store_once(path, what="cron store")
+        data = json.loads(raw)
     except (OSError, ValueError, RecursionError):
         return set()
     jobs = data.get("jobs") if isinstance(data, dict) else None

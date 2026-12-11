@@ -13,7 +13,8 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { guidanceDirs } from '../../lib/workerGuidance'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -138,6 +139,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_KAS_SUBAGENTS: return i18nT('pages.developer.featurePreviewsTab.kas_subagents')
     case PREVIEW_POD_HOST_SIGN_IN: return i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')
     case PREVIEW_WORKER_GRILL: return i18nT('pages.developer.featurePreviewsTab.worker_grill')
+    case PREVIEW_CONDUCTOR_WORKER_GUIDANCE: return i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance')
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
     case PREVIEW_CREW_CLIENT: return i18nT('pages.developer.featurePreviewsTab.crew_client')
     case PREVIEW_APP_BROWSER_SDK: return i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')
@@ -204,6 +206,7 @@ export function FeaturePreviewsSection() {
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
   const workerGrill = usePreviewFlag(PREVIEW_WORKER_GRILL)
+  const workerGuidance = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   const crewClient = usePreviewFlag(PREVIEW_CREW_CLIENT)
   // Kiro Managed Environments needs sign-in values a plain install does not hold, so
@@ -394,6 +397,19 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.worker_grill_desc')}
             checked={workerGrill}
             onChange={v => setPreviewFlag(PREVIEW_WORKER_GRILL, v)}
+          />
+        )}
+        {/* Worker guidance for conductor chats (`conductor_worker_guidance`): a
+            gateway switch read at each conductor turn and dispatch
+            (`worker_guidance.py`). NO ingress button: the chip appears on the
+            conductor mode Board's Status view, with no page to open. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+            label={i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance')}
+            hint={i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance_desc', guidanceDirs)}
+            checked={workerGuidance}
+            onChange={v => setPreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE, v)}
           />
         )}
         {/* Worker status under the reply (`crew_reply_status`): dashboard-only.

@@ -16,6 +16,10 @@ the built-in version and go through the gateway"):
   of the data-home snapshot, of the chat sessions, and of kiro-cli's conversation store,
   each made by the gateway into the app's own data folder (``ctx.host_exports``,
   ``apps/host_exports_sdk.py``).
+* ``export.sessions.attachments``: the pictures shared in those chat sessions, added to the
+  sessions copy: a raster image byte for byte, a file that reads as UTF-8 text redacted
+  like a transcript, and anything else left out. Never implied by ``export.sessions``, and
+  declarable only beside it (:func:`host_data_errors`).
 
 The family is staged and explicit-only, like ``kiroOperations``: an install approves what
 the trust prompt listed, and an update that adds an entry holds it until the owner
@@ -43,10 +47,16 @@ AWS_PROFILES_EDIT = "awsProfiles.edit"
 ARTIFACTS_READ = "artifacts.read"
 EXPORT_SNAPSHOT = "export.snapshot"
 EXPORT_SESSIONS = "export.sessions"
+EXPORT_SESSIONS_ATTACHMENTS = "export.sessions.attachments"
 EXPORT_CONVERSATIONS = "export.conversations"
 
 #: The entries ``ctx.host_exports`` serves.
-EXPORT_ENTRIES: tuple[str, ...] = (EXPORT_SNAPSHOT, EXPORT_SESSIONS, EXPORT_CONVERSATIONS)
+EXPORT_ENTRIES: tuple[str, ...] = (
+    EXPORT_SNAPSHOT,
+    EXPORT_SESSIONS,
+    EXPORT_SESSIONS_ATTACHMENTS,
+    EXPORT_CONVERSATIONS,
+)
 
 #: Every entry an app may declare, in the order the trust prompt lists them.
 DECLARABLE: tuple[str, ...] = (
@@ -98,6 +108,11 @@ def host_data_errors(value: Any) -> list[str]:
     ]
     if len(set(value)) != len(value):
         errors.append(f"permissions.{GRANT_KEY} repeats an entry")
+    if EXPORT_SESSIONS_ATTACHMENTS in value and EXPORT_SESSIONS not in value:
+        errors.append(
+            f"permissions.{GRANT_KEY} entry {EXPORT_SESSIONS_ATTACHMENTS!r} needs "
+            f"{EXPORT_SESSIONS!r} too: it only adds the chat pictures to that export"
+        )
     return errors
 
 
@@ -240,6 +255,7 @@ __all__ = [
     "EXPORT_CONVERSATIONS",
     "EXPORT_ENTRIES",
     "EXPORT_SESSIONS",
+    "EXPORT_SESSIONS_ATTACHMENTS",
     "EXPORT_SNAPSHOT",
     "GRANT_KEY",
     "HostDataCall",

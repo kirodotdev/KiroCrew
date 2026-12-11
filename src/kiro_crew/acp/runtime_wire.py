@@ -9,7 +9,7 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_last_activity``, ``_next_id``, ``_pending_requests``,
-``_prompt_request_ids``, ``_routed_requests``, ``_stdin_lock``.
+``_prompt_request_ids``, ``_routed_requests``, ``_stdin_lock``, ``_workflow_sink``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_dead``, ``_harness_pin``,
 ``_launch_agent``, ``_native_skill_projection``,
@@ -51,6 +51,7 @@ from kiro_crew.acp.types import (
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.acp.workflow_sink import WorkflowFrameSink
 
 #: The runtime's logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.runtime")
@@ -453,6 +454,7 @@ async def send_request_for_answer(
     method: str,
     params: dict[str, Any],
     on_registered: "Callable[[asyncio.Future[dict[str, Any]]], None] | None" = None,
+    on_answered: "Callable[[], None] | None" = None,
 ) -> "asyncio.Future[dict[str, Any]]":
     """Write a request and return a future for its answer, off the session queue.
 
@@ -475,6 +477,11 @@ async def send_request_for_answer(
     ``drain()`` can suspend: the reader may resolve the future during that
     suspension, so a caller that must see the answer in order with the frames
     after it has to hold the future by then.
+
+    ``on_answered`` is called by the reader right after it resolves the future
+    with a result, before it reads the next stdout line, so whatever it puts on a
+    session queue lands between the frames read before the answer and those read
+    after it. It is not called for an error answer, a death or a forgotten request.
     """
     if not self._process or not self._process.stdin:
         raise AcpRuntimeDead("process not running")
@@ -491,6 +498,12 @@ async def send_request_for_answer(
 
     future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
     self._pending_requests[req_id] = future
+    if on_answered is not None:
+        hooks = answer_read_hooks(self)
+        # Drop the hook of each request that left _pending_requests unanswered.
+        for stale in [rid for rid in hooks if rid not in self._pending_requests]:
+            del hooks[stale]
+        hooks[req_id] = on_answered
     if on_registered is not None:
         on_registered(future)
     try:
@@ -523,6 +536,17 @@ async def send_request_for_answer(
 
     self._last_activity = time.monotonic()
     return future
+
+
+def answer_read_hooks(runtime: object) -> "dict[int, Callable[[], None]]":
+    """The ``on_answered`` hook of each pending :meth:`send_request_for_answer`
+    request, by request id. Created on first use so a runtime built without
+    ``__init__`` (test doubles) has one."""
+    hooks = getattr(runtime, "_answer_read_hooks", None)
+    if hooks is None:
+        hooks = {}
+        setattr(runtime, "_answer_read_hooks", hooks)
+    return hooks
 
 
 def forget_request(self: AcpRuntime, future: "asyncio.Future[dict[str, Any]]") -> None:
@@ -784,3 +808,25 @@ async def _send_and_await(
             queued_starts,
         )
     return result
+
+
+def set_workflow_sink(self: AcpRuntime, sink: WorkflowFrameSink | None) -> None:
+    """Replace (or remove) the owner of this runtime's native workflow frames.
+
+    Construction installs the router's sink; this exists for tests and for a
+    caller that must detach it. See :mod:`kiro_crew.acp.workflow_sink` for
+    the contract the reader loop holds it to.
+    """
+    self._workflow_sink = sink
+
+
+async def extension_request(
+    self: AcpRuntime, method: str, params: dict[str, Any], *, timeout: float = _REQUEST_TIMEOUT
+) -> dict[str, Any]:
+    """Send a connection-level extension request and await its answer.
+
+    For a harness method that answers immediately and whose response belongs
+    to the caller, not to a session's turn (``_kiro/workflow/*``). Params are
+    sent untranslated: none of them name a skill the projection renames.
+    """
+    return await self._send_and_await(method, params, timeout=timeout, translate=False)

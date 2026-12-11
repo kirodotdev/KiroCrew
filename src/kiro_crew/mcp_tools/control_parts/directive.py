@@ -202,8 +202,9 @@ def chat_tag(name: str, args: dict[str, Any]) -> str:
     # Stateless: the session-aware consumer (chat_runner) applies the tag change
     # to ITS OWN slot — no session identity resolved here. The payload carries
     # only the requested change; the consumer resolves ids against the live
-    # vocabulary, enforces the per-tag agent policy, and returns the resulting
-    # tag list (which is also this tool's READ path for the session's tags).
+    # vocabulary, enforces the per-tag agent policy, and writes the resulting
+    # tag list on the dashboard's tool row. The model reads only this text, so
+    # it names the [BOARD] line as the read path for the session's tags.
     payload: dict[str, Any] = {}
     if args.get("set_state"):
         payload["set_state"] = args["set_state"]
@@ -216,7 +217,11 @@ def chat_tag(name: str, args: dict[str, Any]) -> str:
         payload,
         "Board tag change requested for this session; on a turn a person sent, "
         "if the tags are agent-writable it takes effect when this turn's result "
-        "is processed, and the result reports the session's resulting tags. A "
+        "is processed. This result never lists the resulting tags: in a dashboard "
+        "chat the person sees them on this call's row, and in any slot-backed "
+        "session your next turn's [BOARD] line lists those with a permission "
+        "record (no line means none has one, or the tags could not be read); a "
+        "standalone channel session with no slot gets no [BOARD] line. A "
         f"human-only tag or an unknown tag is refused. {_REFUSED_TURNS}.",
     )
 
@@ -233,8 +238,8 @@ def chat_rename(name: str, args: dict[str, Any]) -> str:
         {"title": args["title"]},
         "Rename requested for this session only (it is not available in a "
         "conductor mode chat or a Bot's own chat); unless the person set its current "
-        "title by hand, it takes effect when this turn's result is processed, "
-        "and the result reports the title as stored. A title the person set by "
+        "title by hand, it takes effect when this turn's result is processed. "
+        "A title the person set by "
         "hand is kept, and an invalid title, a session that cannot be renamed, "
         "a turn no person sent (a cron job, sub-agent, task run, monitor wake or "
         "a message an app sent), or a turn a channel opened or another session, "

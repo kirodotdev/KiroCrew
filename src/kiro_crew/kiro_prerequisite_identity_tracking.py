@@ -3,7 +3,7 @@
 Bound into :class:`KiroPrerequisiteService`. Reads ``self._assume_ready``,
 ``self._has_probed``, ``self._platform``, ``self._home``, ``self._environ``,
 ``self._data_home`` and ``self._probe_identity``; reads and writes
-``self._identity_cache``, ``self._identity_cache_at``,
+``self._identity_cache``, ``self._identity_cache_at``, ``self._identity_shared_read``,
 ``self._identity_cache_absence_definitive``, ``self._identity_absence_run``,
 ``self._identity_absence_run_swept``, ``self._relocation_logged``,
 ``self._session_identity``, ``self._interim_identity_observed``,
@@ -76,15 +76,30 @@ async def current_identity_fingerprint(
 
     What this replaces either way is the expensive signal: a ``whoami`` spawn,
     which is what the boot-only probe exists to keep off the send path.
+
+    Cached callers that miss the cache together share ONE read: two tabs, or
+    the readiness card and the credit pill, polling in the same instant would
+    otherwise each read the store and write its audit rows. The shared read is
+    audited as every read is. A fresh caller never joins it, since a read that
+    began before the call may predate a logout.
     """
 
     now = time.monotonic()
-    if (
-        allow_cached
-        and self._identity_cache_at
-        and now - self._identity_cache_at < _AUTH_FINGERPRINT_CACHE_SECS
-    ):
+    if not allow_cached:
+        return await _read_identity_fingerprint(self, now)
+    if self._identity_cache_at and now - self._identity_cache_at < _AUTH_FINGERPRINT_CACHE_SECS:
         return self._identity_cache
+    shared = self._identity_shared_read
+    if shared is None or shared.done() or shared.get_loop() is not asyncio.get_running_loop():
+        shared = asyncio.ensure_future(_read_identity_fingerprint(self, now))
+        self._identity_shared_read = shared
+    # Shielded: a poll whose client went away must not cancel the read the
+    # other callers are waiting on.
+    return await asyncio.shield(shared)
+
+
+async def _read_identity_fingerprint(self: KiroPrerequisiteService, now: float) -> str:
+    """Read the store, record the answer, and return it. *now* stamps the cache."""
 
     def _read() -> tuple[str, bool]:
         # Both the relocation guard and the win32 path resolver stat the

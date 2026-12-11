@@ -20,6 +20,7 @@ from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _dispatch, _enable
+from named_cases_helpers import named_cases
 
 from kiro_crew.computer_use import floors
 from kiro_crew.computer_use import service as cu_service
@@ -87,19 +88,16 @@ def test_every_backend_is_spared_a_query_that_is_not_a_name(
 
 
 @pytest.mark.parametrize("kind", sorted(_BACKENDS))
-@pytest.mark.parametrize("query", _NAMES)
+@pytest.mark.parametrize(
+    "query",
+    [
+        *_NAMES,
+        *named_cases(
+            "test_shell_syntax_without_a_path_reaches_a_native_backend", "query", _SHELL_SYNTAX
+        ),
+    ],
+)
 def test_a_plain_name_still_reaches_the_backend(
-    monkeypatch: pytest.MonkeyPatch, kind: str, query: str
-) -> None:
-    backend, asked = _spied(monkeypatch, kind)
-    svc = cu_service.ComputerUseService(backend=backend, idx=SnapshotIndex())
-    assert svc.launch_app(query) == ("started", None)
-    assert asked == [query]
-
-
-@pytest.mark.parametrize("kind", sorted(_BACKENDS))
-@pytest.mark.parametrize("query", _SHELL_SYNTAX)
-def test_shell_syntax_without_a_path_reaches_a_native_backend(
     monkeypatch: pytest.MonkeyPatch, kind: str, query: str
 ) -> None:
     backend, asked = _spied(monkeypatch, kind)

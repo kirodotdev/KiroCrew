@@ -30,8 +30,11 @@ denied at runtime, the safe direction).
 
 from __future__ import annotations
 
+import posixpath
+import re
 from enum import Enum
 from typing import Any
+from urllib.parse import unquote
 
 from kiro_crew.dashboard.instance_pane_allow_data import PANE_ALLOW_ROUTES
 
@@ -349,8 +352,8 @@ _RELAYED_WRITE_SCOPES = (
 #: Writes inside those scopes that still administer the remote: a session's
 #: environment and its setup file, importing a session from a file, moving a
 #: chat's workspace or project root (the agent sandbox's scope), turning approvals
-#: off for a chat or for every session, registering a push endpoint the remote then posts to, and
-#: restarting the remote's sessions.
+#: off for a chat or for every session, ending YOLO for every session, registering a
+#: push endpoint the remote then posts to, and restarting the remote's sessions.
 _RELAYED_WRITE_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
     {
         ("PUT", "/api/chat/slots/{slot}/environment"),
@@ -361,6 +364,7 @@ _RELAYED_WRITE_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/auto-mode"),
         ("POST", "/api/chat/slots/{slot}/approve-for-me"),
         ("POST", "/api/chat/mode"),
+        ("POST", "/api/chat/yolo-off"),
         ("POST", "/api/notifications/push/subscribe"),
         # Binding a chat to a Slack or other channel: the remote mirrors the chat
         # there until someone unlinks it, long after the capability lapsed.
@@ -492,3 +496,97 @@ def classify(router: Any, method: str, concrete_path: str) -> PaneRouteClass:
     if (route_method, canonical) in _ALLOW or (lookup_method, canonical) in _ALLOW:
         return PaneRouteClass.ALLOW
     return PaneRouteClass.DENY_OTHER
+
+
+# ── the listed credential routes, judged with no router ──
+
+
+#: Reads of the pane's own surface (each is in ``_ALLOW``) that hand back what no text
+#: pass can bound: the content of a file at a path the caller names, a stored channel
+#: credential's preview, an MCP server's stored env, header or argument values, and the
+#: config's env maps. A relayed pane is its owner's own view and keeps them. A caller
+#: that sends on an instance's owner session without being its owner
+#: (``ctx.pods.api``) may not read them: :func:`is_owner_only_read`.
+OWNER_ONLY_READS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/file-read"),
+        ("GET", "/api/file-raw"),
+        ("GET", "/api/file-stream"),
+        ("GET", "/api/file-sheet"),
+        ("GET", "/api/file-office-preview"),
+        ("GET", "/api/file-office-slide"),
+        ("GET", "/api/file-diff"),
+        ("GET", "/api/file-watch"),
+        ("GET", "/api/outbox/{filename}"),
+        ("GET", "/api/skills/{name}/-/file"),
+        ("GET", "/api/slack/config"),
+        ("GET", "/api/discord/config"),
+        ("GET", "/api/telegram/config"),
+        ("GET", "/api/webex/config"),
+        ("GET", "/api/wecom/config"),
+        ("GET", "/api/feishu/config"),
+        ("GET", "/api/cards/pending"),
+        ("GET", "/api/mcp-gateway/servers/launch"),
+        ("GET", "/api/mcp-gateway/status"),
+        ("GET", "/api/config/kirocrew"),
+    }
+)
+
+
+def _loose_pattern(canonical: str) -> re.Pattern[str]:
+    """*canonical* as a pattern that errs toward a match: each ``{token}`` matches any
+    run of characters, slashes included, and case is ignored."""
+    literals = re.split(r"\{[^{}]*\}", canonical)
+    body = ".+".join(re.escape(part) for part in literals)
+    return re.compile(rf"\A{body}\Z", re.IGNORECASE)
+
+
+def _loose_patterns(
+    routes: frozenset[tuple[str, str]],
+) -> tuple[tuple[str, re.Pattern[str]], ...]:
+    return tuple((method, _loose_pattern(canonical)) for method, canonical in sorted(routes))
+
+
+_LISTED_PATTERNS = _loose_patterns(_DENY_LISTED)
+_OWNER_ONLY_READ_PATTERNS = _loose_patterns(OWNER_ONLY_READS)
+
+
+def _path_forms(path: str) -> set[str]:
+    """The paths a server may route *path* as: as sent and percent-decoded once and
+    twice, each with backslashes read as slashes, repeated slashes merged and dot
+    segments resolved. Query and fragment are dropped."""
+    bare = path.split("#", 1)[0].split("?", 1)[0]
+    forms: set[str] = set()
+    for candidate in (bare, unquote(bare), unquote(unquote(bare))):
+        flat = "/" + candidate.replace("\\", "/")
+        forms.add("/" + posixpath.normpath(flat).lstrip("/"))
+    return forms
+
+
+def _may_reach(patterns: tuple[tuple[str, re.Pattern[str]], ...], method: str, path: str) -> bool:
+    verb = method.upper()
+    lookup = "GET" if verb == "HEAD" else verb
+    forms = _path_forms(path)
+    return any(
+        listed in (lookup, "*") and any(pattern.match(form) for form in forms)
+        for listed, pattern in patterns
+    )
+
+
+def is_credential_route(method: str, path: str) -> bool:
+    """Whether ``method path`` may reach a route listed in ``_DENY_LISTED``: one that
+    mints, returns or manages a credential, or defines a process that could mint one.
+
+    For a caller that sends a request on another instance's owner session without
+    holding that instance's router (``ctx.pods.api``), so the match errs toward yes
+    (:func:`_path_forms`, :func:`_loose_pattern`). ``HEAD`` is read as the ``GET`` it
+    mirrors. Only the listed set: the pane's chat-only write rule
+    (``_DENY_OWNER_WRITE``) and its default deny are the relay's own.
+    """
+    return _may_reach(_LISTED_PATTERNS, method, path)
+
+
+def is_owner_only_read(method: str, path: str) -> bool:
+    """Whether ``method path`` may reach a read in :data:`OWNER_ONLY_READS`, matched as
+    :func:`is_credential_route` matches, erring toward yes."""
+    return _may_reach(_OWNER_ONLY_READ_PATTERNS, method, path)

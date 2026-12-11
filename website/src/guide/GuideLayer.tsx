@@ -41,11 +41,12 @@ import { useGuide, useViewedSlot, type GuideView } from './GuideContext'
 import { guidePageLabel } from './guidePageLabel'
 import { finishedKeyFor } from './GuideOfferCard'
 import { isGuideLinkSlot } from './guideLinkHref'
+import { useGuideTitleVars } from './useGuideTitleVars'
 import { clearFrozenPicks, factVerdict, freezePick, isGuideTargetVisible, offStepRoute, pickMade, resolveGuideTarget, resolveStepTarget, useGuideStepTracker, type GuideRect } from './useGuideStepTracker'
 import { GUIDE_PREDICATE_TEXT_KEYS, GUIDE_PREDICATE_TICK_MS, GUIDE_SELECTION_TEXT_KEYS, isRuntimePredicate, selectedName, useUnmetPredicates } from './guidePredicates'
 import GuideMateNote from './GuideMateNote'
 import { openDialogsNow, watchConfirmDialog } from './guideConfirmWatch'
-import { accessibleName, findCandidates, findPick, searchByName, setFindPick, type FindQuery } from './findByName'
+import { accessibleName, contextOf, findCandidates, findPick, searchByName, setFindPick, type FindQuery } from './findByName'
 import { isCautionTarget } from './findTargetPolicy'
 import { GUIDE_KEEP_CLEAR_ATTR } from './trustRoot'
 import { useFindProbe } from './useFindProbe'
@@ -927,7 +928,10 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
   // A `ui.find` target is named as the page names it, not as it was asked for.
   const liveEl = rect && step.target.kind === 'find' ? resolveGuideTarget(step.target) : null
   const liveName = liveEl ? accessibleName(liveEl) : ''
-  const textVars = liveName ? { ...step.textVars, label: liveName } : step.textVars
+  // The row a `container` find landed in, named as the page names it; none read, the plain line.
+  const rowName = liveEl && step.textKey === 'components.guideLayer.step_ui_show_here_in' ? contextOf(liveEl) : ''
+  const textVars = { ...step.textVars, ...(liveName ? { label: liveName } : {}), ...(rowName ? { container: rowName } : {}) }
+  const lineKey = step.textKey === 'components.guideLayer.step_ui_show_here_in' && !rowName ? 'components.guideLayer.step_ui_show_here' : step.textKey
   // A greyed-out control (Forward with no page to go forward to) is pointed
   // at, but "press it" would ask for something it cannot do now.
   const greyedEl = rect && step.complete.kind === 'ack' ? (liveEl ?? resolveGuideTarget(step.target)) : null
@@ -942,14 +946,14 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
   const looking = !rect && !pointless && !waiting && !preselected
   // "X is highlighted" is said only once it is: while the control is still
   // being looked for, the status line below is the whole message.
-  const claimsHighlight = step.textKey === 'components.guideLayer.step_ui_show_here'
+  const claimsHighlight = step.textKey === 'components.guideLayer.step_ui_show_here' || step.textKey === 'components.guideLayer.step_ui_show_here_in'
   return (
     <>
       {factBlocked
         ? <FactBlocker step={step} verdict={verdict} />
         : looking && claimsHighlight ? null : (
           <p className="m-0" aria-live="polite" data-testid="guide-step-text">
-            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : t(step.textKey, textVars)}
+            {waiting ? t(waitingKey) : confirmKey ? t(confirmKey) : greyed ? t('components.guideLayer.step_target_disabled', { label: textVars?.label ?? '' }) : onlyItem ? t(ONLY_ONE_TEXT_KEYS[c.kind === 'select' ? c.entity : ''] ?? 'components.guideLayer.select_the_only_one', { name: onlyItem }) : t(lineKey, textVars)}
           </p>
         )}
       {namedItem && (
@@ -1081,6 +1085,7 @@ export default function GuideLayer() {
   const ctx = useGuide()
   const reduceMotion = !!useReducedMotion()
   const view = ctx?.view ?? null
+  const titleVars = useGuideTitleVars(view?.action)
   const tracking = !!view && view.ownedHere && !view.needsEnter && !view.leftStep && view.guide.status === 'active' && !!view.step
   // A missing target is watched for, not tracked: once the human is back on
   // the step's page and it shows again, the gateway resumes the same step.
@@ -1346,7 +1351,7 @@ export default function GuideLayer() {
       </>
     )
   } else if (view) {
-    const title = view.action ? t(view.action.titleKey, view.action.titleVars) : t('components.guideLayer.title_generic')
+    const title = view.action ? t(view.action.titleKey, titleVars) : t('components.guideLayer.title_generic')
     const g = view.guide
     if (!view.resolved.ok) {
       body = (

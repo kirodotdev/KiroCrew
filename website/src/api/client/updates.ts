@@ -89,10 +89,10 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
     disarmUpdate: () => post('/api/update', { when: 'cancel' }).then(j) as Promise<{ armed?: boolean }>,
     setAutoUpdate: (enabled: boolean) => post('/api/update/auto', { enabled }).then(j),
     /**
-     * Whether config.local.json pins `auto_update`, and whose entry it is (`overlay_source`
+     * Whether config.local.json pins `overnight_update`, and whose entry it is (`overlay_source`
      * `user` or `policy`, with the policy's `{label, detail}`), read without running a check.
      */
-    autoUpdatePin: () => fetch('/api/update/auto').then(j) as Promise<{ overlay_override?: unknown; overlay_source?: unknown; overlay_policy?: unknown }>,
+    autoUpdatePin: () => fetch('/api/update/auto').then(j) as Promise<{ overlay_override?: unknown; overlay_source?: unknown; overlay_policy?: unknown; overnight_update_applies?: unknown }>,
     /**
      * Move this install onto another release channel. Changes which feed the next
      * check compares against; it never installs anything, so the response is the

@@ -260,7 +260,7 @@ def test_the_info_plist_is_never_read(
             patch.setattr(os, "open", _guard(os.open))
             patch.setattr(builtins, "open", _guard(builtins.open))
             patch.setattr(io, "open", _guard(io.open))
-            assert sc.native_build_output(dd)
+            assert sc.rebuilt_output(dd)
             assert _sweep() == 0
     finally:
         if dd.exists():
@@ -349,5 +349,70 @@ def test_a_linked_info_plist_does_not_count(
         (clone / "DerivedData" / "A" / "info.plist").symlink_to(tmp_path / "real.plist")
     except (OSError, NotImplementedError):
         pytest.skip("file symlinks unavailable")
+
+    _kept_whole(path)
+
+
+# -- tool caches (agent_scratch_tool_caches) ------------------------------
+
+#: The cache-directory tagging convention's signature, which starts a valid tag.
+_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55"
+
+
+@pytest.mark.parametrize(
+    ("cache", "outputs"),
+    [
+        ("home/.npm/_cacache", ("content-v2/sha512/ab/cd", "index-v5/00/x")),
+        ("npm-cache/_cacache", ("index-v5/00/x",)),
+        ("home/.cache/node-compile-cache", ("v22/abc",)),
+        ("home/.kiro/cache/tool", ("ws1/store.db",)),
+    ],
+)
+def test_a_tool_cache_is_dropped(
+    scratch_root: Path, upstream: Path, cache: str, outputs: tuple[str, ...]
+) -> None:
+    path, clone = _dead_clone(upstream)
+    beside = str(Path(cache).parent / "notes.txt")
+    _write(clone, "src/main.txt", beside)
+    _write(clone / cache, *outputs)
+    if cache.endswith("/tool"):
+        _write(clone / cache, "CACHEDIR.TAG", text=_SIGNATURE + "\n# a tool cache\n")
+
+    assert _sweep() == 0
+    moved = _moved(path) / "clone"
+    assert not os.path.lexists(moved / cache)
+    assert (moved / "src" / "main.txt").read_text() == "x\n"
+    assert (moved / beside).read_text() == "x\n"
+
+
+def test_cache_names_without_their_shape_are_kept(scratch_root: Path, upstream: Path) -> None:
+    path, clone = _dead_clone(upstream)
+    # A _cacache with no npm store in it, and a tag that is a folder, not a file.
+    _write(clone, "_cacache/notes.txt", "tagged/CACHEDIR.TAG/x", "tagged/draft.txt")
+
+    _kept_whole(path)
+
+
+@pytest.mark.parametrize(
+    "text", ["", "x\n", _SIGNATURE[:-1], "signature: " + _SIGNATURE[len("Signature: ") :]]
+)
+def test_a_cachedir_tag_without_its_signature_does_not_count(
+    scratch_root: Path, upstream: Path, text: str
+) -> None:
+    path, clone = _dead_clone(upstream)
+    _write(clone, "work/draft.txt")
+    _write(clone, "work/CACHEDIR.TAG", text=text)
+
+    _kept_whole(path)
+
+
+def test_a_linked_cachedir_tag_does_not_count(
+    scratch_root: Path, upstream: Path, tmp_path: Path
+) -> None:
+    path, clone = _dead_clone(upstream)
+    _write(tmp_path / "elsewhere", "CACHEDIR.TAG", text=_SIGNATURE)
+    _write(clone, "work/draft.txt")
+    # A junction needs no privilege, so this runs on every Windows runner too.
+    make_dir_link(clone / "work" / "CACHEDIR.TAG", tmp_path / "elsewhere")
 
     _kept_whole(path)

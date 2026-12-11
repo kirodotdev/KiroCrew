@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from member_memory_helpers import declare_v2_store
+from named_cases_helpers import named_cases
 
 from kiro_crew import memory_edit, memory_stores, memory_v2
 from kiro_crew._sqlite_compat import sqlite3
@@ -422,12 +423,6 @@ def test_supersession_does_not_match_a_value_that_only_shares_a_prefix(text, exp
     assert memory_v2.superseded_value_is_asserted(text, "env.python", "3.11") is expected
 
 
-@pytest.mark.parametrize("text", ["पहले यह था। pref.color: red", "پہلے یہ تھا۔ pref.color: red"])
-def test_supersession_reads_the_clause_after_a_danda_or_an_urdu_full_stop(text):
-    # As in "An update was recorded. pref.color = red.", the assertion opens a clause.
-    assert memory_v2.superseded_value_is_asserted(text, "pref.color", "red") is True
-
-
 @pytest.mark.parametrize(
     "text",
     [
@@ -459,6 +454,12 @@ def test_supersession_reads_a_quoted_example_as_one_clause(text):
         "He said “wait. pref.color: red.",
         "「待って。pref.color: red。",
         "Stray ” closer. pref.color: red.",
+        # As in "An update was recorded. pref.color = red.", the assertion opens a clause.
+        *named_cases(
+            "test_supersession_reads_the_clause_after_a_danda_or_an_urdu_full_stop",
+            "text",
+            ["पहले यह था। pref.color: red", "پہلے یہ تھا۔ pref.color: red"],
+        ),
     ],
 )
 def test_supersession_outside_a_closed_quotation_splits_as_before(text):

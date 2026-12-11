@@ -409,7 +409,6 @@ async def _fetch_app_manifest(
         if content is None:
             return None
         data = loads_user_json(content)
-        # A manifest that is not a JSON object (``["x"]``, ``"str"``) is no manifest.
         return data if isinstance(data, dict) else None
     except (asyncio.TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         logger.debug(
@@ -640,6 +639,9 @@ _REGISTRY_ROW_KEYS: frozenset[str] = frozenset(
         # non-negative int on EVERY row (the allowlist is not the only exit:
         # a failed manifest fetch passes the row through unchanged).
         "stargazersCount",
+        # Publisher-baked last-update time (git-type catalog rows), display
+        # ordering only. ``_apply_trust_fields`` shape-checks it on every row.
+        "updatedAt",
         "_registry",
         "_index_author",
     }

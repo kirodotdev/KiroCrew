@@ -99,8 +99,9 @@ and never fetches one for it. The model card also needs the crew log on: with
 Every number on that card comes from the session's own crew log. `build_crew_main` in
 `kiro_crew.crew_main_contract` folds four renders -- `status`, `work`, `usage`,
 `approvals` -- into `CrewMainDerived`, every value a finished string. Absence is
-three-state in words: a missing key reads `not recorded`, a fold that could not be read
-reads `could not be read`. No value is a percentage, and every count states its
+three-state in words: a missing key reads `not recorded`, as does a credit total that no
+source reported (an unmetered provider writes no `credits`), and a fold that could not be
+read reads `could not be read`. No value is a percentage, and every count states its
 denominator where one exists.
 
 The model designs the card's layout but writes no number. It receives
@@ -1660,8 +1661,12 @@ The save then runs a page written as `view.html` once, offline
 `member_dashboard_fields.verify_package_page`) and returns the outcome as the reply's
 `verification` block: `passed`, `failed` with each error's message and its line and
 column in the agent's own `view.html`, `timed_out` when the run hit its limit, or
-`skipped` with the reason. **The page is not given the record.** The check runs before the
-page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
+`skipped` with the reason. A `subscribe` callback that throws counts as a script error
+too: the frame catches a callback's throw so the page's other callbacks still run, and
+hands it to a hook only the check installs before the page
+(`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
+`Error` with the line it was thrown on); the tab installs no hook.
+**The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
 lengths, nulls and absent fields, each value's type, a string's length and the kinds of its
@@ -1747,13 +1752,21 @@ in light and dark and preserve the intended design. A decorative surface can
 remain when it carries no text. A defined custom property is not an error.
 The host stylesheet retains its scheme-aware fallbacks. The colour checks read
 at most `MAX_THEME_RULES` (400) CSS rules and 16 selectors per rule, and a page
-past that bound is told the check stopped (`THEME_CUT_SHORT`).
+past that bound is told the check stopped (`THEME_CUT_SHORT`). Every check reads
+`theme.css` and each `<style>` element with its `/* ... */` comments replaced by
+white space, as a browser does: a `/*` inside a quoted string or an unquoted
+`url()` is text, and an unclosed comment ends with its own sheet.
 A type check (`font_warnings`, carried in `theme_warnings`) adds a soft line,
 worded as a pairing rule, when the page sets more than two distinct font
 families (a role variable and its generic families count as one: sans, serif
 or mono) or names a typeface instead of a role variable or a generic family;
 an `@font-face` that loads an inline `data:` font counts as the family it
-names. The frame's base styles carry three type role variables built only from
+names. A theme token counts as a family only when its name holds `font` and no
+other font property as a word of the name (size, weight, style, spacing and the
+like); a value that opens as a number or a numeric function, or carries a size,
+is read as the `font` shorthand, whose families follow the size (a length or a
+numeric function), so a `--font-size-lg: 1.25rem` type scale is not read as a
+typeface. The frame's base styles carry three type role variables built only from
 CSS generic families, never a named typeface: `--font-sans: system-ui,
 sans-serif` (the body default), `--font-serif: ui-serif, serif` and
 `--font-mono: ui-monospace, monospace`.
@@ -1928,7 +1941,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   text and one resolved `color`, so any JSON Canvas reader (Obsidian) opens the
   board. What JSON Canvas has no field for rides along as added fields: `shape`,
   `swatch` (the named colour), `hex`, `fill`, `weight`, `border`, `borderColor`,
-  `borderHex`, `shadow`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `locked`
+  `borderHex`, `shadow`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `valign` (only `"top"`, on rectangles, ellipses and diamonds), `locked`
   on nodes, and `swatch`, `line`, `dashed`, `route` on edges. Array order is
   stacking order, back to front. `shadow` is a boolean on shapes and stickies only:
   unset (a board saved before the option) keeps the drop shadow, `false` is off

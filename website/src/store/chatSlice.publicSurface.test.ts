@@ -227,7 +227,8 @@ describe('persisted activity-panel keys', () => {
 })
 
 describe('selector identity', () => {
-  const root = (chat: ReturnType<typeof reducer>): RootState => ({ chat, dashboard: { slots: [] } } as unknown as RootState)
+  const dashboard = { slots: [] }
+  const root = (chat: ReturnType<typeof reducer>): RootState => ({ chat, dashboard } as unknown as RootState)
 
   it('empty per-slot reads return one shared reference', () => {
     const state = root(reducer(undefined, { type: '@@INIT' }))

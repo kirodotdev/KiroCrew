@@ -47,7 +47,7 @@ from kiro_crew.crew_log.schema import (
     require_kind,
     serialize,
 )
-from kiro_crew.crew_log.store_cuts import _seed_cuts, read_cuts
+from kiro_crew.crew_log.store_cuts import _adopt_cuts, _seed_cuts, read_cuts
 from kiro_crew.crew_log.store_paths import (
     _lock_path,
     _mkdir_private,
@@ -122,6 +122,9 @@ class CrewLog:
         # this handle (a test boundary, a cache eviction) cannot wait for a GC
         # pass it does not control. See :meth:`_adopt_lease`.
         "_lease_finalizer",
+        # Whether this handle already gave a unit with no cut counter one. See
+        # :meth:`_adopt_cuts_once`.
+        "_cuts_adopted",
         # Weak-referenceable so this handle being dropped is what releases its
         # write ownership. See :meth:`_claim`.
         "__weakref__",
@@ -146,6 +149,7 @@ class CrewLog:
         self._needs_newline = needs_newline
         self._lease_key: str | None = None
         self._lease_finalizer: "weakref.finalize | None" = None
+        self._cuts_adopted = False
         if lease_key is not None:
             # A reference already taken on this handle's behalf -- the repair an
             # ``open`` ran before the instance existed. Adopting it here is what
@@ -583,6 +587,7 @@ class CrewLog:
                 )
             if tail.torn_offset is not None:
                 _truncate(self._path, tail.torn_offset)
+            self._adopt_cuts_once()
             if thread is not None and (
                 thread > tail.last_seq or not _anchor_exists(self._path, thread, tail)
             ):
@@ -675,6 +680,7 @@ class CrewLog:
             if tail.torn_offset is not None:
                 _truncate(self._path, tail.torn_offset)
                 tail = _scan_tail(self._path)
+            self._adopt_cuts_once()
             members = items
             if cite is not None:
                 # The seqs the cited entries are about to get, from the allocation
@@ -747,6 +753,18 @@ class CrewLog:
         existed then, which is exactly the staleness this is here to detect.
         """
         return read_cuts(self._path.parent)
+
+    def _adopt_cuts_once(self) -> None:
+        """Give this unit a cut counter if it has none, once per handle, under the lock.
+
+        See :func:`~kiro_crew.crew_log.store_cuts._adopt_cuts`. Once per handle, so an
+        append costs at most one small extra read over the handle's life. A counter a
+        later cut retires is adopted again by the next handle that appends.
+        """
+        if self._cuts_adopted:
+            return
+        self._cuts_adopted = True
+        _adopt_cuts(self._path.parent)
 
     def raw_prefix_digest(self, records: int) -> tuple[str, int]:
         """SHA-256 of the first *records* raw entry records, and count hashed.

@@ -233,7 +233,11 @@ the disc, in build coordinates. "View in Memories" for a box selection sends
 them to the list (`POST /api/memory/records`, the list's parameters in a JSON
 body: `box` with the same list and `box_layout`, the layout the count was made
 on). The list resolves it against that layout, so a selection of any size
-reaches the list without sending its ids.
+reaches the list without sending its ids. A clicked memory's Select all is the
+one selection that names its memories: the opened memory and every memory it
+links to, sent by record (`items` to a copy, `ref` to the list); a set past
+500 (`MAX_EXPLICIT_ROWS`, `_MAX_REFS`) gets no button, where a made-up store of
+22,841 memories had at most 69 links on one memory and 19 at p99.
 
 Search reuses the Memories list's own matcher, so the graph and the list find
 the same rows; the graph lights the matches that are in the picture it shows. The node weight is recall's weight, computed by recall's own scoring
@@ -516,4 +520,7 @@ decisions were made while building it, in
     neighbouring topics;
   - in the middle levels, links inside a topic only; close up, also a short
     link to a neighbouring topic, never a long one across the map.
+  - a clicked memory's own lines grow out of it to the memories they join, all
+    at once, on the curve and time the phone's sidebar opens with (owner
+    decision 2026-12-11); with reduced motion they are there at once.
 - **Later, in their own changes:** group-by, colour-by and density contours.

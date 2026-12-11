@@ -17,6 +17,7 @@
  */
 import type { ChatMessage } from '../types'
 import { isRetryNotice } from '../lib/retryNotice'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 const erroredTurns = new Set<string>()
 
@@ -40,3 +41,4 @@ export function takeTurnErrored(slotKey: string): boolean {
 export function _resetTurnErrorsForTest(): void {
   erroredTurns.clear()
 }
+registerModuleStateReset(_resetTurnErrorsForTest)

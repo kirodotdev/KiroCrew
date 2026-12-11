@@ -72,6 +72,40 @@ async def test_a_failed_run_does_not_undo_a_resume_issued_during_it(tmp_path) ->
 
 
 @pytest.mark.asyncio
+async def test_a_failed_run_does_not_put_its_alert_anchor_back_over_a_resume(tmp_path) -> None:
+    async def resumed_then_alerted(j: CronJob) -> None:
+        await asyncio.to_thread(_resume_from_another_process, tmp_path, j.id)
+        # The failure alert of the old streak moves the run copy's anchor.
+        j.last_failure_hash, j.last_failure_at = "old-streak", 1.0
+        await _failing_run(j)
+
+    svc = CronService(base_dir=tmp_path, on_job=resumed_then_alerted)
+    job = _job_with_failures(svc, _AUTO_PAUSE_THRESHOLD)
+
+    assert await _manual_run(svc, job.id) is True
+
+    stored = _stored(tmp_path, job.id)
+    assert (stored.auto_paused, stored.enabled) == (False, True)
+    assert (stored.last_failure_hash, stored.last_failure_at) == ("", 0.0)
+
+
+def test_a_resume_clears_the_failure_alert_anchor(tmp_path) -> None:
+    svc = CronService(base_dir=tmp_path)
+    job = svc.add_job(name="flaky", message="boom", every_secs=3600)
+    for _ in range(_AUTO_PAUSE_THRESHOLD):
+        job.record_failure()
+    job.last_failure_hash, job.last_failure_at = "alerted", 1.0
+    svc._merge_job_result(job)
+    assert _stored(tmp_path, job.id).last_failure_hash == "alerted"
+
+    _resume_from_another_process(tmp_path, job.id)
+
+    stored = _stored(tmp_path, job.id)
+    assert stored.consecutive_failures == 0
+    assert (stored.last_failure_hash, stored.last_failure_at) == ("", 0.0)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_run_without_a_resume_keeps_the_job_paused(tmp_path) -> None:
     svc = CronService(base_dir=tmp_path, on_job=_failing_run)
     job = _job_with_failures(svc, _AUTO_PAUSE_THRESHOLD)

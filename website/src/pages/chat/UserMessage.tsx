@@ -44,6 +44,7 @@ import { revealComposer } from './composerFocus'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../hooks/useSteerRetract'
 import { useChatSetting } from '../../hooks/useChatSetting'
 import { useSteerLabelKey } from '../../hooks/useSteerWaitingLabel'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 // Steer bubbles play a one-shot entrance (slide-in + ring pulse) when they land.
 // The chat transcript is virtualized, so a row can remount when scrolled away and
 // back; without this guard the entrance would replay every time. Module-level set
@@ -52,6 +53,12 @@ const animatedSteers = new Set<string>()
 // The same guard for the flash a requeued steer's own row plays when it lands
 // (`meta.landedFromSteer`): each such row flashes at most once per app session.
 const landedSteerFlashes = new Set<string>()
+/** Test seam: no steer has played its entrance or flash yet, as at load. */
+function __resetSteerAnimationsForTests(): void {
+  animatedSteers.clear()
+  landedSteerFlashes.clear()
+}
+registerModuleStateReset(__resetSteerAnimationsForTests)
 // The flash's length, `--animate-steer-landed` in `tailwind-theme.css`.
 const LANDED_FLASH_MS = 1200
 

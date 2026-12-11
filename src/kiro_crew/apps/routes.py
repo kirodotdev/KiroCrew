@@ -109,6 +109,8 @@ from kiro_crew.apps.official_category_order import forget_cache as forget_catego
 from kiro_crew.apps.official_category_order import load_category_order
 from kiro_crew.apps.official_editorial import forget_cache as forget_editorial_cache
 from kiro_crew.apps.official_editorial import load_sections
+from kiro_crew.apps.official_usage_scores import forget_cache as forget_usage_scores_cache
+from kiro_crew.apps.official_usage_scores import load_usage_scores
 from kiro_crew.apps.proxy_auth import (
     PRINCIPAL_AGENT_TOOL,
     PRINCIPAL_APP_TOKEN,
@@ -468,10 +470,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_min_version,
         _client_install_manifest,
         _deregister_app_off_loop,
+        _get_app_or_refuse,
         _note_on_enable_failed_after_update,
         _note_on_enable_failed_after_update_to,
         _prune_dropped_resources,
         _read_app_record,
+        _record_damaged_error,
+        _record_damaged_refusal,
         _redact_warning,
         _refuse_while_startup_hook_runs,
         _register_app_off_loop,

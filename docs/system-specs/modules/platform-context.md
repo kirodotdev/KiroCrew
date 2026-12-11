@@ -55,7 +55,7 @@ omit the policy.
 | `publish` | adapter | `DefaultPublishRegistry` (registers the personal cloud drive under `PERSONAL_DRIVE_PROVIDER`; leaves the unnamed default unregistered) | registers enterprise artifact/publish providers |
 | `agent_runtime` | adapter | `DefaultAgentRuntime` (`run_first_run_setup`, `works_in_place`, `worker_worktree_subpath`, `prepare_worktree` and `release_worktree` wired; `managed_mcp_servers` **RESERVED**) | extra one-time first-run provisioning; repositories a Bot's worker works in place; a per-worker worktree layout and its setup and tidy-up |
 | `agent_executable` | adapter | `DefaultAgentExecutableResolver` (identity) | resolves an edition-managed launcher to its direct executable before core sandboxing |
-| `gateway_lifecycle` | adapter | `DefaultGatewayLifecycleProvider` (`restart_launcher()` → `None`) | stable absolute launcher for package-manager-owned gateway installs |
+| `gateway_lifecycle` | adapter | `DefaultGatewayLifecycleProvider` (`restart_launcher()` → `None`; `overnight_target()` and `overnight_busy()` → `""`; `overnight_supported()` → False) | stable absolute launcher for package-manager-owned gateway installs; the version its launcher reaches and the outside work the overnight update waits on (see "Gateway restart launcher") |
 | `sandbox` | settings | `DefaultSandboxPolicy` (`_STRICT_DIRS`/`_CC_DIRS`) | additional edition-specific credential dirs |
 | `credentials` | adapter | `DefaultCredentialPolicy` (the core credential redaction, `security.redact`; `exempt_exact_hosts()` and `token_param_exempt_url_prefixes()` → `frozenset()`) | internal token regexes + trusted-tenant exempt hosts |
 | `security` | **concrete** | `PolicyAuthority()` (baseline only) | `PolicyAuthority(overlay=…)` ADD-only |
@@ -695,7 +695,7 @@ While closed (a login lost or expired while running), the gate middleware (inser
 
 #### Sign-in-only app (RFC D5)
 
-A `gateway` start whose `boot_platform` failed only because nobody is signed in does not exit at once (`cli._serve_sign_in_first`, `kiro_crew/lts_signin_gateway.py`). It applies only when the failure's recorded cause is `CAUSE_NO_SIGN_IN` and `signed_in()` (the resolver's `select`, where only "no sign-in" reads as signed out) still finds none. A lapsed, unreadable or profile-less sign-in, any other composition failure, `--test-mode`, `--json-ready` or `--headless`, a process inside a Crew agent sandbox, and a gateway the desktop app spawned (`KIROCREW_DESKTOP_GATEWAY`, set by `website/electron/gateway-supervisor.js`, whose window cannot mint a token from this app yet) all exit as before. The app is a separate aiohttp application bound to `127.0.0.1` only. It composes no platform and starts no agent, cron, channel or session. Its routes are an allow-list (`ALLOWED_ROUTES` and the `/assets/` and `/fonts/` prefixes): the SPA shell and its static files, `/api/theme/boot`, `/api/health` and `/api/live`, a synthetic `GET /api/kiro-prerequisite` carrying `lts_sign_in_only: true`, and Crew's own sign-in `GET /api/kas-login` and `POST /api/kas-login/{device,poll,cancel}`. The outermost middleware answers 404 to anything else, WebSocket upgrades included. The dashboard's deny-audit, Host, CSRF and token middlewares follow, and the sign-in handlers keep their owner check. `POST /api/kas-login/device` accepts only `provider: "idc"` (400 `organisation_sign_in_required` otherwise), since a personal account has no organisation profile; the browser-redirect flow and sign-out are not served. The gateway prints a `http://127.0.0.1:<port>?token=` link and opens it unless `--no-open` or `dashboard.auto_open_browser` is off, or the shell is a headless remote one (SSH or Session Manager, `dashboard.urls.is_remote_session`; no `DISPLAY` or `WAYLAND_DISPLAY`; not macOS), which the opener thread (`_open_browser`) checks after the app listens. A link is accepted only within `LINK_WINDOW_SECS` (5 minutes), so while nobody has signed in the app prints a fresh link 30 s before the last one stops working (it does not open the browser again). `KiroPrerequisiteGate` renders `KasLoginGate organisationOnly` (Company SSO alone, already open). Once `signed_in()` sees a sign-in, the synthetic status carries `lts_signed_in_restart: true` and the page shows "Signed in. Start Kiro Crew again."; the app waits up to 15 s for that read, stops and closes its socket. A sign-in the next start could not use (lapsed, no profile, unreadable; `lts_sign_in.resolve`) exits with its own cause instead; otherwise it prints the same line with the start command and exits 0. The sign-in link carries the `boot` claim, so its session dies with the process and no other session is revoked. The app holds the data home's `GatewayLock` while it serves. No gateway starts in that process, so no listening socket is handed from the sign-in app to a gateway: the next start loads the rules with the new sign-in on the normal path. Tests: `test/test_lts_signin_gateway.py` walks every dashboard and MCP route and asserts each one off the allow-list answers 403 or 404, with and without the owner token.
+A `gateway` start with nobody signed in, or with a sign-in that has lapsed (expired and cannot be renewed), does not exit at once (`cli._serve_sign_in_first`, `kiro_crew/lts_signin_gateway.py`). It applies when `boot_platform` failed with recorded cause `CAUSE_NO_SIGN_IN` or `CAUSE_SIGN_IN_UNUSABLE`, or when `boot_platform` passed (rules from the cache) and `require_kiro_login` refused before the bind: it raises `lts_boot.SignInRefused` (still `SystemExit(1)`), and `cli._sign_in_after_refusal` opens the screen once the gateway has unwound and released its lock, so a start that is signed in pays no extra read; in both cases only while `signed_in()` (the resolver's `select`: "no sign-in", or a selection whose `problem` is set, reads as signed out) finds no usable sign-in. A sign-in that can still renew counts as signed in, so a refresh that failed for another reason (the network) exits as before. An unreadable, profile-less or two-account sign-in, any other composition failure, `--test-mode`, `--json-ready` or `--headless`, and a process inside a Crew agent sandbox all exit as before. The app is a separate aiohttp application bound to `127.0.0.1`; for a gateway the desktop app spawned (`KIROCREW_DESKTOP_GATEWAY`, set by `website/electron/gateway-supervisor.js`) it also binds `::1` when it can, publishes one in-memory secret as `run/gateway-<port>-<address>.secret` for each address held (withdrawn when it stops), and serves `GET /api/token/local` (loopback, that secret and the host-process check; 503 off the desktop app), so the window mints its token as it does for the dashboard. Every token that route mints carries the `boot` claim (`boot_id.BOOT_BOUND_LOCAL_MINTS_KEY`). The second listener, the sidecars and their Windows guards are the dashboard's own `listener_claims` functions run on a state of the sign-in app's own (`_start_secondary_loopback_site`, `_note_listener_sidecar`, `_republish_listener_sidecar`, `_arm_listener_guard`, `_arm_secondary_listener_guard`, `_withdraw_listener_sidecar`), with each guard armed right after its listener starts and before any sidecar write (a closed primary stops the sign-in screen with its refusal; a closed second listener is dropped and gets no sidecar, so the window falls back to the link), and each claim reconciled with `_reconcile_listener_publication` once written, so a lost listener behaves as it does in the dashboard; a listener-lost exit the guards request is read off `shutdown_event` in the sign-in wait and ends the process with `LISTENER_LOST_EXIT_CODE`. When both families are published the desktop gateway prints no link and opens no browser; when they are not (no `::1` here, or a file not written), the window cannot mint, so it prints and renews the link as a browser start does and opens the browser though the desktop app passes `--no-open`; after a usable sign-in the status carries `lts_restarting: true` instead of `lts_start_command`, the page shows its spinner, and the process exits `SIGNED_IN_RESTART_EXIT_CODE` (79), on which the supervisor respawns the gateway and reconnects the main window (`continueAfterSignIn`). It composes no platform and starts no agent, cron, channel or session. Its routes are an allow-list (`ALLOWED_ROUTES` and the `/assets/` and `/fonts/` prefixes): the SPA shell and its static files, `/api/theme/boot`, `/api/health` and `/api/live`, a synthetic `GET /api/kiro-prerequisite` carrying `lts_sign_in_only: true`, `GET /api/token/local`, and Crew's own sign-in `GET /api/kas-login` and `POST /api/kas-login/{device,poll,cancel}`. The outermost middleware answers 404 to anything else, WebSocket upgrades included. The dashboard's deny-audit, Host, CSRF and token middlewares follow, and the sign-in handlers keep their owner check. `POST /api/kas-login/device` accepts only `provider: "idc"` (400 `organisation_sign_in_required` otherwise), since a personal account has no organisation profile; the browser-redirect flow and sign-out are not served. The gateway prints a `http://127.0.0.1:<port>?token=` link and opens it unless `--no-open` or `dashboard.auto_open_browser` is off, or the shell is a headless remote one (SSH or Session Manager, `dashboard.urls.is_remote_session`; no `DISPLAY` or `WAYLAND_DISPLAY`; not macOS), which the opener thread (`_open_browser`) checks after the app listens. A link is accepted only within `LINK_WINDOW_SECS` (5 minutes), so while nobody has signed in the app prints a fresh link 30 s before the last one stops working (it does not open the browser again). `KiroPrerequisiteGate` renders `KasLoginGate organisationOnly` (Company SSO alone, already open). A lapsed sign-in is still stored, so `GET /api/kas-login` reads it as signed in; the synthetic status therefore carries `lts_sign_in_lapsed` (read once when the app starts), and the page passes `startInReauth` so the form opens over it. Once `signed_in()` sees a sign-in, the synthetic status carries `lts_signed_in_restart: true` and the page shows "Signed in. Start Kiro Crew again."; the app waits up to 15 s for that read, stops and closes its socket. A sign-in the next start could not use (lapsed, no profile, unreadable; `lts_sign_in.resolve`) exits with its own cause instead; otherwise it prints the same line with the start command and exits 0. The sign-in link carries the `boot` claim, so its session dies with the process and no other session is revoked. The app holds the data home's `GatewayLock` while it serves. No gateway starts in that process, so no listening socket is handed from the sign-in app to a gateway: the next start loads the rules with the new sign-in on the normal path. Tests: `test/test_lts_signin_gateway.py` walks every dashboard and MCP route and asserts each one off the allow-list answers 403 or 404, with and without the owner token.
 
 #### Organisation-only sign-in in the running app
 
@@ -753,6 +753,30 @@ an updater must keep the stable launcher usable through handoff. The core does
 not retry a failed explicit launcher with the old Python bundle. When it is the
 *interpreter* an update retires, the guard below is what keeps the gateway
 serving.
+
+### The overnight update's two questions
+
+`GatewayLifecycleProvider` carries two v1 methods the overnight update
+(`kiro_crew.update_overnight`, [slack-gateway](slack-gateway.md)) asks off the
+event loop, through `safe_context_call` (an older companion without them, or one
+that raises, answers `""`; `PlatformCompositionError` propagates):
+
+- `overnight_target() -> str`: a version a restart now would bring in through
+  this edition's `restart_launcher()`, or `""` to leave it to the core (a staged
+  managed-venv build). It never installs anything, and answers a version only
+  when the launcher really starts it: the cycle restarts for it, once a night.
+- `overnight_supported() -> bool`: True when this edition's restart path can
+  bring an update in overnight on this install. `update_overnight.applies()`
+  reads it for `overnight_update_applies` on `GET /api/update/auto` and
+  `GET /api/update/check`, so Settings > About keeps the Update overnight switch
+  usable where the core's own effect only notifies (a policy provider). Cheap,
+  installs nothing; an error or an older companion answers False.
+- `overnight_busy() -> str`: a reason, while work the core census cannot see
+  runs (a terminal chat outside the gateway, say). It only keeps the cycle's
+  60-second grace going; the restart runs when the grace ends.
+
+Defaults `""` for the strings and False for `overnight_supported`, so a
+standalone process behaves as before the seam.
 
 ### The pruned-interpreter guard
 
@@ -1464,7 +1488,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `<Bot worktrees>/workers/<worker>/<names...>` on
   `<prefix><slug>/<worker>/<repo>`, removed when its session is closed
   (crew-mode.md). Any other answer is `None` with a warning; read through
-  `safe_context_call` like `works_in_place`.
+  `safe_context_call` like `works_in_place`. `spawn_run`'s `isolate: "worktree"`
+  (`make_run_worktree`) asks it too and refuses a repository it gives a layout
+  for, since the run's folder beside the checkout has none (subagent.md).
 - `AgentRuntime.prepare_worktree(repo: str, path: str) -> None`: called by
   `crewmate_worktree.ensure` once, right after a `git worktree add` it made
   succeeds, in either layout. A raise undoes the add (folder, registration, and
@@ -1931,8 +1957,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   agent `navigate`/`tabs` and which re-pulls only when `fingerprint()` or the
   resolved `browser.credentials` settings changed, or the earliest `expires` the
   provider gave for a cookie the gateway set has passed. `BrowserCredentialTarget` is
-  `{kind, headless, reason}` with `kind` always `kiro_chromium` and `reason`
-  `start|source_changed`. OPT-IN: `browser.credentials.enabled` (unset takes
+  `{kind, headless, reason, start_url}` with `kind` always `kiro_chromium`, `reason`
+  `start|source_changed` and `start_url` empty (`start_url` is a v1 addition with an
+  empty default; no `CONTRACT_VERSION` bump). OPT-IN: `browser.credentials.enabled` (unset takes
   `default_settings()`, else off) and a cookie's domain must be in BOTH `domains()`
   and `browser.credentials.domains`. Cookies are CDP `Network.CookieParam` dicts,
   always set as session cookies (`expires` is never passed to Chromium: it drops an
@@ -1961,7 +1988,8 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   relay's own session of each agent tab. `sign_in_hosts()` answers from memory;
   `sign_in_for_origin` runs in a worker thread bounded at 15 s, `target.reason`
   `navigate`, `renew` or `page_request` (an empty sign-in URL for a page's own
-  request: start at the origin). It assists and never blocks: a bounce it signs is
+  request: start at the origin, at `target.start_url` when it is set, the page of
+  it the request was redirected from). It assists and never blocks: a bounce it signs is
   opened again, and any other answer lets the bounce go on to the sign-in host, so
   the browser signs in with its own seeded session.
   Its *origin* is not checked against `domains()` or `browser.credentials.domains`,
@@ -2043,13 +2071,13 @@ representative rather than exhaustive.
   identifier that changes per launch never enters the record. The public core
   registers none.
 - `config.overlay_owners.register_overlay_owner(key_path, owner)`: claims a
-  `config.local.json` key the edition enforces, such as an `auto_update` value it
+  `config.local.json` key the edition enforces, such as an `overnight_update` value it
   writes back on every boot. When the overlay sets the key, `overlay_pin(*key_path)`
   asks the owner with the value it holds; a mapping with a non-empty `label` (and an
   optional `detail`) makes the pin `overlay_source: "policy"` with that
   `overlay_policy`, and `None` leaves it the person's own (`"user"`). A surface that
   reports the pin then names the policy instead of advising a removal the edition
-  undoes ([cli](cli.md), the `auto_update` paragraph). An owner changes only what a
+  undoes ([cli](cli.md), the `overnight_update` paragraph). An owner changes only what a
   surface says, never the overlay or the merged value; one that raises or answers
   without a usable label counts as no policy, and label and detail are cut to 120
   and 400 characters. Asked off the event loop on each pin read, so it may read a

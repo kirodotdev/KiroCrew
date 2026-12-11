@@ -12,6 +12,7 @@
  * - `SecurityPanelRedaction.tsx`: Redaction
  * - `SecurityPanelBodyFields.tsx`: Message body fields
  * - `SecurityPanelSafetySwitches.tsx`: Safety switches
+ * - `SecurityPanelBrowser.tsx`: Browser
  * - `SecurityPanelLayers.tsx`: Defense-in-depth architecture
  * - `SecurityPanelGovernance.tsx`: Governance policy
  * Callers import from this file; an owner never imports it.
@@ -20,7 +21,7 @@ import React, { Suspense, lazy, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ShieldCheck, EyeOff, Terminal, Layers, ExternalLink, Gavel, Gauge, Boxes, BookOpen,
-  Network, GitBranch, Mail, ShieldAlert, KeyRound,
+  Network, GitBranch, Mail, ShieldAlert, KeyRound, Globe,
 } from 'lucide-react'
 import { useAppSelector } from '../../store'
 import { SettingsSubNav } from '../../components/SettingsSubNav'
@@ -37,6 +38,7 @@ import { ThirdPartyAppsCard, TrustedRegistriesCard } from './SecurityPanelTrust'
 import { RedactionSection } from './SecurityPanelRedaction'
 import { BodyFieldsSection } from './SecurityPanelBodyFields'
 import { SafetySwitchesSection } from './SecurityPanelSafetySwitches'
+import { BrowserSecuritySection } from './SecurityPanelBrowser'
 import { FEATURES, LayersSection } from './SecurityPanelLayers'
 import { GovernancePolicyViewer } from './SecurityPanelGovernance'
 import { ConfigPendingCards } from './SecurityPanelConfigPending'
@@ -82,7 +84,7 @@ function DocsSection() {
  * The rail states which is which before any row is read, and the two large
  * tables (137 rules, ~20 governed scopes) get a pane instead of a fold.
  */
-type SecuritySectionKey = 'posture' | 'approval' | 'rules' | 'tailnet' | 'apps' | 'registries' | 'redaction' | 'bodyFields' | 'safety' | 'ssh_agent' | 'layers' | 'governance' | 'docs'
+type SecuritySectionKey = 'posture' | 'approval' | 'rules' | 'tailnet' | 'apps' | 'registries' | 'redaction' | 'bodyFields' | 'safety' | 'browser' | 'ssh_agent' | 'layers' | 'governance' | 'docs'
 type SecuritySectionGroup = 'status' | 'yours' | 'enforced' | 'reference'
 
 interface SecuritySectionDef {
@@ -120,6 +122,7 @@ export const SECTION_LABEL_KEY: Record<SecuritySectionKey, string> = {
   redaction: 'pages.settings.securityPanel.redaction_section',
   bodyFields: 'pages.settings.securityPanel.bodyFields.section_title',
   safety: 'pages.settings.securityPanel.safetySwitches.section_title',
+  browser: 'pages.settings.securityPanel.browserSection.section_title',
   ssh_agent: 'pages.settings.securityPanel.ssh_agent_section',
   layers: 'pages.settings.securityPanel.defense_in_depth_architecture',
   governance: 'pages.settings.securityPanel.governance_policy',
@@ -146,6 +149,7 @@ const SECURITY_SECTIONS: readonly SecuritySectionDef[] = [
   { key: 'redaction', icon: <EyeOff size={15} />, group: 'yours' },
   { key: 'bodyFields', icon: <Mail size={15} />, group: 'yours' },
   { key: 'safety', icon: <ShieldAlert size={15} />, group: 'yours' },
+  { key: 'browser', icon: <Globe size={15} />, group: 'yours' },
   { key: 'ssh_agent', icon: <KeyRound size={15} />, group: 'yours' },
   { key: 'layers', icon: <Layers size={15} />, group: 'enforced' },
   { key: 'governance', icon: <Gavel size={15} />, group: 'enforced' },
@@ -333,6 +337,7 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
             {key === 'redaction' && <RedactionSection />}
             {key === 'bodyFields' && <BodyFieldsSection />}
             {key === 'safety' && <SafetySwitchesSection />}
+            {key === 'browser' && <BrowserSecuritySection />}
             {key === 'ssh_agent' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.ssh_agent_section')}>
                 <Suspense fallback={<div className="h-24" aria-hidden />}>

@@ -112,6 +112,12 @@ READERS: dict[str, Reader] = {
         "recall query, and the skill triggers, which pre-load the skills the turn's ask "
         "names: a launch's text is its ask, and a skill asks the person for nothing",
     ),
+    "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_turn_reply_language": Reader(
+        {"SOURCE_USER": 1, "user_typed_message": 1},
+        2,
+        "judges the chat's reply language under Auto from the person's own words; a "
+        "turn marked injected is not judged",
+    ),
     "src/kiro_crew/dashboard/chat_turn/prompt_assembly.py::_context_but_typed_words": Reader(
         {"SOURCE_USER": 2},
         0,

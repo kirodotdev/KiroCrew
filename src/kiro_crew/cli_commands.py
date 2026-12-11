@@ -1060,6 +1060,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.cli_commands_security import (  # noqa: F401
         _TIME_SELECTOR_RE,
         _TIME_SELECTOR_UNITS,
+        _control_text,
         _explain_batch,
         _explain_record,
         _policy,

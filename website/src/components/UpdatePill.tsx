@@ -11,6 +11,7 @@ import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { useGuardedLeave } from './NavigationLeaveGuard'
 import HoverTip from './HoverTip'
+import { containerImageUpdateDue } from '../utils/releaseVersion'
 
 /**
  * Top-bar update pill: the persistent, passive home for update state.
@@ -18,7 +19,7 @@ import HoverTip from './HoverTip'
  * Absent while there is nothing to say — it renders only when an update
  * exists (the same combined desktop-or-gateway fact the nav dot uses), so its
  * mere presence is the signal, the way a browser's update pill works. It then
- * carries the lifecycle so the modal does not have to stay open for it:
+ * carries the lifecycle:
  * "Update" while one is available, live percent while the desktop build
  * downloads, "Restart to update" once it is staged.
  *
@@ -83,6 +84,7 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   const installing = useAppSelector(selectUpdateInstalling)
   const updateAvailable = useAppSelector(
     s => s.dashboard.status?.update_available === true || s.dashboard.desktopUpdateAvailable
+      || containerImageUpdateDue(s.dashboard.status)
   ) || restartReady || armed
   const { data: desktop } = useQuery<UpdateState | null>({
     queryKey: ['update-state'],

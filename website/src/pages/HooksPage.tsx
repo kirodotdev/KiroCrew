@@ -1006,10 +1006,12 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                   {filtered.length === 0 ? (
                     <tr><td colSpan={10} className="text-muted italic px-2.5 py-3.5 text-sm">{i18nT('pages.hooksPage.no_matching_hooks')}</td></tr>
                   ) : sortedHooks.map((h, i) => (
+                    // Named by the hook: every row has the same switch and menu, and the
+                    // name is what tells the rows apart for a guide or a screen reader.
                     <Fragment key={h.id}>
-                    <tr className="group/hookrow hover:bg-bg-hover transition-colors">
+                    <tr className="group/hookrow hover:bg-bg-hover transition-colors" aria-labelledby={`hook-name-${h.id}`}>
                       <td className={rowCell(runs(h))}>{toggleFor(h)}</td>
-                      <td className={rowCell(runs(h), 'text-sm font-medium text-text')}>{h.name}</td>
+                      <td className={rowCell(runs(h), 'text-sm font-medium text-text')} id={`hook-name-${h.id}`}>{h.name}</td>
                       {/* The gloss STACKS under the pill rather than sitting beside it.
                           This table is auto-layout inside an overflow-x scroller whose
                           ACTIONS column is `sticky right-0`, so a cell's min-content is

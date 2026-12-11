@@ -396,7 +396,6 @@ def _mask_code_spans(text: str, iter_fence_spans) -> str:
     return "".join(_MASKED if m != o and m == " " else m for m, o in zip(masked, text, strict=True))
 
 
-#: One line of text, newline excluded.
 _LINE_RE = re.compile(r"[^\n]+")
 
 

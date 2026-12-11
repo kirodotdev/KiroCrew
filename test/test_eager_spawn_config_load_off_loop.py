@@ -44,6 +44,7 @@ def eager(monkeypatch):
     monkeypatch.setattr(chat_runner, "_require_session_memory_assignment", lambda *args: None)
     monkeypatch.setattr(chat_runner, "record_agent_selection", lambda *args, **kwargs: None)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_pressure_hold_blocks_prewarm", lambda state: False)
     monkeypatch.setattr(chat_runner, "_admit_prefetch", AsyncMock(return_value=True))
     monkeypatch.setattr(chat_runner, "_spawn_admitted_prefetch", spawn)

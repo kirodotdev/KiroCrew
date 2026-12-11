@@ -714,6 +714,20 @@ def refused_plugin_message() -> str:
     return cloud_ssm.session_manager_plugin_unavailable_message("connect again")
 
 
+def left_off_plugin_message() -> str:
+    """The accepted ``session-manager-plugin`` a child run by name does not find, or "".
+
+    The plugin is installed, but the gateway leaves its folder off the PATH it gives
+    its aws and ssh children: the folder check refuses that folder, or another tool
+    refused in it keeps it off. The message names the file, that folder and why.
+    Walks the install dirs: call it off the event loop.
+    """
+    left_off = cloud_ssm.session_manager_plugin_left_off()
+    if left_off is None:
+        return ""
+    return cloud_ssm.session_manager_plugin_left_off_message(left_off)
+
+
 class RefusedAws(NamedTuple):
     """A refused ``aws``: the dir it keeps off the ssh child's PATH, and the message.
 
@@ -807,6 +821,30 @@ def refused_plugin_folder(refused_plugin: str) -> RefusedAws:
     )
 
 
+def left_off_plugin_folder(refused_plugin: str) -> RefusedAws:
+    """The accepted plugin's dir when the folder check keeps it off ssh's PATH; else empty.
+
+    *refused_plugin* is :func:`refused_plugin_message`: a refused plugin has no
+    accepted copy, so this is empty then. A dir left off for a refused ``aws`` in it
+    is :func:`refused_aws_message`'s. Any ProxyCommand program in the dir is not
+    found, the plugin and ``aws`` alike. Walks the install dirs: call it off the
+    event loop.
+    """
+    if refused_plugin:
+        return _NO_REFUSED_AWS
+    left_off = cloud_ssm.session_manager_plugin_left_off()
+    if left_off is None or not left_off.folder_refused:
+        return _NO_REFUSED_AWS
+    directory = left_off.directory
+    return RefusedAws(
+        directory,
+        f"the gateway leaves {directory} off ssh's PATH ({left_off.reason}), so a program "
+        "the ProxyCommand runs from it by name is not found, session-manager-plugin at "
+        f"{left_off.path} included. {cloud_ssm.LEFT_OFF_NEXT_STEP}",
+        _executables_in(directory),
+    )
+
+
 def _refusal_hides(stderr: str, child_path: str, refused: RefusedAws) -> bool:
     """True when the refused tool's dir is off *child_path* and holds a program
     *stderr* says was not found: only then is that refusal the cause."""
@@ -829,9 +867,9 @@ def proxy_tool_missing_cause(
 
     That is *refused_plugin* (:func:`refused_plugin_message`) when it is set and *stderr*
     names the plugin. Else it is the message of *refused_plugin_dir*
-    (:func:`refused_plugin_folder`) or *refused_aws* (:func:`refused_aws_message`)
-    whose dir is off *child_path* and holds the missing program. Else it is the PATH
-    the child searched (:func:`proxy_tool_missing_message`).
+    (:func:`refused_plugin_folder` or :func:`left_off_plugin_folder`) or *refused_aws*
+    (:func:`refused_aws_message`) whose dir is off *child_path* and holds the missing
+    program. Else it is the PATH the child searched (:func:`proxy_tool_missing_message`).
     """
     low = stderr.lower()
     if refused_plugin and any(name in low for name in _PLUGIN_NAMES):
@@ -1003,6 +1041,8 @@ async def mint_remote_token(
             # Off the loop too: it waits for the trust lock a sweep may hold.
             refused_aws = await asyncio.to_thread(refused_aws_message)
             plugin_dir = await asyncio.to_thread(refused_plugin_folder, refused)
+            if not plugin_dir.message:
+                plugin_dir = await asyncio.to_thread(left_off_plugin_folder, refused)
             cause = proxy_tool_missing_cause(
                 low, env.get("PATH", ""), refused, refused_aws, plugin_dir
             )

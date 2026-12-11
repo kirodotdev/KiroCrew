@@ -559,13 +559,19 @@ def custom_record_fits(data: Any) -> bool:
         return False
     if custom_record_depth(data) > CUSTOM_RECORD_DEPTH:
         return False
+    size = custom_record_bytes(data)
+    return size is not None and size <= CUSTOM_RECORD_BYTES
+
+
+def custom_record_bytes(data: Any) -> int | None:
+    """*data*'s size as the strict UTF-8 JSON the crew log stores, or ``None`` when strict
+    JSON cannot carry it (NaN, an infinity, a lone surrogate, a non-JSON type)."""
     try:
         # The encode is INSIDE the try: a JSON-escaped lone surrogate parses, serializes,
         # and then refuses to encode as UTF-8, which is a refusal here and not a crash.
-        size = len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+        return len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"))
     except (TypeError, ValueError):
-        return False
-    return size <= CUSTOM_RECORD_BYTES
+        return None
 
 
 def _custom_start() -> dict[str, Any]:

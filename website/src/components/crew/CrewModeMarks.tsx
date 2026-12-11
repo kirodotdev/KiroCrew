@@ -7,6 +7,7 @@ import { KiroGhostMark } from '../KiroGhostMark'
 import { InstantTip, useInstantTip, type TipPlacement } from '../InstantTip'
 import { Zap } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
+import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { CREW_GROUP_LABEL_KEY, CREW_GROUP_TONE, type CrewWorkerGroup } from '../../lib/crewWorkers'
 
 /** The solid ghost on the crew gradient: the breadcrumb's root. */
@@ -163,6 +164,9 @@ export function ConductorModeTitleMark() {
  *  pressed `CrewModeChip` instead, which is the control that turns the mode off;
  *  a Split View pane has no chip row and keeps the bolt. */
 export function CrewModeComposerChip({ worker = false }: { worker?: boolean } = {}) {
+  // The composer hands this chip over as one shared element, which React skips
+  // when the composer re-renders; follow a language switch here instead.
+  useLanguageGeneration()
   const reduceMotion = useReducedMotion()
   const fade = { initial: reduceMotion ? { opacity: 0 } : false, animate: { opacity: 1 }, transition: { duration: 0.2 } } as const
   return (

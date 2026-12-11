@@ -1491,7 +1491,10 @@ class RealSlackClient(SlackClientOps):
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for _ in range(_FILE_DOWNLOAD_MAX_REDIRECTS + 1):
                 async with session.get(
-                    url, headers=headers, allow_redirects=False, proxy=resolve_proxy(url)
+                    url,
+                    headers=headers,
+                    allow_redirects=False,
+                    proxy=resolve_proxy(url),
                 ) as resp:
                     if 300 <= resp.status < 400:
                         location = resp.headers.get("Location", "")

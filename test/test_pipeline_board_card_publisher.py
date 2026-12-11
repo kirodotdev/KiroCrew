@@ -478,6 +478,7 @@ def test_the_store_is_told_which_writer_is_calling(service: Any) -> None:
             payload: Any,
             revision: str = "",
             authoritative: bool = False,
+            board: Any = None,
         ) -> bool:
             seen.append(authoritative)
             return True
@@ -1174,6 +1175,7 @@ def test_a_derived_card_gets_a_store_without_the_model_opt_in(service: Any) -> N
             payload: Any,
             revision: str = "",
             authoritative: bool = False,
+            board: Any = None,
         ) -> bool:
             created.append((payload, revision, authoritative))
             return True

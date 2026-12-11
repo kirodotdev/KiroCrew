@@ -43,6 +43,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _check_min_version,
     _deregister_app_off_loop,
     _prune_dropped_resources,
+    _record_damaged_error,
     _refuse_while_startup_hook_runs,
     _register_app_off_loop,
     _reinstall_from_registry,
@@ -201,10 +202,7 @@ async def apply_app_update(
     try:
         info = await asyncio.to_thread(get_app, name)
     except InstalledRecordShapeError as exc:
-        return 409, {
-            "error": f"app {name!r} has a damaged installed.json: {exc}",
-            "code": "app_record_damaged",
-        }
+        return 409, _record_damaged_error(name, exc)
     if not info:
         return 404, {"error": f"app {name!r} not installed", "code": "app_not_installed"}
 
@@ -298,11 +296,23 @@ async def _locked_preflight(
 ) -> tuple[int, dict[str, Any]] | None:
     """The checks an update makes once it holds the lifecycle lock, before it stops anything.
 
-    The app must still be installed, no retained startup hook may be running,
-    and *still_idle* (when given) must answer ``""``.
+    The app must still be installed, its folder must not be a git checkout, no
+    retained startup hook may be running, and *still_idle* (when given) must
+    answer ``""``.
     """
     if await asyncio.to_thread(get_app, name) is None:
         return 404, {"error": f"app {name!r} not installed", "code": "app_not_installed"}
+    # Local: these two would otherwise become names the routes facade serves.
+    from kiro_crew.apps.manager import app_dir, git_checkout_obstruction
+
+    checkout = await asyncio.to_thread(git_checkout_obstruction, app_dir(name))
+    if checkout:
+        return 409, {
+            "ok": False,
+            "name": name,
+            "error": checkout,
+            "code": "app_update_git_checkout",
+        }
     startup_refusal = await _startup_refusal_body(name)
     if startup_refusal is not None:
         return startup_refusal

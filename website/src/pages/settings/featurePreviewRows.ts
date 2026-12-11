@@ -19,6 +19,7 @@
  */
 import type { ComponentType } from 'react'
 import { reportSeamCollision } from '../../apps/seamCollision'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 export interface FeaturePreviewRow {
   /** Stable key for React reconciliation, de-dup and the ErrorBoundary scope. */
@@ -52,3 +53,4 @@ export function getFeaturePreviewRows(): readonly FeaturePreviewRow[] {
 export function resetFeaturePreviewRowsForTests(): void {
   ROWS.length = 0
 }
+registerModuleStateReset(resetFeaturePreviewRowsForTests)

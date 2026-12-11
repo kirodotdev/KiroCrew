@@ -623,9 +623,10 @@ the live socket and `transcribe._transcribe_aws`, call
 configured region, and opens that client's connections as a CONNECT tunnel through
 the answer: a bare `host:port` reads as `http://`, userinfo becomes Basic proxy
 auth, and an `https://` proxy also gets TLS, verified with the client's own trust.
-A host in `NO_PROXY`, a SOCKS proxy value and no proxy at all leave the client
-dialing directly, as before. `.netrc` is never read, and the credential lookups the
-SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
+A host in `NO_PROXY` and no configured proxy leave the client dialing directly.
+A configured SOCKS or other unsupported scheme fails closed through the streaming
+path's existing safe error contract; it never routes the audio around that proxy.
+`.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
 pins each value and both paths.
 
 ### Custom vocabulary (`transcribe` only)

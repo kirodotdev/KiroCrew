@@ -7,6 +7,7 @@ import { KiroGhostMark } from './KiroGhostMark'
 import { Btn } from './ui'
 
 import { i18nT } from '../i18n/t'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** One theme hue per role. Tokens only, so every theme recolors the page. */
 type Tone = 'aim' | 'info' | 'ok' | 'accent'
@@ -23,6 +24,11 @@ export const CREW_WELCOME_PLAY_SECS = 3.5
  *  plays once per chat, not once per mount: a later mount for the same chat (the
  *  transcript briefly swapping the page out and back) starts on the final frame. */
 const firstShown = new Map<string, number>()
+/** Test seam: no chat has shown the page yet, as at load. */
+function __resetFirstShownForTests(): void {
+  firstShown.clear()
+}
+registerModuleStateReset(__resetFirstShownForTests)
 
 /** Whether the page shows its still final frame: with reduced motion from the
  *  start; for a chat that has already shown it; otherwise once it has played, or

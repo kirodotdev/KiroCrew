@@ -30,7 +30,13 @@ from kiro_crew.mcp_utils import mcp_server_alias
 # The client's logger name: these lines have always been filed under it.
 logger = logging.getLogger("kiro_crew.acp.client")
 
-__all__ = ["PruneResult", "prune_session_servers", "record_pruned", "spec_dropped_servers"]
+__all__ = [
+    "PruneResult",
+    "prune_session_servers",
+    "record_pruned",
+    "seed_lag_dropped",
+    "spec_dropped_servers",
+]
 
 
 @dataclass(frozen=True)
@@ -127,6 +133,20 @@ def spec_dropped_servers(agent: str | None, spec: Any) -> tuple[PrunedServer, ..
         )
         for alias, command in sorted(by_alias.items())
         if alias not in defined
+    )
+
+
+#: Why a claude worker's server is not in its session when the whole array was withheld
+#: for settings that lack a deny rule its spec asks for: the next start writes them again.
+SEED_LAG_REASON = "this session's settings lack a tool limit its spec sets (start a new session)"
+
+
+def seed_lag_dropped(servers: list[Any]) -> tuple[PrunedServer, ...]:
+    """Each named server of *servers*, an array withheld whole for that lag, as pruned."""
+    return tuple(
+        PrunedServer(sanitize_sink_text(e["name"], MCP_REPORT_NAME_CAP), SEED_LAG_REASON)
+        for e in servers
+        if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]
     )
 
 

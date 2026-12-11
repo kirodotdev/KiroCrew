@@ -260,13 +260,9 @@ def _launcher_exit_line(output: str) -> str | None:
     later passed, so the output is not the binary's answer. Untrusted like every
     such line: a binary that prints it only makes its own answer unknown.
     """
-    from kiro_crew.sandbox_unavailable import LAUNCHER_EXIT_PREFIXES  # noqa: PLC0415
+    from kiro_crew.sandbox_unavailable import launcher_exit_line  # noqa: PLC0415
 
-    for raw in output.splitlines():
-        line = raw.strip()
-        if line.startswith(LAUNCHER_EXIT_PREFIXES):
-            return line
-    return None
+    return launcher_exit_line(output)
 
 
 def _launcher_refused(binary: str, argv: Sequence[str], result: ProcessResult) -> bool:

@@ -318,10 +318,10 @@ async def test_close_is_idempotent() -> None:
 
 
 def _set_proxy(monkeypatch: pytest.MonkeyPatch, proxy: str) -> None:
-    from urllib import request as urllib_request
+    from kiro_crew import http_proxy
 
-    monkeypatch.setattr(urllib_request, "getproxies", lambda: {"https": proxy})
-    monkeypatch.setattr(urllib_request, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": proxy})
+    monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", lambda _host: False)
 
 
 async def test_api_and_verify_go_through_the_configured_proxy(

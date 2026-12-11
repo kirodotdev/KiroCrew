@@ -234,8 +234,10 @@ attribution, **not** as an authorization input: an unresolved key does not refus
 call, because there is no per-surface ceiling left for it to select.
 
 That is enforced in the SHIM as well as the gateway, and it has to be: neither
-accepted source exists for a GUI-launched kiro-cli on **macOS**, the only platform
-with a driver. `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
+accepted source exists for a GUI-launched kiro-cli on **macOS** or **Windows**, the
+two platforms with a native driver (`select_default_backend` builds `MacOSBackend` and
+`WindowsBackend`; Linux runs the upstream backend unless `driver: native` picks the
+`linux_driver.py` refusal). `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
 already knows which session it is spawning for — the ACP spawn path
 (`acp/client.py`) and the script-cron launcher (`cron_script.py`, which spawns one
 process per job under `cron:<job id>`) — and `KIROCREW_HOST_PID` only from the Linux
@@ -354,8 +356,8 @@ also takes the keyword `budget`, the `SnapshotRequest` the cached snapshot was
 walked at (`None` when the caller has none, and the driver picks its own; see
 [Index lifecycle](#index-lifecycle-and-its-honest-limit)). `UnsupportedBackend` is a concrete shared base whose every method
 returns the same typed refusal, so a new unsupported platform is ~10 lines and
-cannot accidentally implement half a driver (`windows_driver.py`,
-`linux_driver.py`).
+cannot accidentally implement half a driver (`linux_driver.py`'s `LinuxBackend`, the
+`driver: native` refusal on Linux).
 
 **The seam carries data only.** Every argument and every result of a
 `ComputerUseBackend` member is a scalar, a tuple, or a frozen dataclass from

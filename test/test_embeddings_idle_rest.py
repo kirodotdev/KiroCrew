@@ -8,6 +8,7 @@ follows. The in-process model and the embedding child both rest.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import io
 import json
 import mmap
@@ -40,6 +41,9 @@ _reset_embedding_singletons = embeddings_helpers._reset_embedding_singletons
 _TEST_DIR = str(Path(__file__).resolve().parent)
 linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="reads /proc/self/smaps and uses madvise"
+)
+windows_only = pytest.mark.skipif(
+    sys.platform != "win32", reason="Windows maps a loaded model's file pages lazily"
 )
 
 
@@ -172,6 +176,44 @@ class TestNothingToGiveBack:
             assert emb.embed("again") is not None
         finally:
             emb.close()
+
+
+def _pages_in_working_set(view: mmap.mmap) -> tuple[int, int]:
+    """(pages of *view* in this process's working set, all its pages), by QueryWorkingSetEx."""
+    from ctypes import wintypes
+
+    import numpy as np
+
+    class _Entry(ctypes.Structure):
+        _fields_ = [("VirtualAddress", ctypes.c_void_p), ("VirtualAttributes", ctypes.c_size_t)]
+
+    pages = np.frombuffer(view, dtype=np.uint8)
+    base = pages.ctypes.data
+    entries = (_Entry * ((len(view) + 4095) // 4096))()
+    for i, entry in enumerate(entries):
+        entry.VirtualAddress = base + i * 4096
+    del pages
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    query = kernel32.K32QueryWorkingSetEx
+    query.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+    query.restype = wintypes.BOOL
+    assert query(kernel32.GetCurrentProcess(), entries, ctypes.sizeof(entries))
+    return sum(entry.VirtualAttributes & 1 for entry in entries), len(entries)
+
+
+@windows_only
+def test_a_load_reads_the_mapped_weight_pages_in(tmp_path: Path, monkeypatch):
+    MappedLlama.instances = []
+    monkeypatch.setattr(embeddings_mod, "_load_llama_class", lambda: MappedLlama)
+    emb = LlamaCppEmbedder(model_path=_write_model_file(tmp_path / "model.gguf"), dim=16)
+    try:
+        emb.prefetch()
+        assert emb.wait_ready(timeout=FALLBACK_TIMEOUT_SECS)
+        resident, pages = _pages_in_working_set(MappedLlama.instances[0]._map)
+        assert resident == pages
+    finally:
+        emb.close()
 
 
 @linux_only

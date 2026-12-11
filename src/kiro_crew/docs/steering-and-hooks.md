@@ -484,7 +484,9 @@ test the path in its command. The sandbox stays the boundary.
 An agent that keeps making a mistake a rule can catch (a command, a path, a flag)
 proposes a `PreToolUse` hook with `propose_hook`. A card appears in that chat with
 a **Does** line first (one plain sentence the agent wrote about what the hook stops,
-shown above the warning and not saved with the hook), then the hook's matcher, its
+shown above the warning and not saved with the hook), the line the agent reads when
+the hook stops a step (the first line the command prints to stderr; the command must
+hold it word for word, and it is not saved with the hook either), then the hook's matcher, its
 whole command, a **Why** line (the agent's own account of its mistake, in the first
 person), and tick boxes for where it runs: the bot
 and its tasks when the chat is a bot's, the folder of the chat's project when it has

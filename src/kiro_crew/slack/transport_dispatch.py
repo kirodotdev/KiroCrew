@@ -1258,6 +1258,17 @@ async def handle_message_transport(
             )
 
         renderer.stamp_options = _persist_and_stamp
+        if session_stop_generation(sessions, session_key) != _stop_gen_at_entry:
+            # A Stop while the prompt was being built had no provider turn to
+            # cancel, and a sender without script hooks has nothing else that
+            # reads the count before the prompt goes out. Nothing ran: the turn
+            # ends unprompted and gives back the first turn its claim took.
+            # Probed: the session manager's own hand-back (`turn_bracket.rearm_first_turn`).
+            _rearm = getattr(sessions, "rearm_first_turn", None)
+            if is_new and callable(_rearm):
+                _rearm(session_key, client, resumed=resumed)
+            await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
+            return
         accumulated = await driver.run(full_message)
         if _live is not None:
             # A stream that ended without a terminal sent no DONE to settle on,

@@ -382,20 +382,22 @@ def _audit_owner_port(peer_pid: int | None, port: object, outcome: str, reason: 
         logger.debug("SEL audit emit for owner-port failed", exc_info=True)
 
 
-def _audit_spawn_capacity_refused(peer_pid: int | None, reason: str) -> None:
-    """Emit a SEL audit event for a refused ``set-spawn-capacity`` frame.
+def _audit_spawn_capacity(peer_pid: int | None, outcome: str, detail: str) -> None:
+    """Emit a SEL audit event for a ``set-spawn-capacity`` frame.
 
-    Wrapped defensively: an audit-log failure must never break connection
-    handling.
+    Both decisions are recorded: ``allowed`` (the attested sender and the
+    capacity that took effect) and ``denied`` (the sender or value refused, and
+    why). Wrapped defensively: an audit-log failure must never break
+    connection handling.
     """
     try:
         facade.SecurityEventLog().log_api_access(
             caller=f"pid:{peer_pid}" if peer_pid is not None else "unknown",
             operation="mcp-gateway.set_spawn_capacity",
-            outcome="denied",
+            outcome=outcome,
             source="gateway",
             resources=f"owner_pid={facade._OWNER_PID}",
-            error=reason,
+            error=detail,
         )
     except Exception:  # pragma: no cover — audit must never break the handler
         logger.debug("SEL audit emit for set-spawn-capacity failed", exc_info=True)

@@ -70,6 +70,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "bot_chat_app_tools",
     "bridge_approvals",
     "chat_runtime_sharing",
+    # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
+    # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
+    "conductor_worker_guidance",
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
@@ -1592,6 +1595,9 @@ class DashboardConfig:
             "only sent to the glab CLI if its host is an exact member of this "
             "list, so a pasted link cannot aim the credential-bearing CLI at an "
             "arbitrary or internal host. Suffixes and wildcards are not matched. "
+            "An instance served under a relative URL root lists it after the "
+            "host (gitlab.example.com/gitlab); Issue Radar does not use such an "
+            "entry. "
             "Adding an entry authorizes the local glab CLI, with its token, to "
             "reach that host, including hosts only resolvable on your network.",
         ),

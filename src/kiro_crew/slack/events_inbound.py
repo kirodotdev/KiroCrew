@@ -249,6 +249,28 @@ def _addressed_to_someone_else(text: str, self_uid: str) -> bool:
     return self_uid not in _USER_MENTION_RE.findall(leading.group(0))
 
 
+def _unaddressed_reply(
+    text: str, *, channel: str, thread_ts: str | None, msg_ts: str, is_mention: bool
+) -> bool:
+    """True for a thread reply that names this bot nowhere: people may be talking to each other.
+
+    The linked route lets a Conductor thread's agent judge such a message and stay
+    silent. Never a thread's first message, a message in a DM (all of them are for
+    the bot), an ``app_mention`` copy or a message a code channel directs here
+    (*is_mention*), or a plain copy that mentions this bot anywhere. False when the
+    bot's own id is unknown, so callers keep answering.
+    """
+    self_uid = validated_self_user_id()
+    return bool(
+        self_uid
+        and thread_ts
+        and thread_ts != msg_ts
+        and not is_mention
+        and not channel.startswith("D")
+        and self_uid not in _USER_MENTION_RE.findall(text or "")
+    )
+
+
 def _thread_follow_admits(
     orch: GatewayOrchestrator,
     *,

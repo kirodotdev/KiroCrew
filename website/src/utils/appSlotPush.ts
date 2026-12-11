@@ -27,6 +27,7 @@ import { useMemo } from 'react'
 import { store } from '../store'
 import type { SlotPush, SlotPushWatcher } from '../app-sdk/slotPush'
 import type { ChatSlot } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Frames that change what the slot-detail read returns: its rows, its queue,
  *  its running and stop state, a pending approval or question. Other
@@ -255,3 +256,4 @@ export function resetAppSlotPushForTests(owner?: OwnerOf, listedRow?: ListedRowO
   listedRowOf = listedRow ?? storeRowOf
   originOf = origin ?? storeOriginOf
 }
+registerModuleStateReset(resetAppSlotPushForTests)

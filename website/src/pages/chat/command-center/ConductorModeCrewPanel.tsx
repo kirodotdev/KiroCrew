@@ -29,6 +29,7 @@ import { closeActivityPanel, pendingQuestionFor } from '../../../store/chatSlice
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { i18nT } from '../../../i18n/t'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import { CrewStatusDot } from '../../../components/crew/CrewModeMarks'
 import CrewApprovalCards, { crewApprovalRequests } from '../../../components/crew/CrewApprovalCards'
 import { crewRouteNotServed, crewSubDispatcher, crewWorkerGroup, mergeCrewWorkers, searchCrewWorkers } from '../../../lib/crewWorkers'
@@ -40,6 +41,7 @@ import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { CrewMemberContinue, CrewPauseRow } from './CrewPauseControl'
 import { turnRunning } from '../sessionLane'
 import { conductorModeRunState, type ConductorModeRunState } from '../../../lib/conductorModeRun'
+import { ItemGuidanceChip, WorkerGuidanceChip } from '../../../components/crew/WorkerGuidanceChip'
 
 export interface ConductorModeCounts { total: number; done: number; running: number; approvals: number; questions: number }
 
@@ -233,12 +235,23 @@ export function crewRowOpen(choices: Readonly<Record<string, boolean>>, n: CrewT
   return choices[n.w.key] ?? (n.depth === 0 || onPath)
 }
 
-/** First sentence of a long text, for one-line headers. */
+/** First sentence of a long text, for one-line headers. Remembered per text:
+ *  the panel asks again for every board item on every live update, and a
+ *  summary rarely changes. Dropped whole past `FIRST_SENTENCE_CACHE_MAX`. */
 export function firstSentence(text: string): string {
-  const t = (text || '').replace(/\s+/g, ' ').trim()
+  const key = text || ''
+  const cached = firstSentenceCache.get(key)
+  if (cached !== undefined) return cached
+  const t = key.replace(/\s+/g, ' ').trim()
   const m = t.match(/^(.+?[.!?。！？])(\s|$)/)
-  return (m ? m[1] : t)
+  const sentence = m ? m[1] : t
+  if (firstSentenceCache.size >= FIRST_SENTENCE_CACHE_MAX) firstSentenceCache.clear()
+  firstSentenceCache.set(key, sentence)
+  return sentence
 }
+const FIRST_SENTENCE_CACHE_MAX = 2000
+const firstSentenceCache = new Map<string, string>()
+registerModuleStateReset(() => firstSentenceCache.clear())
 
 /** "Done when": ONE checkable sentence from the items' acceptance. A single
  *  machine-checkable kind (PRs merged, PR checks, files) names it, with the
@@ -516,6 +529,7 @@ function MilestoneRow({ item, state, waitingOn, now, onOpen, onRemove }: { item:
         {onOpen
           ? <button type="button" onClick={onOpen} data-testid="conductor-mode-milestone-open" className={`block max-w-full text-left text-[13px] font-medium [overflow-wrap:anywhere] hover:underline ${state === 'next' ? 'text-muted' : 'text-text'}`}>{item.title}</button>
           : <span className={`block text-[13px] font-medium [overflow-wrap:anywhere] ${state === 'next' ? 'text-muted' : 'text-text'}`}>{item.title}</span>}
+        <ItemGuidanceChip guidance={item.guidance} />
         <span className={`flex flex-wrap items-baseline gap-x-1 min-w-0 text-[12px] ${state === 'needs_you' ? 'crew-tone-warn' : 'text-muted'}`}>{sub}</span>
         {talk && <DiscussionDetail id={item.item_id} d={talk} />}
       </div>
@@ -1087,6 +1101,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4" data-testid="conductor-mode-status">
           {/* (1) Overview: the ledger's goal in one line, and what "done" means. */}
           <section data-testid="conductor-mode-overview" className="space-y-0.5">
+            {/* The chat's worker guidance chip; nothing while its preview is off. */}
+            {(!viewing || viewing === root) && <WorkerGuidanceChip conductor={root} />}
             <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{i18nT('components.crewMode.conductor_mode_overview')}</h3>
             {runState && <RunLine state={runState} run={board.data?.run} />}
             <p className="text-[14px] font-semibold text-text [overflow-wrap:anywhere]" data-testid="conductor-mode-goal">{goalFull || i18nT('components.crewMode.conductor_mode_goal_none')}</p>

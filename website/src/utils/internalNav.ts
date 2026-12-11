@@ -1,6 +1,7 @@
 import { appPathname } from '../lib/basePath'
 import { chatDeepLinkSlot } from './navIntent'
 import { sessionKeyFrom } from './sessionKeys'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * In-app navigation for links that name a page of this dashboard.
@@ -200,6 +201,12 @@ export function setInternalNavHandler(next: InternalNavHandler): () => void {
     if (handler === next) handler = null
   }
 }
+
+/** Test seam: no navigator installed, as at load. */
+export function __resetInternalNavForTests(): void {
+  handler = null
+}
+registerModuleStateReset(__resetInternalNavForTests)
 
 /** Whether `openInternalLink(href)` would open it in place, without opening it. */
 export function wouldOpenInternalLink(href: string | null | undefined): boolean {

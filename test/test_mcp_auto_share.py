@@ -1374,6 +1374,61 @@ def test_a_bare_command_that_resolves_nowhere_keeps_its_spelling(tmp_path, monke
     assert edited_launch_names(before, _launches(("/a.json", bare))) == {_PROBE}
 
 
+def test_a_reserved_server_declared_with_its_own_command_is_not_an_edited_launch(
+    tmp_path, monkeypatch
+):
+    from kiro_crew.mcp_gateway import rewriter_launch
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+    from kiro_crew.mcp_gateway.folder_use import _launch_digest
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    managed = {"command": "/opt/kirocrew/bin/kirocrew", "args": ["mcp-server"]}
+    monkeypatch.setattr(rewriter_launch, "_managed_invocation", lambda name: dict(managed))
+    # The entry Kiro Crew writes under a ``KIROCREW_HOME`` override carries an env.
+    written = {**managed, "env": {"KIROCREW_HOME": "/srv/crew"}}
+    one = frozenset({_launch_digest("/a.json", "kirocrew-core", written)})
+    hand = {"command": "/home/u/.toolbox/bin/kirocrew", "args": ["mcp", "--other"]}
+    two = one | {_launch_digest("/probe.json", "kirocrew-core", hand)}
+
+    # The rewriter launches the managed invocation and drops KIROCREW_* whatever the spec says.
+    assert edited_launch_names(one, two) == frozenset()
+    # What the launch still takes from the spec counts.
+    edited_env = {**hand, "env": {"A": "b"}}
+    three = one | {_launch_digest("/probe.json", "kirocrew-core", edited_env)}
+    assert edited_launch_names(one, three) == {"kirocrew-core"}
+    # A non-reserved name with another command is still a new launch.
+    plain = frozenset({_launch_digest("/a.json", "srv", managed)})
+    assert edited_launch_names(plain, plain | {_launch_digest("/b.json", "srv", hand)}) == {"srv"}
+    # With no managed invocation the declared command is what runs.
+    monkeypatch.setattr(rewriter_launch, "_managed_invocation", lambda name: None)
+    four = frozenset({_launch_digest("/a.json", "kirocrew-core", managed)})
+    four_hand = four | {_launch_digest("/probe.json", "kirocrew-core", hand)}
+    assert edited_launch_names(four, four_hand) == {"kirocrew-core"}
+
+
+def test_the_reserved_digest_env_is_the_one_the_rewriter_launches(monkeypatch):
+    """The digest's quiet env filter keeps exactly what the rewriter's ownership rule keeps."""
+    from kiro_crew.mcp_gateway import rewriter_launch
+    from kiro_crew.mcp_gateway.folder_use import _owned_env_quietly
+
+    declared = {
+        "KIROCREW_HOME": "/srv/crew",
+        "kirocrew_approval_mode": "auto",
+        "PYTHONPATH": "/x",
+        "LD_PRELOAD": "/y.so",
+        "HOME": "/h",
+        "Path": "/bin",
+        "NODE_OPTIONS": "--require=/z",
+        "PORT": 3000,
+        "LOG_LEVEL": "debug",
+    }
+    owned = rewriter_launch._owned_control_plane_env(
+        dict(declared), name="kirocrew-core", agent_name="a"
+    )
+    assert _owned_env_quietly(declared) == owned == {"LOG_LEVEL": "debug"}
+    assert _owned_env_quietly(None) == _owned_env_quietly("x") == {}
+
+
 def test_a_failed_watch_pass_is_retried_on_the_next_poll(tmp_path, toggle_home):
     """A pass that raises keeps the old state, so the next poll runs it again."""
     _agents(toggle_home, a={})

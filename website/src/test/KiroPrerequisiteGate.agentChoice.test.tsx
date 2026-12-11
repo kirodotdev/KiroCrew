@@ -346,6 +346,14 @@ describe('KiroPrerequisiteGate agent choice', () => {
       await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true))
       const wrapper = scrolled.find(el => el.contains(notice))
       expect(wrapper).toHaveClass('scroll-mb-12')
+      // The margin reaches the region only if no box between them is a scroll
+      // container: one that is cuts the margin to its own edge, and the notice
+      // then stops inside the fade.
+      const region = screen.getByTestId('gate-scroll-region')
+      expect(region.contains(wrapper!)).toBe(true)
+      for (let box = wrapper!.parentElement; box && box !== region; box = box.parentElement) {
+        expect(box.className).not.toMatch(/\boverflow-(?:[xy]-)?(?:hidden|auto|scroll)\b/)
+      }
     } finally {
       Element.prototype.scrollIntoView = original
     }

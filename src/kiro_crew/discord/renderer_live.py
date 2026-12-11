@@ -170,6 +170,8 @@ def _open_new_message(self: DiscordRenderer) -> None:
     # reader last saw (``_sent_tail``); capture it there, not here, so this
     # stays empty until the bubble actually exists.
     self._bubble_above = ""
+    # The new bubble posts below everything.
+    self._message_below = False
 
 
 def _segment_text(self: DiscordRenderer) -> str:
@@ -187,7 +189,9 @@ def _segment_text(self: DiscordRenderer) -> str:
 def note_steer(self: DiscordRenderer, text: str) -> None:
     """Record the user's own mid-turn steer text (their typed words, NOT
     the redacted backend echo); rendered as an inline "↪️ steered" chip.
-    Capped to avoid unbounded growth on a pathological steer burst."""
+    Capped to avoid unbounded growth on a pathological steer burst.
+    Their message now sits below any open live bubble, whether or not the text is kept."""
+    self._message_below = self._message_below or self._stream_mid is not None
     t = (text or "").strip()
     if t and len(self._steer_texts) < 50:
         self._steer_texts.append(t)

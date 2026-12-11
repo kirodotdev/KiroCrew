@@ -1339,7 +1339,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `delivery_timeout` | One target exceeded its per-delivery bound, so the broadcast cancelled that call and continued. Re-send only when the row says the steer await was never entered (the hand-over was not reached). Inside or after the steer await the outcome is unknown: do not re-send. Pending or queued text may still run: never re-send. An unavailable original slot means the outcome is unknown and the row advises neither action. No case claims delivery or certain execution |
 | `caller_unidentified` | The calling session could not be resolved from the connection, so nothing was done |
 | `caller_changed_mid_read` | session_status: the calling session moved workspace while its roster was read. Call again |
-| `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt; the refusal names which fact withheld the exemption. After a gateway restart, send one message in that DM first |
+| `linked_session_caller` / `mirrored_caller` | session_create from a channel-linked or channel-mirrored session. A Discord or Telegram owner DM is exempt, and so is a dashboard chat whose Slack link is a thread the gateway itself opened in the owner's Slack DM; the refusal names which fact withheld the exemption. After a gateway restart, send one message in the Discord or Telegram DM first |
 | `memory_delegation_denied` | HTTP 403: session_create named a Bot's agent the caller may not bind (a cron, a fenced deputy, a peer member, a member thread on the shared store naming a member with private memory). The member's memory binding cannot be changed in Settings. Re-send with `agent_kind: "template"` to run that name's shared template on your own memory (a `kirocrew-worker` needs no memory of its own), or ask the owner to make the create from their own tab. The tool reply says the same |
 | `agent_kind_requires_agent` | `agent_kind` was given without `agent`. The namespace qualifies an explicit selection, not an inherited caller agent |
 | `invalid_agent_kind` | `agent_kind` is not `template`, the one value it takes |
@@ -1393,6 +1393,14 @@ create sessions and drive the ones it created. A thread, group, or a
 DM whose mirror points anywhere else gets no exemption. Right after a gateway
 restart the DM's origin is not on record yet: send one message in the DM, then
 retry.
+
+Slack gets the same exemption in one case: a dashboard chat whose Slack link is
+a new thread the gateway itself opened in the owner's Slack DM. The gateway
+opens such a thread when `slack.auto_link_sessions` links a chat on its first
+message, or when you use Connect to Slack without choosing a channel. The
+exemption holds only while that link stands. A link made before the upgrade, a
+link to an existing thread, a channel thread, or any relink is not exempt. To
+get the exemption, start a new chat or reconnect the chat in your Slack DM.
 
 ### Switches and ceilings
 
