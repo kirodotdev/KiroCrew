@@ -6091,10 +6091,12 @@ watchdog, which accumulates the pauses rather than restarting its clock (see
 counts and its per-class depth.
 
 **Timeout never abandons the request.** On `session/new` timeout
-`_send_and_await` does NOT pop the request: it re-registers a fresh future
-under the same id and marks it adopted (`_pending_requests.adopt(req_id)`; the
+`_send_and_await` does NOT pop the request: its wait is shielded, so the
+future stays registered under the same id, and it is marked adopted
+(`_pending_requests.adopt(req_id)`; the
 map is a `_PendingRequests` dict that records adopted ids and drops them on
-`pop`/`clear`). `create_session` hands that future and the gate permit to a
+`pop`/`clear`). For any method, an answer the reader already delivered when
+the wait times out is returned, not a timeout. `create_session` hands that future and the gate permit to a
 detached `StartCollector` and raises `AcpSessionStartTimeout(collector=...)` (a
 subclass of `AcpRequestTimeout`; `collector` is None when the request never
 reached the wire, in which case the permit is released on the spot). The
