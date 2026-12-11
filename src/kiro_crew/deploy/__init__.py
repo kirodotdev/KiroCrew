@@ -17,6 +17,7 @@ from kiro_crew.platform_compat import (
     rmtree_force,
     unlink_link_or_junction,
 )
+from kiro_crew.skills_uninstalled import read_uninstalled
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +42,12 @@ def _register_core_skills() -> None:
     """
     target = config_dir() / "skills"
     target.mkdir(parents=True, exist_ok=True)
+    # Same contract as the builtin sync: a deploy skill the user deleted from
+    # the dashboard is not reinstalled behind their back.
+    uninstalled = read_uninstalled(target)
 
     for skill_dir in _SKILLS_DIR.iterdir():
-        if not skill_dir.is_dir():
+        if not skill_dir.is_dir() or skill_dir.name in uninstalled:
             continue
         link = target / skill_dir.name
 

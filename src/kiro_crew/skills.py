@@ -262,6 +262,7 @@ from kiro_crew.skills_selection import (  # noqa: F401
     _SHORT_DESC_CHARS,
     _packaged_skill_names,
 )
+from kiro_crew.skills_uninstalled import mark_uninstalled
 from kiro_crew.trigger_match import MIN_TRIGGER_OVERLAP, trigger_score, words_of  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -913,6 +914,10 @@ class SkillsLoader:
         self._invalidate_iter_cache()  # so the removal is reflected in list_skills() now
         if not gone:
             raise OSError(f"Cannot remove skill {name!r}: {(stuck or [str(skill_dir)])[0]} stays")
+        if name in _packaged_skill_names():
+            # Only after the removal succeeded, so a failed delete records
+            # nothing. Without the record the next start reinstalls the skill.
+            mark_uninstalled(self._dir, name)
         logger.info("Deleted skill: %s", name)
         return True
 
