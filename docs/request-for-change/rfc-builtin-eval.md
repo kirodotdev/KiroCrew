@@ -84,7 +84,7 @@ runner (`register_run_parser` in `cli_parser_agent.py`), so the name is taken
 
 - The caps are starting values from measured runs (15 short Crew runs spent
   about 340 credits, about 23 each); each case may set its own inside its tier's
-  cap, and the weekly report shows how close runs came to it.
+  cap (or above it with `"caps_override": true`; each result record's `caps` says what applied), and the weekly report shows how close runs came to it.
 - Simple cases are a floor, not a discriminator: the current build passed
   T2-T5 3/3 (the out-of-tree calibration called them too easy for a
   before/after). In the weekly run a simple-tier failure is a regression signal

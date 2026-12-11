@@ -117,7 +117,9 @@ cases/<tier>/<ID>-<slug>/
   case.json        id, version, kind (code | report), tier, seed ({repo} placeholder),
                    outputs (report only: repo-relative files the check reads), rounds and
                    followups [{seed, prepare}] (default 1, none), timeout_minutes,
-                   spend_cap {credits, usd}, expected_wall_minutes, tools, check_parts,
+                   spend_cap {credits, usd}, caps_override (optional, default false: true lets the
+                   timeout and spend caps stand above the tier's; without it they are refused),
+                   expected_wall_minutes, tools, check_parts,
                    provenance (source PRs, issues, month merged, or synthetic), canary
   CASE.md          where it comes from, how it is built, the traps
   build.sh         build.sh REPO ORIGIN: the base as one commit on `trunk`, with a local bare origin

@@ -270,6 +270,29 @@ def test_case_caps_never_exceed_the_tier():
     )  # flake-ok: the tier cap compared as data
 
 
+def test_a_case_may_raise_its_caps_above_the_tier_only_when_it_says_so(tmp_path):
+    over = {"timeout_minutes": 999, "spend_cap": {"credits": 500, "usd": 50}}
+    with pytest.raises(tasks.CaseError, match="caps_override"):
+        tasks.load_case(_case_copy(tmp_path / "a", **over))
+    case = tasks.load_case(_case_copy(tmp_path / "b", caps_override=True, **over))
+    assert case.caps() == tasks.Caps(
+        timeout_s=999 * 60, credits=500, usd=50
+    )  # flake-ok: the cap compared as data
+    # The tier stays the default: a case under its tier's caps is cut to them as before.
+    assert tasks.find_cases(SUITE, "simple", [])[0].caps_override is False
+
+
+def test_caps_override_must_be_a_boolean(tmp_path):
+    with pytest.raises(tasks.CaseError, match="caps_override must be true or false"):
+        tasks.load_case(_case_copy(tmp_path, caps_override="yes"))
+
+
+def test_a_run_record_names_the_caps_that_applied(tmp_path, monkeypatch):
+    record, _root, _out = _run_claude(tmp_path, monkeypatch, "fix_slow")
+    assert set(record["caps"]) == {"timeout_s", "credits", "usd", "override"}
+    assert record["caps"]["override"] is False
+
+
 # ---------- preflight ----------
 def _pw(name, uid, home, shell="/bin/bash"):
     return SimpleNamespace(pw_name=name, pw_uid=uid, pw_dir=str(home), pw_shell=shell)

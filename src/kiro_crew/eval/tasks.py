@@ -147,8 +147,12 @@ class Case:
     outputs: list[str] = field(default_factory=list)
     #: The scripted turns sent after the first, in order (``rounds`` minus one).
     followups: list[Followup] = field(default_factory=list)
+    #: ``caps_override`` in case.json: the case's own caps stand even above its tier's.
+    caps_override: bool = False
 
     def caps(self) -> Caps:
+        if self.caps_override:
+            return Caps(timeout_s=60 * self.timeout_minutes, credits=self.credits, usd=self.usd)
         tier = TIERS[self.tier]
         return Caps(
             timeout_s=60 * min(self.timeout_minutes, tier["timeout_minutes"]),
@@ -191,6 +195,9 @@ def load_case(path: Path) -> Case:
         )
     followups = _load_followups(path, data)
     spend = data.get("spend_cap") or {}
+    caps_override = data.get("caps_override", False)
+    if not isinstance(caps_override, bool):
+        raise CaseError(f"{path.name}: caps_override must be true or false")
     try:
         case = Case(
             id=data["id"],
@@ -205,16 +212,20 @@ def load_case(path: Path) -> Case:
             kind=kind,
             outputs=list(outputs) if kind == "report" else [],
             followups=followups,
+            caps_override=caps_override,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise CaseError(f"{path.name}: missing or bad field: {exc}") from None
     limits = TIERS[tier]
-    if (
+    if not caps_override and (
         case.timeout_minutes > limits["timeout_minutes"]
         or case.credits > limits["credits"]
         or case.usd > limits["usd"]
     ):
-        raise CaseError(f"{path.name}: its caps exceed the {tier} tier's")
+        raise CaseError(
+            f"{path.name}: its caps exceed the {tier} tier's "
+            '(set "caps_override": true in case.json to allow it)'
+        )
     for needed in ("build.sh", "hidden/check.py", "ref"):
         if not (path / needed).exists():
             raise CaseError(f"{path.name}: {needed} is missing")
@@ -895,10 +906,18 @@ def run_one(
 ) -> dict[str, Any]:
     """One run of *case* on *arm*; writes and returns its result record."""
     run_id = f"{case.id}-{arm.name}-{index}-{uuid.uuid4().hex[:8]}"
+    caps = case.caps()
     record: dict[str, Any] = {
         "case": case.id,
         "case_version": case.version,
         "tier": case.tier,
+        # The caps this run was held to, and whether the case raised them past its tier's.
+        "caps": {
+            "timeout_s": caps.timeout_s,
+            "credits": caps.credits,
+            "usd": caps.usd,
+            "override": case.caps_override,
+        },
         "arm": arm.name,
         "repeat": index,
         "run_id": run_id,
@@ -914,7 +933,6 @@ def run_one(
         )
         return _write_record(out_dir, record)
     dirs = RunDirs(eval_root / run_id)
-    caps = case.caps()
     env = run_env(dirs, arm, source_env)
     gateway: subprocess.Popen[bytes] | None = None
     pgids: list[int] = []
