@@ -11648,10 +11648,10 @@
         "replay_action_auto": "validé tout seul"
       },
       "stepApproval": {
-        "title_js": "Exécuter ce script sur la page ?",
-        "title_cdp": "Envoyer une commande directement au navigateur ?",
-        "title_http_get": "Récupérer cette adresse ?",
-        "title_upload": "Envoyer ces fichiers à la page ?",
+        "title_js": "Exécuter ce script sur la page ?",
+        "title_cdp": "Envoyer une commande directement au navigateur ?",
+        "title_http_get": "Récupérer cette adresse ?",
+        "title_upload": "Envoyer ces fichiers à la page ?",
         "what_js": "Il peut lire et modifier tout ce que la page affiche.",
         "what_http_get": "Cet ordinateur la récupère directement, hors du navigateur.",
         "allow": "Autoriser une fois",
