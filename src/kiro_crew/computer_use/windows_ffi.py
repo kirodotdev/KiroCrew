@@ -974,9 +974,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.computer_use.windows_ffi_window import (  # noqa: F401
         DWMWA_CLOAKED,
+        ERROR_INSUFFICIENT_BUFFER,
+        IMAGE_PATH_CHARS,
+        IMAGE_PATH_MAX_CHARS,
         MDT_EFFECTIVE_DPI,
         MONITOR_DEFAULTTONEAREST,
         _exe_name,
+        _image_path,
         dpi_awareness_scope,
         root_window_at_point,
         window_bounds,

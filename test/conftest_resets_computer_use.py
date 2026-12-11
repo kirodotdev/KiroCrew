@@ -54,3 +54,24 @@ def _fresh_computer_use_driver_runtime():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _fresh_computer_use_gateway_facts():
+    """Start and end every test with no Windows gateway fact remembered.
+
+    ``windows_program_identity._facts`` keeps the WOW64 and elevation answers for the
+    life of the process, so an answer a test scripted would otherwise decide the
+    allowed-apps check of a later test on the same worker.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.windows_program_identity")
+        if module is not None:
+            module.reset_gateway_facts()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

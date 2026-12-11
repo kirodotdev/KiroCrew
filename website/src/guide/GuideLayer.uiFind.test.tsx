@@ -586,6 +586,32 @@ describe('ui.find: point at a control by its name', () => {
     })
   }
 
+  it('the first tab stays arrived at when a press on it drops the tab from the address (desktop)', async () => {
+    const g = findGuide({ route: '/capabilities?tab=crews', label: 'Bots', role: 'tab', location_id: 'tab.capabilities.crews' })
+    pending = [g]
+    walk(g)
+    window.history.pushState({}, '', '/capabilities?tab=crews')
+    renderGuide('/capabilities?tab=crews', <Customize />)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect(await screen.findByText(L('step_page_here'), {}, { timeout: 5000 })).toBeTruthy()
+    // What the rail writes for its first tab: the page's own path, the Bots tab still drawn open.
+    window.history.pushState({}, '', '/capabilities')
+    await tickTracker(Math.ceil((GUIDE_EARLIER_STEP_WAIT_MS * 3) / GUIDE_TRACK_TICK_MS))
+    expect(screen.getByTestId('guide-next')).not.toBeDisabled()
+    expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(false)
+  })
+
+  it('names the row on a find narrowed to one list row', async () => {
+    const g = findGuide({ label: 'Disable hook', container: 'Release guard' })
+    pending = [g]
+    walk(g)
+    renderGuide('/chat/slot-A', <ul>{['Guard the app repo', 'Release guard'].map((n, i) => (
+      <li key={n} aria-labelledby={`row-${i}`}><span id={`row-${i}`}>{n}</span><button type="button" aria-label="Disable hook" /></li>
+    ))}</ul>)
+    fireEvent.click(await screen.findByTestId('guide-start'))
+    expect(await screen.findByText(L('step_ui_show_here_in', { label: 'Disable hook', container: 'Release guard' }), {}, { timeout: 5000 })).toBeTruthy()
+  })
+
   it('a page tab find whose route is not the page that tab opens keeps looking for the tab', () => {
     const first = (route: string, location_id: string) => { const r = resolveGuideAction({ id: 'ui.find', params: { route, label: 'X', role: 'tab', location_id } }, 'g1', 0); return r.ok ? r.action.steps[0] : null }
     for (const [route, id] of [['/capabilities', 'tab.capabilities.hooks'], ['/capabilities?tab=crews', 'tab.capabilities.hooks'], ['/settings', 'settings.tab.memory'], ['/settings/general', 'settings.tab.memory']]) expect(first(route, id)?.target.kind).toBe('find-container')

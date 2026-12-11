@@ -746,6 +746,32 @@ class TestAHarnessChangeReloadsTheLiveChat:
         assert outcome["meta"]["kind"] == "session_reload"
 
     @pytest.mark.asyncio
+    async def test_a_reload_with_a_changed_effort_queues_no_second_restart(self, chat):
+        from kiro_crew.config.live import ConfigChange, diff_config_docs, watch_document
+        from kiro_crew.dashboard.bot_chat_follow import follow_config_change
+
+        before = KiroCrewConfig.load()
+
+        async def refresh(*_args, **_kwargs):
+            # The config watcher's follow sees the write while the reload still runs.
+            new = KiroCrewConfig.load()
+            changed = diff_config_docs(watch_document(before), watch_document(new))
+            follow_config_change(chat.state, ConfigChange(old=before, new=new, changed=changed))
+
+        chat.state.sessions.refresh_defaults.side_effect = refresh
+        status, data = await self._put(
+            chat.app, {"acp_backend": "claude", "model": "", "reasoning_effort": "low"}
+        )
+        follows = [t for t in chat.state._background_tasks if t.get_name() == "bot-chat-follow"]
+        await asyncio.wait_for(asyncio.gather(*follows), timeout=30)
+
+        assert status == 200, data
+        assert KiroCrewConfig.load().agents["atlas"].reasoning_effort == "low"
+        chat.eager.assert_called_once()
+        # The respawn already starts on the saved level: neither follow restarts it.
+        assert not chat.slot._pending_reset_history_key
+
+    @pytest.mark.asyncio
     async def test_an_unchanged_harness_reloads_nothing(self, chat):
         before = [dict(m) for m in chat.slot.messages]
         status, data = await self._put(chat.app, {"acp_backend": "", "description": "changed"})

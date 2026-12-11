@@ -7,11 +7,12 @@ whatever a backend returns or before a backend is called, so swapping the driver
 cannot weaken them.
 
 One rule here is applied by the drivers instead: :func:`representative_window`,
-which every driver that keeps one window per process calls (the macOS driver and
-the upstream driver). Only the driver knows whether its input goes to a process or
-to one window. The Windows driver lists every window, because its input goes to one
-window, and keeps a denied title per window handle itself. The upstream driver's
-backend runs :func:`check_launch_query` a second time, with ``shell_syntax=True``.
+which every driver that keeps one window per process calls (the macOS driver, the
+native Linux driver and the upstream driver). Only the driver knows whether its
+input goes to a process or to one window. The Windows driver lists every window,
+because its input goes to one window, and keeps a denied title per window handle
+itself. The upstream driver's backend runs :func:`check_launch_query` a second
+time, with ``shell_syntax=True``.
 The rules:
 
 * **Screenshot suppression** (:func:`screenshot_permitted`,

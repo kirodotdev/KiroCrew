@@ -103,7 +103,10 @@ async def _fake_auth(request: web.Request, handler):
         request["internal_auth"] = True
         request["app"] = ""
     elif who == "internal-app":
+        # An app's agent: the transport attests its session and derives the app
+        # that owns it (``token_auth_callers.derive_caller_app``).
         request["internal_auth"] = True
+        request["peer_verified"] = True
         request["app"] = "some-app"
     elif who == "owner":
         request["user"] = "local-app"

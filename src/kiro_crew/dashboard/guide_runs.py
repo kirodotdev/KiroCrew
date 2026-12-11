@@ -201,6 +201,9 @@ class _Guide:
     #: has moved it since; ``None`` otherwise. A claim made at it is answered as
     #: one made at the current revision (see :meth:`GuideStore.claim`).
     lapsed_from_revision: int | None = None
+    #: A tab claimed it: the person pressed Start. Kept when a lease lapse moves
+    #: the guide back to ``offered``, so a background offer still cannot replace it.
+    started: bool = False
 
     def current_step_meta(self) -> dict[str, Any] | None:
         """The current ``ui.show`` step's ``select`` / ``gate`` entry, if it has one."""
@@ -341,6 +344,11 @@ class GuideStore:
             return True
         return False
 
+    @staticmethod
+    def _started(g: _Guide) -> bool:
+        """The person pressed Start on *g* (it may since have lapsed back to an offer)."""
+        return g.started or g.status != STATUS_OFFERED
+
     def sweep(self) -> list[dict[str, Any]]:
         """Refresh every guide and prune old terminal ones. Returns changed guides."""
         changed = []
@@ -376,7 +384,14 @@ class GuideStore:
     # ── agent side (caller already verified; slot derived from its session) ──
 
     def start_superseding(
-        self, *, slot_key: str, session_key: str, actions: object, intro: object = None
+        self,
+        *,
+        slot_key: str,
+        session_key: str,
+        actions: object,
+        intro: object = None,
+        app_targets: Callable[[str], dict[str, dict[str, str]] | None] | None = None,
+        replace_started: bool = True,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Offer a new guide in *slot_key*, replacing its unfinished one.
 
@@ -386,7 +401,12 @@ class GuideStore:
         alone), so the agent never checks or cancels first; the caller
         broadcasts the superseded ones. A guide whose save is in flight is the
         one exception: the human is mid save, and that is refused as
-        ``guide_saving``.
+        ``guide_saving``. *app_targets* is what ``app.show`` validates against
+        (:func:`kiro_crew.guide_catalog.validate_actions`). Without
+        *replace_started* (a turn the person did not send) only a guide that is
+        still an offer nobody started is replaced; one the person started, even
+        after its tab's lease lapsed, is refused as ``guide_in_progress``, so a
+        background turn never takes away the guide they are following.
         """
         self.sweep()
         live_here = [
@@ -398,13 +418,19 @@ class GuideStore:
                 "guide_saving",
                 "this session's guide is saving a change; try again once it finishes",
             )
+        if not replace_started and any(self._started(g) for g in live_here):
+            raise GuideError(
+                409,
+                "guide_in_progress",
+                "the user is following a guide in this session; offer a new one after it ends",
+            )
         live_elsewhere = sum(
             1 for g in self._guides.values() if g.status in LIVE_STATUSES and g.slot_key != slot_key
         )
         if live_elsewhere >= MAX_LIVE_GUIDES:
             raise GuideError(429, "too_many_guides", "too many guides are in progress")
         try:
-            records = catalog.validate_actions(actions)
+            records = catalog.validate_actions(actions, app_targets=app_targets)
             intro_text = catalog.validate_intro(intro)
         except catalog.GuideCatalogError as exc:
             raise GuideError(400, exc.code, exc.message) from None
@@ -490,10 +516,22 @@ class GuideStore:
                 return g.guide_id, g.owner_tab
         return None
 
-    def cancel_by_caller(self, *, slot_key: str, guide_id: object) -> dict[str, Any]:
+    def cancel_by_caller(
+        self, *, slot_key: str, guide_id: object, user_sent: bool = True
+    ) -> dict[str, Any]:
+        """Cancel the caller's own guide.
+
+        Without *user_sent* (a turn the person did not send) a guide they
+        started is refused as ``guide_in_progress``, the same rule
+        :meth:`start_superseding` holds, so cancelling first is no way around it.
+        """
         g = self._owned_by_caller(guide_id, slot_key)
         if g.status in TERMINAL_STATUSES:
             raise GuideError(409, "guide_finished", f"guide is already {g.status}")
+        if not user_sent and self._started(g):
+            raise GuideError(
+                409, "guide_in_progress", "the user is following this guide; leave it to them"
+            )
         self._finish(g, STATUS_CANCELLED, "cancelled_by_agent")
         return g.to_public()
 
@@ -573,6 +611,8 @@ class GuideStore:
             )
         now = self._clock()
         g.status = STATUS_OFFERED
+        # Offered again, not started: the person presses Start anew.
+        g.started = False
         g.action_index = 0
         g.step_index = 0
         # A replay is claimed afresh, by whichever tab (viewport) starts it.
@@ -685,6 +725,7 @@ class GuideStore:
         for i, update in self._placement_updates(g, placements).items():
             g.actions[i].update(update)
         g.owner_tab = tab
+        g.started = True
         g.lease_expires_at = self._clock() + TAB_LEASE_SECONDS
         if g.status == STATUS_OFFERED:
             g.status = STATUS_ACTIVE

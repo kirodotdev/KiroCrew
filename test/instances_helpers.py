@@ -159,6 +159,11 @@ class _FakeReq:
     def __getitem__(self, key):
         return self._attrs[key]
 
+    def __setitem__(self, key, value):
+        # The mapping is writable, as aiohttp's is: the guide admission records
+        # what it found on the request (``handlers.guide.REQ_USER_SENT``).
+        self._attrs[key] = value
+
     async def json(self):
         if self._body is None:
             raise ValueError("no body")

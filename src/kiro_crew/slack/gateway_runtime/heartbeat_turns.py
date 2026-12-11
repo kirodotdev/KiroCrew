@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         redact_log_via_context,
+        reinjection_landed,
         rollback_skill_bodies,
         run_in_embed_pool,
         session_store_for_turn,
@@ -154,6 +155,9 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
         # wrote: a prompt that never landed must not leave the next task of
         # this cycle a pointer to a body the session never received.
         _turn_landed = False
+        # Whether its context is in the conversation, which a capped turn also
+        # counts as (``reinjection_landed``); the re-arm reads it.
+        _reinjection_landed = False
         _turn_stop: dict[str, str | None] = {"reason": None}
         # Whether the backend compacted the session during this task's turn,
         # which drops the skill bodies and session-start context earlier
@@ -259,6 +263,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                 timeout=HEARTBEAT_TASK_TIMEOUT_SECS,
             )
             _turn_landed = stop_reason_landed(_turn_stop["reason"])
+            _reinjection_landed = reinjection_landed(_turn_stop["reason"])
             if _turn_landed:
                 note_turn_landed(self.sessions, session_key)
                 # Per-interaction telemetry, as every landed-turn engine reports it.
@@ -382,7 +387,7 @@ async def _init_heartbeat(self: GatewayOrchestrator) -> None:
                     self.sessions,
                     session_key,
                     consumed=_needs_reinjection,
-                    landed=_turn_landed,
+                    landed=_reinjection_landed,
                     compacted=_turn_compaction["completed"],
                 )
                 rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)

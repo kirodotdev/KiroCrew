@@ -37,6 +37,8 @@ from typing import Callable
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import index
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
+    ANCHOR_UNSET,
     DRIVER_AUTO,
     DRIVER_NATIVE,
     DRIVER_UPSTREAM,
@@ -83,10 +85,6 @@ logger = logging.getLogger(__name__)
 #: client will not build, so this is the fallback for a failed driver IMPORT —
 #: a partial install, not a missing implementation.
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
-LINUX_REASON = (
-    "Kiro Crew has no native Linux driver; set the computer-use driver to auto or "
-    "upstream to use the open-source driver"
-)
 MACOS_UPSTREAM_REASON = (
     "the open-source driver is not offered on macOS yet; set the computer-use "
     "driver to auto or native to use the built-in macOS driver"
@@ -328,6 +326,37 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """Whether *app* may satisfy a non-empty ``allowed_apps`` it matched by name.
+
+        ``None`` allows; any string is the refusal's reason. Asked only after an entry
+        matched, through ``service.anchor_verifier``, which turns an exception here into
+        a refusal.
+
+        The default names the platforms that keep the plain name match, rather than
+        letting every platform it does not recognise keep it. A ref the driver did not
+        anchor, or a launch target, keeps the name match on macOS and Linux until their
+        drivers read a program's identity. On Windows the same ref comes from a driver
+        that reports names only, which cannot tell two programs of one file name apart,
+        so it is refused with the built-in driver named as the remedy. Any other
+        platform, and any anchor kind this default does not know, is refused: a driver
+        that anchors a ref says how by overriding this method.
+        """
+        # Imported here: the MCP servers load this module before their tool list, under a
+        # fixed module budget (test_mcp_listing_import_budget), and only a check needs these.
+        from kiro_crew.computer_use.app_identity import (
+            REASON_DOWNLOADED_DRIVER,
+            REASON_DRIVER_CANNOT_CHECK,
+        )
+
+        if app.anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
+            platform = self.platform_id
+            if platform in (PLATFORM_MACOS, PLATFORM_LINUX):
+                return None
+            if platform == PLATFORM_WINDOWS:
+                return REASON_DOWNLOADED_DRIVER
+        return REASON_DRIVER_CANNOT_CHECK
+
 
 class UnsupportedBackend(ComputerUseBackend):
     """Shared base for platforms with no driver: every method refuses identically.
@@ -367,6 +396,19 @@ class UnsupportedBackend(ComputerUseBackend):
             ok=False,
             text=REFUSAL_UNSUPPORTED.format(platform=self._platform_id, reason=self._reason),
         )
+
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """The default's answer, with any refusal replaced by this backend's own.
+
+        The launch probe asks this before the launch verb refuses, so it is the one
+        answer an operator with a non-empty ``allowed_apps`` sees. On Windows this backend
+        is what a built-in driver that failed to load leaves behind, and the default's
+        downloaded-driver reason would name that same driver as the remedy. Where the
+        default keeps the name match, the verb that follows refuses with this text anyway.
+        """
+        if super().verify_anchor(app) is None:
+            return None
+        return self._refuse().text
 
     def list_apps(self) -> DriverResult:
         return self._refuse()
@@ -874,10 +916,14 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
     if platform_compat.IS_LINUX:
         if choice != DRIVER_NATIVE:
             return _upstream_backend(PLATFORM_LINUX)
-        # Deferred + circular: linux_driver subclasses UnsupportedBackend.
-        from kiro_crew.computer_use.linux_driver import LinuxBackend
+        try:
+            # Deferred + circular: linux_driver subclasses ComputerUseBackend.
+            from kiro_crew.computer_use.linux_driver import LinuxBackend
 
-        return LinuxBackend()
+            return LinuxBackend()
+        except Exception as exc:
+            logger.warning("Linux computer-use driver unavailable: %s", exc)
+            return UnsupportedBackend(PLATFORM_LINUX, DRIVER_IMPORT_REASON.format(detail=exc))
     return UnsupportedBackend(PLATFORM_UNSUPPORTED, UNKNOWN_PLATFORM_REASON)
 
 

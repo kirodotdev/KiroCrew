@@ -9,7 +9,7 @@ import { act, render, screen, fireEvent, waitFor, within } from '@testing-librar
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createTestStore } from './helpers'
+import { createTestStore, openSessionSubmenu } from './helpers'
 import { sseSlotTitle } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import { useAppSelector, type RootState } from '../store'
@@ -70,6 +70,8 @@ function sessionRow() {
 
 async function pickRegenerate() {
   fireEvent.pointerDown(within(sessionRow()).getByRole('button', { name: 'More options' }), { button: 0, ctrlKey: false })
+  // Regenerate title sits in the row menu's Title submenu.
+  await openSessionSubmenu('session-menu-title')
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Regenerate title' }))
 }
 

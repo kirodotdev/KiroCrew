@@ -640,6 +640,10 @@ class TestSteerRequeueOnTurnDeath:
             client=MagicMock(),
             _native_card_output={},
             _native_tracker={},
+            # A top-level turn that landed; the release also ends its retry cycle.
+            _prompt_depth=0,
+            _recovering_promise=False,
+            _noticed_leak=False,
         )
 
         await _turn_release_handles(turn)

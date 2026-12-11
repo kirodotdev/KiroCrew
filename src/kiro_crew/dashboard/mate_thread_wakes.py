@@ -656,7 +656,12 @@ async def _flush(state: Any, key: str) -> None:
                 or key in _rebind_notices(state)
             )
         ):
-            language, language_read = await asyncio.to_thread(hidden_turn_language), True
+            language, language_read = (
+                await asyncio.to_thread(
+                    hidden_turn_language, "", getattr(current, "reply_language", "")
+                ),
+                True,
+            )
         slot = state.get_slot(key)
         if language_read and (slot is not current or getattr(slot, "is_closing", False)):
             # The same fence as after the report reads below: the thread was closed

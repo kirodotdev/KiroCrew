@@ -30,14 +30,22 @@ work and waits for every worker recorded by then, including those of a pool alre
 shut down without ``wait`` and dropped. A pool built with ``join_at_exit=False`` refuses
 new work then too, but is left out of that join: its work can wait on another
 program that may never answer, and its daemon workers end with the interpreter.
+
+Each queued call carries the time it was submitted. A call that waited
+:data:`_SLOW_WAIT_SECS` or longer for a worker is logged once it returns, with its
+wait and run times, so a slow route can be told apart as a full pool or slow work;
+at most one such line per pool per :data:`_SLOW_WAIT_LOG_EVERY_SECS`.
 """
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import logging
 import queue
 import threading
+import time
+import types
 import weakref
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, ParamSpec, TypeVar
@@ -58,12 +66,70 @@ _workers: weakref.WeakKeyDictionary[threading.Thread, queue.SimpleQueue[Any]] = 
 # stdlib's pools refuse it after interpreter shutdown.
 _exiting = False
 
+# A healthy queue wait is milliseconds, so one of a second or more is the signal.
+_SLOW_WAIT_SECS = 1.0
+_SLOW_WAIT_LOG_EVERY_SECS = 60.0
+# Read through the module, so a test can drive the clock without a sleep.
+_monotonic = time.monotonic
+
+
+def _callable_name(fn: object) -> str:
+    """The dotted name of *fn*, from attributes alone: a ``repr`` could show arguments."""
+    for _ in range(8):
+        if not isinstance(fn, functools.partial):
+            break
+        # ``asyncio.to_thread`` submits ``partial(context.run, func, ...)``: name func.
+        if isinstance(getattr(fn.func, "__self__", None), contextvars.Context) and fn.args:
+            fn = fn.args[0]
+        else:
+            fn = fn.func
+    name = getattr(fn, "__qualname__", None) or getattr(fn, "__name__", None)
+    if not isinstance(name, str):
+        name = type(fn).__qualname__
+    module = getattr(fn, "__module__", None)
+    if not isinstance(module, str):
+        owner = getattr(fn, "__self__", None)
+        if isinstance(owner, types.ModuleType):
+            module = owner.__name__
+        elif owner is not None:
+            module = type(owner).__module__
+    return f"{module}.{name}" if isinstance(module, str) else name
+
+
+class _SlowWaitLog:
+    """One pool's record of calls that waited long for a worker, one line per interval."""
+
+    def __init__(self, pool_name: str) -> None:
+        self._pool_name = pool_name
+        self._lock = threading.Lock()
+        self._last_line: float | None = None
+        self._suppressed = 0
+
+    def note(self, fn: object, queued: float, started: float, ended: float) -> None:
+        wait = started - queued
+        if wait < _SLOW_WAIT_SECS:
+            return
+        with self._lock:
+            if self._last_line is not None and ended - self._last_line < _SLOW_WAIT_LOG_EVERY_SECS:
+                self._suppressed += 1
+                return
+            self._last_line = ended
+            suppressed, self._suppressed = self._suppressed, 0
+        logger.warning(
+            "pool queue wait: pool=%s fn=%s wait_ms=%d run_ms=%d suppressed=%d",
+            self._pool_name,
+            _callable_name(fn),
+            int(wait * 1000),
+            int((ended - started) * 1000),
+            suppressed,
+        )
+
 
 class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
     """A ``ThreadPoolExecutor`` whose ``submit`` only enqueues the call."""
 
     # The parent's attributes, holding this pool's own items: ``(future, fn, args,
-    # kwargs)`` calls and the ``None`` stop, and the pool's workers.
+    # kwargs, submitted_at)`` calls and the ``None`` stop, and the pool's workers.
     _work_queue: queue.SimpleQueue[Any]
     _threads: set[threading.Thread]
 
@@ -78,6 +144,7 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
         self._join_at_exit = join_at_exit
         # One release per worker the grower should try to start.
         self._wanted = threading.Semaphore(0)
+        self._slow_waits = _SlowWaitLog(self._thread_name_prefix or "")
         _start_worker(self)  # a refused start raises here, before anything else runs
         stop = functools.partial(_stop_threads, self._work_queue, self._wanted)
         try:
@@ -102,7 +169,7 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
                 raise RuntimeError("cannot schedule new futures after shutdown")
             if _exiting:
                 raise RuntimeError("cannot schedule new futures after interpreter shutdown")
-            self._work_queue.put((future, fn, args, kwargs))
+            self._work_queue.put((future, fn, args, kwargs, _monotonic()))
         if not self._idle_semaphore.acquire(timeout=0):
             self._wanted.release()
         return future
@@ -164,7 +231,7 @@ def _stop_threads(work: queue.SimpleQueue[Any], wanted: threading.Semaphore, _re
 def _start_worker(pool: EnqueueOnlyThreadPoolExecutor) -> None:
     worker = threading.Thread(
         target=_work,
-        args=(pool._work_queue, pool._idle_semaphore),
+        args=(pool._work_queue, pool._idle_semaphore, pool._slow_waits),
         name=f"{pool._thread_name_prefix}_{len(pool._threads)}",
         daemon=True,
     )
@@ -195,7 +262,9 @@ def _grow(
         del pool
 
 
-def _work(work: queue.SimpleQueue[Any], idle: threading.Semaphore) -> None:
+def _work(
+    work: queue.SimpleQueue[Any], idle: threading.Semaphore, slow_waits: _SlowWaitLog
+) -> None:
     while True:
         try:
             item = work.get_nowait()
@@ -206,16 +275,24 @@ def _work(work: queue.SimpleQueue[Any], idle: threading.Semaphore) -> None:
         if item is None:
             work.put(None)  # pass the stop on to the next worker
             return
-        future, fn, args, kwargs = item
+        future, fn, args, kwargs, queued = item
         del item
         if future.set_running_or_notify_cancel():
+            started = _monotonic()
             try:
                 result = fn(*args, **kwargs)
             except BaseException as exc:  # noqa: B036 - delivered to the caller
+                ended = _monotonic()
                 future.set_exception(exc)
             else:
+                ended = _monotonic()
                 future.set_result(result)
                 del result
+            # After the caller has its outcome, so the line never delays it.
+            try:
+                slow_waits.note(fn, queued, started, ended)
+            except Exception:  # noqa: BLE001 - a record must never stop the worker
+                logger.debug("pool queue wait record failed", exc_info=True)
         # Drop the call before waiting for the next one, so nothing it returned or
         # raised stays reachable from an idle worker.
         del future, fn, args, kwargs

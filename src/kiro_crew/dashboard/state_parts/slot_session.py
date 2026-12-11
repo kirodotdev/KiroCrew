@@ -24,7 +24,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
-``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
+``_summary_pass_owed``, ``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
 ``_title_retry_pending``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
 ``_unconfirmed_creator``,
@@ -133,6 +133,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     # name, or the app-authored prompt would run with that spec's tools. Bound to
     # the agent name, so a later switch to another agent leaves it inert.
     self.app_agent_owner = ""
+    # The reply language this chat judged from its first real request while
+    # ``dashboard.preferred_language`` is Auto; "" until judged, or under a fixed
+    # setting. Restored with the slot (``kiro_crew.reply_language``).
+    self.reply_language = ""
     # ``{"app", "item_id", "project_dir"}`` while the app whose Sessions New row
     # created this session waits to hear its first automatic title; ``None``
     # otherwise. Restored with the slot, never copied by a fork
@@ -279,6 +283,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     # summary pass outlives the turn that triggered it, so a fast follow-up
     # turn would otherwise start a second pass over the same transcript.
     self._summary_in_flight = False
+    # Set when a turn-end summary pass is skipped because another pass is
+    # running; that pass runs it when it ends. In memory only.
+    self._summary_pass_owed = False
     # Serializes the slot-detail render offload (see api_chat_slot_detail):
     # rendering redacts the ENTIRE history with a regex battery, so on a
     # multi-MB session two concurrent refetches (WS reconnect + switchSlot)
@@ -388,6 +395,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._pending_reset_history_key = None
     # True only while the queued reset is a project clear's, so a model-only reset keeps the cwd.
     self._pending_reset_clears_cwd = False
+    # True while only project changes armed the queued reset (arm_project_reset); any
+    # other arm clears it. Such a reset is spent with no teardown once the session
+    # already runs in the chat's project.
+    self._pending_reset_project_only = False
     # Set by the reset_conversation directive; consumed alongside the
     # project-change reset above. Deferred for the same reason: the tool is
     # called from inside the turn it wants to end, and the immediate route

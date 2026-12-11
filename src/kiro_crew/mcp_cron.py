@@ -178,6 +178,18 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """Execute a cron tool and return the result as text."""
+    result = _call_tool_via_gateway(name, raw_args)
+    return _call_tool_locally(name, raw_args) if result is None else result
+
+
+def _call_tool_via_gateway(name: str, raw_args: dict[str, Any]) -> str | None:
+    """The cron tool's answer from the gateway, or ``None`` when the host store is the route.
+
+    ``None`` means no managed caller, or the attended CLI's own key with no gateway
+    listening outside the sandbox; :func:`_call_tool` then runs the tool locally. A
+    caller with no local route (``kirocrew cron`` from a script cron) treats it as an
+    error.
+    """
     # Second fence behind the unmount: a job runs on the gateway machine, so a
     # session working in a remote workspace may not schedule or drive one.
     from kiro_crew.session_environment import refuse_local_only_tool
@@ -266,7 +278,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             # subagent) with no injected caller is the non-pooled gateway
             # topology, where a refused dial is an outage of the gateway that
             # validates the call: report it, never write around it.
-            return _call_tool_locally(name, raw_args)
+            return None
         if response.get("error"):
             advice = (
                 " Outcome unknown; check cron_list before retrying a mutation."
@@ -281,7 +293,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
                 "Check cron_list before retrying a mutation."
             )
         return result
-    return _call_tool_locally(name, raw_args)
+    return None
 
 
 def _call_tool_locally(name: str, raw_args: dict[str, Any]) -> str:
@@ -688,7 +700,7 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
     ``cron_add`` stamps the CALLER's key as the owner (a Bot's helper chat: the Bot's
     thread) and every mutating tool then demands an exact match, so a caller whose
     own key does not outlive the job has just written a row only ``kirocrew cron
-    adopt`` can rescue. Both branches below succeed today and report a bare success,
+    adopt`` can rescue. The branches below succeed today and report a bare success,
     which is the defect: the loss is silent at the one moment the caller still has
     the id in front of it and could act.
 
@@ -708,9 +720,14 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
     it instead -- the human is the only principal who can execute the remedy, and
     the deny rule and this text now point the same way.
 
-    Neither branch is reachable from the surfaces that already work: a chat tab is
-    ``dashboard:<slot>`` and a durable cron is ``cron:<job_id>``, and both outlive
-    the jobs they create.
+    A Bot's terminal chat owns its jobs under its run's own ``cli_chat:<id>`` key,
+    minted fresh for each run, so the job keeps running as the Bot while no later
+    terminal chat can manage it. The plain ``cli_chat`` key is the same on every run
+    and gets no note.
+
+    None of these branches is reachable from the surfaces that already work: a chat
+    tab is ``dashboard:<slot>`` and a durable cron is ``cron:<job_id>``, and both
+    outlive the jobs they create.
     """
     if session_key.startswith("subagent:"):
         return (
@@ -720,6 +737,18 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
             "resolving at all once the conversation is released or reaped. Tell the "
             "user: either have the parent create the job, or run `kirocrew cron adopt "
             f"{job_id} --session-of <parent session>` to transfer it."
+        )
+    # Imported here: the cron server answers its first call without this module.
+    from kiro_crew.cli_chat_run_session import is_run_session_key
+
+    if is_run_session_key(session_key):
+        return (
+            " Note: the owner recorded is this terminal chat's own run key, which no "
+            "later terminal chat presents, so a later chat cannot list, pause, update, "
+            "or remove this job; the job keeps running as scheduled. Tell the user: "
+            "manage it from the dashboard's Schedule page, or run `kirocrew cron adopt "
+            f"{job_id} --session-of <session>` to hand it to a chat session that can "
+            "manage it."
         )
     # Asked of the JOB RECORD, never of the key's shape. Two different minting
     # paths produce a three-segment ``cron:`` key -- an ephemeral per-fire run id

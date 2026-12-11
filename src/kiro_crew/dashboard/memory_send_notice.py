@@ -99,7 +99,6 @@ async def post(state: Any, note: dict, job: dict) -> dict[str, str]:
 
     counts = _counts(job)
     if not _arrived(counts):
-        # Nothing was added, so there is nothing to tell: no line and no block.
         return {"outcome": "nothing_added", "to": str(note.get("to") or "")}
     slot_key = await asyncio.to_thread(_thread_slot_key, str(note.get("to") or ""))
     if not slot_key:

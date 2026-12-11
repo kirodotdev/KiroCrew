@@ -1,8 +1,8 @@
 """``kirocrew memory shadow report``: what each memory stage's new policy would change.
 
 Read-only. It reads only what the stages already record and writes nothing:
-the write stages (tier policy, fact origin gate, private dedup,
-Dreaming) from the store's ``memory_meta`` counter rows (``<prefix>counts:<day>``)
+the write stages (tier policy, fact origin gate, preference kind
+routing, private dedup, Dreaming) from the store's ``memory_meta`` counter rows (``<prefix>counts:<day>``)
 and window keys (``rules_changed_at``, ``rules_version``), through a
 ``mode=ro`` connection, and the session-start and outcome lines of the
 injection receipts under ``<data home>/usage/injections``.
@@ -18,10 +18,15 @@ store) since each stage's window start.
 
 The scorecard joins what a stage would drop with what followed
 (:mod:`kiro_crew.memory_shadow_trace`). A dropped item is *missed* when a later
-outcome line names its key: a ``memory_recall`` that delivered it, or a
+outcome line names its key: a ``memory_recall`` that ranked it in the first
+:data:`USED_RANK` of its block (lessons and facts are ranked apart), or a
 ``learn_add`` that came within the re-teach bar of it. A write stage changes the
-store, so its item is the key and any later outcome counts. The control sample,
-rows the stage keeps, is scored the same way. Verdict: ``wait`` until the bar (:data:`DAYS_BAR` days,
+store, so its item is the key and any later outcome counts. The control, rows
+the stage keeps (every kept key for a write stage), is scored the same way.
+Only outcome lines and control entries of the current trace version
+(``TRACE_VERSION``) count, and the window of every traced stage opens no earlier
+than that version's first outcome line (the stage log's ``started_at``), so a
+card never mixes an older trace's counts with this one's. Verdict: ``wait`` until the bar (:data:`DAYS_BAR` days,
 :data:`SESSIONS_BAR` session starts), a control sample and at least one outcome
 line in the window exist; then ``pass`` when the miss rate is at
 most :data:`MISS_BAR` and at most the control's, else ``fail``.
@@ -65,6 +70,11 @@ SESSIONS_BAR: Final = 200
 #: The most a stage may miss of what it drops: one item in :data:`_MISS_BAR_ITEMS`.
 _MISS_BAR_ITEMS: Final = 100
 MISS_BAR: Final = 1 / _MISS_BAR_ITEMS
+#: A recall names an item as used only when it ranks among the first this many of
+#: its block (lessons and facts are separate relevance-ordered blocks). Every
+#: returned row reaches the model and a recall returns 3 to 8 keys, so rank is a
+#: proxy for use, not proof: it drops the tail of a block, nothing more.
+USED_RANK: Final = 2
 
 VERDICT_OFF: Final = "off"
 VERDICT_WAIT: Final = "wait"
@@ -99,6 +109,16 @@ STAGES: Final[tuple[Stage, ...]] = (
         drop_paths=("consolidation",),
     ),
     Stage("fact_origin_gate", "memory_fact_origin_log:", _modes.fact_origin_gate_mode_from),
+    Stage(
+        "pref_kind_routing",
+        "memory_pref_kind_log:",
+        _modes.pref_kind_routing_mode_from,
+        bias=(
+            "seen = pref.* / user.* items labelled, changed = labelled state "
+            "(enforce would skip); miss = skipped keys a later recall or re-teach "
+            "named, ctrl = every kept key"
+        ),
+    ),
     Stage("member_lesson_dedup", "memory_dedup_log:", _modes.member_lesson_dedup_mode_from),
     Stage("dream", "memory_dream:", _modes.dream_mode_from),
     Stage(
@@ -110,6 +130,15 @@ STAGES: Final[tuple[Stage, ...]] = (
             "rate = sampled turns that would get a block; miss = would-add lessons "
             "the same session later recalled or re-taught (needed, withheld by off), "
             "ctrl = the same for session-start lessons; passes when miss > 0 and >= ctrl"
+        ),
+    ),
+    Stage(
+        "lesson_triggers",
+        "memory_lesson_trigger_log:",
+        _modes.lesson_triggers_mode_from,
+        bias=(
+            "seen = tool calls checked against lessons that carry a trigger, "
+            "changed = calls a trigger matched; shadow shows and refuses nothing"
         ),
     ),
     Stage(
@@ -126,7 +155,7 @@ STAGES: Final[tuple[Stage, ...]] = (
 )
 STAGE_NAMES: Final[tuple[str, ...]] = tuple(s.name for s in STAGES)
 #: Stages with no outcome trace to join.
-_UNTRACED: Final[frozenset[str]] = frozenset()
+_UNTRACED: Final[frozenset[str]] = frozenset({"lesson_triggers"})
 _DREAM: Final = "dream"
 #: Kinds that change no row, so only labels can judge them.
 _DREAM_LABEL_ONLY: Final = frozenset({"numbered_family"})
@@ -255,6 +284,7 @@ def read_meta(db_path: Path | None) -> dict[str, str]:
         patterns.append(stage.source + "counts:*")
         patterns.append(stage.source + "rules_changed_at")
         patterns.append(stage.source + "rules_version")
+        patterns.append(stage.source + "trace_started_at")
     where = " OR ".join("key GLOB ?" for _ in patterns)
     try:
         conn = sqlite3.connect(read_only_uri(db_path.resolve()), uri=True)
@@ -276,7 +306,7 @@ def read_trace(db_path: Path | None) -> list[tuple[str, str, dict]]:
     """``(row key, role, fields)`` for every id and control entry.
 
     Opened ``mode=ro``. ``json_each`` unpacks each row inside SQLite and only the
-    ``key``, ``path``, ``sk``, ``at`` and ``ts`` fields are selected, so an entry's
+    ``key``, ``path``, ``sk``, ``at``, ``ts`` and ``trace`` fields are selected, so an entry's
     value text is never read. *role* is ``ids`` or ``control``. A missing file or
     table is ``[]``.
     """
@@ -289,7 +319,7 @@ def read_trace(db_path: Path | None) -> list[tuple[str, str, dict]]:
         patterns.append(f"{stage.source}ids:*")
         patterns.append(f"{stage.source}control:*")
     where = " OR ".join("m.key GLOB ?" for _ in patterns)
-    fields = ("key", "path", "sk", "at", "ts")
+    fields = ("key", "path", "sk", "at", "ts", "trace")
     select = ", ".join(f"json_extract(j.value, '$.{name}')" for name in fields)
     try:
         conn = sqlite3.connect(read_only_uri(db_path.resolve()), uri=True)
@@ -393,21 +423,100 @@ def _end_of_day(day: str | None) -> datetime | None:
     return start + timedelta(days=1) - timedelta(microseconds=1)
 
 
-def _outcomes(lines: list[dict], store: str) -> dict[str, list[tuple[datetime, str]]]:
-    """``{memory key: [(ts, session tag), ...]}`` over the outcome lines of *store*."""
-    out: dict[str, list[tuple[datetime, str]]] = {}
+def _current(field: object) -> bool:
+    """Whether an outcome field or control entry was written under this trace version."""
+    from kiro_crew.memory_shadow_trace import TRACE_VERSION
+
+    version = field.get("policy", field.get("trace")) if isinstance(field, dict) else None
+    return _count(version) >= TRACE_VERSION
+
+
+def _used_keys(kind: str, field: dict) -> list[str]:
+    """The keys an outcome *field* counts: a recall's first :data:`USED_RANK` lessons
+    and the facts it ranked below :data:`USED_RANK` in its facts block (by
+    ``fact_ranks``, else by order); every key a re-teach names."""
+    ids = field.get("ids")
+    keys = [k for k in (ids if isinstance(ids, list) else ()) if isinstance(k, str)]
+    if kind != "recall":
+        return list(dict.fromkeys(keys))
+    lessons = min(_count(field.get("lessons")), len(keys))
+    facts = keys[lessons:]
+    ranks = field.get("fact_ranks")
+    if not (isinstance(ranks, list) and len(ranks) == len(facts)):
+        ranks = list(range(len(facts)))
+    used = [k for k, r in zip(facts, ranks) if isinstance(r, int) and 0 <= r < USED_RANK]
+    return list(dict.fromkeys(keys[: min(lessons, USED_RANK)] + used))
+
+
+def _outcome_lines(lines: list[dict], store: str) -> Iterable[tuple[dict, str, dict]]:
+    """``(line, kind, field)`` for each current-version outcome line of *store*."""
     for line in lines:
         kind = line.get("phase")
         field = line.get(kind) if isinstance(kind, str) and kind in _OUTCOMES else None
-        if not isinstance(field, dict) or not _store_matches(line, store):
-            continue
-        ids = field.get("ids")
+        if (
+            isinstance(kind, str)
+            and isinstance(field, dict)
+            and _store_matches(line, store)
+            and _current(field)
+        ):
+            yield line, kind, field
+
+
+def _outcomes(lines: list[dict], store: str) -> dict[str, list[tuple[datetime, str]]]:
+    """``{memory key: [(ts, session tag), ...]}`` over the outcome lines of *store*
+    that count a key as used (:func:`_used_keys`)."""
+    out: dict[str, list[tuple[datetime, str]]] = {}
+    for line, kind, field in _outcome_lines(lines, store):
         sk = line.get("sk")
         tag = sk if isinstance(sk, str) else ""
-        for key in dict.fromkeys(ids if isinstance(ids, list) else ()):
-            if isinstance(key, str):
-                out.setdefault(key, []).append((line["ts"], tag))
+        for key in _used_keys(kind, field):
+            out.setdefault(key, []).append((line["ts"], tag))
     return out
+
+
+def _stage_trace_start(stage: Stage, meta: dict[str, str], stage_log: dict) -> datetime | None:
+    """When *stage* began sampling under the current trace version, or ``None``.
+
+    A write stage stamps ``<prefix>trace_started_at`` when it reopens its window
+    for the version (``memory_shadow_trace.open_window``); a store-counted receipt
+    stage restarts its stage-log window. Its samples from then on all mean the
+    same thing, so its window opens at the earlier of this and the first
+    current-version outcome line, even when that line comes later.
+    """
+    from kiro_crew.memory_shadow_trace import TRACE_VERSION
+
+    if stage.name in _RECEIPT_STAGES:
+        entry = _dict(_dict(stage_log.get("stages")).get(stage.name))
+        if _count(entry.get("trace")) >= TRACE_VERSION:
+            return _instant(entry.get("started_at"))
+        return None
+    return _instant(meta.get(stage.source + "trace_started_at"))
+
+
+def _trace_start(stage_log: dict, lines: list[dict]) -> datetime | None:
+    """When the current trace version's first outcome line was written, or ``None``.
+
+    The stage log restarts an outcome kind's ``started_at`` when its policy changes,
+    so this is the earliest such start among the outcome kinds already on this
+    version. With no such entry (a missing or unreadable log), the earliest
+    current-version outcome line read stands in.
+    """
+    starts = [
+        _instant(entry.get("started_at"))
+        for kind in _OUTCOMES
+        if _current(entry := _dict(_dict(stage_log.get("stages")).get(kind)))
+    ]
+    first = min((at for at in starts if at is not None), default=None)
+    if first is not None:
+        return first
+    return min(
+        (
+            line["ts"]
+            for line in lines
+            if line.get("phase") in _OUTCOMES and _current(line.get(line["phase"]))
+        ),
+        default=None,
+    )
 
 
 def _first_seen(units: dict, unit: tuple[str, str], at: datetime) -> None:
@@ -446,7 +555,8 @@ def _write_units(stage: Stage, trace: list, start) -> tuple[dict, dict]:
         if at is None or (start is not None and at < start):
             continue
         if role == "control":
-            _first_seen(control, ("", key), at)
+            if _current(fields):
+                _first_seen(control, ("", key), at)
         elif stage.drop_paths is None or fields.get("path") in stage.drop_paths:
             _first_seen(dropped, ("", key), at)
     return dropped, control
@@ -558,6 +668,10 @@ def _base_and_changed(stage: Stage, total: dict[str, int]) -> tuple[int, int | N
         return total.get("lessons", 0), total.get("demoted", 0)
     if stage.name == "fact_origin_gate":
         return total.get("facts", 0), total.get("gated", 0)
+    if stage.name == "pref_kind_routing":
+        return total.get("facts", 0), total.get("state", 0)
+    if stage.name == "lesson_triggers":
+        return total.get("rows", 0), total.get("hits", 0)
     if stage.name == "member_lesson_dedup":
         return total.get("lessons", 0) + total.get("checked", 0), sum(
             n for k, n in total.items() if k.endswith("_folds")
@@ -1034,10 +1148,17 @@ def build_report(
     meta = read_meta(db_path)
     trace = read_trace(db_path)
     outcomes = _outcomes(lines, store)
+    # Every stage is scored against outcome lines, so no window opens before the
+    # current trace version's first one: older counts mean something else.
+    traced = _trace_start(stage_log, lines)
+    asked = since
     cards = []
     for s in STAGES:
         if stage is not None and s.name != stage:
             continue
+        own = _stage_trace_start(s, meta, stage_log)
+        floor = min(own, traced) if own and traced else own or traced
+        since = max(asked, floor) if asked and floor else asked or floor
         if s.name in _RECEIPT_STAGES:
             stage_cards = [_receipt_stage(s, stage_log, lines, store, since)]
         elif s.name == _DREAM:
@@ -1054,13 +1175,19 @@ def build_report(
         else:
             stage_cards = [_meta_stage(s, meta, lines, store, since)]
         for card in stage_cards:
-            cards.append(_finish_card(s, card, memory_config, trace, lines, store, outcomes))
+            cards.append(_finish_card(s, card, memory_config, trace, lines, store, outcomes, floor))
     return {
         "store": store,
-        "since": since.isoformat() if since else None,
-        "bar": {"days": DAYS_BAR, "sessions": SESSIONS_BAR, "miss": MISS_BAR},
+        "since": asked.isoformat() if asked else None,
+        "trace_start": traced.isoformat() if traced else None,
+        "bar": {
+            "days": DAYS_BAR,
+            "sessions": SESSIONS_BAR,
+            "miss": MISS_BAR,
+            "used_rank": USED_RANK,
+        },
         "outcomes": {
-            k: sum(1 for line in lines if line.get("phase") == k and _store_matches(line, store))
+            k: sum(1 for _line, kind, _field in _outcome_lines(lines, store) if kind == k)
             for k in _OUTCOMES
         },
         "stages": cards,
@@ -1075,8 +1202,11 @@ def _finish_card(
     lines: list[dict],
     store: str,
     outcomes: dict,
+    traced: datetime | None,
 ) -> dict:
-    """*card* with its flag, status, scorecard and verdict."""
+    """*card* with its flag, status, scorecard and verdict; nothing is scored while
+    the stage has no current-trace-version start (*traced*: its own, else the first
+    current-version outcome line)."""
     card["quotes"] = _quote_summary(s, card["detail"], card["policy"])
     if s.name in _QUOTE_STAGES and card["quotes"] is None and card["data"]:
         card["bias"] = (
@@ -1096,6 +1226,8 @@ def _finish_card(
         dropped, control = card.pop("units")
     else:
         dropped, control = _write_units(s, trace, start)
+    if traced is None:
+        dropped, control = {}, {}
     # A unit the stage also drops (a dedup vector fold of a row first kept) is
     # not a kept row, so it leaves the control.
     control = {u: t for u, t in control.items() if u not in dropped}
@@ -1113,10 +1245,8 @@ def _finish_card(
         card["control"] = _score(control, outcomes)
     in_window = sum(
         1
-        for line in lines
-        if line.get("phase") in _OUTCOMES
-        and _store_matches(line, store)
-        and (start is None or line["ts"] >= start)
+        for line, _kind, _field in _outcome_lines(lines, store)
+        if start is None or line["ts"] >= start
     )
     if s.name in _RECEIPT_STAGES:
         verdict = _add_verdict
@@ -1125,6 +1255,8 @@ def _finish_card(
     else:
         verdict = _verdict
     card["verdict"], card["verdict_reason"] = verdict(card, in_window)
+    if traced is None and card["verdict"] != VERDICT_OFF and not card.get("label_only"):
+        card["verdict"], card["verdict_reason"] = VERDICT_WAIT, "no outcome trace of this version"
     return card
 
 
@@ -1204,7 +1336,11 @@ def _row(cells: Iterable[str]) -> str:
 def render_text(report: dict[str, Any]) -> list[str]:
     """The report as terminal lines."""
     since = report["since"][:10] if report["since"] else "window start"
-    out = [f"Memory shadow report  store={report['store']}  since={since}", ""]
+    traced = report["trace_start"][:10] if report.get("trace_start") else "none"
+    out = [
+        f"Memory shadow report  store={report['store']}  since={since}  trace_start={traced}",
+        "",
+    ]
     out.append(_row(name for name, _ in _COLUMNS) + "  verdict")
     for card in report["stages"]:
         head = [card["stage"], card["mode"]]
@@ -1255,8 +1391,9 @@ def render_text(report: dict[str, Any]) -> list[str]:
     out.append(
         "seen = items the stage looked at; "
         "changed = how many the new policy would change. "
-        "miss = dropped items a later recall or re-teach named, of all dropped; "
-        "ctrl = the same for a sample of kept items. "
+        f"miss = dropped items a later recall ranked in its top {USED_RANK} "
+        "(lessons and facts apart) or a re-teach named, of all dropped; "
+        "ctrl = the same for kept items. "
         f"Pass: >={DAYS_BAR} days, >={SESSIONS_BAR} session starts, "
         f"miss <={MISS_BAR:.0%} and <= ctrl."
     )

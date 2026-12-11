@@ -8,7 +8,7 @@ import gc
 import json
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -69,7 +69,7 @@ class TestRewindSlot:
         assert slot.messages[0]["content"] == "edited first question"
         # The replacement must not resume the discarded native conversation.
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
         state.sessions.remove.assert_not_awaited()
         if slot.task:
@@ -221,7 +221,7 @@ class TestRewindSlot:
 
         assert slot.messages == original_messages
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -592,7 +592,7 @@ class TestRewindSlot:
 
         assert slot.messages == original_messages
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
         state.sessions.aflush.assert_awaited_once()
 
@@ -1308,7 +1308,7 @@ class TestRewindSlot:
 
         assert slot.messages == original_messages
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
         state.sessions.aflush.assert_not_awaited()
 
@@ -1458,7 +1458,7 @@ class TestRewindSlot:
         assert slot.messages[1]["content"] == "first answer"
         assert slot.messages[2]["content"] == "edited second question"
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:src", skip_if_busy=True
+            "dashboard:src", skip_if_busy=True, refuse_if=ANY
         )
         if slot.task:
             slot.task.cancel()

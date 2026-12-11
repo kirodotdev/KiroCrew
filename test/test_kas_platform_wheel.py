@@ -161,6 +161,35 @@ class TestStartupInstall:
             kas_engine_startup.ensure_engine_at_startup()
         assert "started without its KAS engine: offline" in caplog.text
 
+    def test_a_build_that_skipped_the_engine_gets_it_at_start_or_a_loud_error(
+        self, monkeypatch, caplog
+    ):
+        """What `kas install --if-in-use` leaves to the gateway inside an agent sandbox.
+
+        The gateway's start installs the engine through the one installer; a failed
+        download is an ERROR line plus the install state's error with the retry
+        command, which the dashboard and the next KAS chat show. No quiet
+        "engine not installed".
+        """
+        from kiro_crew import sandbox_launch_mark
+
+        monkeypatch.delenv(sandbox_launch_mark.SANDBOX_MARKER, raising=False)
+        monkeypatch.delenv(kas_engine_startup.SKIP_ENGINE_INSTALL_ENV, raising=False)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **_k: None)
+        asked: list[str] = []
+
+        def offline(base_url, *, on_progress=None):
+            asked.append(base_url)
+            raise kas_bundle.KasBundleError("connection refused")
+
+        monkeypatch.setattr(kas_bundle, "install_pinned", offline)
+        with caplog.at_level("ERROR", logger=kas_engine_startup.__name__):
+            kas_engine_startup.ensure_engine_at_startup()
+        assert len(asked) == 1
+        assert "started without its KAS engine" in caplog.text
+        error = kas_engine_install.install_snapshot()["error"]
+        assert "connection refused" in error and "kirocrew kas install" in error
+
     def test_the_skip_knob_makes_the_startup_install_a_no_op(self, monkeypatch):
         monkeypatch.setenv(kas_engine_startup.SKIP_ENGINE_INSTALL_ENV, "1")
         monkeypatch.setattr(

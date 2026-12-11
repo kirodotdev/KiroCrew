@@ -19,11 +19,14 @@ Both are per-slot routes: the slot-ownership checkpoint decides an app caller
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
+import os
 import posixpath
 import re
+import stat
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, TypeVar
@@ -47,6 +50,7 @@ from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.dashboard.transcript_snapshot import SNAPSHOT_ATTEMPTS
 from kiro_crew.history import SEARCH_MIN_CHARS
 from kiro_crew.history_projection import TranscriptRevisionChanged
+from kiro_crew.hooks import safe_read_prefix
 from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
@@ -105,6 +109,24 @@ _ARTIFACT_LINK = "](/artifacts/"
 _ARTIFACT_SLUG_SCAN = 81
 _ATTACHED_FILE_RE = re.compile(r"\[attached_file \d+\] (\S+)")
 _IMAGE_EXT_RE = re.compile(r"\.(png|jpe?g|gif|webp|bmp|svg)$", re.IGNORECASE)
+#: Picture types that can move. The chat plays a moving one, so a person looks
+#: for it under Videos.
+_ANIMATABLE_EXTS = frozenset({".webp", ".gif"})
+#: Bytes read from the start of a picture to tell whether it moves.
+ANIMATION_READ_BYTES = 64 * 1024
+#: GIF application extensions that mark a looping animation.
+_LOOP_APPS = (b"NETSCAPE2.0", b"ANIMEXTS1.0")
+#: A markdown link to an absolute local file (``[name](/abs/x.webm)``), which the
+#: chat draws as a link that opens the file. ``(?<!!)`` leaves pictures out. The
+#: destination is angle-wrapped (``</a b.pdf>``, spaces allowed) or bare with one
+#: level of balanced parentheses (``/notes(1).pdf``); each alternative starts on
+#: its own character, so the scan stays linear.
+_LOCAL_DEST_START = r"(?:/(?!/)|~/|[A-Za-z]:[\\/])"
+_LOCAL_LINK_RE = re.compile(
+    r"(?<!!)\[[^\[\]\n]*\]\("
+    rf"(?:<({_LOCAL_DEST_START}[^<>\n]*)>"
+    rf"|({_LOCAL_DEST_START}(?:[^\s<>()]|\([^\s<>()]*\))+))\)"
+)
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]|`]+")
 #: The label and the URL both stop at ``[``, the one character a match starts
 #: at, so a run of ``[`` or of ``[a](https://`` is scanned once, not once per ``[``.
@@ -270,6 +292,149 @@ def row_videos(msg: dict, files: list[str]) -> list[str]:
     return videos
 
 
+def row_linked_files(prose: str) -> list[str]:
+    """Local files *prose* links to, the way the chat draws a link as a file
+    (``isFileLinkDest``): an absolute or ``~/`` path whose name has an extension,
+    not a gateway ``/api/`` route. A link to a picture is left out: the chat
+    shows it as a link, not a picture, and it is no thumbnail.
+
+    shortcut: a link written inside a code span or fence counts too; skip those
+    if such rows show up in the Files tab.
+    """
+    if "](" not in prose:
+        return []
+    linked: list[str] = []
+    for match in _LOCAL_LINK_RE.finditer(prose):
+        dest = match.group(1) or match.group(2)
+        if dest.startswith("/api/") or not _ext(dest) or _IMAGE_EXT_RE.search(dest):
+            continue
+        if dest not in linked:
+            linked.append(dest)
+    return linked
+
+
+def _skip_sub_blocks(head: bytes, at: int) -> int:
+    """The offset after the GIF data sub-blocks at *at*, or -1 when *head* ends first."""
+    while at < len(head):
+        size = head[at]
+        at += 1 + size
+        if size == 0:
+            return at
+    return -1
+
+
+def _gif_moves(head: bytes) -> bool:
+    """Whether the GIF start *head* holds a second frame."""
+    if head[:6] not in (b"GIF87a", b"GIF89a") or len(head) < 13:
+        return False
+    at = 13
+    if head[10] & 0x80:
+        at += 3 * (2 << (head[10] & 7))
+    frames = 0
+    while 0 <= at < len(head):
+        block = head[at]
+        if block == 0x21:  # extension: a label byte, then sub-blocks
+            # A looping animation says so before its first frame, so a first frame
+            # longer than the read still counts.
+            if head[at + 1 : at + 2] == b"\xff" and head[at + 3 : at + 14] in _LOOP_APPS:
+                return True
+            at = _skip_sub_blocks(head, at + 2)
+        elif block == 0x2C:  # image descriptor: one frame
+            frames += 1
+            if frames > 1:
+                return True
+            if at + 10 > len(head):
+                return False
+            packed = head[at + 9]
+            at += 10
+            if packed & 0x80:
+                at += 3 * (2 << (packed & 7))
+            at = _skip_sub_blocks(head, at + 1)  # past the LZW code size byte
+        else:  # the trailer, or bytes that are no GIF block
+            return False
+    return False
+
+
+def _picture_moves(head: bytes) -> bool:
+    """Whether the start *head* of a WebP or GIF file is a moving picture."""
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        # An animated WebP opens with a VP8X chunk whose flags carry 0x02.
+        return head[12:16] == b"VP8X" and len(head) > 20 and bool(head[20] & 0x02)
+    return _gif_moves(head)
+
+
+@functools.lru_cache(maxsize=1024)
+def _moves_at(path: str, mtime_ns: int, size: int) -> bool:
+    """``_picture_moves`` of *path*'s first bytes, once per version of the file.
+
+    shortcut: a GIF with no loop extension whose first frame passes
+    ``ANIMATION_READ_BYTES`` reads as still; read further if such clips are missed.
+    shortcut: the search cache keeps the answer from when it stored the row, so a
+    picture replaced later keeps its old tab until the cache is rebuilt; store the
+    file's size and time with the row if that shows up.
+    """
+    # The read goes through the sensitive-path gate, so a picture that links to a
+    # credential file is never read; a refused or failed read is a still picture.
+    try:
+        head = safe_read_prefix(path, ANIMATION_READ_BYTES, refuse=_not_a_regular_file)
+    except ValueError:
+        return False
+    return head is not None and _picture_moves(head)
+
+
+def _not_a_regular_file(opened: str) -> bool:
+    """Whether the opened picture at *opened* is no regular file.
+
+    Only a regular file is read: a FIFO or device at a picture's path never blocks the scan.
+    """
+    try:
+        return not stat.S_ISREG(os.stat(opened).st_mode)
+    except (OSError, ValueError):
+        return True
+
+
+def is_moving_picture(path: str) -> bool:
+    """Whether the local picture at *path* is an animated WebP or GIF.
+
+    Reads at most ``ANIMATION_READ_BYTES`` of a regular file, cached by path,
+    modification time and size; any error reads as a still picture.
+    """
+    if _ext(path) not in _ANIMATABLE_EXTS:
+        return False
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return False
+    if not stat.S_ISREG(st.st_mode):
+        return False
+    return _moves_at(path, st.st_mtime_ns, st.st_size)
+
+
+def _ref_alts(content: str) -> list[str]:
+    """The alt texts of *content*'s local pictures and videos."""
+    if "![" not in content:
+        return []
+    try:
+        return [ref.alt for ref in iter_local_refs(content) if ref.alt]
+    except Exception:
+        logger.debug("history search: alt scan failed", exc_info=True)
+        return []
+
+
+def _media_names(alts: list[str], *paths: list[str]) -> list[str]:
+    """What a person may type to find a row's media: alt texts and file names.
+
+    Names only, never whole paths, so a query for a folder (``sessions``) does
+    not match every picture under it.
+    """
+    names: list[str] = []
+    for name in [*alts, *(_basename(p) for group in paths for p in group)]:
+        name = name.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
 def readable_text(content: str) -> str:
     """*content* without its attachment markers and local image markup.
 
@@ -433,13 +598,17 @@ def _read_row(
         widgets = parse_widgets(content) if role == "assistant" and "<mcwidget" in content else []
         # A widget's HTML body is not what the message says: its title is.
         prose = readable_text(_without_widgets(content, widgets) if widgets else content)
-        row = _Row(role, row_files(msg), prose, None)
+        attached = row_files(msg)
+        # A linked local file is a file the chat offers too, so it counts as one,
+        # and as a video, PDF or HTML file by its extension.
+        linked = [p for p in row_linked_files(prose) if p not in attached]
+        row = _Row(role, attached + linked, prose, None)
         row.widgets = [w.title for w in widgets]
         # An HTML widget's body is drawn in its frame, never as the reply's media;
         # a markdown one is drawn as markdown, its pictures and videos included.
         framed = [w for w in widgets if not is_markdown_widget_body(w.content)]
         media = {**msg, "content": _without_widgets(content, framed)} if framed else msg
-        row.images = row_images(media, row.files)
+        row.images = row_images(media, attached)
         row.links = row_links(prose)
         row.videos = row_videos(media, row.files)
         if _ARTIFACT_LINK in prose:
@@ -452,14 +621,23 @@ def _read_row(
         # The query matches the redacted text the result shows. Redacted FIRST:
         # shortening a URL drops the scheme a credential pattern keys on.
         shown_prose = shown_text(prose)
-        row.match = (
-            "\n".join([shown_prose, *(shown_text(t) for t in row.widgets)])
-            if widgets
-            else shown_prose
+        # The prose drops each picture, video and attachment marker whole, so their
+        # alt texts and file names are matched on lines of their own. The excerpt
+        # (``shown``) stays the prose: a name-only hit shows its name as a badge.
+        names = _media_names(
+            _ref_alts(str(media.get("content") or "")), row.files, row.images, row.videos
+        )
+        row.match = "\n".join(
+            [shown_prose, *(shown_text(t) for t in row.widgets), *(shown_text(n) for n in names)]
         )
         row.shown = (
             snippet_text(shown_prose) if prose.strip() else shown_text(", ".join(row.widgets))
         )
+    # A moving picture plays in the chat, so a person looks for it under Videos;
+    # it stays a picture too. Only the row's own first few pictures are read.
+    animatable = [p for p in row.images if _ext(p) in _ANIMATABLE_EXTS and p not in row.videos]
+    moving = [p for p in animatable[:MAX_NAMES] if is_moving_picture(p)]
+    row.videos.extend(moving)
     row.kinds = {
         k
         for k, has in (

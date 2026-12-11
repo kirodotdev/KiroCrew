@@ -121,6 +121,7 @@ from kiro_crew.acp.types import (
     TERMINAL_TOOL_STATUSES,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
@@ -1178,6 +1179,7 @@ async def _dispatch_events(
     # turn the agent started do not. Steers accepted into or held for an
     # earlier turn were settled or dropped there.
     self._steers_accepted = []
+    claude_steer_runs(self).reset()
     self._steers_held = []
     self._held_steers_unanswered = set()
     self._held_steers_unsent = set()
@@ -1357,6 +1359,9 @@ async def _dispatch_events(
                 yield _child_event
             if _child_consumed:
                 continue
+            # A cycle result or a running cycle's output of this session's own model
+            # moves the accepted steers on; a child's frame does not (``ClaudeSteerRuns``).
+            claude_steer_runs(self).observe(msg.params, self._session_id or "")
             self._track_usage_update(msg)
             self._note_background_launch(msg)
             if (_pi_failure := pi_steer_turn.model_error(self, msg)) is not None:

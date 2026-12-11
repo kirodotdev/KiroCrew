@@ -161,6 +161,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _AUTH_FINGERPRINT_CACHE_SECS,
         _SEED_BASELINE_TIMEOUT_SECS,
         _maybe_latch_interim_identity,
+        _read_identity_fingerprint,
         current_identity_fingerprint,
         identity_changed_since_probe,
         identity_changed_since_sessions,

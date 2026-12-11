@@ -5,6 +5,7 @@ import { safeHttpUrl } from '../lib/safeUrl'
 import { ACTIVATION_LIFESPAN_MS } from '../lib/widgetSrcdoc'
 import { openInternalLink, wouldOpenInternalLink } from '../utils/internalNav'
 import { hasGesture, OPEN_MESSAGE_TYPE, openExternal, useFrameOpenLink } from './useFrameOpenLink'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The dashboard's own last click or key press (`performance.now()`).
@@ -116,6 +117,16 @@ if (typeof window !== 'undefined') {
     }
   })
 }
+
+/** Test seam: no frame input reported and focus not entered into a frame, as at load. */
+function __resetFrameInputsForTests(): void {
+  frameInputs.clear()
+  focusEntry.frame = null
+  focusEntry.pointer = null
+  focusEntry.pointerAt = -Infinity
+  checkEntry()
+}
+registerModuleStateReset(__resetFrameInputsForTests)
 
 /** The latest input a sibling frame reported, not the asking frame's own. */
 function siblingInputAt(asker: MessageEventSource | null): number {

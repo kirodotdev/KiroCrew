@@ -591,9 +591,22 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     # down its provider mid-reply. The refusal is atomic with
                     # the busy probe inside the lifecycle service; the swap
                     # refuses on the same probe.
+                    #
+                    # ``refuse_if``: a start still loading the saved conversation
+                    # (the tab's resume prefetch after a focus) has registered
+                    # nothing to pop, so the discard would only clear the pointer,
+                    # and the start would then register the old conversation and
+                    # map it again under the edited transcript. Read in the
+                    # discard's lock hold, where starts reserve the key.
                     nonlocal swapped
+
+                    def _restoring() -> bool:
+                        return sessions.restoring_start_in_flight(session_key)
+
                     if not keep_children:
-                        return await sessions.discard_conversation(session_key, skip_if_busy=True)
+                        return await sessions.discard_conversation(
+                            session_key, skip_if_busy=True, refuse_if=_restoring
+                        )
                     outcome = await sessions.swap_conversation(session_key)
                     if outcome == "swapped":
                         swapped = True
@@ -603,6 +616,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     return await sessions.discard_conversation(
                         session_key,
                         skip_if_busy=True,
+                        refuse_if=_restoring,
                         teardown_reason="the edit could not reuse the chat's process",
                     )
 
@@ -796,6 +810,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 # Remove only the entries captured in the pre-await snapshot:
                 # an entry queued while the boundaries were pending belongs to
                 # the NEW timeline and must survive for the teardown drain.
+                removed_queue = [e for e in slot._queue if e["id"] in discarded_queue_ids]
                 slot._queue[:] = [
                     entry for entry in slot._queue if entry["id"] not in discarded_queue_ids
                 ]
@@ -878,6 +893,23 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 # rather than this slot's optimistic edit.
                 for item in discarded_queue:
                     state.broadcast_ws("queue_cancel", {"slot": slot.key, "queue_id": item["id"]})
+                # A queued session_send's sender holds a "will run later" receipt
+                # and does not read this chat: tell it, as the card's Cancel does.
+                # Imported here, not at module level: session_control loads the crew
+                # log's storage, which a flag-off gateway boot must not import.
+                from kiro_crew.dashboard.session_control import (
+                    SEND_DISCARD_QUEUE_CANCEL,
+                    notify_send_origin_discarded,
+                )
+
+                for item in removed_queue:
+                    notify_send_origin_discarded(
+                        state,
+                        entry_meta=item.get("meta"),
+                        target_slot=slot,
+                        text=item["content"],
+                        cause=SEND_DISCARD_QUEUE_CANCEL,
+                    )
                 sel().log_api_access(
                     caller=request_app or "dashboard",
                     operation="chat.rewind",

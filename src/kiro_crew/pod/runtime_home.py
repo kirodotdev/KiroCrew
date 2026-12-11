@@ -1449,15 +1449,22 @@ def resolved_pod_home(cfg: PodConfig, name: str) -> Path:
         return runtime.pod_home(cfg, name)
 
 
-def orphan_homes(cfg: PodConfig) -> list[str]:
-    """Pod HOMEs left on disk with no live pod and no installed definition.
+def left_behind_homes(
+    cfg: PodConfig, *, live: set[str] | None = None, strict: bool = False
+) -> list[Path]:
+    """Pod HOMEs left on disk with no live pod and no installed definition, in use or not.
 
     Reachable on BOTH platforms, because neither reclaims from a post-stop service
-    hook any more (see :func:`stop_pod`): a pod that goes away without an explicit
-    ``down`` — a crash, a raw ``systemctl --user stop`` / ``launchctl bootout``, a
-    host reboot — leaves its isolated HOME behind. Reported rather than deleted so
-    the operator decides, and so the delete still routes through
-    :func:`cleanup_home`'s re-validation via ``kirocrew pod down <name>``.
+    hook (see :func:`stop_pod`): a pod that goes away without an explicit ``down``
+    (a crash, a raw ``systemctl --user stop`` / ``launchctl bootout``, a host
+    reboot) leaves its isolated HOME behind. :func:`orphan_homes` keeps the ones
+    nothing is seen using; ``pod ls --json --orphans`` reports every one with that
+    verdict, so a caller also learns which home something still uses.
+
+    *live* is the set of running pod names when the caller has already read it, so one
+    listing judges its pods and its homes from a single read. A pod root that cannot be
+    listed has no homes, unless *strict*: then only a missing root has none, and any
+    other listing error raises :class:`OSError`, so "none" and "could not look" differ.
     """
     try:
         # never follow a link: a link under pod_root can point at a LIVE
@@ -1474,9 +1481,14 @@ def orphan_homes(cfg: PodConfig) -> list[str]:
         # link whose target is a UNC share turns that stat into an outbound
         # SMB connection that authenticates as this process.
         entries = [p for p in cfg.pod_root.iterdir() if not is_link_or_junction(p) and p.is_dir()]
-    except OSError:
+    except FileNotFoundError:
         return []
-    live = runtime.active_names(cfg)
+    except OSError:
+        if strict:
+            raise
+        return []
+    if live is None:
+        live = runtime.active_names(cfg)
     out = []
     for p in entries:
         if p.name.startswith("."):
@@ -1492,7 +1504,16 @@ def orphan_homes(cfg: PodConfig) -> list[str]:
         if runtime.IS_WINDOWS and win_backend.task_script_path(cfg, p.name).exists():
             continue
         out.append(p)
-    return sorted(p.name for p in home_liveness.unused(out))
+    return out
+
+
+def orphan_homes(cfg: PodConfig) -> list[str]:
+    """The names of the :func:`left_behind_homes` nothing is seen using.
+
+    Reported rather than deleted so the operator decides, and so the delete still
+    routes through :func:`cleanup_home`'s re-validation via ``kirocrew pod down <name>``.
+    """
+    return sorted(p.name for p in home_liveness.unused(left_behind_homes(cfg)))
 
 
 #: How many times :func:`cleanup_home` re-attempts the removal, and how long it

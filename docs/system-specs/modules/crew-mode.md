@@ -91,7 +91,7 @@ which restates what a member's DM session carries in its context.
 | `website/src/pages/overview/UnlistedSpecFiles.tsx` | The tab's **Files not shown** section: each `unlisted` entry with its reason, and **Delete file** or the rename-by-hand instruction |
 | `src/kiro_crew/dashboard/handlers/members.py` and its `members_<role>.py` owners | `/api/members` roster, thread get-or-create, rules, activity |
 | `src/kiro_crew/crew_teams.py` + `src/kiro_crew/dashboard/handlers/teams.py` | Bot teams (`teams.json` in the masked gateway-only data-home directory `crew-teams`; `/api/teams`): the Bots page's roster grouping and team view — specified under [learn-cron-dashboard](learn-cron-dashboard.md) with the members handlers |
-| `website/src/pages/KiroCrewAgentsPage.tsx` | The Bot roster, mounted as the **Bots** tab of `CapabilitiesPage` (Customize), and a host of the one Bot editor. The page holds the roster query, the create door (`NewCrewmateDialog`), the deep links (`?crew=`, `&avatar=1`, `&pane=capabilities`, `?new=1`), the fresh-roster admission latch the editor opens behind, and the editor's guide facts, and composes the roster cards, rows, toolbar and list (`KiroCrewAgentsPageRoster.tsx`) and mounts the binding fields every crew form shares (`components/crew/crewFields.tsx`; each consumer imports them from there, and the page re-exports each for its existing importers). Editing a Bot opens `components/crew/CrewEditorModal.tsx` (`CrewEditorNextDialog` driven by `useCrewEditor`), the same editor the Bots page opens in place; that hook re-exports `INHERIT_MODEL` from `crewFields.tsx`. The editor's General section names what the Bot's Profile card holds instead (sessions, goals, permission) and opens that card on its Profile tab (`onOpenProfile`, through the editor's `leaveGate`): from here it navigates to `/members?member=<name>` with `OpenMateSessionsState`, and on the Bots page it closes the editor and opens the card in place |
+| `website/src/pages/KiroCrewAgentsPage.tsx` | The Bot roster, mounted as the **Bots** tab of `CapabilitiesPage` (Customize), and a host of the one Bot editor. The page holds the roster query, the create door (`NewCrewmateDialog`), the deep links (`?crew=`, `&avatar=1`, `&pane=capabilities`, `?new=1`), the fresh-roster admission latch the editor opens behind, and the editor's guide facts, and composes the roster cards, rows, toolbar and list (`KiroCrewAgentsPageRoster.tsx`) and mounts the binding fields every crew form shares (`components/crew/crewFields.tsx`; each consumer imports them from there, and the page re-exports each for its existing importers). Editing a Bot opens `components/crew/CrewEditorModal.tsx` (`CrewEditorNextDialog` driven by `useCrewEditor`), the same editor the Bots page opens in place; that hook re-exports `INHERIT_MODEL` from `crewFields.tsx`. The editor's General section edits the Bot's `description` in a field labelled **About** (`DescriptionField`), the text the Profile card's About section shows and whose empty state points at the card's pencil: seeded from the record on open, sent as `description` with every Save like `triggers`, and an edit counts as unsaved (`dirtyPanes`), so Save enables and closing asks before discarding it. The General section also names what the Bot's Profile card holds instead (sessions, goals, permission) and opens that card on its Profile tab (`onOpenProfile`, through the editor's `leaveGate`): from here it navigates to `/members?member=<name>` with `OpenMateSessionsState`, and on the Bots page it closes the editor and opens the card in place |
 | `website/src/components/crew/crewEditorSections.ts` | The `CrewPaneKey` names and section facts `useCrewEditor` keeps for its deep links and dirty tracking. No dashboard editor renders a Routing, template or Capabilities pane from it; `triggers` is edited on the editor's General section (`TriggersField`), and an edit there marks the `routing` key dirty |
 | `website/src/components/CrewWakeSection.tsx` | "What wakes this agent" — schedules, deliberately distinct from `triggers` |
 | `website/src/components/CrewWebhookSection.tsx` | "Webhooks that wake this agent" — the tokens whose call runs as this crew. A token pins a template, never a crew, so it is listed for every crew that runs that template or is named like it (`webhookBoundToCrew` in `components/crew/wakesCrew.ts`; the name covers an older row that stores the template's file name), a crew with its own memory included: a hook it registers keeps its memory, so the pane may over-list but never hides a token with real access |
@@ -1900,7 +1900,8 @@ divider names the same thing the user pressed rather than a third phrasing of it
 closes the card, then calls `POST /api/members/{slug}/fresh-start` (owner-only, app
 tokens get 404, same gates as the greet route). The route resolves the slot through the
 DM binding and never makes one, so the slot key, its monitor loops, the work ledger and
-the crew log stay bound. A thread with queued messages or unconsumed steers answers 409
+the crew log stay bound. A thread with queued messages or unconsumed steers (a steer held
+for the turn's next tool boundary counts) answers 409
 `slot_queue_pending` before anything is stopped, and again if one arrives during a stop
 wait: a soft stop keeps them, and they would then run on the old conversation.
 A held entry (`is_held_queue_entry`: restored after a restart and not chosen) does not
@@ -2468,8 +2469,22 @@ column, and on desktop nothing else reaches them once a DM is open (the Back
 control is `md:hidden` and a bare `/members` reopens a Bot). So the
 popover's footer carries a second action beside **New Bot**: **Show the
 full roster** (`roster_show`) pins the roster column back beside the thread —
-page state (`rosterPinned`), not persisted, since the folded roster is the
-desktop norm and a pin is a detour from it. While pinned the aside is `hidden
+kept for the tab only (`rosterPinned`, saved under `mc-members-roster-pinned`
+in sessionStorage, so it survives leaving the page and coming back but not a
+new tab or window), since the folded roster is the desktop norm and a pin is a
+detour from it. A person who wants the pin as their norm turns on Settings →
+Display → Sidebar → **Keep the roster open on the Bots page**
+(`KeepBotsRosterOpenSetting`, localStorage `mc-members-roster-keep-open`, off
+by default, kept per browser like the Discover switch beside it). Until it is
+on, the popover draws a small **Always keep it open** (`roster_keep_open`)
+under **Show the full roster**: it turns the setting on through the same
+`usePersistedBool` key and pins the column at once (`turnOnKeepRosterOpen` in
+`useMembersPageLayout`). While it is on, every mount of the page off the phone
+layout starts pinned, so the roster
+header's close control (`member-roster-hide`) folds the column only until the
+page mounts again. A phone mount ignores it: below `md` the roster is a drawer
+with no pinned column, and a pin at mount would draw the roster as the whole
+page on the landing's first frame. While pinned the aside is `hidden
 md:flex` (still folded below `md`, where Back is the way), it reserves its width
 again for `panelSitsBeside`, and its resize handle returns. The switcher chip
 fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)
@@ -2917,7 +2932,17 @@ and a crew's window). That chat's sidebar row reads "Turn interrupted · Sign
 in, then Resume", from the slot summary's `interrupted_by_sign_in`: the browser
 holds no transcript for a chat that is not open, so the gateway answers the same
 question (`newest_error_is_sign_in`), and
-`test/fixtures/sign_in_newest_rows.json` holds both to one table. A
+`test/fixtures/sign_in_newest_rows.json` holds both to one table. The browser's
+predicates let go of the card, and the gateway's `newest_error_is_sign_in` of the
+sidebar wording, at a later reply with text or a row that opens a turn (the
+browser reads it through `followsUpError`, the gateway through
+`system_notices.newest_first_past_file_changes_row`). Both read past the row a
+turn's file changes ride on (a text-less assistant row with `meta.file_changes`) when
+it follows that turn's error row with only notice or status rows between; after a
+tool row it is a later turn's quiet ending (an agent-started turn writes no opener)
+and ends the card's claim. `is_turn_interrupted` and `selectTurnInterrupted` look
+through every text-less assistant row. The image repair
+card also looks through its own `session_reload` notice. A
 split-view pane of an ordinary chat is the same `ChatPane` and offers the same
 Resume.
 
@@ -6177,13 +6202,38 @@ things here and leaves every other git step to the worker's prompt
    Only the transcripts the session listing marks as a worker of this Bot are read:
    the worker agent, created by this Bot's thread or by a key that names no Bot's
    thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
-   and keeps every shared worktree a saved project names, moving none. The facts are
+   and keeps every shared worktree a saved project names, moving none. A saved
+   project holding a NUL byte names no folder: it is logged and keeps nothing, so
+   one such transcript never stops the sweep. The facts are
    recorded only after the move is established, so a resume that cannot establish
    the new worktree -- the worker's branch is still checked out in the old
    workspace -- keeps its old worktree, saved path and facts, so repository
-   discovery still finds the repo. Recording a new root removes nothing: a worktree
-   the worker moved off (a workspace rebind), like one a crash between a close and
-   its cleanup left behind, stays until Bot deletion sweeps it.
+   discovery still finds the repo. Recording a new root removes nothing, since
+   the saved project may still name the folder the worker moved off until the slot
+   is saved: that folder (a workspace rebind) joins the worker's prior roots in the
+   same metadata write (`worker_wt_prior`, compared as real paths, so the same
+   folder reached through a link is no prior root; at most 8). The worker's close
+   cleanup removes each prior root the same way before its own folder (a
+   crash-orphan sweep finds the worker by that folder, so it goes last)
+   (`_release_prior_roots`: on the worker's branch, only what
+   `is_provably_disposable` clears), keeping one that its recorded workspace
+   leads somewhere else by then, that the folder it runs in now is, or that the project it
+   closed on or the transcript's saved project lies in; a root that still stands
+   stays recorded for the next cleanup. A close cleanup
+   that finds a folder of its own records in the transcript that it is under way
+   (`worker_cleanup_pending`, with its session key) before it waits for anything,
+   and drops the record once its removal has returned; a turn of the worker, or a
+   start that settles its project, drops it too, since the worker runs again. So a gateway stopped in between leaves a
+   record, and the next close cleanup of another worker of the same Bot finishes
+   that cleanup once its own key is given up (`_sweep_crash_orphans`): it lists
+   the worker folders beside its own, takes only a worker whose transcript holds
+   the record naming that worker and facts naming that very folder (an
+   idle-archived or never-closed worker holds none), reads that worker's
+   liveness on the loop in the step that takes its key (an open slot, a running
+   start, a held or queued key skips it and keeps the record), and runs the
+   close's own move-then-remove holding that key, so a resume meanwhile waits and
+   then starts back in its own worktree. Until then such a worktree stays; Bot
+   deletion sweeps it when it sits in the Bot's current workspace.
    When the saved
    project sits in one of the worker's worktrees it is rewritten to the same
    folder in the repository's checkout FIRST (only while the saved project is
@@ -6292,7 +6342,9 @@ for authorization, started with no tools, or the reason a server Kiro Crew
 withheld from the session was recorded with (the report's `withheld` key,
 `McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
 in an MCP config, its url is not https, removed by the worker's latest
-settings, its feature is off), and the host's own registry drop and a
+settings, its feature is off, it has no command or url, one of its tools is
+switched off and this harness cannot switch off one tool, the worker's folder has a
+`.claude/settings.local.json` Kiro Crew does not govern), and the host's own registry drop and a
 switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
 `unusable_line`, `dispatch.worker_unusable`; a server with no record is never
 named; names
@@ -7009,9 +7061,10 @@ names only, cut to a plain character set, twelve on the worker's line and eight
 on the gateway's, then `+N more`; the registry stays on demand), which the MCP
 tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
-that the worker spec withholds from every KAS session on it, decided from the
+that the worker spec withholds from every session on its harness, decided from the
 spec before any session starts (`mate_capability_catalog.spec_unusable`, the
-start's own rule `kas_spec_projection.spec_withheld`), or that the target
+start's own rule: `kas_spec_projection.spec_withheld` on KAS,
+`session_mcp_withheld.spec_withheld` on claude and codex), or that the target
 worker slot's MCP report says its session cannot use, is left off the worker's
 list and named in a sentence of its own instead (`dispatch.worker_unusable`).
 The spec answers on `session_create`, on a send that starts a new session and
@@ -7132,7 +7185,8 @@ old session's report, under the id the reload keeps, until the reloaded one is
 handed over; `AcpProvider.mcp_reinject_pending`);
 the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
 link where the person fixes it, when there is one: the governance guide for a
-registry, the dashboard's MCP Servers page for a switch or a url,
+registry, the dashboard's MCP Servers page for a switch or a url, the Settings
+row that opens a closed feature gate (the managed server's `spec_gate_setting`),
 `mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
 row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official
@@ -7748,6 +7802,29 @@ policy block and the dashboard's refusal recovery prompt share.
 Known limit: a custom agent with `includeCrewContext: false` gets no CRITICAL
 RULES, so the `work_report` schema's "(a)-(e) in your CRITICAL RULES" points
 at nothing for it. None of the four kinds sets the flag.
+
+## Worker guidance and conductor rules (Feature Preview)
+
+Behind `dashboard.feature_previews.conductor_worker_guidance`, default off
+(`docs/request-for-change/rfc-conductor-worker-profiles.md`, v0). One owner:
+`src/kiro_crew/worker_guidance.py`. Off, no guidance or rules file is read,
+`work_dispatch` does not list `guidance` and refuses one with
+`guidance_preview_off` before anything is created, the chat and Board chips
+are not drawn, and every prompt is the one `main` sends.
+
+| Piece | Where | Rule |
+|---|---|---|
+| Guidance file | `~/.kiro/crew/workers/<name>.md`, `<workspace root>/.kiro/crew/workers/<name>.md` | Frontmatter `name` (the file's stem, lower-case words joined by hyphens) and `description`, then a body. Every other key is ignored and listed as ignored. A project file replaces a global one of the same name. Read through `safe_read_file_bytes_nolink` inside its folder, at most 32 KiB: a link or a file outside the folder is `unreadable`. |
+| Chat choice | `ConductorRecord.worker_guidance` (`{allowed, default}`) | Written only by the owner's `PUT /api/crew-board/guidance` (cookie auth, owner gate), which opens the ledger the way a first goal does when there is none. Never written to a file. Rides no crew-log entry; a rebuild keeps the cache's. A child conductor is held to its parent's list, narrowed by its own (`effective_settings`). |
+| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` with `agent_kind` omitted or `template`), `guidance_not_allowed`, `guidance_unresolved` (no usable file). Omitted takes the chat's default, for a stock worker template only. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). |
+| Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
+| Conductor rules | `~/.kiro/crew/conductor.md`, then `<workspace root>/.kiro/crew/conductor.md` | Appended after a shipped conductor's (`CONDUCTOR_TEMPLATES`) whole contract in `_resolve_agent_prompt`, each under `## Conductor rules (from <path>)`. |
+| Conductor note | `context_assembly/turn.interactive_guidance` | The allowed files' names, layers, paths and descriptions and the default, while at least one is allowed. |
+| Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat (allowed list and default), and each Board item's guidance name with its path on hover. |
+
+A guidance or rules file is text only. It never grants a tool, an MCP server, a
+skill, a model, an approval, a sandbox tier or a memory change; the heading
+above each one says so. Tests: `test/test_worker_guidance.py`.
 
 ## Boundaries
 

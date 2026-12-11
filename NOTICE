@@ -88,3 +88,13 @@ checks its size and sha256 against the pin in
 src/kiro_crew/computer_use/driver_runtime/pin.py, and keeps upstream's own
 license and notice files inside that archive. "Cua Driver" is a trademark of
 Cua AI, Inc.; Kiro Crew refers to it only descriptively.
+
+The built-in Linux computer-use driver (src/kiro_crew/computer_use/linux_driver.py
+with the x11_*, atspi_*, snapshot_linux.py and linux_session.py modules beside
+it, and src/kiro_crew/dbus_wire.py and src/kiro_crew/dbus_client.py)
+reimplements techniques from two sources in plain Python: the AT-SPI tree walk,
+element re-check, action ladders and X11 stacking checks contributed by
+lummi-ch23 in pull request #25222 of this repository, and the window-ownership
+and text-insertion rules of the Linux platform layer of trycua/cua
+(https://github.com/trycua/cua, MIT License, Copyright (c) 2025 Cua AI, Inc.).
+No code from trycua/cua is copied.

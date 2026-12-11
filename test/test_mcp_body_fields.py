@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import quote, urlencode
 
 import pytest
+from named_cases_helpers import named_cases
 
 import kiro_crew.llm_helpers as llm_helpers
 import kiro_crew.sel as sel_mod
@@ -749,7 +750,35 @@ class TestTheSizeRefusalIsNamedAndOffered:
         (tmp_path / "mcp_body_fields.json").write_text(json.dumps({"fields": rows}))
         assert [r["field"] for r in mbf.owner_rows()] == ["html"]
 
-    @pytest.mark.parametrize("field", ["body", "html", "text", "content", "markdown", "subject"])
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "body",
+            "html",
+            "text",
+            "content",
+            "markdown",
+            "subject",
+            *named_cases(
+                "test_exact_words_only_so_a_longer_word_stays_allowed",
+                "field",
+                [
+                    "commandment",
+                    "scripture",
+                    "shellfish",
+                    "bashful",
+                    "queryable_text",
+                    "html_body",
+                    "contents",
+                    "message",
+                    "description",
+                    "summary",
+                    "template",
+                    "payload",
+                ],
+            ),
+        ],
+    )
     def test_a_body_field_name_is_not_executable(self, field) -> None:
         assert mbf.is_executable_field(field) is False
 
@@ -775,26 +804,6 @@ class TestTheSizeRefusalIsNamedAndOffered:
     )
     def test_a_plural_or_shell_name_is_executable(self, field) -> None:
         assert mbf.is_executable_field(field) is True
-
-    @pytest.mark.parametrize(
-        "field",
-        [
-            "commandment",
-            "scripture",
-            "shellfish",
-            "bashful",
-            "queryable_text",
-            "html_body",
-            "contents",
-            "message",
-            "description",
-            "summary",
-            "template",
-            "payload",
-        ],
-    )
-    def test_exact_words_only_so_a_longer_word_stays_allowed(self, field) -> None:
-        assert mbf.is_executable_field(field) is False
 
     def test_command_id_keeps_its_verdict_from_before(self) -> None:
         # ``command`` was already listed, so ``command_id`` was refused before this

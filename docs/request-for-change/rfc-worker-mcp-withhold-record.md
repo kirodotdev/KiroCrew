@@ -6,7 +6,7 @@ created: 2026-12-07
 last-audited: 2026-12-07
 audited-at: c6372abb8e
 doc-pr: null
-implementation-prs: []
+implementation-prs: [48888, 50300]
 tracking-issues: [48504, 48805, 48806]
 supersedes: []
 superseded-by: []
@@ -14,8 +14,11 @@ superseded-by: []
 
 # RFC: Record each MCP server Kiro Crew withholds from a bot's worker session
 
-**Status:** accepted 2026-12-08 by bolichen97 on #48612. Nothing is built, and this
-document changes no code. It answers
+**Status:** accepted 2026-12-08 by bolichen97 on #48612. Phase 1 (KAS) is merged into
+main in #48888 (`0c4d8fb8a0`). Phase 2 is being built in two pull requests: Claude and
+Codex first, then Pi. The whole-array withholds found on Claude while planning Phase 2
+(D20, D21) are recorded by their own change, for
+[#50268](https://github.com/kirodotdev/KiroCrew/issues/50268). It answers
 [#48504](https://github.com/kirodotdev/KiroCrew/issues/48504). Every claim was checked at `origin/main` `c6372abb8e`;
 citations name a file and a symbol.
 
@@ -85,14 +88,21 @@ the worker's own chat, which the bot does not read.
 | D16 | worker kit | `mate_worker.py` `drop_partial_platform_servers` | A platform entry that is only an on/off switch | — | Not a drop: the gateway supplies it |
 | D17 | dedicated client | `acp/client_mcp_array.py` `_pooled_mcp_servers` | A stub reserved for a name is missing at final assembly | — | No |
 | D18 | Pi | `client_mcp_array.py` `_broker_only_spec_mounts` | A per-tool restriction Pi cannot carry withholds the whole server | — | No |
+| D19 | Codex | `providers/mirrors/codex.py` `codex_projection`, `codex_withheld_servers` | A per-tool restriction codex has no deny channel for withholds the whole server | WARNING | No |
+| D20 | Claude | `providers/mirrors/claude_code.py` `session_projection`, `not permission_surface_owned` | Crew does not govern the session's `.claude/settings.local.json`: the whole array is withheld | WARNING | Yes (#50268): each server the array would carry, `settings_ungoverned` |
+| D21 | Claude worker | `client_mcp_array.py` `_resolve_session_mcp_servers` `_worker_settings_lag`, and its twin in `runtime_session_setup.py` `_mirrored_session_mcp` | The worker's seeded deny rules lag its spec: the whole array is withheld | WARNING | Yes (#50268): `failed` with a reason that says a new session helps |
 
 ## Design
 
 **The record.** A new bucket on `McpSessionReport`, `withheld: {server name: reason
 code}`. Only Kiro Crew writes it, at a definite drop point. The reason codes are a
 closed list: `registry`, `switched_off`, `feature_off`, `insecure_url`,
-`stub_withdrawn`, `no_transport`, `name_refused`, `transport_refused`. It is bounded
-like the other buckets, and an overflow is counted in `left_out`. It is in memory
+`stub_withdrawn`, `no_transport`, `name_refused`, `transport_refused`, `tool_limit`
+(D18, D19: a switched-off tool withholds the whole server), `settings_ungoverned`
+(D20: Crew does not govern the settings file, so no server of the array is handed).
+It is bounded
+like the other buckets, and an overflow is counted in `withheld_omitted`, never in
+`left_out`. It is in memory
 only, like the rest of the report.
 
 It is a key of `payload()` only, not a state of `not_ready()`. A new state would reach
@@ -140,7 +150,8 @@ A changed projection replaces the list. The carrier comes back from each
 `session_extras` call and is never kept on a shared harness. Sub-agent target
 projections get no carrier. When D2 and D5 both fire for one server, the code from
 the spec read wins. D17 is recorded in `failed` with a restartable reason, not in
-`withheld`, because the next start may supply the stub.
+`withheld`, because the next start may supply the stub. D21 is recorded the same way,
+because the next start writes the worker's settings again from its spec.
 
 **Reader contract.**
 
@@ -152,6 +163,10 @@ the spec read wins. D17 is recorded in `failed` with a restartable reason, not i
 - Host evidence wins. A withheld name that the host reports in any state (ready,
   connecting, failed, a status snapshot entry) leaves `withheld` when that frame is
   folded in. A KAS D1 record is not read until the report has heard from the host.
+  On Codex, and for a bot's worker on Claude, a registry record does not wait:
+  nothing but the session array can start the server there (open question 3), and
+  the host may send no status frame at all. Any other Claude session still waits,
+  because Claude Code may load a same-named server from its own settings.
 - A withheld name that is also in `reload_pending` is skipped.
 - Names are matched by the exact string the carrier recorded, which is the string the
   array used.
@@ -195,6 +210,7 @@ The reason in words, by code:
 | `insecure_url` | its url is not https |
 | `stub_withdrawn` | removed by the worker's latest settings |
 | `feature_off` | its feature is off |
+| `settings_ungoverned` | the worker's folder has a .claude/settings.local.json Kiro Crew does not govern; a new session in another folder gets it |
 | host or owner `disabled` | switched off |
 
 The `request_capabilities` sentence: "{server} is in your worker's kit, but its
@@ -218,7 +234,14 @@ The MCP panel, the `[MCP SERVERS]` turn block and `mcp_server_wait` are unchange
 Phase 1.
 
 **Phase 2: Claude, Codex, Pi.** D5 on the mirrored path, D9, D9-reg, D9-mute, D10,
-D11, D17 and D18.
+D11, D17, D18 and D19, in two pull requests that each merge alone:
+
+- Claude and Codex: D5 on the mirrored path, D9, D9-reg, D9-mute and D19, on the
+  per-session client and on the shared runtime, and the spec-first reading for a bot
+  whose workers run there (`session_mcp_withheld.spec_withheld`).
+- Pi: D9, D10, D11, D17 and D18. Pi is handed its servers in a handoff file while the
+  wire array still names them, so `name_refused` and `transport_refused` must not be
+  cancelled by the array (`configured`).
 
 ## Tests
 
@@ -281,9 +304,10 @@ D11, D17 and D18.
 
    A payload key breaks none of them. A new `not_ready()` state would break the first
    group until each learns it, so Phase 1 adds only the payload key.
-3. Claude Code may load a server from its own settings even after Kiro Crew withholds
-   it on the mirrored path. Which `settingSources` the Claude adapter uses decides
-   whether a mirrored D9-reg record can be definite.
+3. *Answered.* Claude Code cannot load a withheld server from its own settings for a
+   bot's worker: the worker session gets `strictMcpConfig`
+   (`client_claude_session.py`). Codex gets `enabled = false` for every server of its
+   own config (`acp/harness/codex.py`). So a mirrored D9-reg record is definite.
 
 ## Review record
 

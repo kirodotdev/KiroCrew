@@ -561,6 +561,7 @@ _DISCLOSED_PERMISSIONS = (
     "members",
     "unattended",
     "slack",
+    "pods",
 )
 
 

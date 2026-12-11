@@ -203,8 +203,10 @@ export default function CrewmateRowBody({
           sits. The STATUS token (`--ok`), like ChatSidebar's unread dot
           (#10479/#10488), not brand accent, which a theme also spends on links
           and chips. A real accessible name: nothing else on the row says
-          "unread". */}
-      {signals.unread && (
+          "unread". A read row keeps an empty box of the same size, so the
+          preview's width, and so where its ellipsis cuts, does not move as the
+          row turns unread and read again. */}
+      {signals.unread ? (
         <span
           className="w-2 h-2 rounded-full shrink-0"
           style={{ background: 'var(--ok)' }}
@@ -213,6 +215,8 @@ export default function CrewmateRowBody({
           title={t('pages.membersPage.unread_message')}
           data-testid={`${testIdPrefix}-unread-dot`}
         />
+      ) : (
+        <span className="w-2 h-2 shrink-0" aria-hidden="true" data-testid={`${testIdPrefix}-unread-space`} />
       )}
     </>
   )

@@ -62,8 +62,8 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
-| `config/service_sections.py` | `taskrunner`, `messaging`, `cron_history`, `monitoring`, `heartbeat`, `watchdog`, `work_ledger` and `power`. |
-| `config/section_builders.py` | The `_build_*` helper of 29 sections (plus `_build_code_channel_defaults` and `_build_shared_access`, which `_build_slack_config` calls), grouped by the module that owns each section's DTO. Each reads its section through `sections.SectionReader`, so an omitted key builds the DTO field's default and a `read()` coercer falls back to it; the values a builder keeps of its own and the deliberate departures are listed under "Defaults come from the DTO fields". Four `_build_*` helpers stay in the loader (agent, session, telemetry, dashboard). Sections with no helper are built inline in the loader's `build_config` (`heartbeat`, the external app `registries`, the added Kiro Space store ids `market_registries` (`loader_builders._market_registry_ids`), `memory_stores`, the `agents` crew roster, `workspaces`) or by their DTO (`DecisionsConfig.from_raw`, `ResourceLimitsConfig.from_raw`, `ChannelConfig.from_dict` for `slack_channels`). |
+| `config/service_sections.py` | `taskrunner`, `messaging`, `cron`, `cron_history`, `monitoring`, `heartbeat`, `watchdog`, `work_ledger` and `power`. |
+| `config/section_builders.py` | The `_build_*` helper of 31 sections (plus `_build_code_channel_defaults` and `_build_shared_access`, which `_build_slack_config` calls), grouped by the module that owns each section's DTO. Each reads its section through `sections.SectionReader`, so an omitted key builds the DTO field's default and a `read()` coercer falls back to it; the values a builder keeps of its own and the deliberate departures are listed under "Defaults come from the DTO fields". Four `_build_*` helpers stay in the loader (agent, session, telemetry, dashboard). Sections with no helper are built inline in the loader's `build_config` (`heartbeat`, the external app `registries`, the added Kiro Space store ids `market_registries` (`loader_builders._market_registry_ids`), `memory_stores`, the `agents` crew roster, `workspaces`) or by their DTO (`DecisionsConfig.from_raw`, `ResourceLimitsConfig.from_raw`, `ChannelConfig.from_dict` for `slack_channels`). |
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
 | `config/resolution.py` | Raw overlay merging, top-level section classification, and degraded-input tracking. |
 | `config/validation.py`, `config/schema.py` | Schema validation with the validated-data cache, and the JSON schema and restart registry built from the DTOs. |
@@ -237,7 +237,18 @@ differs from the pod's endorsed copy it endorses that copy floored instead, so a
 never pending, a raw edit made in the pod home stays pending across a restart, and both the file (what
 a pod gateway too old to read the copy loads) and the copy carry the floor. A reader outside the load decides that a protected file is absent only through
 `read_endorsed_config_text` / `read_config_for_update` (no `is_file()` / `exists()` check
-first), so a deleted file whose endorsed copy is in force reads as that copy everywhere. The
+first), so a deleted file whose endorsed copy is in force reads as that copy everywhere. A
+reader whose answer is written into an agent spec (the user's `agent.kiro_hooks` and
+autoimported scripts in `build_agent_config` and `_refresh_dynamic_fields`, the operator's
+OAuth client in `default_spec_commit`) reads through `spec_build._load_crew_config`: a file
+that is there and cannot be read, with no endorsed copy standing in, raises
+`CrewConfigUnreadable` instead of reading as absent, so the build fails and the spec on disk
+is kept. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
+read (`_skip_unreadable_main_spec`): the sibling installs and the fork pass still run, every
+spec Kiro Crew owns that an installer could not rebuild is kept and re-filtered through the
+current ceiling in place (`_refilter_kept_owned_specs`), and a fork refresh records each fork
+failed. Every other raw reader of the file keeps its
+default, and `test/test_crew_config_unreadable.py` lists each one with what it answers. The
 pending diff and Apply compare values type-strictly (`strict_json_equal`: `true` is not `1`),
 and an on-disk document nested past `MAX_DOCUMENT_NESTING` (or one the decoder cannot parse
 for depth) is listed as `disk_valid: false` and cannot be applied; so is one holding a number
@@ -3793,6 +3804,10 @@ Consequences, and they are the point:
 - The hint is computed over paths whose value actually **moved**. The dashboard
   sends every setting on each save, so "was applied" is not "was changed" — an
   untouched `restart=True` field must not make a live edit claim a restart.
+  `kirocrew config set` (`cli_config._print_restart_hint`) prints the same hint
+  for each marked leaf the write set or dropped whose value moved, leaf by leaf,
+  skipping those `config.local.json` shadows; a `--local` write compares the
+  value that loads, merged over `config.json`.
 - Adding a hot-appliable field is a schema change plus an applier, never a
   handler edit. Marking a field `restart=True` is the admission that no applier
   exists for it.
@@ -4072,6 +4087,7 @@ class MemoryConfig:
     writes_enabled: bool = True      # off = the same automatic writers persistence_enabled stops, while injection and memory_recall continue (read-only memory)
     lesson_extraction_enabled: bool = True  # off = consolidation (default and member stores) and the task runner save no extracted lessons; other writes and learn_add continue
     kind_routing: str = "enforce"    # off | enforce (default enforce since 2026-11-20): whether consolidation tags each project.* write with a kind (fact/event/state) in one separate label call and what it does with it; the consolidation prompt is the same under every mode; off makes no label call and writes every item, enforce labels them before the writes and skips state items; unknown values, including the removed shadow, read as enforce (memory_kind_routing.py)
+    pref_kind_routing: str = "off"  # off | shadow | enforce: whether consolidation's pref.* / user.* creates and updates get kind routing's state label (same label call and rules, memory_pref_kind_routing.PREF_KIND_RULES swaps only the "always facts" line); enforce adds PROMPT_RULE to the consolidation prompt and drops a state item before the writes, shadow keeps off's prompt and writes and labels after the writes into a capped log (memory_pref_kind_log:); deletes, user_explicit writes and the preferences file are never routed; unknown values read as off (memory_pref_kind_routing.py)
     extraction_instructions: str = ""  # free text the consolidation prompt carries as one fenced block after the fixed rules (what to keep, what never to store); empty keeps today's prompt byte for byte; non-text reads as empty, control characters are dropped, text past 2000 characters is cut (memory_sections.extraction_instructions_from, history_consolidation_span._extraction_guidance_block)
     lesson_origin_gate: str = "enforce"  # off | enforce (default enforce since 2026-12-07): whether a lesson from a consolidation span with no person-sent turn, or a learn_add an agent or automatic turn triggered, may be a standing rule; enforce stores it on_topic, off keeps the submitted tier; a span with a person-sent turn keeps its tiers (the per-lesson check is lesson_tier_policy); unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_sections.SHADOW_RETIRED_STAGES) so it logs no warning (memory_origin_gate.py)
     fact_origin_gate: str = "off"  # off | shadow | enforce: whether a pref.* / user.* semantic item (write or delete) or a preferences_update from a consolidation span with no person-sent turn is applied; enforce drops them, project.* and episodic items are never gated; off keeps today's prompt and writes, shadow writes as before and keeps capped counts and keys (memory_fact_origin_log:); unknown values read as off
@@ -5352,8 +5368,7 @@ rules (`_reply_style_rules`) inside a `[RESPONSE PREFERENCES — MANDATORY]` …
 `[END RESPONSE PREFERENCES]` frame whose one sentence of preamble states that the
 rules bind every reply, on every surface, for every agent, and outrank any
 response-style guidance in the agent prompt. `default` and any unknown value
-render `""`, so an install that never touched the setting sees byte-identical
-context.
+add no style rules.
 
 `dashboard.preferred_language` rides the same frame. A set code appends a
 `## Reply language` section (`_reply_language_rule`) after the level's rules, so
@@ -5363,7 +5378,28 @@ identifiers verbatim, and leave text written for other readers (commits, PR
 text, code comments, public posts) in the project's own language. The section
 says it outranks the levels' "user's language" line, which is written for the
 auto case. The frame renders `""` only when the level is `default` AND no
-language is set.
+language rule applies.
+
+Under Auto (no code set) a chat judges its language once, from the first real
+request its person typed that holds enough words (`reply_language.detect`,
+script-based), and stores it on the slot (`_ChatSlot.reply_language`, persisted
+with it). Every turn then carries the Auto `## Reply language` line
+(`_auto_language_rule`): the name from `reply_language.NAMES` for a script one
+language owns (Han as "Chinese" in the user's own script, kana as Japanese,
+Hangul as Korean), else "Reply in the language of the user's latest request,
+unless the user asked for another language."
+Cyrillic, Devanagari and Bengali script each belong to several languages, so
+they take the follow-user line and give hidden turns no tag. A fixed setting renders
+exactly as above and clears the stored value, so a switch back to Auto judges
+again. A hidden-turn preamble (`mate_welcome.hidden_turn_language`) uses the
+stored named language before the UI language. Detection counts only characters
+in the selected script's ranges against letters from all other scripts. It
+requires at least two selected-script characters and a weighted count at least
+as large as the other-letter count. Han, kana and Hangul count twice; Japanese
+includes kana and Han and needs at least as many kana as Han, or hiragana in
+two separate runs.
+If the selected script does not qualify, three words store the follow-user rule;
+shorter requests leave the chat unjudged.
 
 `build_message` mints the frame as its own trusted part on every session-start
 turn (full, `minimal_context` cron, and slim resume), placed AFTER the scrubbed
@@ -5377,9 +5413,9 @@ minted only after the scrub, exactly as the post-compaction skills index is.
 
 Every follow-up turn that is not a post-compaction re-injection also carries a
 short frame holding only `## Reply language`
-(`sections.py::reply_language_refresh`) when a language is set. Its body is
-`_reply_language_rule` itself, so it keeps the "only when the user asks"
-exception: a user who asks for another language mid-conversation is not
+(`sections.py::reply_language_refresh`): `_reply_language_rule` when a language
+is set, the Auto line above otherwise. Either body keeps the "only when the user
+asks" exception: a user who asks for another language mid-conversation is not
 overruled by the next turn's reminder. A long session's
 later turns -- auto-nudge and monitor cycles, work-ledger wakes, worker reports
 via `session_send`, crons -- carry English nudge templates and tool output and

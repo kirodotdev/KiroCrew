@@ -59,10 +59,15 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     # Same slim start for the stdio MCP servers as the console script's
-    # (``_bootstrap.main``): no full CLI import for a bare ``mcp-<name>``.
-    from kiro_crew.mcp_entry import run_if_slim
+    # (``_bootstrap.main``): no full CLI import for a bare ``mcp-<name>``. The
+    # same missing-dependency heal too: the gateway launches its chat servers as
+    # ``python -OO -m kiro_crew``, so a stale editable install must still repair.
+    from kiro_crew._bootstrap import _load_healing
+    from kiro_crew.mcp_entry import slim_server
 
-    if run_if_slim(sys.argv[1:]):
+    server = _load_healing(lambda: slim_server(sys.argv[1:]))
+    if server is not None:
+        server()
         raise SystemExit(0)
 
     if sys.argv[1:2] == ["gateway"]:
@@ -74,6 +79,10 @@ if __name__ == "__main__":
         import gc
 
         gc.disable()
+        # The gateway never reads a docstring and keeps every module it loads.
+        from kiro_crew.docstring_drop import install
+
+        install()
 
     from kiro_crew.cli import main  # noqa: E402
 

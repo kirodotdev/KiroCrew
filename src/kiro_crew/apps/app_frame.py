@@ -438,7 +438,9 @@ async function loadInline() {
   const res = await relayFetch(ENTRY_PATH, { method: 'GET' });
   if (!res.ok) throw new Error('module not served (' + res.status + ')');
   const code = await res.text();
-  const done = '__kirocrewModuleDone' + Math.random().toString(36).slice(2);
+  // A fixed name and suffix: the text run inline is then the module's bytes plus a
+  // constant, so the gateway can publish its hash (`INLINE_MODULE_SUFFIX`).
+  const done = '__kirocrewModuleDone';
   return new Promise((resolve, reject) => {
     const cleanup = () => { accepting = false; window.removeEventListener('error', onError); try { delete globalThis[done]; } catch (_) {} };
     const onError = (e) => { cleanup(); reject(e.error || new Error(String(e.message || 'module error'))); };
@@ -448,7 +450,7 @@ async function loadInline() {
     const s = document.createElement('script');
     s.type = 'module';
     s.nonce = CFG.nonce;
-    s.textContent = code + '\n;globalThis[' + JSON.stringify(done) + ']();\n';
+    s.textContent = code + '\n;globalThis.__kirocrewModuleDone();\n';
     document.head.appendChild(s);
   });
 }
@@ -644,6 +646,22 @@ function invocationControls(invocationId) {
 #: origin with no URL of its own, so ``'self'`` there would match nothing.
 SRCDOC_SELF = "__kirocrew_frame_self__"
 
+#: What the runtime appends to an app module it runs inline (the relay fallback,
+#: ``loadInline`` in :data:`_RUNTIME`, which spells the same text). Fixed, so the
+#: script the browser runs is a function of the module's bytes alone and its hash can
+#: be published (``apps/frame_script_hashes.py``).
+INLINE_MODULE_SUFFIX = "\n;globalThis.__kirocrewModuleDone();\n"
+
+
+def frame_module_text(script: str) -> str:
+    """The text of a frame document's nonce'd module for a point's *script*."""
+    return f"{_RUNTIME}{_INVOCATION}{script}"
+
+
+def inline_module_text(code: str) -> str:
+    """The text of the inline module the runtime makes from an app module's *code*."""
+    return code + INLINE_MODULE_SUFFIX
+
 
 def _frame_html(name: str, entry: str, nonce: str, script: str, *, srcdoc: bool = False) -> str:
     config: dict[str, object] = {
@@ -671,7 +689,7 @@ def _frame_html(name: str, entry: str, nonce: str, script: str, *, srcdoc: bool 
         '<meta name="referrer" content="no-referrer">'
         "<style>html,body{margin:0;padding:0;background:transparent;}</style>"
         f'<script type="application/json" id="frame-config">{island}</script>'
-        f'<script type="module" nonce="{nonce}">{_RUNTIME}{_INVOCATION}{script}</script>'
+        f'<script type="module" nonce="{nonce}">{frame_module_text(script)}</script>'
         "</head><body></body></html>"
     )
 
@@ -1124,9 +1142,11 @@ __all__: list[str] = [
     "add_app_frame_cors",
     "clean_entry",
     "frame_csp",
+    "frame_module_text",
     "handle_app_frame",
     "handle_app_frame_fetch",
     "handle_app_frame_mint",
+    "inline_module_text",
     "process_backed",
     "register_app_frame_routes",
     "register_frame_point",

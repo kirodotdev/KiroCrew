@@ -34,7 +34,7 @@ need a sign-in, that you cannot read in full, or that are only a link list.
 Show a numbered list in chat, at most ten entries. Each entry is one line for
 why it matters, then its URL on the next line. Say that you have added nothing.
 Then ask which to keep, and wait for the numbers typed back (for example "1, 4,
-7"). Do not use `ask_question` here: it takes four options at most.
+7"). Do not use `ask_question` here: it takes six options at most.
 
 Never add anything before the person has answered. "All" or "none" are answers;
 silence is not.

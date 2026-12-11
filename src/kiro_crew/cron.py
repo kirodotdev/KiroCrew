@@ -792,6 +792,7 @@ class CronService:
     active_session_keys = _run_registry.active_session_keys
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
+    claimed_run_count = _run_registry.claimed_run_count
     _claim_run = _run_registry._claim_run
     attach_run_task = _run_registry.attach_run_task
     discard_finished_run = _run_registry.discard_finished_run

@@ -122,6 +122,23 @@ def _empty_result() -> dict:
     return {"title": "", "entities": [], "relations": [], "category": "document", "summary": ""}
 
 
+#: Set on a result whose extraction call failed (the pool raised, or the reply was
+#: empty or did not parse). Its payload fields read exactly like a chunk that
+#: was extracted and named nothing, so the difference travels as this key and the
+#: ingest records it on the stored chunk. A chunk never sent (blank, no pool) is
+#: not a failed call and comes back as the plain empty result.
+EXTRACTION_FAILED_KEY = "extraction_failed"
+
+
+def _failed_result() -> dict:
+    return {**_empty_result(), EXTRACTION_FAILED_KEY: True}
+
+
+def extraction_failed(result: dict) -> bool:
+    """True when *result* stands for a failed extraction call, not an empty one."""
+    return bool(result.get(EXTRACTION_FAILED_KEY))
+
+
 class EntityExtractor:
     def __init__(self, pool: "LLMPool | None" = None):
         self._pool = pool
@@ -148,7 +165,7 @@ class EntityExtractor:
                 _source_label(),
                 type(exc).__name__,
             )
-            return _empty_result()
+            return _failed_result()
         data = self._parse_payload(response)
         if data is None:
             logger.warning(
@@ -157,7 +174,7 @@ class EntityExtractor:
                 _source_label(),
                 "an empty" if not (response or "").strip() else "an unparseable",
             )
-            return _empty_result()
+            return _failed_result()
         return data
 
     async def extract_batch(self, chunks: list[str]) -> list[dict]:
@@ -189,14 +206,17 @@ class EntityExtractor:
                 type(exc).__name__,
                 len(non_empty_indices),
             )
-            return [_empty_result() for _ in chunks]
+            sent = set(non_empty_indices)
+            return [_failed_result() if i in sent else _empty_result() for i in range(len(chunks))]
         results = [_empty_result() for _ in chunks]
         empty = unparseable = 0
         for idx, response in zip(non_empty_indices, responses):
             data = self._parse_payload(response)
             if data is not None:
                 results[idx] = data
-            elif not (response or "").strip():
+                continue
+            results[idx] = _failed_result()
+            if not (response or "").strip():
                 # The pool answers "" for a prompt whose send failed (and warns
                 # about that send itself); a worker can also reply with nothing.
                 empty += 1
@@ -222,12 +242,12 @@ class EntityExtractor:
         Delegates to the shared ``llm_helpers._extract_json_of_type`` scanner
         (a bare JSON reply, a fenced block, and JSON wrapped in prose are all
         the same to it), so a stray brace in surrounding prose does not
-        corrupt the span. Returns the empty result on any parse failure, on a
+        corrupt the span. Returns the failed result on any parse failure, on a
         non-dict reply, or when two DIFFERENT payload-shaped dicts make the
         choice ambiguous (the shared contract refuses to guess).
         """
         data = self._parse_payload(response)
-        return data if data is not None else _empty_result()
+        return data if data is not None else _failed_result()
 
     def _parse_payload(self, response: str) -> dict | None:
         """The validated payload in *response*, or ``None`` when there is none."""

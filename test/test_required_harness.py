@@ -53,6 +53,13 @@ class _Host:
         self.probes: dict[str, SimpleNamespace] = {}
         self.bundle = True
         self.version = FLOOR
+        # The claude-agent-acp version on disk: unread by default, so Claude Code
+        # holds no claim and a test about the KAS pick is about KAS alone.
+        self.claude_version = ""
+        #: The Claude Code build the adapter ships, ``""`` when it ships none.
+        self.claude_build = (
+            "/lab/adapter/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude"
+        )
         self.approved = frozenset(REQ)
         self.spec: dict | None = dict(BOUNDED)
         self.lts_refusal: str = ""
@@ -63,6 +70,7 @@ class _Host:
 def host(_floor_monkeypatch) -> _Host:
     from kiro_crew import lts_boot
     from kiro_crew.agent_sdk import backend_install, backends, kas_bundle
+    from kiro_crew.agent_sdk.drivers import acp as acp_driver
     from kiro_crew.apps import harness_requirements
     from kiro_crew.crewmate_harness import KasUnavailable
 
@@ -79,6 +87,8 @@ def host(_floor_monkeypatch) -> _Host:
     m.setattr(backend_install, "startable_now", _startable)
     m.setattr(kas_bundle, "kas_route", lambda: SimpleNamespace(bundle=h.bundle))
     m.setattr(kas_bundle, "pinned_version", lambda: h.version)
+    m.setattr(acp_driver, "claude_adapter_disk_version", lambda: h.claude_version)
+    m.setattr(acp_driver, "claude_required_run_build", lambda: h.claude_build)
     m.setattr(harness_requirements, "approved_requirements", lambda app: h.approved)
     m.setattr(rh, "app_agent_spec", lambda app, agent: h.spec)
 
@@ -290,7 +300,7 @@ class TestSpecNotBounded:
 
 
 class TestThePick:
-    def test_owner_on_claude_code_kas_on_the_bundle_starts_on_kas(self, sdk, audit, host):
+    def test_owner_on_claude_code_with_no_adapter_version_starts_on_kas(self, sdk, audit, host):
         spawn, mgr = sdk
         assert _run(spawn.run("t", AGENT, require=REQ)) == "sub-1"
         (call,) = mgr.calls
@@ -377,6 +387,116 @@ class TestThePick:
             assert can_start(state) is startable_now(state)
         assert startable_now(_state("unknown")) is True
         assert startable_now(_state("unknown"), unknown_blocks=True) is False
+
+
+# ── Phase 3: Claude Code holds the claim ───────────────────────────────────
+
+
+class TestClaudeCodeClaim:
+    def test_owner_on_claude_code_with_a_tested_adapter_starts_on_claude(self, sdk, audit, host):
+        host.claude_version = "0.113.4"
+        spawn, mgr = sdk
+        assert _run(spawn.run("t", AGENT, require=REQ)) == "sub-1"
+        (call,) = mgr.calls
+        assert call["backend"] == "claude"
+        (row,) = audit
+        assert row["metadata"]["backend"] == "claude"
+        assert row["metadata"]["route"] == ""
+        assert row["metadata"]["engine_version"] == "0.113.4"
+
+    def test_kas_not_installed_claude_code_qualifies_alone(self, host):
+        host.claude_version = "0.113.0"
+        host.probes["kas"] = _state("missing")
+        pick = rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg("kas"))
+        assert (pick.backend, pick.route, pick.engine_version) == ("claude", "", "0.113.0")
+        assert "kas" in pick.passed_over
+
+    def test_owner_on_kas_keeps_kas_when_both_qualify(self, host):
+        host.claude_version = "0.113.0"
+        assert rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg("kas")).backend == "kas"
+
+    @pytest.mark.parametrize(
+        "version,why",
+        [
+            ("0.112.9", "below the tools_allowlist floor"),
+            ("0.114.0", "at or above the tools_allowlist ceiling"),
+            ("1.0.0", "at or above the tools_allowlist ceiling"),
+            ("", "below the tools_allowlist floor"),
+            ("wrapper", "below the tools_allowlist floor"),
+        ],
+    )
+    def test_an_adapter_outside_the_tested_range_or_unread_does_not_qualify(
+        self, host, version, why
+    ):
+        host.claude_version = version
+        host.selectable = {"", "claude"}
+        with pytest.raises(rh.RequiredHarnessUnavailable) as raised:
+            rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg())
+        assert raised.value.code == rh.NO_ENFORCING_HARNESS
+        assert why in raised.value.reasons["claude"]
+
+    @pytest.mark.parametrize(
+        "tools", [["@probe/probe_note"], ["@probe", "@probe/probe_note"]], ids=["one", "mixed"]
+    )
+    def test_a_one_tool_row_leaves_claude_code_out_and_kas_in(self, host, tools):
+        host.claude_version = "0.113.0"
+        host.spec = {**BOUNDED, "tools": tools}
+        pick = rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg())
+        assert pick.backend == "kas"
+        assert "mcp_tool_row" in pick.passed_over["claude"]
+
+    def test_a_one_tool_row_with_no_kas_refuses(self, host):
+        host.claude_version = "0.113.0"
+        host.spec = {**BOUNDED, "tools": ["@probe/probe_note"]}
+        host.selectable = {"", "claude"}
+        with pytest.raises(rh.RequiredHarnessUnavailable) as raised:
+            rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg())
+        assert raised.value.code == rh.NO_ENFORCING_HARNESS
+        assert "mcp_tool_row" in raised.value.reasons["claude"]
+
+    def test_the_cold_start_check_reads_the_adapter_again(self, host):
+        """Planned on 0.113.0; the owner moves the adapter to 0.114.0 before it starts."""
+        host.claude_version = "0.113.0"
+        host.selectable = {"", "claude"}
+        assert rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg()).backend == "claude"
+        host.claude_version = "0.114.0"
+        with pytest.raises(rh.RequiredHarnessUnavailable) as raised:
+            rh.required_backend_pick(REQ, "claude", app=APP, agent=AGENT, config=_cfg())
+        assert raised.value.code == rh.NO_ENFORCING_HARNESS
+
+    def test_an_adapter_without_its_own_claude_code_build_does_not_qualify(self, host):
+        """A required run runs the adapter's bundled build only; without it, no claim."""
+        host.claude_version = "0.113.0"
+        host.claude_build = ""
+        host.selectable = {"", "claude"}
+        with pytest.raises(rh.RequiredHarnessUnavailable) as raised:
+            rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg())
+        assert raised.value.code == rh.NO_ENFORCING_HARNESS
+        assert "ships no Claude Code build" in raised.value.reasons["claude"]
+
+    def test_without_the_bundled_build_kas_still_qualifies(self, host):
+        host.claude_version = "0.113.0"
+        host.claude_build = ""
+        pick = rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg())
+        assert pick.backend == "kas"
+        assert "ships no Claude Code build" in pick.passed_over["claude"]
+
+    def test_the_engine_build_check_reads_claude_code_only(self, host):
+        host.claude_build = ""
+        assert rh.pre_spawn_engine_missing("kas") == ""
+        assert rh.pre_spawn_engine_missing("codex") == ""
+        assert rh.pre_spawn_engine_missing("claude")
+        host.claude_build = "/lab/claude"
+        assert rh.pre_spawn_engine_missing("claude") == ""
+
+    def test_the_pre_spawn_version_is_read_per_backend(self, host):
+        from kiro_crew.agent_sdk.harness_guarantees import ROUTE_BUNDLE, ROUTE_DEFAULT
+
+        host.claude_version = "0.113.2"
+        assert rh.pre_spawn_version(ROUTE_DEFAULT, "claude") == "0.113.2"
+        assert rh.pre_spawn_version(ROUTE_BUNDLE, "kas") == FLOOR
+        assert rh.pre_spawn_version(ROUTE_DEFAULT, "codex") == ""
+        assert rh.pre_spawn_version("relay", "kas") == ""
 
 
 class TestLtsRefusal:

@@ -12,6 +12,17 @@ if os.environ.get("KIROCREW_MCP_LIGHT_WAIT"):
 
     _wait_light()
 
+# A stdio MCP server that never speaks TLS starts without OpenSSL, before asyncio
+# imports ssl (kiro_crew.mcp_no_openssl). Every other process imports nothing here.
+import sys as _sys  # noqa: E402
+
+_argv: list[str] = getattr(_sys, "argv", [])
+if len(_argv) == 2 and _argv[1].startswith("mcp-"):
+    from kiro_crew.mcp_no_openssl import keep_openssl_out as _keep_openssl_out
+
+    _keep_openssl_out()
+del _argv
+
 import asyncio  # noqa: E402
 import logging  # noqa: E402
 import re  # noqa: E402

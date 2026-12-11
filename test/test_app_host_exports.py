@@ -4,7 +4,8 @@ What is pinned, per ruling D8 A ("the snapshot is made by the gateway and redact
 is written into the app's data folder"): each export needs its own declared, approved and
 enabled ``permissions.hostData`` entry; the snapshot is always redacted, whatever the
 operator's upload switch says, and a redaction that cannot complete writes nothing; the
-sessions walk follows no link, takes no hard link and redacts every file it archives; the
+sessions walk follows no link, takes no hard link and redacts every file it archives, and
+every reader leaves out text the redactor cannot read (UTF-16 with no byte order mark); the
 chat pictures (level 67) are carried byte for byte only when asked for under their own
 entry, only for a session whose transcript the same call archived and may travel, a file
 among them that reads as text redacted like a transcript, and are otherwise left out and
@@ -628,6 +629,68 @@ def test_bytes_that_are_not_an_image_are_left_out_and_counted(granted, homes) ->
     archive = gzip.decompress(Path(result["path"]).read_bytes())
     for encoding in ("utf-8", "utf-16-le", "utf-16-be"):
         assert SECRET.encode(encoding) not in archive, encoding
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_wide_text_is_left_out_by_every_reader(granted, homes, encoding) -> None:
+    """UTF-16 text with no byte order mark is left out and counted by every reader.
+
+    It decodes as UTF-8 around its NULs, yet no redactor reads a credential spread across
+    them: the chat sessions walk, kiro-cli's session files and the pictures each leave it
+    out, while UTF-8 text beside it is still redacted and carried.
+    """
+    note = f"notes {SECRET}\n"
+    wide = note.encode(encoding)
+    assert "\x00" in wide.decode("utf-8"), "a UTF-8 decode lets it through"
+    sessions = homes["data"] / "sessions"
+    (sessions / "wide.txt").write_bytes(wide)
+    (sessions / "plain.txt").write_text(note)
+    (homes["cli"] / "wide.json").write_bytes(wide)
+    (homes["cli"] / "plain.json").write_text(note)
+    _session(homes, "s1", {"0000000000000000-a.png": wide, "1111111111111111-b.png": PNG})
+
+    result = _sdk(homes).sessions(cli=True, attachments=True)
+    members = _members(result["path"])
+    assert sorted(members) == [
+        "cli/plain.json",
+        "crew/plain.txt",
+        "crew/s1.attachments/1111111111111111-b.png",
+        "crew/s1.jsonl",
+    ]
+    for name in ("crew/plain.txt", "cli/plain.json"):
+        assert members[name].startswith(b"notes ") and SECRET.encode() not in members[name]
+    assert result["files"] == 4 and result["attachments"] == 1 and result["leftOut"] == 3
+    archive = gzip.decompress(Path(result["path"]).read_bytes())
+    for spelling in ("utf-8", "utf-16-le", "utf-16-be"):
+        assert SECRET.encode(spelling) not in archive, spelling
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize("opening", [b"BM", b"GIF89a"])
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_the_session_walks_leave_out_any_file_holding_a_nul(
+    granted, homes, opening, encoding
+) -> None:
+    """The ``crew/`` and ``cli/`` walks never carry an image, so a raster opening exempts nothing.
+
+    UTF-16 text behind a BMP or GIF signature still decodes as UTF-8 around its NULs, and is
+    still text no redactor reads: both walks leave it out and count it.
+    """
+    body = opening + f"notes {SECRET}\n".encode(encoding)
+    assert "\x00" in body.decode("utf-8"), "a UTF-8 decode lets it through"
+    sessions = homes["data"] / "sessions"
+    (sessions / "wide.txt").write_bytes(body)
+    (sessions / "plain.txt").write_text("plain notes\n")
+    (homes["cli"] / "wide.json").write_bytes(body)
+    (homes["cli"] / "plain.json").write_text("plain notes\n")
+
+    result = _sdk(homes).sessions(cli=True)
+    assert sorted(_members(result["path"])) == ["cli/plain.json", "crew/plain.txt"]
+    assert result["files"] == 2 and result["leftOut"] == 2
+    archive = gzip.decompress(Path(result["path"]).read_bytes())
+    for spelling in ("utf-8", "utf-16-le", "utf-16-be"):
+        assert SECRET.encode(spelling) not in archive, spelling
 
 
 def _bmp24(pixels: bytes) -> bytes:

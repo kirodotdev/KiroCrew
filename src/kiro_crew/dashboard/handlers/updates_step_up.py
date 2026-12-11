@@ -907,9 +907,12 @@ async def _start_approved_apply(
     async def _apply() -> None:
         # The install is counted in flight only from `run_wheel_apply` on, so a
         # restart admitted between the launch and this step found nothing to wait for.
+        # That includes one that closed turn admission for its last count of
+        # running work (the overnight restart) and has not started yet.
         if (
             getattr(state, "_restart_commit_hold", None) is not None
             or state._gateway_restart_in_progress is True
+            or getattr(getattr(state, "sessions", None), "admission_closed", False) is True
         ):
             await asyncio.shield(asyncio.to_thread(release_update_lock, lock_fd))
             await _audit("denied", error=restart_pending_error, resources=f"v{version}")
