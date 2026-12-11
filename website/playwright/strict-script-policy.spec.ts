@@ -250,8 +250,12 @@ const EXPECTED: Record<string, string[]> = {
   // Mochi's openWidgetExternal(): the blob: page carries no script of its own and
   // holds the widget as a served /sandbox-doc/ document.
   'Mochi widget pop-out': [],
-  // McpAppFrame.tsx: the bridge guard, the app's own module and the host its metadata names.
-  'MCP App': ['srcdoc script-src-elem https://esm.sh', 'srcdoc script-src-elem inline'],
+  // McpAppFrame.tsx: the app is a served /sandbox-doc/ document, but its header's second
+  // policy is the shell's own (sandbox_doc._inherited_dashboard_policy), so the bridge
+  // guard, the app's own module and the host its metadata names still follow the shell's
+  // script-src. The change that drops 'unsafe-inline' freezes that copy and deletes this
+  // entry; skipping /sandbox-doc/ here instead would hide the policy it has to change.
+  'MCP App': ['page script-src-elem https://esm.sh', 'page script-src-elem inline'],
 }
 
 // The service worker answers the shell from its cache, around this spec's routes.
@@ -439,9 +443,12 @@ test('an MCP App runs under the strict script policy', async ({ page }) => {
     spool_id: 'spool-strict-script-policy',
     callback_secret: 'probe-secret',
   })
-  await expect(page.frameLocator('iframe[title="probe / draw"]').locator('#probe-app'))
+  await expect(page.frameLocator('iframe[title="probe / draw"][src*="/sandbox-doc/"]').locator('#probe-app'))
     .toHaveText('Probe app ran', { timeout: 15_000 })
-  const found = await settleAll([page, ...framesAt(page, 'about:srcdoc')], seen)
+  const served = page.frames().filter((frame) => frame.url().includes('/sandbox-doc/'))
+  expect(served.length, 'the app is a served document').toBeGreaterThan(0)
+  expect(framesAt(page, 'about:srcdoc'), 'no app document is inline').toEqual([])
+  const found = await settleAll([page, ...served], seen)
   expect(summarize(found), JSON.stringify(found, null, 2)).toEqual(EXPECTED['MCP App'])
 })
 

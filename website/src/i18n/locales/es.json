@@ -4769,8 +4769,8 @@
       "expand_app": "Expandir la aplicación",
       "full_screen": "Pantalla completa",
       "open_app_full_screen": "Abrir la aplicación en pantalla completa",
-      "relay_load_failed": "Esta app no se pudo cargar aquí porque este crew está abierto desde otra dirección.",
-      "relay_load_retry": "Reintentar"
+      "load_failed": "No se pudo cargar esta app. Comprueba la conexión con el gateway y vuelve a intentarlo.",
+      "load_retry": "Reintentar"
     },
     "mcpBrowserModal": {
       "retry": "Reintentar",

@@ -5976,7 +5976,7 @@ refused), so its text says to reload if the app was just enabled or approved. Th
 grants a trusted page nothing new: it already runs with the dashboard's authority,
 and `img-src` already admits every https host.
 
-This is a different mechanism from the MCP App (SEP-1865) `srcdoc` iframes, which
+This is a different mechanism from the MCP App (SEP-1865) iframes, which
 load their own ESM runtime from a CDN through an import map and are confined by
 the response CSP. §13 covers their token scoping;
 `src/kiro_crew/docs/mcp-apps.md` covers the iframe contract itself.
