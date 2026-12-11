@@ -739,6 +739,7 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", _memory_send_kind.UNDO_ROUTE),
     }
 )
+#: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
 #: through it; it is sidebar organization, not a setting, so it writes no
 #: memory line. The rules PUT and the import-files routes are hooked so a
 #: ``crewmate.import`` card can write a new crewmate's rules and files; the
