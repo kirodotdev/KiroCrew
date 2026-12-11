@@ -283,7 +283,9 @@ async def api_browser_harness_test(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     report = await _supervisor(request).test(TEST_WAIT_SECS)
-    report["ok"] = report.get("connection") == CONNECTED
+    # A connected browser whose tab count failed cannot run anything: not ok, and
+    # the probe's error stays in ``detail`` for the panel to show.
+    report["ok"] = report.get("connection") == CONNECTED and report.get("tabs") is not None
     return web.json_response(report)
 
 

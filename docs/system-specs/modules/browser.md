@@ -155,6 +155,12 @@ pytest and CI, such as the GUI user test's `gateway --test-mode`; any value but
 empty/`0`/`false`/`no`/`off`); there is no config key. `KIROCREW_SKIP_MODEL_DOWNLOAD`
 does not skip it: a real cloud microVM gateway sets that.
 
+**Test.** `POST /api/browser/test` connects with a bounded wait
+(`TEST_WAIT_SECS`), then counts the agent's tabs through the daemon. Its `ok` is
+true only when the browser is connected AND that count answered (zero tabs
+included); a count that fails answers `ok: false`, `tabs: null` and the error in
+`detail`, which Settings shows.
+
 **Repair after an update.** The venv links to the interpreter that built it. A
 packaged runtime that keeps each release in its own directory can remove that
 interpreter while the gateway runs, after the startup check found the install
