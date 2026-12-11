@@ -356,7 +356,9 @@ way.
 - To roll back, call `artifact_revert(slug, target_version=N)`. It reads version
   N and writes it as the new live state, creating a fresh snapshot tagged
   `reverted` so the activity timeline shows the rollback. Do not hand-roll a
-  rollback with `artifact_get` + `artifact_update`.
+  rollback with `artifact_get` + `artifact_update`. A version whose read masked
+  a credential or a link is refused and nothing is written: tell the user it
+  cannot be restored automatically.
 
 ## Tags and kinds
 
