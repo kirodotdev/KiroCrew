@@ -1448,9 +1448,13 @@ async def _run_card_step(
         # A card is kept for a day, and the ceiling is read at boot, so a card raised
         # under one policy can be pressed under another. The press of an import
         # card is the moment an agent is created, so the gate is asked again here,
-        # before the step is admitted: the card stays pending, and an undo of one
-        # already applied is never blocked.
-        if op == catalog.OP_APPLY and rec.get("kind") == catalog.KIND_CREWMATE_IMPORT:
+        # before a new apply is admitted: the card stays pending. A later step of
+        # an apply already under way, and an undo, are never blocked.
+        if (
+            op == catalog.OP_APPLY
+            and rec.get("kind") == catalog.KIND_CREWMATE_IMPORT
+            and rec.get("status") in (cards.STATUS_PENDING, cards.STATUS_FAILED)
+        ):
             from kiro_crew.dashboard import bot_share
 
             if await asyncio.to_thread(bot_share.is_bot_share_denied):

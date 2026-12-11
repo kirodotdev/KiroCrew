@@ -629,7 +629,9 @@ def _fill(step: dict, responses: list[dict]) -> tuple[str, dict]:
     return path, body
 
 
-async def _press(c, store: CardStore, card_id: str, op: str = "apply") -> list[int]:
+async def _press(
+    c, store: CardStore, card_id: str, op: str = "apply", after_first=None
+) -> list[int]:
     card = store.public(store.get(card_id))
     plan = card["plan"][op]
     statuses, responses = [], []
@@ -643,6 +645,8 @@ async def _press(c, store: CardStore, card_id: str, op: str = "apply") -> list[i
             break
         responses.append(await r.json())
         card = store.public(store.get(card_id))
+        if i == 0 and after_first is not None:
+            after_first()
     return statuses
 
 
@@ -1635,6 +1639,31 @@ def test_a_card_raised_before_a_policy_landed_cannot_be_pressed_under_it(
     # Refused before the step was admitted: nothing was created and the card is unused.
     assert still_pending == ("pending", {})
     assert all(s < 300 for s in allowed), allowed
+    assert store.get(card_id)["status"] == "applied"
+
+
+def test_a_policy_that_lands_mid_import_lets_the_admitted_import_finish(
+    world, monkeypatch, tmp_path
+):
+    """Only a new apply is gated: a deny between steps must not strand the card in applying."""
+    store, writes = CardStore(tmp_path / "c.json"), _Writes()
+    _pin_bot_share(monkeypatch, denied=False)
+
+    async def go(c, app):
+        card_id, seen = await _raise(c), []
+
+        def deny_after_the_create() -> None:
+            seen.append(store.get(card_id)["status"])
+            _pin_bot_share(monkeypatch, denied=True)
+
+        statuses = await _press(c, store, card_id, after_first=deny_after_the_create)
+        return card_id, seen, statuses
+
+    card_id, seen, statuses = _go(world, store, writes, monkeypatch, tmp_path, go)
+
+    assert seen == ["applying"]
+    assert statuses == [200, 200, 200, 200]
+    assert [p for _m, p, _b in writes.calls][0] == "/api/agents" and len(writes.calls) == 4
     assert store.get(card_id)["status"] == "applied"
 
 
