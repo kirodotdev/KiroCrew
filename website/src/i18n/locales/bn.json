@@ -4684,8 +4684,8 @@
       "expand_app": "অ্যাপ প্রসারিত করুন",
       "full_screen": "পূর্ণ স্ক্রিন",
       "open_app_full_screen": "অ্যাপটি পূর্ণ স্ক্রিনে খুলুন",
-      "relay_load_failed": "এই ক্রু অন্য ঠিকানা থেকে খোলা হয়েছে, তাই এই অ্যাপ এখানে লোড হয়নি।",
-      "relay_load_retry": "আবার চেষ্টা করো"
+      "load_failed": "এই অ্যাপ লোড করা যায়নি। গেটওয়ের সাথে সংযোগ পরীক্ষা করো, তারপর আবার চেষ্টা করো।",
+      "load_retry": "আবার চেষ্টা করো"
     },
     "mcpBrowserModal": {
       "retry": "আবার চেষ্টা করো",
@@ -6499,6 +6499,7 @@
       "save_failed": "সেভ ব্যর্থ হয়েছে",
       "star_as_artifact": "আর্টিফ্যাক্ট হিসেবে স্টার দাও",
       "popout_blocked": "এই উইজেটটি নতুন ট্যাবে খোলা যায়নি। উইন্ডোটি ব্লক করা হয়েছে।",
+      "popout_failed": "এই উইজেটটি নতুন ট্যাবে খোলা যায়নি। আবার চেষ্টা করো।",
       "open_artifact_named": "আর্টিফ্যাক্ট “{{slug}}” খোলো"
     },
     "widgetPlaceholder": {
@@ -9014,6 +9015,7 @@
       "action_warnings_disabled": "{{name}} বন্ধ হয়েছে, কিন্তু সব ধাপ শেষ হয়নি। বিস্তারিত: {{warnings}}",
       "action_warnings_enabled": "{{name}} চালু হয়েছে, কিন্তু সব ধাপ শেষ হয়নি। বিস্তারিত: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} আনইনস্টল হয়েছে, কিন্তু সব ধাপ শেষ হয়নি। বিস্তারিত: {{warnings}}",
+      "action_warnings_updated": "{{name}} আপডেট হয়েছে, কিন্তু সব ধাপ শেষ হয়নি। বিস্তারিত: {{warnings}}",
       "built_in_kirocrew": "বিল্ট-ইন · kirocrew",
       "cancel": "বাতিল",
       "category": "বিভাগ",
@@ -21402,6 +21404,7 @@
     "graph_changed": "এই বাক্সটি আঁকার পর গ্রাফ বদলে গেছে। বাক্সটি আবার আঁকো।",
     "graph_selected": "{{formatted}}টি বেছে নেওয়া",
     "graph_found": "{{formatted}}টি পাওয়া গেছে",
+    "graph_details": "বিস্তারিত",
     "show_in_memories": "মেমোরিতে দেখো",
     "filters_width": "ফিল্টারের প্রস্থ",
     "select": "বাছুন",

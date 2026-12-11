@@ -4854,8 +4854,8 @@
       "expand_app": "Развернуть приложение",
       "full_screen": "Полный экран",
       "open_app_full_screen": "Открыть приложение в полноэкранном режиме",
-      "relay_load_failed": "Это приложение не удалось загрузить здесь, потому что эта команда открыта с другого адреса.",
-      "relay_load_retry": "Повторить"
+      "load_failed": "Не удалось загрузить это приложение. Проверь подключение к шлюзу и попробуй ещё раз.",
+      "load_retry": "Повторить"
     },
     "mcpBrowserModal": {
       "retry": "Повторить",
@@ -6727,6 +6727,7 @@
       "save_failed": "не удалось сохранить",
       "star_as_artifact": "В избранное как артефакт",
       "popout_blocked": "Не удалось открыть этот виджет в новой вкладке. Окно было заблокировано.",
+      "popout_failed": "Не удалось открыть этот виджет в новой вкладке. Попробуй ещё раз.",
       "open_artifact_named": "Открыть артефакт «{{slug}}»"
     },
     "widgetPlaceholder": {
@@ -9358,6 +9359,7 @@
       "action_warnings_disabled": "{{name}} отключено, но не все шаги завершились. Подробности: {{warnings}}",
       "action_warnings_enabled": "{{name}} включено, но не все шаги завершились. Подробности: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} удалено, но не все шаги завершились. Подробности: {{warnings}}",
+      "action_warnings_updated": "{{name}} обновлено, но не все шаги завершились. Подробности: {{warnings}}",
       "built_in_kirocrew": "Встроенное · kirocrew",
       "cancel": "Отмена",
       "category": "Категория",
@@ -22410,6 +22412,7 @@
     "graph_changed": "Граф изменился после выделения этой области. Выдели её заново.",
     "graph_selected": "Выбрано: {{formatted}}",
     "graph_found": "Найдено: {{formatted}}",
+    "graph_details": "Подробнее",
     "show_in_memories": "Показать в памяти",
     "filters_width": "Ширина панели фильтров",
     "select": "Выбрать",

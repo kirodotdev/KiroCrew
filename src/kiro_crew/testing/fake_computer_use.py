@@ -40,8 +40,13 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from kiro_crew.computer_use import cursor_motion
+from kiro_crew.computer_use.app_identity import (
+    REASON_DRIVER_CANNOT_CHECK,
+)
 from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
+    ANCHOR_UNSET,
     AX_PRESS_ACTION,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -368,6 +373,18 @@ class FakeComputerUseBackend(ComputerUseBackend):
             screen_recording=PERMISSION_GRANTED,
             responsible_hint="fake backend",
         )
+
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """The fake's refs and launch probes keep the plain name match.
+
+        Stated here rather than in a production table: the shipped default refuses a
+        platform it does not name, and ``fake`` is not one. Any anchor the fake does not
+        build refuses, like the default. Not journalled, because it is asked from the
+        policy check rather than as a driver call.
+        """
+        if app.anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
+            return None
+        return REASON_DRIVER_CANNOT_CHECK
 
     # ── observation ──
 

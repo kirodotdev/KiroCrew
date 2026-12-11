@@ -41,6 +41,7 @@ from kiro_crew.acp.transport_framing import (
 )
 from kiro_crew.acp.types import (
     ACP_BACKENDS_SERIAL_SESSION_STARTS,
+    METHOD_KAS_SESSION_DELETE,
     METHOD_PROMPT,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
@@ -95,6 +96,19 @@ class _PendingRequests(dict):
 # message behind it waits too, including the next session start. A start sent
 # behind one therefore spends its own budget on the earlier request.
 _ONE_AT_A_TIME_METHODS = frozenset({METHOD_SESSION_NEW, METHOD_SESSION_LOAD, METHOD_SET_MODE})
+
+# Requests whose answer still settles the caller's state after the caller stopped
+# waiting. KAS scans its whole session store before it deletes one record, so with a
+# few thousand sessions on disk its delete answer often lands a second or two after
+# the teardown wait ends. The timed-out request stays registered and the caller reads
+# the late answer off the timeout's ``late_answer`` (``runtime_session_registry``).
+_LATE_ANSWER_METHODS = frozenset({METHOD_KAS_SESSION_DELETE})
+
+
+def _retrieve_failure(answer: "asyncio.Future[Any]") -> None:
+    """Mark a late answer's failure retrieved, so a death nobody reads is not logged."""
+    if not answer.cancelled():
+        answer.exception()
 
 
 class AcpRuntimeStdinStalled(AcpRuntimeDead):
@@ -722,8 +736,16 @@ async def _send_and_await(
         METHOD_SET_MODE: "set_mode",
     }.get(method)
     started = time.monotonic()
+    late_answer = method in _LATE_ANSWER_METHODS
+    if late_answer:
+        # Shielded below, so the deadline cancels only this wait and the request stays
+        # registered under its id: the answer is never read against a cancelled
+        # future. Its failure is retrieved, as nobody may read a death or a late error.
+        future.add_done_callback(_retrieve_failure)
     try:
-        result = await asyncio.wait_for(future, timeout=timeout)
+        result = await asyncio.wait_for(
+            asyncio.shield(future) if late_answer else future, timeout=timeout
+        )
     except AcpRuntimeError as exc:
         # The error answer to a session start. kiro-cli's own sandbox stops Crew's
         # MCP servers starting, and its error names only the server; the hint names
@@ -743,19 +765,26 @@ async def _send_and_await(
             raise
         raise AcpRuntimeError(f"{exc}. {hint}") from exc
     except asyncio.TimeoutError:
+        late: asyncio.Future[dict[str, Any]] | None = None
         if method == METHOD_SESSION_NEW:
             # The answer may still come, and it names a session the runtime
             # has CREATED, so keep the future registered for the reader loop
             # and hand ownership to the caller's StartCollector via ``adopt``
             # (RFC §4.4) instead of leaving an unowned session in the shared
             # process. ``wait_for`` cancelled the future; register a fresh one
-            # bound to the same id. Every other method is popped: a future
-            # left registered with no reader is failed by the cleanup kill's
-            # ``_mark_dead`` and logged as an exception nobody retrieved.
+            # bound to the same id. Any other method is popped unless it is in
+            # ``_LATE_ANSWER_METHODS``: a future left registered with no reader
+            # is failed by the cleanup kill's ``_mark_dead`` and logged as an
+            # exception nobody retrieved.
             fresh: asyncio.Future[dict[str, Any]] = loop.create_future()
             self._pending_requests[req_id] = fresh
             adopt = getattr(self._pending_requests, "adopt", None)
             adopted = adopt(req_id) if adopt is not None else fresh
+        elif method in _LATE_ANSWER_METHODS:
+            # Still registered (shielded above) until the answer or the runtime's
+            # death; the reader resolves it instead of logging the answer as unmatched.
+            late = future
+            adopted = None
         else:
             self._pending_requests.pop(req_id, None)
             adopted = None
@@ -794,6 +823,8 @@ async def _send_and_await(
             # What create_session needs to build the collector.
             setattr(timeout_exc, "req_id", req_id)
             setattr(timeout_exc, "adopted_future", adopted)
+        if late is not None:
+            setattr(timeout_exc, "late_answer", late)
         raise timeout_exc
     if stage is not None:
         active_starts, queued_starts = _cold_start_counts()

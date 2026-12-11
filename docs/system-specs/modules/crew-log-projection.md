@@ -498,7 +498,11 @@ folds are read over a slot too and are not carried (crew-log-core.md, "A slot's 
 carried"). The version the state was written under is recorded and NOT compared: a savepoint is a cache a
 version move retires to a cold fold, but a carried state is the only record left of the units it
 came from once they are collected, so a fold that changes what it stores owes a reader for its
-older carried states rather than a refusal that would drop them.
+older carried states rather than a refusal that would drop them. That reader is the fold's
+`_Fold.carried_defaults`, filled before the shape check for keys a carry lacks: `status` reads
+a carry written before it stored `close_by_self` with the flag `false`, and the check still
+refuses any other shape. It works forward only: a build without the key refuses a carry
+that has it, so a downgrade drops the history such a carry held.
 
 How far a fold reaches differs by fold, and only the `work` board reaches past one
 slot. The `ledger` fold joins exactly one slot's own units. A board's writes are made

@@ -88,6 +88,19 @@ def test_no_session_entry_carries_a_thread():
         assert "thread" not in entry, entry["type"]
 
 
+@pytest.mark.parametrize(
+    ("by_self", "data"),
+    [(False, {"reason": "removed"}), (True, {"reason": "removed", "by": "self"})],
+)
+def test_only_a_self_close_writes_by(by_self, data):
+    # The teardown callers (reset, destroy) pass no ``by_self``, so they write
+    # what they always wrote.
+    _open_session()
+    emit.on_session_closed(SESSION, "removed", by_self=by_self)
+    [closed] = [e for e in _body() if e["type"] == "session/closed"]
+    assert closed["data"] == data
+
+
 def test_entries_outside_a_turn_carry_no_thread():
     _open_session()
     emit.on_session_closed(SESSION, "reset")

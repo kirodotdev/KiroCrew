@@ -4769,8 +4769,8 @@
       "expand_app": "Expandir la aplicación",
       "full_screen": "Pantalla completa",
       "open_app_full_screen": "Abrir la aplicación en pantalla completa",
-      "relay_load_failed": "Esta app no se pudo cargar aquí porque este crew está abierto desde otra dirección.",
-      "relay_load_retry": "Reintentar"
+      "load_failed": "No se pudo cargar esta app. Comprueba la conexión con el gateway y vuelve a intentarlo.",
+      "load_retry": "Reintentar"
     },
     "mcpBrowserModal": {
       "retry": "Reintentar",
@@ -6613,6 +6613,7 @@
       "save_failed": "error al guardar",
       "star_as_artifact": "Destacar como artefacto",
       "popout_blocked": "No se pudo abrir este widget en una pestaña nueva. La ventana fue bloqueada.",
+      "popout_failed": "No se pudo abrir este widget en una pestaña nueva. Inténtalo de nuevo.",
       "open_artifact_named": "Abrir el artefacto “{{slug}}”"
     },
     "widgetPlaceholder": {
@@ -9186,6 +9187,7 @@
       "action_warnings_disabled": "{{name}} está desactivada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "action_warnings_enabled": "{{name}} está activada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} está desinstalada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
+      "action_warnings_updated": "{{name}} está actualizada, pero no todos los pasos se completaron. Detalles: {{warnings}}",
       "built_in_kirocrew": "Integrada · kirocrew",
       "cancel": "Cancelar",
       "category": "Categoría",
@@ -21906,6 +21908,7 @@
     "graph_changed": "El gráfico cambió después de dibujar este recuadro. Vuelve a dibujarlo.",
     "graph_selected": "{{formatted}} seleccionados",
     "graph_found": "{{formatted}} encontrados",
+    "graph_details": "Detalles",
     "show_in_memories": "Ver en Memorias",
     "filters_width": "Ancho de los filtros",
     "select": "Seleccionar",

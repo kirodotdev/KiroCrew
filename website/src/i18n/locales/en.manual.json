@@ -2494,8 +2494,8 @@
       "expand_app": "Expand app",
       "full_screen": "Full screen",
       "open_app_full_screen": "Open app full screen",
-      "relay_load_failed": "This app couldn't load here, because this crew is opened from another address.",
-      "relay_load_retry": "Retry"
+      "load_failed": "This app couldn't load. Check the connection to the gateway, then try again.",
+      "load_retry": "Retry"
     },
     "mcpBrowserModal": {
       "retry": "Retry",
@@ -3212,6 +3212,7 @@
       "expand": "Expand",
       "minimize": "Minimize",
       "popout_blocked": "Couldn't open this widget in a new tab. The window was blocked.",
+      "popout_failed": "Couldn't open this widget in a new tab. Try again.",
       "remove_artifact_from_library": "Remove artifact {{name}} from library",
       "rendering": "Rendering…",
       "star_as_artifact": "Star as artifact"
@@ -12028,6 +12029,7 @@
     "graph_changed": "The graph changed since this box was drawn. Draw it again.",
     "graph_selected": "{{formatted}} selected",
     "graph_found": "{{formatted}} found",
+    "graph_details": "Details",
     "show_in_memories": "Show in Memories",
     "filters_width": "Filter width",
     "select": "Select",

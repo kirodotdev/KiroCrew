@@ -1319,7 +1319,13 @@ to the conversation the next workflow reuse ends.
 - **Release.** `AcpSessionHandle.destroy` asks `AcpRuntime.release_session`, which sends the
   harness's release verb (`KasHarness.release`): `session/close`, only when this process's
   `initialize` answer advertises `sessionCapabilities.close`. The close frees the session in
-  memory as the delete does and keeps the record. A delay of `0`, an incognito or temporary
+  memory as the delete does and keeps the record. `new_conversation` on KAS sets
+  `AcpSessionHandle.defer_record_delete` on the conversation it leaves, which releases it
+  with the delete due at once, so the engine the next turn runs on does not read its whole
+  store for that delete. The flag acts only where this process's sweep serves KAS
+  (`released_sessions.sweeps`); on a gateway whose main backend is another one the sweep
+  never sends KAS entries, so the delete is sent at once. A delay of `0` without that
+  flag (or with it and no KAS sweep), an incognito or temporary
   session, a process the sandbox launched, an engine that does not advertise the verb, an
   entry that cannot be stored, or a failed close each end the session with the delete, as
   before. After a failed close the
@@ -1365,22 +1371,32 @@ to the conversation the next workflow reuse ends.
   key. A gateway that exits between the two leaves an entry the next gateway's sweep
   finds, never a record nothing deletes.
 - **Sweep.** The `released_sessions` cleanup hook (`released_sessions.sweep_on_tick`, which
-  runs `released_sessions.sweep`) deletes the due records through the shared `_bg`
-  runtime with `AcpRuntime.delete_session_record`,
-  which sends the teardown verb by id. The process that released a session has usually
-  exited by then, and the engine finds a record by its id from any process. At most 50
-  records are sent per tick, and no further delete starts once the sweep has spent 15
-  seconds on deletes (`_SWEEP_BUDGET_SECS`). The hooks after this one wait for the sweep,
-  so an engine that stops answering costs a tick about the budget plus one delete wait,
-  not one wait per record. Each delete waits up to 30 seconds (`_DELETE_TIMEOUT_SECS`),
-  longer than the teardown timeout, because the engine scans its whole store on each
-  delete and nobody waits on the sweep. A delete that fails moves its entry's due time
-  10 minutes on (`_RETRY_AFTER_SECS`), so the entries behind it are tried on the next
-  ticks; the sweep stops the batch once the background runtime is dead. The check runs before each delete, once the background session is
-  acquired, so the delete in flight and that session's own setup and teardown come on top.
-  A delete the engine refuses does not stop the rest of the batch. An entry is dropped
-  only once the engine answered, and only if, checked just before the unlink, it still
-  records the due time the sweep read. Entries released on another backend wait until it
+  runs `released_sessions.sweep`) takes at most 50 due records per tick. On KAS it first
+  removes from disk each record no engine holds (`kas_record_files.delete_unheld`): only
+  `<kiro home>/sessions/<16 hex>/sess_<uuid>/`, resolved, when no live lease on this
+  host names it, its bucket has no `workflows/` and no index row names it as a
+  subagent's owner. That ends where the engine's own delete ends, and the engine
+  re-walks a bucket whose directory changed. This reads a layout private to KAS
+  (written against 0.66.157); a layout it does not recognise sends every record to the
+  engine. A record no bucket holds is dropped; only a bucket that answers "no such
+  entry" counts, so one that refuses the lookup leaves the record to the engine. The
+  rest are deleted through the shared
+  `_bg` runtime with `AcpRuntime.delete_session_record`, which sends the teardown verb by
+  id. The process that released a session has usually exited by then, and the engine
+  finds a record by its id from any process. No further engine delete starts once the
+  sweep has spent 15 seconds on them (`_SWEEP_BUDGET_SECS`). The hooks after this one
+  wait for the sweep, so an engine that stops answering costs a tick about the budget
+  plus one delete wait, not one wait per record. Each delete waits up to 30 seconds
+  (`_DELETE_TIMEOUT_SECS`), longer than the teardown timeout, because the engine scans
+  its whole store on each delete and nobody waits on the sweep. A delete that fails moves
+  its entry's due time 10 minutes on (`_RETRY_AFTER_SECS`), so the entries behind it are
+  tried on the next ticks; the sweep stops the batch once the background runtime is
+  dead. The check runs before each delete, once the background session is acquired, so
+  the delete in flight and that session's own setup and teardown come on top. A delete
+  the engine refuses does not stop the rest of the batch. An entry is dropped only once
+  the record is gone (the engine answered, or it was removed or absent on disk), and
+  only if, checked just before the unlink, it still records the due time the sweep read.
+  Entries released on another backend wait until it
   is selected again; the first sweep that finds one due for over 7 days
   (`_STRANDED_GRACE_SECS`) logs one warning per backend, once per process, with the count
   and the switch that deletes them, kept until the sweep has drained them. When the hook

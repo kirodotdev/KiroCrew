@@ -4684,8 +4684,8 @@
       "expand_app": "ऐप बड़ा करें",
       "full_screen": "पूर्ण स्क्रीन",
       "open_app_full_screen": "ऐप को पूर्ण स्क्रीन में खोलें",
-      "relay_load_failed": "यह क्रू किसी दूसरे पते से खुला है, इसलिए यह ऐप यहाँ लोड नहीं हो सका।",
-      "relay_load_retry": "फिर से कोशिश करो"
+      "load_failed": "यह ऐप लोड नहीं हो सका। गेटवे से कनेक्शन जाँचो, फिर दोबारा कोशिश करो।",
+      "load_retry": "फिर से कोशिश करो"
     },
     "mcpBrowserModal": {
       "retry": "फिर कोशिश करें",
@@ -6279,7 +6279,7 @@
     "updatePill": {
       "downloading": "डाउनलोड हो रहा है…",
       "downloading_percent": "डाउनलोड हो रहा है {{percent}}%",
-      "open_update_settings": "अपडेट सेटिंग्स खोलें",
+      "open_update_settings": "अपडेट सेटिंग्स खोलो",
       "update_available": "अपडेट उपलब्ध",
       "update_ready": "अपडेट तैयार है",
       "update_when_i_restart": "मेरे रीस्टार्ट करने पर अपडेट करो",
@@ -6499,6 +6499,7 @@
       "save_failed": "सहेजना विफल",
       "star_as_artifact": "आर्टिफ़ैक्ट के रूप में स्टार करें",
       "popout_blocked": "यह विजेट नए टैब में नहीं खुल सका। विंडो ब्लॉक कर दी गई।",
+      "popout_failed": "यह विजेट नए टैब में नहीं खुल सका। फिर से कोशिश करो।",
       "open_artifact_named": "आर्टिफ़ैक्ट “{{slug}}” खोलो"
     },
     "widgetPlaceholder": {
@@ -9014,6 +9015,7 @@
       "action_warnings_disabled": "{{name}} बंद हो गया है, लेकिन सभी चरण पूरे नहीं हुए। विवरण: {{warnings}}",
       "action_warnings_enabled": "{{name}} चालू हो गया है, लेकिन सभी चरण पूरे नहीं हुए। विवरण: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} अनइंस्टॉल हो गया है, लेकिन सभी चरण पूरे नहीं हुए। विवरण: {{warnings}}",
+      "action_warnings_updated": "{{name}} अपडेट हो गया है, लेकिन सभी चरण पूरे नहीं हुए। विवरण: {{warnings}}",
       "built_in_kirocrew": "अंतर्निहित · kirocrew",
       "cancel": "रद्द करें",
       "category": "श्रेणी",
@@ -21402,6 +21404,7 @@
     "graph_changed": "यह बॉक्स बनाने के बाद ग्राफ़ बदल गया है। बॉक्स फिर से बनाओ।",
     "graph_selected": "{{formatted}} चुने गए",
     "graph_found": "{{formatted}} मिले",
+    "graph_details": "विवरण",
     "show_in_memories": "मेमोरी में देखो",
     "filters_width": "फ़िल्टर की चौड़ाई",
     "select": "चुनो",

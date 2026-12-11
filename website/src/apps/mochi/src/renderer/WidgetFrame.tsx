@@ -85,9 +85,13 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({ html, title = 'Widget'
     return () => window.removeEventListener('message', handler)
   }, [])
 
+  // The pop-out's document could not be minted, so nothing opened.
+  const [popoutFailed, setPopoutFailed] = useState(false)
   const openExternal = useCallback(() => {
-    // Write to temp file and open in system browser (blob: URLs don't work with shell.openExternal)
-    ;api?.openWidgetExternal?.(srcdoc, title)
+    // Opens a blob: host page in a browser tab (blob: URLs don't work with
+    // shell.openExternal); the widget inside it is minted to its own URL first.
+    setPopoutFailed(false)
+    void api?.openWidgetExternal?.(srcdoc, title).then((opened) => { if (!opened) setPopoutFailed(true) })
   }, [srcdoc, title])
 
   return (
@@ -101,6 +105,16 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({ html, title = 'Widget'
         fontSize: 11, color: 'var(--text-muted)',
       }}>
         <span style={{ fontWeight: 500 }}>{title}</span>
+        {/* Inline styles: this window loads no Tailwind. No hand-off: the
+            panel's composer below may hold an unsent draft. */}
+        {popoutFailed && <span style={{ marginLeft: 'auto', marginRight: 6, paddingLeft: 8, color: 'var(--danger)' }}>
+          <ErrorNotice
+            variant="inline"
+            message={i18nT('components.widgetFrame.popout_failed')}
+            askAgent={false}
+            onDismiss={() => setPopoutFailed(false)}
+          />
+        </span>}
         <button onClick={openExternal} style={{
           background: 'none', border: 'none', color: 'var(--text-muted)',
           fontSize: 10, cursor: 'pointer', padding: '2px 4px', borderRadius: 3,

@@ -265,8 +265,10 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # dashboard notification, and its target may be a room rather than a DM, so it
     # cannot borrow the DM-leg's "DM + notification" string below (that leg always
     # notifies first and only ever targets the owner's DM). Report what actually
-    # happened, keyed off the pair this call sent.
-    if payload.get("channel_type"):
+    # happened, keyed off the pair this call sent. ``channel_type`` alone is the
+    # session's own conversation (or, beside ``session="origin"``, the fallback
+    # behind the origin chat): the route's ``delivered_to`` below names that one.
+    if payload.get("channel_type") and payload.get("target_id"):
         parts = resp.get("parts", 1)
         suffix = "" if parts == 1 else f" ({parts} parts)"
         return f"Message sent to {payload['channel_type']} target {payload.get('target_id', '')}{suffix}."

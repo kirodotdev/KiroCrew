@@ -1673,7 +1673,9 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   **Each copy stays addressable by a qualified key:** `package/<qualifier>:<rel>`,
   where `<qualifier>` (`package_root_qualifier`) is 16 lowercase hex of a blake2b
   digest of the resolved package root, so a symlink alias of a root shares its
-  qualifier, and the resolver searches only the root it names
+  qualifier (Windows' `\\?\` extended-length prefix is folded off first, so that
+  spelling shares it too, and root and file identity comparisons fold it the same
+  way), and the resolver searches only the root it names
   (`split_package_key` accepts that exact shape only, so a directory whose own
   name holds `:` still resolves unqualified). The catalog walks each package
   root on its own and `fold_package_keys` qualifies only a relative path that two
