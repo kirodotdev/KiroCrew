@@ -546,6 +546,7 @@ class _RunContext:
         self._root_scope = _CallScope(self, ())
         self._failed_task_logs = 0
         self._refusal_logs = 0
+        self._rerun_refusal_logs = 0
         self._budget_watch = BudgetWatch(budget.total, run_id=run_id)
         # call_index → why that call failed (bounded/redacted). Kept alongside
         # agent_results so "no result" is always accompanied by a reason.
@@ -1038,7 +1039,7 @@ class _RunContext:
     ) -> str:
         if self._open_session_fn is None:
             raise RuntimeError("ctx.open_session is not available for this run (no session port)")
-        self._refuse_on_prefix_rerun("open_session")
+        await self._refuse_on_prefix_rerun("open_session")
         guard = getattr(self, "_execution_guard", None)
         if guard is not None:
             await guard()
@@ -1055,7 +1056,7 @@ class _RunContext:
             model=model,
         )
 
-    def _refuse_on_prefix_rerun(self, verb: str) -> None:
+    async def _refuse_on_prefix_rerun(self, verb: str) -> None:
         if not self._prefix_rerun:
             return
         message = (
@@ -1063,7 +1064,17 @@ class _RunContext:
             "run's sessions and messages cannot be replayed safely. Rerun from call 0 "
             "or edit the script."
         )
-        self._record(self._stream.log(self.now, message=message))
+        # A script imports nothing, so a retry loop around this call suspends only
+        # inside it: the log lines are capped like the failed-task lines, and the
+        # refusal leaves after one loop turn, so such a loop can neither flood the
+        # event stream nor keep Cancel and the wall-clock ceiling from running.
+        self._rerun_refusal_logs += 1
+        if self._rerun_refusal_logs <= self._FAILED_TASK_LOG_LIMIT:
+            line = message
+            if self._rerun_refusal_logs == self._FAILED_TASK_LOG_LIMIT:
+                line += " (further refusals in this run are not logged)"
+            self._record(self._stream.log(self.now, message=line))
+        await asyncio.sleep(0)
         raise RuntimeError(message)
 
     async def send_to_session(self, slot: str, message: str) -> dict:
@@ -1071,7 +1082,7 @@ class _RunContext:
             raise RuntimeError(
                 "ctx.send_to_session is not available for this run (no session port)"
             )
-        self._refuse_on_prefix_rerun("send_to_session")
+        await self._refuse_on_prefix_rerun("send_to_session")
         guard = getattr(self, "_execution_guard", None)
         if guard is not None:
             await guard()
