@@ -8,7 +8,8 @@ the row id KAS reports as a ``user_message_id_assigned`` session_info_update.
 
 These pin the verb and its params, and every case where the handle must send
 nothing: not KAS, no checkpoints capability, a later turn already started, a steer
-landed after the prompt, a second call.
+landed after the prompt, the engine already answered the prompt, its consumer left
+the turn, a second call.
 """
 
 from __future__ import annotations
@@ -23,7 +24,12 @@ import pytest
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_provider import AcpSessionProvider
-from kiro_crew.acp.types import METHOD_PROMPT, METHOD_SESSION_UPDATE, JsonRpcMessage
+from kiro_crew.acp.types import (
+    EVENT_THINKING_CHUNK,
+    METHOD_PROMPT,
+    METHOD_SESSION_UPDATE,
+    JsonRpcMessage,
+)
 from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.providers.acp import AcpProvider
 
@@ -58,6 +64,48 @@ def _row_assigned(row_id: str) -> JsonRpcMessage:
     return _info("user_message_id_assigned", userMessageId=row_id)
 
 
+def _update(update: dict[str, Any]) -> JsonRpcMessage:
+    return JsonRpcMessage(
+        method=METHOD_SESSION_UPDATE, params={"sessionId": _SID, "update": update}
+    )
+
+
+_TEXT = _update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}})
+_THOUGHT = _update(
+    {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hmm"}}
+)
+_TOOL = _update(
+    {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t1",
+        "title": "Read",
+        "kind": "read",
+        "status": "pending",
+    }
+)
+# KAS's own sub-agent dispatch: the roster's frame, never an ordinary tool call.
+_SUBAGENT = _update(
+    {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "invoke_subagent_st-1",
+        "title": "Sub-agent: helper",
+        "status": "in_progress",
+        "_meta": {"kiro": {"agentSubtaskId": "st-1", "kind": "agent-subtask"}},
+    }
+)
+# That sub-agent's own nested call: only its activity reaches the parent's turn.
+_SUBAGENT_TOOL = _update(
+    {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "st-1-t1",
+        "title": "Write",
+        "kind": "edit",
+        "status": "pending",
+        "_meta": {"kiro": {"agentSubtaskId": "st-1"}},
+    }
+)
+
+
 class _Runtime:
     """Answers each request with the next scripted (frames, result, error) step."""
 
@@ -84,6 +132,9 @@ class _Runtime:
     def mark_turn_active(self, session_id: str, active: bool) -> None:
         pass
 
+    def session_activity_at(self, session_id: str) -> float | None:
+        return None
+
     async def send_request(
         self, method: str, params: dict, *, on_reserved: Callable[[int], None] | None = None
     ) -> int:
@@ -105,8 +156,12 @@ def _make(steps, **runtime_kw) -> tuple[AcpSessionHandle, _Runtime]:
     return AcpSessionHandle(_SID, queue, runtime), runtime
 
 
+def _stream(handle: AcpSessionHandle, text: str):
+    return handle.prompt(text, timeout=5.0)
+
+
 async def _prompt(handle: AcpSessionHandle, text: str) -> None:
-    async for _event in handle.prompt(text, timeout=5.0):
+    async for _event in _stream(handle, text):
         pass
 
 
@@ -162,6 +217,57 @@ async def test_no_rewind_once_a_later_turn_started() -> None:
 
     assert await handle.discard_unanswered_prompt() is False
     assert [method for method, _ in runtime.requests] == [METHOD_PROMPT, METHOD_PROMPT]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("frames", "result", "error"),
+    [
+        ([], {"stopReason": "end_turn"}, None),
+        ([_TEXT], None, _THROTTLE),
+        ([_TOOL], None, _THROTTLE),
+        ([_SUBAGENT], None, _THROTTLE),
+        ([_SUBAGENT_TOOL], None, _THROTTLE),
+    ],
+    ids=[
+        "answered",
+        "text-then-error",
+        "tool-call-then-error",
+        "sub-agent-then-error",
+        "sub-agent-activity-then-error",
+    ],
+)
+async def test_no_rewind_once_the_engine_answered_the_prompt(frames, result, error) -> None:
+    """A retry can fail before its own prompt goes out (a control-plane timeout).
+
+    The handle then still holds the last turn's row and ordinal; rewinding to it would
+    drop that turn's reply and restore the files its tools changed.
+    """
+    handle, runtime = _make([([_row_assigned("row-1"), *frames], result, error)])
+    if error is None:
+        await _prompt(handle, "hello")
+    else:
+        with pytest.raises(AcpError):
+            await _prompt(handle, "hello")
+
+    assert await handle.discard_unanswered_prompt() is False
+    assert [method for method, _ in runtime.requests] == [METHOD_PROMPT]
+
+
+@pytest.mark.asyncio
+async def test_no_rewind_of_a_turn_its_consumer_left() -> None:
+    """A turn cut before its answer reached the consumer may still be answered unseen."""
+    handle, runtime = _make(
+        [([_row_assigned("row-1"), _THOUGHT], {"stopReason": "end_turn"}, None)]
+    )
+    stream = _stream(handle, "hello")
+    async for event in stream:
+        assert event.kind == EVENT_THINKING_CHUNK
+        break
+    await stream.aclose()
+
+    assert await handle.discard_unanswered_prompt() is False
+    assert [method for method, _ in runtime.requests] == [METHOD_PROMPT]
 
 
 @pytest.mark.asyncio
