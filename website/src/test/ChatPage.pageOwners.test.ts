@@ -127,6 +127,7 @@ describe('pages/chat/page owners', () => {
       'useFollowUpChips',
       'usePageFlags',
       'useRefusedPress',
+      'useClearExternalPrefillWhenEmpty',
       'useComposerSend',
       'useAutoSendIntake',
       'useSessionChoices',

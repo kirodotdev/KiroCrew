@@ -11940,7 +11940,11 @@
       "fork_point_forked_into": "Diramato in",
       "fork_point_continued_in": "Messaggi successivi diramati in",
       "fork_point_show_all": "Mostra tutto",
-      "fork_point_open": "Apri {{name}}"
+      "fork_point_open": "Apri {{name}}",
+      "external_prefill_body": "Questo prompt è stato precompilato da un link esterno. Conferma di averne verificato il contenuto prima di inviarlo.",
+      "external_prefill_close": "Chiudi",
+      "external_prefill_submit": "Invia",
+      "external_prefill_title": "Controlla questo prompt"
     },
     "chatSidebar": {
       "sessions_settings": "Impostazioni sessione…",

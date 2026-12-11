@@ -12201,7 +12201,11 @@
       "fork_point_forked_into": "Ответвлено в",
       "fork_point_continued_in": "Дальнейшие сообщения ответвлены в",
       "fork_point_show_all": "Показать все",
-      "fork_point_open": "Открыть {{name}}"
+      "fork_point_open": "Открыть {{name}}",
+      "external_prefill_body": "Этот промпт был подставлен по внешней ссылке. Подтверди, что ты проверил его содержимое, прежде чем отправлять.",
+      "external_prefill_close": "Закрыть",
+      "external_prefill_submit": "Отправить",
+      "external_prefill_title": "Проверь этот промпт"
     },
     "chatSidebar": {
       "sessions_settings": "Настройки сессий…",

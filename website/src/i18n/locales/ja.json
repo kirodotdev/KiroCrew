@@ -11418,7 +11418,11 @@
       "fork_point_forked_into": "フォーク先",
       "fork_point_continued_in": "以降のメッセージのフォーク先",
       "fork_point_show_all": "すべて表示",
-      "fork_point_open": "{{name}} を開く"
+      "fork_point_open": "{{name}} を開く",
+      "external_prefill_body": "このプロンプトは外部リンクから入力されました。送信する前に内容を確認したことを確かめてください。",
+      "external_prefill_close": "閉じる",
+      "external_prefill_submit": "送信",
+      "external_prefill_title": "このプロンプトを確認"
     },
     "chatSidebar": {
       "sessions_settings": "セッション設定…",

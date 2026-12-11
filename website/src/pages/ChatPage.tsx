@@ -41,6 +41,7 @@ import { useSteerDelivery, useRefusedPress, useRegenerate } from './chat/page/tu
 import { useTranscriptScrollRefs, useTranscriptPaging } from './chat/page/transcriptPaging'
 import { useRunInTerminalConfig, useAppPanelReveal } from './chat/page/panelTabs'
 import { useComposerSend } from './chat/page/composerSend'
+import { useClearExternalPrefillWhenEmpty } from './chat/page/externalPrefillGate'
 import { useFollowupCardActions, useFollowupStarts } from './chat/page/followupCardActions'
 import { usePaneLayoutState, usePanelLayout } from './chat/page/paneLayout'
 import { usePageSelectionActions, useMessageActions } from './chat/page/messageActions'
@@ -671,6 +672,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The same hosts whose transcript hides Fork: a fork would move the global
   // active session away from the session the host panel is bound to.
   const forkUnavailable = !!embedded && !popout
+  useClearExternalPrefillWhenEmpty(activeSlot, inputNonBlank)
   const {
     send, restoreSentTurn, composerSend,
   } = useComposerSend({

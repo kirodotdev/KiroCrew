@@ -111,7 +111,7 @@ async function startNewChatInCrewMode(slot: ChatSlot, config: NewChatConfig | un
 
 export const createSlot = createAsyncThunk<
   ChatSlot,
-  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
+  { agent?: string; agent_kind?: 'member' | 'template'; appAgentOwner?: string; model?: string; mode?: string; memory_mode?: string; folder_id?: string | null; title?: string; color_index?: number | null; color_hex?: string | null; project?: string | null; projectAtCreate?: boolean; activate?: boolean; sessionFolder?: boolean; defaultFolder?: boolean; crewModeDefault?: boolean; startModeDefault?: boolean; previousProject?: boolean; conductor?: boolean; prefill?: string; prefillExternal?: boolean; automatic?: boolean; projectFromSlot?: string; sessionCreateItem?: { app: string; id: string } } | string | undefined,
   { fulfilledMeta: Required<OriginMeta> & { activate: boolean; prefillStaged?: boolean; automatic?: boolean; conductorFailed?: boolean } }
 >(
   'chat/createSlot',
@@ -309,7 +309,7 @@ export const createSlot = createAsyncThunk<
     // consumed. `prefillStaged` is false when storage refused the write, so the
     // caller can fall back to another channel.
     const prefill = typeof opts === 'string' ? undefined : opts?.prefill
-    const prefillStaged = !!prefill && writePrefill(slot.key, prefill)
+    const prefillStaged = !!prefill && writePrefill(slot.key, prefill, typeof opts !== 'string' && opts?.prefillExternal === true)
     return fulfillWithValue(slot, { ...originMeta(origin), activate, prefillStaged, automatic, conductorFailed })
   },
 )

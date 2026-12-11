@@ -33,6 +33,7 @@ import { uniqueNotificationTs } from './notificationTs'
 import { CHANNEL_CHALLENGE_ORIGIN, takeChallengeSend } from '../../../utils/channelChallengeSend'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
 import { isComposerSendHeld } from '../../../utils/composerSendHolds'
+import { passExternalPrefillReview } from '../../../utils/externalPrefill'
 import type { ComposerHandle } from '../../../chat-core/composer/Composer'
 import { loadDrafts, markDraftApplied, mergeRecoveredDraft, setDraft, takeDraftApplied } from '../../../utils/chatDrafts'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
@@ -363,6 +364,12 @@ export function useComposerSend({
       // Voice auto-submit relies on this send to stop a streaming dictation
       // (see `useComposerVoice.onEndpoint`); nothing re-fires when the hold
       // clears, so end it here or later speech keeps appending to the draft.
+      composerRef.current?.voice()?.disarmForSend()
+      return false
+    }
+    // Text an external link put in the composer goes out only through the review dialog.
+    // The held send is never isolated, so it carries no `launchOrigin` (read only on an isolated send).
+    if (!isolated && !optionText && !passExternalPrefillReview([activeSendSlot, composerSendSlot], () => send(optionText, targetSlot, steerNow, false, sendNow, onUndelivered, reportConfirmed, ownFiles))) {
       composerRef.current?.voice()?.disarmForSend()
       return false
     }

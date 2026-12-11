@@ -10,6 +10,7 @@ import { loadFileTokenDrafts, saveFileTokenDrafts as persistFileTokenDrafts } fr
 import { loadPasteDrafts, savePasteDrafts as persistPasteDrafts, setPasteDraft } from '../../../utils/chatPasteDrafts'
 import { loadSessionRefDrafts, saveSessionRefDrafts as persistSessionRefDrafts, setSessionRefDraft } from '../../../utils/chatSessionRefDrafts'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
+import { markExternalPrefill } from '../../../utils/externalPrefill'
 import { type PasteBlock, carryPastes, pruneBlocks as pruneBlocksUtil } from '../../../utils/pasteTokens'
 import { onSlotUploadFailureHeld, takeSlotUploadFailure } from '../../../utils/slotUploadFailures'
 import type { SessionRef } from '../../../utils/sessionRefs'
@@ -302,11 +303,12 @@ export function useComposerDraftLifecycle({
     let seeded = false
     if (raw) {
       try {
-        const { slotKey, prompt, ts } = JSON.parse(raw)
+        const { slotKey, prompt, ts, external } = JSON.parse(raw)
         if (Date.now() - (ts ?? 0) > 30_000) { sessionStorage.removeItem(PREFILL_STORAGE_KEY); restoreInput(draftFallback) }
         else if (slotKey === activeSlot) {
           sessionStorage.removeItem(PREFILL_STORAGE_KEY)
           consumedPrefillRef.current = `${slotKey}:${ts}`
+          if (external === true) markExternalPrefill(slotKey)
           // A launcher seed and text typed during its create are both the user's;
           // neither may overwrite the other.
           restoreInput(carried !== null ? appendTypedText(prompt, carried) : prompt)

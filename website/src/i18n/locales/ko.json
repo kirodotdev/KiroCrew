@@ -11418,7 +11418,11 @@
       "fork_point_forked_into": "포크된 채팅",
       "fork_point_continued_in": "이후 메시지가 포크된 채팅",
       "fork_point_show_all": "모두 보기",
-      "fork_point_open": "{{name}} 열기"
+      "fork_point_open": "{{name}} 열기",
+      "external_prefill_body": "이 프롬프트는 외부 링크에서 미리 입력되었습니다. 제출하기 전에 내용을 검토했는지 확인해 주세요.",
+      "external_prefill_close": "닫기",
+      "external_prefill_submit": "제출",
+      "external_prefill_title": "이 프롬프트 검토"
     },
     "chatSidebar": {
       "sessions_settings": "세션 설정…",
