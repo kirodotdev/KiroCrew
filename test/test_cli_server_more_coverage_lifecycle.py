@@ -1108,17 +1108,20 @@ class TestGateway:
         assert any("live-gateway launcher" in r.message for r in caplog.records)
         assert "kw" in captured  # the gateway still started
 
-    def test_the_desktop_bundle_only_repoints_the_launchd_launcher(self, gw, monkeypatch) -> None:
-        calls: list[dict] = []
+    def test_the_desktop_bundle_restores_no_missing_launcher_but_adopts_the_app(
+        self, gw, monkeypatch
+    ) -> None:
+        calls: list[dict | str] = []
         monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
         monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: False)
         monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append(kw))
-        monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or True)
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or False)
 
         asyncio.run(cli_server._gateway(no_dashboard=True))
 
-        assert calls == [{"restore_missing": False}]
+        assert calls == [{"restore_missing": False}, "adopt"]
 
+    @pytest.mark.parametrize("restore_allowed", [True, False])
     @pytest.mark.parametrize(
         ("adopted", "restarted", "expected", "starts"),
         [
@@ -1128,12 +1131,14 @@ class TestGateway:
         ],
     )
     def test_a_launcher_moved_onto_the_app_restarts_the_job(
-        self, gw, monkeypatch, adopted, restarted, expected, starts
+        self, gw, monkeypatch, adopted, restarted, expected, starts, restore_allowed
     ) -> None:
         captured, _ = gw
         calls: list[str] = []
         monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
-        monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: True)
+        monkeypatch.setattr(
+            cli_server, "_launchd_launcher_restore_allowed", lambda: restore_allowed
+        )
         monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
         monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
         monkeypatch.setattr(
