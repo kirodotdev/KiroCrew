@@ -1675,6 +1675,9 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     here-documents, stdin redirections, and nested shells; also the frame walk the
     ssh floor reuses. Its reader of the Windows by-name kill programs is
     `self_kill_windows.py`, a module below it that is not an owner.
+  - `argv_floor_self_python.py` — which Python programs on stdin only store or print:
+    `_python_body_is_data`, the `ast` allowlist the here-document data view asks for
+    the mint and kill floors. It imports nothing from the floors.
   - `argv_floor_self_service.py` — the service-manager self floor: `systemctl` or
     `launchctl` stopping, restarting or removing this gateway's own unit or launchd
     job, read on the frames the CLI subcommand floors read, with systemctl's option,
@@ -1707,6 +1710,22 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     `argv_floor_ssh.py` and `argv_floor_ssh_bodies.py` import from it.
   - `argv_floor_ssh.py` — the ssh self-target floor (`_is_ssh_to_self`), which reads
     the gate, the frame walk and the host verdicts below it. `_judge_ssh_to_self` first
+    takes the blanks out of each plain `$(( ))` arithmetic body
+    (`_squeeze_plain_arithmetic`): bash reads `$((CNT * 10))` as one word and runs none
+    of it, while split at its blanks it reads as a subshell whose `*` is a glob verb and
+    whose `0` is the unspecified address. A body is plain when the `(` after `$(` closes
+    right before the last `)` (else bash runs a command substitution), it holds only
+    letters, digits, `_`, blanks, brackets, parentheses and the operators
+    `+ - * / % = ! ^ ~ ? : ,`, no two operands sit side by side, no operand can name an
+    ssh verb, and no `$` or `\` comes right before it. Only a `$((` that bash expands
+    is squeezed (`_expanded_dollar_offsets`): unquoted or inside double quotes, as
+    `shell_commands.read_commands` reads the line. Bash keeps a `$((` in single quotes,
+    in `$'...'`, in a comment or in a here-document body as written, and squeezing that
+    text would make `'/tmp/$((a * b))'` and `/tmp/\$\(\(a\ \*\ b\)\)`, one file name,
+    differ. The one body read as a script with its own quotes is one that `cat > F`
+    stores in a plain file outside `/dev` and `/proc` (`_body_stored_in_file`), because
+    any other body can come back as a word. Nothing is squeezed on Windows,
+    where PowerShell runs a `$( )` body as a command. It then
     reads the line through the self floor's `_heredoc_data_view`, which blanks each
     here-document body that no program on the line runs. When the view blanked a body
     and the blanked line reaches no ssh to this host, the line is allowed, so
@@ -1716,7 +1735,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     any case (the self floors read lowered text). These options change buffering,
     `.pyc` writes, bytes warnings and `sys.path`, not which program reads the body;
     `-U` is a usage error in Python 3. Any other option (`-I`, read lowered as `-i`,
-    among them) or any other second command keeps the body. One leading
+    among them) or any other second command keeps the body. The ssh floor asks the
+    view with `python_programs=True`, because it reads no Python at all: it judges no
+    `python -c` program, so a call in a `python -` body reaches it no more than the
+    same call under `-c` does. There a Python reading its program from stdin
+    (`_python_stdin_program`) makes its body data whatever its statements call, it may
+    follow `timeout DURATION`, and it may be a plain path that ends in a Python name
+    (`.venv/bin/python`); a stored script's body is data whatever it calls. The mint
+    and kill floors keep the inert-statement check. One leading
     `cd <path> &&` is read past (`_is_plain_cd`) when the path is one word of ASCII
     letters, digits and `/ . _ -` not starting with `-` and the `cd` has no
     redirection, read in any case on the self floors (they read lowered text): such a
@@ -7519,7 +7545,7 @@ access this product does not defend against anywhere else. This is an operator-t
 system prerequisite, accepts no LLM input, and is absent from the headless MCP
 server route set.
 
-**App manifest permission model — `mcpTools` enforced on app agents, rest advisory (`apps/permissions.py`)**: distinct from the HTTP app-token scope above, the App Kit manifest `permissions` block (`mcpTools`, `network`, `memory`) is enforced in-process only for `mcpTools`, and only on the app's own agents. When `mcpTools` is non-empty, agent materialization (`apps/bridges_agents._enforce_declared_mcp_tools`) adds every host-managed tool the app did not declare — judged by `check_tool_permission()` — to the agent spec's `managedToolPolicy.exclude`, and a managed server whose tool declaration cannot be read to `managedToolPolicy.excludeServers`, which the session-tool-policy endpoint answers as an empty `include` so that server lists and runs nothing for the agent until a later materialization reads it. The managed servers enforce both per session, and each restriction is recorded as a bounded SEL `app_mcp_tools_restricted` event. See `app-kit-platform.md` for the full rule. Still NOT enforced: sessions on the host default agent (a cron with no `agent:` runs unscoped), an empty `mcpTools` (`check_tool_permission()` returns `True`, unrestricted), the `network` and `memory` fields, and any code the app runs in-process. `validate_permissions()` and `format_permissions_summary()` remain unwired outside `test/`. (Install-time path-traversal blocking is a separate mechanism: `_check_path_safety(name)` + `manifest.validate()` in `_validate_source_path`, not the permission validator.) Real in-process enforcement of the rest (and per-resource `owner_app` ownership) is tracked in `docs/request-for-change/rfc-app-sandbox-isolation.md`; outside the `mcpTools` scope an installed app runs with the user's full trust, confined only by the HTTP app-token scope, the OS sandbox, the `agent.apps_allow_third_party` off-switch, and destructive-command deny patterns (TRACKING).
+**App manifest permission model — `mcpTools` enforced on app agents, rest advisory (`apps/permissions.py`)**: distinct from the HTTP app-token scope above, the App Kit manifest `permissions` block (`mcpTools`, `network`, `memory`) is enforced in-process only for `mcpTools`, and only on the app's own agents. When `mcpTools` is non-empty, agent materialization (`apps/bridges_agents._enforce_declared_mcp_tools`) adds every host-managed tool the app did not declare — judged by `check_tool_permission()` — to the agent spec's `managedToolPolicy.exclude`, and a managed server whose tool declaration cannot be read to `managedToolPolicy.excludeServers`, which the session-tool-policy endpoint answers as an empty `include` so that server lists and runs nothing for the agent until a later materialization reads it. The managed servers enforce both per session, and each restriction is recorded as a bounded SEL `app_mcp_tools_restricted` event. See `app-kit-platform.md` for the full rule. Still NOT enforced: sessions on the host default agent (a cron with no `agent:` runs unscoped), an empty `mcpTools` (`check_tool_permission()` returns `True`, unrestricted), the `network` and `memory` fields, and any code the app runs in-process. `validate_permissions()` remains unwired outside `test/`. `format_permissions_summary()` is display only: `cli_commands_app._refuse_session_approval_from_cli` prints it when the CLI refuses to enable an app that asks to control chats, and it enforces nothing. (Install-time path-traversal blocking is a separate mechanism: `_check_path_safety(name)` + `manifest.validate()` in `_validate_source_path`, not the permission validator.) Real in-process enforcement of the rest (and per-resource `owner_app` ownership) is tracked in `docs/request-for-change/rfc-app-sandbox-isolation.md`; outside the `mcpTools` scope an installed app runs with the user's full trust, confined only by the HTTP app-token scope, the OS sandbox, the `agent.apps_allow_third_party` off-switch, and destructive-command deny patterns (TRACKING).
 
 **Third-party app execution boundary (`apps/execution.py`)** (CSE SEC-012): admission and governance decide which apps may be installed/activated; this separate runtime boundary decides whether admitted app code may execute. `agent.apps_allow_third_party` defaults to `false`, and only the literal JSON boolean `true` is an explicit grant (truthy strings/numbers and environment variables do not admit). `app_execution_denied()` is the shared provenance/config/audit decision used before in-process module loading, backend dependency setup/adoption/spawn, lifecycle shell commands (`onEnable`/`onDisable`/`onUninstall`), registry detection/build/`onInstall` commands, and `openCommand`. `enable_app()` evaluates it before persisting `enabled=true`, so denial leaves metadata, resources, dependencies, scripts, hooks, and backends untouched; `handle_open_app` separately requires the app already be enabled. A config-load error fails closed. Positively identified shipped builtins are exempt. Every denial emits one `app_execution_admission` SEL event carrying the action and fixed provenance classification; the config/API-derived app name is deliberately omitted from that event. Self-registration cannot claim `origin=builtin`; that provenance is reserved for `register_builtin_apps()`. New repository grants store the normalized coordinate in `agent.apps_trusted_repositories`; new repository-less grants store the name in `agent.apps_trusted_local`. Both markers are inert without the matching `agent.apps_trusted` entry. Registry and installed-app APIs expose a server-overwritten `trustRepository`; the dialog displays and echoes it as consent proof, and the grant endpoint rejects missing or stale proof for repository-backed code. `install_from_registry` compares the stored binding with the freshly resolved row before any repository-controlled bytes are fetched or executed. A bound rebind returns `app_trust_repository_mismatch`; a legacy name grant with no marker is inactive for repository-backed or unknown/fresh sources and returns `app_execution_denied`, requiring one-time re-consent even when the repository is unchanged. When the app is still installed with positively local provenance, re-consent would bind to that local source again, so `install_from_registry` returns `app_trust_local_only` (no consent dialog) carrying the resolved row's normalized `trustRepository`. The owner-only `POST /api/apps/{name}/update` takes that value back with `source: "registry:<name>"` to move the grant: it refuses, writing nothing, unless the name holds exactly a local-only grant over positively local code and the proof equals the freshly resolved row; it writes the repository binding (dropping the local marker) before any repository code is fetched; and a failed or raising install restores the local marker, only while the binding still names that repository, before the old app restarts (`apps/local_trust_switch.py`). Only a still-installed app whose provenance is positively local retains legacy migration compatibility. The trusted-apps snapshot places inactive legacy entries in `ineffective`, revoke still tears them down, and the allow-all falling-edge sweep treats them as blanket-only. Rebind coordinates and embedded credentials never enter denial prose, error responses, or audit events. Provenance-resolution failure logs use only fixed classifications: config-derived grant names and exception text do not cross that logging boundary. Installed metadata sanitizes `source`, `sourceUrl`, and `sourceRegistry` at the write boundary, and list/detail APIs repeat that stripping for legacy records. Sanitization removes HTTP(S) userinfo completely. Username-only SSH/git+ssh userinfo and scp-style `user@host:path` remain because they are transport routing; executable and governance paths reject colon-bearing SSH userinfo because Git treats it as part of that routing username, not as a removable password. **Wire identifier:** a denial that reaches the dashboard carries the stable machine-readable `code: "app_execution_denied"` alongside its advisory `error` prose — emitted by the `openCommand` route, by `install_from_registry`, and by `AppResult.to_dict()` (which serializes `error_code`) for `enable`. The frontend keys its "allow this in Settings → Security" affordance off that code, never off the prose, so the sentence stays free to be reworded; renaming the code is a breaking UI change.
 
@@ -8237,6 +8263,41 @@ imported function-locally to avoid the `kiro_crew.dashboard` package cycle.
 - **Ref callbacks** for highlight.js output (DOMPurify-sanitized)
 - **React text children** instead of `esc()` + `sanitize()` HTML strings
 - **No regex URL linkification in HTML strings** — use React elements via `.split()`
+
+### How approvals work explainer (Settings -> Security)
+
+A read-only section of Settings -> Security (`website/src/pages/settings/SecurityPanelApprovalFlow.tsx`) that shows how Kiro Agent's permission rules and Kiro Crew's approvals combine on one tool call. It tells eight fixed cases with **hypothetical** rules, one rule per scope; it reads none of the user's rules, calls no endpoint and changes nothing. User-facing text names the engine "Kiro Agent".
+
+The figure is a two-bench ball run, drawn with isometric primitives adapted from the MIT-licensed Anatomy kit (`approvalFlow/isoKit.ts`, which carries the license). One ball is one call. On the Kiro Agent bench every scope's pin rises at once under one merge beam, so the strictest rule wins wherever it lives; a turntable sends the ball to a cup (runs or refused inside Kiro Agent), to the trust classifier, or across the `request_permission` bridge. On the Kiro Crew bench it meets the person-only latch, the deny rows, the read-only row, the PreToolUse hook press and the chat-mode selector, and ends in a cup or at the approval card. At the result every part the call never reached is dimmed. Under `prefers-reduced-motion` every step is a jump to its final pose; Step, Play and Reset are buttons, and the stage is a slider over the steps (arrows step, 1-8 pick a case, Space plays, Home resets, End shows the result).
+
+The case model is data (`approvalFlow/model.ts`). It restates the decision chain as these rules; `approvalFlow/model.test.ts` pins each case's outcome, where it stopped and the deciding layer, so a change to the real chain the explainer no longer matches has a test to update here.
+
+| Rule | Behaviour | Where Kiro Crew implements its side |
+|---|---|---|
+| S2 | A PreToolUse hook on the tool makes Kiro Crew project an Agent-scope `ask`, which outranks a User-scope `allow`, so the call comes back to Kiro Crew | `acp/kas_hook_coverage.py` |
+| S3 | Approve for me adds a blanket `evaluate`, the weakest effect | `acp/kas_approve_for_me.py` |
+| S4 | Kiro Agent compiles every scope into one engine: any `deny` wins, else any `ask`, else `allow`, else `evaluate`; no match is an implicit ask. An `allow` raises no permission request, so Kiro Crew's gate does not see it | `acp/kas_permissions.py` (Kiro Crew never projects an `allow` for shell or file tools) |
+| S5 | Classifier verdict under `evaluate`: safe tags the request `autoApproval`; unsafe is refused inside Kiro Agent ("Blocked by Kiro Agent"); unsure is a plain ask | `acp/kas_approve_for_me.py` |
+| S6 | Only an ask reaches Kiro Crew, as `request_permission`, carrying the consent scope of an organization or administration ask | `acp/_dispatch_parts/permission_requests.py` |
+| S7 | On LTS, an explicit organization or administration ask is for a person: every auto-approve rung below is skipped. OSS ignores the mark | `web_ask_rule.py`, `person_ask.py` |
+| S8 | A gate deny row (deny floor, sensitive paths, governance, spec limits) refuses | `hooks.py` `on_tool_call` |
+| S9 | The read-only row approves a provable read in every mode, unless a person must decide | `hook_runtime/gate_tiers.py` |
+| S10 | A PreToolUse hook that blocks refuses, also on an auto-approval | `dashboard/chat_turn/pre_tool_gate.py` |
+| S11 | Chat mode: Trust and YOLO approve; Approve for me approves only a tagged request; Reads and Normal leave the card | `dashboard/chat_turn/tool_approval.py` `_decide_permission_request` |
+| S12 | Approve for me picked on LTS without a policy listing it behaves as Normal | `approval_mode_policy.py` |
+
+| Case | Outcome | Decided by |
+|---|---|---|
+| User allow on a write, chat in Reads | runs inside Kiro Agent; Kiro Crew is never asked | the User rule |
+| Same write with a PreToolUse hook on writes | approval card | Reads mode, after the hook's projected ask |
+| Organization deny (same on OSS and LTS) | refused inside Kiro Agent | the Organization rule |
+| Organization ask on OSS, chat in Trust | runs after Kiro Crew's checks | Trust mode |
+| Organization ask on LTS, chat in Trust | approval card | the person-only check |
+| No rule, Approve for me, classifier safe | runs after Kiro Crew's checks | the classifier's tag and Kiro Crew's checks |
+| No rule, Approve for me, classifier unsafe | refused inside Kiro Agent | the classifier |
+| No rule, Normal | approval card | Normal mode |
+
+Not modelled (the section's footnote says so): preset allows and explicit asks under Approve for me, the override card for the owner's own deny rules, Approve for me's strike breaker, Kiro Agent's protected paths and untrusted-workspace shell asks, sub-agents, and the OS sandbox, which can still refuse a write below this chain.
 
 ## Security Rules for Development
 

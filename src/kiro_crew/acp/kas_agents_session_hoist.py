@@ -59,6 +59,15 @@ _USER_HOISTABLE_ENTRY_KEYS = _HOISTABLE_ENTRY_KEYS | {
 _NEGOTIATIONS = frozenset({"auto", "legacy"})
 
 
+#: Crew's servers with the longest tool lists (43 and 89 tools), started last of Crew's
+#: own, in this order. KAS builds a wrapper per tool on its one thread as each server
+#: connects, and starts the next server and asks the next ``tools/list`` only once that
+#: thread is free. Started first, these two held the rest of the session's servers
+#: behind that work: with them last, a 7-server Bot chat on KAS 0.66.157 got its last
+#: ``tools/list`` about 200 ms sooner and the engine's last wrapper about 450 ms sooner.
+_STARTED_LAST = ("kirocrew-dashboard", "kirocrew-core")
+
+
 def _managed_first(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*servers* with Crew's own entries first, then the waited ones, each group in its order.
 
@@ -67,18 +76,19 @@ def _managed_first(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     it. Session start waits for Crew's servers (``wait_mcp_ready``), so behind slow
     user servers they would delay the first prompt for nothing. A server whose
     ``_meta.kiro`` sets ``waitForReady`` comes next: KAS holds ``session/new`` and
-    each prompt until it has connected, for at most its ``timeout``. Only the
-    start order moves: the same entries are sent.
+    each prompt until it has connected, for at most its ``timeout``. Within Crew's own,
+    :data:`_STARTED_LAST` go last. Only the start order moves: the same entries are sent.
     """
 
-    def rank(element: Any) -> int:
+    def rank(element: Any) -> tuple[int, int]:
         if not isinstance(element, dict):
-            return 2
+            return 2, 0
         # The same ownership test as _pin_legacy_negotiation: a same-named entry
         # with no command (a remote server) is not Crew's launch.
-        if element.get("name") in MANAGED_MCP_SERVER_NAMES and element.get("command"):
-            return 0
-        return 1 if _waited(element) else 2
+        name = element.get("name")
+        if name in MANAGED_MCP_SERVER_NAMES and element.get("command"):
+            return 0, _STARTED_LAST.index(name) + 1 if name in _STARTED_LAST else 0
+        return (1 if _waited(element) else 2), 0
 
     return sorted(servers, key=rank)
 

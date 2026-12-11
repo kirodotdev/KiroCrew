@@ -463,6 +463,11 @@ class TestPlatformSelection:
         * ``windows_program_identity.py`` guards its program-path and gateway reads
           (``GetLongPathNameW``, ``IsWow64Process``, ``TokenElevation``) the same way,
           answering ``None`` off Windows, which every caller treats as unchecked;
+        * ``windows_desktop.py`` guards its two reads, the session id through
+          ``kernel32`` and the input desktop through ``user32``, each loaded with
+          ``ctypes.WinDLL``. Same shape again: each answers ``None`` off Windows, "it
+          cannot be read". An unread session id refuses rather than permits, and an
+          unread input desktop refuses nothing, because it only names a cause;
         * ``permissions.py`` is a public probe a caller can reach WITHOUT loading a
           driver, so it must answer ``unsupported`` on its own;
         * ``overlay.py`` / ``overlay_proc.py`` are Cursor Motion, a COSMETIC
@@ -515,6 +520,7 @@ class TestPlatformSelection:
             "overlay_proc.py": {"IS_MACOS"},
             "windows_ffi_com.py": {"IS_WINDOWS"},
             "launch_windows.py": {"IS_WINDOWS"},
+            "windows_desktop.py": {"IS_WINDOWS"},
             "windows_program_identity.py": {"IS_WINDOWS"},
             "windows_rights_by_open.py": {"IS_WINDOWS"},
         }

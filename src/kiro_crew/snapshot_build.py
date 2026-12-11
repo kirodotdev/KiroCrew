@@ -38,11 +38,13 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _LINKABLE_TREE_ROOTS,
+    APP_DATA,
     COMPONENTS,
     NAMED_WORKSPACES,
     Purpose,
     UnsafeComponentRoot,
     _facade,
+    app_data_trees,
     is_named_workspace_tree,
     name_crons_for_archive,
     safe_tree_root,
@@ -103,11 +105,29 @@ def _configured_named_workspace_trees(mc: Path) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
-def _staged_trees(mc: Path, comp: str) -> tuple[str, ...]:
-    """The trees component *comp* stages from the data home *mc*."""
+def _staged_trees(
+    mc: Path, comp: str, *, left_out: list[tuple[str, bool]] | None = None
+) -> tuple[str, ...]:
+    """The trees component *comp* stages from the data home *mc*.
+
+    *left_out* collects the app data folders kept out (:func:`app_data_trees`).
+    """
     if comp == NAMED_WORKSPACES:
         return _configured_named_workspace_trees(mc)
+    if comp == APP_DATA:
+        return app_data_trees(mc, left_out=left_out)
     return COMPONENTS[comp].trees
+
+
+def _report_app_data_left_out(left_out: list[tuple[str, bool]]) -> None:
+    """One line per app data folder this bundle does not carry, in `_report_skip`'s voice."""
+    for tree, judged in dict.fromkeys(left_out):
+        why = (
+            "Kiro Crew hides files in it from its agents"
+            if judged
+            else "could not read which of its files Kiro Crew hides from its agents"
+        )
+        print(f"⚠️  Not carrying {_terminal_safe(tree)}: {why}. Copy that folder by hand.")
 
 
 def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
@@ -363,8 +383,10 @@ def _build_snapshot(
         # tree), so a tree covered by an ANCESTOR in the selection is dropped: the staging
         # primitive refuses a destination that already exists in a tree it created.
         wanted_trees: list[tuple[str, str]] = []
+        # Said here and nowhere else: the size estimate lists the same trees silently.
+        app_data_left_out: list[tuple[str, bool]] = []
         for comp in selected:
-            for tree in _staged_trees(mc, comp):
+            for tree in _staged_trees(mc, comp, left_out=app_data_left_out):
                 # An unsafe root FAILS the snapshot rather than being skipped: a manifest
                 # declaring a component whose tree is missing is worse than no backup.
                 # safe_tree_root returns None only for an unsafe or unresolvable root, not
@@ -372,7 +394,7 @@ def _build_snapshot(
                 if safe_tree_root(mc / tree, what="component root", home=mc) is None:
                     # A named workspace kept on another disk behind a link is a supported
                     # placement too, so it is left out the same way `members/` is.
-                    linkable = tree in _LINKABLE_TREE_ROOTS or comp == NAMED_WORKSPACES
+                    linkable = tree in _LINKABLE_TREE_ROOTS or comp in (NAMED_WORKSPACES, APP_DATA)
                     if linkable and platform_compat.is_link_or_junction(mc / tree):
                         # A supported setup, not an unsafe one: recorded in the manifest
                         # as a missing component and left out, so the backup is still
@@ -386,6 +408,7 @@ def _build_snapshot(
                         f"(it is usually a symlink) and re-run."
                     )
                 wanted_trees.append((comp, tree))
+        _report_app_data_left_out(app_data_left_out)
         covered = {t for _, t in wanted_trees}
         staged_trees = [
             (comp, tree)

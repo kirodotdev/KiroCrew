@@ -270,5 +270,15 @@
  * Level 81 adds the backend SDK's `nested_repo_driver_reason`, which names a driver a
  * nested repository's config declares, with every probe git sandboxed at the caller's
  * tier; a page gains nothing at that level.
+ * Level 82 adds `reap_group=True` on the backend SDK's `run_sandboxed_async`, which kills
+ * the child's process group once the child exits; a page gains nothing at that level.
+ * Level 83 sets `KIROCREW_APP_NAME` and `KIROCREW_APP_DATA_DIR`, the app's name and its
+ * own data folder, on every stdio MCP server an app's manifest declares; a page gains
+ * nothing at that level.
+ * Level 84 adds the `chat.turn.completed` WebSocket frame, `{slot, turn, result}`, once for
+ * each turn that started in a chat the app sees, after the turn's reply is in the chat.
+ * Level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
+ * the gateway takes, so a pick from it is not refused as stale; it no longer throws on a
+ * row whose `content` is not a string or whose `variants` is not an array.
  */
-export const APP_SDK_LEVEL = 81
+export const APP_SDK_LEVEL = 85

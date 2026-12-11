@@ -3857,7 +3857,22 @@ offers Continue, which sends the remaining steps only. An Undo that stopped
 between its steps publishes `undo_resume` the same way, and pressing Undo again
 continues it; every Undo step after the first re-checks what it still removes
 (the Bot's revision; a capability Undo's second step is held by its own
-preview token and revision) before it runs. The card's body carries no
+preview token and revision) before it runs. While the gateway runs one of the
+card's steps, the public card also carries `step_running: true` (a flag, never
+the admission record), and a write step's admission sends one `card_update`
+frame once it is saved, before its route runs. So every view of the card (a
+reload, a chat opened again, another tab) shows that step running and offers
+neither Continue nor Undo until the step reports back; the conversation row and
+the slot list still change only with the step's result. A sign-in poll (a
+`repeat` GET) sends no start frame and saves nothing before its request runs: a
+card waiting on one keeps its Continue steady in every view, and a Continue that
+meets another view's poll request (`card_busy`) waits for the next poll, or stops
+with the card's record once that poll has ended the wait. A tab reads its
+cards again every 60 s while one is live or still says a step runs, so a read
+answered mid-step that lands after the step's end frame does not stick. A write
+step that never reports back goes to review after `INFLIGHT_STALE_SECONDS` (10
+minutes), the verdict a restart gives it, and a stale poll is admitted again, so
+the flag never outlives its step. The card's body carries no
 free-text editor: a different value is a new card. Cards persist in
 `<data home>/change_cards.json` (24h proposal expiry, finished cards pruned after
 7 days). That file is a `VISIBLE` crew-home leaf the agent can write, so nothing
@@ -4839,6 +4854,27 @@ There is one listing path, for every launch mode:
   in place. Because the command line is the declared launch, readers of
   `/proc/<pid>/cmdline` (the MCP page's footprint, the ACP liveness oracle) still
   find the server. `test/test_mcp_light_wait.py`.
+  On Linux the relay itself runs earlier still, from the package's `__init__`
+  right after the light-wait check (`mcp_relay_first.run`), for a `python -m
+  kiro_crew mcp-<name>` or `kirocrew mcp-<name>` launch that carries a session,
+  its token and a gateway port, is not root, holds no pickup and does not write
+  to the gateway log. It reads the credential `read_local_secret(port,
+  "127.0.0.1")` reads, asks with the same stamps over `http.client`, answers
+  `initialize` and `tools/list` with the bytes the entry's relay writes, in the
+  client's framing, then hands `mcp_light_wait` the same state, with `listed`
+  saying whether it answered `tools/list`, and `exec`s as above (or waits in
+  place when stdin's buffer holds a byte). So `asyncio`, the platform facade
+  and the CLI entry are not imported before the two answers: about 80 ms of a
+  server's 160 ms start. Anything it is not sure of returns before stdin is
+  read, and the entry starts as described above. `test/test_mcp_relay_first.py`.
+  The entry's relay waits `RELAY_FRAME_WAIT_SECS` (5 s) for `tools/list` after
+  `initialize`: the KAS engine asks only once its one thread is free, which took
+  up to 643 ms on an idle host.
+  On KAS, Crew's own servers start in array order four at a time, and the two
+  with the longest lists (`kirocrew-dashboard`, `kirocrew-core`) go last
+  (`kas_agents_session_hoist._STARTED_LAST`): the engine builds a wrapper per
+  tool on that thread as each server connects, and started first they held the
+  other servers' starts and `tools/list` behind it.
 - **A handler that cannot load ends the process, as before.** The import runs
   where it always ran, so a missing dependency still heals and retries
   (`_bootstrap._load_healing`; the retry answers nothing twice), and any other
@@ -7664,9 +7700,14 @@ produces. Settlement installs the call's caller identity and tenant nonce. Once
 the answer is written the driver runs `DeferredTool.on_answered(written)`, with
 the same identity installed: `written` is True only when `respond()` reports the
 whole frame written to the client's own pipe, and never for a pooled backend,
-whose frame lands in the broker. `spawn_sub_agents` marks the children its reply
-carries collected only there, on True -- never in its collect step, in
-`on_settled`, or for an abandonment reply. For every parent that mark is held
+whose frame lands in the broker; a pooled backend's whole write runs
+`DeferredTool.on_relayed(text)` instead, with the same identity
+installed. `spawn_sub_agents` marks the children its
+reply carries collected only there, on True or as a relayed mark -- never in its
+collect step, in `on_settled`, or for an abandonment reply. A relayed mark is
+confirmed only when its attempt landed and kiro-cli reported, in the parent's
+own session, a completed call with the same reply text (the sub-agent spec's
+inline-collection section). For every parent that mark is held
 only under the attempt that spawned the child,
 the token `(key, task, epoch)` opened at the parent tool's spawn, done read or
 landing note and ended by `settle_turn` or `release`, and only an attempt that

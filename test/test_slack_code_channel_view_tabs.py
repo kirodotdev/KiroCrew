@@ -478,7 +478,7 @@ def test_each_worker_shows_title_status_pr_and_its_buttons() -> None:
     assert stop["action_id"] == "kc_cc_worker_stop" and stop["value"] == "it_00000001"
     assert "style" not in stop  # outlined, never primary
     assert stop["confirm"]["title"]["text"] == "Stop Fix login?"
-    # Stop only while working.
+    # A worker waiting on you has no Stop button.
     assert [e["action_id"] for e in by_id["worker-it_00000003"]["elements"]] == [
         "kc_cc_worker_open"
     ]

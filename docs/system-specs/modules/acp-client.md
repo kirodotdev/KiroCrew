@@ -2,7 +2,7 @@
 
 ## Overview
 
-The primary ACP session transport path spans **five** entry modules: the legacy per-session client (`acp/client.py`, one subprocess per session), the multiplexed runtime (`acp/runtime.py`, one subprocess fanned out to N sessions), the per-session handle (`acp/session_handle.py`, one `sessionId` + queue + prompt/approve/reject loop), a shared dispatch parser (`acp/_dispatch.py`, pure frame-shaping/redaction helpers all paths route through), and the session provider (`acp/session_provider.py`, `AcpSessionProvider` adapting an `AcpSessionHandle` to the `LLMProvider` ABC so runtime-backed sessions are interchangeable with `AcpClient`). All are JSON-RPC 2.0 over stdio for a registry-selected ACP harness, managing subprocess lifecycle, session initialization, prompt streaming, and tool permissions. Protocol constants live in `acp/types.py`; the complete backend and host-capability matrix is in [agent-host-contract.md](agent-host-contract.md#column-meaning).
+The primary ACP session transport path spans **five** entry modules: the legacy per-session client (`acp/client.py`, one subprocess per session), the multiplexed runtime (`acp/runtime.py`, one subprocess fanned out to N sessions), the per-session handle (`acp/session_handle.py`, one `sessionId` + queue + prompt/approve/reject loop), a shared dispatch parser (`acp/_dispatch.py`, frame-shaping/redaction helpers all paths route through; besides the tool-call metrics registry, their one process-wide write is the `spawn_sub_agents` report `spawn_call_receipts` keeps), and the session provider (`acp/session_provider.py`, `AcpSessionProvider` adapting an `AcpSessionHandle` to the `LLMProvider` ABC so runtime-backed sessions are interchangeable with `AcpClient`). All are JSON-RPC 2.0 over stdio for a registry-selected ACP harness, managing subprocess lifecycle, session initialization, prompt streaming, and tool permissions. Protocol constants live in `acp/types.py`; the complete backend and host-capability matrix is in [agent-host-contract.md](agent-host-contract.md#column-meaning).
 
 The package itself (`acp/__init__.py`) imports none of these modules. Each name in its
 `__all__` is read from `acp/client.py`, `acp/runtime.py` or `acp/types.py` on first
@@ -287,9 +287,9 @@ row names its responsibility, and a new request shape or turn-metadata parser to
 | `acp/_dispatch_parts/surfaced_text.py` | text made safe and readable before it is surfaced: the one redaction policy (`redact_text`, length-safe backend ids), the unified edit diff, the pill title and purpose line, and the JSON encode that degrades instead of raising |
 | `acp/_dispatch_parts/tool_call_provenance.py` | the per-turn tool-call provenance caches: their scoped key, caps, overflow record and admission, the release at a terminal status, and the liveness keys (`liveness_key`, `InFlightIdSet`) |
 | `acp/_dispatch_parts/adapter_signals.py` | claude-agent-acp and codex-acp signals that ride ordinary frames: compaction notices, adapter-written errors, background-launch records and codex compaction updates |
-| `acp/_dispatch_parts/tool_result_events.py` | a `tool_call_update`'s output as `EVENT_TOOL_RESULT`: content and `rawOutput` text, the unrenderable-content diagnostic, the output measure and the `todo_list` snapshot |
+| `acp/_dispatch_parts/tool_result_events.py` | a `tool_call_update`'s output as `EVENT_TOOL_RESULT`: content and `rawOutput` text, the unrenderable-content diagnostic, the output measure, the `todo_list` snapshot and the `kirocrew-core` `spawn_sub_agents` report (`note_spawn_call_receipt`, the sub-agent spec's inline-collection section) |
 | `acp/_dispatch_parts/permission_requests.py` | a `session/request_permission` as `EVENT_PERMISSION_REQUEST`: option kinds and the least-destructive reject, the gate-extension envelope and the Strands owner classification (`strands_envelope_identity`), MCP identity and approval, KAS consent and `build_permission_event` |
-| `acp/_dispatch_parts/session_update_parser.py` | the `session/update` parser: chunk text and message ids, the `tool_call` and refinement builders, and `parse_session_update` |
+| `acp/_dispatch_parts/session_update_parser.py` | the `session/update` parser: chunk text and message ids, the `tool_call` and refinement builders, and `parse_session_update` (`spawn_receipts`: True only for a kiro-cli session's own routed frames) |
 
 `acp/liveness.py`, the per-session liveness oracle, keeps `LivenessOracle`, the
 offloaded-consult guard (`consult_offloaded`, `ConsultFutureHolder`,
@@ -2927,8 +2927,10 @@ requests for `pop_pending_oauth_requests()`; the registration frames are what
 arm its idle shortcut (below). Staging is cleared when the last concurrent init
 finishes, including failure paths, so a stale approval URL cannot leak into a
 later session. A start whose caller already timed out keeps its own copy of the
-frames on its `StartCollector` instead of in that buffer — the frames outlive the
-caller's budget, and the timeout diagnostic reads the buffer un-keyed (below).
+frames on its `StartCollector`, because the frames outlive the caller's budget.
+While another init is open its late frames land in that buffer as well, so the
+timeout diagnostic, which reads the buffer un-keyed, counts a live collector as a
+start in flight (below).
 
 `drain_init()`'s idle shortcut means "quiet **after** the servers reported",
 not "quiet, therefore done": until the first MCP registration frame
@@ -2951,7 +2953,15 @@ servers that are still starting (`acp/crew_servers_wait.wait_crew_servers`), at
 most `MCP_SERVER_WAIT_SECS`: the drain can end while `kirocrew-core`, where
 `mcp_server_wait` lives, has not reported, and that turn would have no tool to
 wait with. It holds only once the host has reported some declared server this
-session, and not under a declared registry mode. A mode-switched session gets the
+session, and not under a declared registry mode: kiro-cli sends nothing for a
+server its registry dropped, nor for one it is still starting. There, if none of
+Crew's own servers has reported once `MCP_SERVER_WAIT_SECS` has passed, each one
+still unreported is recorded failed with `GOVERNED_DROP_REASON`, as the KAS
+barrier does, and the report's reader is told; otherwise they would read as
+still starting for the whole session. Past that bound `McpSessionReport.given_up`
+already counts a server still connecting as given up, so a sub-agent's wait for
+one is unchanged. Once one of Crew's own servers has reported, nothing is
+recorded. A mode-switched session gets the
 same check: the switch has already dropped what reported before it was
 requested (`McpSessionReport.forget_reported`). A session with no MCP servers
 at all is the one case that pays the
@@ -5470,7 +5480,9 @@ whose transport behaviour this module owns.
   `message` and is matched at its START (`is_adapter_invalid_json_body`). It is
   terminal in `_is_transient_raw_error`, tagged `structural_terminal` (not
   `context_overflow`: nothing is too large), classified `malformed_request` by
-  `classify_provider_error`, and worded to start a fresh session.
+  `classify_provider_error`, and worded to start a fresh session. It and
+  kiro-cli's `Improperly formed request` both carry `malformed_request=True`,
+  which the dashboard reads to offer the overflow card's fresh session.
 - `AcpPromptBusy` — a prompt is already in progress on the session, classified via `_PROMPT_BUSY_RE` from kiro-cli's "already in progress" text or goose's "session already has active run" (its -32602 answer to a `session/prompt` sent while its own run is live), and raised at prompt-dispatch sites. `slack/handler_runtime/turn.py` catches it and auto-resets the wedged session (`sessions.reset`) before recording the failure, so the next message cold-starts cleanly.
 
 ### KAS model-gateway errors
@@ -6015,7 +6027,8 @@ applies it.
   `ensure_backend` waits in gatewayd's daemon-wide FIFO `SpawnGate`.
   A warm-pool refill (`session.pool_size > 0`) waits for its BACKGROUND permit
   with `_pool_fill_lock` released, so that lock's other waiters are not
-  held behind foreground load. Known residual: `get_bg_session`
+  held behind foreground load. A refill whose pool was turned off or whose
+  factory changed during that wait starts nothing. Known residual: `get_bg_session`
   (re)spawns the shared `_bg` runtime while holding `_bg_runtime_lock`, at the
   lock holder's priority: a FOREGROUND caller that arrives while a BACKGROUND
   caller's respawn is queued at the spawn admission waits on the lock for that
@@ -6115,10 +6128,11 @@ no-report ceiling and its `mcp_session_report()` is populated. Those frames are
 registration EVIDENCE: a session missing them was never proof that its servers
 were absent (see `mcp_session_report`), so what the earlier drop cost was the
 report and the ceiling, not the tools. Every other outcome drops the frames in the
-same `finally` that releases the permit. Two holders rather than one because
-`_mcp_init_progress` reads the in-flight buffer un-keyed, **by server name**: a
-collector-owned attempt's frames left there would be read as the NEXT
-session-start timeout's progress and hide the servers that never reported for it.
+same `finally` that releases the permit. `_mcp_init_progress` reads the in-flight
+buffer un-keyed, **by server name**, and while another init is open a
+collector-owned attempt's late frames are staged there too, so that text counts
+each live collector as a session init in flight: it says the reports are
+runtime-wide and withholds the "not in those servers" verdict.
 Both holders are bounded (`_INIT_NOTIFICATION_BUFFER_LIMIT`) and claim by the
 session id inside the frame, so no frame can reach two sessions.
 
@@ -6177,12 +6191,22 @@ so the note carries only the conclusion; what the count does not cover is
 documented here, not in the error line). The note is withheld when a roster
 member reported an init FAILURE: that member counts as reported, so it is not
 chased as silent, but it is named under `failed:` and the stall may be in it.
+It is withheld too while another start is in flight on the runtime (another open
+init scope, which opens when that start queues at the admission gate or when
+`probe_advertised_models` sends its ungated `session/new`, or a
+timed-out start's live `StartCollector`): the text then says `N session inits in
+flight, so these reports are runtime-wide`, and reports it cannot attribute do not
+clear the servers.
 One string for both start paths so the two messages cannot drift. With NO roster (an empty `mcpServers` array) the reports can only
 belong to the agent spec's own servers or a concurrent start, so that branch
 says `N MCP server report(s), roster unknown` and does not claim them as
-session-injected. The `failed:` and `awaiting authorization:` buckets are
-unchanged: an out-of-roster server is still named there, where naming it is the
-point. Pinned by
+session-injected. Each server is named in the bucket of its LAST frame, as the
+session's own report folds them, so a server that failed or asked for sign-in and
+then came up reads ready; frames of different sessions in the buffer (a frame
+with no session id counts as a source of its own) are folded apart and the worst
+state wins, so another start's ready frame never hides a
+failure; an out-of-roster server is still named under `failed:`
+or `awaiting authorization:`, where naming it is the point. Pinned by
 `test_session_start_timeout_diagnostics.py::test_a_complete_roster_says_the_stall_is_not_in_those_servers`.
 
 **A start that queued behind another one says so.** kiro-cli (2.26 and earlier)
@@ -7148,11 +7172,13 @@ builds the whole reply in one worker thread inside
 every question in that reply and is audited as every read is, a read that raises is
 read and audited again, and the next reply reads afresh
 (`test/test_kas_bundle_sign_in_reads.py`). The relay check's own reader
-(`kas_route.kiro_cli_signed_out`, through `identity_fingerprint`, audit id
+(`kas_route.kiro_cli_signed_out`, through `store_identity_fingerprint`, audit id
 `kiro_prerequisite.identity_fingerprint`) is shared in the same block through
 `lts_sign_in.kiro_cli_identity_read`: its first definitive answer serves every
-route question in the reply, and an answer that is not definitive is read again
-(`test/test_identity_fingerprint_read_sharing.py`). A message for a runtime's own
+route question in the reply, and an answer that is not definitive is read again.
+Across replies it reuses the readiness service's kept answer while the store's
+stat is unchanged and the answer is under 60 s old (session.md, Read sharing;
+`test/test_identity_fingerprint_read_sharing.py`). A message for a runtime's own
 failure names the route that runtime's harness recorded (`KasHarness.spawn_route`,
 read as `AcpRuntime.kas_spawn_route`), never this slot, which another chat's spawn
 can move first; `kirocrew doctor` prints a `route:` row computed

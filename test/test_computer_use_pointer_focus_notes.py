@@ -51,6 +51,7 @@ from kiro_crew.computer_use import (
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use import types as cu_types
 from kiro_crew.computer_use import (
+    windows_desktop,
     windows_ffi,
 )
 from kiro_crew.computer_use.index import SnapshotIndex, get_shared_index
@@ -595,7 +596,9 @@ class TestWindows:
 
     @pytest.fixture
     def focus_held(self, monkeypatch) -> None:
-        """The focus write succeeds and reads back as held; nothing is sent yet."""
+        """The focus write succeeds and reads back as held; nothing is sent yet. The
+        input-desktop probe answers as off Windows, so no test reads the host's."""
+        monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: None)
         monkeypatch.setattr(snapshot_windows, "addressed", _addressed)
         monkeypatch.setattr(windows_ffi, "set_element_focus", lambda e: windows_ffi.S_OK)
         monkeypatch.setattr(windows_ffi, "element_has_focus", lambda e: True)
@@ -647,34 +650,40 @@ class TestWindows:
         """Every point is inside the window; ``_send`` cuts the first batch it sees.
 
         Returns the list the test fills with that batch's accepted count; every later
-        batch (the release) is accepted whole.
+        batch (the release) is accepted whole. A cut batch reports error 5, and the
+        input-desktop probe answers as off Windows, so no test reads the host's.
         """
         cut: list[int] = []
         calls: list[int] = []
 
-        def send(records) -> int:
+        def send(records) -> "tuple[int, int]":
             calls.append(len(records))
-            return cut[0] if len(calls) == 1 else len(records)
+            accepted = cut[0] if len(calls) == 1 else len(records)
+            return accepted, 0 if accepted >= len(records) else 5
 
         monkeypatch.setattr(apps_windows, "hwnd_owns_point", lambda app, x, y: True)
         monkeypatch.setattr(windows_ffi, "dpi_awareness_scope", _null_scope)
         monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
         monkeypatch.setattr(windows_ffi, "_send", send)
+        monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: None)
         return cut
 
-    @pytest.mark.parametrize("accepted", [0, 1], ids=["press-cut-whole", "press-cut-after-move"])
-    def test_a_partly_delivered_drag_says_the_pointer_moved(
-        self, pointer_owned: list[int], accepted: int
+    @pytest.mark.parametrize(
+        ("accepted", "moved"), [(0, False), (1, True)], ids=["nothing", "move-only"]
+    )
+    def test_a_partly_delivered_drag_says_so_once_its_move_landed(
+        self, pointer_owned: list[int], accepted: int, moved: bool
     ) -> None:
-        """The aimed release ``[move(end), up]`` returned, so the pointer is at ``end``
-        whatever part of the press and travel was lost."""
+        """A press batch Windows accepted none of moved nothing; one that went out up to
+        its move left the pointer at the start, with no button pressed."""
         pointer_owned.append(accepted)
         req = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
         with pytest.raises(ComputerUseError) as raised:
             _service(WindowsBackend()).drag(FAKE_FILES_APP, req)
         message = str(raised.value)
-        assert message.startswith("the drag was only partly delivered")
-        assert message.endswith(cu_types.NOTE_POINTER_MOVED)
+        opening = "the drag was only partly delivered" if moved else "nothing was sent"
+        assert message.startswith(opening)
+        assert message.endswith(cu_types.NOTE_POINTER_MOVED) is moved
 
     @pytest.mark.parametrize(
         ("accepted", "moved"),
@@ -690,26 +699,28 @@ class TestWindows:
         with pytest.raises(ComputerUseError) as raised:
             _service(WindowsBackend()).click(FAKE_FILES_APP, None, req)
         message = str(raised.value)
-        assert message.startswith("the click was only partly delivered")
+        opening = "the click was only partly delivered" if moved else "nothing was sent"
+        assert message.startswith(opening)
         assert message.endswith(cu_types.NOTE_POINTER_MOVED) is moved
 
-    @pytest.mark.parametrize(("accepted", "moved"), [(0, False), (1, True), (2, True)])
-    def test_the_click_error_says_whether_its_move_landed(
-        self, pointer_owned: list[int], accepted: int, moved: bool
+    @pytest.mark.parametrize(
+        ("gesture", "accepted", "moved"),
+        [("click", 0, False), ("click", 1, True), ("click", 2, True)]
+        + [("drag", 0, False), ("drag", 1, True)],
+    )
+    def test_the_error_says_whether_its_move_landed(
+        self, pointer_owned: list[int], gesture: str, accepted: int, moved: bool
     ) -> None:
+        """Only a :class:`PartialPointerGesture` carries ``pointer_moved``: a gesture
+        Windows accepted none of raises the plain refusal."""
         pointer_owned.append(accepted)
-        with pytest.raises(cu_types.PartialPointerGesture) as raised:
-            windows_ffi.post_mouse_click(10.0, 20.0, button="left", count=1)
-        assert raised.value.pointer_moved is moved
-
-    @pytest.mark.parametrize("accepted", [0, 1])
-    def test_the_drag_error_always_says_the_pointer_moved(
-        self, pointer_owned: list[int], accepted: int
-    ) -> None:
-        pointer_owned.append(accepted)
-        with pytest.raises(cu_types.PartialPointerGesture) as raised:
-            windows_ffi.post_mouse_drag((1.0, 2.0), (30.0, 40.0), button="left")
-        assert raised.value.pointer_moved is True
+        with pytest.raises(ComputerUseError) as raised:
+            if gesture == "click":
+                windows_ffi.post_mouse_click(10.0, 20.0, button="left", count=1)
+            else:
+                windows_ffi.post_mouse_drag((1.0, 2.0), (30.0, 40.0), button="left")
+        partial = isinstance(raised.value, cu_types.PartialPointerGesture)
+        assert (partial and raised.value.pointer_moved) is moved
 
     def test_a_tab_into_an_element_says_nothing_of_where_focus_is(self, focusable) -> None:
         """Tab moved focus off element 3, so the note must not place it there."""
@@ -762,20 +773,25 @@ class TestWindows:
             assert message.endswith(cu_types.NOTE_FOCUS_MAY_HAVE_MOVED)
 
     @pytest.fixture
-    def button_records_rejected(self, monkeypatch) -> None:
-        """A hook that lets every move through and rejects every button record.
+    def releases_rejected(self, monkeypatch) -> None:
+        """A ``SendInput`` that refuses every button-up record, each time with error 5.
 
-        ``SendInput`` accepts a prefix, so each batch lands up to its first button
-        record: the click's move, the drag's aim and travel, and the move of the drag's
-        aimed release. Every release is then rejected on each of its attempts."""
+        ``SendInput`` inserts a prefix, so each batch lands up to its first up: the
+        click's move and press, the drag's aim, press and travel, and the move of the
+        drag's aimed release. Every release is then rejected on each of its attempts."""
+        ups = {
+            windows_ffi.MOUSEEVENTF_LEFTUP,
+            windows_ffi.MOUSEEVENTF_RIGHTUP,
+            windows_ffi.MOUSEEVENTF_MIDDLEUP,
+        }
 
-        def send(records) -> int:
-            moves = 0
+        def send(records) -> "tuple[int, int]":
+            landed = 0
             for record in records:
-                if not record.u.mi.dwFlags & windows_ffi.MOUSEEVENTF_MOVE:
-                    break
-                moves += 1
-            return moves
+                if record.u.mi.dwFlags in ups:
+                    return landed, 5
+                landed += 1
+            return landed, 0
 
         monkeypatch.setattr(apps_windows, "hwnd_owns_point", lambda app, x, y: True)
         monkeypatch.setattr(windows_ffi, "dpi_awareness_scope", _null_scope)
@@ -783,7 +799,7 @@ class TestWindows:
         monkeypatch.setattr(windows_ffi, "_send", send)
 
     def test_a_click_whose_release_is_rejected_says_the_pointer_moved(
-        self, button_records_rejected
+        self, releases_rejected
     ) -> None:
         """The held-button message outranks the partial click, and the move it follows
         still left the real pointer at the point."""
@@ -791,43 +807,51 @@ class TestWindows:
         with pytest.raises(ComputerUseError) as raised:
             _service(WindowsBackend()).click(FAKE_FILES_APP, None, req)
         message = str(raised.value)
-        assert message.startswith("1 release record(s) were rejected")
+        assert message.startswith("the left mouse button may still be held")
+        assert "The click may have landed." in message
         assert message.endswith(cu_types.NOTE_POINTER_MOVED)
 
     def test_a_drag_whose_release_is_rejected_says_the_pointer_moved(
-        self, button_records_rejected
+        self, releases_rejected
     ) -> None:
         req = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
         with pytest.raises(ComputerUseError) as raised:
             _service(WindowsBackend()).drag(FAKE_FILES_APP, req)
         message = str(raised.value)
-        assert message.startswith("2 release record(s) were rejected")
+        assert message.startswith("the left mouse button may still be held")
         assert message.endswith(cu_types.NOTE_POINTER_MOVED)
 
     @pytest.mark.parametrize("gesture", ["click", "drag"])
-    def test_a_rejected_release_after_nothing_landed_says_nothing_moved(
-        self, button_records_rejected, monkeypatch, gesture: str
+    def test_a_gesture_windows_accepted_none_of_says_nothing_moved(
+        self, releases_rejected, monkeypatch, gesture: str
     ) -> None:
-        """A hook that rejects every record moved nothing, so the refusal is the held
-        button alone."""
-        monkeypatch.setattr(windows_ffi, "_send", lambda records: 0)
-        with pytest.raises(cu_types.PartialPointerGesture) as raised:
-            if gesture == "click":
-                windows_ffi.post_mouse_click(10.0, 20.0, button="left", count=1)
-            else:
-                windows_ffi.post_mouse_drag((1.0, 2.0), (30.0, 40.0), button="left")
-        assert "release record(s) were rejected" in str(raised.value)
-        assert raised.value.pointer_moved is False
+        """No record went out, so no release follows it and nothing is said to be held
+        or to have moved."""
+        monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: False)
+        sent: list[int] = []
+        monkeypatch.setattr(windows_ffi, "_send", lambda records: sent.append(1) or (0, 5))
+        if gesture == "click":
+            req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
+            call = lambda svc: svc.click(FAKE_FILES_APP, None, req)  # noqa: E731
+        else:
+            drag = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
+            call = lambda svc: svc.drag(FAKE_FILES_APP, drag)  # noqa: E731
+        with pytest.raises(ComputerUseError) as raised:
+            call(_service(WindowsBackend()))
+        message = str(raised.value)
+        assert message.startswith("nothing was sent: Windows accepted none of the")
+        assert windows_desktop.INPUT_DESKTOP_REASON in message
+        assert "may still be held" not in message
+        assert not message.endswith(cu_types.NOTE_POINTER_MOVED)
+        assert sent == [1], "a release followed a press that never went out"
 
-    @pytest.mark.parametrize("pressed", [0, 2], ids=["press-rejected", "press-landed"])
     def test_a_drag_cut_by_a_travel_refusal_says_the_pointer_moved(
-        self, pointer_owned: list[int], monkeypatch, pressed: int
+        self, pointer_owned: list[int], monkeypatch
     ) -> None:
-        """The screen reports a zero extent once the press was sent. The aimed release
-        built before the travel still returns, so the pointer sits at ``end`` whether
-        or not the press landed."""
-        pointer_owned.append(pressed)
-        extents = iter([(0, 0, 1920, 1200), (0, 0, 1920, 1200)])
+        """The screen reports a zero extent once the press was sent. The release reuses
+        the press's own move, so it still returns, with the pointer at the start."""
+        pointer_owned.append(2)
+        extents = iter([(0, 0, 1920, 1200)])
         monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: next(extents, (0, 0, 0, 0)))
         req = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
         with pytest.raises(ComputerUseError) as raised:
@@ -836,20 +860,19 @@ class TestWindows:
         assert message.startswith("the virtual screen reported a zero extent")
         assert message.endswith(cu_types.NOTE_POINTER_MOVED)
 
-    def test_a_drag_whose_release_aim_alone_landed_says_the_pointer_moved(
-        self, button_records_rejected, monkeypatch
+    def test_a_rejected_release_outranks_a_travel_refusal(
+        self, releases_rejected, monkeypatch
     ) -> None:
-        """The screen reports a zero extent before the press is built, so no press or
-        travel record is sent, and the hook then rejects the release's button record on
-        every attempt. Each attempt's aiming move landed, so the pointer sits at ``end``
-        under the held-button message."""
+        """The press went out, the screen then reports a zero extent, and the release's
+        button-up is refused on every attempt: the held button is what the operator has
+        to act on, so its message is the one raised, and the pointer moved."""
         extents = iter([(0, 0, 1920, 1200)])
         monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: next(extents, (0, 0, 0, 0)))
         req = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
         with pytest.raises(ComputerUseError) as raised:
             _service(WindowsBackend()).drag(FAKE_FILES_APP, req)
         message = str(raised.value)
-        assert message.startswith("2 release record(s) were rejected")
+        assert message.startswith("the left mouse button may still be held")
         assert message.endswith(cu_types.NOTE_POINTER_MOVED)
 
 

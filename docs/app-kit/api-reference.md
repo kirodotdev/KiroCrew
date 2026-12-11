@@ -1799,6 +1799,11 @@ const { followUpOptions } = deriveFollowUpOptions(messages, running)
 
 When nothing is on offer, every call returns the same shared empty array, so identity comparison works for that case; non-empty results are fresh arrays. Treat it as read-only and copy it before mutating.
 
+`followUpNotes` holds the label of the zero-turn note chip the reply offers. From seam level 85
+it is exactly the label the gateway takes when you post that note with `optionAction: "note"`,
+so the post is not refused with `409 option_action_stale`; on an older host, read the level
+before you draw it. Both sides are held to one table, `test/fixtures/note_offer_parity.json`.
+
 To find the agent's last reply in a transcript you read yourself, skip the rows the gateway wrote
 with `isStatusRow(message)`. It is true for a system notice (compaction, session reload and the
 like), a workflow completion whose header parses, and a sub-agent completion envelope, in every role
@@ -2090,6 +2095,7 @@ These are methods of the `WsClient` that `create_ws()` returns.
 | `connected` | `bool` | Current connection state |
 | `on_slot(slot_id, "chat_chunk", cb)` | an unsubscribe function | Stream response chunks for a slot |
 | `on_slot(slot_id, "chat_done", cb)` | an unsubscribe function | Response complete for a slot |
+| `on_slot(slot_id, "chat.turn.completed", cb)` | an unsubscribe function | One turn ended in a slot, and how |
 | `on("notification", cb)` | an unsubscribe function | Receive notifications |
 | `on("tool_call", cb)` | an unsubscribe function | Receive tool call events |
 | `on_connection_change(cb)` | an unsubscribe function | Connection state changes |
@@ -2103,11 +2109,35 @@ instead carry the slot identifier as `data.key`; slot-scoped listeners handle
 both wire shapes.
 
 WebSocket event types include `chat_chunk`, `chat_thinking`, `chat_status`,
-`chat_message`, `chat_done`, `tool_call`, `tool_result`, `notification`, `slots`,
+`chat_message`, `chat_done`, `chat.turn.completed`, `tool_call`, `tool_result`, `notification`, `slots`,
 `slot_title`, `dashboard`, `log`, `refresh`, `approval`, `approval_resolved` and
 `subagent_done`. `src/kiro_crew/dashboard/ws_event_scope.py` owns the full set of
 emitted types and how each is scoped to an app; read it rather than this list
 when you need every type.
+
+A `chat.turn.completed` frame says one turn ended in a chat you can see. Its
+`data` carries only `slot`, `turn` and `result`, never text. `turn` is the
+slot's turn generation, the same number `chat_done` and
+`GET /api/chat/slots/{slot}` call `turn`. `result` is `completed`, `cancelled`,
+`failed` or `incomplete` (the reply was cut at a limit); treat a word you do not
+know as a turn that ended for a reason you cannot name. It is sent once for every
+turn that started, after the turn's reply is in the chat, so a read you make
+through the Gateway on the frame returns it. For a stopped or failed turn that
+is the part of the reply written before it ended, and a turn stopped before it
+wrote anything has none. The promise is about a read through the Gateway, not
+about the Gateway's files on disk. A turn has started once the Gateway opened it in the chat's
+crew log, just before it sent the prompt to the agent. A message the Gateway
+refused, expired, cancelled or dropped before its turn started sends no frame:
+your send call already told you so, and `chat_done` still marks the end of the
+chat's cycle. Waiting on a tool approval does not end a turn. A turn that a Gateway shutdown or a crash cuts
+off sends nothing, because its reply may not be saved; after the restart the
+slot reads `interrupted`, so reread it when your socket reconnects. You receive it for
+exactly the slots whose `chat_done` you receive. It arrives from level 84: check
+`SDK_LEVEL >= 84` before you wait for it.
+
+`chat_done` and `chat.turn.completed` differ: `chat_done` says the chat went
+idle, once per queue cycle; `chat.turn.completed` says one turn ended, with how,
+including a turn a queued message follows straight away.
 
 An `approval_resolved` frame says a pending approval is no longer waiting. Its
 `data` carries:
@@ -2906,8 +2936,32 @@ def pull(ctx, owner, repo, number):
 
 | Method | Returns | Description |
 |---|---|---|
-| `run(args, *, timeout=45.0, input_text=None, pin_host="")` | `GithubCliResult` | Runs `gh <args>` (the words after `gh`, as a list). The argv must match one of your listed commands whole: the endpoint's shape, and every flag and value the catalog holds for it (each `--jq` filter is one of the catalog's own, `--input` is only `-`, a `-F` value never starts with `@`). `input_text` is stdin for a command that reads `--input -`, required there and refused elsewhere, at most 1 MiB. A `--hostname`, or `pin_host` for an argv without one, must be `github.com` or a GitHub Enterprise host the operator listed in `dashboard.github_hosts`; with neither, the call goes to `github.com`. `timeout` is cut to 600 seconds. Never raises: `refused` is `"not_declared"`, `"not_enabled"`, `"command_not_allowed"`, `"command_not_approved"`, `"host_not_allowed"` or `"invalid_arguments"` and then nothing runs; `error` is `"gh_unavailable"`, `"timeout"`, `"not_started"`, `"undecodable_output"` or `"audit_unavailable"`. Otherwise `returncode`, `stdout` and `stderr`, with every credential the Gateway recognizes replaced, and `command`, the id the argv matched. `ok` is true for exit 0 |
+| `run(args, *, timeout=45.0, input_text=None, pin_host="")` | `GithubCliResult` | Runs `gh <args>` (the words after `gh`, as a list). The argv must match one of your listed commands whole: the endpoint's shape, and every flag and value the catalog holds for it (each `--jq` filter is one of the catalog's own, `--input` is only `-`, a `-F` value never starts with `@`). `input_text` is stdin for a command that reads `--input -`, required there and refused elsewhere, at most 1 MiB. A `--hostname`, or `pin_host` for an argv without one, must be `github.com` or a GitHub Enterprise host the operator listed in `dashboard.github_hosts`; with neither, the call goes to `github.com`. `timeout` is cut to 600 seconds. Never raises: `refused` is `"not_declared"`, `"not_enabled"`, `"command_not_allowed"`, `"command_not_approved"`, `"host_not_allowed"`, `"invalid_arguments"`, or for a pull request write `"branch_prefix_missing"`, `"branch_not_owned"` or `"ownership_unverified"`, and then the command does not run; `error` is `"gh_unavailable"`, `"timeout"`, `"not_started"`, `"undecodable_output"` or `"audit_unavailable"`. Otherwise `returncode`, `stdout` and `stderr`, with every credential the Gateway recognizes replaced, and `command`, the id the argv matched. `ok` is true for exit 0 |
 | `commands()` | `tuple[str, ...]` | The ids you may run now: listed, approved, and the app enabled. Blocking |
+
+**Your own pull requests.** Three commands write a pull request and run only on your
+app's own: `POST repos/{owner}/{repo}/pulls` (open one; `draft` is allowed),
+`GRAPHQL mutation markPullRequestReadyForReview` and
+`POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers`. Your manifest names the
+branches you own with one more `permissions.githubCli` entry, `branches <prefix>*` (for
+example `branches factory/*`: one to four lowercase segments of letters, digits, `_` and
+`-`, each ending in `/`, the first not `refs`, `heads` or `tags`). The owner sees it at the trust prompt with the commands, and an
+update that adds or changes it waits for the owner's approval like a command. The Gateway
+checks every call itself:
+
+- With no approved prefix, the three refuse with `refused` `"branch_prefix_missing"`.
+- An open's JSON body must name a `head` branch under the prefix in the same repository
+  (no `owner:branch` form) and a `base` branch outside it, both short names (never
+  `refs/heads/...`), carry only `title`, `body`, `head`, `base`, `draft` and
+  `maintainer_can_modify`, and name no key twice; otherwise `"branch_not_owned"`.
+- For mark ready and re-request review, the Gateway first reads the pull request itself
+  and refuses with `"branch_not_owned"` unless its head branch is under the prefix and its
+  head repository is the pull request's own repository, or with `"ownership_unverified"`
+  when that read fails. That read is recorded under the write's command id.
+
+A branch is under the prefix when it starts with it exactly (case counts) and is a plain
+ref name after it: no `..`, no empty or `.`-led segment, no `.lock` end. `commands()` lists
+the commands only, never the `branches` entry.
 
 Every call writes a Security Event Log row under your app naming the command id, never your
 arguments or input; a refusal is a denial. The Gateway uses its own trusted `gh`
@@ -3155,7 +3209,7 @@ call it through `asyncio.to_thread`.
 
 | Member | Description |
 |---|---|
-| `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot`, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
+| `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot` without any app's data folder, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
 | `sessions(cli=False, conversations=False, attachments=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text (text in another encoding such as UTF-16 included, even without a byte order mark) or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. A chat's pictures folder (`crew/<session>.attachments/`) is never read as text: without *attachments* every file in it is left out and counted. With *attachments* (level 67, which needs `export.sessions.attachments`) a picture that opens as a PNG, JPEG, GIF, WebP or BMP image is carried byte for byte and its image data is **not redacted** (one whose bytes also read as UTF-8 text goes only when redaction would change nothing in it, and is left out otherwise, so no picture arrives cut short), a file among them that reads as UTF-8 text (such as an SVG) is redacted like a transcript, and anything else (text in another encoding such as UTF-16, or bytes of no image format) is left out and counted; all of this only for a session whose transcript this archive carries and whose chat is not incognito or temporary, only the folder's own picture files (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp`, `.svg`), and each at most 25 MiB with 4 GiB in all; a link, a hard link, a subfolder, another file type and a picture past either bound are left out and counted. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "attachments", "conversationRows", "conversationsSkipped"}`, where `attachments` counts the pictures carried. Needs `export.sessions` |
 
 A refusal raises `HostDataRefused` having written nothing: `not_declared`, `not_approved`,
@@ -3798,7 +3852,9 @@ else:
 | `holds(slot, name)` | `bool` | Whether grant *name* is still live on your own *slot* (level 37; test for it with `getattr`). `False` once a person took the grant off the slot, your app was disabled, or the TTL or the 24h ceiling ran out, so a grant someone took away is not one you mint again. It only reads: nothing is granted, slid or recorded. |
 
 *name* is 1-128 letters, digits, `_`, `.` or `-` (first a letter or digit); a malformed
-name or TTL raises `ValueError`. The grant only skips the approval prompt: governance
+name or TTL raises `ValueError`. A grant is one per *name*, not per slot: holding the same
+name on two slots shares one grant, and releasing it ends it on both, so give each worker
+slot its own name. The grant only skips the approval prompt: governance
 still checks every tool call, and every grant is audited. It ends when your app is
 disabled, uninstalled or loses trust, and the owner sees the permission at the trust
 prompt. An update that adds it keeps running without it until the owner approves it on
@@ -4391,6 +4447,13 @@ declares in `contributes.guideTargets` so an `app.show` guide can point at it (s
 manifest reference);
 and level 81 adds the backend SDK's `nested_repo_driver_reason`, which names a driver a
 nested repository's config declares, with every probe git sandboxed at your tier;
+and level 82 adds `reap_group=True` on the backend SDK's `run_sandboxed_async`, which
+kills the child's process group once the child exits, so nothing it left running there
+outlives the call;
+and level 84 adds the `chat.turn.completed` [WebSocket](#websocket-events) frame, sent
+once for every turn that started in a chat your app sees;
+and level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
+the gateway takes;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4465,8 +4528,8 @@ A name added after level 7 is feature-detected by name as well, since the level 
 does not say which batch member a host has: `getattr(sdk, "copy_file_pinned", None)`
 is `None` on a Gateway older than level 14. Keep your own refusal when it is. A keyword
 added later, such as `max_output_bytes` (level 17), `extra_hidden_dirs` (level 18),
-`hide_data_home_secrets` (level 21), `parent_dir_fd` on `atomic_write` (level 27) or
-`hide_data_home` (level 71), is detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
+`hide_data_home_secrets` (level 21), `parent_dir_fd` on `atomic_write` (level 27),
+`hide_data_home` (level 71) or `reap_group` (level 82), is detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
 older name raises `TypeError` for it.
 
 To copy a whole file a person named into a private file, `copy_file_nofollow(path,
@@ -4546,7 +4609,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `sanitize_json_values(value)` | Level 22. A copy of decoded JSON with every string, keys included, through the Gateway's hidden-character sanitizer. An escape such as `\u200b` only becomes a hidden character after `json.loads`, so pass a body a caller sent through this before you act on it. |
 | `audit_log(app_name=None)` | The same writer as [`ctx.audit`](#audit-events-ctxaudit). Without a name it uses `KIROCREW_APP_NAME`, which a spawned backend always has; with neither it raises `LookupError`. `record(...)` never raises. Its `record_or_raise(...)` (level 17) writes only when the name is the one the Gateway set (no `app_name`, or the same as `KIROCREW_APP_NAME`) and raises `LookupError` otherwise. |
 | `run_sandboxed(argv, *, mode="standard", env=None, strip_python_env=False, **run_kwargs)` | Runs `argv` to completion in the Gateway's OS sandbox, with its resource limits and a scrubbed environment, and returns a `subprocess.CompletedProcess`. `run_kwargs` are the `subprocess.run` keywords that shape stdio, the working directory and the result (`input`, `capture_output`, `timeout`, `check`, `cwd`, `stdin`, `stdout`, `stderr`, `text`, `encoding`, `errors`, `universal_newlines`, `bufsize`); any other keyword raises `TypeError` and starts nothing. Past `timeout` the child is killed (its whole tree on Windows), but a POSIX descendant that outlives it is not: use `run_sandboxed_async` for a child that leaves work running in the background. `mode` is `"standard"`, `"strict"` or `INSTALL_SANDBOX_MODE` (level 69); anything else raises `ValueError`. Raises `SandboxUnavailableError` when the host cannot sandbox the child, and then no child starts. |
-| `run_sandboxed_async(argv, *, mode="standard", env=None, strip_python_env=False, input=None, timeout=None, cwd=None, max_output_bytes=None)` | The same for an event loop, with stdout and stderr captured as bytes. The child starts in its own process group, so past `timeout`, or on a cancel, the child and its descendants are killed, a descendant that outlived the child included (one that called `setsid()` is outside the group), and `subprocess.TimeoutExpired` (or the cancel) is raised. `max_output_bytes` (level 17) keeps at most that many bytes of each of stdout and stderr: once either passes it, the child is stopped the same way and `OutputLimitExceeded` is raised. While a capped run stops, on any of those exits, what is still written to its pipes (by a descendant that left the group, say) is read in bounded chunks and dropped, so the run keeps no more than the cap. It must be a positive `int` (anything else raises `ValueError` and starts nothing); `None` keeps everything. |
+| `run_sandboxed_async(argv, *, mode="standard", env=None, strip_python_env=False, input=None, timeout=None, cwd=None, max_output_bytes=None, reap_group=False)` | The same for an event loop, with stdout and stderr captured as bytes. The child starts in its own process group, so past `timeout`, or on a cancel, the child and its descendants are killed, a descendant that outlived the child included (one that called `setsid()` is outside the group), and `subprocess.TimeoutExpired` (or the cancel) is raised. `max_output_bytes` (level 17) keeps at most that many bytes of each of stdout and stderr: once either passes it, the child is stopped the same way and `OutputLimitExceeded` is raised. While a capped run stops, on any of those exits, what is still written to its pipes (by a descendant that left the group, say) is read in bounded chunks and dropped, so the run keeps no more than the cap. It must be a positive `int` (anything else raises `ValueError` and starts nothing); `None` keeps everything. `reap_group=True` (level 82) kills the child's process group when the child exits normally too, before the call returns, so nothing the child left running in its group outlives the call: the pipes are read while the child runs, the group is killed at its exit, and what is left in the pipes is then read to their end under what remains of `timeout`, so a process left holding a pipe ends with the group rather than turning the run into a timeout. One that called `setsid()` is still outside the group. It must be a `bool` (anything else raises `TypeError`), and `True` raises `ValueError` on Windows, where the child has no process group of its own; both start nothing. |
 | `OutputLimitExceeded` | Level 17. Raised by `run_sandboxed_async` past `max_output_bytes`, after the child was stopped. A `subprocess.SubprocessError` with `limit`, and `stdout` and `stderr` holding what was kept. |
 | `minimal_env(**extra)` | Level 17. Your process's environment cut to location hints (`PATH`, `HOME`, the locale, temp and per-user directories, the SSH agent socket and a few tool homes), plus `extra`: the base environment the Gateway gives its own install and build children, without API keys, tokens or cloud credentials. Pass it as `env` to `run_sandboxed`. |
 | `git_hook_disable_args(cwd, *, mode="standard", env=None, git=None)`, `git_hook_disable_args_async(...)` | Level 17. The `-c hook.<name>.enabled=false` entries for every hook a repository defines in its config (git 2.54 and later run these, and `core.hooksPath` does not stop them), its initialized submodules' included, then the pins that stop submodule recursion. Put them before the subcommand of a git you run with `run_sandboxed` at the same `mode` and `env`. The names are listed by a git that runs in the sandbox at that `mode`. `git` (level 70; check `SDK_LEVEL >= 70`, since an older Gateway raises `TypeError` for it) is the absolute path of the git your real call runs, and the listing runs that program, still in the sandbox at that `mode` and `env`; `None` runs `git` by name, and anything but the absolute path of an existing regular executable file raises `ValueError` before a git starts. Raises `GitHookScanError` when they cannot be listed safely, a listing the sandbox launcher did not start included (from level 70; before it such a listing read as no hooks), and `SandboxUnavailableError` when the host cannot sandbox the listing: refuse the git call on either. The sync form blocks, so call it off the event loop. |
@@ -4926,7 +4989,7 @@ The request body of `POST /api/chat/slots/{slot}/context` is
 
 `POST /api/chat/slots/{slot}/note` drops a short declarative line into a chat that is both visible in the transcript immediately and known to the agent on the user's next message — without firing an LLM turn. Context injection alone is silent; a transcript append alone is invisible to the model, because a live provider forwards only the new user message. The note endpoint does both writes against one slot.
 
-Body: `{ content, source?, maxAge?, ephemeral?, optionAction? }`. `optionAction` is `"note"` or absent; any other value is a 400 `invalid_option_action`. With it, the row carries `meta.optionAction: "note"`, and a note posted while a turn runs is a 409 `option_action_turn_running` rather than held, because a held row would land below that turn's newer reply. The dashboard's follow-up note chip sends it, and the dashboard reads such a row as the person's answer to the chips above it, so it stops offering them. A note always asks for both writes -- there is no visible-only or context-only mode; the visible line is written alone only in the `contextSkipped` cases below. The visible line is appended as `role: "inject"` with `cls: "reconcile-note"`, and its content is redacted (credentials, inside URLs too) before it reaches the transcript. A credential-shaped `content` seats no context half, because the context half is model-visible pending context (see the boundary under Context Injection): the redacted visible line is still written and `contextSkipped` is true. The bubble's author pill comes from the authenticated app identity, never from the body's `source`. A dashboard user's note has no pill, and neither does a note from an app whose name is over 64 characters or contains a control character. The body's `source` is only the label of the context frame. `maxAge` defaults to 24h for the context half when the key is omitted, so a note nobody follows up on expires instead of attaching to an unrelated message later. An explicit null means no expiry, the same as it does on `/context` — the two endpoints share the field and do not give it opposite meanings. The same `source`/`maxAge`/`content` constraints above apply.
+Body: `{ content, source?, maxAge?, ephemeral?, optionAction? }`. `optionAction` is `"note"` or absent; any other value is a 400 `invalid_option_action`. With it, the row carries `meta.optionAction: "note"`, and a note posted while a turn runs is a 409 `option_action_turn_running` rather than held, because a held row would land below that turn's newer reply. It is a 409 `option_action_stale` unless the newest reply's first `note=` tag carries `content`; a user row, a chip's note, a note with its own choices, a terminal error or a Stop card written after that reply makes the offer stale. `deriveFollowUpOptions(...).followUpNotes` offers exactly that label (seam level 85). The dashboard's follow-up note chip sends it, and the dashboard reads such a row as the person's answer to the chips above it, so it stops offering them. A note always asks for both writes -- there is no visible-only or context-only mode; the visible line is written alone only in the `contextSkipped` cases below. The visible line is appended as `role: "inject"` with `cls: "reconcile-note"`, and its content is redacted (credentials, inside URLs too) before it reaches the transcript. A credential-shaped `content` seats no context half, because the context half is model-visible pending context (see the boundary under Context Injection): the redacted visible line is still written and `contextSkipped` is true. The bubble's author pill comes from the authenticated app identity, never from the body's `source`. A dashboard user's note has no pill, and neither does a note from an app whose name is over 64 characters or contains a control character. The body's `source` is only the label of the context frame. `maxAge` defaults to 24h for the context half when the key is omitted, so a note nobody follows up on expires instead of attaching to an unrelated message later. An explicit null means no expiry, the same as it does on `/context` — the two endpoints share the field and do not give it opposite meanings. The same `source`/`maxAge`/`content` constraints above apply.
 
 Returns `{ ok, appended, visibleDeferred, deliveryConditional, contextSkipped, pending }`. `contextSkipped` is true whenever the context half is refused but the visible line is still written: the source's per-source context cap is full, the whole 50-entry pending-context queue has no seat, the content is credential-shaped, **or** the session is linked or mirrored to a channel (a linked thread, an outbound mirror, the channel a conversation started in), even while that link is paused. That channel never shows the note's line, so the note is not queued for the agent's next turn, whose reply the channel would read. A later session reset that replays the transcript still carries the line, as it does for any note. The request is **not** rejected in any of these cases, because each of them guards the context half rather than the transcript. The full-queue refusal is checked at admission on both arms — an immediate note (`append_pending_context` returns false) and a note held during a running turn (`has_pending_context_seat()` is false) — so a held note never acknowledges a context half the turn-end flush would then drop. Merge-card contexts being read by a running turn count toward both the per-source cap and the 50-entry ceiling until that turn ends. If a turn is already running the note is held until that turn ends -- `appended` is false and `visibleDeferred` is true -- so that it lands on the next turn rather than the one it was written during. Ordering is preserved, and `deliveryConditional` is true whenever a note is held -- because a hold is delivered only if the slot still routes to the SAME session when the turn ends. An unbound slot can acquire a foreign binding while the note waits (a cron result or workflow injection claims an empty `linked_session_key` with no running gate), and both the transcript path and the next turn's session resolve that binding at flush time rather than at the POST. When that happens BOTH halves of the note are dropped rather than retargeted, because writing them would surface content authorized for one conversation inside another; the drop is recorded in the security-event log. So a 200 with `visibleDeferred: true` promises ordering against the running turn, not that the note will certainly be written. `pending` counts held entries as well as queued ones.
 
@@ -5563,7 +5626,9 @@ Security and lifecycle:
   the old file, as a spawn does.
 - An app's agent MCP servers (the stdio `mcpServers` its agents declare, which kiro-cli
   starts in the agent sandbox) get neither a secret nor an app token, so they cannot
-  call the app's own routes.
+  call the app's own routes. From level 83 the stdio servers the app's manifest declares
+  get the app's name and its data folder
+  ([MCP Server Environment Variables](#mcp-server-environment-variables)).
 - If the app has no secret, the gateway injects neither the secret nor anything derived from
   it (including the proof); a secret-less backend is otherwise unchanged.
 - `KIROCREW_GATEWAY_ORIGIN` is fail-closed: it is present only when the gateway has real
@@ -5600,6 +5665,32 @@ the one behind your sidebar badge; another app's note reads as `404`. The dashbo
 gets the same list from `useAppNotifications()`. Both need `APP_SDK_LEVEL >= 4`: an
 older host answers the routes with `404`, and a page that must also load there reads
 the hook through a namespace import (`sdk.APP_SDK_LEVEL >= 4 && sdk.useAppNotifications`).
+
+### MCP Server Environment Variables
+
+Level 83. The gateway sets two variables on every stdio server your manifest's
+`mcpServers` declares, except one whose `command` is `kirocrew` and a python one whose
+`args` launch a `kiro_crew` module:
+
+| Variable | Meaning |
+|---|---|
+| `KIROCREW_APP_NAME` | This app's installed name. |
+| `KIROCREW_APP_DATA_DIR` | This app's own data folder, the one `ctx.data_dir` names in your backend. The gateway creates it, owner-only, when it registers the server. |
+
+Your manifest cannot choose either value: the gateway's replaces any value the entry
+declares. Nothing else is added: no `KIROCREW_HOME`, no app secret and no app token.
+
+In a server whose data home is the gateway's, the backend SDK names that read
+`KIROCREW_APP_NAME` (`audit_log`, `start_sandboxed_child`, `verified_download`,
+`read_sealed_record`, and `hide_data_home=True`) act for your app, as they do in your
+backend. Where the server's data home is another one, so `KIROCREW_APP_DATA_DIR` is not
+your app's folder in it, they refuse with `LookupError`, as they do when the name is
+unset. On a gateway that runs with `KIROCREW_HOME` set, the default agent engine (KAS)
+starts your server without it, so the server's data home is the default one and these
+names refuse there; the two variables still arrive.
+
+A server that must also run on a gateway below level 83, or that a launch can start
+without the entry's env, treats a missing variable as unknown.
 
 ## App Dev Mode (live reload)
 

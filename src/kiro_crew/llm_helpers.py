@@ -289,6 +289,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         is_credential_propagation_delay,
     )
     from kiro_crew.deny_notice import (  # noqa: F401
+        host_reject_kwargs,
         steer_refusal_notice,
         unreadable_identity_clause,
     )

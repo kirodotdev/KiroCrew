@@ -12,6 +12,7 @@ count rows, never replaced.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import threading
 from pathlib import Path
@@ -77,6 +78,9 @@ async def test_a_fresh_read_never_joins_one_already_in_flight(
     """A turn gate reads the store itself: a read that began before it may predate a logout."""
     service = _service(tmp_path)
     rows = _count_rows(monkeypatch)
+    # An unknown stat: the shared read may not reuse the fresh one's answer, so the
+    # count shows only whether the fresh caller joined the shared read.
+    monkeypatch.setattr(kp, "_store_stat_key", lambda path: None)
 
     await asyncio.gather(
         service.current_identity_fingerprint(),
@@ -89,18 +93,125 @@ async def test_a_fresh_read_never_joins_one_already_in_flight(
     assert sorted(rows) == ["invoked", "invoked", "success", "success"]
 
 
+def _store(home: Path) -> Path:
+    return kp.kiro_identity_store_path(sys.platform, home, {})
+
+
+def _restamp(path: Path, mtime_ns: int) -> None:
+    """Give *path* a write time of its own, as a later write would (D3: set the timestamps)."""
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+
+
 @pytest.mark.asyncio
-async def test_a_poll_after_the_cache_expires_reads_again(
+async def test_an_idle_poll_does_not_reopen_an_unchanged_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service = _service(tmp_path)
     rows = _count_rows(monkeypatch)
 
-    await service.current_identity_fingerprint()
+    first = await service.current_identity_fingerprint()
     service._identity_cache_at = 0.0
-    await service.current_identity_fingerprint()
+    second = await service.current_identity_fingerprint()
+
+    assert first and second == first
+    # The second poll reused the store's answer: no read, so no audit rows.
+    assert rows == ["invoked", "success"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["rewrite", "wal-appears"])
+async def test_a_changed_store_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    service = _service(tmp_path)
+    store = _store(tmp_path)
+    rows = _count_rows(monkeypatch)
+
+    first = await service.current_identity_fingerprint()
+    if change == "rewrite":
+        _write_store(store, start_url="https://other.awsapps.com/start")
+        _restamp(store, store.stat().st_mtime_ns + 1_000_000_000)
+    else:
+        Path(f"{store}-wal").write_bytes(b"")
+    service._identity_cache_at = 0.0
+    second = await service.current_identity_fingerprint()
 
     assert rows == ["invoked", "success", "invoked", "success"]
+    assert (second != first) is (change == "rewrite")
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_store_is_read_again_at_the_max_age(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manual_clock
+) -> None:
+    from kiro_crew import kiro_prerequisite_identity as identity
+
+    manual_clock.install(monkeypatch, identity)
+    service = _service(tmp_path)
+    rows = _count_rows(monkeypatch)
+
+    await service.current_identity_fingerprint()
+    manual_clock.advance(identity._STORE_READ_MAX_AGE_SECS - 1)
+    service._identity_cache_at = 0.0
+    await service.current_identity_fingerprint()
+    assert rows == ["invoked", "success"]
+
+    manual_clock.advance(1)
+    service._identity_cache_at = 0.0
+    await service.current_identity_fingerprint()
+    assert rows == ["invoked", "success"] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_read_always_reads_an_unchanged_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn gate, a probe, a spawn stamp and the boot seed never take a reused answer."""
+    service = _service(tmp_path)
+    rows = _count_rows(monkeypatch)
+
+    await service.current_identity_fingerprint()
+    await service.current_identity_fingerprint(allow_cached=False)
+
+    assert rows == ["invoked", "success"] * 2
+
+
+def test_an_answer_that_is_not_definitive_is_never_reused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(tmp_path)
+    _write_store(store)
+    reads: list[Path] = []
+
+    def _unidentified(path: Path, *, definitive: list[bool] | None = None) -> str:
+        reads.append(path)
+        if definitive is not None:
+            definitive.append(False)
+        return ""
+
+    monkeypatch.setattr(kp, "identity_fingerprint", _unidentified)
+    for _ in range(2):
+        definitive: list[bool] = []
+        assert kp.store_identity_fingerprint(store, definitive=definitive) == ""
+        assert definitive == [False]
+    assert len(reads) == 2
+
+
+def test_the_kas_route_check_reuses_the_services_read_of_an_unchanged_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(tmp_path)
+    _write_store(store)
+    rows = _count_rows(monkeypatch)
+    monkeypatch.delenv("KIRO_API_KEY", raising=False)
+    monkeypatch.setattr(kas_route, "kiro_cli_api_key_set", lambda environ: False)
+
+    # The readiness service's cached read, then two route checks on the same store.
+    kp.store_identity_fingerprint(store, definitive=[])
+    for _ in range(2):
+        assert _real_kiro_cli_signed_out(environ={}, home=tmp_path) is False
+
+    assert rows == ["invoked", "success"]
 
 
 @pytest.mark.asyncio
@@ -197,6 +308,6 @@ async def test_one_kas_bundle_reply_reads_the_identity_store_once(
     assert body["engine_choice"] == "kiro_cli"
     # Three route questions, one read, and that read wrote both of its rows.
     assert kiro_cli_only == ["invoked", "success"]
-    # Nothing is kept between replies.
+    # The next reply reuses that read while the store is unchanged.
     await handler._reply_payload(_FakeRequest())
-    assert kiro_cli_only == ["invoked", "success"] * 2
+    assert kiro_cli_only == ["invoked", "success"]

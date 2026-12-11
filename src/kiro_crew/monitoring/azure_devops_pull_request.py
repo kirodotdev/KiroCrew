@@ -43,6 +43,7 @@ _MAX_EVIDENCE_COMMENTS = 500
 # turn over on their own cadence, and digesting them would wake the watch on
 # activity no reviewer authored. Only author-written comment types are digested.
 _SYSTEM_COMMENT_TYPE = "system"
+_UNRESOLVED_STATUSES = frozenset({"active", "pending"})
 _CANONICAL_STATUSES = {"active": "open", "completed": "merged", "abandoned": "closed"}
 # Terminal means "no supplemental read can change the verdict", which is every
 # mapped status except the open one. Deriving it keeps the two from drifting.
@@ -275,17 +276,21 @@ def _facts(
         review_decision = "approved"
     else:
         review_decision = "none"
+    # Azure writes a thread of its own for each push, vote and reviewer change, so
+    # a long pull request has far more of those than review threads. They are
+    # never unresolved and carry no review prose: the bound counts review threads.
+    review_threads = [raw for raw in threads if not _is_system_thread(raw)]
     # A thread whose comments were all deleted (``isDeleted``) keeps its status,
     # but the page does not show it and nobody can resolve it.
     unresolved = sum(
         1
-        for thread in map(_object, threads[:_MAX_EVIDENCE_ITEMS])
-        if str(thread.get("status", "")).lower() in {"active", "pending"}
+        for thread in map(_object, review_threads[:_MAX_EVIDENCE_ITEMS])
+        if str(thread.get("status", "")).lower() in _UNRESOLVED_STATUSES
         and thread.get("isDeleted") is not True
     )
     raw_commit = pr.get("lastMergeSourceCommit")
     commit = {} if raw_commit is None else _object(raw_commit)
-    review_threads_complete = threads_complete and len(threads) <= _MAX_EVIDENCE_ITEMS
+    review_threads_complete = threads_complete and len(review_threads) <= _MAX_EVIDENCE_ITEMS
     return PullRequestFacts(
         kind="azure_devops_pull_request",
         target=target.identity,
@@ -304,6 +309,27 @@ def _facts(
             and len(policies) <= _MAX_EVIDENCE_ITEMS
         ),
         pr_comment_body_digest=_comment_body_digest(threads, review_threads_complete),
+    )
+
+
+def _is_system_thread(raw: object) -> bool:
+    """True for a thread Azure wrote for its own event: only ``system`` comments.
+
+    Its status, if it has one, is not an unresolved one, so dropping it changes
+    neither the unresolved count nor the digest, which skips ``system`` comments.
+    """
+    if not isinstance(raw, Mapping):
+        return False
+    comments = raw.get("comments")
+    return (
+        str(raw.get("status", "")).lower() not in _UNRESOLVED_STATUSES
+        and isinstance(comments, list)
+        and bool(comments)
+        and all(
+            isinstance(comment, Mapping)
+            and str(comment.get("commentType", "")).lower() == _SYSTEM_COMMENT_TYPE
+            for comment in comments
+        )
     )
 
 

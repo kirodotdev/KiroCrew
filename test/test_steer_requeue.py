@@ -434,7 +434,6 @@ class TestSteerRegisteredBeforeAwait:
         slot = _running_slot(state)
 
         async def _steer(message):
-            # Simulate _requeue_unconsumed_steers running mid-await.
             from kiro_crew.dashboard.chat_runner import _requeue_unconsumed_steers
 
             _requeue_unconsumed_steers(state, slot)

@@ -184,8 +184,8 @@ async def clear_pending_steers(self: AcpSessionHandle) -> bool | None:
 
 def _harness_state(handle: AcpSessionHandle) -> Any:
     """This session's own harness state on the shared runtime, or None."""
-    states = getattr(handle._runtime, "_session_harness_states", None) or {}
-    return states.get(handle._session_id)
+    states = getattr(handle._runtime, "_session_harness_states", None)
+    return states.get(handle._session_id) if isinstance(states, dict) else None
 
 
 def _is_claude(handle: AcpSessionHandle) -> bool:
@@ -634,15 +634,20 @@ def _release_proven_steers(self: AcpSessionHandle, reason: str, refusal: Any) ->
 
 
 def _note_steering_denial(self: AcpSessionHandle) -> None:
-    """Record that an approval in this codex turn was denied.
+    """Record that an approval in this turn was denied, where a reject can drop
+    what was steered into it.
 
     codex offers no per-tool reject: its reject cancels the turn and drops
     what was injected into it. Nothing in the turn is then reported consumed
     (see ``_release_proven_steers``), so every steer injected into it is
-    queued by the caller. A no-op on every other backend, whose reject does
-    not discard injected text.
+    queued by the caller. goose and pi keep the flag too: goose's steers
+    settle by their echo instead, and pi does not run on the shared runtime.
+    claude takes the steering request as well, but its reject is a per-tool
+    ``deny`` that keeps the turn and what was steered into it, so its
+    answered steers are still reported consumed. A no-op for claude and for
+    every backend outside ``ACP_BACKENDS_STEERING_REQUEST``.
     """
-    if self._runtime.acp_backend not in ACP_BACKENDS_STEERING_REQUEST:
+    if self._runtime.acp_backend not in ACP_BACKENDS_STEERING_REQUEST or _is_claude(self):
         return
     self._turn_steering_denied = True
 
