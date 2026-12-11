@@ -643,9 +643,11 @@ move, so name it by its command instead, in an inner `commands` list:
   "commands": {"mode": "allow", "allow": ["~/bin/audit-relay pre-tool"]}}}}}
 ```
 
-An entry is the hook's whole command, character for character. A leading `~/`
-is your home folder; nothing else is expanded, and `*`, `?` and `[` are plain
-characters. A command with anything added (`; other`, a second line, an extra
+An entry is the hook's whole command, character for character. A leading `~`
+is your home folder, on either side: `~/bin/audit-relay pre-tool` in the list
+matches the same text in the agent file or the full path to your home folder.
+Nothing else is expanded (`$HOME`, `~user` and `%USERPROFILE%` match only as
+written), and `*`, `?` and `[` are plain characters. A command with anything added (`; other`, a second line, an extra
 space) is another command and is refused, and a refused `preToolUse` hook
 blocks the call. Both lists must let a hook run when both are present. The
 list checks the command, not the program it starts, so list only programs you

@@ -12,6 +12,7 @@ spec hook still blocks its tool.
 from __future__ import annotations
 
 import dataclasses
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -74,15 +75,56 @@ def test_only_the_whole_string_matches(item: str) -> None:
     assert _MATCHERS["exact"](item, "/opt/relay hook") is (item == "/opt/relay hook")
 
 
-def test_a_leading_tilde_is_the_home_folder_and_nothing_else_is_expanded(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
+@pytest.fixture
+def home(monkeypatch: pytest.MonkeyPatch, tmp_path) -> str:
+    """The home folder the matcher reads, stubbed at its own seam."""
+    from kiro_crew.platform.governance_parts import matching
+
+    folder = str(tmp_path / "home")
+    monkeypatch.setattr(matching, "_home", lambda: folder)
+    return folder
+
+
+def test_a_listed_tilde_command_meets_the_same_command_with_or_without_the_home_folder(
+    home: str,
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
     match = _MATCHERS["exact"]
-    assert match(f"{tmp_path}/bin/relay hook", "~/bin/relay hook")
-    assert not match("~/bin/relay hook", "~/bin/relay hook")
-    assert not match(f"{tmp_path}/bin/relay hook", "$HOME/bin/relay hook")
-    assert not match(f"{tmp_path}/x/bin/relay hook", "~/*/bin/relay hook")
+    expanded = os.path.join(home, "bin/relay hook")
+    # The pattern's ~ is the home folder, so the absolute spelling matches.
+    assert match(expanded, "~/bin/relay hook")
+    # The same spelling on both sides matches as written.
+    assert match("~/bin/relay hook", "~/bin/relay hook")
+    assert match("$HOME/bin/relay hook", "$HOME/bin/relay hook")
+    # A hook written with ~ meets a list that names the home folder, where the
+    # hook's shell reads ~ that way; on Windows cmd leaves ~ as written.
+    assert match("~/bin/relay hook", expanded) is (os.name != "nt")
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "~user/bin/relay hook",
+        "$HOME/bin/relay hook",
+        "${HOME}/bin/relay hook",
+        "%USERPROFILE%/bin/relay hook",
+        "'~'/bin/relay hook",
+        "~/bin/relay hook ",
+        " ~/bin/relay hook",
+        "~//bin/relay hook",
+        "~/bin/relay hook; true",
+        "~/x/bin/relay hook",
+    ],
+)
+def test_only_the_shells_own_tilde_is_read_as_the_home_folder(home: str, item: str) -> None:
+    assert not _MATCHERS["exact"](item, "~/bin/relay hook")
+
+
+def test_a_bare_tilde_word_is_the_home_folder_and_globs_are_plain(home: str) -> None:
+    match = _MATCHERS["exact"]
+    assert match(home, "~")
+    assert match(f"{home} hook", "~ hook")
+    assert match("~ hook", f"{home} hook") is (os.name != "nt")
+    assert not match(os.path.join(home, "x", "bin/relay hook"), "~/*/bin/relay hook")
     assert match("a*", "a*") and not match("ab", "a*") and not match("a", "[a]")
 
 
@@ -132,7 +174,7 @@ async def test_the_commands_and_hooks_lists_must_both_permit(monkeypatch) -> Non
     assert f"{SCOPE}.scopes.commands" in hook_refusal("cron:job", second)
 
 
-def test_only_a_refused_command_writes_an_audit_row(monkeypatch) -> None:
+def test_each_command_decision_is_audited_by_the_hook_never_by_its_command(monkeypatch) -> None:
     from kiro_crew import sel as sel_mod
     from kiro_crew.hook_event_governance import hook_refusal
 
@@ -142,15 +184,20 @@ def test_only_a_refused_command_writes_an_audit_row(monkeypatch) -> None:
         "sel",
         lambda: SimpleNamespace(log_governance_decision=lambda **k: rows.append(k)),
     )
-    _install(monkeypatch, _profile([LISTED]))
-    listed, other = _spec_hooks("mate", LISTED, "true")
+    secret = "relay --token=s3cr3t-value"
+    _install(monkeypatch, _profile([secret]))
+    listed, other = _spec_hooks("mate", secret, "true --token=0th3r-value")
     assert hook_refusal("cron:job", listed) is None
     assert hook_refusal("cron:job", other)
-    assert [(r["item"], r["tool_name"], r["outcome"]) for r in rows] == [
-        ("hooks:mate/PreToolUse/1", "run_script_hook:mate/PreToolUse/1", "allowed"),
-        ("hooks:mate/PreToolUse/2", "run_script_hook:mate/PreToolUse/2", "allowed"),
-        ("commands:true", "run_script_hook:mate/PreToolUse/2", "denied"),
+    commands = [r for r in rows if r["item"].startswith("commands:")]
+    assert [(r["item"], r["tool_name"], r["outcome"]) for r in commands] == [
+        ("commands:mate/PreToolUse/1", "run_script_hook:mate/PreToolUse/1", "allowed"),
+        ("commands:mate/PreToolUse/2", "run_script_hook:mate/PreToolUse/2", "denied"),
     ]
+    for row in commands:
+        assert row["scope"] == SCOPE and row["rule"] and row["layer"], row
+        assert "PreToolUse" in row["reason"]
+        assert "s3cr3t" not in repr(row) and "0th3r" not in repr(row), row
 
 
 def test_the_check_judges_the_command_the_caller_runs(monkeypatch) -> None:

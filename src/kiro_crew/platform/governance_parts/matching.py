@@ -85,21 +85,57 @@ def _match_command(item: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(item, pattern)
 
 
+def _home() -> str:
+    """The home folder a leading ``~`` names: the asking process's, as the hook's shell reads it."""
+    return os.path.expanduser("~")
+
+
+def _leading_tilde(text: str) -> bool:
+    """Whether *text* opens with the ``~`` that ``/bin/sh`` turns into ``$HOME``.
+
+    A bare ``~`` word: alone, or followed by ``/`` or a blank. ``~user`` names
+    another user's home and is left as written.
+    """
+    return text == "~" or text[:2] in ("~/", "~ ", "~\t")
+
+
+def _expand_pattern_home(pattern: str, home: str) -> str:
+    """*pattern* with its leading ``~`` as the home folder: a shipped list cannot know it."""
+    if not _leading_tilde(pattern):
+        return pattern
+    if os.name == "nt":
+        # Built with the native join, as a Windows path to the same file is spelled.
+        return os.path.join(home, pattern[2:]) if pattern[:2] == "~/" else home + pattern[1:]
+    return home + pattern[1:]
+
+
+def _expand_item_home(item: str, home: str) -> str:
+    """*item* as ``/bin/sh -c`` reads its leading ``~``; on Windows ``cmd /c`` leaves it."""
+    if os.name == "nt" or not _leading_tilde(item):
+        return item
+    return home + item[1:]
+
+
 def _match_exact(item: str, pattern: str) -> bool:
     """The whole item equals the pattern, character for character.
 
     For a list that names one exact command, such as a script hook's: the item is
     the string ``/bin/sh -c`` runs, so any added word, separator, newline or
-    substitution makes it a different string. The item is not normalised at all.
-    The pattern's only rewrite is a leading ``~/``, which becomes the home folder of
-    the process asking: a shipped profile cannot know the user's home. Nothing is a
-    glob here; ``*``, ``?`` and ``[`` match only themselves.
+    substitution makes it a different string. The one rewrite is a leading bare
+    ``~`` (``~``, ``~/...``, ``~ ...``), the spelling the hook's shell itself turns
+    into the home folder: the two match as written, or with that ``~`` read as the
+    home folder on both sides, so ``~/a`` in either matches ``<home>/a`` in the
+    other. Only the shell's own expansion counts: ``~user``, ``$HOME``, ``%VAR%``
+    and a quoted ``~`` match only as written, and on Windows, where ``cmd /c``
+    expands no ``~``, the item is never read that way. Nothing is a glob here;
+    ``*``, ``?`` and ``[`` match only themselves.
     """
     if isinstance(item, _UnmatchableCommand):
         return False
-    if pattern.startswith("~/"):
-        pattern = os.path.join(os.path.expanduser("~"), pattern[2:])
-    return item == pattern
+    if item == pattern:
+        return True
+    home = _home()
+    return _expand_item_home(item, home) == _expand_pattern_home(pattern, home)
 
 
 def _match_denied_command(item: str, pattern: str) -> bool:

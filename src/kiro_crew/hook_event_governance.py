@@ -175,8 +175,6 @@ def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -
         from kiro_crew.platform.governance_profiles import governance_permits, vet_and_audit
 
         if item.startswith("commands:"):
-            # A command is asked on every hook run, list or not, and can carry a
-            # secret: only a refusal, the event worth a record, writes a row.
             decision = governance_permits(
                 SCRIPT_HOOKS_SCOPE,
                 item,
@@ -184,8 +182,8 @@ def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -
                 log_warning=False,
                 fail_closed=lts,
             )
-            if getattr(decision, "permitted", False):
-                return decision
+            _audit_command_decision(session_key, hook, label, decision)
+            return decision
         return vet_and_audit(
             SCRIPT_HOOKS_SCOPE,
             item,
@@ -247,6 +245,36 @@ def _name_refusal(
 COMMANDS_LIST = f"{SCRIPT_HOOKS_SCOPE}.scopes.commands"
 
 
+def _audit_command_decision(session_key: str, hook: object, name: str, decision: object) -> None:
+    """Record a ``commands`` decision by the hook's name and event, never its command.
+
+    The decision's own item and reason quote the command, which can carry a
+    secret, so the row is written here with the hook's name in their place.
+    Best-effort, as ``vet_and_audit``'s write is: a failed write never changes
+    the answer.
+    """
+    permitted = bool(getattr(decision, "permitted", False))
+    event = str(getattr(hook, "event", "") or "")
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_governance_decision(
+            session_key=session_key,
+            tool_name=f"run_script_hook:{name}",
+            scope=SCRIPT_HOOKS_SCOPE,
+            item=f"commands:{name}",
+            outcome="allowed" if permitted else "denied",
+            rule=str(getattr(decision, "rule", "") or ""),
+            layer=str(getattr(decision, "layer", "") or ""),
+            reason=(
+                f"the command of hook {name!r} ({event}) is "
+                f"{'' if permitted else 'not '}permitted by {COMMANDS_LIST}"
+            ),
+        )
+    except Exception:  # noqa: BLE001 - an audit write never decides the call
+        logger.debug("hook command decision audit failed", exc_info=True)
+
+
 def _command_refusal(command: str, name: str, ask: Callable[[str, str], object]) -> "str | None":
     """Why the policy's ``commands`` list refuses hook *name*'s *command*; ``None`` when it permits.
 
@@ -255,7 +283,7 @@ def _command_refusal(command: str, name: str, ask: Callable[[str, str], object])
     after the names and only for a hook they admit: both lists must permit, and
     neither lifts a refusal of the other. A list the policy does not name permits
     every command. The refusal names the list and the hook, never the command,
-    which can carry a secret; the audit row's item is redacted by the SEL.
+    which can carry a secret; its audit row does the same (:func:`_audit_command_decision`).
     """
     decision = ask(f"commands:{command}", name)
     if getattr(decision, "permitted", False):
