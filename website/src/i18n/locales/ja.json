@@ -8395,7 +8395,9 @@
       "unknown": "不明"
     },
     "frameLinkBridge": {
-      "openHost": "{{host}} を開く"
+      "openHost": "{{host}} を開く",
+      "openChat": "チャットを開く",
+      "openPage": "ページを開く"
     },
     "useArtifactFolders": {
       "move_refused": "アーティファクトを移動できませんでした。"

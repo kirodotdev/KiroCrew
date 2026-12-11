@@ -8893,7 +8893,9 @@
       "unknown": "Неизвестно"
     },
     "frameLinkBridge": {
-      "openHost": "Открыть {{host}}"
+      "openHost": "Открыть {{host}}",
+      "openChat": "Открыть чат",
+      "openPage": "Открыть страницу"
     },
     "useArtifactFolders": {
       "move_refused": "Не удалось переместить артефакт."

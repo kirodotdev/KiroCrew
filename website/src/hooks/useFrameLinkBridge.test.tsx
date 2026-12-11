@@ -442,6 +442,31 @@ describe('tying the click to the asking frame', () => {
     expect(onDismiss).toHaveBeenCalled()
   })
 
+  it('draws the button above a hover card frame and above a popover holding the frame', () => {
+    const card = realFrame()
+    Object.assign(card.frame.style, { position: 'fixed', zIndex: '2147482000' })
+    const popover = realFrame()
+    Object.assign(popover.holder.style, { position: 'fixed', zIndex: '2147482000' })
+    for (const { frame } of [card, popover]) {
+      const { unmount } = render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+      expect(Number(chip()!.style.zIndex)).toBeGreaterThan(2147482000)
+      unmount()
+    }
+  })
+
+  it('keeps the button on the overlay layer, as before, for a frame in the page', () => {
+    const { frame } = realFrame()
+    render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+    expect(chip()!.style.zIndex).toBe('10000')
+  })
+
+  it('keeps the button on the top layer when a frame claims the highest one', () => {
+    const { frame } = realFrame()
+    Object.assign(frame.style, { position: 'fixed', zIndex: '2147483647' })
+    render(<FrameLinkChip url={URL_A} frame={frame} onOpen={vi.fn()} onDismiss={vi.fn()} />)
+    expect(chip()!.style.zIndex).toBe('2147483647')
+  })
+
   it('keeps the button however long it waits, and takes it away on a click elsewhere or Escape', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const other = realFrame().frame
@@ -592,6 +617,26 @@ describe('a page of this dashboard', () => {
 describe('a link the host claims', () => {
   let uninstall: (() => void) | null = null
   afterEach(() => { uninstall?.(); uninstall = null })
+
+  it('names a link that opens in place by where it goes, with no new-window icon', () => {
+    uninstall = setInternalNavHandler({ origins: [], open: vi.fn() })
+    const { frame, win } = realFrame()
+    render(<LocalOverlayRoot><Host frame={frame} open={vi.fn()} tied={() => false} /></LocalOverlayRoot>)
+    post({ type: OPEN_MESSAGE_TYPE, url: '/chat?sid=chat-1-1797016549' }, win)
+    expect(screen.getByRole('button', { name: 'Open chat' }).querySelector('svg')).toBeNull()
+    post({ type: OPEN_MESSAGE_TYPE, url: '/schedule' }, win)
+    expect(screen.getByRole('button', { name: 'Open page' }).querySelector('svg')).toBeNull()
+  })
+
+  it('names the host, with the new-window icon, for a link that opens a new tab', () => {
+    uninstall = setInternalNavHandler({ origins: [], open: vi.fn() })
+    const { frame, win } = realFrame()
+    render(<LocalOverlayRoot><Host frame={frame} open={vi.fn()} tied={() => false} /></LocalOverlayRoot>)
+    post({ type: OPEN_MESSAGE_TYPE, url: '/chat?sid=chat-1-1797016549', tab: true }, win)
+    expect(screen.getByRole('button', { name: `Open ${window.location.host}` }).querySelector('svg')).not.toBeNull()
+    post({ type: OPEN_MESSAGE_TYPE, url: URL_A }, win)
+    expect(screen.getByRole('button', { name: 'Open github.com' }).querySelector('svg')).not.toBeNull()
+  })
 
   it('goes to the claim before the in-app navigator and the new tab', () => {
     const navigate = vi.fn()

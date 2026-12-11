@@ -8395,7 +8395,9 @@
       "unknown": "未知"
     },
     "frameLinkBridge": {
-      "openHost": "打开 {{host}}"
+      "openHost": "打开 {{host}}",
+      "openChat": "打开聊天",
+      "openPage": "打开页面"
     },
     "useArtifactFolders": {
       "move_refused": "产物未能移动。"
