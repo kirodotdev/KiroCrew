@@ -27,7 +27,7 @@ from denied_commands_security_helpers import _own_address_probe_stays_local  # n
 
 from kiro_crew.hooks import TOOL_DENY, HookManager
 from kiro_crew.security import argv_floor as _argv_floor
-from kiro_crew.security import is_denied, shell_normalizer
+from kiro_crew.security import is_denied, shell_normalizer_escapes
 from kiro_crew.security.call_views import _CALL_VIEWS, once_per_call, sharing_views
 
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
@@ -140,7 +140,9 @@ class _CountingShlex:
 )
 def test_one_gate_call_tokenizes_each_text_once(monkeypatch, command):
     counting = _CountingShlex()
-    monkeypatch.setattr(shell_normalizer, "shlex", counting)
+    # The tokenizer (_shell_tokens) lives in shell_normalizer_escapes, which resolves shlex
+    # there; patch it where the split runs.
+    monkeypatch.setattr(shell_normalizer_escapes, "shlex", counting)
     assert is_denied(command) is None
     assert counting.split_texts
     assert len(counting.split_texts) == len(set(counting.split_texts))

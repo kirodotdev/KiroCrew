@@ -1,5 +1,5 @@
 {
- "_comment": "Lines main 87b11b5ef24 refuses (is_denied), from the #37444 main-vs-fix corpus: no dotted remote names, so no verdict waits on DNS. The ssh-to-self floor runs main's reading as well, so each must stay refused.",
+ "_comment": "Lines main 87b11b5ef24 refuses (is_denied), from the #37444 main-vs-fix corpus: no dotted remote names, so no verdict waits on DNS. The ssh-to-self floor runs main's reading as well, so each must stay refused. Plus #44082 padded-frame-mismatch rows (a bound variable glued before a cased wrapper line): the pad desynced the ssh floor's lowered/cased frame pairing, so main refuses these and head must too.",
  "rows": [
   "\"$(echo \"ssh\")\" localhost id",
   "\"$(echo 's\"s\"h')\" localhost id",
@@ -1744,6 +1744,31 @@
   "{ ssh localhost id; }",
   "{ ssh localhost; }",
   "{ ssh localhost; } \"$(cat 'a\"b')\"",
-  "{ ssh localhost; }; echo \"$(cat 'a\"b')\""
+  "{ ssh localhost; }; echo \"$(cat 'a\"b')\"",
+  "true&A=x; bash -c \"SSH localhost id\"",
+  "true&A=x; bash -c \"sudo -H s?h local* id\"",
+  "true&FOO=bar; bash -c \"echo hi\"; bash -c \"scp -r local*:x .\"",
+  "true&FOO=bar; true; sh -c \"rsync -e s?h local* .\"",
+  "true&Q=9; bash -c \"sudo -H S?H LOCAL* id\"",
+  "true&V=1; bash -c \"echo hi\"; bash -c \"SSH localhost id\"",
+  "true&&A=x; bash -c \"SSH localhost id\"",
+  "true&&A=x; bash -c \"sudo -H s?h local* id\"",
+  "true&&FOO=bar; bash -c \"echo hi\"; bash -c \"scp -r local*:x .\"",
+  "true&&FOO=bar; true; sh -c \"rsync -e s?h local* .\"",
+  "true&&Q=9; bash -c \"sudo -H S?H LOCAL* id\"",
+  "true&&V=1; bash -c \"echo hi\"; bash -c \"SSH localhost id\"",
+  "true;A=x; bash -c \"SSH localhost id\"",
+  "true;A=x; bash -c \"sudo -H s?h local* id\"",
+  "true;FOO=bar; bash -c \"echo hi\"; bash -c \"scp -r local*:x .\"",
+  "true;FOO=bar; true; sh -c \"rsync -e s?h local* .\"",
+  "true;Q=9; bash -c \"sudo -H S?H LOCAL* id\"",
+  "true;V=1; bash -c \"echo hi\"; bash -c \"SSH localhost id\"",
+  "true; V=1; bash -c \"echo $V\"; bash -c \"sudo -H s?h local* id\"",
+  "true;;A=x; bash -c \"SSH localhost id\"",
+  "true;;A=x; bash -c \"sudo -H s?h local* id\"",
+  "true;;FOO=bar; bash -c \"echo hi\"; bash -c \"scp -r local*:x .\"",
+  "true;;FOO=bar; true; sh -c \"rsync -e s?h local* .\"",
+  "true;;Q=9; bash -c \"sudo -H S?H LOCAL* id\"",
+  "true;;V=1; bash -c \"echo hi\"; bash -c \"SSH localhost id\""
  ]
 }

@@ -12,6 +12,10 @@ here.
 from __future__ import annotations
 
 import re
+import shlex
+
+from .call_views import once_per_call
+from .shell_normalizer_walk import _EMPTY_QUOTE_RE
 
 _PRINTF_ESCAPES = (("\\n", " "), ("\\t", " "), ("\\r", " "), ("\\v", " "), ("\\f", " "))
 
@@ -231,3 +235,67 @@ def _decode_ansi_c_body(body: str) -> str:
         out.append(body[i : i + 2])
         i += 2
     return "".join(out)
+
+
+def _decode_shell_quoted_literals(cmd: str) -> str:
+    """Resolve each ``$'…'`` span, and reduce each ``$"…"`` to plain double quotes.
+
+    ``rm -rf $'/'`` runs exactly what ``rm -rf /`` runs, and ``$'\\x2d\\x76'`` is
+    ``-v``, so a matcher that has not resolved these is reading a spelling the
+    shell never hands over.  An ANSI-C value is re-quoted with ``shlex.quote`` so a
+    value containing whitespace or a quote stays ONE token through ``shlex.split``.
+
+    ``$"…"`` is LOCALE TRANSLATION, and it is NOT ANSI-C -- measured, because
+    treating the two alike is a bypass.  Bash
+    gives ``$"\\r\\mAA"`` the word ``\\r\\mAA``, byte-identical to plain
+    ``"\\r\\mAA"``: inside double quotes a backslash escapes only ``$``, `````,
+    ``"``, ``\\`` and a newline, so ``\\r`` is a literal backslash-r and NOT a
+    carriage return.  Decoding it as ANSI-C turned that ``\\r`` into whitespace and
+    the command vanished from the view, while the inner shell of
+    ``bash -c $"\\r\\m -rf /"`` resolves the backslashes in its OWN lexing pass and
+    runs the destructive command (measured: it executes ``rmAA`` for
+    ``bash -c $"\\r\\mAA"``).  So the ``$`` is dropped and the double-quoted text is
+    left for ``shlex`` to resolve by double-quote rules -- which also keeps
+    ``rm -rf $"/"`` reaching the rule, since bash's operand there is ``/``.
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        ansi_c_body = match.group(1)
+        if ansi_c_body is not None:
+            return shlex.quote(_decode_ansi_c_body(ansi_c_body))
+        return '"' + (match.group(2) or "") + '"'
+
+    return _ANSI_C_QUOTE_RE.sub(_replace, cmd)
+
+
+@once_per_call(fresh=list)
+def _shell_tokens(cmd: str) -> list[str]:
+    """Tokenize *cmd* the way a POSIX shell hands argv to a program.
+
+    Quote removal, backslash de-escaping (``shlex`` POSIX mode), ANSI-C / locale
+    quoting (``$'…'``, ``$"…"`` -- see :func:`_decode_shell_quoted_literals`),
+    empty-string concatenation (``g""it`` -> ``git``) and whitespace-run collapsing
+    -- and NOTHING else: no tilde, no ``$HOME``, no path resolution.  This is the
+    shared core of two callers that need the same token identity but must stop at
+    different points:
+
+    * :func:`normalize_shell_command` continues on to expand ``~``/``$HOME``,
+      because it feeds path matchers that decide FILE identity.
+    * :func:`_deny_segment_views` stops here, because expansion is
+      platform-dependent and would land the operator's real home path in the
+      audit trail -- see that function.
+
+    On parse failure (unbalanced quotes) falls back to whitespace splitting with
+    quote/backslash stripping, so a hostile unterminated quote yields a degraded
+    view rather than no view.
+    """
+    if not cmd or not cmd.strip():
+        return []
+    cmd = _decode_shell_quoted_literals(cmd)
+    try:
+        tokens = shlex.split(cmd, posix=True)
+    except ValueError:
+        # Unbalanced quotes or other parse errors — fall back to basic split.
+        tokens = [t.strip("\"'\\") for t in cmd.split()]
+    # Strip empty-string concatenation artifacts: ca""t -> cat, g''it -> git
+    return [_EMPTY_QUOTE_RE.sub("", token) for token in tokens]
