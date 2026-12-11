@@ -31,7 +31,9 @@ The memory figure reuses :func:`kiro_crew.subagent._available_memory_gb`, the
 same cgroup-clamped, container-aware probe behind the sub-agent cap's
 memory-readability check and the TaskRunner's memory-sized auto value, so the
 two never disagree. It is imported lazily to keep this module import-cheap
-and free of any import cycle (``context`` imports this; ``subagent`` is heavy).
+and free of any import cycle (``context`` imports this; ``subagent`` is heavy),
+and every sub-agent name here is read through :mod:`kiro_crew.subagent_standalone`,
+so a tool server that answers ``resource_status`` never loads the manager.
 
 Alongside memory the probe reads one more ceiling: the agent slice's TASK count
 against its ``pids.max`` (see :func:`_read_agent_slice_tasks`). The slice's
@@ -94,7 +96,7 @@ def _read_available_gb() -> float:
     ``unknown`` → the caller stays silent (fail-open, never a false alarm).
     """
     try:
-        from kiro_crew.subagent import _available_memory_gb
+        from kiro_crew.subagent_standalone import _available_memory_gb
 
         return _available_memory_gb()
     except Exception:  # pragma: no cover - defensive; probe must never raise
@@ -105,7 +107,7 @@ def _read_available_gb() -> float:
 def _memory_limit_out_of_view() -> bool:
     """Whether a container memory limit can sit above the visible cgroup mount."""
     try:
-        from kiro_crew.subagent import out_of_view_memory_pressure_file
+        from kiro_crew.subagent_standalone import out_of_view_memory_pressure_file
 
         return out_of_view_memory_pressure_file() is not None
     except Exception:  # pragma: no cover - defensive; probe must never raise
@@ -121,7 +123,7 @@ def _read_measured_available_gb() -> float:
     readable ancestor and agents-slice figures remain.
     """
     try:
-        from kiro_crew.subagent import _available_memory_gb
+        from kiro_crew.subagent_standalone import _available_memory_gb
 
         return _available_memory_gb(measured_only=True)
     except Exception:  # pragma: no cover - defensive; probe must never raise
@@ -140,11 +142,14 @@ def _read_posture_available_gb(pressure_gb: float, critical_gb: float) -> float:
     critical under *pressure_gb* and *critical_gb* that figure stands,
     otherwise the posture is ``unknown``.
     """
-    from kiro_crew.subagent import MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE, pop_memory_check_cause
+    from kiro_crew.subagent_standalone import (
+        memory_cause_cgroup_usage_unreadable,
+        pop_memory_check_cause,
+    )
 
     pop_memory_check_cause()  # drop a cause left by any earlier reading
     available_gb = _read_available_gb()
-    if pop_memory_check_cause() != MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE:
+    if pop_memory_check_cause() != memory_cause_cgroup_usage_unreadable():
         return available_gb
     measured_gb = _read_measured_available_gb()
     pop_memory_check_cause()  # the second read records the same cause again
@@ -1245,7 +1250,7 @@ class SpawnFloorReading:
 
 def _read_spawn_floor_figure(min_gb: float) -> tuple[float, str]:
     """The spawn gate's own memory figure (GB, -1 unmeasurable) and its cause."""
-    from kiro_crew.subagent import check_memory_available, pop_memory_check_cause
+    from kiro_crew.subagent_standalone import check_memory_available, pop_memory_check_cause
 
     pop_memory_check_cause()  # drop a cause left by any earlier reading
     _ok, avail = check_memory_available(min_gb=min_gb)
@@ -1280,12 +1285,13 @@ def _cheapest_dedicated_price_gb(cost_gb: float) -> float:
     at least; a learned one at its figure. When the figures cannot be read, the
     bare ``cost_gb`` is the only bound known, so it is used.
     """
-    from kiro_crew.subagent import REMOTE_COST_BUCKET_SUFFIX, _dedicated_start_price_gb
+    from kiro_crew.subagent_standalone import _dedicated_start_price_gb, remote_cost_bucket_suffix
 
     settled = _read_learned_settled()
     if settled is None:
         return cost_gb
-    local = [b for b in settled if not b.endswith(REMOTE_COST_BUCKET_SUFFIX)]
+    remote = remote_cost_bucket_suffix()
+    local = [b for b in settled if not b.endswith(remote)]
     # The empty-string key is never written (it normalizes to the default
     # agent), so it stands for a bucket with nothing learned.
     unlearned = _dedicated_start_price_gb(cost_gb, {}, "")
@@ -1303,10 +1309,10 @@ def spawn_floor_reading(cfg: object | None = None, *, remote: bool = False) -> S
     disabled floor, so the tool says nothing it did not measure.
     """
     try:
-        from kiro_crew.subagent import (
-            MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE,
+        from kiro_crew.subagent_standalone import (
             _shared_start_price_gb,
             _spawn_memory_floor_and_cost,
+            memory_cause_cgroup_usage_unreadable,
         )
 
         agent_cfg = getattr(cfg if cfg is not None else _load_config(), "agent", None)
@@ -1317,7 +1323,7 @@ def spawn_floor_reading(cfg: object | None = None, *, remote: bool = False) -> S
         avail, cause = _read_spawn_floor_figure(min_start)
         note = (
             "memory headroom unknown: a cgroup memory limit is set but its usage is unreadable"
-            if cause == MEMORY_CAUSE_CGROUP_USAGE_UNREADABLE
+            if cause == memory_cause_cgroup_usage_unreadable()
             else ""
         )
         return SpawnFloorReading(
@@ -1335,11 +1341,14 @@ def spawn_floor_reading(cfg: object | None = None, *, remote: bool = False) -> S
 def _load_config() -> object | None:
     """The ``KiroCrewConfig`` every threshold reader here resolves against.
 
-    Fingerprint-cached by the loader, so calling it per probe is cheap. Returns
+    Every turn probes, so the object comes from ``config.load_memo`` while the
+    config files are unchanged; it is shared across calls and only read. Returns
     ``None`` on any failure so the caller falls back to the shipped defaults.
     """
     try:
-        return KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        return load_memo.memoized("resource_status.config", KiroCrewConfig.load, lambda c: c)
     except Exception:  # pragma: no cover - defensive
         return None
 
@@ -1465,9 +1474,17 @@ def _xdist_cap_config() -> int:
     the config loader.
     """
     try:
-        from kiro_crew.config.loader import ResourceLimitsConfig, _raw_config
+        from kiro_crew.config.loader import (
+            ResourceLimitsConfig,
+            _raw_config,
+            config_local_path,
+            read_merged_config_files,
+        )
+        from kiro_crew.config.resolution import _deep_merge
 
-        rl = ResourceLimitsConfig.from_raw(_raw_config().get("resource_limits"))
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        rl = ResourceLimitsConfig.from_raw(merged.get("resource_limits"))
         if rl.xdist_auto_cap is not None:
             return rl.xdist_auto_cap
     except Exception:  # pragma: no cover - defensive; config must never break a spawn
@@ -1613,7 +1630,24 @@ _PREWARM_BY_POSTURE: dict[str, int] = {
 }
 
 
-def prewarm_allowance(available_gb: float | None = None, cfg: object | None = None) -> int:
+#: Memory one pre-warmed session takes once it is up, in GB: the agent runtime
+#: and the MCP servers it starts, before any turn. Measured at about 0.39 GiB
+#: PSS on Linux (runtime about 0.18, four Kiro Crew servers about 0.2); rounded
+#: up because a Windows process keeps more of its memory private.
+PREWARM_START_COST_GB = 0.5
+
+
+def prewarm_allowance_for_posture(posture: str) -> int:
+    """The pre-warm allowance of one posture bucket (``unknown`` keeps the fixed cap)."""
+    return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+
+
+def prewarm_allowance(
+    available_gb: float | None = None,
+    cfg: object | None = None,
+    *,
+    start_cost_gb: float = 0.0,
+) -> int:
     """How many pre-warmed agent sessions the host can afford to hold idle.
 
     *available_gb* is the cgroup-clamped available memory; when omitted it is
@@ -1622,16 +1656,19 @@ def prewarm_allowance(available_gb: float | None = None, cfg: object | None = No
     :func:`probe` loads it, so the bands follow the configured thresholds. An
     unreadable probe (``< 0``) returns :data:`PREWARM_MAX_LIVE` — the pre-fix
     behaviour, so a host the probe cannot measure is never made worse by it.
-    Never raises.
+    *start_cost_gb* is taken off a real reading first: the allowance the host
+    would have once a session that size has started. Never raises.
     """
     try:
         if available_gb is None:
             available_gb = _read_available_gb()
+        if available_gb >= 0 and start_cost_gb > 0:
+            available_gb = max(0.0, available_gb - start_cost_gb)
         if cfg is None:
             cfg = _load_config()
         pressure_gb, critical_gb = _resolve_thresholds(cfg)
         posture = _classify(available_gb, pressure_gb, critical_gb)
-        return _PREWARM_BY_POSTURE.get(posture, PREWARM_MAX_LIVE)
+        return prewarm_allowance_for_posture(posture)
     except Exception:  # pragma: no cover - defensive; must never raise
         logger.debug("prewarm allowance probe failed — using the fixed cap", exc_info=True)
         return PREWARM_MAX_LIVE

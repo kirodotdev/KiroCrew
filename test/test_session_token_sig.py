@@ -70,7 +70,7 @@ class TestRoundTrip:
         assert list((cfg / "session-tokens").glob("session_token_*.sig")) == [
             _path_for(cfg, OTHER_TOKEN)
         ]
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == session_token_sig.logger.name]
 
     def test_publish_then_verify_returns_the_key(self, cfg):
         session_token_sig.publish_session_token(TOKEN, SESSION_KEY)

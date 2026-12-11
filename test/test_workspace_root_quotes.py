@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
+import logging
 import sys
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -46,7 +49,7 @@ def test_quoted_windows_drive_path_stays_absolute() -> None:
 
 
 def test_saved_quoted_root_resolves_to_the_real_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
     monkeypatch.chdir(tmp_path)
@@ -55,8 +58,12 @@ def test_saved_quoted_root_resolves_to_the_real_directory(
     saved.write_text(f'"{target}"\n', encoding="utf-8")
     monkeypatch.setattr(loader, "_workspace_dir_file", lambda: saved)
 
-    assert workspace_root() == target.resolve()
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+        assert workspace_root() == target.resolve()
+
     assert not list(tmp_path.glob('"*'))
+    # A usable saved root is used without a word.
+    assert [r for r in caplog.records if r.name == "kiro_crew.config.loader"] == []
 
 
 def test_a_saved_root_with_a_byte_order_mark_is_still_the_root(
@@ -88,9 +95,10 @@ def test_a_saved_root_that_is_not_utf8_falls_back_instead_of_raising(
 
 
 def test_a_saved_root_that_cannot_be_created_falls_back_to_the_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A component that is a file must not stop startup: the default is used."""
+    """A component that is a file must not stop startup: the default is used, and the
+    warning names the saved root, why it failed and the root used instead."""
     monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(loader, "_default_workspace_base", lambda: tmp_path / "base")
@@ -100,7 +108,43 @@ def test_a_saved_root_that_cannot_be_created_falls_back_to_the_default(
     saved.write_text(f"{blocker / 'ws'}\n", encoding="utf-8")
     monkeypatch.setattr(loader, "_workspace_dir_file", lambda: saved)
 
-    assert workspace_root() == (tmp_path / "base" / loader._WORKSPACE_DIR_NAME).resolve()
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+        root = workspace_root()
+
+    assert root == (tmp_path / "base" / loader._WORKSPACE_DIR_NAME).resolve()
+    warnings = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.config.loader"]
+    assert len(warnings) == 1, warnings
+    assert str(blocker / "ws") in warnings[0]
+    assert "is not a directory" in warnings[0]
+    assert str(root) in warnings[0]
+
+
+def test_a_saved_root_file_that_cannot_be_read_falls_back_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(loader, "_default_workspace_base", lambda: tmp_path / "base")
+    saved = tmp_path / "workspace_dir"
+    saved.write_text(f"{tmp_path / 'ws'}\n", encoding="utf-8")
+    monkeypatch.setattr(loader, "_workspace_dir_file", lambda: saved)
+    real_read_text = Path.read_text
+
+    def refuse_the_saved_file(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == saved:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse_the_saved_file)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+        root = workspace_root()
+
+    assert root == (tmp_path / "base" / loader._WORKSPACE_DIR_NAME).resolve()
+    warnings = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.config.loader"]
+    assert len(warnings) == 1, warnings
+    assert str(saved) in warnings[0]
+    assert "Permission denied" in warnings[0]
 
 
 def test_the_wizard_reads_a_saved_root_with_a_byte_order_mark(

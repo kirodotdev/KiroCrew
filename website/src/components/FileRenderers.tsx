@@ -16,7 +16,7 @@ import { usePinchZoom, wheelZoomFactor } from '../hooks/usePinchZoom'
 import { usePagerFocus } from '../hooks/usePagerFocus'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
-import { pathBasename } from '../utils/pathBasename'
+import { pathBasename, uploadDisplayName } from '../utils/pathBasename'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../utils/mediaExts'
 import { SvgShadow } from './SvgShadow'
 import {
@@ -30,6 +30,7 @@ import {
   MD_UL_CLS,
 } from './markdown/typography'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── extension helpers ── */
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.avif', '.svg', '.ico'])
 const CSV_EXTS = new Set(['.csv', '.tsv'])
@@ -155,6 +156,11 @@ function ViewerBackdrop({ children }: { children?: ReactNode }) {
  * view at fit is the default, so only zoomed views are kept. */
 const IMAGE_ZOOM_MAX = 8
 const imageViews = new Map<string, { w: number; h: number; zoom: number; pan: { x: number; y: number } }>()
+/** Test seam: no zoomed view kept, as at load. */
+function __resetImageViewsForTests(): void {
+  imageViews.clear()
+}
+registerModuleStateReset(__resetImageViewsForTests)
 
 export const ImageViewer = memo(function ImageViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -229,7 +235,7 @@ function ZoomableImage({ filePath }: { filePath: string }) {
         <img
           ref={imgRef}
           src={'/api/file-raw?path=' + encodeURIComponent(filePath)}
-          alt={pathBasename(filePath)}
+          alt={uploadDisplayName(filePath) ?? pathBasename(filePath)}
           className={`max-w-full max-h-full object-contain ${zoomed ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
           style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
           draggable={false}
@@ -435,9 +441,15 @@ function JsonNode({ value, depth }: { value: unknown; depth: number }) {
 /* ── JSONL viewer (reuses JsonViewer per line) ── */
 const JSONL_PAGE_SIZE = 100
 
-export const JsonlViewer = memo(function JsonlViewer({ content }: { content: string }) {
+/** `truncated`: `content` is a cut prefix, so a last line with no newline after
+ *  it may be cut and is left out rather than called invalid. */
+export const JsonlViewer = memo(function JsonlViewer({ content, truncated = false }: { content: string; truncated?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
-  const lines = useMemo(() => content.split('\n').filter(l => l.trim()), [content])
+  const lines = useMemo(() => {
+    const all = content.split('\n')
+    if (truncated && !content.endsWith('\n')) all.pop()
+    return all.filter(l => l.trim())
+  }, [content, truncated])
   const [visible, setVisible] = useState(JSONL_PAGE_SIZE)
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -555,8 +567,7 @@ function OfficeCard({ filePath, showBigDownload, hideHint, compact }: {
 }) {
   // Split on BOTH separators — Kiro Crew ships native on Windows where paths
   // arrive as `C:\Users\…\report.docx`, and a `/`-only split would surface the
-  // whole path as the "filename". Matches the pattern in MarkdownRenderer.tsx
-  // and VectorMemoryCard.tsx.
+  // whole path as the "filename". Matches the pattern in MarkdownRenderer.tsx.
   const filename = filePath.split(/[\\/]/).pop() || filePath
   // `BIN` fallback: the binary card is reached by a byte sniff, not by an
   // extension list, so `coredump` and `a.out` land here with nothing to show.

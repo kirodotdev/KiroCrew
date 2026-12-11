@@ -202,7 +202,7 @@ export function useActionsProvider(opts: { openShortcuts: () => void }): Resourc
   // new session, unless they moved to another session or page meanwhile; a
   // failure goes to the shell notice, as the palette has closed.
   const { mutate: doNewSession } = useMutation({
-    mutationFn: () => createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true }),
+    mutationFn: () => createChatForView(dispatch, store.getState, { defaultFolder: true, crewModeDefault: true, previousProject: true }),
     onSuccess: (view) => { showCreatedChat(view, navigate) },
     onError: (err) => reportCreateFailure(dispatch, err),
   })

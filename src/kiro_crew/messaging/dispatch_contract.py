@@ -70,6 +70,12 @@ class ChannelTurn:
     """A :class:`kiro_crew.messaging.renderer.Renderer`."""
 
     approval_mode: str
+    owner: str
+    """The token this channel's Stop path builds for the sender
+    (``messaging.queue_drain.owner_token``, the one its queue clear uses), so the
+    sender's Stop ends this message while it waits for Shared Crew fair
+    admission and another person's Stop on a shared key does not. ``""`` means
+    no Stop can reach the message's wait."""
     decider: Optional[Any] = None
     """``None`` for channels with no interactive approval affordance
     (deny-by-default for INTERACTIVE mode; ``auto``/``trust`` still work)."""
@@ -90,6 +96,17 @@ class ChannelTurn:
 
     ``None`` keeps the previous behavior exactly, so channels that do not set it
     are unaffected."""
+    honor_auto_approve: bool = True
+    """Whether the operator's auto-approve grants apply to this turn's sender.
+
+    ``False`` for a sender the channel admits but does not treat as its owner. The
+    process-wide YOLO grant, a trusted session and the ``spawn_run`` hook all
+    approve ahead of the approval ladder, so leaving them in place would hand the
+    owner's grant to every allow-listed peer. With it off, ``auto_approve_session``
+    and the hook predicate are not passed to ``TurnDriver`` and the ladder alone
+    decides: no decider means the tool is denied. ``tool_gate`` is unaffected.
+    Defaults True, so every existing adopter is byte-identical."""
+
     minimal_context: bool = False
     """Assemble the prompt WITHOUT the operator's private context.
 
@@ -135,6 +152,11 @@ class ChannelTurn:
     operator wrote, and a trigger must not fire on that header. ``None`` matches
     ``user_text``, so every existing adopter is byte-identical."""
 
+    quick_prompts: bool = True
+    """Expand a leading quick-prompt token. A tapped chat option sets it
+    False: the model wrote that label, so it reaches the agent as written.
+    Defaults True, so every existing adopter is byte-identical."""
+
     bind_provider: Optional[Callable[[Any], None]] = None
     """``(provider) -> None``, called once the session's provider exists.
 
@@ -149,6 +171,14 @@ class ChannelTurn:
     turn, so a failure here degrades that one feature rather than dropping an
     answer the user is waiting for.
     """
+
+    prepare: Optional[Callable[[Any, str], Awaitable[str]]] = None
+    """``(provider, text) -> prompt``, awaited once the session is held.
+
+    An attachment fetch that runs here keeps the person's own order: the session is
+    busy while the file downloads, so a message sent after it is folded in behind
+    it instead of starting a turn first. An empty return ends the turn with
+    nothing sent. ``None`` leaves ``user_text`` as it was."""
 
     persist: Optional[Callable[[str, str, bool], None]] = None
     """``(user_text, reply_text, is_new) -> None``, called off the event loop."""
@@ -322,7 +352,9 @@ class Asker:
     as the legacy ``channel_id=`` keyword. ``route`` is REQUIRED: it is what a
     shutdown refusal spools (``route.text``, never the prompt), and ``None`` says
     this message is never spooled. ``start_priority`` is REQUIRED too, because
-    only the dispatcher knows whether a person sent the message.
+    only the dispatcher knows whether a person sent the message. So is ``owner``,
+    :attr:`ChannelTurn.owner`: whose Stop ends this message while it waits for
+    admission (``""``: nobody's).
 
     ``resumed`` says the key names a session this conversation RESUMED rather than
     created: it runs under its persisted agent and owes no ``set_channel`` and no
@@ -342,6 +374,7 @@ class Asker:
     conversation_id: str
     route: InboundRoute | None
     start_priority: StartPriority
+    owner: str
     audit_caller: str = ""
     reply_to: Any = None
     audience: Audience = Audience.OWNER
@@ -388,8 +421,10 @@ class TurnRecord:
     after it acquired its session. ``user_text`` is the prompt as prepared;
     ``reply_text`` is exactly what the driver accumulated (the partial text when
     ``failed``), so an adapter that files whitespace as no reply normalizes it
-    itself. ``is_new`` is whether THIS message opened the conversation (the first
-    acquire, never a replay's, never a resumed session). ``notice`` is the
+    itself; a turn the handle cut at its time limit also carries the
+    ``UNFINISHED_TURN_NOTICE`` the chat was sent after that text. ``is_new`` is
+    whether THIS message opened the conversation (the first acquire, never a
+    replay's, never a resumed session). ``notice`` is the
     driver's empty-turn verdict; ``error`` the exception a ``failed`` turn died
     with, unredacted: the adapter that writes it owns its redaction.
     """

@@ -70,6 +70,8 @@ from pathlib import Path
 from typing import Any, Callable, Generic, Iterable, TypeVar
 from urllib.parse import parse_qs
 
+from kiro_crew.apps.manifest_names import APP_NAME_MAX_LENGTH
+
 logger = logging.getLogger(__name__)
 
 ACTION_SETTINGS_SHOW = "settings.show"
@@ -77,6 +79,7 @@ ACTION_CREWMATE_CREATE = "crewmate.create"
 ACTION_MCP_OPEN_ADD = "mcp.open_add"
 ACTION_UI_SHOW = "ui.show"
 ACTION_UI_FIND = "ui.find"
+ACTION_APP_SHOW = "app.show"
 
 #: A guide carries between one and this many ordered actions.
 MAX_ACTIONS = 8
@@ -196,6 +199,8 @@ _EXCLUDED_SETTING_IDS = frozenset(
     {
         "developer.chat-on-a-crew",
         "skills.require-approval-before-generated-skills-go-live",
+        # Reads by default: every plain New chat auto-approves read-only tools.
+        "chat.approval-mode-for-new-chats",
     }
 )
 
@@ -496,8 +501,10 @@ ACTIONS: dict[str, ActionDef] = {
                     "type": "string",
                     "maxLength": _FIND_LABEL_MAX_CHARS,
                     "description": (
-                        "Optional: the name of the menu, section or tab it is in, "
-                        "never a number: the user picks among several matches in the panel."
+                        "Optional: the name of the menu, section, tab or list row it is in, "
+                        "never a number: the user picks among several matches in the panel. "
+                        "A row is named by its item, e.g. label 'Disable hook' with "
+                        "container '<hook name>' for one hook's switch."
                     ),
                 },
                 "caution": {
@@ -522,6 +529,35 @@ ACTIONS: dict[str, ActionDef] = {
                 },
             },
             "required": ["label"],
+            "additionalProperties": False,
+        },
+        mutates=False,
+    ),
+    ACTION_APP_SHOW: ActionDef(
+        id=ACTION_APP_SHOW,
+        title="Point at a control on an app's page",
+        description=(
+            "Open an installed app's page and point at one control the app "
+            "declares in its manifest (contributes.guideTargets), named by the "
+            "app and target id find_ui returns. An app's own session may name "
+            "only its own app. Nothing is clicked or saved."
+        ),
+        steps=(StepDef("show", STEP_UI),),
+        params_schema={
+            "type": "object",
+            "properties": {
+                "app": {
+                    "type": "string",
+                    "maxLength": APP_NAME_MAX_LENGTH,
+                    "description": "The app's name.",
+                },
+                "target": {
+                    "type": "string",
+                    "maxLength": 64,
+                    "description": "A target id the app's manifest declares.",
+                },
+            },
+            "required": ["app", "target"],
             "additionalProperties": False,
         },
         mutates=False,
@@ -658,7 +694,7 @@ def _plan_is_well_formed(plan: object) -> bool:
         if not isinstance(p, dict):
             return False
         pid = p.get("id")
-        if not isinstance(pid, str) or not _PLACEMENT_ID_RE.match(pid) or pid in placement_ids:
+        if not isinstance(pid, str) or not _PLACEMENT_ID_RE.fullmatch(pid) or pid in placement_ids:
             return False
         placement_ids.add(pid)
         steps = p.get("steps")
@@ -671,7 +707,7 @@ def _plan_is_well_formed(plan: object) -> bool:
             if not isinstance(st, dict) or not _step_is_well_formed(st):
                 return False
             sid = st.get("id")
-            if not isinstance(sid, str) or not _STEP_ID_RE.match(sid) or sid in step_ids:
+            if not isinstance(sid, str) or not _STEP_ID_RE.fullmatch(sid) or sid in step_ids:
                 return False
             step_ids.add(sid)
             req = st.get("requires", [])
@@ -720,9 +756,12 @@ def _step_is_well_formed(st: dict[str, Any]) -> bool:
         setting = st.get("setting_id")
         return (
             isinstance(st.get("gate"), str)
-            and bool(_ID_PART_RE.match(st["gate"]))
+            and bool(_ID_PART_RE.fullmatch(st["gate"]))
             and "location" not in st
-            and (setting is None or (isinstance(setting, str) and bool(_ID_PART_RE.match(setting))))
+            and (
+                setting is None
+                or (isinstance(setting, str) and bool(_ID_PART_RE.fullmatch(setting)))
+            )
         )
     if not isinstance(st.get("location"), str):
         return False
@@ -731,7 +770,7 @@ def _step_is_well_formed(st: dict[str, Any]) -> bool:
     return (
         kind == STEP_KIND_SELECT
         and isinstance(st.get("selection"), str)
-        and bool(_ID_PART_RE.match(st["selection"]))
+        and bool(_ID_PART_RE.fullmatch(st["selection"]))
     )
 
 
@@ -879,7 +918,7 @@ def _auto_plan_site(lid: str, plan: object) -> str | None:
     One placement (``any``), or one per page for a shared control (``auto:shared:``
     ids only), each a single pointing step at the SAME site.
     """
-    if not _AUTO_LOCATION_RE.match(lid) or not _plan_is_well_formed(plan):
+    if not _AUTO_LOCATION_RE.fullmatch(lid) or not _plan_is_well_formed(plan):
         return None
     assert isinstance(plan, dict)
     placements = plan["placements"]
@@ -893,7 +932,7 @@ def _auto_plan_site(lid: str, plan: object) -> str | None:
     if len(sites) != 1:
         return None
     (site,) = sites
-    return site if isinstance(site, str) and _AUTO_SITE_RE.match(site) else None
+    return site if isinstance(site, str) and _AUTO_SITE_RE.fullmatch(site) else None
 
 
 @_CachedOnSources
@@ -908,7 +947,7 @@ def ui_auto_tier() -> UiAutoTier:
     well-formed single-step plan are kept; ``search-only`` and ``deny`` ones are
     never guidable.
     """
-    from kiro_crew.ui_index_load import parse_index_text
+    from kiro_crew.ui_index import parse_index_text
 
     empty = UiAutoTier("", {}, {})
     try:
@@ -923,7 +962,7 @@ def ui_auto_tier() -> UiAutoTier:
     digest = raw.get("build_digest")
     if (
         not isinstance(digest, str)
-        or not _DIGEST_RE.match(digest)
+        or not _DIGEST_RE.fullmatch(digest)
         or raw.get("base_input_digest") != base.get("input_digest")
         or raw.get("base_build_digest") != base.get("build_digest")
         or not isinstance(raw.get("locations"), list)
@@ -985,7 +1024,7 @@ def ui_build_manifest() -> UiBuildManifest:
     digest = payload.get("build_digest")
     locations = payload.get("locations")
     scopes = payload.get("reveal_scopes")
-    if not isinstance(digest, str) or not _DIGEST_RE.match(digest):
+    if not isinstance(digest, str) or not _DIGEST_RE.fullmatch(digest):
         return empty
     if not isinstance(locations, list) or not isinstance(scopes, dict):
         return empty
@@ -1195,7 +1234,7 @@ def _ui_find_index_facts() -> dict[str, Any]:
         ):
             cautions.add(lid)
         if (
-            _FIND_LOCATION_RE.match(lid)
+            _FIND_LOCATION_RE.fullmatch(lid)
             and loc.get("kind") not in ("page", "list", "setting")
             and not loc.get("setting_id")
             and loc.get("guide_policy") != "deny"
@@ -1321,7 +1360,7 @@ def _validate_ui_find(
         _FIND_LABEL_MAX_CHARS,
         check_redaction=not packaged,
     )
-    if container and _NUMBERED_CONTAINER_RE.match(container):
+    if container and _NUMBERED_CONTAINER_RE.fullmatch(container):
         # A number names a match only in the list the person saw; the page can
         # reorder or remount before a new guide runs, so the person picks in
         # the panel, where the pick is bound to the control itself.
@@ -1334,7 +1373,7 @@ def _validate_ui_find(
         out["container"] = container
     location_id = params.get("location_id")
     if location_id is not None:
-        if not isinstance(location_id, str) or not _FIND_LOCATION_RE.match(location_id):
+        if not isinstance(location_id, str) or not _FIND_LOCATION_RE.fullmatch(location_id):
             raise GuideCatalogError("invalid_params", "ui.find: location_id must be a location id")
         if location_id not in ui_find_location_ids():
             raise GuideCatalogError(
@@ -1349,7 +1388,7 @@ def _validate_ui_find(
     # sits under the agent's own ceiling is never handed out.
     opener = params.get("opener")
     if opener is not None:
-        if not isinstance(opener, str) or not _FIND_LOCATION_RE.match(opener):
+        if not isinstance(opener, str) or not _FIND_LOCATION_RE.fullmatch(opener):
             raise GuideCatalogError("invalid_params", "ui.find: opener must be a location id")
         if (
             opener == location_id
@@ -1429,12 +1468,12 @@ def clean_find_report(raw: object) -> dict[str, Any]:
         out["role"] = role
     lid = raw.get("location_id")
     if lid is not None:
-        if not isinstance(lid, str) or not _AUTO_SITE_OR_LOCATION_RE.match(lid):
+        if not isinstance(lid, str) or not _AUTO_SITE_OR_LOCATION_RE.fullmatch(lid):
             raise GuideCatalogError("invalid_find", "find.location_id is not a location id")
         out["location_id"] = lid
     key = raw.get("label_key")
     if key is not None:
-        if not isinstance(key, str) or not _LABEL_KEY_RE.match(key):
+        if not isinstance(key, str) or not _LABEL_KEY_RE.fullmatch(key):
             raise GuideCatalogError("invalid_find", "find.label_key is not a catalog key")
         out["label_key"] = key
     return out
@@ -1609,8 +1648,31 @@ _VALIDATORS: dict[str, Callable[[dict[str, Any]], tuple[dict[str, Any], dict[str
 }
 
 
-def validate_actions(raw: object) -> list[dict[str, Any]]:
+def _validate_app_show(
+    params: dict[str, Any], app_targets: Callable[[str], dict[str, dict[str, str]] | None] | None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """``app.show``, through the same label checks ``ui.find`` applies (``guide_app_show``)."""
+    from kiro_crew.guide_app_show import validate_app_show
+
+    return validate_app_show(
+        params,
+        app_targets,
+        clean_label=lambda v: clean_guide_text(v, "app.show label", _FIND_LABEL_MAX_CHARS),
+        refuses_label=lambda label: bool(CEILING_LABEL_RE.search(label)),
+        removes=lambda label: bool(REMOVAL_LABEL_RE.search(label)),
+    )
+
+
+def validate_actions(
+    raw: object,
+    *,
+    app_targets: Callable[[str], dict[str, dict[str, str]] | None] | None = None,
+) -> list[dict[str, Any]]:
     """Validate a start request's ``actions`` list into the stored action records.
+
+    *app_targets* reads one app's declared guide targets for ``app.show``
+    (``guide_app_show.declared_targets``, already read by the caller); without
+    it every ``app.show`` is ``unknown_app``.
 
     Each record is ``{id, params, step_count}`` plus the server-derived fields an
     action carries (``route``/``label`` for ``settings.show``; ``ui.show``
@@ -1650,7 +1712,10 @@ def validate_actions(raw: object) -> list[dict[str, Any]]:
             params = {}
         if not isinstance(params, dict):
             raise GuideCatalogError("invalid_params", f"action {index}: params must be an object")
-        clean, derived = _VALIDATORS[action_id](params)
+        if action_id == ACTION_APP_SHOW:
+            clean, derived = _validate_app_show(params, app_targets)
+        else:
+            clean, derived = _VALIDATORS[action_id](params)
         record: dict[str, Any] = {
             "id": action_id,
             "params": clean,

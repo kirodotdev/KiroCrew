@@ -31,6 +31,7 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_search import search_candidate_cap, search_coverage
+from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
 from kiro_crew.validation import sanitize_string
 
@@ -85,13 +86,20 @@ def _keeps_session(row: dict, agent: str, since: float | None) -> bool:
     return True
 
 
-def _excerpt(text: str, pos: int, needle: str) -> str:
-    start = max(0, pos - SNIPPET_LEAD)
-    end = min(len(text), pos + len(needle) + SNIPPET_TRAIL)
-    frag = " ".join(text[start:end].split())
-    prefix = "…" if start > 0 else ""
-    suffix = "…" if end < len(text) else ""
-    return (prefix + frag + suffix)[:SNIPPET_MAX]
+def _excerpt(
+    text: str, pos: int, needle: str, needles: Iterable[Any] = ()
+) -> tuple[str, list[tuple[int, int]]]:
+    """The excerpt around *pos* in *text* and the spans of it that hold one of *needles*."""
+    # Imported here: a module-level name of this owner is a line in the sessions facade, at its cap.
+    from kiro_crew.search_marks import excerpt
+
+    return excerpt(
+        text,
+        max(0, pos - SNIPPET_LEAD),
+        min(len(text), pos + len(needle) + SNIPPET_TRAIL),
+        cap=SNIPPET_MAX,
+        needles=needles,
+    )
 
 
 class MessageQuery(NamedTuple):
@@ -111,11 +119,9 @@ def message_query(q: str) -> MessageQuery:
     whose rest holds only ``-exclusions``: with no term to find, every message
     without the excluded word would pass the gate.
     """
-    scope = history_search.split_title_scope(q)
-    content_q = scope.rest if scope is not None else q
-    needles, _phrase, adjacency_floor = history_search.parse_search_query(content_q)
-    if all(n.excluded for n in needles):
-        needles = []
+    from kiro_crew.search_marks import content_query
+
+    content_q, needles, adjacency_floor = content_query(q)
     return MessageQuery(needles, adjacency_floor, history_search.snippet_needle_tiers(content_q))
 
 
@@ -137,10 +143,11 @@ def message_hits(
 ) -> tuple[list[dict], int]:
     """``(hits, hit_count)`` for the messages of one transcript that match *query*.
 
-    A message is a hit when its string ``content`` passes the session search's own
-    gate on its own (``needles_match_text``: every required term, the adjacency
-    floor, no excluded term), its role is in *roles*, and, with *since*, its ``ts``
-    is not older. ``index`` is the message's position in *messages*, which callers
+    A message is a hit when its string ``content``, redacted the way its excerpt
+    shows it, passes the session search's own gate on its own
+    (``needles_match_text``: every required term, the adjacency floor, no
+    excluded term), its role is in *roles*, and, with *since*, its ``ts`` is not
+    older. ``index`` is the message's position in *messages*, which callers
     pass as the paging corpus (``read_messages_chained_full``). Hits are in
     transcript order; only the first *max_hits* carry an excerpt, all are counted.
     """
@@ -158,22 +165,24 @@ def message_hits(
             at = _iso_epoch(msg.get("ts"))
             if at is not None and at < since:
                 continue
+        # Redacted whole before it is matched and cut: a credential split by the
+        # excerpt's edge loses the shape the redactor recognizes. Memoized, so a
+        # message read again is not redacted again.
+        text = shown_text(content)
         if not history_search.needles_match_text(
-            query.needles, content.casefold(), query.adjacency_floor
+            query.needles, history_search.fold_text(text), query.adjacency_floor
         ):
             continue
         count += 1
         if len(hits) < max_hits:
-            # Redacted whole before it is cut: a credential split by the excerpt's
-            # edge loses the shape the redactor recognizes.
-            text = redact(content)
             anchor = history_search.tiered_first_hit([text], query.tiers)
             pos, needle = (anchor[1], anchor[2]) if anchor else (0, "")
-            hit: dict[str, Any] = {
-                "index": index,
-                "role": msg["role"],
-                "snippet": _excerpt(text, pos, needle),
-            }
+            # What matched is looked for in the message with the gate's own needles: what a
+            # person typed is not always it (``--force``, ``strasse`` for ``Straße``, 内存泄漏).
+            snippet, marks = _excerpt(text, pos, needle, query.needles)
+            hit: dict[str, Any] = {"index": index, "role": msg["role"], "snippet": snippet}
+            if marks:
+                hit["marks"] = [list(span) for span in marks]
             if isinstance(msg.get("ts"), str):
                 hit["ts"] = msg["ts"]
             meta = msg.get("meta")
@@ -226,8 +235,11 @@ def _search(
     # The whole scan window, as the other post-filtering readers ask for it
     # (``search_candidate_cap``): the Bot, date and speaker filters run after the
     # ranking, so any smaller pull could hide a qualifying chat ranked below it.
-    # The loop below still stops once ``limit`` chats are listed.
-    ranked = log.search_sessions(q, search_candidate_cap(q), keys=keys, snippets=False)
+    # The loop below still stops once ``limit`` chats are listed. Keyword ranking
+    # alone: this lists the messages that hold the query, which a meaning row need not.
+    ranked = log.search_sessions(
+        q, search_candidate_cap(q), keys=keys, snippets=False, by_meaning=False
+    )
     agents = sorted({r["agent"] for r in ranked if isinstance(r.get("agent"), str) and r["agent"]})
     query = message_query(q)
     if not query.needles:
@@ -285,7 +297,9 @@ async def api_sessions_search_messages(request: web.Request) -> web.Response:
 
     Returns ``{results: [{key, title, agent, modified, open?, hits, hit_count}],
     agents, scan?}``, ``agents`` being the Bots of every chat the ranking matched.
-    Each hit is ``{index, role, ts?, mid?, snippet}``; ``ts`` and ``mid`` are what
+    Each hit is ``{index, role, ts?, mid?, snippet, marks?}``; ``marks`` are the
+    ``[start, end]`` spans of ``snippet`` the query matched (UTF-16 units, as the
+    page slices), found by the gate's own needles; ``ts`` and ``mid`` are what
     the chat deep link (``?msg=`` and ``?mid=``) resolves, and ``index`` addresses the
     slot-detail paging corpus. Titles and excerpts are redacted. An app caller
     searches only the transcripts it owns, as ``/api/sessions/search`` does.

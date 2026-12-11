@@ -19,11 +19,14 @@ if TYPE_CHECKING:
         _DOWNLOAD_CHUNK_STALL_SECS,
         _DOWNLOAD_SCAN_MAX_BYTES,
         _FILE_BUSY_ERROR,
+        _FILE_SIZE_HEADER,
         _STREAM_CHUNK_BYTES,
         _STREAM_MAX_BYTES,
         _STREAM_TEXT_PROBE_BYTES,
+        _UNC_PATH_REFUSED_ERROR,
         FILE_READ_SCHEMA,
         ValidationError,
+        _CheckedFile,
         _is_live_memory_store_file,
         _open_checked_file,
         _open_refusal,
@@ -36,6 +39,7 @@ if TYPE_CHECKING:
         _run_path_probe,
         _sel,
         _sniff_media_type,
+        _unc_path_refused,
         binary_content_is_flagged,
         logger,
         platform_compat,
@@ -188,6 +192,37 @@ async def api_file_watch(request: web.Request) -> web.StreamResponse:
     return resp
 
 
+def _close_off_loop(f: BinaryIO, name: str) -> None:
+    """Close *f* on a thread of its own, named *name*.
+
+    For a close that may wait -- on a read still holding the file's buffer
+    lock, or on a dead mount -- and whose waiter is gone: it needs no pool
+    admission, never blocks the loop, and only ever waits on this one file.
+    """
+    threading.Thread(target=f.close, name=name, daemon=True).start()
+
+
+def _close_late_checked_file(checked: _CheckedFile | _OpenDenied) -> None:
+    """Release the open-and-check result of a download whose caller stopped waiting.
+
+    ``_run_path_probe``'s ``on_late_result`` for :func:`api_file_download`: the
+    open outlived the execution ceiling or the request was cancelled, so nothing
+    awaits this file. It may run on the loop thread, hence the close thread.
+    """
+    if isinstance(checked, _CheckedFile):
+        _close_off_loop(checked.file, "file-download-close")
+
+
+def _close_late_media(result: tuple) -> None:
+    """Release the ``_open_media`` result of a stream whose caller stopped waiting.
+
+    The counterpart of :func:`_close_late_checked_file` for
+    :func:`api_file_stream`, whose open hands its file back the same way.
+    """
+    if result[0] == "ok":
+        _close_off_loop(result[1], "file-stream-close")
+
+
 async def api_file_download(request: web.Request) -> web.StreamResponse:
     """GET /api/file-download?path=... — download a file as raw bytes.
 
@@ -261,9 +296,22 @@ async def api_file_download(request: web.Request) -> web.StreamResponse:
             functools.partial(_open_checked_file, raw_path, tool_name="file_download"),
             transfer=True,
             stall_path=raw_path,
+            on_late_result=_close_late_checked_file,
         )
     except _PathProbeBusy:
         return _probe_busy_response(resource=raw_path, tool_name="file_download")
+    except TimeoutError:
+        # Past the execution ceiling, answered as a stalled read below is. The
+        # open is still running on its worker; the file it hands back goes to
+        # _close_late_checked_file, never to this loop's finalizer.
+        _sel().log_tool_invocation(
+            session_key="dashboard",
+            tool_name="file_download",
+            outcome="failure",
+            resources=raw_path,
+            error="open_stalled",
+        )
+        return web.json_response({"error": "cannot read file", "code": "read_failed"}, status=500)
     if isinstance(checked, _OpenDenied):
         return _open_refusal(checked, tool_name="file_download").response
     f, path = checked.file, checked.path
@@ -326,7 +374,7 @@ async def api_file_download(request: web.Request) -> web.StreamResponse:
             except _PathProbeBusy:
                 deferred = True
         if deferred:
-            threading.Thread(target=f.close, name="file-download-close", daemon=True).start()
+            _close_off_loop(f, "file-download-close")
     if len(data) > _DOWNLOAD_SCAN_MAX_BYTES:
         _sel().log_tool_invocation(
             session_key="dashboard",
@@ -357,6 +405,7 @@ async def api_file_download(request: web.Request) -> web.StreamResponse:
             "Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}",
             "Content-Type": content_type,
             "X-Content-Type-Options": "nosniff",
+            _FILE_SIZE_HEADER: str(len(data)),
         },
     )
 
@@ -387,6 +436,7 @@ async def _stream_unscanned_download(
         },
     )
     resp.content_length = size
+    resp.headers[_FILE_SIZE_HEADER] = str(size)
     # SEL: the ALLOW decision is recorded before any byte moves.
     _sel().log_tool_invocation(
         session_key="dashboard",
@@ -524,12 +574,13 @@ async def api_file_stream(request: web.Request) -> web.StreamResponse:
     if owner_denied is not None:
         return owner_denied
 
-    def _log(outcome: str, res: str) -> None:
+    def _log(outcome: str, res: str, error: str = "") -> None:
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="file_stream",
             outcome=outcome,
             resources=res,
+            error=error,
         )
 
     raw_path = request.query.get("path", "")
@@ -593,9 +644,14 @@ async def api_file_stream(request: web.Request) -> web.StreamResponse:
         return ("ok", fobj, size, content_type, validated)
 
     try:
-        result = await _run_path_probe(_open_media, raw_path)
+        result = await _run_path_probe(_open_media, raw_path, on_late_result=_close_late_media)
     except _PathProbeBusy:
         return _probe_busy_response(resource=raw_path, tool_name="file_stream")
+    except TimeoutError:
+        # Past the execution ceiling: the open runs on, and the file it hands
+        # back goes to _close_late_media, never to this loop's finalizer.
+        _log("failure", raw_path, "open_stalled")
+        return web.json_response({"error": "cannot read file", "code": "read_failed"}, status=500)
     if result[0] == "refused":
         _, code, res = result
         if code == "not_found":
@@ -608,6 +664,10 @@ async def api_file_stream(request: web.Request) -> web.StreamResponse:
         # One literal response per refusal class: the error-response contract
         # requires the {"error", "code"} body and the status to be statically
         # checkable at each call site.
+        if code == "invalid_path" and _unc_path_refused(res):
+            return web.json_response(
+                {"error": _UNC_PATH_REFUSED_ERROR, "code": "unc_path_refused"}, status=400
+            )
         if code == "invalid_path":
             return web.json_response(
                 {"error": "invalid or forbidden path", "code": "invalid_path"}, status=400

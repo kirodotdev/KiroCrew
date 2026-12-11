@@ -1,0 +1,6 @@
++14
+gate_expands_spelling names the rule the path gates already apply (a spelling whose ~ or
+variable expansion differs from it is judged by that expansion), so a caller that resolved
+a path itself, such as the dashboard skill catalog walk, knows when its own realpath cannot
+stand in for the gate's resolution, without restating the expansion rules outside
+kiro_crew.security. The gate's own caller_canonicalised check uses it too.

@@ -59,6 +59,7 @@ from kiro_crew.security import (
     is_sensitive_path,
     redact_with_findings,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.user_json import strip_json_comments as _strip_json5_comments
 from kiro_crew.user_json import strip_utf8_bom
 from kiro_crew.yaml_safe import NoAliasSafeLoader
@@ -70,7 +71,9 @@ class _NoAliasSafeLoader(NoAliasSafeLoader):
     The downstream secret/leaf traversal re-walks whatever the parse returns, so
     an alias-expanded "billion-laughs" config would explode there; refusing the
     alias at compose time keeps that vector closed while preserving full
-    indentation support.
+    indentation support. The shared base also refuses a collection nested
+    deeper than ``MAX_DOCUMENT_NESTING``, so the parse stays far from the
+    recursion limit.
     """
 
 
@@ -615,8 +618,9 @@ def _read_simple_yaml(path: Path, anchor: Path, scan: _Scan) -> dict[str, Any]:
     # foreign config cannot amplify into an exponential downstream traversal.
     # Bound the input with an explicit YAML cap and catch every parser failure
     # mode — a malformed, alias-bearing, or pathologically nested config must
-    # degrade to a diagnostic, never raise out of the off-loop scan (deeply nested
-    # flow input raises RecursionError, which is neither YAMLError nor ValueError).
+    # degrade to a diagnostic, never raise out of the off-loop scan. The loader's
+    # nesting cap keeps the composer far from the interpreter's recursion limit;
+    # RecursionError stays caught as the floor's last line.
     text = _read_text(path, anchor, scan, "settings", max_bytes=_MAX_YAML_BYTES)
     if text is None:
         return {}
@@ -655,7 +659,8 @@ def _skill_package(
             scan.diagnostic("skills", "credential_bearing_skill")
             return None
         if path.name == "SKILL.md":
-            metadata, _ = _frontmatter(text)
+            screened_manifest = strip_utf8_bom(text)
+            metadata, _ = _frontmatter(screened_manifest)
             # ``_frontmatter`` maps ANY ``key:`` line (indented prose included,
             # last write wins) and stops at an indented ``---``, while the
             # loader honors only column-0 keys and closes only at a column-0
@@ -664,7 +669,7 @@ def _skill_package(
             # key rules; the ``triggers`` presence check on the map is kept as
             # an extra conservative layer (an indented mention only ever makes
             # the gate stricter).
-            if _column0_activation_declared(text) or "triggers" in metadata:
+            if _column0_activation_declared(screened_manifest) or "triggers" in metadata:
                 scan.diagnostic(
                     "skills",
                     "automatic_activation_excluded",
@@ -767,6 +772,7 @@ def _column0_activation_declared(text: str) -> bool:
     the loader's last-wins on duplicate keys, which only ever diverges in the
     conservative direction.
     """
+    text = strip_utf8_bom(text)
     if not text.startswith("---"):
         return False
     for line in text.splitlines()[1:]:
@@ -949,7 +955,7 @@ def _open_snapshot_db(
     connection: sqlite3.Connection | None = None
     try:
         try:
-            connection = sqlite3.connect(snapshot.absolute().as_uri() + "?mode=ro", uri=True)
+            connection = sqlite3.connect(read_only_uri(snapshot), uri=True)
         except (OSError, sqlite3.Error, ValueError):
             scan.diagnostic(category, "database_open_failed", failed=True)
             yield None

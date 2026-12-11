@@ -54,7 +54,6 @@ def setup(tmp_path, monkeypatch):
         ("profiles", "bad"),
         ("sprites_profiles", "bad"),
         ("boxd_profiles", "bad"),
-        ("kiro_cloud_profiles", "bad"),
         ("coder_url", "ready"),
     ],
 )
@@ -138,6 +137,7 @@ async def test_an_adapter_backend_refuses_a_remote_session_before_its_engine(
     provider.is_acp_runtime_backend = False
     provider._client._session_key = KEY
     provider._client.ensure_ready = AsyncMock(side_effect=RuntimeError("engine started"))
+    provider._clear_default_overlay_entry = AsyncMock()
     provider._recover_effort_overlay = AsyncMock()
     remote = choice in ("bound", "bad")
     with pytest.raises(AcpRuntimeError if remote else RuntimeError) as raised:
@@ -331,7 +331,7 @@ async def test_disabled_connected_computer_spawns_local_runtime(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("remote_provider", [None, "coder", "sprites", "boxd", "kiro_cloud"])
+@pytest.mark.parametrize("remote_provider", [None, "coder", "sprites", "boxd"])
 async def test_developer_off_keeps_local_start_for_other_placements(
     setup, tmp_path, monkeypatch, remote_provider
 ):

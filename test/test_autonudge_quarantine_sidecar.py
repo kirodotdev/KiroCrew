@@ -389,7 +389,8 @@ class TestTheQuarantineSidecarIsWrittenSafely:
             assert (
                 f"replace:{store.name}" in events
             ), f"the main store never landed, so this run proves nothing: {events!r}"
-            sidecar_synced = [i for i, e in enumerate(events) if e.startswith("fsync_dir:")]
+            # The sidecar's own directory: the digest record's ``.vault`` sync proves nothing here.
+            sidecar_synced = [i for i, e in enumerate(events) if e == f"fsync_dir:{tmp_path.name}"]
             assert sidecar_synced, (
                 "the sidecar's parent directory was never synced, so its rename is not "
                 f"durable when the store drops the quarantined rows: {events!r}"

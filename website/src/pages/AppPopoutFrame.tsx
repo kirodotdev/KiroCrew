@@ -4,12 +4,12 @@ import {
   type Navigator, type To,
 } from 'react-router-dom'
 import { AlertTriangle, Loader2 } from 'lucide-react'
-import { registerPopout, forwardToMain } from '../utils/appPopout'
+import { buildPopoutUrl, registerPopout, forwardToMain } from '../utils/appPopout'
 import { appRouteOf, routerParamForm } from '../utils/appPopoutRoute'
 import { withBase } from '../lib/basePath'
 import { chatDeepLinkSlot, claimChatLaunch } from '../utils/navIntent'
 import { consumeChatHandoff, installHardExit } from '../utils/errorReport'
-import { CorePopoutPage, corePopoutPage, hasPopoutPage } from './corePopoutPages'
+import { CorePopoutPage, corePopoutPage, hasPopoutPage, popoutPageCheck } from './corePopoutPages'
 import { appNavTarget } from '../appNav'
 import { useInstalledApps } from '../hooks/panelTabRegistry'
 import { useAppStore, type AppStore } from '../store'
@@ -20,6 +20,8 @@ import { Btn } from '../components/ui'
 import BuiltinAppRoute from '../apps/BuiltinAppRoute'
 import AppPage from './AppPage'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The session an app in this window activated and no exit has carried yet.
@@ -37,14 +39,15 @@ let uncarriedSlotSwitch: string | null = null
 
 /** Test-only: forget a recorded switch between cases. */
 export function __resetForTests(): void { uncarriedSlotSwitch = null }
+registerModuleStateReset(__resetForTests)
 
 /**
  * Forwards one exit — an app-space `pathname` plus `search` — to the main
  * dashboard as a single intent: path and query, the chat slot it names, and
  * the four things an app's chat exit stages in THIS window before it
  * navigates, each of which a chat page here would have read and the main
- * window's cannot: the `pendingInput` a page puts in the store (Dev Fleet,
- * File Explorer), the session an app activated and then left for
+ * window's cannot: the `pendingInput` a page puts in the store (Dev Fleet),
+ * the session an app activated and then left for
  * (`uncarriedSlotSwitch`), the error prompts staged in this window's
  * sessionStorage, and the App SDK's `openChat` intent on
  * `window.__mc_chat_launch`. The main window re-stages each and performs the
@@ -113,8 +116,16 @@ export function appSpacePath(pathname: string, basename: string): string {
  * router's own href. `encodeLocation` passes through: the router calls it only
  * to percent-encode a pathname for route matching and active-link checks,
  * where the value must stay in this router's space.
+ *
+ * `hasPage` is the frame's own judge of which routes are apps, so a sub-path of
+ * an adopted former built-in's legacy route stays in this window as a compiled
+ * page's does.
  */
-function usePinnedNavigation(route: string, store: AppStore): ContextType<typeof UNSAFE_NavigationContext> {
+function usePinnedNavigation(
+  route: string,
+  hasPage: (route: string) => boolean,
+  store: AppStore,
+): ContextType<typeof UNSAFE_NavigationContext> {
   const navigation = useContext(UNSAFE_NavigationContext)
   return useMemo(() => {
     const real = navigation.navigator
@@ -123,7 +134,7 @@ function usePinnedNavigation(route: string, store: AppStore): ContextType<typeof
       const { pathname, search, hash } = typeof to === 'string' ? parsePath(to) : to
       if (pathname === undefined) return null
       const appPath = appSpacePath(pathname, navigation.basename)
-      return { appPath, search: search ?? '', hash: hash ?? '', exit: appRouteOf(appPath, hasPopoutPage) !== route }
+      return { appPath, search: search ?? '', hash: hash ?? '', exit: appRouteOf(appPath, hasPage) !== route }
     }
     const exits = (to: To): boolean => {
       const target = judge(to)
@@ -143,14 +154,15 @@ function usePinnedNavigation(route: string, store: AppStore): ContextType<typeof
       replace: (to, state, opts) => { if (!exits(to)) real.replace(to, state, opts) },
     }
     return { ...navigation, navigator }
-  }, [navigation, route, store])
+  }, [navigation, route, hasPage, store])
 }
 
 /**
  * The window shell for a popped-out app (`/popout/app/<route>/…`).
  *
- * Renders the app exactly as the main dashboard does — `BuiltinAppRoute` for a
- * builtin, `AppPage` (the ESM `AppHost`) for an installed app — inside the same
+ * Renders the app exactly as the main dashboard does: `BuiltinAppRoute` for a
+ * builtin and for an adopted former built-in at its legacy route, and `AppPage`
+ * (the ESM `AppHost`) for an installed app. It renders inside the same
  * `<main>` scroll container the shell gives every page, so the app's own layout
  * is unchanged. A separate JS context with its own store and socket, so it
  * stays live on its own; the gateway is the source of truth. On top it
@@ -174,7 +186,6 @@ export default function AppPopoutFrame({ route }: {
 }) {
   const { builtinApp, name } = useParams<{ builtinApp?: string; name?: string }>()
   const store = useAppStore()
-  const pinnedNavigation = usePinnedNavigation(route, store)
   // The page the CURRENT location resolves to, in the same terms as `route`.
   // Under the two arms App.tsx registers for this frame (`/apps/:name`,
   // `/:builtinApp/*`), one of the two params is always set.
@@ -185,6 +196,10 @@ export default function AppPopoutFrame({ route }: {
   // screen keeps its judgement and its state. Only a list that never loaded
   // has nothing to judge from.
   const { apps, isPending: appsPending, isLoadingError: appsError, error: appsLoadError, refetch: refetchApps } = useInstalledApps()
+  // Which routes are apps: the registry and the core pages, plus the legacy
+  // route the list names for an adopted former built-in.
+  const hasPage = useMemo(() => popoutPageCheck(apps), [apps])
+  const pinnedNavigation = usePinnedNavigation(route, hasPage, store)
   // `/apps/<name>` is the AppHost arm. `AppPage` redirects one kind of app off
   // it: a native builtin (one with no UI bundle), whose surface is at its own
   // page route. Here that redirect would be an exit: handed to main, with
@@ -200,11 +215,17 @@ export default function AppPopoutFrame({ route }: {
   const nativeBuiltin = listed?.origin === 'builtin' && !listed.manifest?.ui?.entry
     && !!listed.manifest?.ui?.pages?.[0]?.route
   const misrouted = onAppsArm && !appsPending && !appsError && (!listed || nativeBuiltin)
+  // A route no compiled page or core page answers may still be an adopted
+  // former built-in's legacy route, which only the list names. The list judges
+  // it as it judges the `/apps/` arm: nothing mounts until it has answered, and
+  // a list that never loaded gets the Retry notice rather than a not-found.
+  const listJudged = onAppsArm || !hasPopoutPage(route)
   // A deep link can name anything; only a route the main dashboard would render
-  // as an app is one. Checked against the registry here rather than left to
-  // `BuiltinAppRoute`, whose answer for an unknown path is a redirect to /chat —
-  // an exit this window would forward to main, leaving an empty window here.
-  const valid = appRouteOf(route, hasPopoutPage) === route && !misrouted
+  // as an app is one. Checked here (the registry, the core pages and the list's
+  // adopted legacy routes) rather than left to `BuiltinAppRoute`, whose answer
+  // for an unknown path is a redirect to /chat: an exit this window would
+  // forward to main, leaving an empty window here.
+  const valid = appRouteOf(route, hasPage) === route && !misrouted
   const label = useMemo(() => {
     for (const app of apps) {
       const target = appNavTarget(app)
@@ -213,8 +234,10 @@ export default function AppPopoutFrame({ route }: {
     return ''
   }, [apps, route])
 
-  // Announce presence for `route` and wire the heartbeat/control responder.
-  useEffect(() => registerPopout(route), [route])
+  // Announce presence for `route` and wire the heartbeat/control responder. A
+  // link the main window sends here (a `linkOpen` page entry) loads this window
+  // at that path, so the app's page mounts with it.
+  useEffect(() => registerPopout(route, path => window.location.assign(buildPopoutUrl(route, path))), [route])
 
   // Remember the session the app activates for the exit that follows it (see
   // `uncarriedSlotSwitch`). An explicit switch is identified by its request id,
@@ -237,6 +260,10 @@ export default function AppPopoutFrame({ route }: {
 
   // Reflect the app in the window/taskbar title so multiple pop-outs are
   // distinguishable at the OS level. A core page has no app record to name it.
+  // The language switch is subscribed to: a store-driven re-render that lands
+  // before the repaint would otherwise bail out, keeping the new label but
+  // dropping the effect that titles the window.
+  useLanguageGeneration()
   const corePage = corePopoutPage(route)
   const shownLabel = (corePage ? i18nT(corePage.labelKey) : label) || i18nT('pages.appPopoutFrame.app')
   useEffect(() => {
@@ -261,10 +288,11 @@ export default function AppPopoutFrame({ route }: {
           page lays out as it does in the main window. */}
       <main className="flex flex-col min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
         <UNSAFE_NavigationContext.Provider value={pinnedNavigation}>
-          {onAppsArm && appsPending && !appsError ? (
-            // No `AppPage` until the list has answered: mounting it first would
-            // let its redirect race the judgement above. Meanwhile, the same
-            // loading line `AppPage` shows, so the window is not blank.
+          {listJudged && appsPending && !appsError ? (
+            // Nothing mounts until the list has answered: an `AppPage` mounted
+            // first would let its redirect race the judgement above, and a
+            // legacy route is not known to be an app before then. Meanwhile, the
+            // same loading line `AppPage` shows, so the window is not blank.
             <div
               data-testid="app-popout-list-loading"
               role="status"
@@ -273,7 +301,7 @@ export default function AppPopoutFrame({ route }: {
               <Loader2 size={16} className="animate-spin mr-2" aria-hidden="true" />
               {i18nT('pages.appPage.loading_app')}
             </div>
-          ) : onAppsArm && appsError ? (
+          ) : listJudged && appsError ? (
             // Retry here and Return in the title bar, like `AppPage`'s own
             // failed-load shell, so the window is not a dead end.
             <div className="flex-1 p-4 flex flex-col gap-3">

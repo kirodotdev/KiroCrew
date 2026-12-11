@@ -20,8 +20,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from test_acp_seed_provenance import (  # noqa: F401 -- autouse fixture
+from test_acp_seed_provenance import (  # noqa: F401 -- autouse fixtures
     _OWNER,
+    _empty_claude_settings_tiers,
     isolated_records,
 )
 

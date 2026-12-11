@@ -84,6 +84,7 @@ from __future__ import annotations
 import contextlib
 import html
 import locale
+import logging
 import os
 import subprocess
 import sys
@@ -117,6 +118,8 @@ from kiro_crew.pod.config import (
 )
 from kiro_crew.pod.unit import _kirocrew_argv as _shared_kirocrew_argv
 from kiro_crew.sandbox import apply_windows_resource_ceiling
+
+logger = logging.getLogger(__name__)
 
 # Task Scheduler folder every pod task lives in. One folder per pod plane, so a
 # hermetic test plane (KIROCREW_POD_UNIT_PREFIX) cannot collide with a
@@ -273,7 +276,15 @@ def require_backend() -> None:
             "Pods are per-user scheduled tasks and never elevate; a policy that "
             "forbids user task creation has no non-admin workaround."
         )
-    _schtasks_raw(exe, "/Delete", "/TN", probe, "/F")
+    deleted = _schtasks_raw(exe, "/Delete", "/TN", probe, "/F")
+    if deleted.returncode != 0:
+        # The create already proved the gate; only the throwaway task stays behind.
+        logger.warning(
+            "Task Scheduler refused to delete the probe task %s (schtasks /Delete rc=%s): %s",
+            probe,
+            deleted.returncode,
+            (deleted.stderr or deleted.stdout or "").strip(),
+        )
     _PROBE_OK = True
 
 
@@ -287,11 +298,6 @@ def task_name(cfg: PodConfig, name: str) -> str:
     what makes it legal to splice into a task path.
     """
     return rf"{TASK_FOLDER_ROOT}\{cfg.unit_prefix}\{name}"
-
-
-def task_folder(cfg: PodConfig) -> str:
-    """The plane's own task folder — every pod task is a direct child."""
-    return rf"{TASK_FOLDER_ROOT}\{cfg.unit_prefix}"
 
 
 def _plane_file(cfg: PodConfig, name: str, suffix: str) -> Path:
@@ -656,6 +662,17 @@ def _read_pid_record(cfg: PodConfig, name: str) -> tuple[int, str] | None:
     return pid, (raw[1].strip() if len(raw) > 1 else "")
 
 
+def pid_record_present(cfg: PodConfig, name: str) -> bool:
+    """Whether pod *name* has a pid record file, whether or not it reads.
+
+    :func:`supervised_pid` reads a record it cannot open, an empty one and a stale
+    one alike as "no process", and must. :func:`start` refuses while any record
+    exists, so ``pod up`` asks this before it chooses a port: a running pod whose
+    record another program holds without read sharing keeps the port it serves.
+    """
+    return _evidence_present(pid_record_path(cfg, name))
+
+
 def supervised_pid(cfg: PodConfig, name: str) -> int | None:
     """Pod *name*'s live gateway pid, PROVEN to still be that process, or ``None``.
 
@@ -979,7 +996,7 @@ def stop(
         handoff_marker_path(cfg, name).unlink(missing_ok=True)
         pid_record_path(cfg, name).unlink(missing_ok=True)
         return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, WindowsTaskError) as exc:
         return subprocess.CompletedProcess(
             args=[],
             returncode=1,

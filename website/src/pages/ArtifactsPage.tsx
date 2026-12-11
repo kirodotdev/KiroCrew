@@ -1,4 +1,4 @@
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -69,7 +69,7 @@ export { VIRTUALIZE_AT } from './ArtifactsPageGallery'
  * clipped on the first paint, and a ResizeObserver keeps the number honest when
  * the toolbar rewraps (a rotation, a longer tag name, a locale change).
  */
-function CollapsibleChrome({ collapsed, children }: { collapsed: boolean; children: React.ReactNode }) {
+function CollapsibleChrome({ collapsed, outsetX = false, children }: { collapsed: boolean; outsetX?: boolean; children: React.ReactNode }) {
   const inner = useRef<HTMLDivElement | null>(null)
   const shell = useRef<HTMLDivElement | null>(null)
   const [natural, setNatural] = useState<number | null>(null)
@@ -96,13 +96,17 @@ function CollapsibleChrome({ collapsed, children }: { collapsed: boolean; childr
     <div
       ref={shell}
       {...{ [CHROME_ATTR]: '' }}
-      className="overflow-hidden transition-[height,opacity] ease-out motion-reduce:transition-none"
+      className="overflow-hidden transition-[height,opacity,margin] ease-out motion-reduce:transition-none"
       // Duration comes from the hook's constant, not a Tailwind `duration-*`
       // class: the settle window that stops the collapse from re-triggering is
       // derived from the same number, and a hardcoded class here would let the
       // two drift apart silently.
       style={{
         height: collapsed ? 0 : (natural ?? undefined),
+        // 4px of clip room so a focused control's outline is not cut off. The
+        // inline outset is opt-in: only a parent with a side gutter can absorb it
+        // without gaining a sideways scroll.
+        margin: outsetX ? (collapsed ? '0 -4px' : '-4px') : (collapsed ? '0' : '-4px 0'),
         opacity: collapsed ? 0 : 1,
         transitionDuration: `${COLLAPSE_MS}ms`,
       }}
@@ -113,7 +117,7 @@ function CollapsibleChrome({ collapsed, children }: { collapsed: boolean; childr
         * `offsetHeight` — the measured height then comes out 12px short, the
         * shell clips exactly that margin, and the gap between the chrome and
         * the section below it disappears. */}
-      <div ref={inner} className="flow-root">{children}</div>
+      <div ref={inner} className={`flow-root ${outsetX ? 'p-1' : 'py-1'}`}>{children}</div>
     </div>
   )
 }
@@ -135,10 +139,10 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // Default to "All" artifacts, but remember the last visit's choice: if the
   // user last selected "Starred", start there again.
   const [pinnedOnly, setPinnedOnly] = useState(
-    () => localStorage.getItem('mc-artifacts-pinned-only') === '1',
+    () => safeGetItem('mc-artifacts-pinned-only') === '1',
   )
   const [view, setView] = useState<'grid' | 'table'>(
-    () => (localStorage.getItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
+    () => (safeGetItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
   )
   // Table column sort persists beside the view choice; null renders the
   // server's order, and stale storage safely falls back to that default.
@@ -214,7 +218,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // collapsed by default, expanded ids persisted per browser.
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem('mc-artifact-folders-expanded') || '[]')
+      const raw = JSON.parse(safeGetItem('mc-artifact-folders-expanded') || '[]')
       return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
     } catch { return new Set() }
   })
@@ -278,6 +282,19 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       )
     },
     onSettled: invalidateFolders,
+  })
+  // A mutation like the create and rename above, so a refused delete reaches
+  // the page banner (mutErr).
+  const deleteFolderMut = useMutation({
+    mutationFn: ({ folder, deleteContents }: { folder: ArtifactFolder; deleteContents: boolean }) =>
+      api.deleteArtifactFolder(folder.id, deleteContents),
+    onSettled: (_data, _err, { folder }) => {
+      // If we were inside the deleted subtree, pop back to its parent.
+      if (scopeFolderId && isDescendantFolder(folders, folder.id, scopeFolderId)) {
+        openFolder(folder.parent_id || '')
+      }
+      invalidateFolders()
+    },
   })
   const [deletingFolder, setDeletingFolder] = useState<ArtifactFolder | null>(null)
   const moveArtifact = useMoveArtifactToFolder()
@@ -346,12 +363,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       // has nothing at stake — delete it immediately, no choice dialog.
       const stats = folderSubtreeStats(folders, f.id)
       if (stats.artifactCount === 0 && stats.subfolderCount === 0) {
-        api.deleteArtifactFolder(f.id, false).finally(() => {
-          if (scopeFolderId && isDescendantFolder(folders, f.id, scopeFolderId)) {
-            openFolder(f.parent_id || '')
-          }
-          invalidateFolders()
-        })
+        deleteFolderMut.mutate({ folder: f, deleteContents: false })
         return
       }
       setDeletingFolder(f)
@@ -369,7 +381,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       }
     },
     onRenameCancel: () => setRenamingFolderId(null),
-  }), [openFolder, updateFolderMut, folders, renamingFolderId, scheduleIconRefetch, scopeFolderId, invalidateFolders, setRenamingFolderId])
+  }), [openFolder, updateFolderMut, deleteFolderMut, folders, renamingFolderId, scheduleIconRefetch, setRenamingFolderId])
   // The side list's copy: a rename it opens shows its own editor only, and a
   // rename opened in the main column shows none here.
   const navFolderActions = useMemo<FolderActions>(() => ({
@@ -385,19 +397,22 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   const confirmDeleteFolder = useCallback(async (deleteContents: boolean) => {
     if (!deletingFolder) return
     try {
-      await api.deleteArtifactFolder(deletingFolder.id, deleteContents)
+      await deleteFolderMut.mutateAsync({ folder: deletingFolder, deleteContents })
+    } catch {
+      // The refusal is held in deleteFolderMut.error and shown on the page banner.
     } finally {
       setDeletingFolder(null)
-      // If we were inside the deleted subtree, pop back to its parent.
-      if (scopeFolderId && isDescendantFolder(folders, deletingFolder.id, scopeFolderId)) {
-        openFolder(deletingFolder.parent_id || '')
-      }
-      invalidateFolders()
     }
-  }, [deletingFolder, folders, scopeFolderId, openFolder, invalidateFolders])
+  }, [deletingFolder, deleteFolderMut])
 
+  // With no server-side filter the list is the same unfiltered read the tag
+  // options below make, so it takes their cache entry: one request per open
+  // or refetch answers both.
+  const listFiltered = !!(tagFilter || kindFilter || chatScopeActive)
   const { data, isLoading, error, refetch } = useQuery<{ artifacts: Artifact[]; output_cap?: number }>({
-    queryKey: ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }],
+    queryKey: listFiltered
+      ? ['artifacts', { tag: tagFilter, kind: kindFilter, touchedBy: touchedByScope, chatFolder: chatFolderScope }]
+      : ['artifacts', 'all-tags'],
     queryFn: () =>
       api.artifacts({
         tag: tagFilter || undefined,
@@ -687,7 +702,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
 
   const deleteMut = useMutation({
     mutationFn: (slug: string) => api.deleteArtifact(slug),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['artifacts'] }),
+    // The folder cards' counts come from the folder list, so a removal
+    // re-reads it along with the artifact list.
+    onSuccess: invalidateFolders,
   })
 
   const pinMut = useMutation({
@@ -819,9 +836,9 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
 
   const errMessage = error ? (error instanceof Error ? error.message : String(error)) : null
   const asMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
-  // pinMut, createFolderMut and updateFolderMut report here too: the star and
-  // the folder controls live inside rows the library components own, so the
-  // page banner is the one surface every one of them can reach.
+  // pinMut and the folder mutations report here too: the star and the folder
+  // controls live inside rows the library components own, so the page banner
+  // is the one surface every one of them can reach.
   const mutErr = deleteMut.error
     ? asMessage(deleteMut.error)
     : addArtifactMut.error
@@ -838,10 +855,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               ? asMessage(createFolderMut.error)
               : updateFolderMut.error
                 ? asMessage(updateFolderMut.error)
-                : null
+                : deleteFolderMut.error
+                  ? asMessage(deleteFolderMut.error)
+                  : null
   const resetMutErrors = () => {
     deleteMut.reset(); addArtifactMut.reset(); newArtifactMut.reset(); newCanvasMut.reset(); materializeMut.reset()
-    pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset()
+    pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset(); deleteFolderMut.reset()
     setAddError(null)
   }
   // The inline folder-name inputs (new folder, rename) are the only unsaved
@@ -890,10 +909,12 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
       value={view}
       onChange={(v) => { setView(v); safeSetItem('mc-artifacts-view', v) }}
       layoutId="artifact-view"
-      // This control sits in a content-hugging group, so its own
-      // measurement always reads "plenty of room". Even on its own line
-      // the two labelled segments do not fit beside the create actions
-      // at 320px, and they are the widest thing in the row.
+      // This control sits in a content-hugging group, so measuring that
+      // group only measures the control itself and the collapse never
+      // settles. Even on its own line the two labelled segments do not fit
+      // beside the create actions at 320px, and they are the widest thing
+      // in the row.
+      collapse={false}
       compact={isMobile}
     />
   )
@@ -1025,7 +1046,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
             <div className="flex-1 min-w-0 text-sm text-ok break-words">
               {i18nT('pages.artifactsPage.saved_to_library_notice', { name: savedNotice.name })}
             </div>
-            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setSavedNotice(null)} className="text-ok/60 hover:text-ok shrink-0"><X className="lucide-inline" /></Btn>
+            {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setSavedNotice(null)} className="text-ok/60 hover:text-ok shrink-0 border-border-strong bg-bg-elevated"><X className="lucide-inline" /></Btn>
           </div>
         )}
         {collisionNotice && (
@@ -1048,7 +1070,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
                 </Btn>
               </div>
             </div>
-            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setCollisionNotice(null)} className="text-warn/60 hover:text-warn shrink-0"><X className="lucide-inline" /></Btn>
+            <Btn aria-label={i18nT('app.dismiss')} onClick={() => setCollisionNotice(null)} className="text-warn/60 hover:text-warn shrink-0 border-border-strong bg-bg-elevated"><X className="lucide-inline" /></Btn>
           </div>
         )}
 
@@ -1056,7 +1078,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           * the filters are the other 180px of the 317px of pinned chrome; the
           * breadcrumb and folder cards below stay put because they are content,
           * not chrome. */}
-        <CollapsibleChrome collapsed={chromeCollapsed}>
+        <CollapsibleChrome collapsed={chromeCollapsed} outsetX>
         {/* `flex-wrap` moves the ACTION GROUP to its own line when the title
           * cannot share one with it — it does not let the button row itself
           * wrap, which is what would cost the row its ranking. Without it the
@@ -1294,7 +1316,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               * above it. */}
             <div
               {...(galleryOwnsScroll ? { [CHROME_ATTR]: '' } : {})}
-              className={galleryOwnsScroll ? 'shrink-0 max-h-[45%] overflow-y-auto' : ''}
+              className={galleryOwnsScroll ? 'shrink-0 max-h-[45%] overflow-y-auto px-1' : ''}
             >
             {view === 'grid' && !filtersActive && scopeFolderId && (
               <FolderBreadcrumbBar folders={folders} currentFolderId={scopeFolderId} onNavigate={openFolder} />
@@ -1358,7 +1380,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
               * views fold the docs into their own rows instead. Skipped while
               * folder-scoped (docs are unfiled) and in the Starred view. */}
             {view === 'grid' && !hideSessionDocs && ((filtersActive && !sideNavFolder) || !scopeFolderId) && (
-              <CollapsibleChrome collapsed={chromeCollapsed}>
+              <CollapsibleChrome collapsed={chromeCollapsed} outsetX>
                 <SessionDocsGallery
                   docs={sessionDocs}
                   pending={sessionDocsQ.isPending}

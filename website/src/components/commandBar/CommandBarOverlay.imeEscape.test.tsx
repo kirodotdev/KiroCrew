@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import CommandBarOverlay from './CommandBarOverlay'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * IME guard on the dialog's Escape branch (#5481). The overlay is one of the two
@@ -65,7 +66,7 @@ const rowByText = (text: string) =>
 
 /** Enter the sessions scope the same way the row tests do. */
 async function enterScope() {
-  fireEvent.mouseDown(rowByText('Search Sessions'))
+  pressMouse(rowByText('Search Sessions'))
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Back to all commands' })).toBeTruthy(),
   )

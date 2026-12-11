@@ -1,0 +1,145 @@
+{{- if .Values.seccompProfile.install }}
+{{- $ns := include "kiro-crew.installerNamespace" . }}
+{{- $dir := include "kiro-crew.seccompNodeDir" . }}
+{{- $file := include "kiro-crew.seccompFileName" . }}
+{{- $profile := .Files.Get "files/kiro-crew-sandbox.json" }}
+{{- $sched := .Values.seccompProfile.installer }}
+# PRIVILEGED quick-start installer for the Crew's seccomp profile. Its own
+# namespace allows privileged pods, because writing to a node path needs a
+# hostPath volume and root. The DaemonSet mounts only the node directory
+# {{ $dir }}, writes {{ $file }} there, then sleeps.
+# Uninstalling the release removes the DaemonSet and leaves the file.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    {{- include "kiro-crew.baseLabels" . | nindent 4 }}
+    app.kubernetes.io/component: seccomp-installer
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/warn: privileged
+    pod-security.kubernetes.io/audit: privileged
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kiro-crew.name" . }}-seccomp-profile
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kiro-crew.baseLabels" . | nindent 4 }}
+    app.kubernetes.io/component: seccomp-installer
+# binaryData keeps the file byte-identical to files/kiro-crew-sandbox.json.
+binaryData:
+  {{ $file }}: {{ $profile | b64enc }}
+---
+# The installer needs no network: deny all traffic in its namespace (enforced
+# only where the cluster enforces NetworkPolicy).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kiro-crew.baseLabels" . | nindent 4 }}
+    app.kubernetes.io/component: seccomp-installer
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "kiro-crew.name" . }}-seccomp-installer
+  namespace: {{ $ns }}
+  labels:
+    {{- include "kiro-crew.baseLabels" . | nindent 4 }}
+    app.kubernetes.io/component: seccomp-installer
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kiro-crew
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: seccomp-installer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kiro-crew
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: seccomp-installer
+      annotations:
+        checksum/seccomp-profile: {{ $profile | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      terminationGracePeriodSeconds: 5
+      # Root, because the kubelet creates the hostPath directory owned by
+      # root, mode 0755: root writes it as its owner, with no capabilities.
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        runAsNonRoot: false
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with ($sched.nodeSelector | default .Values.nodeSelector) }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with ($sched.tolerations | default .Values.tolerations) }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with ($sched.affinity | default .Values.affinity) }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: install
+          image: {{ include "kiro-crew.installerImage" . }}
+          imagePullPolicy: {{ $sched.image.pullPolicy }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 022
+              tmp=/node-profiles/.{{ $file }}.{{ $ns }}.tmp
+              cp /profile/{{ $file }} "$tmp"
+              echo "{{ $profile | sha256sum }}  $tmp" | sha256sum -c -
+              chmod 0644 "$tmp"
+              mv -f "$tmp" /node-profiles/{{ $file }}
+              echo "installed {{ $dir }}/{{ $file }} on $NODE_NAME, sha256 {{ $profile | sha256sum }}"
+              trap 'exit 0' TERM INT
+              while :; do sleep 3600 & wait $!; done
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $sched.resources | nindent 12 }}
+          volumeMounts:
+            - name: node-profiles
+              mountPath: /node-profiles
+            - name: profile
+              mountPath: /profile
+              readOnly: true
+      volumes:
+        # Only the Crew's profile directory, not the kubelet's seccomp root.
+        - name: node-profiles
+          hostPath:
+            path: {{ $dir }}
+            type: DirectoryOrCreate
+        - name: profile
+          configMap:
+            name: {{ include "kiro-crew.name" . }}-seccomp-profile
+            defaultMode: 0444
+{{- end }}

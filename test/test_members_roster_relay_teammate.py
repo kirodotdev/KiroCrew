@@ -286,7 +286,9 @@ async def test_a_relay_teammates_export_carries_what_the_owners_does(tmp_path) -
     body = {"member": MADE, "preview": True, "rules": True, "crons": True}
     path = f"/api/members/{_slug(MADE)}/export"
     app = _create_app(tmp_path)
-    app["state"].crons = SimpleNamespace(list_jobs_async=_no_jobs)
+    app["state"].crons = SimpleNamespace(
+        list_jobs_async=_no_jobs, raise_if_store_unreadable=lambda: None
+    )
     with (
         patch.object(members_mod, "read_member_rules", return_value="OWNER RULE"),
         patch.object(export_mod, "plan_export", side_effect=_plan),
@@ -354,6 +356,7 @@ async def test_a_relay_teammate_is_admitted_regardless_of_bot_approval_mode(
         ("GET", "/api/members/{slug}/projections?member={name}", "members.projections.read"),
         ("GET", "/api/members/{slug}/activity?member={name}", "members.activity.read"),
         ("GET", "/api/members/{slug}/goals?member={name}", "members.goals.read"),
+        ("GET", "/api/members/{slug}/usage?member={name}", "members.goals.usage"),
         ("GET", "/api/agents/{name}/avatar", "agent.avatar_get"),
     ],
 )
@@ -363,7 +366,7 @@ async def test_a_relay_teammate_is_admitted_to_each_bot_route_and_audited(
     # Past the gate, each route answers what it answers the owner (no greeting owed,
     # no thread to clear, no picture), never the owner gate's 403.
     from kiro_crew.dashboard import handlers
-    from kiro_crew.dashboard.handlers import member_goals
+    from kiro_crew.dashboard.handlers import member_goals, member_usage
 
     records: list[dict] = []
     monkeypatch.setattr(
@@ -374,6 +377,7 @@ async def test_a_relay_teammate_is_admitted_to_each_bot_route_and_audited(
     app.router.add_get("/api/members/{slug}/projections", m.api_member_projections)
     app.router.add_get("/api/members/{slug}/activity", m.api_member_activity)
     app.router.add_get("/api/members/{slug}/goals", member_goals.api_member_goals_get)
+    app.router.add_get("/api/members/{slug}/usage", member_usage.api_member_usage)
     app.router.add_get("/api/agents/{name}/avatar", handlers.api_kirocrew_agent_avatar_get)
     async with TestClient(TestServer(app)) as client:
         resp = await client.request(

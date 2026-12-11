@@ -17,14 +17,13 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.constants import strip_control_comments
 from kiro_crew.discord.renderer_text import (
-    _STEER_MARKER_RE,
-    _STEER_SUMMARY_RE,
     _extract_options,
     _neutralize_md,
     _strip_steering,
     _transform_buries_refs,
 )
 from kiro_crew.messaging.status_reactions import PHASE_THINKING
+from kiro_crew.messaging.steer_ack import find_steering_acks
 from kiro_crew.messaging.tables import TABLE_POLICY_CARDS
 
 if TYPE_CHECKING:
@@ -149,16 +148,17 @@ async def _rotate_at_markers(self: DiscordRenderer) -> None:
     while True:
         self._materialize_chip()
         raw = "".join(self._buf)
-        marker = _STEER_MARKER_RE.search(raw)
-        if marker is None:
+        # Balanced frames only: a rotation is for good, and an earlier "]" may
+        # close a link whose frame is still arriving.
+        acks = find_steering_acks(raw, unbalanced=False)
+        if not acks:
             return
-        self._buf = [raw[: marker.start()]]
+        marker = acks[0]
+        self._buf = [raw[: marker.start]]
         self._delivery_text = None
-        summary_match = _STEER_SUMMARY_RE.match(raw, marker.start())
         # Raw: ``on_steer_consumed`` neutralizes it, and the escape is not idempotent.
-        summary = summary_match.group(1) if summary_match else ""
-        await self.on_steer_consumed(summary)
-        self._buf = [raw[marker.end() :]]
+        await self.on_steer_consumed(marker.summary.lstrip())
+        self._buf = [raw[marker.end :]]
         self._delivery_text = None
 
 
@@ -170,6 +170,8 @@ def _open_new_message(self: DiscordRenderer) -> None:
     # reader last saw (``_sent_tail``); capture it there, not here, so this
     # stays empty until the bubble actually exists.
     self._bubble_above = ""
+    # The new bubble posts below everything.
+    self._message_below = False
 
 
 def _segment_text(self: DiscordRenderer) -> str:
@@ -187,7 +189,9 @@ def _segment_text(self: DiscordRenderer) -> str:
 def note_steer(self: DiscordRenderer, text: str) -> None:
     """Record the user's own mid-turn steer text (their typed words, NOT
     the redacted backend echo); rendered as an inline "↪️ steered" chip.
-    Capped to avoid unbounded growth on a pathological steer burst."""
+    Capped to avoid unbounded growth on a pathological steer burst.
+    Their message now sits below any open live bubble, whether or not the text is kept."""
+    self._message_below = self._message_below or self._stream_mid is not None
     t = (text or "").strip()
     if t and len(self._steer_texts) < 50:
         self._steer_texts.append(t)

@@ -22,8 +22,7 @@ import type { CoordinatorApprovalTarget, SubagentActivity } from '../../types'
 import { i18nT } from '../../i18n/t'
 import { fmtTime } from '../../i18n/format'
 import { crewRootOf } from '../../lib/crewMode'
-import { useSharedCrewViewer, useTeamAttribution } from '../../hooks/sharedCrew/useSharedCrew'
-import { isUnknownPrincipal } from '../../api/sharedCrewUi'
+import { useTeamAttribution, useViewerIds } from '../../hooks/sharedCrew/useSharedCrew'
 import { useResolvedElsewhere } from './useResolvedElsewhere'
 import { useRaisedBy } from '../../pages/chat/shared-crew/useRaisedBy'
 import { REJECT_APPROVAL_EVENT } from '../../pages/chat/composerFocus'
@@ -100,8 +99,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // A lost race names who answered only in a Crew with other people in it;
   // alone, it still says the request was already settled.
   const teamAttribution = useTeamAttribution()
-  const viewer = useSharedCrewViewer(teamAttribution).data
-  const viewerId = viewer && !isUnknownPrincipal(viewer) ? viewer.id : ''
+  const viewerIds = useViewerIds(teamAttribution)
   // Not over a Crew Mode conductor's worker approval card: it sits above the
   // composer, and the callout would cover its Approve / Reject.
   const crewCardShown = useAppSelector(s => !!slotId && s.dashboard.slots.some(r => crewRootOf(r) === slotId && r.pending_approval))
@@ -136,7 +134,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   const approvalId = approvalMeta?.approval_id as string | undefined
   const askId = useAppSelector(s => (slotId ? pendingQuestionFor(s.chat.pendingQuestions, slotId)?.ask_id : undefined))
   const resolvedLine = useRef('')
-  const markSettled = useResolvedElsewhere(slotId, teamAttribution, viewerId, [approvalId, askId].filter((id): id is string => !!id), (line, decision) => {
+  const markSettled = useResolvedElsewhere(slotId, teamAttribution, viewerIds,[approvalId, askId].filter((id): id is string => !!id), (line, decision) => {
     resolvedLine.current = line
     setApprovalNoticeKind(settledNoticeKind(decision))
     setApprovalNotice(line)
@@ -290,7 +288,10 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     return () => clearTimeout(t)
   }, [approvalToolCallId])
 
-  const showGhost = !!pendingApproval && !pillVisible && ghostSettled
+  // A first-use AWS card's text is the server's own (the account and role the
+  // request resolved to), which no tool row shows: it is never folded away, so
+  // the choices are not offered without it.
+  const showGhost = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || (!pillVisible && ghostSettled))
 
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
   // backend hiccup from leaving a permanent banner over the composer.
@@ -372,7 +373,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
         settle(decisionVerdict(settled))
         setApprovalNoticeKind(settledNoticeKind(settled))
         markSettled(settled)
-        resolvedLine.current = teamAttribution ? resolvedByLine(settled, viewerId) : settledElsewhereLine(settled)
+        resolvedLine.current = teamAttribution ? resolvedByLine(settled, viewerIds) : settledElsewhereLine(settled)
         setApprovalNotice(resolvedLine.current)
         return
       }
@@ -442,7 +443,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     } else {
       api.decideApproval(approvalTarget, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
-  }, [approvalId, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, dispatch, teamAttribution, viewerId, markSettled, qc])
+  }, [approvalId, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, dispatch, teamAttribution, viewerIds, markSettled, qc])
 
   // The reject-approval chord reaches this pane's bar as an event on its action
   // row (`rejectPendingApproval`). State, not a ref: the row mounts with the

@@ -220,6 +220,31 @@ def test_unparseable_config_keeps_the_fence_on(
     assert is_sensitive_write_path(_under(home, _RULE_FILES[0])) is True
 
 
+_FENCE_ON = '{"mcp": {"protect_kiro_permission_rules": true}}'
+
+
+@pytest.mark.parametrize(
+    ("base", "overlay"),
+    [(_FENCE_ON, '{"mcp": null}'), (_FENCE_ON, '{"mcp": []}'), ('{"mcp": []}', None)],
+    ids=["null-overlay-section", "list-overlay-section", "list-base-section"],
+)
+def test_an_mcp_section_that_is_not_an_object_keeps_the_fence_on(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    base: str,
+    overlay: str | None,
+) -> None:
+    from kiro_crew.dashboard.handlers.safety_switches import _read_state
+
+    _write_standalone_config(tmp_path, monkeypatch, base)
+    if overlay is not None:
+        (tmp_path / "crew" / "config.local.json").write_text(overlay, encoding="utf-8")
+
+    assert _permission_rule_rows() == list(_KIRO_PERMISSION_RULE_LEAVES)
+    assert _read_state()["degraded"] is True
+
+
 def test_readable_config_without_the_setting_keeps_the_fence_off(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

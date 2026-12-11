@@ -202,6 +202,7 @@ export function ChatPaneModelMenu({ slotKey, paneSlot, models, actions, navigate
           {!effortSupported && effortAutoNote && <EffortOffOnAutoNote />}
           {typeof selectionCapabilitiesQ.data?.ultracode === 'boolean' && <SessionSwitchToggle key={`ultracode:${slotKey}`} slot={slotKey} option="ultracode" enabled={selectionCapabilitiesQ.data.ultracode} />}
           {typeof selectionCapabilitiesQ.data?.fast === 'boolean' && <SessionSwitchToggle key={`fast:${slotKey}`} slot={slotKey} option="fast" enabled={selectionCapabilitiesQ.data.fast} unavailable={selectionCapabilitiesQ.data.fast_unavailable} />}
+          {typeof selectionCapabilitiesQ.data?.auto_mode === 'boolean' && <SessionSwitchToggle key={`auto_mode:${slotKey}`} slot={slotKey} option="auto_mode" enabled={selectionCapabilitiesQ.data.auto_mode} />}
          </div>
         </div>
       }</OverlayPortal>}

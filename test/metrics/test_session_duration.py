@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from pid_lifecycle_helpers import reaped_pid
 
 from kiro_crew.metrics import sessions as sess
 
@@ -880,11 +881,17 @@ class TestCrossProcessOwnership:
 
     def test_a_crumb_whose_owner_is_gone_is_still_claimed(self, home, rec):
         started = time.time() - 7200
-        _write_crumb(home, "dashboard:chat-1", started, owner_pid=424242)
+        gone = reaped_pid()
+        _write_crumb(home, "dashboard:chat-1", started, owner_pid=gone)
         TestCrashedBackfill()._transcript(home, "dashboard:chat-1", started + 3600)
-        with patch(
-            "kiro_crew.platform_compat.get_process_start_id",
-            side_effect=lambda pid: None if pid == 424242 else "self",
+        # Windows can hand a freed PID to a new process at once, so the probe is pinned
+        # for the reaped PID rather than trusted to still read it as gone.
+        with (
+            patch("kiro_crew.platform_compat.pid_exists", side_effect=lambda pid: pid != gone),
+            patch(
+                "kiro_crew.platform_compat.get_process_start_id",
+                side_effect=lambda pid: None if pid == gone else "self",
+            ),
         ):
             assert sess.backfill_crashed_sessions() == 1
         assert _duration_calls(rec)[0]["attrs"]["end_reason"] == "crashed"
@@ -1234,6 +1241,12 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "activation id -- not the session registry's dict[str, _SessionEntry], "
             "and it writes no crumb, so a removal there cannot leave one behind"
         ),
+        "agent_sdk.kas_step_identity": (
+            "a KAS workflow step's tool-call identity caches, an OrderedDict[str, "
+            "_Caches] keyed by step session id and bounded by an LRU -- not the "
+            "session registry, and it writes no crumb, so dropping a step's caches "
+            "cannot leave one behind"
+        ),
         "shared_crew.send_race": (
             "the send-race registry's OrderedDict[str, _Session] of per-session "
             "send revisions, bounded by an idle-only LRU -- not the session registry, "
@@ -1272,7 +1285,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             if "__pycache__" in path.parts:
                 continue
             rel_parts = path.relative_to(root).parts
-            # A container image's build context, under ``apps/builtins/<app>/crew/runtime/**``.
+            # A container image's build context, under ``crew_image/runtime/**``.
             # This walk hands each hit to ``importlib.import_module``, and that tree is the
             # one place under ``src/kiro_crew`` that must never be imported from here:
             # ``test_spawn_audit.py::test_container_image_assets_are_not_imported`` forbids
@@ -1284,11 +1297,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             # This does not weaken the discovered-not-listed property the docstring
             # defends. That property is about GATEWAY removal paths, and nothing in an
             # image that runs on Fargate participates in this process's session registry.
-            if (
-                rel_parts[:2] == ("apps", "builtins")
-                and "crew" in rel_parts
-                and "runtime" in rel_parts
-            ):
+            if rel_parts[:2] == ("crew_image", "runtime"):
                 continue
             try:
                 if "_sessions" not in path.read_text(encoding="utf-8"):
@@ -1387,7 +1396,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
         import kiro_crew
 
         root = Path(kiro_crew.__file__).resolve().parent
-        image_root = root / "apps" / "builtins" / "aws_control" / "crew" / "runtime"
+        image_root = root / "crew_image" / "runtime"
         matching = [
             p
             for p in image_root.rglob("*.py")
@@ -1397,7 +1406,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "no file under the image tree mentions the registry, so the skip in "
             "_owning_modules is vacuous -- remove it or re-point it"
         )
-        leaked = [m for m in self._owning_modules() if "crew.runtime" in m]
+        leaked = [m for m in self._owning_modules() if "crew_image.runtime" in m]
         assert not leaked, f"the image tree reached an import-based walk: {leaked}"
 
 

@@ -16,15 +16,17 @@ from typing import Callable, Collection
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.embeddings import PRIORITY_NORMAL
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.sel import sel
 
 from .chunker import CHUNK_TOKEN_SIZE, MAX_CHUNKS_PER_FILE
 from .dedup import dedup_document
+from .folder_extraction_backfill import backfill_for_scan, backfill_last, put_back, refused_read
 from .ingestion import FileTooLargeError, run_to_completion
 from .kiroignore import KIROIGNORE_FILENAME
 from .kiroignore import load as load_kiroignore
-from .readers import FileReader
+from .readers import FileReader, open_shared
 from .store import is_auto_registered
 
 logger = logging.getLogger(__name__)
@@ -505,8 +507,11 @@ class FolderWatcher:
         # The members are the resolved strings the walk itself screened, never a
         # second resolution: a name re-pointed after the walk cannot admit a file
         # the walk rejected. They are normcased once here so the reader can look
-        # a candidate up without copying the set per document.
-        include_paths = frozenset(os.path.normcase(r) for r in screened)
+        # a candidate up without copying the set per document, and lose Windows'
+        # extended-length prefix the same way: a ``\\?\`` root keeps it through
+        # ``realpath``, while the kernel's path of an opened include never has it.
+        include_paths = frozenset(
+            os.path.normcase(strip_extended_length_prefix(r)) for r in screened)
 
         # Newest first, unconditionally: it is the order both the file cap and the
         # chunk budget need, so the most recently touched documents are the ones
@@ -588,9 +593,12 @@ class FolderWatcher:
             and (existing[fp].get("status") == "scanning"
                  or not existing[fp].get("content_hash"))}
         reread.update(fp for fp in gone if existing[fp].get("status") not in ("failed", "skipped"))
+        selected, repairs = await backfill_for_scan(self.store, source_id, props, self.pipeline, existing, walked, discovered)
+        reread.update(repairs)
         if reread:
             discovered = ([f for f in walked if f[0] in reread]
                           + [f for f in discovered if f[0] not in reread])
+        discovered = backfill_last(discovered, repairs)
         for file_path in removed:
             await self._handle_deleted(source_id, file_path, existing[file_path])
             stats["deleted"] += 1
@@ -650,7 +658,7 @@ class FolderWatcher:
             forced = file_path in reread
             if (state and not forced and state.get("status") in ("done", "deduped")
                     and state.get("content_hash")
-                    and mtime <= state.get("mtime", 0)):
+                    and mtime == state.get("mtime", 0)):
                 # Unchanged — just update last_seen
                 last_seen_batch.append((now, source_id, file_path))
                 continue
@@ -748,10 +756,12 @@ class FolderWatcher:
                 file_path, source_id, namespace, props, old_ids, root=uri,
                 embed_priority=embed_priority,
                 include_paths=include_paths, included=included,
-                on_progress=_count_extracted,
+                on_progress=_count_extracted, read_stamps=selected.get(file_path),
                 on_duplicate=lambda text_hash: self._record_deduped_state(
                     source_id, file_path, content_hash, mtime, now, text_hash, included))
-            if item_ids is None:
+            if outcome == "refused":
+                await put_back(self, source_id, file_path, existing[file_path], now, stats, reread, selected)
+            elif item_ids is None:
                 # Ingestion failed. The 'scanning' marker above is only a crash hint,
                 # so it has to be replaced with a terminal status here rather than
                 # left to whichever branch inside _ingest_file returned: a row that
@@ -776,6 +786,8 @@ class FolderWatcher:
                         stats["chunks"] = chunks_ingested
                         stats["budget_reached"] = 1
                         break
+                if outcome == "stopped":
+                    break
             elif outcome == "deduped":
                 # Refused by the pre-ingest gate: this exact content is already in
                 # the Library under another source. 'deduped' -- the same status the
@@ -787,14 +799,18 @@ class FolderWatcher:
                 # here would leave that commit unrecorded.
                 stats["skipped"] += 1
             else:
+                kept_group = bool(item_ids) and set(item_ids) <= set(old_ids)
                 # Only lands when the commit callback's own write did not: see
                 # _settle_done. Drained like _persist_state.
                 await run_to_completion(functools.partial(
                     self._settle_done, source_id, file_path, content_hash, mtime,
-                    list(item_ids), now, included))
-                ingested_paths.append(file_path)
+                    list(item_ids), now, None if kept_group else included))
+                if not kept_group:
+                    # A kept group ingested nothing new; dedup could collapse its edit.
+                    ingested_paths.append(file_path)
                 if chunk_budget:
-                    chunks_ingested += len(item_ids)
+                    # A kept old group (an item edited during the read) still cost the extraction.
+                    chunks_ingested += attempted[0] if kept_group else len(item_ids)
                     if chunks_ingested >= chunk_budget:
                         # Stop this sweep. Files not reached simply have no state
                         # row (or keep their old one), so the next sweep resumes
@@ -851,8 +867,9 @@ class FolderWatcher:
         ``unlisted``, when given, receives each directory the walk could not list
         and each file it could not ``stat``. Neither is a deletion: the file may
         still be on disk, so the caller keeps what it already indexed there.
-        ``unlisted_real``, when given, receives the same paths resolved and
-        normcased, the form an include record names its targets in.
+        ``unlisted_real``, when given, receives the same paths resolved,
+        normcased and without Windows' extended-length prefix, the form an
+        include record names its targets in.
 
         ``screened_out``, when given, receives the resolved path each returned
         file was screened under (``is_sensitive_path``, ``confine_to_root``).
@@ -898,7 +915,8 @@ class FolderWatcher:
             if unlisted is not None:
                 unlisted.add(path)
             if unlisted_real is not None:
-                unlisted_real.add(os.path.normcase(os.path.realpath(path)))
+                unlisted_real.add(
+                    os.path.normcase(strip_extended_length_prefix(os.path.realpath(path))))
 
         def _unlistable(err: OSError) -> None:
             # A directory that vanished after its parent was listed is gone, not
@@ -1356,6 +1374,7 @@ class FolderWatcher:
                            include_paths: frozenset[str] | None = None,
                            included: set[str] | None = None,
                            on_progress: Callable[[str, int, int], None] | None = None,
+                           read_stamps: dict[str, str] | None = None,
                            ) -> tuple[list[str] | None, str]:
         """Ingest one file.
 
@@ -1365,14 +1384,13 @@ class FolderWatcher:
         the committed group.
 
         *on_progress* is forwarded to the pipeline, so the caller can charge a
-        failed ingest for the chunks it reached.
+        failed ingest for the chunks it reached. *read_stamps* is a backfill
+        re-read's edit baseline.
 
-        Returns ``(item_ids, outcome)`` where *outcome* is ``"done"``,
-        ``"failed"`` (``item_ids`` is ``None``), or ``"deduped"`` -- the
-        pre-ingest gate refused the write because this exact content is already
-        in the Library. The caller needs the three cases distinguished because
-        they persist different ``folder_file_state`` statuses, and an empty
-        ``item_ids`` alone cannot tell "refused" from "ingested nothing".
+        Returns ``(item_ids, outcome)`` where *outcome* is ``"done"``, ``"deduped"``
+        (the pre-ingest gate found this exact content in the Library), or, with
+        ``item_ids`` ``None``, ``"failed"``, a refusal's ``"stopped"`` (written ``failed``,
+        and the scan ends) or a backfill re-read's ``"refused"`` (undone by :func:`put_back`).
         """
         # Defense-in-depth: re-resolve symlinks before reading (TOCTOU protection).
         # _walk validated the resolved path, but a symlink can be retargeted between
@@ -1464,6 +1482,7 @@ class FolderWatcher:
             # on this worker, autocommit -- no separate commit hop.
             nonlocal committed
             committed = list(item_ids)
+            record = None if committed and set(committed) <= set(old_item_ids) else included
             # Fail-safe, never fail-closed: the write below is a durability
             # UPGRADE over the in-memory capture, not a precondition. Before it
             # existed this callback could not raise; letting a raise escape now
@@ -1481,7 +1500,7 @@ class FolderWatcher:
             # IMMEDIATE``, which waits for the writer lock instead of failing
             # on it.
             try:
-                self._mark_committed(source_id, file_path, committed, included)
+                self._mark_committed(source_id, file_path, committed, record)
                 self.store.db.commit()
                 return
             except Exception:
@@ -1492,7 +1511,7 @@ class FolderWatcher:
             try:
                 self.store.db.execute("BEGIN IMMEDIATE")
                 try:
-                    self._mark_committed(source_id, file_path, committed, included)
+                    self._mark_committed(source_id, file_path, committed, record)
                     self.store.db.execute("COMMIT")
                 except BaseException:
                     self.store.db.execute("ROLLBACK")
@@ -1534,7 +1553,8 @@ class FolderWatcher:
                 embed_priority=embed_priority,
                 count_toward_import_budget=False,
                 on_progress=on_progress,
-                include_paths=include_paths, included=included)
+                include_paths=include_paths, included=included,
+                keep_edited_group=True, read_stamps=read_stamps)
 
             if refused:
                 return [], "deduped"
@@ -1555,13 +1575,15 @@ class FolderWatcher:
                 # Gateway exit, not a defect in the file: the 'scanning' marker
                 # stays, and the next start retries it.
                 raise
-            # The pipeline already logged an oversized file as a WARNING. The row
-            # reads 'failed', not 'skipped', so the Knowledge page shows why, with Retry.
-            if not isinstance(e, FileTooLargeError):
+            if (refusal := refused_read(e, read_stamps, file_path)) == "refused":
+                return None, refusal
+            # An oversized file and a refusal are logged already. The row reads
+            # 'failed', not 'skipped', so the Knowledge page shows why, with Retry.
+            if refusal is None and not isinstance(e, FileTooLargeError):
                 logger.exception("Failed to ingest %s", file_path)
             now = datetime.now().isoformat()
             await self._persist_state(source_id, file_path, "", 0, json.dumps(old_item_ids), now, "failed", str(e)[:500])
-            return None, "failed"
+            return None, refusal or "failed"
 
     @staticmethod
     def _hash_file(path: str) -> str | None:
@@ -1570,7 +1592,7 @@ class FolderWatcher:
             if is_sensitive_path(resolved):
                 return None
             h = hashlib.sha256()
-            with open(resolved, "rb") as f:
+            with open_shared(resolved) as f:
                 for chunk in iter(lambda: f.read(8192), b""):
                     h.update(chunk)
             return h.hexdigest()

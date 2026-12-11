@@ -18,7 +18,6 @@
  *   c1-mochi-mcp-empty.png          Mochi Settings → MCP with no servers
  *   c2-mochi-mcp-disabled.png       Mochi MCP row whose discover answered 409 disabled
  *   c3-mochi-mcp-probe-failed.png   Mochi MCP row whose probe reached the server and failed
- *   c6-md-notebook-connect-vault.png md-notebook ConnectVault (knowledge opt-in help)
  *   c7-project-skills-trust.png     ProjectSkillsTrustDialog (chat composer)
  *
  * Usage: node scripts/capture-settings-redirects-c.mjs <distDir> <outDir>
@@ -65,9 +64,6 @@ const MCP_TOOLS_ANSWER = {
   'jira-mcp': { status: 200, body: { status: 'error', tools: [] } },
 }
 
-// md-notebook: no vaults → the page IS the ConnectVault form.
-const MDNB_VAULTS = { vaults: [], hasPat: false, hasGhAuth: false }
-
 const unmatched = new Set()
 async function answer(route) {
   const req = route.request()
@@ -91,13 +87,6 @@ async function answer(route) {
   if (path === '/api/mcp') return json(route, MOCHI_MCP_INVENTORY)
   if (path === '/api/chat/slots' || path.startsWith('/api/chat/slots')) return json(route, [])
   if (path === '/api/chat/mode') return json(route, { mode: 'normal' })
-
-  // ---- md-notebook
-  // md-notebook's API_BASE is /apps/md-notebook/api (app-local), not /api/apps/…
-  if (path === '/apps/md-notebook/api/vaults') return json(route, MDNB_VAULTS)
-  if (path === '/apps/md-notebook/api/health') return json(route, { ok: true })
-  if (path === '/apps/md-notebook/api/settings') return json(route, { autoSync: false, autoSyncMins: 5 })
-  if (path.startsWith('/apps/md-notebook/api/')) return json(route, {})
   if (path.startsWith('/api/knowledge/sources')) return json(route, { sources: [] })
 
   // ---- dashboard shell (same set capture-aws-control.mjs uses — several are
@@ -220,23 +209,6 @@ if (!c1ok) {
       "This server didn't respond",
       mcpSection(page))
   } catch (e) { skip('C3', String(e.message || e).split('\n')[0]) }
-  await page.close()
-}
-
-// ---- C6: md-notebook ConnectVault -----------------------------------------
-{
-  const page = await newPage()
-  try {
-    await page.goto(`${base}/md-notebook`, { waitUntil: 'domcontentloaded' })
-    const help = page.getByText('so agents can search your notes', { exact: false }).first()
-    await help.waitFor({ state: 'visible', timeout: 15_000 })
-    // The dialog card: the ConnectVault form is the closest <form> around the
-    // subfolder field; fall back to a few ancestors of the help text.
-    const form = page.locator('#mdnb-subfolder').locator('xpath=ancestor::form[1]')
-    const container = (await form.count()) ? form.first() : help.locator('xpath=ancestor::div[3]')
-    await shoot(page, 'C6', 'c6-md-notebook-connect-vault.png',
-      'so agents can search your notes', container)
-  } catch (e) { skip('C6', String(e.message || e).split('\n')[0]) }
   await page.close()
 }
 

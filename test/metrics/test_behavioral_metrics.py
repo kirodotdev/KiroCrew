@@ -203,6 +203,11 @@ from kiro_crew.metrics.recorder import MetricsRecorder
                 "duration": "le_1m",
             },
         ),
+        (
+            "kirocrew.onboarding.step",
+            {"step": "start", "action": "skip"},
+            {"Feature": "onboarding", "Activity": "skip", "Entity": "start"},
+        ),
     ],
 )
 def test_each_metric_gets_its_shape(name, attrs, expected):

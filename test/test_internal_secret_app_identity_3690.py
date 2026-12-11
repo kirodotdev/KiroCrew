@@ -689,12 +689,15 @@ class TestTheRuleIsPureAndShared:
         A caller that could name its own scope could name someone else's, so the
         function must have no way to see a request, a body, or tool arguments.
         Growing another REGISTRY parameter is fine; growing a request-shaped one
-        is the thing this pins.
+        is the thing this pins. ``workflow_runs`` is the gateway's own in-memory
+        workflow run registry (``WorkflowService.registry``, keyed by run id and
+        written only by the gateway): a step key's run id is looked up there and the
+        run's app is read from the gateway's record of that run, never from the key.
         """
         import inspect
 
         params = list(inspect.signature(derive_caller_app).parameters)
-        assert params == ["slots", "session_key", "jobs", "subagents"], (
+        assert params == ["slots", "session_key", "jobs", "subagents", "workflow_runs"], (
             f"derive_caller_app's signature changed ({params}); every parameter "
             f"must be a server-side registry or the caller's own key -- anything "
             f"request- or argument-shaped lets a caller name its own scope"

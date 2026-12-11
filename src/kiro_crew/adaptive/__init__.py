@@ -1,6 +1,6 @@
 """Adaptive concurrency control for the gateway (RFC overload-resilience §5).
 
-Three modules, one direction of dependency:
+Four modules, one direction of dependency:
 
 * :mod:`.signals` -- what the controller looks at: the :class:`Sample` shape,
   the thresholds, and the pure classifier that turns one sample into a
@@ -13,6 +13,10 @@ Three modules, one direction of dependency:
   samples the host, feeds the policy and drives the two actuators: the
   gateway's execution cap (``SubagentManager.set_effective_cap``) and the
   daemon's spawn gate (``GatewayManager.set_spawn_capacity``).
+* :mod:`.busy` -- :class:`LoopBusySampler`, the daemon thread the controller
+  arms before each sleep: if the controller has not woken by that deadline, it
+  names what the event loop's thread was running. It imports none of the other
+  three.
 
 The user's ``agent.max_subagents`` is the ceiling and is never written; the
 controller only ever moves a runtime value beneath it.

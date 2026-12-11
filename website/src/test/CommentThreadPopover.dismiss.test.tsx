@@ -11,6 +11,15 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { CommentThreadPopover } from '../components/CommentThreadPopover'
 import type { ArtifactComment } from '../types'
+import { pressMouse } from './mousePress'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { i18nT } from '../i18n/t'
+
+/** Another surface's layer on the Escape stack (#25202), taking every press. */
+function Layer({ priority, onEscape }: { priority: number; onEscape: () => void }) {
+  useEscapeLayer(true, () => { onEscape() }, priority)
+  return null
+}
 
 const root: ArtifactComment = {
   id: 'r', origin: 'local', scope: 'private', author: 'alex', is_agent: false,
@@ -67,13 +76,13 @@ describe('CommentThreadPopover dismissal', () => {
   it('stays open when the backdrop of a modal is clicked', () => {
     const onClose = renderPopover()
     const { backdrop } = openModal()
-    fireEvent.mouseDown(backdrop)
+    pressMouse(backdrop)
     expect(onClose).not.toHaveBeenCalled()
   })
 
   it('stays open when the More trigger is pressed', () => {
     const onClose = renderPopover()
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'More actions' }))
+    pressMouse(screen.getByRole('button', { name: 'More actions' }))
     expect(onClose).not.toHaveBeenCalled()
   })
 
@@ -93,14 +102,90 @@ describe('CommentThreadPopover dismissal', () => {
     // Anything else in that shadow root is still an outside click.
     plain.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }))
     expect(onClose).toHaveBeenCalledTimes(1)
+    plain.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true }))
     host.remove()
+  })
+
+  it('lets a flyout over it close first, then closes before the docked panel under it', () => {
+    const flyoutEscape = vi.fn()
+    const panelEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.panel} onEscape={panelEscape} />)
+    const flyout = render(<Layer priority={ESCAPE_PRIORITY.flyout} onEscape={flyoutEscape} />)
+    const onClose = renderPopover()
+    fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })
+    expect(flyoutEscape).toHaveBeenCalledTimes(1)
+    expect(onClose, 'the press that closed the flyout closes nothing else').not.toHaveBeenCalled()
+    flyout.unmount()
+    fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(panelEscape, 'the press that closed the popover closes nothing else').not.toHaveBeenCalled()
+  })
+
+  it('leaves a press the chat composer owns (cancelling an optimize) to the composer', () => {
+    const composerEscape = vi.fn()
+    render(<Layer priority={ESCAPE_PRIORITY.composer} onEscape={composerEscape} />)
+    const onClose = renderPopover()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(composerEscape).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('lets an in-place edit box cancel its edit on Escape and stays open with the reply', () => {
+    const onClose = vi.fn()
+    const onEditComment = vi.fn()
+    render(
+      <CommentThreadPopover
+        comments={[root]} rootId="r" rect={{ x: 10, y: 10, w: 10, h: 10 }}
+        onClose={onClose} onReply={vi.fn()} onResolve={vi.fn()} onMarkReview={vi.fn()}
+        onReopen={vi.fn()} onDelete={vi.fn()} onEditComment={onEditComment}
+      />,
+    )
+    const reply = screen.getByRole('textbox', { name: i18nT('components.commentThreadPopover.reply_2') })
+    fireEvent.change(reply, { target: { value: 'my reply' } })
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.commentsSidebar.edit') }))
+    const edit = screen.getByRole('textbox', { name: i18nT('components.commentsSidebar.edit_comment_2') })
+    fireEvent.change(edit, { target: { value: 'an edit to drop' } })
+    fireEvent.keyDown(edit, { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: i18nT('components.commentsSidebar.edit_comment_2') })).toBeNull()
+    expect(onEditComment).not.toHaveBeenCalled()
+    expect(onClose, 'the edit box answered the press').not.toHaveBeenCalled()
+    // The reply typed in the popover is still there.
+    expect(reply).toHaveValue('my reply')
+  })
+
+  it('inside the full-screen preview, leaves Escape to full screen, which answers it', () => {
+    // The artifact panel's full-screen preview: an aria-modal dialog with a
+    // dialog layer on the Escape stack (#25202), and the popover inside it.
+    function FullScreen({ onEscape, children }: { onEscape: () => void; children: React.ReactNode }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.dialog)
+      return <div role="dialog" aria-modal="true" aria-label="Full screen">{children}</div>
+    }
+    const fullScreenEscape = vi.fn()
+    const onClose = vi.fn()
+    const { rerender, unmount } = render(<FullScreen onEscape={fullScreenEscape}><div data-testid="inside">doc</div></FullScreen>)
+    const popover = (
+      <CommentThreadPopover
+        comments={[root]} rootId="r" rect={{ x: 10, y: 10, w: 10, h: 10 }}
+        onClose={onClose} onReply={vi.fn()} onResolve={vi.fn()} onMarkReview={vi.fn()}
+        onReopen={vi.fn()} onDelete={vi.fn()}
+      />
+    )
+    // Unmounted in `finally`, before afterEach removes every aria-modal node by hand.
+    try {
+      rerender(<FullScreen onEscape={fullScreenEscape}><div data-testid="inside">doc</div>{popover}</FullScreen>)
+      fireEvent.keyDown(screen.getByTestId('inside'), { key: 'Escape' })
+      expect(fullScreenEscape).toHaveBeenCalledTimes(1)
+      expect(onClose, 'one Escape answers only full screen').not.toHaveBeenCalled()
+    } finally {
+      unmount()
+    }
   })
 
   it('still closes on a plain Escape and on an outside click', () => {
     const onClose = renderPopover()
     fireEvent.keyDown(screen.getByTestId('outside'), { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
-    fireEvent.mouseDown(screen.getByTestId('outside'))
+    pressMouse(screen.getByTestId('outside'))
     expect(onClose).toHaveBeenCalledTimes(2)
   })
 })

@@ -47,13 +47,23 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "kiro_crew.snapshot_components": frozenset(),
     "kiro_crew.snapshot_archive": frozenset({"kiro_crew.snapshot_components"}),
     "kiro_crew.snapshot_restore": frozenset(
-        {"kiro_crew.snapshot_components", "kiro_crew.snapshot_archive"}
+        {
+            "kiro_crew.snapshot_components",
+            "kiro_crew.snapshot_archive",
+            "kiro_crew.snapshot_restore_files",
+        }
     ),
+    "kiro_crew.snapshot_restore_files": frozenset(),
     "kiro_crew.snapshot_merge": frozenset(
         {"kiro_crew.snapshot_components", "kiro_crew.snapshot_archive"}
     ),
+    "kiro_crew.snapshot_scratch": frozenset(),
     "kiro_crew.snapshot_build": frozenset(
-        {"kiro_crew.snapshot_components", "kiro_crew.snapshot_archive"}
+        {
+            "kiro_crew.snapshot_components",
+            "kiro_crew.snapshot_archive",
+            "kiro_crew.snapshot_scratch",
+        }
     ),
     "kiro_crew.snapshot_merge_driver": frozenset(
         {

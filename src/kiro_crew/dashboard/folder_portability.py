@@ -105,7 +105,11 @@ def _clean_row(row: object) -> dict[str, Any] | None:
     if not isinstance(row, dict):
         return None
     from kiro_crew.dashboard.chat_folders_icons import _is_single_emoji, _is_valid_folder_color
-    from kiro_crew.dashboard.chat_folders_records import MAX_FOLDER_DEFAULT_PROMPT_CHARS
+    from kiro_crew.dashboard.chat_folders_records import (
+        MAX_FOLDER_DEFAULT_PROMPT_CHARS,
+        FolderCreateError,
+        clean_folder_chat_expiry_hours,
+    )
     from kiro_crew.instances.crew_ref import clean_crew_ref
 
     folder_id = _text(row.get("id"), _MAX_ID_CHARS)
@@ -134,6 +138,12 @@ def _clean_row(row: object) -> dict[str, Any] | None:
     prompt = _text(row.get("default_prompt"), MAX_FOLDER_DEFAULT_PROMPT_CHARS)
     if prompt.strip():
         clean["default_prompt"] = prompt
+    try:
+        expiry = clean_folder_chat_expiry_hours(row.get("chat_expiry_hours"))
+    except FolderCreateError:
+        expiry = 0
+    if expiry:
+        clean["chat_expiry_hours"] = expiry
     return clean
 
 

@@ -98,7 +98,7 @@ def _batch_dir(batch_id: str) -> Path:
     archive tree — which satisfies both the anchor and containment while making
     `empty` delete real session data.
     """
-    if not _UNIT_ID_RE.match(batch_id):
+    if not _UNIT_ID_RE.fullmatch(batch_id):
         raise SessionStorageError(f"not a valid batch id: {batch_id!r}")
     root = trash_root()
     if platform_compat.is_link_or_junction(root):
@@ -504,7 +504,7 @@ def _canonical_origin(rel: str) -> Path | None:
             # session's identity, so it is checked as one -- a name that is not
             # a session id cannot have been staged from the attachments store.
             stem = parts[1][: -len(ATTACHMENTS_DIR_SUFFIX)]
-            if not _UNIT_ID_RE.match(stem):
+            if not _UNIT_ID_RE.fullmatch(stem):
                 return None
             return attachments_dir(_crew_sessions_dir(), stem) / name
         if len(parts) == 3 and parts[1] == THREADS_DIR_NAME:
@@ -513,7 +513,7 @@ def _canonical_origin(rel: str) -> Path | None:
             if not name.endswith(THREADS_SIDECAR_SUFFIX):
                 return None
             stem = name[: -len(THREADS_SIDECAR_SUFFIX)]
-            if not _UNIT_ID_RE.match(stem):
+            if not _UNIT_ID_RE.fullmatch(stem):
                 return None
             return threads_sidecar_for_stem(_crew_sessions_dir(), stem)
     return None
@@ -647,13 +647,18 @@ def _unlisted_files(batch: Path) -> list[Path]:
             failures.append(OSError(f"traversal exceeded the recursion limit: {exc}"))
     else:
         for root, dirs, names in os.walk(batch, onerror=failures.append):
+            descend = []
             for name in dirs:
                 path = Path(root) / name
                 # Not is_symlink(): this is the Windows branch, and a junction is not one.
                 if not platform_compat.is_link_or_junction(path):
+                    descend.append(name)
                     continue
                 if path.relative_to(batch).as_posix() not in listed:
                     unlisted.append(path)
+            # os.walk's own link test misses a junction and would enter it, listing the
+            # target's files as staged ones, so a link is pruned here and never entered.
+            dirs[:] = descend
             for name in names:
                 path = Path(root) / name
                 if name == MANIFEST_NAME:

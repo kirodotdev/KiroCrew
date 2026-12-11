@@ -22,7 +22,6 @@ subclass, never on the shared type. That is the line every kind draws for itself
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import re
@@ -38,13 +37,13 @@ from kiro_crew.github_runner import (
     GITHUB_OWNER_SEGMENT_RE,
     GITHUB_REPO_SEGMENT_RE,
     SetupError,
-    resolve_gh,
     run_gh,
 )
 from kiro_crew.monitoring.github_provider_errors import (
     PROVIDER_REASON_BY_KIND,
     REASON_SHARED_COOLDOWN,
     classify_cli_error,
+    provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
 )
@@ -54,10 +53,10 @@ from kiro_crew.monitoring.models import (
     MonitorProbeResult,
     ProviderErrorKind,
 )
+from kiro_crew.monitoring.provider_cli import resolve_monitor_gh
 
 _GITHUB_HOST = "github.com"
 _RAW_URL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-_HTTP_STATUS_RE = re.compile(r"\bhttp\s+(\d{3})\b", re.IGNORECASE)
 _HEAD_REVISION_RE = re.compile(r"^[0-9a-fA-F]{1,128}$")
 _PROBE_TIMEOUT_SECS = 30.0
 _RUN_FIELDS = "databaseId,status,conclusion,headSha,workflowName,event"
@@ -65,11 +64,6 @@ _MAX_WORKFLOW_RUN_ID = 9_223_372_036_854_775_807
 
 GitHubResolver = Callable[[], str]
 GitHubRunner = Callable[..., subprocess.CompletedProcess[str]]
-
-#: Actions statuses that are not yet a conclusion. Any status outside this set that
-#: is also not ``completed`` is treated as pending too, so a status vocabulary the
-#: CLI adds later degrades to "still running" rather than to a wrong verdict.
-_IN_PROGRESS_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
 #: A run's conclusion mapped to this kind's OWN terminal vocabulary. Not merged or
 #: closed: those are pull-request words. A run either reached a good end, a bad end,
@@ -146,7 +140,7 @@ class GitHubWorkflowRunProvider:
     def __init__(
         self,
         *,
-        resolver: GitHubResolver = resolve_gh,
+        resolver: GitHubResolver = resolve_monitor_gh,
         runner: GitHubRunner = run_gh,
     ) -> None:
         self._resolver = resolver
@@ -341,7 +335,10 @@ def _classify_response(
     A completed run's conclusion decides success or blocked; anything not completed
     is pending. This is the terminal-state mapping the acceptance test pins.
     """
-    if response.status in _IN_PROGRESS_STATUSES or response.status != "completed":
+    # Every status but ``completed`` is pending -- ``queued``, ``in_progress``,
+    # ``waiting``, ``requested`` and ``pending`` today -- so a status the CLI adds
+    # later degrades to "still running" rather than to a wrong verdict.
+    if response.status != "completed":
         return MonitorObservationStatus.PENDING, "run_in_progress"
     if response.conclusion in _SUCCESS_CONCLUSIONS:
         return MonitorObservationStatus.SUCCESS, "run_succeeded"
@@ -379,36 +376,8 @@ def _shared_cooldown_result(retry_at: float) -> GitHubWorkflowRunProbeResult:
     )
 
 
-def _transient_os_error(error: BaseException | None) -> bool:
-    """Classify bounded host-pressure and connection failures as retryable."""
-    return isinstance(error, OSError) and error.errno in {
-        errno.EAGAIN,
-        errno.EMFILE,
-        errno.ENFILE,
-        errno.ENOMEM,
-        errno.ECONNRESET,
-        errno.ETIMEDOUT,
-    }
-
-
-def _provider_exception_kind(error: BaseException) -> ProviderErrorKind:
-    if isinstance(error, subprocess.TimeoutExpired):
-        return ProviderErrorKind.TRANSIENT
-    if isinstance(error, FileNotFoundError):
-        return ProviderErrorKind.SETUP
-    if isinstance(error, SetupError):
-        return (
-            ProviderErrorKind.TRANSIENT
-            if _transient_os_error(error.__cause__)
-            else ProviderErrorKind.SETUP
-        )
-    if isinstance(error, OSError) and _transient_os_error(error):
-        return ProviderErrorKind.TRANSIENT
-    return ProviderErrorKind.SETUP
-
-
 def _provider_exception_error(error: BaseException) -> GitHubWorkflowRunProbeResult:
-    kind = _provider_exception_kind(error)
+    kind = provider_exception_kind(error)
     reason = "provider_transient" if kind is ProviderErrorKind.TRANSIENT else "provider_setup"
     return _provider_error(kind, reason)
 

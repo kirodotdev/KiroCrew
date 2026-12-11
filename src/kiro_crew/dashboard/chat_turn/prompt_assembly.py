@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_utils import (
     user_text_span,
 )
 from kiro_crew.dashboard.handlers import _prompt_read_within_root
+from kiro_crew.dashboard.responsive_chat import _held_row
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
@@ -45,9 +46,12 @@ from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
 )
-from kiro_crew.prompt_segments import segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
+from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
+from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -66,6 +70,7 @@ if TYPE_CHECKING:
         injection_receipts,
         is_sensitive_path,
         logger,
+        memory_usage,
         prefetch_session_memory,
         sel,
         session_skill_globs,
@@ -79,6 +84,7 @@ if TYPE_CHECKING:
         _spend_context_cap_seed,
         _take_context_cap_seed,
     )
+    from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
@@ -94,7 +100,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
-    from kiro_crew.dashboard.chat_turn.turn_stats import _kiro_cli_kept_the_prompt
+    from kiro_crew.dashboard.chat_turn.turn_stats import (
+        _kiro_cli_kept_the_prompt,
+        _native_session_lacks_the_prompt,
+    )
 
 
 # How long a context-bearing turn waits to ENTER the memory embed pool before it
@@ -187,8 +196,8 @@ async def _session_replay_history(
             _budget = {"budget_chars": _context_cap_tail_chars(session_key)} if _trim_seed else {}
             # Merge the disk transcript and a frozen live-window tail
             # before one budget pass. Exclude this request by identity,
-            # whether or not the periodic flush has persisted it yet, and
-            # the previous reply a Regenerate turn is replacing.
+            # whether or not the periodic flush has persisted it yet, the previous
+            # reply a Regenerate replaces, and put-backs still queued for their own turns.
             compressed = (
                 await asyncio.to_thread(
                     build_session_replay,
@@ -196,7 +205,8 @@ async def _session_replay_history(
                     session_key,
                     pending_messages=list(slot.messages),
                     current_message=_current_replay_message,
-                    exclude_messages=regenerate_replaced_rows(slot),
+                    exclude_messages=regenerate_replaced_rows(slot)
+                    + [q["_responsive_row"] for q in slot._queue if _held_row(slot, q)],
                     model_window=window_for_provider_client(client),
                     **_budget,
                 )
@@ -360,10 +370,16 @@ def _resolve_prompt_mention(
 
     Returns ``(expanded_message, "ok", chip)`` if a prompt was resolved,
     ``(original_message, "blocked", "")`` if blocked by sensitive-path check,
-    ``(original_message, "too_large", "")`` if file exceeds size limit, or
-    ``(original_message, "not_found", "")`` if no match. *chip* is the
-    user-visible "Loaded prompt" line the caller is expected to surface, empty
-    unless the status is ``ok``.
+    ``(original_message, "too_large", "")`` if file exceeds size limit,
+    ``(original_message, "wrong_encoding", chip)`` if the file is saved as UTF-16
+    or UTF-32, or ``(original_message, "not_found", "")`` if no match. *chip* is
+    the user-visible line the caller is expected to surface: "Loaded prompt" for
+    ``ok``, the refusal naming the encoding for ``wrong_encoding``, else empty.
+
+    A package's prompt body is context, not the person's words, so its expansion
+    is a :class:`SegmentedPrompt` whose only user segment is the text typed beside
+    the mention. A project's ``.kiro/prompts`` and the owner's own saved prompts
+    expand to plain text, which stands as the person's request.
 
     Returning the chip rather than appending it is what makes this function safe
     to run in ``asyncio.to_thread``: ``slot.append`` sets an ``asyncio.Event``,
@@ -448,6 +464,12 @@ def _resolve_prompt_mention(
         # unreadable file, so a refusal reveals nothing a link's target could be
         # probed with.
         return message, "not_found", ""
+    reason = wide_bom_reason(raw)
+    if reason is not None:
+        # A saved prompt is UTF-8, as a skill or a steering file is: a UTF-16 or
+        # UTF-32 one is refused with the shared re-save reason, never decoded into
+        # the turn as NUL-filled text.
+        return message, "wrong_encoding", f"Prompt **@{match['fullName']}** blocked — {reason}."
     content = raw.decode("utf-8", errors="replace")
     # Strip display-metadata frontmatter BEFORE redaction and the char count,
     # so both the redaction pass and the user-visible "Loaded prompt … chars"
@@ -459,13 +481,85 @@ def _resolve_prompt_mention(
     content = redact(content)
 
     # Inject SOP as instructions the agent must follow
-    expanded = f"Execute the following instructions:\n\n{content}"
+    instructions = f"Execute the following instructions:\n\n{content}"
     if user_text:
-        expanded += f"\n\n---\nAdditional context from user: {user_text}"
+        instructions += "\n\n---\nAdditional context from user: "
+    expanded = instructions + user_text
+    # Only a PACKAGE prompt's body is context. A project's own ``.kiro/prompts``
+    # and the owner's ``~/.kiro/prompts`` are the person's own library, so a
+    # picture their body names attaches just as one they type does; a package's
+    # SOP, which the person did not write, is the one that goes out as context.
+    if match.get("source") == "package":
+        expanded = SegmentedPrompt([(SOURCE_INJECTED, instructions), (SOURCE_USER, user_text)])
 
     # Show the user what happened — handed back for the caller to surface on the
     # loop, since this may be running on a worker thread.
     return expanded, "ok", f"Loaded prompt **@{match['fullName']}** ({len(content):,} chars)"
+
+
+def _typed_words_as_sent(typed: str, sender_tags: bool = False) -> str:
+    """*typed* in the exact form ``build_message`` leaves it where it sits in the turn.
+
+    The typed words follow the mention's "Additional context from user: " label, so
+    they are MID-LINE. ``build_message`` is the only code that sees every transform it
+    applies to a turn's user text; over the typed words those are structural-marker
+    neutralization, a ``[from: ...]`` sender-tag neutralization on a Crew others can
+    write in (*sender_tags*), and the ``_MULTIBYTE_TABLE`` punctuation fold. The suffix
+    match in :func:`_context_but_typed_words` compares against the typed words in that
+    same form, so every one of those transforms runs HERE, in ONE place: a transform
+    newly applied to a turn's user text must be added here too, or it splits the typed
+    words off the match again. Redaction, where the retry drain applies it to the
+    replayed text, is applied to these words there as well
+    (``queue_drain._start_next_queued_turn``), before this.
+
+    Each scrub that anchors to a line start -- a primary boundary marker such as
+    ``[TOOL NAMES]``, a sender tag -- must see a non-line-start before the words, as it
+    does after the label: ``build_message`` leaves one the person typed at the very
+    start of their words and neutralizes only one that follows a newline. A non-space,
+    non-newline sentinel stands in for the label's last character and is stripped off.
+    """
+    from kiro_crew.context import (  # circular: context -> dashboard.chat
+        _MULTIBYTE_TABLE,
+        _neutralize_structural_markers,
+    )
+    from kiro_crew.context_assembly.markers import neutralize_sender_tag
+
+    sent = _neutralize_structural_markers("x" + typed)[1:]
+    if sender_tags:
+        sent = neutralize_sender_tag("x" + sent)[1:]
+    return sent.translate(_MULTIBYTE_TABLE)
+
+
+def _context_but_typed_words(prompt: str, typed: str, sender_tags: bool = False) -> SegmentedPrompt:
+    """*prompt* as context throughout, except *typed*, the words typed beside an @mention.
+
+    ``build_message`` sends a mention's expansion as one user segment that ends
+    with the typed words in the form the rest of the turn takes: marker-neutralized,
+    punctuation-folded, and, on a Crew others can write in (*sender_tags*), with a
+    ``[from: ...]`` sender tag the person typed neutralized. The typed words sit
+    after the expansion's "Additional context from user: " label, so they are not
+    at a line start: a marker or tag at their very start stays theirs, one after a
+    newline is neutralized. Only a user segment that still ends with the typed words
+    in that form keeps them as the person's; anything else goes out as context, so a
+    picture the person typed beside the mention keeps attaching. :func:`_typed_words_as_sent`
+    puts the typed words in that form, in one place, so no transform can split them.
+    """
+    # Why this re-derives the span from the text AS SENT rather than reusing the
+    # bounds build_message already reported: a ``hooks.transforms`` prefix or suffix
+    # rewrites the whole turn (HOOK_MODIFY), and build_message then attributes the
+    # entire rewritten turn to the person, prompt body and all. Only a pass over the
+    # post-hook text can find where the typed words landed and keep the body as
+    # context. Reporting the typed span from ``user_text_span`` alone and dropping
+    # this would reattach a body's picture under any transform, which
+    # test_prompt_mention_pictures pins red on a single-span refactor. Do not delete.
+    sent = _typed_words_as_sent(typed, sender_tags)
+    segments: list[tuple[str, str]] = []
+    for source, text in segments_of(prompt):
+        if source == SOURCE_USER and sent and text.endswith(sent):
+            segments += [(SOURCE_INJECTED, text[: -len(sent)]), (SOURCE_USER, sent)]
+        else:
+            segments.append((SOURCE_INJECTED, text))
+    return SegmentedPrompt(segments)
 
 
 def _slot_prompt_project(slot: _ChatSlot, project: str | None = None) -> Path | None:
@@ -507,7 +601,9 @@ def _expand_prompt_mention(
 
     Returns ``(expanded_message, "ok")`` if a prompt was resolved,
     ``(original_message, "blocked")`` if blocked by sensitive-path check,
-    ``(original_message, "too_large")`` if file exceeds size limit, or
+    ``(original_message, "too_large")`` if file exceeds size limit,
+    ``(original_message, "wrong_encoding")`` if the file is saved as UTF-16 or
+    UTF-32 (its refusal line is surfaced here), or
     ``(original_message, "not_found")`` if no match.
 
     Local prompts resolve against THIS chat slot's project (per-slot), the same
@@ -619,6 +715,39 @@ def _expand_dollar_skills(
     )
     state.push_slots_update()
     return expanded, len(names)
+
+
+async def _turn_reply_language(turn: _ChatTurn, is_synthetic: bool) -> str:
+    """The stored reply language this turn names under Auto, or ``""``.
+
+    Only a request the chat's own person typed is judged (not a wake, a worker
+    report, a nudge, a recovery or another producer's turn), and only while the
+    slot holds no value. The result is kept on the slot, which is saved with it.
+    """
+    from kiro_crew import reply_language
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    slot = turn.slot
+    stored = getattr(slot, "reply_language", "")
+    real_request = bool(turn._directive_user_origin and not is_synthetic and not turn._turn_actor)
+    sample = (
+        "".join(
+            text for source, text in segments_of(turn.user_typed_message) if source == SOURCE_USER
+        )
+        if real_request and not turn._text_injected and not stored
+        else None
+    )
+    try:
+        cfg = await asyncio.to_thread(
+            load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
+        )
+    except Exception:
+        logger.debug("config unreadable for the reply language", exc_info=True)
+        return ""
+    stored, injected = await asyncio.to_thread(reply_language.turn_language, stored, sample, cfg)
+    slot.reply_language = stored
+    return injected
 
 
 async def _turn_build_prompt(turn: _ChatTurn) -> None:
@@ -820,17 +949,58 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
             turn._drained_subagent_notices = failures
-            fresh = [notice for notice in failures if notice not in message]
+            # A requeued message carries a notice as the sender-tag scrub left it.
+            from kiro_crew.context_assembly.markers import neutralize_sender_tag
+
+            fresh = [
+                notice
+                for notice in failures
+                if notice not in message and neutralize_sender_tag(notice) not in message
+            ]
             if fresh:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
                 _carries_other_text = True
-        # Shared Crew: tell the agent who sent this message (prompt only).
-        from kiro_crew.shared_crew.attribution import sender_line
+        # Shared Crew: tell the agent who sent this message (prompt only). On a
+        # Crew others can write in, or a turn with a sender line, the text put
+        # before the typed text so far (a cancelled turn's request, notices) loses
+        # any look-alike sender tag first, so only this one reads as a tag;
+        # build_message scrubs the typed text itself (``sender_tags``). On a shared
+        # Crew the owner is named too, so an unnamed message never stands for the
+        # owner's. Read once; it also gates the note below, which says why no
+        # writer is passed.
+        from kiro_crew.context_assembly.markers import neutralize_sender_tag
+        from kiro_crew.shared_crew.attribution import others_wrote, sender_line
+        from kiro_crew.shared_crew.contracts import Principal
+        from kiro_crew.shared_crew.memory_changes import crew_is_shared
 
-        _sender = sender_line(
-            slot, _current_replay_message, owner_id=str(getattr(state, "owner_id", "") or "")
+        _crew_shared = crew_is_shared(state, Principal.unknown())
+        # A retry of a person's request is an inject row with no author of its own:
+        # it carries the line its first attempt stamped, which ``_queue_recovery``
+        # took out of the requeued text (``turn._recovery_sender``).
+        _sender = (
+            sender_line(
+                slot,
+                _current_replay_message,
+                owner_id=str(getattr(state, "owner_id", "") or ""),
+                shared=_crew_shared,
+            )
+            or turn._recovery_sender
         )
+        turn._sender_stamp = _sender
+        # A session someone else wrote in is scrubbed even when the Crew's mode
+        # reads personal (it forgets who came in when the gateway restarts) and
+        # the turn has no line of its own (a Resume).
+        _sender_tags = (
+            _crew_shared
+            or bool(_sender)
+            or others_wrote(slot, owner_id=str(getattr(state, "owner_id", "") or ""))
+        )
+        turn._sender_tags = _sender_tags
+        _prefix_len = len(message) - _core_msg_len
+        if _sender_tags and _prefix_len > 0:
+            message = neutralize_sender_tag(message[:_prefix_len]) + message[_prefix_len:]
+            turn.message = message
         if _sender:
             message = _sender + message
             turn.message = message
@@ -843,9 +1013,14 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         drop_session_notes_out_of_reach(state, slot)
         _turn_context = take_turn_context(state, slot, transcript_identity=_turn_identity)
         _ctx_prefix = _turn_context.prefix
+        _ctx_prefix_without_cards = _turn_context.prefix_without_cards
+        if _sender_tags:
+            # Queued context can hold a teammate's words (a note, a merge card).
+            _ctx_prefix = neutralize_sender_tag(_ctx_prefix)
+            _ctx_prefix_without_cards = neutralize_sender_tag(_ctx_prefix_without_cards)
         turn._drained_merge_contexts = _turn_context.consumed
         slot._inflight_merge_contexts = turn._drained_merge_contexts
-        _message_without_merge_cards = _turn_context.prefix_without_cards + message
+        _message_without_merge_cards = _ctx_prefix_without_cards + message
         turn._message_without_merge_cards = _message_without_merge_cards
         if _ctx_prefix:
             message = _ctx_prefix + message
@@ -1015,6 +1190,11 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # here so this turn re-injects the index exactly once.
         _needs_reinjection = consume_reinjection(state.sessions, session_key)
         turn._needs_reinjection = _needs_reinjection
+        # A Slack Conductor thread's conductor gets that surface's patrol-reply
+        # rule in this turn's guidance. Imported here: slack imports the dashboard.
+        from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of
+
+        _conductor_thread = conductor_thread_of(slot) is not None
         # Folder steering directories, resolved LIVE from the committed
         # folder tree rather than from a value cached on the slot, so a
         # folder edit or a re-file reaches the chats already inside it at
@@ -1084,6 +1264,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             quick_prompt=_is_quick_prompt,
             prompt_expanded=prompt_expanded,
         )
+        # A message its producer marked as partly context (an API request's history)
+        # is the person's only in its user segment, if that segment stands where it
+        # was handed over; the sender-tag scrub still starts where that message does.
+        _typed_segments = segments_of(turn.user_typed_message)
+        _own = [i for i, (source, _) in enumerate(_typed_segments) if source == SOURCE_USER]
+        if len(_typed_segments) > 1 and len(_own) == 1:
+            _own_text = _typed_segments[_own[0]].text
+            _own_start = _user_range[0] + sum(len(text) for _, text in _typed_segments[: _own[0]])
+            if message[_own_start : _own_start + len(_own_text)] == _own_text:
+                _user_range = (_own_start, _own_start + len(_own_text))
         if _context_is_new and not _provider_has_history and not is_slash:
             await _prewarm_startup_query(
                 state,
@@ -1105,15 +1295,61 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             _trigger_text = _jev_route_text
         else:
             _trigger_text = turn._skill_trigger_text
+        # On a Crew several people use, memory is everyone's. Who sent the
+        # message is already said by the ``[from: ...]`` line above; this adds
+        # the note that a remembered fact about a person may be another's. A
+        # turn no person sent (a wake, or one an app, a cron job, a subagent or
+        # the gateway drives) says nothing. "Shared" is the answer memory
+        # notices use. No writer is passed: a stored row's author is the public
+        # label with no provenance, which would read the owner as a network person.
+        _shared_crew = bool(
+            _crew_shared
+            and turn._directive_user_origin
+            and not _is_synthetic
+            and not turn._turn_actor
+        )
+        # Read by the helpers the tool gate decides by. A card's turn takes neither
+        # grant, and a reply typed in a linked channel thread is not told: the note
+        # is for a person in the dashboard chat.
+        _auto_approves = (
+            not turn._turn_actor
+            and not turn._card_origin
+            and not turn._directive_channel_origin
+            and _session_auto_approves(state, slot)
+        )
+        # Under Auto, the chat's reply language is judged once, from the first
+        # request the person typed that has enough words, and named every turn
+        # after, wakes and worker reports included (kiro_crew.reply_language).
+        _auto_reply_language = await _turn_reply_language(turn, _is_synthetic)
+        _reply_language_kwargs: dict[str, Any] = (
+            {"auto_reply_language": _auto_reply_language} if _auto_reply_language else {}
+        )
+        # A Slack message the linked-thread route handed over names its sender on
+        # its row: the turn carries the ``[CURRENT USER]`` line a Slack turn carries.
+        from kiro_crew.slack.sender_label import label_of
+
+        _slack_user = label_of(_current_replay_message)
+        _slack_user_kwargs: dict[str, Any] = (
+            {"user_display_name": _slack_user} if _slack_user else {}
+        )
+        # A Slack thread reply that names the bot nowhere and may go unanswered
+        # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
+        if turn._mirror_reply_only and turn._directive_channel_origin:
+            _slack_user_kwargs["judge_reply"] = True
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
         # it, and the worker thread sees it through the context the pool copies.
         # The lesson tiers record WHICH rows they kept the same way, for the
         # injection receipt _turn_dispatch_gates writes beside it.
+        # The memories the build used are kept only for a session that may keep them.
+        # An incognito session writes no receipt, so its build stamps the store.
         with (
             context_omissions.collect() as _ctx_omitted,
-            injection_receipts.collect() as _ctx_receipts,
+            injection_receipts.collect(
+                recorded=injection_receipts.records_session(getattr(slot, "memory_mode", ""))
+            ) as _ctx_receipts,
+            memory_usage.collect() as _ctx_uses,
         ):
             full_message, _ = await run_in_embed_pool(
                 state.context_builder.build_message,
@@ -1150,16 +1386,31 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 steering_dirs=_folder_steering_dirs,
                 context_provider=client,
                 skill_trigger_text=_trigger_text,
+                trigger_skills=slot.trigger_skills,
+                **_context_scope_kwargs(slot),
                 # The same provenance the directive applier reads, so the
                 # prompt offers no tool that applier would refuse.
                 directive_user_origin=bool(turn._directive_user_origin),
                 **_thread_parent_kwargs,
+                # A chat option tap's leading ``/token`` stays the label it is.
+                quick_prompts=not turn._expansions_off,
+                # Passed only when set, so a Crew one person uses builds its
+                # message with exactly the arguments it always did.
+                **({"shared_crew": True} if _shared_crew else {}),
+                **({"conductor_thread": True} if _conductor_thread else {}),
+                **({"sender_tags": True} if _sender_tags else {}),
+                **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
+                **({"auto_approves": True} if _auto_approves else {}),
+                **_reply_language_kwargs,
+                **_slack_user_kwargs,
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)
         turn.slot_ctx_omitted = slot_ctx_omitted
         slot_ctx_receipts = dict(_ctx_receipts)
         turn.slot_ctx_receipts = slot_ctx_receipts
+        # Kept by _turn_dispatch_gates once the turn is admitted, like the receipts.
+        turn.slot_ctx_uses = dict(_ctx_uses)
         # The reported span is valid for the message as build_message
         # returned it. Several later steps PREPEND to the finished prompt
         # (incognito/temporary notice, re-injected history, hook context, a
@@ -1174,6 +1425,19 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._span_probe = _span_probe
             _span_base_len = len(full_message)
             turn._span_base_len = _span_base_len
+        if _synthetic_recovery_turn and turn._synthetic_payload:
+            # The runner wrote this turn's text (a tool-stall or refusal recovery
+            # naming the call's model-written title, a Stop hook's reason), so none
+            # of it is the person's: a picture it names stays a path.
+            full_message = SegmentedPrompt([(SOURCE_INJECTED, full_message)])
+            turn.full_message = full_message
+        elif turn._mention_typed_words is not None:
+            # A package's prompt body is context: a picture it names
+            # stays a path, and only the words typed beside the mention are the person's.
+            full_message = _context_but_typed_words(
+                full_message, turn._mention_typed_words, turn._sender_tags
+            )
+            turn.full_message = full_message
         # The prompt's provenance as build_message marked it; the runner
         # re-applies it under the prefixes added below (chat_runner).
         _prompt_segments = segments_of(full_message)
@@ -1212,6 +1476,30 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 )
                 full_message = history + full_message
                 turn.full_message = full_message
+
+
+def _copy_landed(turn: _ChatTurn) -> bool:
+    """Whether the re-injected copy this turn carried is in the conversation.
+
+    The re-arm's verdict, which also settles the persisted mark: a landed turn
+    whose completion arrived with a stop the backend keeps (``reinjection_landed``:
+    a success or a capped turn). A refusal, an error, a turn with no completion
+    and an empty response that left the prompt unanswered keep the copy owed even
+    when the dashboard counts the turn as landed. An empty verdict on a turn that
+    did work (it ran tools, thought or showed text before its last segment) is not
+    one: that copy is in the conversation, as the merge-card verdict also reads it.
+    Like that verdict, a turn whose next session will not hold its prompt (a
+    discarded conversation, a reset before a real ``end_turn``) keeps the copy owed,
+    since settling here also drops the persisted mark the next record would read.
+    A refused turn the backend did keep pays one extra copy, never a lost one.
+    """
+    if (
+        not turn._turn_landed
+        or turn._empty_verdict_left_prompt_unanswered
+        or _native_session_lacks_the_prompt(turn)
+    ):
+        return False
+    return reinjection_landed(turn._stop_reason if turn._saw_terminal_event else None)
 
 
 async def _turn_settle_debts(turn: _ChatTurn) -> None:
@@ -1284,8 +1572,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
                 state.sessions.mark_provider_switch_replay(session_key)
             except Exception:
                 logger.debug("re-arming replay after settlement failure failed", exc_info=True)
-    # This turn consumed the one-shot post-compaction re-injection flag but
-    # never landed, so the prompt carrying the skills index was discarded —
+    # This turn consumed the one-shot post-compaction re-injection flag but its
+    # copy did not land (_copy_landed), so the prompt carrying the skills index
+    # was discarded —
     # an early return (stale-recover / tool-stall / error re-queue), an
     # except arm, a hard CancelledError, a graceful cancel, or an empty
     # re-queue. Put the flag back here rather than at the success check in
@@ -1316,7 +1605,7 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         ),
         # A slash command's prompt is its own text, so a resume that ran one
         # delivered none of the owed blocks, landed or not.
-        landed=turn._turn_landed and not (turn._slim_resume_pending and turn.is_slash),
+        landed=_copy_landed(turn) and not (turn._slim_resume_pending and turn.is_slash),
     )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)
     if (

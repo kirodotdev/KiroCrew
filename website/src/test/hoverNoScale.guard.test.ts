@@ -84,14 +84,6 @@ const ALLOWLIST: ReadonlyArray<{ file: string; match: string; reason: string }> 
       'Send-button shine: translates a ::after gradient overlay ACROSS the button. The overlay is '
       + 'absolutely positioned and clipped by overflow-hidden, so the button never changes size or place.',
   },
-  {
-    file: 'src/apps/issue-radar/WelcomeCarousel.tsx',
-    match: '.wc-planet:hover',
-    reason:
-      'Decorative orbiting-planets background: each planet is absolutely positioned inside its own '
-      + 'animating ring, so scaling moves no neighbour and changes no layout. The scale is the affordance '
-      + 'that reveals the planet name via .wc-planet:hover::after; this is not list or panel chrome.',
-  },
 ]
 
 /** One hover transform found in the source tree. */

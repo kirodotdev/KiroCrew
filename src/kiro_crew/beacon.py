@@ -224,6 +224,10 @@ _RELEASE_RE = re.compile(r"^\D*(\d+)\.(\d+)(?:\.(\d+))?")
 # never crashes the caller. Eager: trivial cost, removes a race.
 _IN_MEMORY_ID: str = uuid.uuid4().hex
 
+#: Set once :func:`_process_local_id` has logged, so an unwritable data home
+#: writes one line per process rather than one per send.
+_process_local_id_logged = False
+
 
 def _env_truthy(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in _ENV_TRUTHY
@@ -433,15 +437,23 @@ def install_id(*, create: bool = True) -> str:
     """
     try:
         path = config_dir() / INSTALL_ID_FILE
-        if path.exists():
+        found = path.exists()
+        if found:
             existing = _read_state(path)
             if _valid_id(existing):
                 return existing
+        if not create:
+            # A corrupt file is left for the call that replaces it.
+            return ""
+        # Before the file is replaced or created: even a corrupt id file is a
+        # sign of earlier use when ``feature_days`` reads the home.
+        from kiro_crew import feature_days
+
+        feature_days.take_home_snapshot()
+        if found:
             # Corrupt/truncated — remove before regenerating so a malformed key
             # is never sent (the server would have to reject it).
             path.unlink(missing_ok=True)
-        if not create:
-            return ""
         path.parent.mkdir(parents=True, exist_ok=True)
         fresh = uuid.uuid4().hex
         tmp_fd, tmp_path = tempfile.mkstemp(dir=str(path.parent))
@@ -458,18 +470,31 @@ def install_id(*, create: bool = True) -> str:
         except FileExistsError:
             # Lost the race — adopt the winner's id.
             existing = _read_state(path)
-            return existing if _valid_id(existing) else _IN_MEMORY_ID
+            return existing if _valid_id(existing) else _process_local_id("unreadable")
         finally:
             if tmp_fd >= 0:
                 with contextlib.suppress(OSError):
                     os.close(tmp_fd)
             with contextlib.suppress(OSError):
                 os.unlink(tmp_path)
-    except (OSError, RuntimeError, KeyError):
+    except (OSError, RuntimeError, KeyError) as exc:
         # A read-only probe must never substitute the process-local fallback:
         # a caller inspecting state (``kirocrew telemetry status``) needs "the
         # persistent id or nothing", not an ephemeral stand-in.
-        return _IN_MEMORY_ID if create else ""
+        return _process_local_id(type(exc).__name__) if create else ""
+
+
+def _process_local_id(reason: str) -> str:
+    """Return :data:`_IN_MEMORY_ID`, warning once per process that it stands in.
+
+    *reason* is the exception class that stopped the persistent id, or
+    ``unreadable`` when a lost create race left a file that holds no valid id.
+    """
+    global _process_local_id_logged
+    if not _process_local_id_logged:
+        _process_local_id_logged = True
+        logger.warning("install id is process-local; reason=%s", reason)
+    return _IN_MEMORY_ID
 
 
 def _today() -> str:

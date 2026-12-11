@@ -12,11 +12,15 @@ Each surface that hands the call back sends this one wording. The dashboard and 
 sub-agent run queue it as their tool-stall recovery
 (``build_tool_stall_recovery_prompt(..., timed_out=True)``); a messaging channel turn,
 the native Slack turn, an agent channel member's turn, the CLI chat, the task runner
-and ``stream_and_collect`` send it inside the turn (``acp.timed_out_continuation``). Standard library only, so the dashboard, the
-channel-neutral messaging layer and the ACP layer can all import it.
+and ``stream_and_collect`` send it inside the turn (``acp.timed_out_continuation``).
+Every one of them sends it as injected context, never as the user's words. Standard
+library and the ``prompt_segments`` leaf only, so the dashboard, the channel-neutral
+messaging layer and the ACP layer can all import it.
 """
 
 from __future__ import annotations
+
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
 #: The envelope a tool-stall continuation opens with, which the dashboard renders as
 #: a recovery card rather than a user bubble (``dashboard.state`` re-exports it).
@@ -67,6 +71,12 @@ def timed_out_call_body(tool_title: str, idle_secs: int) -> str:
     )
 
 
-def build_timed_out_continuation(tool_title: str, idle_secs: int) -> str:
-    """The whole prompt that hands a timed-out call back to the model."""
-    return f"{TOOL_STALL_RECOVERY_PREFIX}\n{timed_out_call_body(tool_title, idle_secs)}"
+def build_timed_out_continuation(tool_title: str, idle_secs: int) -> SegmentedPrompt:
+    """The whole prompt that hands a timed-out call back to the model.
+
+    Injected context, never the user's words (``kiro_crew.prompt_segments``): the
+    call's title is model-written, so a picture it names reaches the model as the
+    path it is, not as an attached image.
+    """
+    body = timed_out_call_body(tool_title, idle_secs)
+    return SegmentedPrompt([(SOURCE_INJECTED, f"{TOOL_STALL_RECOVERY_PREFIX}\n{body}")])

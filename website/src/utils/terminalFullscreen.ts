@@ -2,7 +2,7 @@ import { chordLetter } from '../lib/shortcutRegistry'
 
 /** Pure rules for the terminal's find and fullscreen affordances (the layout
  *  rules, the per-platform find/fullscreen chord match and the keycaps the
- *  menu shows) and the chord-letter match its key handler shares, kept out of
+ *  dock shows) and the chord-letter match its key handler shares, kept out of
  *  the components so they unit-test without rendering. */
 
 /** Whether a keydown is the lowercase Latin `letter` of a terminal chord, by
@@ -48,10 +48,16 @@ export function findKeycap(mac: boolean): string {
   return mac ? '⌘F' : 'Ctrl+Shift+F'
 }
 
-/** The keycap the overflow menu shows next to Fullscreen, or null where the
+/** The keycap the Fullscreen menu row and the Exit fullscreen tooltip show, or null where the
  *  platform has no fullscreen chord (Linux/Windows). */
 export function fullscreenKeycap(mac: boolean): string | null {
   return mac ? '⇧⌘F' : null
+}
+
+/** The fullscreen chord in `aria-keyshortcuts` form, or undefined where the
+ *  platform has none. */
+export function fullscreenAriaKeyshortcuts(mac: boolean): string | undefined {
+  return mac ? ['Meta', 'Shift', 'F'].join('+') : undefined
 }
 
 /** Whether the dock terminal may go fullscreen. Fullscreen fills the dashboard

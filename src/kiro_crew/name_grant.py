@@ -70,10 +70,10 @@ child (:func:`env.augmented_path`), not this process's own ``PATH``: the child's
 is a superset with the version-manager directories PREPENDED, so resolving
 against ours would answer for a search order the command will not use.
 
-On Windows the shell is PowerShell -- kiro-cli's shell tool spawns
-``powershell -Command <text>`` there and offers no other shell
-(kirodotdev/Kiro#9537) -- so that is the lookup this module models, measured on
-Windows PowerShell 5.1 rather than read off cmd.exe's documentation:
+On Windows the shell is PowerShell -- the agent's shell tool spawns Windows
+PowerShell 5.1, or pwsh 7 where the engine finds it (kirodotdev/Kiro#9537) -- so
+that is the lookup this module models, measured on the shells themselves rather
+than read off cmd.exe's documentation:
 
 * A bare name never searches the working directory. PowerShell requires an
   explicit ``.\\`` prefix for that, so cmd.exe's current-directory lookup does
@@ -280,7 +280,7 @@ _PIN_LIMIT = 512
 _PIN_LOCK = threading.Lock()
 
 
-def environment_refusal() -> Refusal | None:
+def environment_refusal(*, shell_loads_no_profile: bool = False) -> Refusal | None:
     """Why NO program name can be vouched for in this environment, or ``None``.
 
     The refusals that are a property of the ENVIRONMENT rather than of any one
@@ -310,8 +310,8 @@ def environment_refusal() -> Refusal | None:
         # names first: a per-user profile script runs ahead of the command and
         # can define a function over any program name. Until Windows can say
         # where that script would live, and while one exists, no name can be
-        # vouched for.
-        windows_refusal = windows_environment_refusal()
+        # vouched for -- unless that shell is known to start without one.
+        windows_refusal = windows_environment_refusal(shell_loads_no_profile=shell_loads_no_profile)
         if windows_refusal is not None:
             return windows_refusal
     if _path_is_ambiguous():
@@ -1080,7 +1080,7 @@ def _interpreter_refusal(name: str, real: str, witness: bool, depth: int) -> Ref
     return _program_refusal(interpreter, witness=witness, depth=depth + 1, as_interpreter=True)
 
 
-def pin_human_approval(command: str) -> None:
+def pin_human_approval(command: str, *, shell_loads_no_profile: bool = False) -> None:
     """Record the programs in a command a HUMAN just approved.
 
     This is what makes a later name-based grant honourable for a program the
@@ -1100,11 +1100,12 @@ def pin_human_approval(command: str) -> None:
     there outlives the state that made it wrong, so removing the profile would
     turn it into an auto-approve for an executable nobody approved. Costs one
     prompt per program once the environment clears, which is the same price the
-    first approval always paid.
+    first approval always paid. *shell_loads_no_profile* is the approved event's
+    own field, as :func:`name_grant_refusal` reads it.
     """
 
     try:
-        if environment_refusal() is not None:
+        if environment_refusal(shell_loads_no_profile=shell_loads_no_profile) is not None:
             return
         for name in program_names(command) or []:
             _program_refusal(name, witness=True)
@@ -1112,7 +1113,7 @@ def pin_human_approval(command: str) -> None:
         logger.debug("could not record approved program identities", exc_info=True)
 
 
-def name_grant_refusal(command: str) -> Refusal | None:
+def name_grant_refusal(command: str, *, shell_loads_no_profile: bool = False) -> Refusal | None:
     """Why *command* may not be auto-approved by NAME, or ``None`` when it may.
 
     The result is a diagnostic, not a denial: the caller falls through to
@@ -1128,11 +1129,15 @@ def name_grant_refusal(command: str) -> Refusal | None:
 
     An empty command returns ``None`` -- there is no name to vouch for, and the
     tiers that call this have already established they have a command.
+
+    *shell_loads_no_profile* says the shell the command will run in is known to
+    start without a profile (``AcpEvent.shell_loads_no_profile``), so a profile
+    file on disk is no reason to refuse. Default False: refused while one exists.
     """
 
     if not command.strip():
         return None
-    environment = environment_refusal()
+    environment = environment_refusal(shell_loads_no_profile=shell_loads_no_profile)
     if environment is not None:
         return environment
     for construct in _UNENUMERABLE:
@@ -1179,7 +1184,9 @@ def shell_command_for_event(event: object) -> str | None:
     return command
 
 
-async def refusal_for_command_off_loop(command: str) -> Refusal | None:
+async def refusal_for_command_off_loop(
+    command: str, *, shell_loads_no_profile: bool = False
+) -> Refusal | None:
     """The ONE place the auto-approve tiers reach the name-grant check.
 
     It resolves names against ``PATH`` and digests the file behind each one, so
@@ -1216,7 +1223,9 @@ async def refusal_for_command_off_loop(command: str) -> Refusal | None:
     try:
         if not command:
             return None
-        return await asyncio.to_thread(name_grant_refusal, command)
+        return await asyncio.to_thread(
+            name_grant_refusal, command, shell_loads_no_profile=shell_loads_no_profile
+        )
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -1247,7 +1256,9 @@ async def refusal_for_event(event: object) -> Refusal | None:
     command = shell_command_for_event(event)
     if command is None:
         return None
-    return await refusal_for_command_off_loop(command)
+    return await refusal_for_command_off_loop(
+        command, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+    )
 
 
 def log_decline(

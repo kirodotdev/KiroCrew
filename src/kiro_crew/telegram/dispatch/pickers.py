@@ -18,7 +18,9 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from kiro_crew.agent_files import member_label
 from kiro_crew.agent_switch_command import switch_channel_agent
+from kiro_crew.llm_helpers import provider_model_pin_refused
 
 if TYPE_CHECKING:
     from kiro_crew.agent_discovery import AgentInfo
@@ -247,7 +249,9 @@ async def _apply_model(
     per-backend canonical translation can mangle it.
 
     The preference is stored so the NEXT session gets it even with nothing live
-    (common right after ``/new``). A live session switches in place via
+    (common right after ``/new``). A resumed conversation stores none, because
+    its next start passes no model, so a pick that cannot switch it live is
+    answered as not applied. A live session switches in place via
     ``session/set_model``, under the semaphore so the JSON-RPC cannot interleave
     with a turn on the same stdio channel.
 
@@ -270,6 +274,10 @@ async def _apply_model(
         f"✅ Model set to {label} — this conversation keeps its current "
         f"model; the switch applies to your next one (/new)."
     )
+    not_changed = (
+        f"⚠️ Couldn't switch this conversation to {label} — the resumed "
+        f"session was not changed."
+    )
     # Auto has no ACP id meaning "let the backend choose", so it can only be
     # recorded; the next session start resolves it from config. Claiming a
     # live switch here would be a lie.
@@ -281,7 +289,7 @@ async def _apply_model(
             )
         return next_new if live else deferred
     if not live:
-        return deferred
+        return deferred if store_route_preference else not_changed
     if not await self.sessions.try_acquire(target_key):
         # The acquire's Kiro account check retires a session that holds another
         # account, and then nothing is live: the next message starts a fresh one,
@@ -291,36 +299,42 @@ async def _apply_model(
         # retires it. A resumed session stores none and restarts on its own
         # model, so for it the pick changes nothing.
         if not self.sessions.has_session(target_key) or self.sessions.is_retiring(target_key):
-            if store_route_preference:
-                return deferred
+            return deferred if store_route_preference else not_changed
+        if not store_route_preference:
             return (
-                f"⚠️ Couldn't switch this conversation to {label} — the resumed "
-                f"session was not changed."
+                f"⚠️ Couldn't switch this conversation to {label} while a reply is "
+                f"still running — the resumed session was not changed."
             )
         return (
             f"✅ Model set to {label}, but a reply is still running — this "
             f"conversation keeps its current model; the switch applies to "
             f"your next one (/new)."
         )
+    # A native-route preference still stands after a failed switch; a resumed
+    # session has no deferred Telegram preference to apply later.
+    suffix = (
+        "it applies to your next conversation (/new)."
+        if store_route_preference
+        else "the resumed session was not changed."
+    )
     try:
         provider = self.sessions.get_provider(target_key)
         set_model = getattr(getattr(provider, "client", None), "set_model", None)
-        if set_model is None:
-            return next_new
+        if provider is None or set_model is None:
+            return next_new if store_route_preference else not_changed
         await set_model(model_id)
+        # The shared-runtime handle records an adapter's refusal instead of
+        # raising and keeps serving its old model; the dashboard's live switch
+        # reads the same record back.
+        if provider_model_pin_refused(provider):
+            logger.warning("telegram /model: live set_model refused for %s", target_key)
+            return f"⚠️ Couldn't switch this conversation to {label} — {suffix}"
     except Exception as exc:
         logger.warning(
             "telegram /model: live set_model failed for %s: %s",
             target_key,
             type(exc).__name__,
             exc_info=True,
-        )
-        # A native-route preference still stands; a resumed session has no
-        # deferred Telegram preference to apply later.
-        suffix = (
-            "it applies to your next conversation (/new)."
-            if store_route_preference
-            else "the resumed session was not changed."
         )
         return (
             f"⚠️ Couldn't switch this conversation to {label} " f"({type(exc).__name__}) — {suffix}"
@@ -362,10 +376,11 @@ def _agent_labels() -> dict[str, str]:
     (``agent_capabilities``), a name that tells the user nothing. When the
     crew named by the copy's ``private_to`` is still BOUND to it in
     ``config.json`` (the same corroboration ``fork_refresh`` requires), the
-    label is that crew's display name, else its name. Any other spec keeps its
-    own name: a shared template can serve many crews, and an orphaned copy no
-    longer belongs to the crew it records. Labels only; the button still
-    resolves to the exact spec name.
+    label is the one the dashboard shows that crew by (``agent_files.member_label``:
+    its display name, else "Bot" for the first crewmate, else its name). Any other
+    spec keeps its own name: a shared template can serve many crews, and an
+    orphaned copy is no crew's, whatever crew it records. Labels only; the
+    button still resolves to the exact spec name.
     """
     from kiro_crew.telegram import transport_dispatch as facade
 
@@ -381,7 +396,7 @@ def _agent_labels() -> dict[str, str]:
     for info in facade.list_agents():
         crew = crews.get(info.private_to) if info.private_to else None
         if crew is not None and crew.kiro_agent == info.name:
-            label = (crew.display_name or "").strip() or info.private_to
+            label = member_label(info.private_to, crew)
         elif _is_crewless_copy(info.name, info.private_to, bound):
             label = f"No crew ({_short_id(info.name)})"
         else:

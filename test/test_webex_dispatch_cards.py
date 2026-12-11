@@ -10,6 +10,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from tapped_option_helpers import quick_prompt_cr  # noqa: F401
+from tapped_option_helpers import BODY, LABEL, recording_builder
 from webex_dispatch_helpers import (
     _EMAIL,
     FakeClient,
@@ -22,7 +24,7 @@ from webex_dispatch_helpers import (
     _spin,
 )
 
-from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent
+from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.testing.wait import await_until
 from kiro_crew.webex import cards
@@ -30,9 +32,7 @@ from kiro_crew.webex import transport_dispatch as webex_dispatch
 from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.transport_dispatch import WebexDispatcher
 
-# ------------------------------------------------------------------
 # Tests: Adaptive Card presses
-# ------------------------------------------------------------------
 
 
 def _press(
@@ -457,3 +457,90 @@ class TestGovernanceOnPresses:
             await d.handle_message(_options_press("0", "N1"))
 
         assert client.sent == []
+
+
+def _answering(tmp_path):
+    """A dispatcher whose turns run to the end through a real context build."""
+    provider = FakeProvider(
+        [AcpEvent(kind=EVENT_TEXT_CHUNK, text="ok"), AcpEvent(kind=EVENT_COMPLETE)]
+    )
+    sessions = FakeSessions(provider)
+    client = FakeClient()
+    builder = recording_builder(tmp_path)
+    return _dispatcher(sessions, builder, client), sessions, provider, client, builder
+
+
+def _published_press(d: WebexDispatcher, label: str) -> WebexInbound:
+    d._choices.publish(d._session_key(_EMAIL), "N1", [label, "Something else"])
+    return _options_press("0", "N1")
+
+
+@pytest.mark.usefixtures("quick_prompt_cr")
+class TestATappedChoiceIsSentAsWritten:
+    """A choice label is the model's: it never loads a quick prompt, idle or busy."""
+
+    @pytest.mark.asyncio
+    async def test_a_press_sends_its_quick_prompt_label_as_written(self, tmp_path) -> None:
+        d, _sessions, _provider, _client, builder = _answering(tmp_path)
+
+        await d.handle_message(_published_press(d, LABEL))
+        assert builder.requests() == [LABEL]
+
+        # Typed, a quick prompt reaches a Webex turn behind the `/queue` override (a
+        # bare unknown `/token` is answered with the help card), and it expands.
+        await d.handle_message(_inbound(f"/queue {LABEL}"))
+        assert BODY in builder.built[-1]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("label", ["/new", LABEL])
+    async def test_a_press_that_meets_a_finishing_turn_reenters_as_a_press(
+        self, tmp_path, label: str
+    ) -> None:
+        """The session still reads busy, no live turn can be steered, and the queue
+        refuses because the lease came free in the window: the press runs now, as the
+        tap it is, so no command runs and no quick prompt expands."""
+        d, sessions, provider, client, builder = _answering(tmp_path)
+        sessions._busy = True
+        provider.active_turn = False
+
+        def _lease_came_free(key, ts, text, *, force=False, **kw) -> bool:
+            sessions._busy = False
+            return False
+
+        sessions.enqueue = _lease_came_free  # type: ignore[method-assign]
+        before = d._conv.current_gen(_EMAIL)
+
+        await d.handle_message(_published_press(d, label))
+
+        assert d._conv.current_gen(_EMAIL) == before
+        assert not any(m.startswith(("✅", "❓")) for _room, m in client.sent)
+        assert builder.requests() == [label]
+
+    @staticmethod
+    async def _collapsed_replay(tmp_path, first: WebexInbound | str, then: WebexInbound | str):
+        """Queue two entries behind a turn with no live steer, then drain them as one."""
+        d, sessions, provider, _client, builder = _answering(tmp_path)
+        sessions._busy = True
+        provider.active_turn = False
+        for entry in (first, then):
+            await d.handle_message(_published_press(d, entry) if isinstance(entry, str) else entry)
+        assert len(sessions.queued) == 2
+        sessions._busy = False
+        await d._drain_queue(d._session_key(_EMAIL), _inbound("opener"))
+        return builder
+
+    @pytest.mark.asyncio
+    async def test_a_queued_press_first_in_a_collapsed_replay_is_sent_as_written(
+        self, tmp_path
+    ) -> None:
+        """Default steer mode with no live turn falls back to the queue. A replay that
+        opens with typed text still expands it; one that opens with a press does not."""
+        typed_first = await self._collapsed_replay(
+            tmp_path / "typed", _inbound(f"/queue {LABEL}"), "a tapped follow-up"
+        )
+        assert len(typed_first.built) == 1 and BODY in typed_first.built[0]
+
+        pressed_first = await self._collapsed_replay(
+            tmp_path / "pressed", LABEL, _inbound("and a typed follow-up")
+        )
+        assert pressed_first.requests() == [f"{LABEL}\n\nand a typed follow-up"]

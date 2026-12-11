@@ -43,6 +43,8 @@ class _FakeSlot:
         self.model = "pinned-model"
         self.agent = "default"
         self._app = ""
+        # The spawn verdict on the pin, unknown as on a fresh ``_ChatSlot``.
+        self.model_withheld = None
 
 
 @pytest.fixture
@@ -659,11 +661,15 @@ class TestErrorEndTurnFooter:
         # unanswered one.
         monkeypatch.setattr(td, "native_cancel_ack_timeout_secs", lambda: 30.0)
         # The turn's first-output clock reads a fixed 250 ms, so the footer's
-        # ``ttft_ms`` is a value to compare, not a host timing.
+        # ``ttft_ms`` is a value to compare, not a host timing. Both ends are the
+        # fake's and binary-exact: a host reading plus 0.25 s rounds when the sum
+        # crosses a power of two, and the footer then reads 249.
         monkeypatch.setattr(
             chat_runner,
             "_turn_clock",
-            lambda slot, t0, **_: chat_runner._FirstVisibleClock(t0, clock=lambda: t0 + 0.25),
+            lambda slot, t0, **_: chat_runner._FirstVisibleClock(
+                None if t0 is None else 0.0, clock=lambda: 0.25
+            ),
         )
         # Hold the ceiling's timer and fire it once the reply has streamed: a
         # wall-clock ceiling short enough for a test races the turn's own setup on

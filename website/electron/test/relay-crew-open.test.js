@@ -19,7 +19,7 @@ function fakeWindowModule() {
   const opened = [];
   const openWindow = (opts) => {
     const w = {
-      opts, focused: 0, closed: false, cbs: { status: [], closed: [], visibility: [], unreachable: [], action: [], chord: [], theme: [], loaded: [] },
+      opts, focused: 0, closed: false, cbs: { status: [], closed: [], visibility: [], unreachable: [], action: [], chord: [], theme: [], loaded: [], header: [] },
       endpointId: opts.endpointId,
       notices: [],
       reload() {},
@@ -29,6 +29,7 @@ function fakeWindowModule() {
       onChord: (cb) => w.cbs.chord.push(cb),
       onThemeDark: (cb) => w.cbs.theme.push(cb),
       onLoaded: (cb) => w.cbs.loaded.push(cb),
+      onHeaderDrawn: (cb) => w.cbs.header.push(cb),
       focus() { w.focused += 1; },
       close() { if (!w.closed) { w.closed = true; w.cbs.closed.forEach((cb) => cb()); } },
       isClosed: () => w.closed,
@@ -210,8 +211,8 @@ test("the preload bridge carries only the endpoint ID, a rect and its viewport, 
     block[1].trim(),
     'open: (endpointId) => ipcRenderer.invoke("relay-crew:open", String(endpointId || "")),\n'
       + '  closeAll: () => ipcRenderer.invoke("relay-crew:close-all"),\n'
-      + '  openPane: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:open-pane", String(endpointId || ""), rect, viewport),\n'
-      + '  prewarmPane: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:prewarm-pane", String(endpointId || ""), rect, viewport),\n'
+      + '  openPane: (endpointId, rect, viewport, ownHeader) => ipcRenderer.invoke("relay-crew:open-pane", String(endpointId || ""), rect, viewport, ownHeader === true),\n'
+      + '  prewarmPane: (endpointId, rect, viewport, ownHeader) => ipcRenderer.invoke("relay-crew:prewarm-pane", String(endpointId || ""), rect, viewport, ownHeader === true),\n'
       + '  setPaneBounds: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:pane-bounds", String(endpointId || ""), rect, viewport),\n'
       + '  setPaneOverlay: (endpointId, active) => ipcRenderer.invoke("relay-crew:pane-overlay", String(endpointId || ""), !!active),\n'
       + '  setPaneInactive: (endpointId, inactive) => ipcRenderer.invoke("relay-crew:pane-inactive", String(endpointId || ""), !!inactive),\n'
@@ -224,6 +225,7 @@ test("the preload bridge carries only the endpoint ID, a rect and its viewport, 
       + '      endpointId: String(m?.endpointId || ""),\n'
       + '      index: Number.isInteger(m?.index) ? m.index : -1,\n'
       + '      dark: typeof m?.dark === "boolean" ? m.dark : null,\n'
+      + '      header: m?.type === "header" && m?.header === true,\n'
       + '    });\n'
       + '    ipcRenderer.on("relay-crew:pane-event", handler);\n'
       + '    return () => ipcRenderer.removeListener("relay-crew:pane-event", handler);\n'
@@ -707,16 +709,103 @@ test("a Crew with no name gets a neutral one in the notice", async () => {
   assert.equal(s.win.opened[0].notices[0].title, "This Crew is currently unavailable");
 });
 
-test("other stops and a failing renewal show no notice", async () => {
-  for (const code of ["REMOTE_ACCESS_DISABLED", "ACCESS_DENIED", "UNREACHABLE"]) {
-    const { createRenewal } = recordedRenewals();
+const REFUSED_TEXT = {
+  title: "Team Crew refused access to this window.",
+  body: "Press Check again to try once more. If it keeps refusing, ask the owner whether you still have access.",
+  check: "Check again",
+  close: "Close",
+};
+
+const REMOTE_OFF_TEXT = {
+  title: "Remote access to Team Crew is turned off for this account.",
+  body: "To turn it on, ask your admin. Once it is on, press Check again.",
+  check: "Check again",
+  close: "Close",
+};
+
+test("remote access off and a denied access stop each show the notice that names their cause", async () => {
+  for (const [code, kind, text] of [
+    ["REMOTE_ACCESS_DISABLED", "remote_off", REMOTE_OFF_TEXT],
+    ["ACCESS_DENIED", "no_access", NO_ACCESS_TEXT],
+  ]) {
+    const { made, createRenewal } = recordedRenewals();
     const s = setup({ createRenewal, answers: [okFor(TOKEN), refusal(code)] });
     await s.opener.open(ID);
-    s.win.opened[0].cbs.status[0](401);
+    const w = s.win.opened[0];
+    w.cbs.status[0](401);
     await settle();
-    assert.deepEqual(s.win.opened[0].notices, [], code);
-    s.win.opened[0].close();
+    assert.equal(made[0].isStopped(), true, code);
+    assert.deepEqual(w.notices, [text], code);
+    assert.ok(s.logs.includes(`relay crew ${ID}: open -> notice (${kind})`), code);
+    w.close();
   }
+});
+
+test("the relay answering the page 403 twice, even with fresh tokens, shows the refused notice", async () => {
+  const { made, createRenewal } = recordedRenewals();
+  const s = setup({ createRenewal, answers: [okFor(TOKEN), okFor(`${TOKEN}-2`)] });
+  await s.opener.open(ID);
+  const w = s.win.opened[0];
+  let reloads = 0;
+  w.reload = () => { reloads += 1; };
+  w.cbs.status.forEach((cb) => cb(403));
+  await settle();
+  assert.equal(s.requests.length, 2, "the first 403 mints again");
+  assert.equal(reloads, 1, "and reloads on the fresh token");
+  assert.deepEqual(w.notices, []);
+  w.cbs.status.forEach((cb) => cb(403));
+  await settle();
+  assert.equal(made[0].isStopped(), true);
+  assert.deepEqual(w.notices, [REFUSED_TEXT], "the page says why instead of the bare 403");
+  assert.equal(s.requests.length, 2, "the notice is up, so nothing restarts behind it");
+  assertNoSecrets([...s.logs]);
+});
+
+test("a page that lands on a 403 after its renewal stopped with no notice mints again and reloads", async () => {
+  const { made, createRenewal } = recordedRenewals();
+  const s = setup({ createRenewal, answers: [okFor(TOKEN), refusal("NOT_SET_UP"), okFor(`${TOKEN}-2`)] });
+  await s.opener.open(ID);
+  const w = s.win.opened[0];
+  let reloads = 0;
+  w.reload = () => { reloads += 1; };
+  w.cbs.status[0](401); // NOT_SET_UP: the renewal stops and no notice comes up
+  await settle();
+  assert.equal(made[0].isStopped(), true);
+  assert.equal(w.opts.getToken(), null);
+  w.cbs.status.forEach((cb) => cb(403)); // the page reloaded itself with no token
+  await settle();
+  await settle();
+  assert.equal(s.requests.length, 3, "one fresh mint");
+  assert.equal(reloads, 1);
+  assert.equal(made[1].isStopped(), false);
+  assert.equal(w.opts.getToken(), `${TOKEN}-2`);
+  w.close();
+});
+
+test("a refused restart of a window on the relay's error page shows a notice instead of the bare page", async () => {
+  const { createRenewal } = recordedRenewals();
+  const s = setup({ createRenewal, answers: [okFor(TOKEN), refusal("NOT_SET_UP"), refusal("UNREACHABLE")] });
+  await s.opener.open(ID);
+  const w = s.win.opened[0];
+  w.showsError = () => true;
+  w.cbs.status[0](401);
+  await settle();
+  w.cbs.status.forEach((cb) => cb(403));
+  await settle();
+  await settle();
+  assert.equal(s.requests.length, 3);
+  assert.deepEqual(w.notices, [UNAVAILABLE_TEXT]);
+  w.close();
+});
+
+test("a failing renewal shows no notice", async () => {
+  const { createRenewal } = recordedRenewals();
+  const s = setup({ createRenewal, answers: [okFor(TOKEN), refusal("UNREACHABLE")] });
+  await s.opener.open(ID);
+  s.win.opened[0].cbs.status[0](401);
+  await settle();
+  assert.deepEqual(s.win.opened[0].notices, []);
+  s.win.opened[0].close();
 });
 
 test("the window reporting the host unreachable stops renewal and shows the unavailable notice", async () => {
@@ -968,30 +1057,41 @@ test("closeAll closes a pane and stops its renewal", async () => {
   assert.equal(s.opener.paneFor(ID), null);
 });
 
-test("a pane's chord, theme, load and close reach only the dashboard that opened it, and a window sends none", async () => {
+test("a pane's chord, theme, header, load and close reach only the dashboard that opened it, and a window sends none", async () => {
   const s = setup();
   const sent = { mine: [], other: [] };
   const dashboard = (into, destroyed = false) => ({
     webContents: { isDestroyed: () => destroyed, send: (channel, msg) => into.push([channel, msg]) },
   });
-  await s.opener.open(ID, { parent: {}, dashboard: dashboard(sent.mine), bounds: { x: 0, y: 0, width: 10, height: 10 } });
-  await s.opener.open(OTHER, { parent: {}, dashboard: dashboard(sent.other, true), bounds: { x: 0, y: 0, width: 10, height: 10 } });
+  await s.opener.open(ID, { parent: {}, dashboard: dashboard(sent.mine), bounds: { x: 0, y: 0, width: 10, height: 10 }, ownHeader: true });
+  await s.opener.open(OTHER, { parent: {}, dashboard: dashboard(sent.other, true), bounds: { x: 0, y: 0, width: 10, height: 10 }, ownHeader: "true" });
   const [pane, gone] = s.panes.opened;
+  // What the dashboard asked reaches the pane as a boolean: only the literal true asks.
+  assert.strictEqual(pane.opts.ownHeader, true);
+  assert.strictEqual(gone.opts.ownHeader, false);
   pane.cbs.chord.forEach((cb) => cb(2));
   pane.cbs.theme.forEach((cb) => cb(true));
   pane.cbs.loaded.forEach((cb) => cb());
+  // The header flag leaves main as a boolean whatever a listener is handed.
+  pane.cbs.header.forEach((cb) => cb(true));
+  pane.cbs.header.forEach((cb) => cb("true"));
+  pane.cbs.header.forEach((cb) => cb({ header: true, text: "<b>hi</b>" }));
   gone.cbs.chord.forEach((cb) => cb(1));
   s.opener.closeAll("SIGNED_OUT");
   assert.deepEqual(sent.mine, [
     ["relay-crew:pane-event", { endpointId: ID, type: "chord", index: 2 }],
     ["relay-crew:pane-event", { endpointId: ID, type: "theme", dark: true }],
     ["relay-crew:pane-event", { endpointId: ID, type: "loaded" }],
+    ["relay-crew:pane-event", { endpointId: ID, type: "header", header: true }],
+    ["relay-crew:pane-event", { endpointId: ID, type: "header", header: false }],
+    ["relay-crew:pane-event", { endpointId: ID, type: "header", header: false }],
     ["relay-crew:pane-event", { endpointId: ID, type: "closed" }],
   ]);
   assert.deepEqual(sent.other, [], "nothing to a destroyed dashboard");
   await s.opener.open(ID);
   assert.equal(s.win.opened[0].cbs.chord.length, 0, "a window registers no chord listener");
   assert.equal(s.win.opened[0].cbs.theme.length, 0, "nor a theme listener");
+  assert.equal(s.win.opened[0].cbs.header.length, 0, "nor a header listener: a window has no local bar above it");
   assertNoSecrets([...sent.mine]);
 });
 

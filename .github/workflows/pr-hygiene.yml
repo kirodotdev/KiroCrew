@@ -175,7 +175,9 @@ jobs:
       # lines (#13273 and #12798 both passed CI and broke readers nobody
       # listed). Detection and format live in the script; presence/format
       # only, the content is the reviewers' job. See
-      # docs/system-specs/common/take-away-changes.md.
+      # docs/system-specs/common/take-away-changes.md. The diff is read with
+      # --text so a `-diff` or `binary` attribute cannot reduce a source file's
+      # change to one "Binary files differ" line the script sees no hunk in.
       - name: Require a reader list on take-away diffs
         if: github.event.pull_request.user.login != 'dependabot[bot]'
         env:
@@ -184,7 +186,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           diff_file="$(mktemp)"
-          git diff "$MERGE_BASE" "$HEAD_SHA" > "$diff_file"
+          git diff --text --no-textconv --no-ext-diff "$MERGE_BASE" "$HEAD_SHA" > "$diff_file"
           python3 .github/scripts/take_away_check.py "$diff_file"
 
       # ── App-repo commit for an adopted app's wheel copy ─────────────

@@ -47,9 +47,14 @@ Three properties make that verification hold rather than merely look strict:
   arbitrary installed application, which is a different capability from "open the
   drawing app".
 
-Window confirmation is :mod:`apps_windows`' job. The one native call here is the file-owner
-lookup in :func:`_owned_by_current_user`, and like ``winreg`` its ``ctypes`` import is
-deferred into the function so this module still imports on a Linux CI runner.
+Window confirmation is :mod:`apps_windows`' job. The native calls here read a file's or a
+folder's owner and the rights its security descriptor grants (:func:`_owned_by_current_user`,
+:func:`_change_rights_granted`); where this account may not read that descriptor, the rights
+are asked of the kernel by opening the path (:mod:`windows_rights_by_open`). ``ctypes`` and
+its ``wintypes`` only describe types and import on every platform, so the one structure
+those calls pass is defined at module level;
+the libraries themselves (``ctypes.WinDLL``) exist only on Windows and are loaded inside the
+functions that call them, so this module still imports on a Linux CI runner.
 
 **``winreg`` is imported inside the function that uses it**, not at module scope, and
 that is required rather than tidy: the module does not exist on Linux or macOS, so a
@@ -62,13 +67,17 @@ happens to be platform-specific.
 
 from __future__ import annotations
 
+import ctypes
+import enum
 import logging
 import os
 import subprocess
+from ctypes import wintypes  # type aliases only; imports cleanly on every platform
 from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew import platform_compat
+from kiro_crew.computer_use import windows_rights_by_open
 from kiro_crew.computer_use.types import (
     MAX_LAUNCH_SUGGESTIONS,
     AmbiguousLaunchTarget,
@@ -163,6 +172,75 @@ _TOKEN_USER_CLASS = 1
 #: ``SE_FILE_OBJECT`` in the ``SE_OBJECT_TYPE`` enum.
 _SE_FILE_OBJECT = 1
 _OWNER_SECURITY_INFORMATION = 0x00000001
+_GROUP_SECURITY_INFORMATION = 0x00000002
+_DACL_SECURITY_INFORMATION = 0x00000004
+#: ``TOKEN_DUPLICATE``, and ``SecurityImpersonation`` in ``SECURITY_IMPERSONATION_LEVEL``:
+#: ``AccessCheck`` takes an impersonation token, so the process token is duplicated as one.
+_TOKEN_DUPLICATE = 0x0002
+_SECURITY_IMPERSONATION = 2
+#: ``MAXIMUM_ALLOWED``: ``AccessCheck`` then answers every right the token is granted.
+_MAXIMUM_ALLOWED = 0x02000000
+#: The file generic mapping from ``winnt.h``: ``FILE_GENERIC_READ``, ``_WRITE``,
+#: ``_EXECUTE`` and ``FILE_ALL_ACCESS``.
+_FILE_GENERIC_MAPPING = (0x00120089, 0x00120116, 0x001200A0, 0x001F01FF)
+#: The rights that let this account change a file's contents or who may change them:
+#: ``FILE_WRITE_DATA``, ``FILE_APPEND_DATA``, ``DELETE``, ``WRITE_DAC`` and ``WRITE_OWNER``.
+_FILE_CHANGE_RIGHTS = 0x00000002 | 0x00000004 | 0x00010000 | 0x00040000 | 0x00080000
+#: The rights that let this account change a FOLDER on a program's path, and so what that
+#: path leads to: ``FILE_ADD_FILE`` and ``FILE_ADD_SUBDIRECTORY`` (put an entry in it),
+#: ``FILE_DELETE_CHILD`` (remove or rename any entry in it, whatever that entry's own rights
+#: say), ``DELETE`` (rename the folder itself), ``WRITE_DAC`` and ``WRITE_OWNER`` (grant
+#: itself any of those). The first two share their bits with the file's write and append.
+_DIRECTORY_CHANGE_RIGHTS = (
+    0x00000002 | 0x00000004 | 0x00000040 | 0x00010000 | 0x00040000 | 0x00080000
+)
+#: ``FILE_WRITE_ATTRIBUTES``. Not a change right in itself, but an open can be refused by a
+#: read-only attribute for a right the ACL grants, and this right clears that attribute, so
+#: it is asked too when the rights are asked by opening (:func:`_change_rights_granted`).
+_FILE_WRITE_ATTRIBUTES = 0x00000100
+#: ``ERROR_ACCESS_DENIED``: this account may not read the security descriptor at all.
+_ERROR_ACCESS_DENIED = 5
+#: ``ERROR_INSUFFICIENT_BUFFER``, the one failure the privilege-set buffer is retried on.
+_ERROR_INSUFFICIENT_BUFFER = 122
+_PRIVILEGE_SET_BYTES = 256
+
+#: ASCII letters only, upper to lower: the fold every protected-path comparison uses.
+_ASCII_FOLD = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+
+#: :attr:`ProgramVerdict.kind` values.
+VERDICT_OUTSIDE_ROOTS = "outside_roots"
+VERDICT_CHANGEABLE = "changeable"
+
+
+class _OwnerRead(enum.Enum):
+    """The :func:`_owned_by_current_user` answer that is neither yes, no nor a failed read."""
+
+    #: ``GetNamedSecurityInfoW`` refused this account the owner (``ERROR_ACCESS_DENIED``).
+    #: Not a failure: what an owner may do is a matter of rights, and the rights can still be
+    #: asked of the kernel directly (:func:`_change_rights_granted`), so the owner check
+    #: leaves the answer to them (:func:`_owner_refuses`). Any caller that reads this value
+    #: as truthy or as "not ``False``" refuses, so it fails closed everywhere else.
+    DENIED = "denied"
+
+
+class _GenericMapping(ctypes.Structure):
+    """``GENERIC_MAPPING``, which ``AccessCheck`` reads to expand generic rights.
+
+    Defined once here rather than in :func:`_change_rights_granted`: ctypes keeps every
+    pointer type it makes for the life of the process, so a structure defined per call
+    would leave one more type alive for every check the gateway runs.
+    """
+
+    _fields_ = [
+        ("GenericRead", wintypes.DWORD),
+        ("GenericWrite", wintypes.DWORD),
+        ("GenericExecute", wintypes.DWORD),
+        ("GenericAll", wintypes.DWORD),
+    ]
+
 
 #: Name of the throwaway file :func: tries to create. Distinctive
 #: so a leftover is attributable, and only ever created in a directory the launch is
@@ -234,6 +312,12 @@ _ERR_UNTRUSTED_ROOT = (
     "system-wide — a per-user or temporary copy is indistinguishable from one this "
     "agent planted"
 )
+_ERR_CHANGEABLE_TARGET = (
+    "'{name}' is inside a protected install directory, but part of its path ({path}) can "
+    "be changed by this user or could not be verified, so it was not launched: what it "
+    "runs may not be what was installed (a gateway running with administrator rights can "
+    "change every install directory). Open the application yourself"
+)
 _ERR_NAME_MISMATCH = (
     "'{name}' resolves to an executable called '{actual}', so it was not launched: "
     "a catalog entry that points somewhere other than its own name cannot be "
@@ -299,6 +383,20 @@ def _install_roots_from_registry() -> "list[str]":
     return out
 
 
+def fold_path(path: str) -> str:
+    """*path* with its ASCII letters lowercased and every other character kept as is.
+
+    The fold every protected-path comparison here uses, on both sides. NTFS compares
+    names case-insensitively through its own upcase table, which maps one character to
+    one character; ``str.casefold`` folds further (the ligature U+FB01 becomes ``fi``),
+    so two names it calls equal can be two directories on disk. Folding ASCII
+    only can tell such a twin apart from a root. The cost is that a name spelled with a
+    different case of a non-ASCII letter does not compare equal, which refuses; both
+    sides come from the file system's own resolution, so they carry its spelling.
+    """
+    return path.translate(_ASCII_FOLD)
+
+
 def _protected_roots() -> tuple[str, ...]:
     """Directories a launch target may live under, resolved and de-duplicated.
 
@@ -323,12 +421,73 @@ def _protected_roots() -> tuple[str, ...]:
         if not candidate or not os.path.isdir(candidate):
             continue
         real = os.path.realpath(candidate)
-        folded = real.casefold()
+        folded = fold_path(real)
         if folded in seen:
             continue
         seen.add(folded)
         resolved.append(real)
     return tuple(resolved)
+
+
+@dataclass(frozen=True)
+class ProgramVerdict:
+    """Why a program file is not one this account cannot change.
+
+    ``kind`` is :data:`VERDICT_OUTSIDE_ROOTS` for a file under no protected root, or
+    :data:`VERDICT_CHANGEABLE` for one inside a root where ``changeable_path`` (a
+    directory on its path, or the file itself) can be changed by this account or could
+    not be checked. Each caller words its own refusal from it.
+    """
+
+    kind: str
+    changeable_path: str = ""
+
+
+def installed_program_verdict(path: str, *, identity: bool = False) -> "ProgramVerdict | None":
+    """``None`` when *path* is a program file this account cannot change, else why not.
+
+    The one owner of that question for both callers: the launch path asks it of a target
+    before starting it, and the app identity check (``identity=True``) asks it of the
+    program file a running window's process was created from.
+
+    Protected means under a :func:`_protected_roots` entry, with every directory from the
+    file up to and including the root one this account cannot change
+    (:func:`_first_writable_directory`: no file can be created in it, this account does not
+    own it, and its security descriptor grants it no :data:`_DIRECTORY_CHANGE_RIGHTS` right)
+    and the file itself not replaceable (:func:`_file_is_replaceable`). A folder's owner and
+    rights are read exactly as the file's are. A descriptor this account may not read is
+    answered by opening the path with each right (:func:`_change_rights_granted`), and any
+    other unreadable answer refuses, for a folder as for the file.
+
+    ``identity=True`` also accepts a file whose parent is exactly the Windows folder
+    (:func:`_system_windows_folder`), under the same walk and file checks. File Explorer
+    lives there. It is not a launch root, because the launch path resolves names through
+    a catalog that a user can write, and a grandchild such as ``Temp`` is never covered:
+    only the folder's own direct children are.
+    """
+    try:
+        real = os.path.realpath(path)
+    except OSError:
+        return ProgramVerdict(VERDICT_OUTSIDE_ROOTS)
+    folded = fold_path(real)
+    roots = [fold_path(root).rstrip(os.sep) for root in _protected_roots()]
+    under = next(
+        (r for r in roots if folded == r or folded.startswith(r + os.sep)),
+        None,
+    )
+    if under is None and identity:
+        windows = _system_windows_folder()
+        windows_folded = fold_path(windows).rstrip(os.sep)
+        if windows and fold_path(os.path.dirname(real)) == windows_folded:
+            under = windows_folded
+    if under is None:
+        return ProgramVerdict(VERDICT_OUTSIDE_ROOTS)
+    changeable = _first_writable_directory(os.path.dirname(real), under)
+    if changeable is None and _file_is_replaceable(real):
+        changeable = real
+    if changeable is None:
+        return None
+    return ProgramVerdict(VERDICT_CHANGEABLE, changeable)
 
 
 def _under_protected(path: str) -> bool:
@@ -337,8 +496,9 @@ def _under_protected(path: str) -> bool:
     TWO conditions, and the second is not redundant with the first:
 
     1. it resolves inside one of the :func:`_protected_roots`;
-    2. **its own containing directory is not writable by this user**, tested by
-       attempting to create a file there.
+    2. **no directory from its own up to the root can be changed by this user**, tested by
+       attempting to create a file in each and by reading each one's owner and the rights
+       its security descriptor grants (:func:`_first_writable_directory`).
 
     A prefix test alone is not sufficient, and the reason is measured rather than
     theoretical: an unwritable root can contain writable DESCENDANTS. On this host
@@ -364,28 +524,67 @@ def _under_protected(path: str) -> bool:
     and it runs at most once per launch, on a path already known to be under a protected
     root. The probe file is created in the directory being judged and removed
     immediately; a directory where the create SUCCEEDS is rejected, so a leftover probe
-    can only ever appear somewhere the launch then refuses.
+    can only ever appear somewhere the launch then refuses. The owner and rights reads
+    come on top of the probe, never instead of it: ``AccessCheck`` is the kernel's own
+    evaluation rather than a model of it, and its answer can only add a refusal.
 
     Fails CLOSED on an unresolvable path or an unexpected error: a target we cannot
     vouch for is not one to run.
     """
+    return _protection_refusal(path, path) is None
+
+
+def _protection_refusal(path: str, name: str) -> "str | None":
+    """Why *path* is not trusted as a launch target, worded for *name*; ``None`` when it is.
+
+    The refusal names the condition that failed. Inside a root the target sits in a
+    system-wide install directory, so the outside-the-roots text would send the user after a
+    reinstall that cannot help; :data:`_ERR_CHANGEABLE_TARGET` names the writable directory,
+    or the replaceable file, instead. That is what every target inside a root meets on a
+    gateway running with administrator rights, which can write every root.
+    """
+    verdict = installed_program_verdict(path)
+    if verdict is None:
+        return None
+    if verdict.kind == VERDICT_CHANGEABLE:
+        return _ERR_CHANGEABLE_TARGET.format(name=name, path=verdict.changeable_path)
+    return _ERR_UNTRUSTED_ROOT.format(name=name)
+
+
+def _system_windows_folder() -> str:
+    """The Windows folder from ``GetSystemWindowsDirectoryW``, or ``""``.
+
+    Never ``%SystemRoot%``, which the environment controls, and never
+    ``GetWindowsDirectoryW``, which can answer a per-user folder under Terminal Services.
+    ``""`` off Windows and on any failure, which leaves the folder uncovered: a file in
+    it is then refused as outside the roots, never trusted.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return ""
     try:
-        real = os.path.realpath(path)
-    except OSError:
-        return False
-    folded = real.casefold()
-    for root in _protected_roots():
-        root_folded = root.casefold().rstrip(os.sep)
-        if folded != root_folded and not folded.startswith(root_folded + os.sep):
-            continue
-        if _any_directory_is_writable(os.path.dirname(real), root_folded):
-            return False
-        return not _file_is_replaceable(real)
-    return False
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.GetSystemWindowsDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+        kernel32.GetSystemWindowsDirectoryW.restype = wintypes.UINT
+        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH + 1)
+        written = kernel32.GetSystemWindowsDirectoryW(buf, len(buf))
+        if not 0 < written < len(buf):
+            return ""
+        return os.path.realpath(buf.value)
+    except Exception:  # noqa: BLE001 - an unreadable folder is an uncovered one
+        logger.debug("computer-use: the Windows folder could not be read", exc_info=True)
+        return ""
 
 
-def _any_directory_is_writable(directory: str, root_folded: str) -> bool:
-    """Whether ANY directory from *directory* up to (and including) the root is writable.
+def _first_writable_directory(directory: str, root_folded: str) -> "str | None":
+    """The first directory from *directory* up to (and including) the root this account can change.
+
+    ``None`` when none is; the refusal names the directory it returns. A directory counts
+    when a file can be created in it (:func:`_directory_is_writable`) or when this account
+    can change it some other way (:func:`_directory_is_changeable`): it owns it, or its
+    security descriptor grants it a right to rename it, to remove or rename an entry in it,
+    to add a folder to it, or to rewrite its DACL or owner. A folder that refuses creates
+    can still be one this account renames aside or grants itself write on, and either
+    changes the program at the end of the path.
 
     **Every level, not just the immediate parent**, and that is the difference between a
     check and a formality. Write access to any single directory on the path is enough to
@@ -400,24 +599,28 @@ def _any_directory_is_writable(directory: str, root_folded: str) -> bool:
     prefix test has already established that ``directory`` is inside it.
 
     Bounded by the path's own depth: the loop ends when ``dirname`` stops changing, so a
-    malformed path cannot spin. Fails CLOSED via :func:`_directory_is_writable`, which
-    answers ``True`` for any error it cannot read as a denial.
+    malformed path cannot spin. Fails CLOSED: :func:`_directory_is_writable` answers ``True``
+    for any error it cannot read as a denial, and :func:`_directory_is_changeable` for any
+    owner or rights read that fails. The cost per level is one create attempt, one owner
+    read and one ``AccessCheck``, and the rights are read only where the create was refused.
+    A folder whose descriptor this account may not read costs one open per right instead of
+    the ``AccessCheck``; on a stock install that is ``WindowsApps`` alone.
     """
     current = directory
     while True:
-        if _directory_is_writable(current):
-            return True
-        if current.casefold().rstrip(os.sep) == root_folded:
-            return False
+        if _directory_is_writable(current) or _directory_is_changeable(current):
+            return current
+        if fold_path(current).rstrip(os.sep) == root_folded:
+            return None
         parent = os.path.dirname(current)
         if parent == current:
             # Reached the filesystem root without meeting the protected root. Should be
             # unreachable (the prefix test ran first), so treat it as unverifiable.
-            return True
+            return current
         current = parent
 
 
-def _owned_by_current_user(path: str) -> "bool | None":
+def _owned_by_current_user(path: str) -> "bool | None | _OwnerRead":
     """Whether *path*'s owner is this process's user. ``None`` when it cannot be determined.
 
     The durable half of :func:`_file_is_replaceable`. An owner holds ``WRITE_DAC`` implicitly,
@@ -430,19 +633,21 @@ def _owned_by_current_user(path: str) -> "bool | None":
     account-name lookup, which would add a domain round-trip and a localisation dependency
     for a comparison the SIDs already answer.
 
-    ``ctypes`` is imported HERE rather than at module scope, for the same reason ``winreg``
-    is: this module must import on a Linux CI runner, where ``WinDLL`` does not exist.
+    The libraries are loaded HERE rather than at module scope, for the same reason ``winreg``
+    is imported late: this module must import on a Linux CI runner, where ``WinDLL`` does not
+    exist.
 
     Never raises. Answers ``None`` on any failure — a missing file, a filesystem with no
     security information, a call that errors — and the caller treats that as "assume
     replaceable", so an ownership question this code cannot answer refuses the launch.
+    The one exception is a read this account is refused (``ERROR_ACCESS_DENIED``), answered
+    :attr:`_OwnerRead.DENIED`: an owner holds ``READ_CONTROL`` unless the DACL replaces the
+    owner's rights, so either this account does not own *path*, or what it may do as owner
+    is in the DACL; :func:`_owner_refuses` leaves that to the rights question.
     """
     if not platform_compat.IS_WINDOWS:
         return None
     try:
-        import ctypes
-        from ctypes import wintypes
-
         advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
         # Explicit argtypes: without them ctypes truncates a 64-bit pointer to int on x64,
@@ -492,19 +697,19 @@ def _owned_by_current_user(path: str) -> "bool | None":
             my_sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
             owner_sid = ctypes.c_void_p()
             descriptor = ctypes.c_void_p()
-            if (
-                advapi32.GetNamedSecurityInfoW(
-                    path,
-                    _SE_FILE_OBJECT,
-                    _OWNER_SECURITY_INFORMATION,
-                    ctypes.byref(owner_sid),
-                    None,
-                    None,
-                    None,
-                    ctypes.byref(descriptor),
-                )
-                != 0
-            ):
+            error = advapi32.GetNamedSecurityInfoW(
+                path,
+                _SE_FILE_OBJECT,
+                _OWNER_SECURITY_INFORMATION,
+                ctypes.byref(owner_sid),
+                None,
+                None,
+                None,
+                ctypes.byref(descriptor),
+            )
+            if error == _ERROR_ACCESS_DENIED:
+                return _OwnerRead.DENIED
+            if error != 0:
                 return None
             try:
                 return bool(advapi32.EqualSid(owner_sid, ctypes.c_void_p(my_sid)))
@@ -518,55 +723,209 @@ def _owned_by_current_user(path: str) -> "bool | None":
 
 
 def _file_is_replaceable(path: str) -> bool:
-    """Whether this user can REWRITE *path* in place.
+    """Whether this user can REWRITE *path* in place, or change who may.
 
     The second permission, and the one the directory probe cannot see: directory writability
     governs create, unlink and rename, while replacing an existing file's bytes needs write
     on the file itself. So a parent that refuses creates can still hold an executable this
-    user rewrites with ``open(path, "r+b")`` — measured — and the protected-root test alone
+    user rewrites with ``open(path, "r+b")`` (measured), and the protected-root test alone
     accepted it. The macOS sibling makes the same distinction
     (``launch_macos._any_executable_is_writable``); a target has to fail BOTH questions to be
     trusted, on either platform.
 
-    **``os.open(.., O_RDWR)``, not ``os.access(.., W_OK)``.** On Windows ``os.access`` reports
-    the read-only ATTRIBUTE and never consults the ACL, so it answers True for every file
-    that is not flagged read-only — including every binary in ``System32``, which would make
-    this refuse the whole catalog. Measured from an unelevated shell: ``os.access`` says
-    writable for ``System32\\notepad.exe`` while opening it for write is denied. Opening
-    ``O_RDWR`` asks the real question, and it modifies nothing: no ``O_TRUNC``, no write, the
-    handle is closed immediately. That matters because this runs on a binary the launch is
-    about to ALLOW and must not damage a real installed application.
-
     **OWNERSHIP is checked first, and it is the decisive half.** A current write denial is not
-    durable: the OWNER of a Windows object holds ``WRITE_DAC`` implicitly, so an agent that
-    plants a binary and then denies itself write can revoke that deny ACE again with no
-    privilege. Measured — ``icacls <file> /deny <me>:(WD)`` makes the open fail and
+    durable: the OWNER of a Windows object holds ``WRITE_DAC`` implicitly, so an account that
+    owns a file and then denies itself write can revoke that deny ACE again with no
+    privilege. Measured: ``icacls <file> /deny <me>:(WD)`` makes a write open fail and
     ``icacls <file> /remove:d <me>`` makes it succeed again, both as an ordinary user. So a
     file this user OWNS counts as replaceable whatever its ACL currently says, exactly as
     ``launch_macos._file_is_replaceable`` treats ``st_uid``. That still admits the real
     catalog: on the measured host ``System32`` binaries are owned by
     ``NT SERVICE\\TrustedInstaller`` and ``Program Files`` content by ``SYSTEM``.
 
-    Fails CLOSED on anything other than the denial that means "no": a file that cannot be
-    examined counts as replaceable, so an unverifiable target is refused rather than run.
+    **Then the rights the file's security descriptor grants this token**
+    (:func:`_change_rights_granted`): write or append data, delete, change the DACL or take
+    ownership. That is ``AccessCheck``, the kernel's own evaluation, so it counts every
+    group the token holds, including a group that owns the file, and it never reads the
+    read-only attribute, which this account could clear. A write open could not answer
+    this: it fails with the same "access denied" for a read-only file the ACL lets this
+    account write, and with a sharing violation for a running program's mapped file, and
+    it never tests the DACL or owner rights.
+
+    Fails CLOSED: a file whose rights cannot be read counts as replaceable, so an
+    unverifiable target is refused rather than run. Reads only, so it never changes the
+    file it judges, which matters because it runs on a binary about to be ALLOWED. A file
+    whose descriptor this account may not read is opened instead, once per right and with
+    nothing written (:func:`_change_rights_granted`).
     """
-    if _owned_by_current_user(path) is not False:
-        # True, or None for "could not determine" — both refuse. An ownership answer this
-        # code cannot obtain is not evidence that the file belongs to someone else.
+    if _owner_refuses(path):
         return True
+    # None, a check that could not run, refuses like a granted right.
+    return _change_rights_granted(path, _FILE_CHANGE_RIGHTS) is not False
+
+
+def _owner_refuses(path: str) -> bool:
+    """Whether the owner read alone makes *path* changeable.
+
+    True when this account owns it, or when the owner could not be determined (``None``):
+    an ownership answer this code cannot obtain is not evidence that the path belongs to
+    someone else. False when another account owns it, and when this account may not read
+    the owner at all (:attr:`_OwnerRead.DENIED`), which leaves the answer to the rights
+    the kernel grants (:func:`_change_rights_granted`).
+    """
+    owned = _owned_by_current_user(path)
+    return owned is not False and owned is not _OwnerRead.DENIED
+
+
+def _directory_is_changeable(directory: str) -> bool:
+    """Whether this account can change *directory* other than by creating a file in it.
+
+    The folder's half of :func:`_file_is_replaceable`, asked of every folder
+    :func:`_first_writable_directory` walks, with the same two reads: the OWNER first
+    (:func:`_owned_by_current_user`), because an owner holds ``WRITE_DAC`` whatever the
+    folder's ACL says today, and then the rights its security descriptor grants this token
+    (:func:`_change_rights_granted` with :data:`_DIRECTORY_CHANGE_RIGHTS`). Either answer
+    that cannot be read counts as changeable, so an unverifiable folder refuses. A folder
+    whose descriptor this account may not read (``WindowsApps``, for a desktop process) is
+    opened once per right instead. Nothing is created, written or changed.
+    """
+    if _owner_refuses(directory):
+        return True
+    return _change_rights_granted(directory, _DIRECTORY_CHANGE_RIGHTS) is not False
+
+
+def _change_rights_granted(path: str, rights: int) -> "bool | None":
+    """Whether this process's token holds any of the *rights* bits on *path*.
+
+    *path* is a file or a folder, and *rights* is :data:`_FILE_CHANGE_RIGHTS` or
+    :data:`_DIRECTORY_CHANGE_RIGHTS`. ``GetNamedSecurityInfoW`` reads its owner, group and
+    DACL, the process token is duplicated as an impersonation token, and ``AccessCheck``
+    with ``MAXIMUM_ALLOWED`` answers every right that descriptor grants it, the owner's
+    implied rights and every group in the token included. All reads: nothing is opened for
+    write and nothing is changed.
+
+    **A descriptor this account may not read is not a failure.** ``GetNamedSecurityInfoW``
+    answers ``ERROR_ACCESS_DENIED`` for a folder whose DACL gives this account no
+    ``READ_CONTROL``; ``C:\\Program Files\\WindowsApps`` is one for a standard user's
+    desktop process (measured). The kernel then answers the same question directly:
+    :func:`windows_rights_by_open.rights_granted_by_open` opens *path* once per right in
+    *rights* plus :data:`_FILE_WRITE_ATTRIBUTES`, and its answer is this one. The opens
+    write nothing and close every handle.
+
+    ``None`` off Windows and on any other failure (a missing path, a descriptor read that
+    fails any other way, a call that errors), which both callers count as changeable.
+    Never raises.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return None
     try:
-        fd = os.open(path, os.O_RDWR)
-    except PermissionError:
-        # The answer we want: write refused on a file whose ACL this user cannot rewrite.
-        return False
-    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
-        # Nothing there to rewrite. Not evidence of trust either, but the basename and
-        # protected-root checks have already vouched for the path's shape.
-        return False
-    except OSError:
-        return True
-    os.close(fd)
-    return True
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        advapi32.GetNamedSecurityInfoW.argtypes = [
+            wintypes.LPCWSTR,
+            ctypes.c_int,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+        advapi32.OpenProcessToken.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.DuplicateToken.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.POINTER(wintypes.HANDLE),
+        ]
+        advapi32.DuplicateToken.restype = wintypes.BOOL
+        advapi32.AccessCheck.argtypes = [
+            ctypes.c_void_p,
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.POINTER(_GenericMapping),
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        advapi32.AccessCheck.restype = wintypes.BOOL
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
+        descriptor = ctypes.c_void_p()
+        error = advapi32.GetNamedSecurityInfoW(
+            path,
+            _SE_FILE_OBJECT,
+            _OWNER_SECURITY_INFORMATION | _GROUP_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            ctypes.byref(descriptor),
+        )
+        if error == _ERROR_ACCESS_DENIED:
+            return windows_rights_by_open.rights_granted_by_open(
+                path, rights | _FILE_WRITE_ATTRIBUTES
+            )
+        if error != 0 or not descriptor.value:
+            return None
+        try:
+            token = wintypes.HANDLE()
+            if not advapi32.OpenProcessToken(
+                kernel32.GetCurrentProcess(),
+                _TOKEN_QUERY | _TOKEN_DUPLICATE,
+                ctypes.byref(token),
+            ):
+                return None
+            try:
+                impersonation = wintypes.HANDLE()
+                if not advapi32.DuplicateToken(
+                    token, _SECURITY_IMPERSONATION, ctypes.byref(impersonation)
+                ):
+                    return None
+                try:
+                    mapping = _GenericMapping(*_FILE_GENERIC_MAPPING)
+                    granted = wintypes.DWORD()
+                    status = wintypes.BOOL()
+                    size = _PRIVILEGE_SET_BYTES
+                    for _attempt in range(2):
+                        privileges = ctypes.create_string_buffer(size)
+                        length = wintypes.DWORD(size)
+                        if advapi32.AccessCheck(
+                            descriptor,
+                            impersonation,
+                            _MAXIMUM_ALLOWED,
+                            ctypes.byref(mapping),
+                            privileges,
+                            ctypes.byref(length),
+                            ctypes.byref(granted),
+                            ctypes.byref(status),
+                        ):
+                            # A FALSE status with MAXIMUM_ALLOWED means no right at all.
+                            return bool(status.value) and bool(granted.value & rights)
+                        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+                        if error != _ERROR_INSUFFICIENT_BUFFER or length.value <= size:
+                            return None
+                        size = int(length.value)
+                    return None
+                finally:
+                    kernel32.CloseHandle(impersonation)
+            finally:
+                kernel32.CloseHandle(token)
+        finally:
+            kernel32.LocalFree(descriptor)
+    except Exception:  # noqa: BLE001 - a rights answer we cannot get must not raise
+        logger.debug("computer-use launch: could not check the rights on %s", path, exc_info=True)
+        return None
 
 
 def _directory_is_writable(directory: str) -> bool:
@@ -771,8 +1130,9 @@ def resolve_target(query: str) -> "tuple[str, str]":
     # (3) What it would RUN, as opposed to what was asked for at (1).
     if basename.casefold() in _REFUSED_EXECUTABLES:
         raise ComputerUseError(_ERR_SHELL_TARGET.format(name=app.name))
-    if not _under_protected(real):
-        raise ComputerUseError(_ERR_UNTRUSTED_ROOT.format(name=app.name))
+    refusal = _protection_refusal(real, app.name)
+    if refusal is not None:
+        raise ComputerUseError(refusal)
     if basename.casefold() != app.key.casefold():
         # A catalog entry pointing somewhere other than its own name. Legitimate on
         # exactly one measured entry (Microsoft's IEDIAG.EXE -> IEDIAGCMD.EXE alias)
@@ -836,6 +1196,9 @@ def spawn_detached(executable: str) -> None:
     subprocess.Popen(  # noqa: S603 - argv is exactly [executable], verified by resolve_target
         [executable],
         cwd=os.path.dirname(executable) or None,
+        # The variables os.environ holds, so the app gets the user's own program
+        # lookup rather than the setting Kiro Crew keeps for its own starts.
+        env=dict(os.environ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -845,8 +1208,12 @@ def spawn_detached(executable: str) -> None:
 
 
 __all__ = [
+    "VERDICT_CHANGEABLE",
+    "VERDICT_OUTSIDE_ROOTS",
     "InstalledApp",
+    "ProgramVerdict",
     "installed_apps",
+    "installed_program_verdict",
     "resolve_target",
     "spawn_detached",
     "target_identity",

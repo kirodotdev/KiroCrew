@@ -8,7 +8,7 @@ token names this session, and gatewayd hands the server its caller per call.
 These tests pin both sides. The exact stub shape bound to this session's token is
 mounted for every such server; every look-alike, an unbound or foreign stub, a
 spec-described entry, and a server that reads identity from its own process stay
-withheld.
+withheld. A granted work ledger with no stub mounts as the managed launch instead.
 
 Each withheld case also projects the genuine stub, so a projection that admits
 nothing fails these tests as surely as one that admits too much.
@@ -23,6 +23,7 @@ import pytest
 from codex_session_mcp_helpers import _by_name, _write_spec
 
 from kiro_crew import mcp_discovery_managed, mcp_work
+from kiro_crew.acp import session_mcp
 from kiro_crew.config import paths
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 from kiro_crew.mcp_gateway import STUB_MODULE
@@ -200,9 +201,21 @@ def test_crew_stub_keeps_the_spec_restrictions(agents_dir, server, entry, grante
     assert server not in _mounted([_stub(server)])
 
 
-def test_spec_described_crew_entries_stay_withheld(agents_dir):
+def test_spec_described_crew_entries_stay_withheld(agents_dir, monkeypatch):
     _grant(agents_dir, *_SHAPE_CHECKED)
-    assert not set(_SHAPE_CHECKED) & set(_mounted([]))
+    original = session_mcp.managed_mcp_spec_entry
+    launch = {"command": "/opt/kirocrew", "args": ["mcp-work"]}
+    monkeypatch.setattr(
+        session_mcp,
+        "managed_mcp_spec_entry",
+        lambda name, **kwargs: dict(launch) if name == _WORK else original(name, **kwargs),
+    )
+    mounted = _mounted([])
+    assert not (set(_SHAPE_CHECKED) - {_WORK}) & set(mounted)
+    # The work ledger mounts as the managed launch, bound to this session, never the spec's.
+    work = mounted[_WORK]
+    assert work["args"] == ["mcp-work"]
+    assert {p["name"]: p["value"] for p in work["env"]}["KIROCREW_SESSION_KEY"] == "worker:one"
 
 
 def test_a_crew_server_that_reads_identity_from_its_process_is_withheld(agents_dir, monkeypatch):

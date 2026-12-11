@@ -34,7 +34,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.config.loader_locations import workspace_dir_from_entry
 from kiro_crew.crewmate_bundle import crewmate_import_params, read_crewmate_file
-from kiro_crew.cron import CronJob, CronSchedule
+from kiro_crew.cron import CronJob, CronSchedule, CronStoreUnreadable
 from kiro_crew.dashboard.handlers import member_export
 from kiro_crew.portability_archive import EXPORT_EXCLUDE
 from kiro_crew.portability_templates import AGENT_TEMPLATE_SECRET_PLACEHOLDER
@@ -522,6 +522,31 @@ def test_a_script_path_outside_the_cron_folder_is_refused(spec: str, tmp_path: P
         [ex.REASON_SCRIPT_REFUSED],
         [ex.REASON_SCRIPT_MISSING],
     )
+
+
+def test_the_extended_spelling_of_a_cron_script_travels(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import cron_script
+
+    root = _crons_root()
+    (root / "notes.py").write_text("def run(): pass\n", encoding="utf-8", newline="")
+    prefixed = "\\\\?\\" + str(root.resolve() / "notes.py")
+    monkeypatch.setattr(cron_script, "resolve_script_path", lambda spec: (spec, "run"))
+    assert ex.read_cron_script(prefixed, root) == ("notes.py", "run", "def run(): pass\n")
+    # A folder only the extended spelling reaches (``crons.``) stays home, though
+    # its plain spelling, the script's name and its suffix all pass. Modelled
+    # lexically: an ordinary Windows mkdir would trim the dot.
+    dotted = Path(str(root.resolve()) + ".")
+
+    class _DottedRoot:
+        def resolve(self) -> Path:
+            return dotted
+
+    monkeypatch.setattr(ex, "_read_capped", lambda *_a, **_k: b"def run(): pass\n")
+    plain = str(dotted / "notes.py")
+    expected = ("notes.py", "run", "def run(): pass\n")
+    assert ex.read_cron_script(plain, _DottedRoot()) == expected  # type: ignore[arg-type]
+    refused = ex.read_cron_script("\\\\?\\" + plain, _DottedRoot())  # type: ignore[arg-type]
+    assert isinstance(refused, ex.LeftOut) and refused.reason == ex.REASON_SCRIPT_REFUSED
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
@@ -1059,18 +1084,23 @@ async def _auth(request: web.Request, handler):
 
 
 class _Crons:
-    def __init__(self, jobs: list[CronJob]) -> None:
+    def __init__(self, jobs: list[CronJob], unreadable: bool = False) -> None:
         self.jobs = jobs
+        self.unreadable = unreadable
 
     async def list_jobs_async(self, include_disabled: bool = False) -> list[CronJob]:
-        return list(self.jobs)
+        return [] if self.unreadable else list(self.jobs)
+
+    def raise_if_store_unreadable(self) -> None:
+        if self.unreadable:
+            raise CronStoreUnreadable("the last load could not read crons.json")
 
 
 class _State:
     owner_id = ""
 
-    def __init__(self, jobs: list[CronJob]) -> None:
-        self.crons = _Crons(jobs)
+    def __init__(self, jobs: list[CronJob], unreadable: bool = False) -> None:
+        self.crons = _Crons(jobs, unreadable)
 
 
 @pytest.fixture
@@ -1110,10 +1140,16 @@ def _member_skills() -> Path:
     return root
 
 
-def _call(slug: str, body: dict[str, Any], who: str, jobs: list[CronJob] | None = None):
+def _call(
+    slug: str,
+    body: dict[str, Any],
+    who: str,
+    jobs: list[CronJob] | None = None,
+    unreadable: bool = False,
+):
     async def main():
         app = web.Application(middlewares=[_auth])
-        app["state"] = _State(jobs or [])
+        app["state"] = _State(jobs or [], unreadable)
         app.router.add_post("/api/members/{slug}/export", member_export.api_member_export)
         client = TestClient(TestServer(app))
         await client.start_server()
@@ -1133,6 +1169,17 @@ def test_the_route_answers_403_to_everyone_but_the_owner(seeded: str, who: str) 
     status, _h, body = _call(seeded, {"member": MEMBER}, who)
     assert status in (401, 403), body
     assert b"PK" not in body[:2]
+
+
+def test_an_unreadable_cron_store_refuses_an_export_that_carries_crons(seeded: str) -> None:
+    # It loads as an empty list: exporting would drop the Bot's schedule unsaid.
+    status, _h, body = _call(seeded, {"member": MEMBER, "preview": True}, "owner", unreadable=True)
+    assert status == 500
+    assert b"record_unreadable" in body
+    status, _h, body = _call(
+        seeded, {"member": MEMBER, "preview": True, "crons": False}, "owner", unreadable=True
+    )
+    assert status == 200, body
 
 
 def _tree(root: Path) -> dict[str, float]:

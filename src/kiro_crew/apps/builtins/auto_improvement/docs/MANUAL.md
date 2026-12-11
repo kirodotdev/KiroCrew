@@ -37,8 +37,10 @@ listed in member activity and chat history. The run feed identifies its member;
 open that member's activity to inspect the assignment conversation.
 Member identity, rules and memory survive the next run.
 Disabling the app stops the run and retains both members and their history.
-Removing a member or changing its app template prevents subsequent runs until
-that team configuration is restored.
+Changing a member's app template, or losing its private store, prevents
+subsequent runs until that member is repaired. A deleted member does not: the next
+run or gateway start creates that role afresh, and the deleted member's memory stays
+with its old identity. Disable the app to keep it from creating its members.
 
 Before starting an assignment, the app checks that working directory's
 `.kiro/agents` files. A project agent named `auto-improvement-scout` or
@@ -66,8 +68,16 @@ open **Crew Members → Edit member → Agent template**. Restore
 `auto-improvement-scout` for the Scout or `auto-improvement-engineer` for the
 Engineer. This keeps the member's identity, rules, memory and history.
 
-If the recorded member or store is missing, restore the original state from backup
-to retain its memory, or explicitly create a fresh replacement:
+If the recorded member was deleted, or `config.json` lost its record, there is
+nothing to repair. The next run or gateway start creates that role afresh, as on
+the first enable: a new member with default rules and empty private memory. It logs
+one line naming the role, and the other role keeps its identity. To keep the old
+member's memory instead, restore its record from a backup of `config.json` before
+then.
+
+If the recorded member is still in `config.json` but its private store is missing,
+restore the store from backup to retain its memory, or explicitly create a fresh
+replacement:
 
 1. Disable Auto-Improvement, then stop the gateway before editing files.
 2. Use that gateway's data home: its `KIROCREW_HOME`, normally `~/.kiro/crew`.
@@ -87,9 +97,11 @@ to retain its memory, or explicitly create a fresh replacement:
    a fresh identity and empty private memory; the healthy role keeps its identity,
    name, rules, memory and history.
 
-Replacement does not transfer old memory or manual documents. Existing store files,
+Neither replacement transfers old memory or manual documents. Existing store files,
 member documents and transcripts remain associated with the old identity; missing
 data is not recreated. Old sessions do not become sessions of the replacement.
+While the old store's record is kept, it reserves the old ID, so the replacement
+gets a new one.
 
 ### Is my repository a good target?
 
@@ -117,6 +129,11 @@ The gate runs your suite several times per candidate (build → lint → collect
 The app clones into its own scratch directory and immediately **disables push** on that
 clone (both the fetch and push URLs are neutralized). It then re-checks this before every
 run and refuses to start if the check does not hold.
+
+When `gh` or `glab` is set to use SSH (its `git_protocol` is `ssh`), the clone goes over
+SSH. If SSH refuses every key or cannot verify the host key, the app tries the HTTPS
+address of the same repository once. When both fail, the error names each transport and
+what it said.
 
 Two refusals you may hit, both deliberate:
 

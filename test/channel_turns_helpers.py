@@ -119,6 +119,7 @@ def _turns(
 def _asker(session_key: str = KEY, **kw: Any) -> Asker:
     kw.setdefault("route", ROUTE)
     kw.setdefault("start_priority", StartPriority.FOREGROUND)
+    kw.setdefault("owner", "")
     kw.setdefault("audit_caller", "weixin:userA")
     kw.setdefault("reply_to", "ROOM")
     return Asker(session_key, CONV, **kw)

@@ -26,6 +26,14 @@ argument, so the only place to decide is its ``connect`` method, which
   change. It never falls back to a direct connection: a configured proxy may
   be the only way out of the network, and silently routing around it would
   hide that.
+
+Importing this module also quietens the SDK's ``slack_sdk.socket_mode.websockets``
+logger for every client built from it (the gateway's and the owner-claim probe's): the
+level goes to WARNING, and the one ERROR the SDK recovers from by itself, the idle
+connection drop its receive loop reports (``Failed to receive or enqueue a message:
+ConnectionClosed...``, a missed keepalive pong included), is lowered to WARNING. Every
+other ERROR on that logger keeps its level: a recv failure of another kind, a failed
+reconnect, a failed WSS URL request, a listener exception.
 """
 
 from __future__ import annotations
@@ -42,6 +50,36 @@ import websockets.uri
 from slack_sdk.socket_mode.websockets import SocketModeClient
 
 logger = logging.getLogger(__name__)
+
+_SDK_SOCKET_LOGGER = "slack_sdk.socket_mode.websockets"
+
+# The SDK logs an idle connection drop (no close frame, a missed keepalive pong, a
+# clean close) at ERROR from its receive loop, then reconnects by itself, so that
+# record is lowered to WARNING. The SDK writes the line as one preformatted string,
+# so the match is on its text: a release that rewords it brings the ERROR back, and
+# test_slack_sdk_idle_drop_log_level.py drives the real loop to catch that.
+_RECOVERED_DROP_PREFIX = "Failed to receive or enqueue a message: ConnectionClosed"
+
+
+class _IdleDropToWarning(logging.Filter):
+    """Lower the SDK's recovered idle-drop record to WARNING; pass every other record as is."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if (
+            record.levelno == logging.ERROR
+            and isinstance(record.msg, str)
+            and record.msg.startswith(_RECOVERED_DROP_PREFIX)
+        ):
+            record.levelno = logging.WARNING
+            record.levelname = logging.getLevelName(logging.WARNING)
+        return True
+
+
+# WARNING suppresses the SDK's INFO (session established, reconnecting) and DEBUG
+# (every message and ping). ERROR still passes for the failures the SDK does not
+# recover from on its own; only the idle drop above is lowered.
+logging.getLogger(_SDK_SOCKET_LOGGER).setLevel(logging.WARNING)
+logging.getLogger(_SDK_SOCKET_LOGGER).addFilter(_IdleDropToWarning())
 
 # websockets 15 is the first release that detects a proxy, and the first whose
 # ``connect`` accepts ``proxy=``. Older releases always connect directly.

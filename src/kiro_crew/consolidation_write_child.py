@@ -464,7 +464,12 @@ class _ChildState:
             log = self.logs[sessions_dir] = ConversationLog(Path(sessions_dir))
         return log
 
-    def store_for(self, db_path: str, embedding_dim: int | None) -> Any:
+    def store_for(self, db_path: str, embedding_dim: int | None, *, follower: bool = False) -> Any:
+        """The kept store for *db_path*, opened on first use.
+
+        *follower* opens it with a read-only memory index
+        (``memory_index.store_index``, "Follower"): a recall-pool child's.
+        """
         store = self.stores.pop(db_path, None)
         if (
             store is not None
@@ -492,6 +497,8 @@ class _ChildState:
                 store = declared_store(path, store_id=name, config=cfg, embedding_dim=dim)
             else:
                 store = VectorMemoryStore(path, config=cfg, embedding_dim=dim)
+            if follower:
+                store._index_follower = True
             store.init()
             self._route_embeds(store)
         else:
@@ -533,8 +540,8 @@ class _ChildState:
 
         rpc = self.rpc
 
-        def try_embed(text: str, priority: int = PRIORITY_NORMAL) -> Any:
-            rpc.send({"op": "embed", "text": text, "priority": priority})
+        def try_embed(text: str, priority: int = PRIORITY_NORMAL, *, query: bool = False) -> Any:
+            rpc.send({"op": "embed", "text": text, "priority": priority, "query": query})
             reply = rpc.next()
             if reply is None:
                 raise SystemExit(0)  # the gateway is gone
@@ -546,7 +553,10 @@ class _ChildState:
                 return None
             token = reply.get("token") or [None, ""]
             return _EmbeddingVector(
-                vector, (token[0], token[1]), managed=bool(reply.get("managed"))
+                vector,
+                (token[0], token[1]),
+                managed=bool(reply.get("managed")),
+                instructed=bool(reply.get("instructed")),
             )
 
         store._try_embed = try_embed

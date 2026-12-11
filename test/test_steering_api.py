@@ -14,6 +14,7 @@ Tests pin $HOME to tmp_path so the real filesystem is never touched.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 from pathlib import Path
@@ -46,6 +47,7 @@ from kiro_crew.dashboard.handlers.steering import (
     steering_roots,
 )
 from kiro_crew.slugs import slug_hash_fallback
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 
 # ── Fixtures / helpers ──
@@ -278,6 +280,132 @@ class TestListing:
         for i in range(STEERING_MAX_FILES + 5):
             _write_steering(root, f"doc{i:04d}.md")
         assert len(list_steering_blocking(None)["files"]) == STEERING_MAX_FILES
+
+    def test_linked_directory_cycle_is_not_walked(self, fake_home):
+        """Two links back at their parent made the walk endless on Windows.
+
+        ``make_dir_link`` makes a junction on Windows and a directory symlink
+        elsewhere; both go through the same ``is_link_or_junction`` prune. The
+        real subfolder is still listed.
+        """
+        root = fake_home / ".kiro" / "steering"
+        _write_steering(root, "a/one.md")
+        _write_steering(root, "a/two.md")
+        make_dir_link(root / "a" / "loop1", root / "a")
+        make_dir_link(root / "a" / "loop2", root / "a")
+        keys = [f["key"] for f in list_steering_blocking(None)["files"]]
+        assert keys == ["user/a/one.md", "user/a/two.md"]
+
+    def test_a_directory_the_link_probe_flags_is_pruned(self, fake_home, monkeypatch):
+        """A junction is no symlink to ``os.walk``: the prune must ask the probe."""
+        root = fake_home / ".kiro" / "steering"
+        _write_steering(root, "kept.md")
+        _write_steering(root, "junction/inside.md")
+        real_probe = steering_mod.is_link_or_junction
+        monkeypatch.setattr(
+            steering_mod,
+            "is_link_or_junction",
+            lambda p: Path(p).name == "junction" or real_probe(p),
+        )
+        keys = [f["key"] for f in list_steering_blocking(None)["files"]]
+        assert keys == ["user/kept.md"]
+
+    def test_walk_stops_at_the_cap(self, fake_home, monkeypatch):
+        """The cap bounds the enumeration, not only the result."""
+        root = fake_home / ".kiro" / "steering"
+        for i in range(10):
+            _write_steering(root, f"d{i}/doc.md")
+        walked: list[str] = []
+        real_entries = steering_mod._sorted_entries
+
+        def _counting_entries(directory, limit):
+            walked.append(directory)
+            return real_entries(directory, limit)
+
+        # The handler's own binding, so no other caller in the worker is counted.
+        monkeypatch.setattr(steering_mod, "_sorted_entries", _counting_entries)
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_FILES", 2)
+        keys = [f["key"] for f in list_steering_blocking(None)["files"]]
+        assert keys == ["user/d0/doc.md", "user/d1/doc.md"]
+        # The root, d0 and d1: nothing past the last admitted document is read.
+        assert len(walked) == 3
+
+    def test_walk_reads_no_more_than_its_entry_budget(self, fake_home, monkeypatch):
+        """A tree with no documents is bounded by entries read, not by the cap."""
+        root = fake_home / ".kiro" / "steering"
+        for i in range(6):
+            (root / f"d{i}" / "sub").mkdir(parents=True)
+        consumed: list[int] = []
+        real_entries = steering_mod._sorted_entries
+
+        def _counting_entries(directory, limit):
+            got = real_entries(directory, limit)
+            consumed.append(len(got))
+            return got
+
+        monkeypatch.setattr(steering_mod, "_sorted_entries", _counting_entries)
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_WALK_ENTRIES", 4)
+        out = list_steering_blocking(None)
+        assert out["files"] == []
+        assert out["roots"][0]["truncated"] is True
+        # The root's four plus the one probe that tells a cut from an exact fit.
+        assert sum(consumed) == 5
+
+    def test_budget_end_keeps_the_entries_already_gathered(self, fake_home, monkeypatch, caplog):
+        """A directory past the budget is skipped; its gathered siblings still list."""
+        root = fake_home / ".kiro" / "steering"
+        _write_steering(root, "a/inside.md")
+        _write_steering(root, "z.md")
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_WALK_ENTRIES", 2)
+        with caplog.at_level(logging.WARNING, logger=steering_mod.__name__):
+            out = list_steering_blocking(None)
+        assert [f["key"] for f in out["files"]] == ["user/z.md"]
+        assert out["roots"][0]["truncated"] is True
+        assert caplog.text.count("steering walk stopped") == 1
+
+    def test_an_exact_fit_is_not_truncated(self, fake_home, monkeypatch):
+        root = fake_home / ".kiro" / "steering"
+        _write_steering(root, "a.md")
+        _write_steering(root, "b.md")
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_WALK_ENTRIES", 2)
+        out = list_steering_blocking(None)
+        assert [f["key"] for f in out["files"]] == ["user/a.md", "user/b.md"]
+        assert out["roots"][0]["truncated"] is False
+
+    def test_refused_candidates_do_not_spend_the_cap(self, fake_home, monkeypatch):
+        """The cap counts listed documents, not paths the walk offered."""
+        root = fake_home / ".kiro" / "steering"
+        (root / "a.md").mkdir(parents=True)
+        (root / "b.md").mkdir()
+        _write_steering(root, "c.md")
+        _write_steering(root, "d.md")
+        monkeypatch.setattr(steering_mod, "STEERING_MAX_FILES", 2)
+        keys = [f["key"] for f in list_steering_blocking(None)["files"]]
+        assert keys == ["user/c.md", "user/d.md"]
+
+    def test_unreadable_entries_end_their_branch_only(self, fake_home, tmp_path, monkeypatch):
+        """A directory that cannot be listed, or an entry that cannot be typed,
+        yields nothing more of its own and never fails the listing."""
+        assert steering_mod._sorted_entries(str(tmp_path / "missing"), 10) == []
+
+        class _Untyped:
+            name = "odd.md"
+            path = str(tmp_path / "odd.md")
+
+            def is_dir(self, follow_symlinks=True):
+                raise OSError("stat failed")
+
+        monkeypatch.setattr(steering_mod, "_sorted_entries", lambda d, limit: [_Untyped()])
+        found = list(steering_mod._steering_candidates(tmp_path, lambda: False, lambda: None))
+        assert found == [tmp_path / "odd.md"]
+
+    def test_link_free_order_matches_sorted_rglob(self, fake_home):
+        root = fake_home / ".kiro" / "steering"
+        for rel in ("b.md", "a/z.md", "a.md", "a-b.md", "a/b/c.md", "x/y.md"):
+            _write_steering(root, rel)
+        rels = [f["rel"] for f in list_steering_blocking(None)["files"]]
+        expected = [p.relative_to(root).as_posix() for p in sorted(root.rglob("*.md"))]
+        assert rels == expected
 
 
 class TestInclusionMetadata:
@@ -573,6 +701,25 @@ class TestLinkedEntries:
         assert "Outside heading" not in dumped
         assert "body-token-xyz" not in dumped
         assert str(outside.parent) not in dumped
+
+    def test_a_refused_link_logs_its_reason_without_the_path(self, fake_home, tmp_path, caplog):
+        """The listing names the admission test a leaf link failed, never the path."""
+        outside = tmp_path / "workplace" / "outside.md"
+        outside.parent.mkdir()
+        outside.write_text("# Outside\n", encoding="utf-8")
+        (fake_home / "folder").mkdir()
+        self._link(fake_home, "outside.md", outside)
+        self._link(fake_home, "folder.md", fake_home / "folder")
+
+        with caplog.at_level(logging.DEBUG, logger=steering_mod.logger.name):
+            out = list_steering_blocking(None)
+
+        assert [f["key"] for f in out["files"]] == ["user/outside.md"]
+        lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("steering")]
+        assert sorted(lines) == [
+            "steering document not admitted: reason=not_a_file",
+            "steering document not admitted: reason=outside_base",
+        ]
 
     def test_link_escaping_home_never_opens_or_stats_target(
         self, fake_home, tmp_path, monkeypatch

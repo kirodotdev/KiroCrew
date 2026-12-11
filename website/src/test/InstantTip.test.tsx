@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useState } from 'react'
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { InstantTip, useInstantTip, OPEN_DELAY_MS, TOUCH_REPLAY_WINDOW_MS, scrollMovesAnchor } from '../components/InstantTip'
+import { pressMouse } from './mousePress'
 
 /** Minimal consumer: one anchor button + the shared bubble. */
 function Harness() {
@@ -357,7 +358,7 @@ describe('InstantTip', () => {
     fireEvent.focus(anchor)
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('tooltip')).toBeNull()
-    fireEvent.mouseDown(anchor)
+    pressMouse(anchor)
     fireEvent.click(screen.getByRole('button', { name: 'outcome' }))
     expect(screen.getByRole('tooltip')).toHaveTextContent('held content')
   })
@@ -433,7 +434,7 @@ describe('InstantTip', () => {
     fireEvent.click(screen.getByRole('button', { name: 'hold A' }))
     fireEvent.mouseLeave(a)
     fireEvent.mouseEnter(b)
-    fireEvent.mouseDown(b)
+    pressMouse(b)
     fireEvent.click(screen.getByRole('button', { name: 'hold B' }))
     const tips = screen.getAllByRole('tooltip')
     expect(tips).toHaveLength(1)
@@ -1192,7 +1193,7 @@ describe('InstantTip on touch', () => {
     fireEvent.pointerUp(anchor, { pointerType: 'touch' })
     expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.mouseEnter(anchor)
-    fireEvent.mouseDown(anchor)
+    pressMouse(anchor)
     expect(screen.queryByRole('tooltip')).toBeNull()
     fireEvent.focus(anchor)
     expect(screen.getByRole('tooltip')).toBeInTheDocument()

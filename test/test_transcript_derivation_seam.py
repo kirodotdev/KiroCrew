@@ -55,6 +55,8 @@ PLAIN_READS = frozenset(
         "sliding_window",
         "read_file_change_messages",
         "get_unconsolidated",
+        "read_newest_first",
+        "read_oldest_first",
     }
 )
 
@@ -70,8 +72,6 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
             "kiro_crew/apps/builtins/auto_improvement/tests/test_auto_improvement_members.py",
             "recent",
         ),
-        # An app reading its own slot's conversation for the user.
-        ("kiro_crew/apps/builtins/spec_builder/backend/runtime.py", "read_messages"),
         # The same read through the App Kit seam: an app's own saved slot rows
         # (ChatSlotSDK.transcript), only when the transcript records that app as owner.
         ("kiro_crew/apps/chat_slot_sdk.py", "read_messages"),
@@ -81,11 +81,17 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # consolidate_now left, to report the skip; no rows leave.
         ("kiro_crew/cli_knowledge.py", "_read_messages"),
         # The live session's OWN rows into its OWN prompt / compaction.
-        ("kiro_crew/context.py", "read_messages"),
-        ("kiro_crew/context.py", "read_messages_chained"),
+        ("kiro_crew/context.py", "read_newest_first"),
+        ("kiro_crew/context.py", "read_oldest_first"),
         ("kiro_crew/context.py", "recent"),
         ("kiro_crew/context_assembly/turn_message.py", "recent"),
+        # Resume's cursor: counts slot detail's full-reader corpus, renders nothing.
+        ("kiro_crew/dashboard/archived_prefix.py", "read_messages_chained_full"),
         ("kiro_crew/dashboard/channel_slots.py", "read_messages"),
+        # The conductor mode lock: a yes/no "has a user message" over the chat's
+        # own transcript, so a switch through any of its tabs is judged alike; no
+        # rows leave.
+        ("kiro_crew/dashboard/chat_api/agent_switch.py", "read_oldest_first"),
         # The chat handlers' resume, resume-window and slot-detail owners, composed
         # into chat_handlers: the same resume, reconcile and render reads it made.
         ("kiro_crew/dashboard/chat_api/resume.py", "read_messages_chained"),
@@ -105,6 +111,9 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/dashboard/chat_turn/decisions_hooks.py", "recent"),
         ("kiro_crew/dashboard/chat_threads.py", "read_messages_chained"),
         ("kiro_crew/dashboard/cron_inject.py", "read_messages"),
+        # A job tab's fresh reopen copying the rows it hides to their History chat,
+        # as a fork copies them, under the same memory mode.
+        ("kiro_crew/dashboard/cron_inject.py", "read_messages_chained_full"),
         # Counting the rows a tab's display floor hides; no row leaves.
         ("kiro_crew/dashboard/display_floor.py", "read_messages"),
         # Rendering the transcript's own artifacts / rows to its user.
@@ -144,6 +153,8 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew/history.py", "read_messages"),
         ("kiro_crew/history.py", "read_messages_chained"),
         ("kiro_crew/history.py", "read_messages_chained_full"),
+        ("kiro_crew/history.py", "read_newest_first"),
+        ("kiro_crew/history.py", "read_oldest_first"),
         ("kiro_crew/history.py", "recent"),
         ("kiro_crew/history.py", "recent_chained"),
         ("kiro_crew/history.py", "sliding_window"),
@@ -158,6 +169,8 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # Scheduling counts only (`len(...)`); the rows it consolidates come from
         # the gated snapshot and skill detection goes through derive_messages.
         ("kiro_crew/history_consolidation.py", "_read_messages"),
+        # The session-end sensitive check: a yes/no, no rows leave.
+        ("kiro_crew/history_consolidation.py", "read_newest_first"),
         ("kiro_crew/history_projection_reads.py", "_read_messages"),
         ("kiro_crew/history_projection_reads.py", "_read_messages_locked"),
         ("kiro_crew/history_projection_reads.py", "_recent_via_tail"),

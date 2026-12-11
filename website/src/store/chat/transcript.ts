@@ -784,6 +784,34 @@ export function tailNotInPage(tail: ChatMessage[], page: ChatMessage[]): ChatMes
   return tail.filter(m => !rowIdentities(m).some(id => seen.has(id)))
 }
 
+/** `page` without its trailing `streaming` row when that row is an older fold
+ *  of the reply segment that opens `newer` (rows the page does not carry, in
+ *  order): the page was read before a tool boundary finalized that segment, so
+ *  showing both draws its text twice. Only the first row past the page can be
+ *  the fold's own segment, since a tool, user or inject row ahead of it starts a
+ *  later segment or turn. That row must be a finalized `assistant` row with an
+ *  identity that starts with the fold's text; otherwise `page` itself is
+ *  returned. */
+export function withoutFinalizedFold(page: ChatMessage[], newer: readonly ChatMessage[]): ChatMessage[] {
+  const fold = page.findLast(m => m.role === 'streaming')
+  if (!fold?.content) return page
+  const next = newer.find(m => m.role !== 'thinking')
+  const finalized = next?.role === 'assistant' && rowIdentities(next).length > 0 && next.content.startsWith(fold.content)
+  return finalized ? page.filter(m => m !== fold) : page
+}
+
+/** Whether `page` already holds a reply to the user row that `local`'s trailing
+ *  reply answers: that row is on the page by identity, and an assistant row
+ *  follows it there. A local prompt with no identity is never matched, by the
+ *  same "decline, not guess" rule `tailNotInPage` follows. */
+export function pageAnswersLocalPrompt(local: ChatMessage[], page: ChatMessage[]): boolean {
+  const prompt = local.findLast(m => m.role === 'user')
+  const ids = prompt ? rowIdentities(prompt) : []
+  if (!ids.length) return false
+  const at = page.findIndex(m => m.role === 'user' && rowIdentities(m).some(id => ids.includes(id)))
+  return at >= 0 && page.slice(at + 1).some(m => m.role === 'assistant')
+}
+
 /** Epoch ms for a transcript `ts`, or `null` when it cannot be read.
  *
  *  One transcript can carry both offset-aware and naive rows — current builds
@@ -930,6 +958,23 @@ const CLIENT_ONLY_ROLES: ReadonlySet<string> = new Set(['queued', 'streaming', '
  *  that keeps a genuine hole observable. */
 export function isDurableRow(m: { role?: string }): boolean {
   return !CLIENT_ONLY_ROLES.has(m.role ?? '')
+}
+
+/** Whether a row ends a turn's trailing run of tool rows. A card, a client-only row or a message the
+ *  person typed into the running turn does not: none of them is the turn's own output. */
+export function endsTrailingToolRun(m: Pick<ChatMessage, 'role' | 'meta'>): boolean {
+  return m.role !== 'tool' && m.role !== 'card' && !m.meta?.steer && isDurableRow(m)
+}
+
+/** A running turn opened inside a tool call: a trailing tool row (`endsTrailingToolRun`, the rule the
+ *  tool card's `toolRowIndex` uses) has an id and no `meta.done`. */
+export function endsInRunningCall(rows: readonly ChatMessage[]): boolean {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = rows[i]
+    if (m.role === 'tool') { if (m.meta?.tool_call_id && m.meta.done !== true) return true }
+    else if (endsTrailingToolRun(m)) return false
+  }
+  return false
 }
 
 /** How many rows of a kept older head came from SERVER history, for shifting the

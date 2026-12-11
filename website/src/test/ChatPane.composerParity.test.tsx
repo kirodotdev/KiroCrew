@@ -83,6 +83,7 @@ Object.defineProperty(window, 'matchMedia', {
 import ChatPane from '../components/ChatPane'
 import { api } from '../api/client'
 import { loadPromptStash } from '../utils/promptStash'
+import { pressMouse } from './mousePress'
 
 const SLOT = 'chat-1-parity'
 
@@ -170,7 +171,7 @@ describe('ChatPane composer parity (chat-core P3-d): @ mentions through the Comp
     // tells sibling rows apart stays in view.
     const folders = screen.getAllByTestId('file-picker-row-folder')
     expect(folders.map(f => [f.textContent, f.getAttribute('dir')])).toEqual([['src/', 'rtl'], ['src/', 'rtl']])
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(box().value).toBe('@src/main.ts '))
     fireEvent.change(box(), { target: { value: 'see @src/main.ts now' } })
     const chip = screen.getByRole('group', { name: '/repo/src/main.ts' })
@@ -181,7 +182,7 @@ describe('ChatPane composer parity (chat-core P3-d): @ mentions through the Comp
 
   it('a picked folder serializes against the pane project on send', async () => {
     await renderPane()
-    fireEvent.mouseDown(await search('@wid', 'widgets/'))
+    pressMouse(await search('@wid', 'widgets/'))
     await screen.findByLabelText('Remove folder')
     fireEvent.change(box(), { target: { value: `${box().value}summarize it` } })
     await act(async () => { fireEvent.keyDown(box(), { key: 'Enter' }) })

@@ -27,8 +27,8 @@
  *     translation and would only add catalog noise.
  *   - Non-allowlisted props (`className`, `href`, `value`, `type`, …) — these
  *     are identifiers/markup, and translating one silently breaks behaviour.
- *   - `src/pages/scenes/**` (decorative), `**\/*.test.tsx` (assertions must keep
- *     matching literal English), and the i18n module itself.
+ *   - `**\/*.test.tsx` (assertions must keep matching literal English), and
+ *     the i18n module itself.
  *
  * ## Why a standalone `t` and not `useTranslation()`
  * Inserting a hook into ~250 components cannot be done mechanically: strings
@@ -143,7 +143,6 @@ const TRANSLATABLE_PROPS = new Set([
 /** Paths excluded wholesale — see the skip rules in the header comment. */
 const EXCLUDED = [
   'src/i18n/',
-  'src/pages/scenes/',
   'src/test/',
   'src/app-sdk/shared-modules',
   'src/model_registry.json',
@@ -504,31 +503,31 @@ if (!DRY_RUN) {
     const written = flushSourceWrites()
     const after = Object.keys(flattenForCount(merged)).length
     console.log(`merged into ${EN_CATALOG}: ${previousCount} -> ${after} keys (${written} files rewritten)`)
-    process.exit(0)
-  }
+    // Not `process.exit()`: it can hang Node's exit while V8 still compiles in the background.
+  } else {
+    const newCount = Object.keys(flattenForCount(catalog)).length
+    if (previousCount > 0 && newCount < previousCount * 0.75) {
+      console.error(
+        `Refusing to overwrite ${EN_CATALOG}: it holds ${previousCount} keys but this run `
+        + `extracted only ${newCount}.\n`
+        + `  The sources are probably ALREADY converted — re-running then yields ~0 strings and\n`
+        + `  would wipe the catalog (every t() call would render its raw key).\n`
+        + `  NOTHING was written — source files are untouched, so no call site is left\n`
+        + `  pointing at a missing key. To convert only the new strings, re-run with --merge.\n`
+        + `  To rebuild from scratch deliberately: revert src/ to an unconverted state, delete\n`
+        + `  ${EN_CATALOG}, and re-run.`,
+      )
+      process.exit(1)
+    }
 
-  const newCount = Object.keys(flattenForCount(catalog)).length
-  if (previousCount > 0 && newCount < previousCount * 0.75) {
-    console.error(
-      `Refusing to overwrite ${EN_CATALOG}: it holds ${previousCount} keys but this run `
-      + `extracted only ${newCount}.\n`
-      + `  The sources are probably ALREADY converted — re-running then yields ~0 strings and\n`
-      + `  would wipe the catalog (every t() call would render its raw key).\n`
-      + `  NOTHING was written — source files are untouched, so no call site is left\n`
-      + `  pointing at a missing key. To convert only the new strings, re-run with --merge.\n`
-      + `  To rebuild from scratch deliberately: revert src/ to an unconverted state, delete\n`
-      + `  ${EN_CATALOG}, and re-run.`,
-    )
-    process.exit(1)
+    // Written FRESH, never merged onto the previous output. Merging would retain
+    // keys whose source string has since changed — and because a key is derived
+    // from its text, a fixed string yields a NEW key while the stale one lingers
+    // (the first run left both `confirm_amp_publish` and `confirm_publish`).
+    // Hand-authored strings live in `en.manual.json`, which this never touches.
+    fs.writeFileSync(EN_CATALOG, JSON.stringify(sortDeep(catalog), null, 2) + '\n')
+    flushSourceWrites()
   }
-
-  // Written FRESH, never merged onto the previous output. Merging would retain
-  // keys whose source string has since changed — and because a key is derived
-  // from its text, a fixed string yields a NEW key while the stale one lingers
-  // (the first run left both `confirm_amp_publish` and `confirm_publish`).
-  // Hand-authored strings live in `en.manual.json`, which this never touches.
-  fs.writeFileSync(EN_CATALOG, JSON.stringify(sortDeep(catalog), null, 2) + '\n')
-  flushSourceWrites()
 }
 
 /** Deep-merge catalogs for `--merge` (this run's values win on a leaf collision). */
@@ -563,12 +562,15 @@ function sortDeep(obj) {
   return out
 }
 
-console.log(
-  `${CHECK ? '[check] ' : DRY_RUN ? '[dry-run] ' : ''}scanned ${stats.files} files, changed ${stats.changedFiles}\n`
-  + `  converted: ${total} (${stats.attrs} attrs, ${stats.texts} text nodes)\n`
-  + `  skipped:   ${stats.skippedModuleLevel} module-level, ${stats.skippedDynamic} dynamic, `
-  + `${stats.skippedCollision} name-collision`,
-)
+// A `--merge` run printed its own line above.
+if (DRY_RUN || !MERGE) {
+  console.log(
+    `${CHECK ? '[check] ' : DRY_RUN ? '[dry-run] ' : ''}scanned ${stats.files} files, changed ${stats.changedFiles}\n`
+    + `  converted: ${total} (${stats.attrs} attrs, ${stats.texts} text nodes)\n`
+    + `  skipped:   ${stats.skippedModuleLevel} module-level, ${stats.skippedDynamic} dynamic, `
+    + `${stats.skippedCollision} name-collision`,
+  )
+}
 
 if (CHECK) {
   // `skipped` is not a failure: module-level and dynamic sites are skipped BY

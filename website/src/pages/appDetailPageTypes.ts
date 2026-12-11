@@ -17,9 +17,10 @@ import type {
   MessageActionGrantRow,
   RegistryApp,
   SelectionActionGrantRow,
+  StagedGrantRows,
 } from '../components/appstore/types'
 
-type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
+type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & StagedGrantRows & {
   catalogListed?: boolean
   name: string
   displayName: string
@@ -76,20 +77,6 @@ type AppInfo = Pick<RegistryApp, '_registry' | 'provenance'> & {
   linkOpenGrant?: LinkOpenGrantRow
   composerActionGrant?: ComposerActionGrantRow
   selectionActionGrant?: SelectionActionGrantRow
-  /** Whether the owner approved `permissions.workerAutoApprove`; absent when undeclared. */
-  workerAutoApproveGrant?: { approved: boolean; staged: boolean }
-  /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
-  userSessionReachGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
-  desktopCapabilitiesGrant?: { approved: string[]; staged: string[] }
-  /** `ui.frameSources` origins the owner approved, and the ones an update or edit holds back; absent when undeclared. */
-  frameSourcesGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.browserSites` pages the owner approved, and the ones waiting; absent when undeclared. */
-  browserSitesGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
-  kiroOperationsGrant?: { approved: string[]; staged: string[] }
-  /** `permissions.browser` verbs the owner approved, the ones waiting, and whether the `app_browser_sdk` preview is on; absent when undeclared. */
-  browserGrant?: { approved: string[]; staged: string[]; preview: boolean }
   managed?: string
   source?: string
   installedAt?: string
@@ -137,6 +124,16 @@ interface AppPermissions {
   /** `permissions.browser` verbs, `"view"`, `"read"` and `"act"`. */
   browser?: string[]
   webhookSource?: boolean
+  /** `permissions.mcpInventory`: the person's MCP server and tool names, and a probe. */
+  mcpInventory?: boolean
+  /** `permissions.slack`: its own messages in the Slack channels the owner set up. */
+  slack?: boolean
+  /** `permissions.pods`: a pinned pod's API, and its sign-in link for the owner. */
+  pods?: boolean
+  /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
+  awsCli?: string[]
+  /** `permissions.hostData`: the gateway's own records it reads or edits (profiles, artifacts). */
+  hostData?: string[]
   /** Bot scopes, `"read"` and `"wake"`. */
   bots?: string[]
   [key: string]: unknown
@@ -192,6 +189,10 @@ interface AppManifest {
   crons?: { name: string }[]
   mcpServers?: Record<string, McpServerConfig>
   permissions?: AppPermissions
+  /** The manifest `agentTools` block, as written: the install card lists its tools. */
+  agentTools?: unknown
+  /** The manifest `ownerCeilings` block: the settings only the owner changes, on this page. */
+  ownerCeilings?: unknown
   minKiroCrewVersion?: string
 }
 

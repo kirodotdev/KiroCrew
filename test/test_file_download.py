@@ -66,7 +66,7 @@ async def test_binary_bytes_survive_round_trip(tmp_path, mock_sel):
     f.write_bytes(_DOCX_LIKE_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.read()
             assert body == _DOCX_LIKE_BYTES, "binary bytes must round-trip without UTF-8 mangling"
@@ -78,13 +78,26 @@ async def test_sets_attachment_disposition_and_nosniff(tmp_path, mock_sel):
     f.write_bytes(_DOCX_LIKE_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             disp = resp.headers["Content-Disposition"]
             assert disp.startswith("attachment;")
             # RFC 5987 percent-encoded filename for the space and the dot
             assert "filename*=UTF-8''" in disp
             assert resp.headers["X-Content-Type-Options"] == "nosniff"
+
+
+@pytest.mark.asyncio
+async def test_reports_the_file_size_in_a_header_a_tunnel_keeps(tmp_path, mock_sel):
+    """X-File-Size carries the byte count that an HTTP/2 tunnel strips from Content-Length."""
+    f = tmp_path / "doc.docx"
+    f.write_bytes(_DOCX_LIKE_BYTES)
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get("/api/file-download", params={"path": str(f)})
+            assert resp.status == 200
+            assert resp.headers.get("X-File-Size") == str(len(_DOCX_LIKE_BYTES))
+            assert resp.headers.get("Content-Length") == str(len(_DOCX_LIKE_BYTES))
 
 
 @pytest.mark.asyncio
@@ -104,7 +117,7 @@ async def test_content_type_for_known_extensions(tmp_path, mock_sel):
         f.write_bytes(_DOCX_LIKE_BYTES if not name.endswith(".csv") else b"a,b,c\n1,2,3\n")
         with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-download?path={f}")
+                resp = await client.get("/api/file-download", params={"path": str(f)})
                 assert resp.status == 200, f"failed for {name}"
                 assert resp.headers["Content-Type"] == expected, f"wrong type for {name}"
 
@@ -115,7 +128,7 @@ async def test_unknown_extension_falls_back_to_octet_stream(tmp_path, mock_sel):
     f.write_bytes(b"\x00\x01\x02")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "application/octet-stream"
 
@@ -129,7 +142,7 @@ async def test_text_file_served_when_clean(tmp_path, mock_sel):
     f.write_bytes(b"hello world\nno secrets here")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert (await resp.read()) == b"hello world\nno secrets here"
 
@@ -151,7 +164,7 @@ async def test_flagged_text_file_is_served_whole(tmp_path, mock_sel):
         patch(redact_path, return_value="ok body REDACTED"),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert (await resp.read()) == b"ok body"
 
@@ -187,7 +200,7 @@ async def test_sensitive_path_rejected(tmp_path):
     ):
         m.return_value = MagicMock()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 403
 
 
@@ -196,7 +209,7 @@ async def test_missing_file_404(tmp_path, mock_sel):
     missing = tmp_path / "nope.docx"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(missing)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={missing}")
+            resp = await client.get("/api/file-download", params={"path": str(missing)})
             assert resp.status == 404
 
 
@@ -210,7 +223,7 @@ async def test_symlink_rejected(tmp_path, mock_sel):
     os.symlink(target, link)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(link)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={link}")
+            resp = await client.get("/api/file-download", params={"path": str(link)})
             assert resp.status == 403
             payload = await resp.json()
             assert "symlinks" in payload["error"]
@@ -233,10 +246,10 @@ def small_threshold():
         yield 512
 
 
-async def _get(path, query=""):
+async def _get(path):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(path)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={path}{query}")
+            resp = await client.get("/api/file-download", params={"path": str(path)})
             return resp.status, await resp.read(), resp.headers
 
 
@@ -261,6 +274,7 @@ async def test_a_large_file_streams_whole_with_no_confirmation(
     assert status == 200
     assert body == raw
     assert headers["Content-Length"] == "2048"
+    assert headers.get("X-File-Size") == "2048"
     assert headers["Content-Disposition"].startswith("attachment;")
     assert headers["X-Content-Type-Options"] == "nosniff"
     binary.assert_not_called()
@@ -324,7 +338,7 @@ async def _get_streamed(path):
     short = False
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(path)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={path}")
+            resp = await client.get("/api/file-download", params={"path": str(path)})
             try:
                 async for chunk in resp.content.iter_any():
                     received.extend(chunk)
@@ -467,13 +481,19 @@ async def test_a_small_read_past_its_ceiling_defers_the_close(tmp_path, mock_sel
     pooled_closes: list[object] = []
 
     async def spy_probe(fn, *args, **kwargs):
-        if getattr(fn, "__name__", "") == "close":
+        name = getattr(fn, "__name__", "")
+        if name == "close":
             pooled_closes.append(fn)
+        if name == "read":
+            # Only the read gets the short ceiling: the open before it keeps the
+            # real one, so a slow open is never cut off and its file never
+            # reaches the event loop's finalizer.
+            with patch(f"{_FILES}._PATH_PROBE_EXEC_CEILING_SECS", 0.2):
+                return await real_probe(fn, *args, **kwargs)
         return await real_probe(fn, *args, **kwargs)
 
     try:
         with (
-            patch(f"{_FILES}._PATH_PROBE_EXEC_CEILING_SECS", 0.2),
             patch(f"{_FILES}._run_path_probe", spy_probe),
             patch("os.fdopen", hung_fdopen),
         ):
@@ -549,6 +569,69 @@ async def test_a_busy_pool_closes_the_file_off_the_event_loop(tmp_path, mock_sel
     assert body == b"hello world"
     assert closed.wait(5)
     assert closed_on and closed_on[0] is not loop_thread
+
+
+@pytest.mark.asyncio
+async def test_an_open_past_its_ceiling_answers_and_closes_the_late_file_off_the_loop(
+    tmp_path, mock_sel
+):
+    """An open that outlives the probe ceiling answers as a stalled read does, and
+    the file it hands back afterwards is closed on a thread of its own.
+
+    The open is held on an event under a zero ceiling, so the handler answers
+    while the file does not exist yet; releasing the open then lets the late
+    ``_CheckedFile`` arrive in a future nobody awaits, which without a hand-over
+    leaves the loop thread's finalizer as its only way to a close.
+    """
+    import json
+    import threading
+
+    f = tmp_path / "notes.txt"
+    f.write_text("hello world")
+    release = threading.Event()
+    opening = threading.Event()
+    closed = threading.Event()
+    closed_on: list[threading.Thread] = []
+    real_fdopen = os.fdopen
+
+    class _Spy(io.BufferedReader):
+        def close(self):
+            closed_on.append(threading.current_thread())
+            super().close()
+            closed.set()
+
+    def held_fdopen(fd, mode="r", *a, **k):
+        if mode != "rb":
+            return real_fdopen(fd, mode, *a, **k)
+        opening.set()
+        release.wait()
+        return _Spy(io.FileIO(fd, "r"))
+
+    loop_thread = threading.current_thread()
+    # The patches outlive the response: the open they shape runs on after it.
+    with (
+        patch(f"{_FILES}._PATH_PROBE_EXEC_CEILING_SECS", 0),
+        patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)),
+        patch("os.fdopen", held_fdopen),
+    ):
+        try:
+            async with TestClient(TestServer(_make_app())) as client:
+                resp = await client.get("/api/file-download", params={"path": str(f)})
+                status, raw = resp.status, await resp.read()
+            assert status == 500
+            assert json.loads(raw) == {"error": "cannot read file", "code": "read_failed"}
+            assert "open_stalled" in _sel_errors(mock_sel)
+            # The caller has answered; the open it stopped waiting for still runs.
+            # Blocking waits on purpose: with the loop held, no loop-side
+            # finalizer can close the file, so the close can only come from
+            # the off-loop hand-over.
+            assert opening.wait(5)
+            assert not closed.is_set()
+        finally:
+            release.set()
+        assert closed.wait(5)
+    assert [t.name for t in closed_on] == ["file-download-close"]
+    assert closed_on[0] is not loop_thread
 
 
 @pytest.mark.asyncio
@@ -744,3 +827,103 @@ class TestBinaryScanReadsBothProjections:
         buf = io.BytesIO()
         image.new("RGB", (64, 36), (120, 30, 200)).save(buf, "JPEG")
         assert not binary_content_is_flagged(buf.getvalue())
+
+
+class TestTheProbeHandsALateResultOver:
+    """``_run_path_probe(on_late_result=...)``, the seam both open paths use."""
+
+    @pytest.mark.asyncio
+    async def test_a_result_the_caller_awaits_is_returned_and_never_handed_over(self):
+        from kiro_crew.dashboard.handlers import files
+
+        late: list[object] = []
+        assert await files._run_path_probe(lambda: "opened", on_late_result=late.append) == "opened"
+        assert late == []
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_caller_gets_its_late_result_handed_over_off_the_loop(self):
+        """A client that hangs up mid-open cancels the await; the open runs on and
+        its result goes to the callback on the worker's thread, not the loop's."""
+        import asyncio
+        import threading
+
+        from kiro_crew.dashboard.handlers import files
+        from kiro_crew.testing.wait import async_wait_until
+
+        entered, release, handed = threading.Event(), threading.Event(), threading.Event()
+        late: list[tuple[object, threading.Thread]] = []
+
+        def held_open() -> str:
+            entered.set()
+            release.wait()
+            return "opened"
+
+        def on_late(result: str) -> None:
+            late.append((result, threading.current_thread()))
+            handed.set()
+
+        task = asyncio.ensure_future(files._run_path_probe(held_open, on_late_result=on_late))
+        try:
+            await async_wait_until(entered.is_set, describe=lambda: "no worker entered the open")
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not handed.is_set()
+        finally:
+            release.set()
+        assert handed.wait(5)
+        assert [result for result, _ in late] == ["opened"]
+        assert late[0][1] is not threading.current_thread()
+
+    @pytest.mark.asyncio
+    async def test_a_result_already_parked_when_the_wait_ends_is_handed_over_at_once(
+        self, monkeypatch
+    ):
+        """The worker can park its result before the ceiling fires and before the
+        pool future's state reaches the loop: the hand-over then runs inline, on
+        the loop thread, which is why the file routes' callbacks spawn a thread."""
+        import threading
+
+        from kiro_crew.dashboard.handlers import files
+
+        async def parked_then_timed_out(fn, *args, **kwargs):
+            fn(*args)
+            raise TimeoutError
+
+        monkeypatch.setattr(files.executors, "run_in_cron_pool", parked_then_timed_out)
+        late: list[tuple[object, threading.Thread]] = []
+        with pytest.raises(TimeoutError):
+            await files._run_path_probe(
+                lambda: "opened",
+                on_late_result=lambda result: late.append((result, threading.current_thread())),
+            )
+        assert late == [("opened", threading.current_thread())]
+
+    @pytest.mark.asyncio
+    async def test_the_route_callbacks_never_close_on_the_thread_that_runs_them(self):
+        """What makes an inline hand-over safe: both callbacks give the close a
+        thread of its own, whatever thread they are called on."""
+        import threading
+
+        from kiro_crew.dashboard.handlers import files
+
+        class _Spy(io.BytesIO):
+            def __init__(self) -> None:
+                super().__init__(b"")
+                self.closed_on: list[threading.Thread] = []
+                self.done = threading.Event()
+
+            def close(self) -> None:
+                self.closed_on.append(threading.current_thread())
+                super().close()
+                self.done.set()
+
+        download, media = _Spy(), _Spy()
+        files._close_late_checked_file(files._CheckedFile("/a/notes.txt", download, 0))
+        files._close_late_media(("ok", media, 0, "video/mp4", "/a/demo.mp4"))
+        files._close_late_checked_file(files._OpenDenied("not_found", "/a/missing"))
+        files._close_late_media(("refused", "not_found", "/a/missing"))
+        assert download.done.wait(5) and media.done.wait(5)
+        assert [t.name for t in download.closed_on] == ["file-download-close"]
+        assert [t.name for t in media.closed_on] == ["file-stream-close"]
+        assert threading.current_thread() not in download.closed_on + media.closed_on

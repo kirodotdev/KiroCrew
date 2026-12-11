@@ -28,8 +28,15 @@ from kiro_crew.computer_use import index as index_mod
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use.index import SnapshotIndex, drift_message
 from kiro_crew.computer_use.types import (
+    BLANK_FRAME_NOTE,
+    CAPTURE_FAILED_NOTE,
     DEFAULT_TEXT_LIMIT,
+    IMAGE_OMITTED_NOTES,
     MAX_INDEXED_APPS,
+    MINIMIZED_WINDOW_NOTE,
+    OMITTED_BLANK_FRAME,
+    OMITTED_CAPTURE_FAILED,
+    OMITTED_MINIMIZED,
     SECURE_PLACEHOLDER,
     SECURE_SUBROLE,
     SECURE_WINDOW_NOTE,
@@ -64,9 +71,7 @@ def _snap(fake_backend: FakeComputerUseBackend, app: AppRef, **kwargs) -> Snapsh
     return result.snapshot
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # THE security assertions
-# ──────────────────────────────────────────────────────────────────────────
 class TestSecureFieldFloor:
     def test_secure_subrole_renders_placeholder_and_never_the_value(self, fake):
         """A macOS password box: innocuous role, secure SUBROLE, readable value."""
@@ -192,9 +197,7 @@ class TestSecureFieldFloor:
             assert "policy.redact_result" in source, fn.__name__
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The iterative walk
-# ──────────────────────────────────────────────────────────────────────────
 class TestIterativeWalk:
     def test_five_thousand_deep_tree_does_not_raise_recursion_error(self, fake):
         """The regression the explicit stack exists for.
@@ -225,9 +228,7 @@ class TestIterativeWalk:
         assert text
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Rendering: indices, truncation, clipping
-# ──────────────────────────────────────────────────────────────────────────
 class TestRendering:
     def test_indices_are_sequential_and_pre_order(self, fake):
         snap = _snap(fake, FAKE_FILES_APP, want_image=False)
@@ -354,9 +355,7 @@ class TestRendering:
         assert render.fingerprint(plain) != render.fingerprint(secure)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The index lifecycle
-# ──────────────────────────────────────────────────────────────────────────
 class TestScreenshotSpoolNamesAreUnique:
     """Two captures in the same millisecond must not resolve to one path.
 
@@ -424,6 +423,9 @@ class TestScreenshotSpoolNamesAreUnique:
         # And the bytes are dropped too, so ``render`` cannot report a size for an
         # image that exists nowhere.
         assert result.image_jpeg == b""
+        # The spool is the last place a requested image can go missing, so it
+        # stamps the reason like a backend's capture step does.
+        assert result.image_omitted == OMITTED_CAPTURE_FAILED
 
 
 class TestSpoolFailureLeavesNoOrphanFrame:
@@ -1174,6 +1176,107 @@ class TestASuppressedScreenshotAlwaysSaysSoWhy:
             cu_backend.reset_shared_backend()
             cu_service.reset_shared_service()
             cu_index.reset_shared_index()
+
+
+class TestADroppedCaptureSaysWhy:
+    """A capture that was ATTEMPTED and attached no image names the reason.
+
+    The secure and truncated notes cover the refusals decided before any capture
+    runs. The Windows capture has three later exits — a blank ``PrintWindow`` frame
+    (a swapchain window such as WindowsTerminal), a minimized window, and a failed
+    capture or encode — and a snapshot returned unchanged from any of them renders
+    as the tree, no screenshot and no reason, which is the retry loop the sibling
+    notes exist to prevent. The backend stamps the reason on
+    ``Snapshot.image_omitted`` and the renderer appends it where the other notes go.
+    """
+
+    @staticmethod
+    def _snap(**kwargs):
+        app = AppRef(bundle_id="", name="WindowsTerminal", pid=4242, window_id=0x50)
+        return Snapshot(
+            app=app,
+            window_title="PowerShell",
+            elements=(ElementRec(index=0, role="Window", title="PowerShell"),),
+            **kwargs,
+        )
+
+    @pytest.mark.parametrize(
+        ("code", "note"),
+        [
+            (OMITTED_BLANK_FRAME, BLANK_FRAME_NOTE),
+            (OMITTED_MINIMIZED, MINIMIZED_WINDOW_NOTE),
+            (OMITTED_CAPTURE_FAILED, CAPTURE_FAILED_NOTE),
+        ],
+    )
+    def test_a_requested_image_that_was_dropped_names_the_reason(self, code, note):
+        snap = self._snap(image_omitted=code, walk_budget=SnapshotRequest(want_image=True))
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert text.endswith(
+            f"\n\n{note}"
+        ), "a requested capture was dropped and the result said nothing about why"
+
+    def test_the_stamp_is_a_code_and_the_note_is_the_renderers(self):
+        """The note is appended AFTER redaction, so nothing a backend writes into the
+        snapshot may reach the model verbatim: an unknown code gets the generic
+        failure note, never its own text and never silence."""
+        snap = self._snap(
+            image_omitted="/tmp/not-a-code.jpeg", walk_budget=SnapshotRequest(want_image=True)
+        )
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert "/tmp/not-a-code.jpeg" not in text
+        assert text.endswith(f"\n\n{CAPTURE_FAILED_NOTE}")
+
+    def test_the_notes_carry_no_path_and_no_pixels(self):
+        for note in IMAGE_OMITTED_NOTES.values():
+            assert "Screenshot" in note
+            assert "/" not in note and "\\" not in note
+            assert ".jpeg" not in note
+
+    @pytest.mark.parametrize("code", sorted(IMAGE_OMITTED_NOTES))
+    def test_no_note_when_the_caller_never_asked_for_an_image(self, code):
+        """A refresh walk forces ``want_image=False``; it must not announce a drop."""
+        snap = self._snap(image_omitted=code, walk_budget=SnapshotRequest(want_image=False))
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert IMAGE_OMITTED_NOTES[code] not in text
+
+    def test_a_secure_window_keeps_precedence(self):
+        snap = self._snap(
+            has_secure=True,
+            image_omitted=OMITTED_BLANK_FRAME,
+            walk_budget=SnapshotRequest(want_image=True),
+        )
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert SECURE_WINDOW_NOTE in text
+        assert BLANK_FRAME_NOTE not in text
+
+    def test_a_truncated_walk_keeps_precedence(self):
+        snap = self._snap(
+            truncated=True,
+            image_omitted=OMITTED_BLANK_FRAME,
+            walk_budget=SnapshotRequest(want_image=True),
+        )
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert TRUNCATED_WINDOW_NOTE in text
+        assert BLANK_FRAME_NOTE not in text
+
+    def test_a_present_image_wins_over_a_stale_reason(self):
+        snap = self._snap(
+            image_omitted=OMITTED_CAPTURE_FAILED,
+            image_jpeg=b"\xff\xd8\xff\xd9",
+            image_path="shot.jpeg",
+            image_width=64,
+            image_height=8,
+            walk_budget=SnapshotRequest(want_image=True),
+        )
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        assert "Screenshot: shot.jpeg" in text
+        assert CAPTURE_FAILED_NOTE not in text
+
+    def test_a_clean_walk_with_no_reason_stays_silent(self):
+        snap = self._snap(walk_budget=SnapshotRequest(want_image=True))
+        text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
+        for note in IMAGE_OMITTED_NOTES.values():
+            assert note not in text
 
 
 class TestScreenshotNoteStaysOutsideRedaction:

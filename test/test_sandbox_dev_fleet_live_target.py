@@ -26,6 +26,7 @@ and what the sandbox keeps is:
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import re
 import sys
@@ -100,20 +101,32 @@ class TestNoBackendGetsThePointerBack:
 
     @_POSIX_ONLY
     def test_the_md_notebook_carveout_leaves_the_pointer_masked(self) -> None:
-        """What the Notes backend's spawn lifts must not lift this leaf as a side effect."""
-        lifted = sandbox.app_declared_mask_targets(sandbox.MD_NOTEBOOK_APP_NAME, builtin=True)
+        """What the Notes backend's spawn lifts must not lift this leaf as a side effect.
+
+        Notes ships no wheel copy, so its backend is the installed (adopted) tree, and the
+        lift is what that tree's ``credentialMasks`` declares.
+        """
+        from kiro_crew.config.paths import config_dir
+
+        app = config_dir() / "apps" / sandbox.MD_NOTEBOOK_APP_NAME
+        app.mkdir(parents=True, exist_ok=True)
+        manifest = {"name": sandbox.MD_NOTEBOOK_APP_NAME, "version": "1.0.3"}
+        (app / "app.json").write_text(
+            json.dumps({**manifest, "credentialMasks": ["state/"]}), encoding="utf-8"
+        )
+        lifted = sandbox.app_declared_mask_targets(sandbox.MD_NOTEBOOK_APP_NAME, builtin=False)
         assert lifted, "the Notes backend lifted nothing, so this pins nothing"
         hidden = _launcher_hidden("standard", extra_visible_dirs=lifted)
         for prefix in _CREW_PREFIXES:
             assert _crew_path(prefix, sandbox._LIVE_TARGET_LEAF) in hidden
 
-    def test_the_isolated_startup_stays_scoped_to_md_notebook(self) -> None:
-        """dev-fleet owns no hidden leaf; the isolated start is keyed on md-notebook alone."""
+    def test_no_backend_has_an_isolated_start_of_its_own(self) -> None:
+        """dev-fleet owns no hidden leaf, and no backend's start is keyed on its app."""
         import kiro_crew.apps.backend  # noqa: F401 -- the source read below
 
         source = inspect.getsource(sys.modules["kiro_crew.apps.backend"])
         assert "dev-fleet" not in sandbox._APP_BACKEND_OWNED_LEAVES
-        assert "_shipped_md_notebook" in source
+        assert "_shipped_md_notebook" not in source
         assert "_shipped_dev_fleet" not in source
 
 

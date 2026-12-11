@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +25,7 @@ import pytest
 from kiro_crew.apps import chat_slot_sdk
 from kiro_crew.apps.chat_slot_sdk import QUEUED_TEXT_WITHHELD, ChatSlotRefused, ChatSlotSDK
 from kiro_crew.apps.context import build_app_context
+from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 APP = "slot-probe"
@@ -281,6 +283,106 @@ def test_open_creates_a_slot_over_its_own_or_no_saved_transcript():
     assert created is True and state.created[-1] == (other, APP)
 
 
+# ── open(project=, model=): what POST /api/chat/slots stamps on a create ────
+
+
+class _StampingState(_State):
+    """A state whose create takes a model, as the registry's does."""
+
+    def get_or_create_slot(self, *, name: str, app: str = "", model: str = "") -> _Slot:
+        slot = super().get_or_create_slot(name=name, app=app)
+        slot.model = model
+        slot.project = ""
+        return slot
+
+
+class _Audit:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def log_api_access(self, **row: Any) -> None:
+        self.rows.append(row)
+
+
+def test_open_stamps_the_judged_project_and_the_model_on_a_new_slot(tmp_path):
+    project = tmp_path / "work"
+    project.mkdir()
+    state = _StampingState()
+    slot, created = _run(_sdk().open(state, KEY, project=str(project), model="any-model-id"))
+    assert created is True
+    assert slot.project == os.path.realpath(project) and slot.model == "any-model-id"
+
+
+def test_open_without_a_model_leaves_the_default_to_the_runner():
+    state = _StampingState()
+    slot, created = _run(_sdk().open(state, KEY, model=""))
+    assert created is True and slot.model == ""
+
+
+@pytest.mark.parametrize("model", [3, ["x"], b"x"])
+def test_open_refuses_a_model_that_is_not_text_before_anything(model):
+    state = _StampingState()
+    with pytest.raises(ValueError):
+        _run(_sdk().open(state, KEY, model=model))
+    assert state.created == []
+
+
+@pytest.mark.parametrize("raw", ["missing", "", 3])
+def test_a_project_the_route_refuses_creates_nothing(tmp_path, raw):
+    state = _StampingState()
+    value = str(tmp_path / raw) if raw == "missing" else raw
+    with pytest.raises(chat_slot_sdk.ChatSlotProjectRefused) as refused:
+        _run(_sdk().open(state, KEY, project=value))
+    assert refused.value.code == "not_a_directory"
+    assert state.created == [] and state.get_slot(KEY) is None
+
+
+#: The route check each case trips, and the code its refusal carries.
+_REFUSAL_CODES = {
+    "is_sensitive_canonical_path": "sensitive_path",
+    "voice_runtime_workspace_conflict": "workspace_overlaps_data_home",
+}
+
+
+# One name per case, spelled out, so the facade-patch scan resolves each rebinding.
+@pytest.mark.parametrize(
+    "patched", ["is_sensitive_canonical_path", "voice_runtime_workspace_conflict"]
+)
+def test_a_refused_project_is_audited_under_the_app(tmp_path, monkeypatch, patched):
+    """The route's own check refuses it, and its audit row names the app that asked."""
+    from kiro_crew.dashboard import chat_handlers
+
+    code = _REFUSAL_CODES[patched]
+
+    project = tmp_path / "refused"
+    project.mkdir()
+    audit = _Audit()
+    monkeypatch.setattr(chat_handlers, "sel", lambda: audit)
+    answer: Any = True if patched == "is_sensitive_canonical_path" else "overlap"
+    monkeypatch.setattr(chat_handlers, patched, lambda path, backend=None: answer)
+    state = _StampingState()
+    with pytest.raises(chat_slot_sdk.ChatSlotProjectRefused) as refused:
+        _run(_sdk().open(state, KEY, project=str(project)))
+    assert refused.value.code == code
+    assert [row["caller"] for row in audit.rows] == [f"app:{APP}"]
+    assert state.created == [] and state.get_slot(KEY) is None
+
+
+def test_an_existing_slot_keeps_its_project_and_model_and_is_not_probed(monkeypatch):
+    from kiro_crew.dashboard import chat_handlers
+
+    def no_probe(raw):
+        raise AssertionError(f"probed {raw!r}")
+
+    monkeypatch.setattr(chat_handlers, "probe_project_dir", no_probe)
+    slot = _Slot()
+    slot.project, slot.model = "/kept", "kept-model"
+    state = _StampingState(slot)
+    again, created = _run(_sdk().open(state, KEY, project="/elsewhere", model="other"))
+    assert again is slot and created is False
+    assert (slot.project, slot.model) == ("/kept", "kept-model") and state.created == []
+
+
 def test_set_title_names_the_slot_once_when_asked():
     slot = _Slot()
     state = _State(slot)
@@ -402,6 +504,8 @@ def test_send_starts_a_bounded_turn_with_the_callers_provenance(runner):
     assert call["_directive_user_origin"] is True and call["_message_is_typed"] is False
     # The app's turn, as an app's own /api/chat send is: automation, never a person.
     assert call["_turn_actor"] == "app"
+    # A person sent it: no quiet mark, so its run chimes.
+    assert call["_sound_automation"] is None
     assert call["_on_consumed"] == consumed.append
     # Started through the gateway's guarded start, as /api/chat starts a turn.
     assert runner.spawned == [(state, slot)] and state.pushes == 1
@@ -436,6 +540,57 @@ def test_send_defaults_to_the_cautious_provenance_and_can_skip_the_user_row(runn
     assert slot.rows == []
     assert runner.calls[0]["_directive_user_origin"] is False
     assert runner.calls[0]["_message_is_typed"] is True
+    # The app's own send is known automation, so its run stays quiet.
+    assert runner.calls[0]["_sound_automation"] is True
+
+
+def test_a_usable_send_id_rides_the_user_row_as_sent(runner):
+    slot = _Slot()
+
+    async def _go():
+        await _sdk().send(_State(slot), slot, "go", meta={"sendId": "job-1_a", "pastes": [1]})
+
+    _run(_go())
+    assert slot.rows == [("user", "go", {"sendId": "job-1_a", "pastes": [1]})]
+
+
+@pytest.mark.parametrize(
+    "send_id",
+    ["bad/id", "", "x" * 129, 7, github_classic(seed=161)],
+    ids=["shape", "empty", "too-long", "not-text", "credential"],
+)
+def test_an_unusable_send_id_is_dropped_by_the_dashboards_own_check(runner, send_id):
+    """Persisted and pushed unredacted, so it is kept as sent or not at all."""
+    slot = _Slot()
+    other = _Slot(f"{APP}-job-2")
+
+    async def _go():
+        await _sdk().send(_State(slot), slot, "go", meta={"sendId": send_id, "pastes": [1]})
+        await _sdk().send(_State(other), other, "go", meta={"sendId": send_id})
+
+    _run(_go())
+    assert slot.rows == [("user", "go", {"pastes": [1]})]
+    assert other.rows == [("user", "go", None)]
+
+
+def test_a_queued_message_drops_an_unusable_send_id_too(monkeypatch):
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.session_control.containment_meta", lambda state, slot: {}
+    )
+    slot = _Slot()
+    state = _State(slot)
+    secret = github_classic(seed=162)
+
+    async def _go():
+        busy = asyncio.get_running_loop().create_future()
+        slot.task = busy  # type: ignore[assignment]
+        assert _sdk().send(state, slot, "later", meta={"sendId": secret}) is None
+        busy.cancel()
+
+    _run(_go())
+    ((message, meta, _origin),) = slot.queued
+    assert message == "later" and "sendId" not in meta
+    assert all(secret not in str(value) for value in meta.values())
 
 
 def test_a_restored_note_hold_is_delivered_above_the_user_row(runner, monkeypatch):
@@ -549,8 +704,8 @@ def test_a_message_sent_while_a_turn_runs_is_queued_stamped_and_redacted(monkeyp
 
     async def _go():
         slot.task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
-        # A caller's own actor stamp never outranks the app's.
-        meta = {"files": ["a"], "turnActor": "user"}
+        # A caller's own actor or sound stamp never outranks the app's.
+        meta = {"files": ["a"], "turnActor": "user", SOUND_AUTOMATION_META_KEY: True}
         assert _sdk().send(state, slot, secret, meta=meta, user_origin=True) is None
         slot.task.cancel()
 
@@ -561,9 +716,21 @@ def test_a_message_sent_while_a_turn_runs_is_queued_stamped_and_redacted(monkeyp
     assert state.pushes == 1
 
 
-@pytest.mark.parametrize("typed, kept", [(True, True), (False, False)])
-def test_a_queued_message_keeps_the_persons_origin_only_when_typed(monkeypatch, typed, kept):
-    """The drain runs every queue entry as typed, so a composed one cannot carry the origin."""
+@pytest.mark.parametrize(
+    "user_origin, typed, kept, sound",
+    [
+        (True, True, True, {}),
+        (True, False, False, {}),
+        (False, True, False, {SOUND_AUTOMATION_META_KEY: True}),
+    ],
+)
+def test_a_queued_message_keeps_the_persons_origin_only_when_typed(
+    monkeypatch, user_origin, typed, kept, sound
+):
+    """The drain runs every queue entry as typed, so a composed one cannot carry the origin.
+
+    Whether a person sent it decides only the sound: the app's own send drains quietly.
+    """
     monkeypatch.setattr(
         "kiro_crew.dashboard.session_control.containment_meta", lambda state, slot: {}
     )
@@ -571,11 +738,11 @@ def test_a_queued_message_keeps_the_persons_origin_only_when_typed(monkeypatch, 
 
     async def _go():
         slot.task = asyncio.get_running_loop().create_future()  # type: ignore[assignment]
-        _sdk().send(_State(slot), slot, "decided", user_origin=True, typed=typed)
+        _sdk().send(_State(slot), slot, "decided", user_origin=user_origin, typed=typed)
         slot.task.cancel()
 
     _run(_go())
-    assert slot.queued == [("decided", {"turnActor": "app"}, kept)]
+    assert slot.queued == [("decided", {"turnActor": "app", **sound}, kept)]
 
 
 def test_a_queued_row_is_withheld_when_redaction_fails(monkeypatch):
@@ -758,6 +925,92 @@ def test_archive_leaves_a_slot_the_registry_replaced(monkeypatch):
     state = _State(replacement)
     assert _run(_sdk().archive(state, captured)) is True
     assert state.get_slot(KEY) is replacement and closes == []
+
+
+def test_archive_ends_a_running_turn_before_the_close(monkeypatch):
+    """The cancelled turn finishes inside the wait, so the close meets a slot with no turn."""
+    seen: list[bool] = []
+
+    async def _close(state, slot, name):
+        seen.append(slot.task.done())
+        state._slots.pop(name, None)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_slot", _close)
+    slot = _Slot()
+    slot._queue.append("next")
+    state = _State(slot)
+
+    async def _go():
+        slot.task = asyncio.create_task(asyncio.Event().wait())
+        archived = await _sdk().archive(state, slot)
+        return archived, slot.task.cancelled()
+
+    assert _run(_go()) == (True, True)
+    assert seen == [True] and slot._queue == [] and state.get_slot(KEY) is None
+
+
+def test_a_turn_that_outlives_the_wait_keeps_the_slot_registered(monkeypatch):
+    """A provider that suppresses cancellation: no close, the slot stays, a retry archives."""
+    closes = _recording_close(monkeypatch)
+    waited: list[str] = []
+
+    async def _wait_ran_out(task, what):
+        # The bound elapses at once: the turn below ignores its cancel until released.
+        waited.append(what)
+
+    monkeypatch.setattr(chat_slot_sdk, "_await_cancelled", _wait_ran_out)
+    slot = _Slot()
+    slot._queue.append("next")
+    state = _State(slot)
+
+    async def _stubborn(started: asyncio.Event, release: asyncio.Event) -> None:
+        started.set()
+        while not release.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await release.wait()
+
+    async def _go():
+        started, release = asyncio.Event(), asyncio.Event()
+        slot.task = asyncio.create_task(_stubborn(started, release))
+        # Running before the cancel, so the cancel lands inside it and is suppressed.
+        await asyncio.wait_for(started.wait(), _BOUND)
+        first = await _sdk().archive(state, slot)
+        kept = (state.get_slot(KEY) is slot, slot.task.done(), list(closes), list(slot._queue))
+        release.set()
+        await asyncio.wait_for(slot.task, _BOUND)
+        return first, kept, await _sdk().archive(state, slot)
+
+    first, kept, retried = _run(_go())
+    assert first is False and kept == (True, False, [], []) and waited == ["archiving a slot"]
+    assert retried is True and [close["slot"] for close in closes] == [slot]
+    assert state.get_slot(KEY) is None
+
+
+def test_a_turn_the_queue_started_during_the_wait_keeps_the_slot_registered(monkeypatch):
+    """A send queued in the wait and its hand-off started the next turn: no close of it."""
+    closes = _recording_close(monkeypatch)
+    slot = _Slot()
+    state = _State(slot)
+    successor_gate = asyncio.Event()
+
+    async def _wait_and_hand_off(task, what):
+        # The cancelled turn ends in the wait, and the queue hands its slot the next one.
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(task, _BOUND)
+        slot.task = asyncio.create_task(successor_gate.wait())
+
+    monkeypatch.setattr(chat_slot_sdk, "_await_cancelled", _wait_and_hand_off)
+
+    async def _go():
+        slot.task = asyncio.create_task(asyncio.Event().wait())
+        archived = await _sdk().archive(state, slot)
+        successor_live = not slot.task.done()
+        successor_gate.set()
+        await asyncio.wait_for(slot.task, _BOUND)
+        return archived, successor_live
+
+    assert _run(_go()) == (False, True)
+    assert closes == [] and state.get_slot(KEY) is slot
 
 
 def test_archive_closes_a_real_slot_and_saves_its_transcript_closed(tmp_path, monkeypatch):
@@ -977,6 +1230,7 @@ def test_the_maintenance_view_reads_saved_owners_and_uses_its_own_remove(monkeyp
 def test_arm_nudge_goes_through_the_shared_authorization_as_the_app(monkeypatch):
     service = _Service()
     _live(monkeypatch, service)
+    monkeypatch.setattr("kiro_crew.monitoring.limits.runtime_ceiling_secs", lambda: 7200)
     seen: list[dict[str, Any]] = []
 
     async def _authorize(**kwargs):
@@ -1007,6 +1261,7 @@ def test_arm_nudge_goes_through_the_shared_authorization_as_the_app(monkeypatch)
             "idle_secs": 120,
             "max_cycles": 60,
             "stop_sentinel_path": "/p/STOP",
+            "max_runtime_secs": 7200,
             "source": f"app:{APP}",
             "caller": "owner",
         }

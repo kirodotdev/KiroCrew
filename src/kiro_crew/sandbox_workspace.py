@@ -54,14 +54,19 @@ def _literal_ancestor_guards(paths: tuple[str, ...]) -> tuple[str, ...]:
 _MAX_LINK_HOPS = 40
 
 
-def _resolution_entries(path: str) -> list[str]:
+def _resolution_entries(path: str, links: dict[str, str | bool] | None = None) -> list[str]:
     """Every entry resolving *path* steps on, short of the object it reaches.
 
     Walked one name at a time, as the kernel walks it, so a link inside another link's
     target and a directory a ``..`` climbs back out of are on it too: moving or
     retargeting any of them moves what *path* reaches. A link is listed as itself. The
     walk stops at the first name it cannot look up, listed only when names follow it.
+    *links* keeps what each entry read as for the walks that share it: its link target,
+    ``True`` for a name that is not a link, ``False`` for one that is not there. One plan
+    build hands the same one to each walk, so it reads an entry their paths share once; a
+    read that fails any other way is not kept, and the next walk reads it again.
     """
+    links = {} if links is None else links
     entries: dict[str, None] = {}
     resolved, pending, hops = os.sep, os.path.abspath(path).split(os.sep), 0
     while pending:
@@ -72,16 +77,20 @@ def _resolution_entries(path: str) -> list[str]:
             resolved = os.path.dirname(resolved)
             continue
         resolved = os.path.join(resolved, name)
-        try:
-            target = os.readlink(resolved)
-        except OSError as exc:
-            if exc.errno == errno.EINVAL:  # a name that is not a link
-                entries[resolved] = None
-                continue
+        if resolved not in links:
+            try:
+                links[resolved] = os.readlink(resolved)
+            except OSError as exc:
+                if exc.errno in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
+                    links[resolved] = exc.errno == errno.EINVAL
+        target = links.get(resolved, False)
+        if target is False:
             # Nothing resolvable is there, so nothing below it is reached; with nothing
             # after it, the missing name is the object itself.
             return [*entries, resolved] if pending else list(entries)
         entries[resolved] = None
+        if target is True:  # a name that is not a link
+            continue
         if hops == _MAX_LINK_HOPS:  # the kernel has given up with ELOOP by here
             return list(entries)
         hops += 1
@@ -599,8 +608,20 @@ def _lexical_runtime_overlap(
     return None
 
 
-def voice_runtime_workspace_conflict(workspace: str | os.PathLike[str]) -> str | None:
+def voice_runtime_workspace_conflict(
+    workspace: str | os.PathLike[str], *, backend: str | None = None
+) -> str | None:
     """Pre-flight: describe why *workspace* would be rejected, or ``None``.
+
+    *backend* is the runtime id the session will launch on, when the caller
+    knows it. The spawn-time guards run only for a backend whose isolation is
+    delegated to kiro-cli's internal sandbox (``ACP_BACKENDS_INTERNAL_SANDBOX``,
+    or a relay in ``ACP_BACKENDS_RELAY_INTERNAL_SANDBOX`` whose plan may say
+    so), so for any other backend this pre-flight answers ``None`` too: refusing
+    there would turn away a workspace the launch accepts (``~`` for a Claude
+    chat). ``None`` (unknown, e.g. a folder that any slot may use) keeps the
+    strict answer. A later switch onto a delegating backend is still refused at
+    spawn, which stays authoritative.
 
     A non-raising lexical version of
     :func:`assert_voice_runtime_outside_agent_workspace` for validation
@@ -620,6 +641,13 @@ def voice_runtime_workspace_conflict(workspace: str | os.PathLike[str]) -> str |
     """
     if sys.platform != "darwin":
         return None
+    if backend is not None:
+        from kiro_crew.agent_sdk.backends import spawn_delegates_to_internal_sandbox
+
+        # A relay counts as delegating: with no plan here, assume the route that
+        # needs the guard, so the pre-flight never accepts what a spawn refuses.
+        if not spawn_delegates_to_internal_sandbox(backend, kiro_cli_internal_sandbox=True):
+            return None
     workspace_paths = tuple(
         dict.fromkeys(
             (

@@ -213,8 +213,10 @@ def node_too_old_message(
         if platform.machine() == "x86_64":
             script = _glibc217_ensure_node_path()
             if script is not None:
+                from kiro_crew.shell_quoting import shell_quoted
+
                 action = (
-                    f"Run `bash {script}` to install the glibc-2.17 Node build "
+                    f"Run `bash {shell_quoted(script)}` to install the glibc-2.17 Node build "
                     "that runs here, or move to a newer base image "
                     "(Amazon Linux 2023, Ubuntu 22.04+)."
                 )
@@ -1079,8 +1081,9 @@ def relocate_glued_tail_marker(text: str) -> str:
 #   * ``<!-- keep-visible -->``       — collapse-all exemption
 #   * ``<!-- deliver:<route> -->``    — heartbeat routing
 #   * ``<!-- plan_task_id:<id> -->``  — task-planner Apply-to-Tasks anchor
-#   * ``<!-- option-action:close=<label> -->`` — dashboard close-session chip,
-#     matched by string checks (``_is_string_tag_line``), not by these regexes
+#   * ``<!-- option-action:note=<label> -->`` — dashboard note chip (old replies
+#     also end in an ``option-action:close=`` tag, which offers nothing), matched
+#     by string checks (``_is_string_tag_line``), not by these regexes
 #
 # ONE GRAMMAR, TAIL-ANCHORED + FENCE-GUARDED, case-insensitive, both
 # recognizers (this regex and ``website/src/app-sdk/protocol/
@@ -1588,9 +1591,13 @@ def md_link_destination(char_class: str) -> str:
     a CommonMark reader (an unbracketed destination admits no space) links only
     ``[AKIA](u)`` and shows ``AKIAREST`` joined. A ``](`` that opens no link, as in
     ``https://x/a](b)``, stays part of the URL. Wherever the unit matches, it closes
-    at the same ``)`` as the walker; otherwise it does not match. Only the destination
-    text can differ: the walker drops the backslash of an escaped non-parenthesis
-    character as it walks, and ``messaging.outbound_files._finish_destination`` then
+    at the same ``)`` as the walker; otherwise it does not match. The one exception is
+    an angle destination whose parentheses do not balance: the walker reads ``<...>``
+    as one token, as CommonMark does, and the unit has no angle form, so it counts
+    those parentheses and closes at another ``)``.
+    Only the destination text can differ: the walker drops the backslash of an
+    escaped non-parenthesis character as it walks, and
+    ``messaging.outbound_files._finish_destination`` then
     rewrites or rejects what it collected. Neither moves the end: the dropped
     backslash escapes no parenthesis, and the rewrite runs after the close is found.
     It is a regex rather than a call to the walker because four channel renderers
@@ -1668,7 +1675,7 @@ UNVERIFIED_MODEL_NOTE = (
 # Key under a completion message's ``meta`` where the gateway stamps the
 # structured header facts (outcome, tallies, chunk index, agent id) the
 # dashboard card reads. Mirrors ``META_KEY`` in
-# website/src/pages/chat/subagentCompletion.ts — the two are one wire contract.
+# the frontend's sub-agent completion parser — the two are one wire contract.
 # The card reads this meta, so rewording the header PROSE cannot break it; the
 # prose regexes serve only old scrollback.
 SUBAGENT_COMPLETION_META_KEY = "subagentCompletion"
@@ -1963,6 +1970,9 @@ HOOK_DENY_REASON_MAX_CHARS = 2000
 #: over the payload bound), so kind, identity and target are unknown. Nothing
 #: judged the action: the notice says to reissue it alone or in smaller parts.
 DENY_CAUSE_PROVENANCE_UNRETAINED = "provenance_unretained"
+#: The session handle refused a request whose arguments contradict the ones cached
+#: for its reused toolCallId: the notice says to reissue it as a new call.
+DENY_CAUSE_REUSED_CALL_ID = "reused_call_id"
 
 #: Upper bound on the best-effort in-band deny notice steered into a running
 #: turn before a permission rejection goes back on the wire. Every deny site

@@ -19,11 +19,13 @@ import {
   awsCliRefusalReport,
   credentialHelperMissingSentence,
   envCredentialsSentence,
+  pluginLeftOffSentence,
   pluginMissingSteps,
   pluginRefusalCopy,
   pluginRefusalReport,
 } from '../pages/settings/remoteCrewPluginRefusal'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
+import { copyToClipboard } from '../utils/clipboard'
 import type { CloudPreflight } from '../api/client'
 
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn(async () => true) }))
@@ -65,7 +67,7 @@ vi.mock('../api/client', () => {
     },
   }
 })
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 
 const PLUGIN = '/usr/local/sessionmanagerplugin/bin/session-manager-plugin'
 const CHOWN = 'sudo chown -R root:wheel /usr/local/sessionmanagerplugin'
@@ -229,6 +231,50 @@ describe('RemoteCrewPanel refused plugin row', () => {
       session_manager_plugin_refused_owner_uid: 502,
     }))
     expect(within(row).queryByRole('link', { name: /Remote Crew on EC2 guide/ })).toBeNull()
+  })
+})
+
+describe('RemoteCrewPanel sandbox refusal copy', () => {
+  /** Open the setup tab with the AWS check refused by the sandbox, as the gateway's 503 says. */
+  async function openRefused(kind: string, remedy: string, fixCommand: string | null = null) {
+    vi.mocked(api.cloudPreflight).mockRejectedValue(new ApiError(503, 'x', JSON.stringify({
+      code: 'sandbox_unavailable', kind, detail: 'probe', remedy, fix_command: fixCommand,
+    })))
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' }))
+    await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+  }
+
+  it.each(['transient', 'no_backend'])('names a cap read as 0 on a %s refusal', async (kind) => {
+    // The probe read user.max_user_namespaces as 0, so no moment clears it and the
+    // host does have a sandbox once the cap is raised: neither older sentence fits.
+    await openRefused(kind, 'userns_cap_zero')
+
+    const message = await screen.findByText(/user namespaces are disabled on this host/)
+    expect(message).toHaveTextContent(/kirocrew doctor/)
+    expect(screen.queryByText(/temporary limit/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Re-check in a moment/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/has no sandbox for the aws command/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the busy copy for the ambiguous cap token', async () => {
+    await openRefused('transient', 'max_user_namespaces')
+
+    expect(await screen.findByText(/temporary limit/)).toBeInTheDocument()
+    expect(screen.queryByText(/user namespaces are disabled on this host/)).not.toBeInTheDocument()
+  })
+
+  it('offers the fix the gateway names for an AppArmor denial as a command to copy', async () => {
+    const command = "/opt/kc/bin/kirocrew sandbox install-profile --path '/opt/Kiro Crew.AppImage'"
+    await openRefused('no_backend', 'apparmor_userns', command)
+
+    const alert = (await screen.findByText(/an AppArmor setting on this computer stops the sandbox/)).closest('[role="alert"]') as HTMLElement
+    expect(alert).toHaveTextContent(/asks for your sudo password/)
+    expect(alert).not.toHaveTextContent(/kirocrew doctor/)
+    expect(within(alert).getByText(command, { selector: 'code' })).toBeInTheDocument()
+    await userEvent.setup().click(within(alert).getByRole('button', { name: 'Copy command' }))
+    expect(copyToClipboard).toHaveBeenCalledWith(command)
   })
 })
 
@@ -460,5 +506,48 @@ describe('RemoteCrewPanel plugin row when the plugin is not installed', () => {
     expect(within(row).getByText(BREW)).toBeInTheDocument()
     expect(row).not.toHaveTextContent(/admin rights/)
     expect(within(row).queryByRole('link')).not.toBeInTheDocument()
+  })
+})
+
+describe('RemoteCrewPanel plugin row when the plugin is installed but its folder is left off', () => {
+  const LINK = '/usr/local/bin/session-manager-plugin'
+  const FOLDER = '/usr/local/bin'
+  const REASON = 'directory is writable by every account'
+  const LEFT_OFF: CloudPreflight = {
+    ...PREFLIGHT_OK,
+    session_manager_plugin_left_off_path: LINK,
+    session_manager_plugin_left_off_folder: FOLDER,
+    session_manager_plugin_left_off_reason: REASON,
+  }
+
+  it('says where it is, which folder is left off and why, and nothing otherwise', () => {
+    expect(typeof pluginLeftOffSentence).toBe('function')
+    expect(pluginLeftOffSentence(LEFT_OFF)).toBe(
+      `Ask the administrator of the computer that runs Kiro Crew to stop other accounts from changing ${FOLDER} and its programs. Until then, Session Manager connections fail: Kiro Crew keeps the aws and ssh programs it starts from finding ${LINK}. Folder check: ${REASON}.`,
+    )
+    expect(pluginLeftOffSentence(PREFLIGHT_OK)).toBeNull()
+    // A plugin that is missing or refused has its own wording.
+    expect(pluginLeftOffSentence({ ...LEFT_OFF, session_manager_plugin: false })).toBeNull()
+  })
+
+  it('shows the sentence on the row and still counts the plugin as installed', async () => {
+    vi.mocked(api.cloudPreflight).mockResolvedValue(LEFT_OFF)
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+    const row = (await screen.findByText('Session Manager plugin', { selector: ANSWERED })).closest('li') as HTMLElement
+
+    expect(within(row).getByText(/^Ask the administrator of the computer that runs .+ stop other accounts from changing \/usr\/local\/bin and its programs\. .+ from finding \/usr\/local\/bin\/session-manager-plugin\./)).toBeInTheDocument()
+    expect(row).toHaveTextContent(REASON)
+    expect(within(row).queryByText('Installed.')).not.toBeInTheDocument()
+    // The mark is a warning, not the passed tick.
+    const mark = row.firstElementChild as HTMLElement
+    expect(mark).toHaveClass('bg-warn')
+    expect(mark.querySelector('.lucide-triangle-alert')).not.toBeNull()
+    expect(mark.querySelector('.lucide-check')).toBeNull()
+    // Launch reads the same installed flag: the row is no failure and blocks nothing.
+    expect(row.querySelectorAll('.lucide-x')).toHaveLength(0)
+    expect(within(row).queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Fix “Session Manager plugin” above/)).not.toBeInTheDocument()
   })
 })

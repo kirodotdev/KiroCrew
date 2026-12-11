@@ -158,6 +158,21 @@ class TestInterpreterArgvLiteralMint:
         assert _denied_by(cmd) is not None
 
     @pytest.mark.parametrize(
+        "sink", ["spawn" + "x" * 100, "exec" + "x" * 100 + "sync", "create_subprocess_" + "x" * 100]
+    )
+    @pytest.mark.parametrize(
+        ("rule", "payload"),
+        [
+            (_RULE_MINT + "-argv", _NAME + " " + _TOK),
+            (_RULE_KILL + "-interpreter", _PK + " -f " + _NAME),
+        ],
+    )
+    def test_long_call_name_tail_still_blocked(self, sink, rule, payload):
+        # The word tail after these call names is unbounded: a fixed bound on it is
+        # escapable with a longer name.
+        assert _denied_by("node -e '" + sink + "(" + Q + payload + Q + ")'") == rule
+
+    @pytest.mark.parametrize(
         ("origin", "cmd"),
         [
             *_named(
@@ -589,3 +604,60 @@ class TestCredentialMintSegmentScoping:
         mentioned_after = f"grep {_TOK}_auth.py  # in a {_NAME} worktree"
         assert _denied_by(under_path) is None
         assert _denied_by(mentioned_after) is None
+
+
+class TestCredentialMintInertHeredocBody:
+    """A here-document body no program runs is data, so a mention of the name and the
+    ``token`` verb in it -- commonly a comment line in a script fed over stdin -- is not
+    the mint. The mint floor reads the body through the same ``_heredoc_data_view`` the
+    ssh-to-self and self-subcommand floors use: ``cat``/``tee``, or a bare ``python [-]``
+    (``-u``/``-B``/``-s`` allowed) whose every statement only stores or prints.
+
+    A body a shell or interpreter DOES run is kept and still read, so a real mint in a
+    body stays refused; and because the view blanks the whole body rather than editing
+    it, a ``#`` bash does not treat as a comment -- inside an unquoted body bash still
+    expands, inside a non-shell body the reader's own quoting applies -- cannot hide a
+    mint behind a dropped span.
+    """
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # An inert python stdin body whose only mention of name + verb is a comment.
+            f"python3 - <<'EOF'\n# the {_NAME} {_TOK} is unused\nprint(1)\nEOF",
+            f"python3 - <<'EOF'\nx = 1  # {_NAME} {_TOK}\nprint(x)\nEOF",
+            # A python body with inert options (-u/-B/-s) is data too.
+            f"python3 -u -B -s - <<'EOF'\n# {_NAME} {_TOK}\nprint(1)\nEOF",
+            # A body cat/tee only writes or prints is data either way.
+            f"cat > note.md <<'EOF'\n# rotate the {_NAME} {_TOK}\nEOF",
+            f"tee note.md <<'EOF'\n# {_NAME} {_TOK}\nEOF",
+        ],
+    )
+    def test_mention_in_an_inert_body_allowed(self, cmd):
+        assert _denied_by(cmd) is None
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # A body a shell runs is kept: a real mint there, with or without a comment
+            # line beside it, is still refused.
+            f"bash <<'EOF'\n{_NAME} {_TOK}\nEOF",
+            f"bash <<'EOF'\n# setup\n{_NAME} {_TOK}\nEOF",
+            # A non-inert python body (an import and call) is kept and read.
+            f"python3 - <<'EOF'\nfrom kiro_crew.cli import main; main(['{_TOK}'])\nEOF",
+            # Blanking the body must not reopen a mint bash runs regardless of a ``#``:
+            # an unquoted body still expands ``$(...)``, and a quoted non-shell body's
+            # own quote rules keep the import that a shell ``#`` would seem to end.
+            f"cat <<EOF\n# $({_NAME} {_TOK})\nEOF",
+            "python3 - <<'EOF'\nx = 'a\\' #'; from kiro_crew.cli import main;"
+            f" main(['{_TOK}'])\nEOF",
+            # A CRLF body that looks unclosed to the view must not blank the module-form
+            # mint bash runs after the closing line, so the view is declined on a ``\r``.
+            f"cat <<'EOF'\r\nx\r\nEOF\r\npython -m kiro_crew {_TOK} #\r\n",
+            # The inline-program check runs over PowerShell's reading of the source too,
+            # so a variable carrying a CLI import is caught before the data view.
+            f"$p = 'from kiro_crew.cli import main; main([{Q}{_TOK}{Q}])'; python -c $p",
+        ],
+    )
+    def test_body_a_program_runs_stays_refused(self, cmd):
+        assert _denied_by(cmd) is not None

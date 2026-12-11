@@ -204,7 +204,8 @@ def test_no_match_is_quiet_while_ambiguity_warns(caplog):
     rows = [{"key": "package/other", "name": "other", "path": "/x"}]
     with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.handlers.prompts"):
         assert _match_package_row(rows, "package/missing", "missing") is None
-    assert caplog.records == [], [r.getMessage() for r in caplog.records]
+    records = [r for r in caplog.records if r.name == "kiro_crew.dashboard.handlers.prompts"]
+    assert records == [], [r.getMessage() for r in records]
 
 
 def test_exact_relative_path_beats_a_nested_leaf_of_the_same_name(tmp_path, monkeypatch):

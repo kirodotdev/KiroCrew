@@ -70,6 +70,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.delivery_containment",
     "kiro_crew.dashboard.session_control_parts.app_reach",
     "kiro_crew.dashboard.session_control_parts.code_channel_exemption",
+    "kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause",
     "kiro_crew.dashboard.session_control_parts.target_authorization",
     "kiro_crew.dashboard.session_control_parts.turn_control",
     "kiro_crew.dashboard.session_control_parts.model_switch",
@@ -77,6 +78,8 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.session_messaging",
     "kiro_crew.dashboard.session_control_parts.crew_filing",
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
+    "kiro_crew.dashboard.session_control_parts.worker_skills",
+    "kiro_crew.dashboard.session_control_parts.session_create_folder",
     "kiro_crew.dashboard.session_control_parts.session_create",
     "kiro_crew.dashboard.session_control_parts.session_tree",
     "kiro_crew.dashboard.session_control_parts.session_handoff",
@@ -144,6 +147,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         caller_slot_key,
         code_channel_binding_of,
         code_channel_root,
+        helper_bot_thread_key,
         is_code_channel_slot,
         is_person_tab,
         load_code_channel_lineage,
@@ -154,13 +158,13 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         member_owns_slot,
         prewarm_enabled_check,
         refresh_manager_chain,
+        runs_as_bot_of,
         session_control_enabled,
     )
     from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (  # noqa: F401
         _ANGLE_BRACKETS,
         _BARE_PINGS,
         _CREDENTIAL_MARKERS,
-        _MAX_SENDERS,
         _MAX_SLOTS,
         _NOT_A_CODE_CHANNEL,
         AUDIENCE_UNREAD_REFUSAL,
@@ -202,6 +206,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         judge_code_channel,
         note_channel_sender,
         note_thread_conductor_start,
+        others_wrote,
         published_goal,
         published_item_fields,
         published_state,
@@ -275,6 +280,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _pending_pick_view,
         _pick_audit_fields,
         _pick_fields,
+        _picker_in_flight,
         _target_busy_error,
         apply_deferred_model_switch,
         apply_pending_model_pick,
@@ -296,21 +302,26 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _dispatching_crewmate,
         _hands_off_to_own_worker,
         _inherited_project_dir,
-        _model_pin_refusal,
         _record_spawn,
         _refuse_if_crew_paused,
         _register_spawn_pending_edge,
         _store_s_crewmate,
         create_session,
     )
+    from kiro_crew.dashboard.session_control_parts.session_create_folder import (  # noqa: F401
+        folder_project_for_create,
+        inherited_project_folder,
+    )
     from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
         _inherited_pin_foreign_to_child,
+        _model_pin_refusal,
     )
     from kiro_crew.dashboard.session_control_parts.session_handoff import (  # noqa: F401
         _HANDOFF_LOCK,
         _check_bind_move,
         _manages_up_the_line,
         _move_tree_edge,
+        hand_back_changes,
         hand_back_on_close,
         handoff_target,
     )
@@ -324,11 +335,13 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _TIMEOUT_RETAINED,
         _TIMEOUT_UNKNOWN,
         BROADCAST_MODES,
+        BROADCAST_OUT_OF_TIME_CODE,
         BROADCAST_TIMEOUT_CODE,
         BROADCAST_VIA,
         MAX_SEND_MESSAGE_CHARS,
         _DeliveryProgress,
         _neutralize_send_provenance,
+        _out_of_time_row,
         _retain_orphaned_steer_delivery,
         _start_auto_tag,
         _timeout_delivery_observation,
@@ -364,6 +377,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     )
     from kiro_crew.dashboard.session_control_parts.session_status import (  # noqa: F401
         _FINISHED_CLOSE_REASONS,
+        _SELF_CLOSE_CANCELLED_TURNS,
         DEFAULT_READ_MESSAGES,
         MAX_PENDING_APPROVAL_TOOL_CHARS,
         MAX_READ_CONTENT_CHARS,
@@ -434,10 +448,17 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         fork_session,
         release_target,
     )
+    from kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause import (  # noqa: F401
+        NOT_VERIFIED,
+        _slack_mark_valid,
+        is_slack_thread,
+        slack_owner_dm_refusal,
+    )
     from kiro_crew.dashboard.session_control_parts.target_authorization import (  # noqa: F401
         _DENY_CODE_CHANNEL,
         _DENY_OPERATION,
         _DENY_TARGET,
+        MIRROR_ELSEWHERE_REFUSAL,
         MIRROR_PEER_NOT_ON_RECORD,
         NOT_THE_SOLE_OWNER,
         ORIGIN_NOT_ON_RECORD,
@@ -476,6 +497,9 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         reload_target,
         retry_target,
         stop_target,
+    )
+    from kiro_crew.dashboard.session_control_parts.worker_skills import (  # noqa: F401
+        trigger_skills_for_child,
     )
 
 
@@ -552,13 +576,12 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.dashboard.state import _safe_folder_tree  # noqa: F401
     from kiro_crew.dashboard.state import append_and_surface  # noqa: F401
+    from kiro_crew.dashboard.state import bot_member  # noqa: F401
     from kiro_crew.dashboard.state import count_restored_workers  # noqa: F401
     from kiro_crew.dashboard.state import creator_slot_cap_refusal  # noqa: F401
     from kiro_crew.dashboard.state import load_window_off_loop  # noqa: F401
     from kiro_crew.dashboard.state import note_new_worker  # noqa: F401
-    from kiro_crew.dashboard.state import own_worker_member  # noqa: F401
     from kiro_crew.dashboard.state import read_worker_execution  # noqa: F401
-    from kiro_crew.dashboard.state import worker_cap_refusal  # noqa: F401
     from kiro_crew.dashboard.stop_retry import allow_escalation  # noqa: F401
     from kiro_crew.effort import EFFORT_LEVELS  # noqa: F401
     from kiro_crew.effort import is_valid_effort  # noqa: F401
@@ -574,13 +597,18 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.history import metadata_now_iso  # noqa: F401
     from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.llm_helpers import slot_switch_session_lock  # noqa: F401
+    from kiro_crew.mate_worker_conducts import effective_worker_cap_refusal  # noqa: F401
+    from kiro_crew.mate_worker_conducts import holds_conducting_kit  # noqa: F401
+    from kiro_crew.mate_worker_conducts import thread_fork_conducts  # noqa: F401
     from kiro_crew.members import select_provider_backend  # noqa: F401
     from kiro_crew.memory_stores import named_store_or_empty  # noqa: F401
     from kiro_crew.messaging.link import CHAT_TYPE_DIRECT  # noqa: F401
+    from kiro_crew.messaging.link import SLACK_NAMESPACE  # noqa: F401
     from kiro_crew.messaging.link import ChannelLink  # noqa: F401
     from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
     from kiro_crew.messaging.link import parse_session_key  # noqa: F401
     from kiro_crew.messaging.transport import DM_TARGET_PREFIX  # noqa: F401
+    from kiro_crew.messaging.transport import owner_direct_target  # noqa: F401
     from kiro_crew.messaging.transport import sole_direct_target  # noqa: F401
     from kiro_crew.metrics.sessions import END_REASON_REMOVED  # noqa: F401
     from kiro_crew.metrics.turns import turn_outcome  # noqa: F401
@@ -591,6 +619,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.session_summary import derive_state  # noqa: F401
     from kiro_crew.terminal_safe import _is_invisible  # noqa: F401
     from kiro_crew.validation import _MODEL_NAME_RE  # noqa: F401
+    from kiro_crew.validation import BROADCAST_DELIVERY_BUDGET_SECS  # noqa: F401
     from kiro_crew.validation import BROADCAST_TARGET_ALLOWANCE_SECS  # noqa: F401
     from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN  # noqa: F401
     from kiro_crew.validation import MAX_BROADCAST_TARGETS  # noqa: F401

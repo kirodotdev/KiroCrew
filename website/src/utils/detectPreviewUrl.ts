@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../types'
 import { isHiddenReplyAt } from '../app-sdk/turnPolicyBlock'
+import { perMessage } from './perMessage'
 
 /**
  * Detect the URL the Web Preview tab should load, from the session's chat.
@@ -29,10 +30,13 @@ export interface PreviewUrlHit {
 // `<!-- kirocrew:preview url="..." -->` — tolerant of surrounding whitespace.
 const MARKER_RE = /<!--\s*kirocrew:preview\s+url="([^"]+)"\s*-->/gi
 // Loopback dev-server URLs only (localhost / 127.0.0.1 / 0.0.0.0 / [::1]),
-// optional port + path. Excludes quotes/brackets/whitespace from the path so a
-// trailing `)` or `"` in prose isn't swallowed.
+// optional port + path. The host must end where the name ends (not
+// `localhost.example`, `127.0.0.10` or a six-digit port). The path leaves out
+// quotes, brackets, backticks and `*` (prose markup) and ends on a character
+// that is not sentence punctuation, so `` `http://localhost:5173/` `` and
+// `http://localhost:3000/.` read as the address alone.
 const LOCALHOST_URL_RE =
-  /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d{1,5})?(?:\/[^\s)"'<>]*)?/gi
+  /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d{1,5})?(?![\w-]|\.\w|:\d)(?:\/(?:[^\s)"'<>`*]*[^\s)"'<>`*.,;:!?])?)?/gi
 
 /** Last capture-group-`group` match of `re` in `text`, or null. */
 function lastMatch(re: RegExp, text: string, group: number): string | null {
@@ -50,14 +54,22 @@ export function detectPreviewUrl(messages: ChatMessage[]): PreviewUrlHit | null 
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (msg.role !== 'assistant' || isHiddenReplyAt(msg, messages, i)) continue
-    const content = msg.content || ''
-    const marker = lastMatch(MARKER_RE, content, 1)
-    if (marker) return { url: marker, source: 'marker' }
-    const loopback = lastMatch(LOCALHOST_URL_RE, content, 0)
-    if (loopback) return { url: loopback, source: 'heuristic' }
+    const hit = previewHitOf(msg)
+    if (hit) return hit
   }
   return null
 }
+
+/** One message's own signal, kept per message object (`perMessage`). Within one
+ *  message the explicit marker wins over an incidental URL. */
+const previewHitOf = perMessage((msg): PreviewUrlHit | null => {
+  const content = msg.content || ''
+  const marker = lastMatch(MARKER_RE, content, 1)
+  if (marker) return { url: marker, source: 'marker' }
+  const loopback = lastMatch(LOCALHOST_URL_RE, content, 0)
+  if (loopback) return { url: loopback, source: 'heuristic' }
+  return null
+})
 
 /** What a detected preview signal should do. `open=true` → open the tab and
  *  live-load; `open=false` → pre-fill only (never auto-open, never fire a GET). */

@@ -281,8 +281,8 @@ def _ensure_search_indexes_if_empty(self: KnowledgeStore) -> None:
         self.ensure_search_indexes()
 
 
-#: Indexes that only make knowledge search faster. Results never depend on
-#: them, so a store may serve queries before they exist.
+#: Indexes that only make knowledge reads and deletes faster. Results never
+#: depend on them, so a store may serve queries before they exist.
 _SEARCH_INDEXES = (
     # find_entity's case-insensitive fallback; without it every query term
     # that misses the exact name scans the whole table.
@@ -302,6 +302,13 @@ _SEARCH_INDEXES = (
     # memory preparation, and slowed both.
     "CREATE INDEX IF NOT EXISTS idx_items_embed_state "
     "ON items(status, embedding_sig, embedded_at)",
+    # entity_relations.source_item_id references items(id). With foreign keys on,
+    # SQLite checks that reference for every item row a delete removes; without
+    # an index on the child column each check, and the item delete's own
+    # "DELETE FROM entity_relations WHERE source_item_id IN", scans the whole
+    # relations table once per deleted chunk.
+    "CREATE INDEX IF NOT EXISTS idx_entity_relations_source_item "
+    "ON entity_relations(source_item_id)",
 )
 
 
@@ -333,7 +340,7 @@ def has_embed_state_index(self: KnowledgeStore) -> bool:
 
 
 def ensure_search_indexes(self: KnowledgeStore) -> None:
-    """Create the search-only indexes if missing. O(data) the first time, then a no-op."""
+    """Create the ``_SEARCH_INDEXES`` indexes if missing. O(data) the first time, then a no-op."""
     for stmt in self._SEARCH_INDEXES:
         self.db.execute(stmt)
     self.db.commit()
@@ -456,6 +463,11 @@ def _migrate(self: KnowledgeStore):
     # NULL on legacy rows -> they fall back to the fuzzy (embedding) dedup tier.
     if "content_hash" not in cols:
         self.db.execute("ALTER TABLE items ADD COLUMN content_hash TEXT")
+    # When this chunk was stored from a failed extraction call (no entities, no
+    # summary, through no fault of the text). NULL on legacy rows and on every
+    # chunk whose call returned a reply, so a NULL claims what the row always did.
+    if "extraction_failed_at" not in cols:
+        self.db.execute("ALTER TABLE items ADD COLUMN extraction_failed_at TEXT")
     # Index created here (not in the CREATE TABLE DDL) so it runs only after the
     # column is guaranteed to exist: on a pre-existing DB the DDL block's
     # CREATE TABLE IF NOT EXISTS is a no-op and the column is added by the ALTER

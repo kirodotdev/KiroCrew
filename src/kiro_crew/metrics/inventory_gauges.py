@@ -493,9 +493,10 @@ def read_active_crons() -> Optional[int]:
     fault in as many words, and its ``loadable`` flag is what separates it from a
     **missing** store — a genuine 0, since a fresh install has no crons.
     """
-    from kiro_crew.cron import _CRONS_FILE, _default_dir, enabled_count_from_disk
+    from kiro_crew.cron import _default_dir, enabled_count_from_disk
+    from kiro_crew.cron_service.store_location import store_path
 
-    count, loadable = enabled_count_from_disk(_default_dir() / _CRONS_FILE)
+    count, loadable = enabled_count_from_disk(store_path(_default_dir()))
     if not loadable:
         _note_probe_failure(PROBE_CRONS)
         return None

@@ -40,8 +40,13 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from kiro_crew.computer_use import cursor_motion
+from kiro_crew.computer_use.app_identity import (
+    REASON_DRIVER_CANNOT_CHECK,
+)
 from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
+    ANCHOR_UNSET,
     AX_PRESS_ACTION,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -307,7 +312,14 @@ class FakeComputerUseBackend(ComputerUseBackend):
     :attr:`force_error` makes the next driver call fail without needing a
     special app or element, which is how the "driver failure" branch (and its
     SEL ``failed`` outcome) is exercised.
+
+    The element verbs accept ``budget`` and leave it unused, because the fake acts
+    on the record it is handed and never re-walks to find it.
     """
+
+    #: The fake stands in for a native driver that confines points itself; the
+    #: shared bounds floor is tested against backends that do not.
+    confines_points_natively = True
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -361,6 +373,18 @@ class FakeComputerUseBackend(ComputerUseBackend):
             screen_recording=PERMISSION_GRANTED,
             responsible_hint="fake backend",
         )
+
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """The fake's refs and launch probes keep the plain name match.
+
+        Stated here rather than in a production table: the shipped default refuses a
+        platform it does not name, and ``fake`` is not one. Any anchor the fake does not
+        build refuses, like the default. Not journalled, because it is asked from the
+        policy check rather than as a driver call.
+        """
+        if app.anchor in (ANCHOR_UNSET, ANCHOR_LAUNCH_TARGET):
+            return None
+        return REASON_DRIVER_CANNOT_CHECK
 
     # ── observation ──
 
@@ -522,6 +546,8 @@ class FakeComputerUseBackend(ComputerUseBackend):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         """Journal the click, then mirror the real driver's per-method branching.
 
@@ -610,7 +636,14 @@ class FakeComputerUseBackend(ComputerUseBackend):
             app=app,
         )
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record(
             "type_text",
             app=app.key,
@@ -623,14 +656,28 @@ class FakeComputerUseBackend(ComputerUseBackend):
         target = "the focused element" if rec is None else f"element {rec.index}"
         return DriverResult(ok=True, text=f"typed {len(text)} character(s) into {target}", app=app)
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record("press_key", app=app.key, key=key)
         forced = self._forced()
         if forced is not None:
             return forced
         return DriverResult(ok=True, text=f"sent {key}", app=app)
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record("set_value", app=app.key, index=rec.index, value=value)
         forced = self._forced()
         if forced is not None:
@@ -641,7 +688,15 @@ class FakeComputerUseBackend(ComputerUseBackend):
         self._restage_value(app, rec, value)
         return DriverResult(ok=True, text=f"set element {rec.index}", app=app)
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record("scroll", app=app.key, index=rec.index, direction=direction, pages=pages)
         forced = self._forced()
         if forced is not None:
@@ -650,7 +705,14 @@ class FakeComputerUseBackend(ComputerUseBackend):
             ok=True, text=f"scrolled element {rec.index} {direction} {pages} page(s)", app=app
         )
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         self._record("perform_action", app=app.key, index=rec.index, action=action)
         forced = self._forced()
         if forced is not None:
@@ -788,3 +850,21 @@ def _rewrite_nth(root: FakeNode, target: int, fn: Any) -> FakeNode:
         return fn(out) if mine == target else out
 
     return visit(root)
+
+
+class FakeSleepInhibitor:
+    """Records ``set_active`` calls in place of :class:`kiro_crew.power.SleepInhibitor`.
+
+    The suite gives Computer Use's display-awake hold this inhibitor, so a fake
+    call never holds the runner's real display or sleep.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[bool] = []
+
+    @property
+    def active(self) -> bool:
+        return bool(self.calls) and self.calls[-1]
+
+    def set_active(self, active: bool) -> None:
+        self.calls.append(active)

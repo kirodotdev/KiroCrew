@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -237,7 +238,8 @@ class TestExplicitTemplateStillWorks:
         )
         assert status == 200
         assert data["ok"] is True
-        assert cfg.written["doc"]["agents"]["researcher"]["kiro_agent"] == "kirocrew"
+        # Published already bound to its own file, never to the template.
+        assert cfg.written["doc"]["agents"]["researcher"]["kiro_agent"] == "researcher"
         assert cfg.written["doc"]["agents"]["researcher"]["workspace"] == "research"
         # Naming a workspace is a reuse: stored as given, no entry of its own.
         assert "workspaces" not in cfg.written["doc"]
@@ -270,6 +272,193 @@ class TestExplicitTemplateStillWorks:
         assert cfg.saved == []
 
     @pytest.mark.asyncio
+    async def test_an_own_file_that_cannot_be_written_refuses_the_create(self, monkeypatch):
+        """No Bot is published bound to its template, so none runs the template's grants."""
+        from kiro_crew.mate_config import MateConfigError
+
+        def _refuse(name, **_kw):
+            raise MateConfigError(f"could not write Bot config for {name!r}")
+
+        monkeypatch.setattr("kiro_crew.mate_config.write_mate_config", _refuse)
+        cfg = _fake_config()
+        status, data = await _post(
+            {"name": "release-bot", "kiro_agent": "kirocrew"}, cfg, installed=("kirocrew",)
+        )
+        assert (status, data.get("code")) == (409, "bot_config_unwritable")
+        assert cfg.saved == []
+
+    @pytest.mark.asyncio
+    async def test_a_name_clash_that_appears_after_the_first_check_refuses_the_create(
+        self, monkeypatch
+    ):
+        """A user-level agent of the Bot's name would win over its own file, so the
+        create is refused, never published on its template or on that agent."""
+        calls: list[str] = []
+
+        def _named(name):
+            calls.append(name)
+            return len(calls) > 1  # absent at the first check, there at the write
+
+        written: list[str] = []
+        monkeypatch.setattr("kiro_crew.mate_config.user_agent_named", _named)
+        monkeypatch.setattr(
+            "kiro_crew.mate_config.write_mate_config", lambda name, **_kw: written.append(name)
+        )
+        cfg = _fake_config()
+        status, data = await _post(
+            {"name": "release-bot", "kiro_agent": "kirocrew"}, cfg, installed=("kirocrew",)
+        )
+        assert (status, data.get("code")) == (409, "template_name_in_use")
+        assert len(calls) == 2 and written == [] and cfg.saved == []
+
+    @pytest.mark.asyncio
+    async def test_a_bot_published_after_the_first_check_keeps_its_file(
+        self, monkeypatch, tmp_path
+    ):
+        """Another create of the name publishes first and the owner edits its file:
+        this create answers 409 agent_exists and leaves that file as it is."""
+        from kiro_crew.config import loader as config_loader
+        from kiro_crew.config import paths as paths_mod
+
+        mates = tmp_path / "kiro" / "mates" / "agents"
+        mates.mkdir(parents=True)
+        monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: mates)
+        edited = '{"name": "release-bot", "prompt": "the owner\'s edit"}'
+        (mates / "release-bot.json").write_text(edited)
+        config = tmp_path / "config.json"
+        config.write_text('{"agents": {"release-bot": {"kiro_agent": "release-bot"}}}')
+        monkeypatch.setattr(config_loader, "config_path", lambda: config)
+        cfg = _fake_config()
+        status, data = await _post(
+            {"name": "release-bot", "kiro_agent": "kirocrew"}, cfg, installed=("kirocrew",)
+        )
+        assert (status, data.get("code")) == (409, "agent_exists")
+        assert (mates / "release-bot.json").read_text() == edited and cfg.saved == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("step", "seed"),
+        [
+            (step, seed)
+            for step in ("file", "owners", "publish", "provision", "cancel")
+            for seed in ("none", "file_and_owner", "file_only")
+            # The owner entry is written only when it is missing: with it seeded,
+            # that write never runs and there is nothing to fail.
+            if (step, seed) != ("owners", "file_and_owner")
+        ],
+    )
+    async def test_a_create_that_fails_at_any_step_leaves_the_bot_file_as_it_was(
+        self, step, seed, monkeypatch, tmp_path
+    ):
+        """Whichever step fails after the name check, the Bot's file, its owner
+        entry and its snapshot entry end exactly as they were: absent, or a deleted
+        Bot's customised file (deleting keeps it) with or without its owner entry."""
+        import asyncio
+        import json
+        import sys
+        import threading
+
+        from kiro_crew import mate_config
+        from kiro_crew.config import loader as config_loader
+        from kiro_crew.config import loader_snapshots
+        from kiro_crew.config import paths as paths_mod
+        from kiro_crew.member_workspace import MemberWorkspaceUnavailable
+        from kiro_crew.testing.wait import async_wait_until
+
+        mates = tmp_path / "kiro" / "mates" / "agents"
+        mates.mkdir(parents=True)
+        monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: mates)
+        config = tmp_path / "config.json"
+        config.write_text('{"agents": {}}')
+        monkeypatch.setattr(config_loader, "config_path", lambda: config)
+        bot, owners = mates / "release-bot.json", mates.parent / "owners.json"
+        if seed != "none":
+            bot.write_bytes(b'{"name": "release-bot", "prompt": "the owner\'s prompt"}')
+            config_loader.publish_mate_agents(["release-bot"])
+        if seed == "file_and_owner":
+            owners.write_text(json.dumps({"release-bot": mate_config._this_home()}))
+
+        def _state():
+            entries = json.loads(owners.read_text()) if owners.exists() else {}
+            return (
+                bot.read_bytes() if bot.exists() else None,
+                entries.get("release-bot"),
+                "release-bot" in loader_snapshots._MATERIALIZED_MATE_ONLY,
+            )
+
+        before, fired = _state(), []
+        real_atomic_write, real_publish = (
+            mate_config.atomic_write,
+            config_loader.publish_mate_agents,
+        )
+
+        def _failing_write(path, *args, **kwargs):
+            target = bot if step == "file" else owners
+            if Path(path) == target and not fired:
+                fired.append(step)
+                raise OSError("disk full")
+            return real_atomic_write(path, *args, **kwargs)
+
+        def _failing_publish(names):
+            if not fired:
+                fired.append(step)
+                raise OSError("snapshot unavailable")
+            return real_publish(names)
+
+        def _refuse(cfg, name):
+            fired.append(step)
+            raise MemberWorkspaceUnavailable("workspace_unavailable", "no directory")
+
+        started, release = threading.Event(), threading.Event()
+        real_write = mate_config.write_mate_config
+
+        def _slow_write(name, **kw):
+            started.set()
+            assert release.wait(10), "the test never released the write"
+            fired.append(real_write(name, **kw))
+
+        if step in ("file", "owners"):
+            monkeypatch.setattr(mate_config, "atomic_write", _failing_write)
+        elif step == "publish":
+            monkeypatch.setattr(config_loader, "publish_mate_agents", _failing_publish)
+        elif step == "provision":
+            monkeypatch.setattr(
+                "kiro_crew.dashboard.handlers.agents.provision_member_workspace", _refuse
+            )
+        else:
+            monkeypatch.setattr(mate_config, "write_mate_config", _slow_write)
+        handlers: list[asyncio.Task] = []
+        real_make_app = _make_app
+
+        def _app_recording_the_handler():
+            @web.middleware
+            async def _record(request, handler):
+                handlers.append(asyncio.current_task())
+                return await handler(request)
+
+            app = real_make_app()
+            app.middlewares.append(_record)
+            return app
+
+        monkeypatch.setattr(sys.modules[__name__], "_make_app", _app_recording_the_handler)
+        post = asyncio.ensure_future(
+            _post({"name": "release-bot", "kiro_agent": "kirocrew"}, _fake_config(), ("kirocrew",))
+        )
+        if step == "cancel":
+            await async_wait_until(started.is_set)
+            handlers[0].cancel()
+            release.set()
+            with pytest.raises(BaseException):
+                await post
+            await async_wait_until(handlers[0].done)
+            assert handlers[0].cancelled()
+        else:
+            status, _ = await post
+            assert status >= 400
+        assert fired  # the injected failure ran
+        assert _state() == before
+
+    @pytest.mark.asyncio
     async def test_listed_template_creates_without_warning(self, caplog):
         cfg = _fake_config()
         with caplog.at_level(logging.WARNING):
@@ -290,7 +479,7 @@ class TestMissingTemplateWarnsButCreates:
             status, _ = await _post({"name": "crew-c", "kiro_agent": "kirocrew"}, cfg, installed=())
         # Accepted (an edition may resolve it even when unlisted)…
         assert status == 200
-        assert cfg.written["doc"]["agents"]["crew-c"]["kiro_agent"] == "kirocrew"
+        assert cfg.written["doc"]["agents"]["crew-c"]["kiro_agent"] == "crew-c"
         # …but the substitution risk is on the record rather than silent.
         assert "not in the installed agent listing" in caplog.text
         assert "'kirocrew'" in caplog.text
@@ -404,6 +593,26 @@ class TestFirstGreetingOwed:
         assert re.fullmatch(r"nul-[0-9a-f]{12}", data["member_id"])
         assert (members_root() / data["member_id"] / WELCOME_OWED_FILENAME).is_file()
         assert "nul" not in {entry.name for entry in members_root().iterdir()}
+
+    @pytest.mark.asyncio
+    async def test_a_crewmate_named_after_a_windows_device_writes_its_file_under_another_name(
+        self,
+    ):
+        """``mates/agents/Nul.json`` is the NUL device on Windows, so the Bot's own
+        file, written before the create publishes, takes the name ``_Nul.json``."""
+        import json
+
+        from kiro_crew.config.paths import mate_agents_dir
+        from kiro_crew.mate_config import has_mate_config, mate_config_path
+
+        status, _data = await _post(
+            {"name": "Nul", "kiro_agent": "kirocrew"}, _fake_config(), installed=("kirocrew",)
+        )
+
+        assert status == 200
+        assert mate_config_path("Nul") == mate_agents_dir() / "_Nul.json"
+        assert json.loads(mate_config_path("Nul").read_text(encoding="utf-8"))["name"] == "Nul"
+        assert has_mate_config("Nul")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("flag", [None, False, "true", 1])

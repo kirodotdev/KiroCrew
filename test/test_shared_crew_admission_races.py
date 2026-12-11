@@ -158,6 +158,7 @@ async def test_unavailable_admission_closes_work_and_notifies(unavailable, wrapp
                 automation=False,
                 run=body,
                 refused=refused,
+                owner="",
             )
             == "refused"
         )

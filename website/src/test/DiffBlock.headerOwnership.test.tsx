@@ -155,8 +155,14 @@ const reachableOpen = () => reachable(screen.queryAllByTitle(OPEN_NAME))
 const visibleHeaders = (container: HTMLElement) =>
   [...container.querySelectorAll<HTMLElement>('[data-diffs-header]')].filter(el => el.closest('[aria-hidden="true"]') == null)
 
+/** Loads the block AND Pierre's lazy `./PierreImpl` chunk, whose first import in
+ *  a worker transforms the whole chunk. Loaded here, that cost stays outside
+ *  every `findBy*` and `waitFor` below (website/docs/testing.md, "A
+ *  `React.lazy` boundary races the 1000ms default"). Loading it after
+ *  `vi.resetModules()` puts it in the same registry the boundary imports from. */
 async function loadDiffBlock() {
   const { default: DiffBlock } = await import('../components/DiffBlock')
+  await import('../pierre/PierreImpl')
   return DiffBlock
 }
 

@@ -456,6 +456,7 @@ def _state_from(rec: dict[str, Any], limit: int) -> dict[str, Any]:
         "failing": bool(limit > 0 and rec.get("crossed_at") and fails >= limit),
         "lastStatus": rec.get("last_status", ""),
         "lastError": rec.get("last_error", ""),
+        "lastFailedAt": rec.get("last_failed_at") or 0,
         "since": rec.get("crossed_at") or 0,
         # For ``mcp_discovery._spawn_excluded`` to compare with the configured
         # launch; ``_annotate_quarantine`` does not put it on the wire.

@@ -29,6 +29,7 @@ import os
 import pathlib
 import socket
 import warnings
+from typing import NamedTuple
 
 from kiro_crew import platform_compat
 
@@ -304,6 +305,23 @@ def _host_available_mib() -> int:
     return platform_compat.host_available_mib()
 
 
+class _MemoryReadings(NamedTuple):
+    """One sample of the three memory readings, 0 meaning unknown as for each alone.
+
+    ``-n auto`` takes it once and hands it to the grant and to the grant's warning, so a
+    reading that moves between the two cannot make the warning name a limit the grant
+    did not hit.
+    """
+
+    total_gib: int
+    cgroup_mib: int
+    available_mib: int
+
+
+def _read_memory() -> _MemoryReadings:
+    return _MemoryReadings(_host_total_gib(), _cgroup_limit_mib(), _host_available_mib())
+
+
 def _bounded_by(limit: int, readings: tuple[tuple[int, int], ...]) -> int:
     """*limit*, reduced by each ``(MiB, GiB-per-worker)`` reading that is available.
 
@@ -319,11 +337,16 @@ def _bounded_by(limit: int, readings: tuple[tuple[int, int], ...]) -> int:
     """
     for mib, per_worker_gib in readings:
         if mib > 0:
-            limit = min(limit, max(1, mib // (per_worker_gib * 1024)))
+            limit = min(limit, _workers_backed(mib, per_worker_gib))
     return max(1, limit)
 
 
-def _static_memory_bounded_capacity(cores: int) -> int:
+def _workers_backed(mib: int, per_worker_gib: int) -> int:
+    """How many workers ``mib`` MiB of memory backs at ``per_worker_gib`` GiB each, at least 1."""
+    return max(1, mib // (per_worker_gib * 1024))
+
+
+def _static_memory_bounded_capacity(cores: int, memory: _MemoryReadings | None = None) -> int:
     """*cores*, reduced by the memory readings that are CONSTANT for the machine.
 
     Total RAM and the cgroup ceiling only. Both are properties of the host, so a number
@@ -340,17 +363,21 @@ def _static_memory_bounded_capacity(cores: int) -> int:
 
     Total RAM stays in GiB because a machine with under 1 GiB of RAM in total is not a
     configuration this suite runs on, and its unit is pinned by existing tests.
+
+    ``memory`` is a sample already taken; without one the readings are taken here.
     """
+    if memory is None:
+        memory = _read_memory()
     return _bounded_by(
         cores,
         (
-            (_host_total_gib() * 1024, _gib_per_worker()),
-            (_cgroup_limit_mib(), _gib_per_worker()),
+            (memory.total_gib * 1024, _gib_per_worker()),
+            (memory.cgroup_mib, _gib_per_worker()),
         ),
     )
 
 
-def _live_memory_bounded_cap(cap: int) -> int:
+def _live_memory_bounded_cap(cap: int, available_mib: int | None = None) -> int:
     """*cap*, reduced by what is free on the host RIGHT NOW.
 
     Deliberately applied to the per-run cap and NOT to the shared slot range. The
@@ -359,16 +386,38 @@ def _live_memory_bounded_cap(cap: int) -> int:
     later run to one worker while most of the machine sits idle. A cap is the right
     place for a transient reading: it throttles THIS run without reshaping the namespace
     every other run has to agree on.
+
+    ``available_mib`` is a reading already taken; without one it is taken here.
     """
-    return _bounded_by(cap, ((_host_available_mib(), _gib_per_worker_available()),))
+    if available_mib is None:
+        available_mib = _host_available_mib()
+    return _bounded_by(cap, ((available_mib, _gib_per_worker_available()),))
 
 
-def _claim_worker_slots(capacity: int, cap: int, shared: int | None = None) -> int:
+def _claim_worker_slots(
+    capacity: int,
+    cap: int,
+    shared: int | None = None,
+    busy: list[int] | None = None,
+    notes: list[str] | None = None,
+) -> int:
     """Take up to ``cap`` of the host's ``capacity`` worker slots and HOLD them.
 
     With ``shared``, slots from index ``shared`` on are taken only when this run got
     every slot below it, so a range wider than the shared one never adds workers
     beside another run.
+
+    With ``busy``, the index of every slot found locked is appended to it, so a caller
+    that got fewer workers than it asked for can say how many slots other runs hold.
+    It lists only the slots probed: the claim stops at ``cap`` slots and at the
+    ``shared`` boundary. A claim that stops at a slot file it cannot create empties
+    it, because that scan is partial and its own warning names the cause. A slot file
+    the filesystem cannot lock at all is not listed: no other run holds it, and the
+    claim's warning names the directory instead.
+
+    With ``notes``, those slot-directory warnings are appended to it instead of being
+    raised at once, so a caller prints them after the limits it applied before the
+    claim. Either way a warning is given only when the problem cost the run a worker.
 
     ``capacity`` is how many slots the HOST has -- its core count, a constant, never a
     transient memory reading -- and is the range probed; ``cap`` is the most any single
@@ -415,6 +464,7 @@ def _claim_worker_slots(capacity: int, cap: int, shared: int | None = None) -> i
         return min(capacity, cap)  # fail open to the unbudgeted ceiling
 
     taken = 0
+    unlockable = False
     for index in range(capacity):
         if taken >= cap or (index == shared and taken < index):
             break
@@ -426,7 +476,7 @@ def _claim_worker_slots(capacity: int, cap: int, shared: int | None = None) -> i
             # account. `mkdir(exist_ok=True)` above does NOT catch that -- Linux reports
             # EEXIST before it checks write permission -- so this is where it surfaces.
             #
-            # Fall through to the one-worker floor rather than failing open to the
+            # Keep the slots taken so far, or the one-worker floor, instead of the
             # unbudgeted ceiling. Fail-open is the wrong direction HERE specifically
             # because the failure is not local: if this run cannot take a lock then
             # neither can a concurrent one, so both would receive the full cap with no
@@ -439,53 +489,141 @@ def _claim_worker_slots(capacity: int, cap: int, shared: int | None = None) -> i
             # hour for a reason nobody can see, and the fix -- point
             # KIROCREW_TEST_SLOT_DIR somewhere writable -- is only obvious once the cause
             # is named.
-            warnings.warn(
-                "xdist worker budget: cannot create a slot file under "
-                f"{slot_dir}, so this run falls back to a single worker. Point "
-                f"{_SLOT_DIR_ENV} at a writable directory to restore parallelism.",
-                stacklevel=2,
-            )
+            if max(1, taken) < cap:  # a run that still got its cap lost nothing
+                _claim_note(
+                    notes,
+                    "xdist worker budget: cannot create a slot file under "
+                    f"{slot_dir}, so this run gets {max(1, taken)} of {cap} workers. Point "
+                    f"{_SLOT_DIR_ENV} at a writable directory to restore parallelism.",
+                )
+            if busy is not None:
+                busy.clear()  # a partial scan has no count of held slots to give
             break
-        if platform_compat.try_acquire_lock(fd, exclusive=True):
+        try:
+            acquired = platform_compat.try_acquire_lock_or_raise(fd, exclusive=True)
+        except OSError:
+            # The filesystem cannot lock at all (ENOLCK, EINVAL on some network mounts).
+            # No other run holds this slot, so it is not counted as held; the slot is
+            # still not taken, exactly as when the error read as busy.
+            os.close(fd)
+            unlockable = True
+            continue
+        if acquired:
             _held_slots.append(fd)  # keep the fd -- closing it drops the lock
             taken += 1
         else:
             os.close(fd)
+            if busy is not None:
+                busy.append(index)
+    if unlockable and max(1, taken) < cap:  # a run that still got its cap lost nothing
+        _claim_note(
+            notes,
+            "xdist worker budget: cannot lock a slot file under "
+            f"{slot_dir}, so this run gets {max(1, taken)} of {cap} workers. Point "
+            f"{_SLOT_DIR_ENV} at a directory on a filesystem that supports file locks "
+            "to restore parallelism.",
+        )
     return max(1, taken)
 
 
-def _warn_if_clamped(resolved: int, cap: int, unbudgeted: int) -> None:
+def _claim_note(notes: list[str] | None, text: str) -> None:
+    """Warn ``text`` now, or hand it to the caller's ``notes`` to print in its turn."""
+    if notes is None:
+        warnings.warn(text, stacklevel=3)
+    else:
+        notes.append(text)
+
+
+def _memory_clamp_message(cap: int, ceiling: int, memory: _MemoryReadings) -> str:
+    """Name the memory readings that took this run from ``ceiling`` to ``cap``.
+
+    Below the ceiling, ``cap`` is the fewest workers any memory reading backs, so every
+    reading that backs exactly ``cap`` binds, and the count rises only when all of them
+    do. Installed RAM is a constant of the machine: when it binds, "run a subset" is
+    the one remedy that can work. Otherwise the line asks for the remedy of every
+    binding reading together (raise the cgroup memory limit, free some memory), never
+    for one alone that would add no worker. ``memory`` is the sample ``cap`` was
+    computed from, so at least one reading binds.
+    """
+    available, total_gib, cgroup_mib = memory.available_mib, memory.total_gib, memory.cgroup_mib
+    # 0 means unknown: an unknown reading neither binds nor is reported.
+    free_binds = bool(available) and _workers_backed(available, _gib_per_worker_available()) == cap
+    ram_binds = bool(total_gib) and _workers_backed(total_gib * 1024, _gib_per_worker()) == cap
+    cgroup_binds = bool(cgroup_mib) and _workers_backed(cgroup_mib, _gib_per_worker()) == cap
+    readings = [f"{available / 1024:.1f} GiB free"] if available else []
+    if total_gib:
+        readings.append(f"{total_gib} GiB installed")
+    if cgroup_binds and not ram_binds:
+        readings.append(f"{cgroup_mib / 1024:.1f} GiB cgroup limit")
+    raise_together: list[str] = []
+    if not ram_binds:
+        if cgroup_binds:
+            raise_together.append("raise the cgroup memory limit")
+        if free_binds:
+            raise_together.append("free some memory")
+    remedy = "run a subset"
+    if raise_together:
+        remedy = " and ".join(raise_together) + ", or " + remedy
+    only_free = free_binds and not (ram_binds or cgroup_binds)
+    per_worker = _gib_per_worker_available() if only_free else _gib_per_worker()
+    return (
+        f"xdist worker budget: {cap} of {ceiling} workers ({', '.join(readings)}). Each "
+        f"worker needs about {per_worker} GiB, mostly to collect the suite. A run this "
+        f"narrow is slow, not stuck -- {remedy} (pytest test/test_thing.py)."
+    )
+
+
+def _warn_if_clamped(
+    *,
+    unbudgeted: int,
+    ceiling: int,
+    slots: int,
+    cap: int,
+    resolved: int,
+    held: int,
+    notes: list[str],
+    memory: _MemoryReadings,
+) -> None:
     """Say why parallelism is lower than the core count, if it is.
 
     A run that quietly drops from 10 workers to 1 is indistinguishable from a hang:
-    the suite takes forty minutes, nothing explains it, and the two fixes -- free
-    some memory, or narrow the run -- are only obvious once the cause is named. So
-    the budget explains itself whenever it binds.
+    the suite takes forty minutes, nothing explains it, and each fix -- free some
+    memory, narrow the run, wait for another run, change a ceiling -- is only obvious
+    once the cause is named. So each limit that lowered the count names itself, with
+    the count before and after it, in the order :func:`resolve_workers` applies them:
 
-    Two distinct causes, because the remedies differ: memory says the machine
-    cannot back more workers right now, contention says another run holds them and
-    capacity comes back on its own. Silent when neither binds, which is every CI
-    runner (core-bound) and every idle workstation, so the common path pays nothing.
+    1. ``unbudgeted`` to ``ceiling``: ``PYTEST_XDIST_AUTO_NUM_WORKERS``, which Kiro
+       Crew's agent spawn boundary (by default from the memory free at spawn) and
+       ``scripts/local-gate.py`` set. This budget takes the value as given and reads
+       no memory for it, so this message names the variable, not memory.
+    2. ``ceiling`` to ``cap``: a memory reading (:func:`_memory_clamp_message`).
+    3. ``cap`` to ``resolved``: other runs hold ``held`` of the host's ``slots``
+       worker slots. The count is what tells a full host from a busy one: "1 of 12
+       workers" reads the same beside 24 held slots as beside 119. ``held`` is 0
+       when the claim stopped at a slot file it could not create, whatever other runs
+       hold: that scan was partial, so the line stays quiet. Then come ``notes``, the
+       claim's own slot-directory lines, which it handed back instead of printing them
+       ahead of steps 1 and 2.
+
+    Silent when no limit binds, so the common path pays nothing.
     """
-    if cap < unbudgeted:  # a memory reading bound this run
-        available = _host_available_mib()
-        # Only report a reading we actually have; 0 means unknown, and the static
-        # total-RAM bound is what bound us in that case.
-        free = f"{available / 1024:.1f} GiB free" if available else "memory-bounded"
+    if ceiling < unbudgeted:
         warnings.warn(
-            f"xdist worker budget: {cap} of {unbudgeted} workers ({free}, "
-            f"{_host_total_gib()} GiB installed). Each worker needs about "
-            f"{_gib_per_worker_available()} GiB, mostly to collect the suite. A run this "
-            "narrow is slow, not stuck -- free some memory, or run a subset "
-            "(pytest test/test_thing.py).",
+            f"xdist worker budget: {ceiling} of {unbudgeted} workers -- "
+            f"{_XDIST_ENV_CAP}={ceiling} in the environment caps this run.",
             stacklevel=1,
         )
-    if resolved < cap:  # slots were held by another run on this host
+    if cap < ceiling:
+        warnings.warn(_memory_clamp_message(cap, ceiling, memory), stacklevel=1)
+    if resolved < cap and held:
         warnings.warn(
-            f"xdist worker budget: {resolved} of {cap} workers -- another run on this "
-            "host holds the rest. Slow, not stuck; capacity returns when that run exits.",
+            f"xdist worker budget: {resolved} of {cap} workers -- other runs hold "
+            f"{held} of this host's {slots} worker slots. Slow, not stuck; capacity "
+            "returns when they exit.",
             stacklevel=1,
         )
+    for note in notes:
+        warnings.warn(note, stacklevel=1)
 
 
 def resolve_workers() -> int:
@@ -550,18 +688,31 @@ def resolve_workers() -> int:
     # namespace every other run has to agree on -- slots fill from index 0, so a shrunken
     # range excludes exactly the slots an earlier run left free.
     cores = os.cpu_count() or 1
-    # What the run would have got with no memory reading and no contention. Only used
-    # to decide whether to SAY something, never to grant.
+    # What the run would have got with no ceiling from its caller, no memory reading
+    # and no contention. Only used to decide whether to SAY something, never to grant.
     unbudgeted = min(cores, max(1, _int_env(_MAX_WORKERS_ENV, _DEFAULT_WORKER_CAP)))
-    capacity = _static_memory_bounded_capacity(cores)
+    memory = _read_memory()
+    capacity = _static_memory_bounded_capacity(cores, memory)
     # Only a POSITIVE value is a ceiling. Unset, empty, non-numeric, zero and
     # negative all fall back to inert -- a typo must not silently serialize the
     # suite, which is what a negative value would do once floored at one worker.
     raw_env_cap = _int_env(_XDIST_ENV_CAP, 0)
     env_cap = raw_env_cap if raw_env_cap > 0 else unbudgeted
-    cap = _live_memory_bounded_cap(min(capacity, unbudgeted, env_cap))
-    resolved = _claim_worker_slots(capacity, cap)
-    _warn_if_clamped(resolved, cap, unbudgeted)
+    ceiling = min(unbudgeted, env_cap)
+    cap = _live_memory_bounded_cap(min(capacity, ceiling), memory.available_mib)
+    busy: list[int] = []
+    notes: list[str] = []
+    resolved = _claim_worker_slots(capacity, cap, busy=busy, notes=notes)
+    _warn_if_clamped(
+        unbudgeted=unbudgeted,
+        ceiling=ceiling,
+        slots=capacity,
+        cap=cap,
+        resolved=resolved,
+        held=len(busy),
+        notes=notes,
+        memory=memory,
+    )
     return resolved
 
 
@@ -591,18 +742,28 @@ def claim_explicit_workers(requested: int) -> int:
     # inside the memory-bounded range, so the two never exceed it together.
     static = _static_memory_bounded_capacity(cores)
     capacity = max(static, min(requested, cores))
-    granted = _claim_worker_slots(capacity, requested, shared=static)
-    if granted < requested:
-        why = (
-            "other runs on this host hold the rest"
-            if granted < capacity
-            else f"this host has {cores} cores"
-        )
+    busy: list[int] = []
+    notes: list[str] = []
+    granted = _claim_worker_slots(capacity, requested, shared=static, busy=busy, notes=notes)
+    # A claim that stopped at a slot file it could not create counts no locked slot:
+    # its scan was partial, and its own note names that directory and its fix, so it
+    # gets no clamp line here.
+    if granted < requested and (busy or granted >= capacity):
+        if granted < capacity:
+            # The claim passes the shared boundary only holding every slot below it, so
+            # the slots it found locked lie all below it, counted out of ``static``, or
+            # all above it, counted out of the whole ``capacity`` it probed.
+            slots = capacity if min(busy) >= static else static
+            why = f"other runs hold {len(busy)} of this host's {slots} worker slots"
+        else:
+            why = f"this host has {cores} cores"
         warnings.warn(
             f"xdist worker budget: -n {requested} clamped to {granted} worker(s): {why}. "
             "Slow, not stuck.",
             stacklevel=1,
         )
+    for note in notes:
+        warnings.warn(note, stacklevel=1)
     return granted
 
 

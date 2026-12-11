@@ -103,6 +103,13 @@ with no app identity to check.
   an existing worktree is reported as `reused` only when `worktree list
   --porcelain` shows it checked out on the requested branch. Otherwise it is a
   409, never a session opened against the wrong branch.
+- **The listing is read with `-z`, or proves itself whole.** A git older than
+  2.36 has no `worktree list -z`; there the line form is read only when every
+  record has git's exact shape and there is one record per tree registered
+  under the common git directory's `worktrees/`. A worktree path holding a line
+  break fails that test and the create is refused with a 503 naming git 2.36,
+  never read into a wrong path or branch
+  (`dashboard/handlers/worktree_listing.py`).
 - **Reuse is only for an untouched tree.** A reused worktree must be exactly as
   `worktree add` left it: `git status --porcelain` is empty and the branch has
   no commit beyond the base it is cut from, and no session is scoped to the

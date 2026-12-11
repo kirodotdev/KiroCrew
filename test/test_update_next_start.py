@@ -8,12 +8,15 @@ the contract the dashboard and the edition read.
 from __future__ import annotations
 
 import json
+from importlib import metadata
 
 import pytest
 from windows_sim import read_sharing_violation, read_text_sharing_violation
 
 from kiro_crew import atomic_write, platform_compat, update_next_start
+from kiro_crew.platform import wheel_engine
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.links import make_dir_link
 
 
 @pytest.fixture(autouse=True)
@@ -235,6 +238,34 @@ def test_a_failed_apply_remembers_the_version_it_ran_on(monkeypatch) -> None:
     assert update_next_start.read().error_version == ""
 
 
+def test_a_managed_venv_answers_the_version_its_stable_link_resolves_to(
+    tmp_path, monkeypatch
+) -> None:
+    """The running gateway's own metadata names the old version; a start runs the promoted tree.
+
+    ``python -m venv`` writes ``bin/python3`` as a link to the base interpreter,
+    outside every tree. A directory link stands in for it here, so the layout
+    builds on Windows too; nothing runs the interpreter.
+    """
+    root = tmp_path / "venvs"
+    base_interpreter = root / "base" / "python3.12"
+    base_interpreter.mkdir(parents=True)
+    tree = root / "crew-venv-9.9.9"
+    (tree / "bin").mkdir(parents=True)
+    (tree / "bin" / "kirocrew").write_text("#!/bin/sh\n", encoding="utf-8")
+    make_dir_link(tree / "bin" / "python3", base_interpreter)
+    make_dir_link(root / "crew-venv-current", tree)
+    monkeypatch.setenv("KIROCREW_VENV", str(root / "crew-venv"))
+    # The documented answer on POSIX: the link's resolved tree, plus bin/python3.
+    monkeypatch.setattr(wheel_engine, "respawn_executable", lambda: str(tree / "bin" / "python3"))
+    real_version = metadata.version
+    monkeypatch.setattr(
+        metadata, "version", lambda name: "9.9.8" if name == "kirocrew" else real_version(name)
+    )
+
+    assert update_next_start.installed_version() == "9.9.9"
+
+
 class TestTheArmRecordIsReadOnlyToAgents:
     """The boot-time apply installs on this record alone, so nothing an agent drives may write it."""
 
@@ -260,3 +291,20 @@ class TestTheArmRecordIsReadOnlyToAgents:
 
         assert security.is_sensitive_write_path(path) is True
         assert security.is_sensitive_path(path) is False
+
+
+def test_an_unattended_arm_never_stamps_over_an_arm_that_stands() -> None:
+    # The overnight restart's arm: a person's arm of the same version keeps its
+    # stamp, so the night's take-back (disarm by its own stamp) cannot drop it.
+    mine = update_next_start.arm("1.2.0")
+    assert update_next_start.arm_if_unarmed("1.2.0") is None
+    assert update_next_start.arm_if_unarmed("1.3.0") is None
+    assert update_next_start.read().armed_at == mine.armed_at
+    assert update_next_start.read().armed_version == "1.2.0"
+
+
+def test_an_unattended_arm_arms_when_nothing_is_armed() -> None:
+    state = update_next_start.arm_if_unarmed("1.2.0")
+    assert state is not None and update_next_start.read().armed_at == state.armed_at
+    with pytest.raises(ValueError):
+        update_next_start.arm_if_unarmed(" ")

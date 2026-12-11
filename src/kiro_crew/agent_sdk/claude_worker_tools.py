@@ -43,7 +43,7 @@ def claude_mcp_server_rule(server: str) -> str:
 #: ``acp.harness_tool_names.CLAUDE_TOOL_IDS_BY_KIRO_TOOL`` (hook naming) because this
 #: one is pinned by the capture below, and its shell row lists every built-in that
 #: runs or stops a command. Captured on Claude Code
-#: 2.1.319: ``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``.
+#: 2.1.331: ``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``.
 CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL: dict[str, tuple[str, ...]] = {
     "fs_read": ("Read",),
     "grep": ("Grep",),

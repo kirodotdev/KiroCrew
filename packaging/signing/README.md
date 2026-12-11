@@ -160,6 +160,20 @@ rather than carrying copies, so there is one signer to audit. The two schemas
 keep the two verifiers apart; the key grant is one grant, and a principal that
 may sign videos may sign a CLI manifest.
 
+The Linux desktop update manifest is the third document on that key
+(`desktop-linux-manifest.py`, schema `kirocrew-desktop-linux-update-v1`).
+`publish-linux.yml` signs one per (version, arch, format) with the same role
+and `CLI_MANIFEST_SIGNING_KEY_ARN`, over the exact payload bytes, and embeds
+payload and signature in the electron-updater feed as `kirocrewSignedManifest`.
+The app pins this PEM in `website/electron/runtime/update/linux-manifest.js`
+and installs a Linux update only when the downloaded file's sha512 and size
+match that manifest and its version, arch, format and edition (file name) are
+the ones the install expects. The channel is not signed, because the stable feed
+is copied to insider byte for byte. A feed without it is refused: the signer and the check
+ship in one release, so a build that checks never reads an unsigned feed, and
+builds from before the check ignore the field. Rotating the key means
+updating that pin as well.
+
 ### Trust-root configuration
 
 The upstream repository carries a configured public key in

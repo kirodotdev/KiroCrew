@@ -356,6 +356,7 @@ class TestProxyResolution:
             "all_proxy",
         ):
             monkeypatch.delenv(var, raising=False)
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
         assert _resolve_proxy() is None
 
 

@@ -130,6 +130,13 @@ def _refuse_locked(path: str) -> None:
 
 def _kirocrew_target(path: str, label: str, spec: dict[str, Any]) -> dict[str, Any]:
     _refuse_locked(path)
+    if spec.get("type") == "str_list":
+        # A card carries no config-list value (see ``_CANNOT_WIDEN_SETTINGS``).
+        raise catalog.CardCatalogError(
+            "no_write_path",
+            f"'{label}' is a list a card cannot change; offer the guide's settings.show "
+            "action so the user changes it on the Settings page",
+        )
     target: dict[str, Any] = {"store": catalog.STORE_KIROCREW, "key": path, "label": label}
     allowed = spec_allowed_values(spec)
     if allowed is not None:
@@ -144,8 +151,9 @@ def resolve_setting(params: dict[str, Any]) -> dict[str, Any]:
     A registry id resolves from data: a dashboard-config control the Settings page
     writes through ``PUT /api/dashboard/config``
     (``change_card_catalog.DASHBOARD_SETTINGS``), else its ``configKey`` when the
-    config route accepts that key. Anything else has no write path a card may
-    use. Raises :class:`kiro_crew.change_card_catalog.CardCatalogError`.
+    config route accepts that key, except a ``str_list`` key, which a card cannot
+    carry. Anything else has no write path a card may use. Raises
+    :class:`kiro_crew.change_card_catalog.CardCatalogError`.
     """
     editable = _editable_config()
     err = catalog.CardCatalogError
@@ -239,11 +247,16 @@ _FIND_STOPWORDS = frozenset(
 )
 
 
+# shortcut: two texts per registry row keeps 2,048 rows cached; raise the size
+# when the packaged registry outgrows that (test_find_setting_stem_cache.py's
+# packaged case then fails, as a full scan misses every cached text).
+@functools.lru_cache(maxsize=4096)
 def _stems(text: str) -> frozenset[str]:
     """The words of *text* and their stems, split on anything not a letter or digit
     (so ``_``, ``-`` and ``.`` in an id or config key break words too). The raw
     word stays in, so ``providers`` (stem ``provider``) still finds ``provider``
-    (stem ``provid``)."""
+    (stem ``provid``). Cached per text: :func:`find_settings` stems the same
+    packaged registry rows on every call."""
     return frozenset(t for w in re.findall(r"[a-z0-9]+", text.lower()) for t in (w, _stem(w)))
 
 

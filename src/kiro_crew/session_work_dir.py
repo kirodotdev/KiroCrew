@@ -106,9 +106,8 @@ _TOKEN_HEX_6 = r"[0-9a-f]{12}"
 _WF_RUN_ID = r"wf_[0-9]{6,}"
 #: Workflow-author startup attempt suffix ``a{n}``; ``n`` is in range 1-3.
 _WF_AUTHOR_ATTEMPT = r"a[0-9]"
-#: One segment of an issue-radar repository path: the character set the GitHub and
-#: GitLab segment validators admit (``github_client_ci._SEARCH_REPO_SEGMENT_RE``,
-#: ``gitlab_transport.SEGMENT_RE``). An Azure segment may hold a space, which
+#: One segment of an issue-radar repository path: the character set Issue Radar's
+#: GitHub and GitLab segment validators admit. An Azure segment may hold a space, which
 #: ``_safe_dir_name`` rewrites; such a key stays long-lived, which keeps its folder.
 _REPO_SEGMENT = r"[A-Za-z0-9._-]+"
 #: ``<owner>/<repo>`` as it appears in an issue-radar key -- a GitLab owner may be a
@@ -172,8 +171,10 @@ _DERIVED_SESSION_SHAPES: tuple[tuple[str, tuple[str | tuple[str, str], ...]], ..
     # minted in decisions/impl_llm.py.
     ("judge", (_hex(32),)),
     # issue-radar-<surface>:<owner>/<repo>[#<number>]:<uuid4 hex> -- one tool-less
-    # call each, released and destroyed on return (_run_oneshot_model); minted in
-    # apps/builtins/issue_radar/backend/http_routes/{ai,recommendations,tagging}.py.
+    # call each, released and destroyed on return; minted only by a wheel that
+    # still ships the Issue Radar copy. The adopted app's one-shots run through
+    # ``ctx.turns.run_oneshot`` instead, so these rows keep a folder such a call
+    # left behind reading as one call's.
     ("issue-radar-ai", (_REPO_ITEM, _hex(32))),
     ("issue-radar-pr-ai", (_REPO_ITEM, _hex(32))),
     ("issue-radar-reco", (_REPO_SLUG, _hex(32))),
@@ -270,6 +271,78 @@ def is_subagent_work_dir(path: str | Path) -> bool:
         return False
     marker = _read_run_dir_marker(candidate)
     return marker is not None and marker.home == data_home_id()
+
+
+def conversation_run_dir(cwd: str, conversation_key: str, first_key: str | None = None) -> str:
+    """*cwd* resolved, when it is the run directory derived for *conversation_key*; else "".
+
+    A sub-agent conversation that names no cwd runs in
+    ``workspace_root()/<its key as a directory name>``, and a later turn of it is
+    handed that directory back as its ``cwd``. The caller did not choose it, so no
+    directory allowlist names it. The answer is the resolved path, for the caller
+    to start the run in: the path that was compared is the path that is used.
+
+    The directory is derived from a key, never read from *cwd*: the key itself,
+    or the key of the run that started the conversation (``first_run_key``),
+    since a follow-up continued by its own id runs on its own key in the first
+    run's directory. That key is read from run records on disk, so an event-loop
+    caller reads it off the loop and passes it as *first_key*; None reads it
+    here. *cwd* must resolve to exactly ``<resolved workspace
+    root>/<derived name>`` and be a directory. A resolved path has no link left
+    in it, so a link planted at that name, a path that climbs out with ``..``, a
+    directory inside the run directory and a neighbour that only shares its
+    prefix all differ from it. A key that is not a sub-agent conversation's has
+    no run directory.
+    """
+    from kiro_crew.config.loader_locations import workspace_root
+    from kiro_crew.config.paths import _safe_dir_name
+
+    if not cwd or not conversation_key.startswith("subagent:"):
+        return ""
+    try:
+        expanded = os.path.expanduser(cwd)
+        if not os.path.isabs(expanded):
+            return ""
+        resolved = os.path.realpath(expanded)
+        root = os.path.realpath(workspace_root(create=False))
+    except (OSError, ValueError):
+        return ""
+    own = os.path.join(root, _safe_dir_name(conversation_key))
+    if resolved != own and os.path.dirname(resolved) == root:
+        first = first_run_key(conversation_key) if first_key is None else first_key
+        own = os.path.join(root, _safe_dir_name(first)) if first else own
+    return resolved if resolved == own and os.path.isdir(resolved) else ""
+
+
+def first_run_key(conversation_key: str) -> str:
+    """The key of the run that started *conversation_key*'s conversation; else "".
+
+    Each gateway-written run record's ``conversation_key`` is followed back to the
+    run that started the conversation, as ``turn_session._founding_session`` does.
+    Every run on the way must record the requested run's session id, so a record
+    whose key names a run of another conversation leads nowhere.
+    """
+    from kiro_crew.subagent_persistence import read_state
+
+    if not conversation_key.startswith("subagent:"):
+        return ""
+    run_id, seen = conversation_key.removeprefix("subagent:"), set[str]()
+    sid = ""
+    while run_id not in seen:
+        seen.add(run_id)
+        try:
+            state = read_state(run_id) or {}
+        except (OSError, ValueError):
+            return ""
+        run_sid = str(state.get("session_id") or "")
+        if not run_sid or run_sid != (sid or run_sid):
+            return ""
+        sid = run_sid
+        earlier = str(state.get("conversation_key") or "").removeprefix("subagent:")
+        if not earlier or earlier == run_id:
+            return f"subagent:{run_id}"
+        run_id = earlier
+    return ""
 
 
 def _is_disposable_dir_name(name: str) -> bool:

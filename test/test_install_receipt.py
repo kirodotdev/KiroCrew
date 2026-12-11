@@ -459,7 +459,7 @@ async def _run_registry_install(
     monkeypatch.setattr(
         registry,
         "install_app",
-        lambda _source: AppResult(
+        lambda _source, **_k: AppResult(
             ok=install_ok,
             name="issue-radar",
             message="installed" if install_ok else "",
@@ -563,7 +563,7 @@ class TestNonRegistryPaths:
             "dispatch",
             lambda *_a, **_k: pytest.fail("local install emitted a receipt"),
         )
-        assert manager.install_app(self._source(tmp_path, "local-app")).ok
+        assert manager.install_app(self._source(tmp_path, "local-dir-app")).ok
 
     def test_self_registration_emits_nothing(self, app_home, monkeypatch):
         monkeypatch.setattr(

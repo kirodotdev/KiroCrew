@@ -45,6 +45,15 @@ describe('ChatInput — dictation panel', () => {
     expect(screen.queryByText('Recording')).toBeNull()
   })
 
+  it('drops the click-the-mic-to-send hint once the user edited a submit-on-release capture', () => {
+    renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={{ voiceRecording: true, voiceDictationPanel: true, voiceSampleRef: sampleRef, voiceTransport: 'stream', voiceSubmitOnRelease: true, voiceEditedDuringCapture: true, onVoiceToggle: vi.fn() }}><ChatInput {...base} /></ComposerVoiceSliceOverride>,
+    )
+    expect(screen.getByText('Esc to cancel, Enter to send')).toBeInTheDocument()
+    expect(screen.queryByText(/click the mic to send/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Stop recording' })).toBeInTheDocument()
+  })
+
   it('keeps the thin status bar when the setting is off', () => {
     renderWithProviders(
       <ComposerVoiceSliceOverride inputProps={{ voiceRecording: true, voiceDictationPanel: false, voiceSampleRef: sampleRef }}><ChatInput {...base} /></ComposerVoiceSliceOverride>,
@@ -111,89 +120,59 @@ describe('ChatInput — dictation panel', () => {
     expect(textBox.parentElement?.className).not.toContain('sr-only')
   })
 
-  it('keeps the editor read-only only while streaming capture can overwrite partial text', () => {
-    const recording = {
-      voiceRecording: true,
-      voiceTransport: 'stream' as const,
-      voiceDictationPanel: true,
-      voiceSampleRef: sampleRef,
-    }
-    const { rerender } = renderWithProviders(
-      <ComposerVoiceSliceOverride inputProps={recording}>
-        <ChatInput {...base} value="live words" />
+  it('keeps the editor editable while streaming capture runs', () => {
+    const onChange = vi.fn()
+    renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={{
+        voiceRecording: true,
+        voiceTransport: 'stream',
+        voiceDictationPanel: true,
+        voiceSampleRef: sampleRef,
+      }}>
+        <ChatInput {...base} onChange={onChange} value="live words" />
       </ComposerVoiceSliceOverride>,
     )
     const textBox = screen.getByLabelText('Message input') as HTMLTextAreaElement
-    expect(textBox.readOnly).toBe(true)
-    expect(textBox).toHaveAttribute('aria-readonly', 'true')
-
-    rerender(
-      <ComposerVoiceSliceOverride inputProps={{ ...recording, voiceTransport: 'batch' }}>
-        <ChatInput {...base} value="live words" />
-      </ComposerVoiceSliceOverride>,
-    )
-    expect(textBox.readOnly).toBe(false)
-
-    rerender(
-      <ComposerVoiceSliceOverride inputProps={{ ...recording, voiceRecording: false }}>
-        <ChatInput {...base} value="live words" />
-      </ComposerVoiceSliceOverride>,
-    )
-    expect(screen.getByLabelText('Message input')).toBe(textBox)
     expect(textBox.readOnly).toBe(false)
     expect(textBox).not.toHaveAttribute('aria-readonly')
+    fireEvent.change(textBox, { target: { value: 'live words!' } })
+    expect(onChange).toHaveBeenCalledWith('live words!')
   })
 
-  it('hands focus back to the editor when a streaming capture ends without a drain', () => {
-    const recording = {
-      voiceRecording: true,
-      voiceTransport: 'stream' as const,
-      voiceDictationPanel: true,
-      voiceSampleRef: sampleRef,
-    }
-    const { rerender } = renderWithProviders(
-      <ComposerVoiceSliceOverride inputProps={recording}>
-        <ChatInput {...base} value="live words" />
+  it('reports textarea user input but not a controlled dictation write', () => {
+    const onVoiceUserInput = vi.fn()
+    const inputProps = { voiceRecording: true, onVoiceUserInput }
+    const view = renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={inputProps}>
+        <ChatInput {...base} value="" />
       </ComposerVoiceSliceOverride>,
     )
     const textBox = screen.getByLabelText('Message input')
-    textBox.blur()
-    expect(document.activeElement).not.toBe(textBox)
 
-    rerender(
-      <ComposerVoiceSliceOverride inputProps={{ ...recording, voiceRecording: false }}>
-        <ChatInput {...base} value="live words" />
+    fireEvent.input(textBox, { target: { value: 'a' } })
+    expect(onVoiceUserInput).toHaveBeenCalledTimes(1)
+    onVoiceUserInput.mockClear()
+
+    view.rerender(
+      <ComposerVoiceSliceOverride inputProps={inputProps}>
+        <ChatInput {...base} value="dictated" />
       </ComposerVoiceSliceOverride>,
     )
-    expect(document.activeElement).toBe(textBox)
+    expect(onVoiceUserInput).not.toHaveBeenCalled()
   })
 
-  it('does not pull focus back when the session changed during the capture', () => {
-    const recording = {
-      voiceRecording: true,
-      voiceTransport: 'stream' as const,
-      voiceDictationPanel: true,
-      voiceSampleRef: sampleRef,
-    }
-    const { rerender } = renderWithProviders(
-      <ComposerVoiceSliceOverride inputProps={recording}>
-        <ChatInput {...base} autoFocusKey="a" value="live words" />
+  it.each(['beforeinput', 'paste', 'cut', 'drop'])('reports a no-op %s event as user input', type => {
+    const onVoiceUserInput = vi.fn()
+    renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={{ voiceRecording: true, onVoiceUserInput }}>
+        <ChatInput {...base} value="" />
       </ComposerVoiceSliceOverride>,
     )
     const textBox = screen.getByLabelText('Message input')
-    rerender(
-      <ComposerVoiceSliceOverride inputProps={recording}>
-        <ChatInput {...base} autoFocusKey="b" value="live words" />
-      </ComposerVoiceSliceOverride>,
-    )
-    textBox.blur()
+    textBox.addEventListener(type, event => event.stopPropagation(), { once: true })
 
-    rerender(
-      <ComposerVoiceSliceOverride inputProps={{ ...recording, voiceRecording: false }}>
-        <ChatInput {...base} autoFocusKey="b" value="live words" />
-      </ComposerVoiceSliceOverride>,
-    )
-    expect(document.activeElement).not.toBe(textBox)
+    fireEvent(textBox, new Event(type, { bubbles: true, cancelable: true }))
+    expect(onVoiceUserInput).toHaveBeenCalledTimes(1)
   })
 
   it('keeps file-only clipboard attachments available during streaming capture', () => {
@@ -217,6 +196,24 @@ describe('ChatInput — dictation panel', () => {
       },
     })
     expect(onUploadFiles).toHaveBeenCalledWith([file])
+  })
+
+  it('puts a keystroke right after a mid-draft partial at the retained caret', () => {
+    const onChange = vi.fn()
+    const voiceCaretRef = { current: { start: 2, end: 2 } as { start: number; end: number } | null }
+    const voicePendingCaretRef = { current: null as number | null }
+    const inputProps = { voiceRecording: true, voiceTransport: 'stream' as const, voiceCaretRef, voicePendingCaretRef }
+    const view = renderWithProviders(
+      <ComposerVoiceSliceOverride inputProps={inputProps}><ChatInput {...base} onChange={onChange} value="Hi world" /></ComposerVoiceSliceOverride>,
+    )
+    const textBox = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    voicePendingCaretRef.current = 6
+    view.rerender(
+      <ComposerVoiceSliceOverride inputProps={inputProps}><ChatInput {...base} onChange={onChange} value="Hi foo world" /></ComposerVoiceSliceOverride>,
+    )
+    const at = textBox.selectionStart
+    fireEvent.change(textBox, { target: { value: `${textBox.value.slice(0, at)}!${textBox.value.slice(at)}` } })
+    expect(onChange).toHaveBeenLastCalledWith('Hi foo! world')
   })
 
   it('keeps composer and voice transitions free of overlapping size projection', () => {

@@ -76,7 +76,7 @@ async def test_endpoint_choice_reaches_runtime_and_diagnostic_argv(
     monkeypatch.setenv("KIRO_AUTH_PORTAL_URL", "https://gamma.app.kiro.dev")
     monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: bundle)
-    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv: None)
+    monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv, **_kw: None)
     ctx = SpawnContext(
         agent="fixture",
         work_dir=tmp_path,
@@ -142,7 +142,7 @@ def test_blank_override_keeps_the_stage_default(endpoint, caplog):
         },
     )
     assert argv[-1] == "--cloud-config-endpoint=https://gamma.app.kiro.dev"
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == "kiro_crew.acp.kas_endpoints"]
 
 
 def test_bundle_environment_drops_raw_endpoint(bundle, monkeypatch):

@@ -10,6 +10,7 @@ that is itself a dotfiles repo, would classify as a git install.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 
 import pytest
@@ -33,7 +34,7 @@ def _init_repo(path) -> None:
 def _pin_probe_git(monkeypatch, tmp_path):
     """Resolve the worktree probe's git to a fake under ``tmp_path``.
 
-    ``_git_toplevel`` finds git through ``trusted_system_bin`` (fixed system
+    ``_git_toplevel`` finds git through ``trusted_git_bin`` (fixed install
     directories, never PATH) and asks ``rev-parse --show-toplevel`` about the
     install root. Left alone, that is the HOST's git running from the test
     process -- and on a host that keeps git outside those directories the probe
@@ -83,7 +84,7 @@ def _pin_probe_git(monkeypatch, tmp_path):
             encoding="utf-8",
         )
         fake.chmod(0o755)
-    monkeypatch.setattr(update_capability, "trusted_system_bin", lambda _name: str(fake))
+    monkeypatch.setattr(update_capability, "trusted_git_bin", lambda: str(fake))
     return fake
 
 
@@ -371,6 +372,10 @@ class TestDeriveCapability:
         # The derivation is the subject; the path probe underneath it is not. See
         # ``_pin_probe_git`` for why the host's git must not answer here.
         _pin_probe_git(monkeypatch, tmp_path)
+        # These cases are the desktop app hosting its gateway (the app sets this on
+        # the gateway it spawns). Without it, `nsis` on a Windows host is the headless
+        # shape, which offers its own update (test_desktop_installer_update.py).
+        monkeypatch.setenv("KIROCREW_DESKTOP_GATEWAY", "1")
 
     @pytest.mark.parametrize("dist", ["dmg", "appimage", "deb", "rpm", "nsis"])
     def test_desktop_defers_to_its_own_updater(self, dist):
@@ -591,7 +596,11 @@ class TestTheProbeDoesNotTrustPath:
         shim = planted / "git"
         # If this ever runs, it leaves evidence rather than failing silently.
         shim.write_text(
-            "#!/bin/sh\ntouch " + str(marker) + "\necho " + str(tmp_path) + "\n",
+            "#!/bin/sh\ntouch "
+            + shlex.quote(str(marker))
+            + "\necho "
+            + shlex.quote(str(tmp_path))
+            + "\n",
             encoding="utf-8",
         )
         shim.chmod(0o755)
@@ -611,21 +620,19 @@ class TestTheProbeDoesNotTrustPath:
     ):
         """A miss must degrade, never deny the update path.
 
-        `trusted_system_bin` returning None means "cannot resolve a trustworthy
-        git" — on a host that keeps git outside the fixed system directories the
+        `trusted_git_bin` returning None means "cannot resolve a trustworthy
+        git" — on a host that keeps git outside the fixed install directories the
         authoritative answer is lost, so detection has to fall back to the on-disk
         repository markers rather than concluding "not a checkout".
 
-        This is the NORMAL case on Windows, where git ships under
-        ``C:\\Program Files\\Git`` and never appears in System32. The fallback is
+        On Windows that is a git installed off the default
+        ``C:\\Program Files\\Git`` roots. The fallback is
         what keeps those installs updatable, and because it requires the marker at
         the root ITSELF it still refuses to treat a subdirectory of a checkout as
         the checkout — the ancestor-capture defect the git anchor was added for
         does not come back with it.
         """
-        monkeypatch.setattr(
-            "kiro_crew.platform.update_capability.trusted_system_bin", lambda _n: None
-        )
+        monkeypatch.setattr("kiro_crew.platform.update_capability.trusted_git_bin", lambda: None)
         checkout = tmp_path / "checkout"
         checkout.mkdir()
         (checkout / ".git").mkdir()

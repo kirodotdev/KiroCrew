@@ -134,6 +134,42 @@ def test_only_a_retryable_answer_invites_a_retry() -> None:
     assert "try again" not in err
 
 
+# What a route that starts no probe answers until a session records the
+# account's list (``models_kas_bundle._cold_response(marked=True)``).
+_COLD = [
+    {
+        "model_name": "auto",
+        "display_name": "Auto",
+        "description": "Backend default",
+        "context_window": 200000,
+        "cold": True,
+    }
+]
+_NOT_RECORDED = "model list not recorded yet for this account; start a chat, then try again"
+
+
+@pytest.mark.parametrize("argv", [["claude-sonnet-4.5"], []])
+def test_a_cold_list_is_reported_as_not_recorded_yet(argv: list[str]) -> None:
+    """The lone cold ``auto`` row is not the account's list: no verdict is read off it."""
+    code, out, err, _sent = _run(argv, _COLD, default="claude-sonnet-4.5")
+    assert (code, out) == (1, "")
+    assert err.strip() == f"Error: {_NOT_RECORDED}"
+
+
+@pytest.mark.parametrize("argv", [["claude-sonnet-4.5", "--json"], ["--json"]])
+def test_a_cold_list_gives_json_an_error_and_no_verdict(argv: list[str]) -> None:
+    code, out, _err, _sent = _run(argv, _COLD, default="claude-sonnet-4.5")
+    assert (code, json.loads(out)) == (1, {"error": _NOT_RECORDED})
+
+
+def test_an_unmarked_auto_only_list_keeps_its_verdicts() -> None:
+    warm = [{k: v for k, v in _COLD[0].items() if k != "cold"}]
+    code, out, _err, _sent = _run(["claude-sonnet-4.5"], warm)
+    assert code == 1 and "claude-sonnet-4.5 is not a model this backend offers" in out
+    code, out, _err, _sent = _run([], warm, default="claude-sonnet-4.5")
+    assert code == 0 and "Configured default claude-sonnet-4.5 is not in this list." in out
+
+
 def test_an_unproven_gateway_is_refused() -> None:
     code, _out, err, _sent = _run([], _GatewayPeerRefused("not the recorded gateway"))
     assert code == 1 and "gateway ownership not verified" in err
@@ -177,3 +213,82 @@ async def test_the_gateway_admits_the_cli_request_and_still_refuses_a_bare_one()
 def test_no_gateway_is_reported() -> None:
     code, _out, err, _sent = _run([], ConnectionRefusedError())
     assert code == 1 and "gateway not running" in err
+
+
+_FAKE_ROWS = [
+    {"model_name": "auto"},
+    {"model_name": "fake-model-fast"},
+    {"model_name": "fake-model-large"},
+]
+
+
+def _unoffered(name: str, answer: tuple[Any, str]) -> str:
+    """``unoffered_model_error(name)`` with the gateway's answer stood in for."""
+    with (
+        patch.object(cli_models, "_fetch", return_value=answer),
+        patch.object(cli_models, "_client_port", return_value=5476),
+    ):
+        return cli_models.unoffered_model_error(name)
+
+
+def test_an_unoffered_name_is_refused_with_the_closest_names() -> None:
+    text = _unoffered("fake-model-fats", (_FAKE_ROWS, ""))
+    assert text.startswith("fake-model-fats is not a model this backend offers")
+    assert "fake-model-fast" in text and "kirocrew models" in text
+
+
+@pytest.mark.parametrize("name", ["fake-model-large", "auto"])
+def test_an_offered_name_or_auto_is_not_refused(name: str) -> None:
+    assert _unoffered(name, (_FAKE_ROWS, "")) == ""
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (None, "gateway not running (cannot reach dashboard on port 5476)"),
+        ([], ""),
+        ([{"model_name": "auto"}], ""),
+    ],
+    ids=["unreadable", "empty", "auto-only"],
+)
+def test_a_list_that_cannot_judge_refuses_nothing(answer: tuple[Any, str]) -> None:
+    assert _unoffered("no-such-model", answer) == ""
+
+
+@pytest.mark.parametrize(
+    "backend", ["strands", "codex"], ids=["never-advertises", "before-its-first-session"]
+)
+def test_a_list_the_backend_did_not_advertise_refuses_nothing(monkeypatch, backend: str) -> None:
+    """The gateway's own answer then: ``auto`` and the configured default it adds."""
+    from kiro_crew.dashboard.handlers import agents
+
+    monkeypatch.setattr(agents, "_advertised_cc_models", lambda *_: [])
+    monkeypatch.setattr(agents.models_cold_probe, "probe_if_cold", lambda *_: None)
+    rows = agents._advertised_backend_models(MagicMock(), backend, configured_default="fake-set")
+    assert [r["model_name"] for r in rows] == ["auto", "fake-set"]
+    assert _unoffered("fake-other", (rows, "")) == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "backend", "listed"),
+    [
+        ("Fake-Model-Fast", "kas", "fake-model-fast"),
+        ("opus-4.8-1m", "kas", "claude-opus-4.8"),
+        ("global.anthropic.claude-opus-4-8[1m]", "claude", "opus-4.8-1m"),
+        ("gpt-6-astra", "codex", "gpt-6-astra[high]"),
+    ],
+    ids=[
+        "letter-case",
+        "registry-key-sent-as-kiro-id",
+        "provider-id-against-registry-keys",
+        "pair-id-bare",
+    ],
+)
+def test_a_spelling_the_session_runs_is_not_refused(name: str, backend: str, listed: str) -> None:
+    from kiro_crew.config import KiroCrewConfig
+
+    rows = [{"model_name": "auto"}, {"model_name": listed}]
+    cfg = KiroCrewConfig()
+    cfg.agent.acp_backend = backend
+    with patch("kiro_crew.config.KiroCrewConfig.load", return_value=cfg):
+        assert _unoffered(name, (rows, "")) == ""

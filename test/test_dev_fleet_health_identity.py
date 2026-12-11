@@ -23,6 +23,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 
 from kiro_crew.apps.builtins.dev_fleet import http_api, live, runtime, server
+from kiro_crew.gateway_cutover import host_tools
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
@@ -143,7 +144,7 @@ async def test_a_read_that_raises_answers_null_and_is_reused_for_the_ttl(monkeyp
     monkeypatch.setattr(live, "_gateway_start_id", start_id)
     callers = _Callers()
 
-    with caplog.at_level(logging.DEBUG, logger=runtime.logger.name):
+    with caplog.at_level(logging.DEBUG, logger=host_tools.logger.name):
         assert await callers.health() == (200, {"status": "ok", "start_id": None})
     assert "start identity read failed" in caplog.text
     assert await callers.health() == (200, {"status": "ok", "start_id": None})
@@ -216,21 +217,19 @@ async def test_a_cancelled_service_check_does_not_cancel_the_shared_probe(monkey
 
 
 @pytest.mark.asyncio
-async def test_restart_reads_a_fresh_identity_while_the_health_cache_holds_one(monkeypatch):
+async def test_the_uncached_read_is_fresh_while_the_health_cache_holds_one(monkeypatch):
+    """The cutover reads the identity it returns uncached, right before its bounce."""
     ManualClock().install(monkeypatch, live)
-    monkeypatch.setattr(live, "_MAKE_LIVE_COMMITTED", False)
     backend = _GatedBackend("before-restart")
     backend.release.set()
     monkeypatch.setattr(live, "_gateway_backend", lambda: backend)
 
     assert await live._cached_gateway_start_id() == "before-restart"
     backend.stamp = "fresh"
-    out = await live._restart_gateway()
+    assert await live._gateway_start_id() == "fresh"
 
-    assert out == {"ok": True, "start_id": "fresh"}
-    assert backend.restarts == 1
     assert backend.start_id_reads == 2
-    # The health cache still holds its value: the restart did not read through it.
+    # The health cache still holds its value: the uncached read did not go through it.
     assert await live._cached_gateway_start_id() == "before-restart"
 
 

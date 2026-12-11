@@ -106,6 +106,7 @@ _GRANT_ONLY_SETTINGS = frozenset(
     {
         "allowedCommands",
         "allowedPaths",
+        "allowedServices",
         "autoAllowReadonly",
         "trusted",
         "trustedAgents",

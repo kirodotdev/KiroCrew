@@ -17,7 +17,6 @@ mocked -- so what is filtered is exactly the file a side turn writes.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -190,9 +189,9 @@ class TestTheGateRefusesIt:
 
 
 class TestTheModeRefusalExplanation:
-    def test_an_ordinary_agent_keeps_the_setup_remedy(self) -> None:
+    def test_an_ordinary_agent_keeps_the_setup_remedy(self, registry: Path) -> None:
         cause, remedy = srs.unavailable_mode_explanation("ops")
-        assert cause == "its ~/.kiro/agents/ops.json is likely missing."
+        assert cause == f"its {srs._home_relative(registry)}/ops.json is likely missing."
         assert remedy == "Run `kirocrew setup --agent-only` to materialize the agent config."
 
     def test_a_missing_configured_default_names_the_setting_not_setup(self, registry: Path) -> None:
@@ -216,7 +215,7 @@ class TestTheModeRefusalExplanation:
         """``kirocrew.json`` is a spec setup does write, so setup stays the answer."""
         _configure_default_agent("kirocrew")
         cause, remedy = srs.unavailable_mode_explanation("kirocrew")
-        assert cause == "its ~/.kiro/agents/kirocrew.json is likely missing."
+        assert cause == f"its {srs._home_relative(registry)}/kirocrew.json is likely missing."
         assert remedy == "Run `kirocrew setup --agent-only` to materialize the agent config."
 
     def test_an_agent_other_than_the_configured_default_keeps_its_answer(
@@ -308,9 +307,9 @@ class TestTheModeRefusalExplanation:
         shown = srs._home_relative(registry / "ops.json")
         assert "likely missing" not in cause
         assert cause.startswith(f"its {shown} is present, but kiro-cli did not")
-        assert (
-            f"`kiro-cli agent validate --path {srs._shell_quoted(registry / 'ops.json')}`" in remedy
-        )
+        from kiro_crew.shell_quoting import shell_quoted
+
+        assert f"`kiro-cli agent validate --path {shell_quoted(registry / 'ops.json')}`" in remedy
         assert "kirocrew setup" not in remedy
 
     #: The reproduced shape: a narrow agent with a ``permissions`` block and no
@@ -387,6 +386,18 @@ class TestTheModeRefusalExplanation:
         cause, _ = srs.unavailable_mode_explanation("narrow", kiro_cli_engine=True)
         assert "deprecated alias" in cause
 
+    def test_a_missing_spec_names_the_agents_folder_outside_the_home(
+        self, registry: Path, tmp_path: Path, monkeypatch
+    ) -> None:
+        """``KIRO_HOME`` can put the agents folder outside the home, as a pod
+        gateway does: a missing spec is named in that folder, including for a
+        name the probe is not tried for."""
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "home"))
+        cause, _ = srs.unavailable_mode_explanation("ops")
+        assert cause == f"its {registry}/ops.json is likely missing."
+        cause, _ = srs.unavailable_mode_explanation("a/b")
+        assert cause == f"its {registry}/a/b.json is likely missing."
+
     def test_the_shown_path_is_the_probed_file(self, registry: Path, monkeypatch) -> None:
         """``KIRO_HOME`` moves the agents directory; the answer names that file."""
         (registry / "ops.json").write_text(json.dumps({"name": "ops"}), encoding="utf-8")
@@ -395,14 +406,27 @@ class TestTheModeRefusalExplanation:
         assert f"its ~/{registry.name}/ops.json is present" in cause
         assert "~/.kiro/agents/ops.json" not in cause + remedy
 
-    def test_a_path_with_a_space_stays_one_shell_argument(self) -> None:
+    @pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
+    def test_the_validate_command_names_the_probed_file_as_one_argument(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+    ) -> None:
         import shlex
 
-        quoted = srs._shell_quoted(Path("/opt/Kiro Home/agents/ops.json"))
-        if os.name == "nt":
-            assert quoted.startswith('"') and quoted.endswith('"')
+        from kiro_crew import platform_compat
+
+        agents = tmp_path / "Kiro Home (copy)" / "agents"
+        agents.mkdir(parents=True)
+        monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", agents)
+        monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", agents)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        (agents / "ops.json").write_text(json.dumps({"name": "ops"}), encoding="utf-8")
+        _cause, remedy = srs.unavailable_mode_explanation("ops")
+        command = remedy.split("`kiro-cli agent validate --path ", 1)[1].split("`", 1)[0]
+        target = str(agents / "ops.json")
+        if windows:
+            assert command == f'"{target}"'
         else:
-            assert shlex.split(quoted) == ["/opt/Kiro Home/agents/ops.json"]
+            assert shlex.split(command) == [target]
 
     def test_a_path_outside_home_is_shown_absolute(self) -> None:
         outside = Path("/opt/kiro/agents/ops.json")

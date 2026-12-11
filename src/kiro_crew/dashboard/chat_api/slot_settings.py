@@ -335,6 +335,7 @@ async def _slot_harness_managed_backend(state: DashboardState, slot: Any) -> str
             getattr(agent_cfg, "acp_backend", ""),
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:
         logger.debug("autocompact: could not resolve slot %s's backend", key, exc_info=True)
@@ -348,9 +349,10 @@ def _slot_next_agent_autocompact_default(session_key: str, slot: Any) -> tuple[s
     """The crew a fresh session of *slot* would run, and the default it declares.
 
     Resolves the slot's selection the way a dashboard turn does before it
-    starts a session: the crew is the resolved alias, and a template
-    selection runs under no crew. Config and binding reads touch files, so
-    callers run this off the event loop.
+    starts a session (its execution record, else the namespace the slot was
+    stamped in): the crew is the resolved alias, and a template selection
+    runs under no crew. Config and binding reads touch files, so callers run
+    this off the event loop.
     """
     try:
         cfg = KiroCrewConfig.load()
@@ -360,6 +362,7 @@ def _slot_next_agent_autocompact_default(session_key: str, slot: Any) -> tuple[s
             session_key,
             slot.agent or None,
             slot.project or None,
+            agent_kind=slot.agent_kind,
         )
     except Exception:
         logger.debug("autocompact: could not resolve slot %s's agent", session_key, exc_info=True)

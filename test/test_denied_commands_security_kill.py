@@ -23,6 +23,9 @@ from denied_commands_security_helpers import (
 )
 from named_cases_helpers import named_cases
 
+from kiro_crew.security import argv_floor as _argv_floor
+from kiro_crew.security import is_denied
+
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_denied_commands_security family does (see conftest.py).
 pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
@@ -313,6 +316,42 @@ class TestSelfProtectionKillTargetScoping:
                 (f"X={_NAME}; ${{X}} {_TOK}", _RULE_MINT),
                 (f"X={_NAME}; $X>/tmp/x {_TOK}", _RULE_MINT),
                 (f"P={_PK}; $P -f {_NAME}", _RULE_KILL),
+            ),
+            # PowerShell's `$name = value`, however its `=` or `;` is spaced, binds the name for a
+            # later use by the mint; a value that is not the verb keeps the command allowed.
+            # A bare value after `=` runs a command and binds nothing, alone or with more words.
+            # The name an assignment writes is never read as its earlier value.
+            # Bash runs the same words as a command or a test, so each line's bash reading
+            # is judged too and still refuses what it refused before.
+            *_named(
+                "test_powershell_assignment_resolves",
+                (f"$t = '{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f'$t = "{_TOK}"; {_NAME} $t', _RULE_MINT),
+                (f"$t='{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f"$t= '{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f"$t ='{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f"$t = 'doctor'; $t = '{_TOK}'; {_NAME} $t", _RULE_MINT),
+                (f"T=doctor; $T = '{_TOK}'; {_NAME} $T", _RULE_MINT),
+                (f"$x = '{_NAME}'; & $x {_TOK}", _RULE_MINT),
+                (f"$a = 'x';$t='{_TOK}';{_NAME} $t", _RULE_MINT),
+                (f"$a = '{_TOK}'; $b = $a; {_NAME} $b", _RULE_MINT),
+                (f"$t = '{_TOK}'; $t = '' | {_NAME} $t", _RULE_MINT),
+                (f"echo \"$( $t = '{_TOK}'; {_NAME} $t )\"", _RULE_MINT),
+                (f"$t = 'doctor'; {_NAME} $t", None),
+                (f'[ "$m" = {_TOK} ] || {_NAME} $m', None),
+                (f"T={_TOK}; [ $T = doctor ] || {_NAME} $T", _RULE_MINT),
+                (f"T={_TOK}; $T = doctor; {_NAME} $T", _RULE_MINT),
+                (f"$t = 'x'; t+={_TOK}; {_NAME} $t", _RULE_MINT),
+                (f"T={_TOK}; $BASH = 'x'; echo \"{_NAME} $T\" | $BASH", _RULE_MINT),
+                (f"${_NAME} = 'x'; ${_NAME} {_TOK}", _RULE_MINT),
+                (f"$out = {_NAME} doctor; $out -match '{_TOK}'", None),
+                (f"$out = ({_NAME} doctor); $out -match '{_TOK}'", None),
+                (f"$s = {_NAME} status | out-string; $s -match '{_TOK}'", None),
+                (f"$out = {_NAME} ; $out -match '{_TOK}'", None),
+                (f"$out = {_NAME}\n$out -match '{_TOK}'", None),
+                (f"$t = {_TOK}; {_NAME} $t", None),
+                (f"$cli = '{_NAME}'\n$cli = Join-Path '/tmp' '{_TOK}'", None),
+                (f"$a = '{_NAME}'; $b = $a; $b = Join-Path '/tmp' '{_TOK}'", None),
             ),
             # A carrier's quoted script that assigns the name and then uses it is read
             # as a script of its own, so the assignment resolves inside it.
@@ -1641,3 +1680,203 @@ class TestWindowsKillByNamePrograms:
     def test_a_windows_kill_is_read_where_the_pkill_twin_is(self, cmd, verb):
         windows = _denied_by(cmd.format(verb=verb, n=_NAME))
         assert windows == _denied_by(cmd.format(verb="pkill -f", n=_NAME)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # PowerShell's built-in ``kill`` alias of Stop-Process, and ``ps`` of Get-Process.
+            "Get-Process {n} | kill -Force",
+            "gps {n} | kill",
+            "ps {n} | Stop-Process -Force",
+            "ps {n} | spps",
+            "tskill {n}",
+            "tskill {n} /a /v",
+            "kill -ProcessName {n}",
+            "Stop-Process -ProcessName {n} -Force",
+        ],
+    )
+    def test_the_builtin_aliases_and_tskill_are_refused(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            # The check runs on every OS: POSIX kill, ps and skill paths stay allowed.
+            "kill -9 1234",
+            "kill -n 15 1234",
+            "cat ~/.kiro/skills/x/SKILL.md",
+            "ps aux | grep {n}",
+            "ps notepad | spps",
+            "tskill 1234",
+            "tskill notepad /server:{n}-host",
+        ],
+    )
+    def test_posix_kill_ps_and_other_targets_stay_allowed(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME)) is None
+
+
+_X = "x" * 6000
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "$a0 = 'x'; "
+        + " ".join(f"$a{i} = $a{i - 1}$a{i - 1};" for i in range(1, 21))
+        + f" {_NAME} $a20",
+        f"$a = '{_X}'; {_NAME} doctor \"{'$a' * 6000}\"",
+        f"$a = '{_X[:3000]}'; $b = {'$a' * 3000}; {_NAME} $b",
+    ],
+    ids=["doubled-each-step", "repeated-in-one-word", "repeated-in-one-value"],
+)
+def test_a_powershell_reading_never_outgrows_the_line(line):
+    # A bound name is read only as a whole word and copied only whole, so no word of
+    # the reading grows past the line, however often the line repeats the name.
+    spoken = _argv_floor._powershell_tokens(line)
+    assert spoken is not None and max(map(len, spoken)) <= len(line)
+
+
+class TestXargsPipelineAfterAChainedCommand:
+    """An ``xargs`` pipeline gets the verdict it has alone, whatever runs before it.
+
+    ``echo <name> | xargs <kill>`` runs ``<kill> <name>``. A command chained in front
+    of the pipeline must not change that, and a line that only mentions the name
+    elsewhere keeps its ordinary verdict.
+    """
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "echo x; echo {n} | xargs {pk} -f",
+            "cd /tmp; echo {n} | xargs {pk} -f",
+            "echo x && echo {n} | xargs {pk} -f",
+            "echo x || echo {n} | xargs {pk} -f",
+            "echo x & echo {n} | xargs {pk} -f",
+            "echo x | cat; echo {n} | xargs {pk} -f",
+            "echo x; echo {n} | xargs {ka}",
+            "echo x; echo {n} '; y' | xargs {pk} -f",
+            "echo x; (echo {n}) | xargs {pk} -f",
+            "echo x; {{ echo {n}; }} | xargs {pk} -f",
+            "echo x; echo {n} |& xargs {pk} -f",
+            "if true; then echo {n} | xargs {pk} -f; fi",
+            "{{ echo x; echo {n} | xargs {pk} -f; }}",
+            "cat <<EOF\nhi\nEOF\necho x; echo {n} | xargs {pk} -f",
+            "echo x; echo {n} <<EOF |\n$(true)\nEOF\nxargs {pk} -f",
+            "echo x; echo {n} <<EOF |\n$()\nEOF\nxargs {pk} -f",
+            "echo x; {{ echo {n} | xargs echo; }} | xargs {pk} -f",
+            "cd /tmp; pgrep -f {n} |\nxargs kill",
+            "cd /tmp; pgrep -f {n} | # c\nxargs kill",
+            "cd /tmp; echo a | xargs echo {n} | xargs {pk} -f",
+            "cd /tmp; (echo a | xargs echo x) | xargs echo {n} | xargs {pk} -f",
+            "echo x; echo {n} | x''args {pk} -f",
+            "echo x; echo {n} | xa\\rgs {pk} -f",
+            "echo x; echo {n} | x$()args {pk} -f",
+            "echo x; for v in {n}; do echo $v; done | xargs {pk} -f",
+            "echo x; case a in a) echo {n};; esac | xargs {pk} -f",
+            "echo x; echo $(date) for {n} | xargs {pk} -f",
+            "cd app; case $m in a) echo hi; (echo {n}) | xargs {pk} -f;; esac",
+            "echo x; (printf '' | xargs echo {n}) | xargs {pk} -f",
+            "echo x; case a in a) echo {n};; es\\\nac | xargs {pk} -f",
+            "cd app; case $m in x) echo in\n(echo {n}) | xargs {pk} -f;; esac",
+        ],
+    )
+    def test_a_chained_command_does_not_hide_the_target(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME, pk=_PK, ka=_KA)) == _RULE_KILL
+
+    @pytest.mark.parametrize(
+        "cmd",
+        [
+            "npm run build && echo vite | xargs {pk} -f",
+            "npm run build && cp -r dist ~/.{n}/web && echo vite | xargs {pk} -f",
+            "echo x; echo vite | grep -v {n} | xargs {pk} -f",
+            "git status; ls | xargs -n1 echo",
+            "if true; then {n} status | xargs {pk} -f; fi",
+            "cd app; {{ pgrep -f vite | xargs kill; }} | xargs echo restarting {n} | tee log",
+            "if true; then echo $(echo a | grep -v {n}) | xargs {pk} -f; fi",
+            "cd app; for f in a b; do echo $f; done | xargs echo {n}",
+            "cd app; case $mode in (token) echo status | xargs {n};; esac",
+        ],
+    )
+    def test_an_ordinary_chained_pipeline_stays_allowed(self, cmd):
+        assert _denied_by(cmd.format(n=_NAME, pk=_PK)) is None
+
+    @pytest.mark.parametrize(
+        "cmd, rule",
+        [
+            ("echo $(echo x | xargs echo {t} | xargs {n}) | cat", _RULE_MINT),
+            ("echo $(echo x | xargs echo {n} | xargs {pk} -f) | xargs echo b", _RULE_KILL),
+        ],
+    )
+    def test_a_cut_pipeline_takes_no_walk_away(self, cmd, rule):
+        assert _denied_by(cmd.format(n=_NAME, t=_TOK, pk=_PK)) == rule
+
+    def test_a_cut_pipeline_takes_no_join_away(self):
+        """The push refusal names its rule id, not a pattern, so it is read off the verdict."""
+        cmd = (
+            r"""echo a | xargs echo $(eval eval git "\"'push origin main'\""); """
+            r"""bash -c 'bash -c "eval git '\''push origin main'\''"'"""
+        )
+        head = (is_denied(cmd) or "").splitlines()[:1]
+        assert head == ["Blocked by security policy: git-publish-push-protected-branch-name"]
+
+    @pytest.mark.parametrize("consumer, growth", [("echo b", 2), ("eval", 4)])
+    def test_nesting_grows_the_walk_no_faster_than_the_line_does(self, consumer, growth):
+        """A cut pipeline is rebuilt once per pipe of its own, so nesting adds no chain per
+        cut: doubling the depth doubles the frames, or quadruples them where the ``eval``
+        join already re-reads each level on its own."""
+
+        from kiro_crew import security
+
+        def frames(depth: int) -> int:
+            line = f"echo a | xargs {consumer}"
+            for _ in range(depth):
+                line = "echo a | { " + line + f"; }} | xargs {consumer}"
+            return len(security._shell_payload_walk("true; " + line))
+
+        assert frames(40) <= growth * frames(20) + 20
+
+    def test_nested_substitutions_rebuild_each_cut_pipeline_once(self, monkeypatch):
+        """Every enclosing ``$( … )`` cuts the pipelines nested in it again, and each one is
+        still rebuilt once per walk: doubling the depth doubles the rebuilds."""
+        from kiro_crew import security
+        from kiro_crew.security import shell_commands
+
+        heads: list[str] = []
+        real = shell_commands.xargs_handed_on
+        monkeypatch.setattr(shell_commands, "xargs_handed_on", lambda h: heads.append(h) or real(h))
+
+        def rebuilds(depth: int) -> int:
+            heads.clear()
+            security._shell_payload_walk("echo x; " + "$(" * depth + "a" + " | xargs b)" * depth)
+            return len(heads)
+
+        assert rebuilds(40) <= 2 * rebuilds(20) + 20
+
+    @pytest.mark.parametrize(
+        "inner, wrap, line",
+        [("a", "({} | b)", "true; {} | xargs c"), ("xargs c", "b | ({})", "true; a | {}")],
+        ids=["head", "tail"],
+    )
+    def test_deep_group_nesting_grows_the_walk_with_the_line(self, monkeypatch, inner, wrap, line):
+        """Past 32 nested groups a pipeline is read only in the line around it, so the text
+        the walk tokenizes grows with the line, not with its depth times its length."""
+        from kiro_crew.security import shell_normalizer
+
+        read: list[int] = []
+        real = shell_normalizer._self_tokens
+
+        def spy(text, *args, **kwargs):
+            read.append(len(text))
+            return real(text, *args, **kwargs)
+
+        monkeypatch.setattr(shell_normalizer, "_self_tokens", spy)
+
+        def tokenized(depth: int) -> int:
+            text = inner
+            for _ in range(depth):
+                text = wrap.format(text)
+            read.clear()
+            shell_normalizer._shell_payload_walk_uncached(line.format(text))
+            return sum(read)
+
+        assert tokenized(400) <= 2.5 * tokenized(200)

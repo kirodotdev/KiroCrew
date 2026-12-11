@@ -29,6 +29,7 @@ from kiro_crew.session import SessionManager
 from kiro_crew.taskrunner_switch import TASK_RUNNER_OFF_MESSAGE
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.workflows import library as workflow_library
 from kiro_crew.workflows.library import WorkflowDefinitionLibrary
 from kiro_crew.workflows.service import WorkflowService
 from kiro_crew.workflows.store import WorkflowRunStore
@@ -39,6 +40,16 @@ from kiro_crew.workflows.store import WorkflowRunStore
 _PLANTED = github_classic(seed=56)
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _no_builtin_workflows(tmp_path, _floor_monkeypatch):
+    """These tests assert what the library folder holds, so the shipped
+    built-in tier is left out; ``test_workflows_builtin.py`` covers it."""
+    _floor_monkeypatch.setattr(
+        workflow_library, "BUILTIN_WORKFLOWS_DIR", tmp_path / "no-builtin-workflows"
+    )
+
 
 GOOD_SCRIPT = (
     'META = {"name": "demo", "description": "d"}\n'
@@ -183,9 +194,7 @@ async def _wait_durable_terminal(svc: WorkflowService, run_id: str):
     return snap
 
 
-# --------------------------------------------------------------------------- #
 # author
-# --------------------------------------------------------------------------- #
 
 
 async def test_author_returns_valid_script(monkeypatch) -> None:
@@ -1310,9 +1319,7 @@ async def test_start_definition_loads_saved_source_off_the_event_loop(
     assert get_threads and get_threads[0] != loop_thread
 
 
-# --------------------------------------------------------------------------- #
 # start / status / result / on_done / cancel
-# --------------------------------------------------------------------------- #
 
 
 async def test_start_launches_run_and_injects_on_done(monkeypatch) -> None:
@@ -1447,9 +1454,7 @@ async def test_host_run_can_pause_and_rebind_the_same_run() -> None:
     assert svc.registry.get(run_id).task is resumed_task
 
 
-# --------------------------------------------------------------------------- #
 # M6.7 — start_from_intent: author INSIDE the run (no synchronous-author block)
-# --------------------------------------------------------------------------- #
 
 
 async def test_start_from_intent_returns_run_id_then_authors_and_runs(monkeypatch) -> None:
@@ -1505,10 +1510,8 @@ async def test_start_from_intent_requires_intent() -> None:
     assert "error" in out and "run_id" not in out
 
 
-# --------------------------------------------------------------------------- #
 # View source + edit-and-rerun (FIX-11): snapshot exposes source; rerun_subtree
 # can run an edited script (validated, fresh — no stale prefix replay).
-# --------------------------------------------------------------------------- #
 
 
 async def test_full_snapshot_exposes_source(monkeypatch) -> None:
@@ -1550,13 +1553,11 @@ async def test_rerun_with_invalid_edited_source_rejected(monkeypatch) -> None:
     assert "errors" in out and "run_id" not in out
 
 
-# --------------------------------------------------------------------------- #
 # Integration: a finished chat-linked run must (1) inject its result into the
 # originating slot AND (2) auto-run an agent turn so the launching agent actually
 # interprets the result. Drives the REAL WorkflowService -> runner -> on_done ->
 # inject_workflow_result(on_injected=...) wiring; only _run_chat is stubbed (no
 # model). Pins that the workflow result reaches the agent to interpret.
-# --------------------------------------------------------------------------- #
 
 
 class _IntgSlot:
@@ -1663,9 +1664,7 @@ async def test_finished_run_busy_slot_queues_turn(monkeypatch) -> None:
     assert origin.turns == []
 
 
-# --------------------------------------------------------------------------- #
 # Warm-session pool wiring (loading-time win) — reachable in production?
-# --------------------------------------------------------------------------- #
 
 
 async def test_default_service_pools_agents() -> None:

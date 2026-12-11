@@ -11,6 +11,7 @@ import { screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 
 import DevFleetPage, { __resetDevFleetNoticesForTests } from './DevFleetPage'
+import { pressMouse } from '../../test/mousePress'
 
 function renderPage() {
   return renderWithProviders(<DevFleetPage />, { route: '/dev-fleet' })
@@ -312,7 +313,7 @@ describe('DevFleetPage', () => {
     fireEvent.click(screen.getByLabelText('More actions'))
     expect(await screen.findByRole('menu')).toBeInTheDocument()
     // A click on <body> is outside both the trigger and the portaled menu.
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
   })
 
@@ -400,7 +401,7 @@ describe('DevFleetPage', () => {
 
   it('outside-click and Escape close the portaled confirm popover', async () => {
     const { trigger } = await openPullBuildConfirm()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     fireEvent.click(trigger)
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
@@ -436,7 +437,7 @@ describe('DevFleetPage', () => {
     // browser routed it (#2533). Turn `restoreFocus` back on and this goes red.
     const { trigger, pop } = await openPullBuildConfirm({ focusTrigger: true })
     expect(within(pop).getByText('Cancel')).toHaveFocus()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(trigger).not.toHaveFocus()
   })

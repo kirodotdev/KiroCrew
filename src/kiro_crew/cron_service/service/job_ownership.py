@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Collection
 
 from kiro_crew.cron_service.identity import cron_session_key_is_stable
 from kiro_crew.cron_service.model import CronJob
+from kiro_crew.cron_service.service.job_removal import _stamp_released_app_origin
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -38,7 +39,9 @@ def adopt_job(self: CronService, job_id: str, session_key: str) -> bool:
     originating session IS, not a side effect the caller has to be warned
     about separately. Pass ``""`` to release the job back to the operator
     surfaces (CLI and the dashboard Schedule page), which is the state every
-    job created outside a chat legitimately starts in.
+    job created outside a chat legitimately starts in. Either way the job's
+    ``released_app_origin`` is cleared: the owner took the job, so it does not
+    count as the app's whose job made it.
 
     Deliberately NOT a branch in :meth:`_update_job_locked`: that path is
     reachable from MCP ``cron_update`` and the dashboard ``PATCH``, and a
@@ -63,19 +66,22 @@ def _adopt_job_locked(self: CronService, job_id: str, session_key: str) -> bool:
         self._sync_for_write()
         for job in self._jobs:
             if job.id == job_id:
-                before = job.session_key
+                before = job.session_key, job.released_app_origin
                 job.session_key = session_key
+                # The owner took the job, into a session or out of every one,
+                # so it stops being the app's whose job made it.
+                job.released_app_origin = ""
                 # Roll back a failed save: the mutated object is the one
                 # ``list_jobs`` already handed out, so an owner the store
                 # rejected must not stay in the live cache (every ownership
                 # decision in this process reads it) and be persisted by the
                 # next save that succeeds. The sibling batch release
                 # (:meth:`_release_jobs_owned_by_locked`) restores the same
-                # field the same way.
+                # fields the same way.
                 try:
                     self._save()
                 except BaseException:
-                    job.session_key = before
+                    job.session_key, job.released_app_origin = before
                     raise
                 return True
     return False
@@ -192,7 +198,7 @@ def _release_jobs_owned_by_locked(
         # process reads the released state, the delete reports success, and
         # the old owner resurrects on the next restart. Rolling back keeps
         # the two agreeing on the only outcome that actually happened.
-        restore: list[tuple[CronJob, str]] = []
+        restore: list[tuple[CronJob, str, str]] = []
         for job in self._jobs:
             if not job.session_key:
                 continue
@@ -200,15 +206,16 @@ def _release_jobs_owned_by_locked(
                 continue
             if not any(seams.cron_owner_matches(job.session_key, target) for target in targets):
                 continue
-            restore.append((job, job.session_key))
+            restore.append((job, job.session_key, job.released_app_origin))
+            _stamp_released_app_origin(job, self._jobs)
             job.session_key = ""
             released.append(job.id)
         if released:
             try:
                 self._save()
             except BaseException:
-                for job, previous_owner in restore:
-                    job.session_key = previous_owner
+                for job, previous_owner, previous_origin in restore:
+                    job.session_key, job.released_app_origin = previous_owner, previous_origin
                 raise
             logger.info(
                 "Released %d cron job(s) owned by deleted session(s) %s",

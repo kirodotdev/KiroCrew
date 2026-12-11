@@ -11,6 +11,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -229,6 +230,58 @@ def test_an_absolute_folder_the_os_cannot_resolve_keeps_the_whole_config(tmp_pat
     assert not summary.get("refused_merges")
 
 
+def test_a_windows_share_the_install_does_not_trust_is_never_resolved(monkeypatch):
+    """On Windows, resolving a UNC folder opens SMB to the host the archive names.
+
+    Only the vetting module's ``os`` says ``nt``: the global ``os.name`` would make pathlib
+    build Windows paths on a POSIX host. The spy answers a UNC resolve with the path itself,
+    so a red Windows run makes no network call either.
+    """
+    from kiro_crew import archive_config_vetting
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.hooks import is_unc_shape
+
+    real_realpath = os.path.realpath
+    unc_resolved: list[str] = []
+
+    def spy(path, *args, **kwargs):
+        spelled = os.fspath(path)
+        if is_unc_shape(spelled):
+            unc_resolved.append(spelled)
+            return os.path.normpath(spelled)
+        return real_realpath(path, *args, **kwargs)
+
+    view = SimpleNamespace(**{**vars(os.path), "realpath": spy})
+    monkeypatch.setattr(
+        archive_config_vetting, "os", SimpleNamespace(**{**vars(os), "name": "nt", "path": view})
+    )
+    refusal = archive_config_vetting.config_document_refusal
+
+    assert refusal({"workspaces": {"proj": {"dir": "//evil-host/share/ws"}}}) is None
+    assert unc_resolved == []
+    if os.name == "nt":  # the device spelling of a drive path is a local folder
+        why = refusal({"workspaces": {"home": {"dir": "\\\\.\\" + real_realpath(config_dir())}}})
+        assert why is not None and "data home itself" in why
+
+    # The healthy side: a data home whose real path is on a share (a roaming profile)
+    # still resolves "." and refuses it; trusted as the data home, its absolute share
+    # spelling is resolved and refused too.
+    share_home = Path("//nas/sync/crew")
+    monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: share_home)
+    why = refusal({"workspaces": {"home": {"dir": "."}}})
+    assert why is not None and "data home itself" in why
+    # Another spelling on the data home's own share is resolved ("crew." is the data home
+    # to Windows); the same folder on another host still is not.
+    refusal(
+        {"workspaces": {"home": {"dir": "//nas/sync/crew."}, "w": {"dir": "//evil/sync/crew."}}}
+    )
+    assert "//nas/sync/crew." in unc_resolved
+    assert not [p for p in unc_resolved if "evil" in p]
+    monkeypatch.setattr("kiro_crew.config.paths.peek_data_home", lambda: share_home)
+    why = refusal({"workspaces": {"home": {"dir": "//nas/sync/crew"}}})
+    assert why is not None and "data home itself" in why
+
+
 @pytest.mark.parametrize("workspace_dir", ["../../outside", "..\\outside"])
 def test_the_overlay_config_local_json_is_held_to_the_same_workspace_rule(tmp_path, workspace_dir):
     snap = tmp_path / "snap"
@@ -246,18 +299,24 @@ def test_the_overlay_config_local_json_is_held_to_the_same_workspace_rule(tmp_pa
     "workspace_dir",
     ["/x/../../etc", r"\x\..\..\y", r"C:\x\..\..\y", r"\\host\share\..\y"],
 )
-def test_a_rooted_or_drive_folder_is_kept_on_every_platform(_floor_monkeypatch, workspace_dir):
+def test_a_rooted_or_drive_folder_is_kept_on_every_platform(workspace_dir):
     """Kept where Windows or the OS reads it as absolute; on POSIX the backslash forms are one
     name inside the data home."""
-    import os
+    from kiro_crew import archive_config_vetting
 
-    from kiro_crew.archive_config_vetting import _dir_outside_roots
+    # Only the vetting module's own ``os`` reads every path as relative: patched on
+    # ``os.path`` itself, a data-home resolve on any other thread would create the home
+    # under the working directory, the checkout.
+    relative = SimpleNamespace(**{**vars(os.path), "isabs": lambda p: False})
+    with pytest.MonkeyPatch.context() as scoped:
+        scoped.setattr(
+            archive_config_vetting, "os", SimpleNamespace(**{**vars(os), "path": relative})
+        )
+        outside = archive_config_vetting._dir_outside_roots(workspace_dir, ["/w", "/data/Crew"])
+    assert outside is False
 
-    _floor_monkeypatch.setattr(os.path, "isabs", lambda p: False)
-    assert _dir_outside_roots(workspace_dir, ["/w", "/data/Crew"]) is False
 
-
-def test_workspace_containment_compares_case_the_way_the_platform_does(_floor_monkeypatch):
+def test_workspace_containment_compares_case_the_way_the_platform_does():
     """On a case-insensitive platform a differently cased spelling of a root is inside it."""
     import os
 
@@ -266,5 +325,7 @@ def test_workspace_containment_compares_case_the_way_the_platform_does(_floor_mo
     roots = ["/w", "/data/Crew"]
     case_sensitive = os.path.normcase("A") == "A"  # False on Windows, where it lowercases
     assert _dir_outside_roots("../CREW/x", roots) is case_sensitive
-    _floor_monkeypatch.setattr(os.path, "normcase", lambda p: p.lower())
-    assert _dir_outside_roots("../CREW/x", roots) is False
+    with pytest.MonkeyPatch.context() as scoped:
+        scoped.setattr(os.path, "normcase", lambda p: p.lower())
+        outside = _dir_outside_roots("../CREW/x", roots)
+    assert outside is False

@@ -14,9 +14,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from crew_pause_store import isolate_pause_store
 
 import kiro_crew.dashboard.chat_handlers as ch
-from kiro_crew import members
+from kiro_crew import crew_pause, members
+from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers import members as m
 from kiro_crew.dashboard.responsive_chat import QUEUED_ROW_META_KEY
@@ -103,6 +105,28 @@ def _record_discard(state, order: list[str]) -> None:
         return True
 
     state.sessions.discard_conversation = AsyncMock(side_effect=_discard)
+
+
+def _hold_a_steer(slot) -> None:
+    """Hold a peer steer for the running turn's next tool boundary: it sits in
+    ``slot._deferred_steers`` only, and the turn's hand-off puts it at the queue head."""
+
+    async def _attempt(_held):
+        return deferred_steer.RETRY
+
+    async def _to_queue(_still_held, *, at_head=False):
+        slot._queue.insert(0, {"content": "the build is green, merge it"})
+        return True
+
+    held = deferred_steer.hold(
+        slot,
+        steer_id="steer-1",
+        sender="worker-1",
+        attempt=_attempt,
+        to_queue=_to_queue,
+        text="the build is green, merge it",
+    )
+    assert (held, slot._queue, slot._pending_steers) == (deferred_steer.HELD, [], [])
 
 
 class TestOrder:
@@ -201,6 +225,50 @@ class TestOrder:
         assert order == []
 
     @pytest.mark.asyncio
+    async def test_a_steer_held_for_the_next_tool_boundary_refuses_before_anything_is_stopped(
+        self, tmp_path, fast_waits
+    ):
+        """The stopped turn's hand-off would put the held steer at the queue head
+        and start it on the conversation the press drops."""
+        state = _make_state(tmp_path)
+        slot = _bound_slot(state, running=True)
+        _hold_a_steer(slot)
+        order: list[str] = []
+        _record_discard(state, order)
+        stops = _Stops(order, settle_after=1)
+
+        async def _stop_then_hand_off(st, sl, **kwargs):
+            result = await stops(st, sl, **kwargs)
+            await deferred_steer.requeue_all(st, sl)
+            return result
+
+        with patch.object(ch, "stop_slot_turn", _stop_then_hand_off):
+            status, body = await _press(state)
+        assert (status, body.get("code"), order) == (409, "slot_queue_pending", [])
+        assert slot._queue == []
+        assert [h.steer_id for h in slot._deferred_steers] == ["steer-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_steer_held_during_the_stop_wait_refuses_before_the_reset(
+        self, tmp_path, fast_waits
+    ):
+        state = _make_state(tmp_path)
+        _bound_slot(state, running=True)
+        order: list[str] = []
+        _record_discard(state, order)
+        stops = _Stops(order, settle_after=0)
+
+        async def _stop_then_hold(st, sl, **kwargs):
+            result = await stops(st, sl, **kwargs)
+            if stops.calls == 1:
+                _hold_a_steer(sl)
+            return result
+
+        with patch.object(ch, "stop_slot_turn", _stop_then_hold):
+            status, body = await _press(state)
+        assert (status, body.get("code"), order) == (409, "slot_queue_pending", ["stop1"])
+
+    @pytest.mark.asyncio
     async def test_a_message_queued_during_the_stop_refuses_before_the_reset(
         self, tmp_path, fast_waits
     ):
@@ -231,6 +299,51 @@ class TestOrder:
         assert status == 200
         assert state._slots == before
         assert state._slots[member_slot_key(SLUG)] is slot
+
+    @pytest.mark.asyncio
+    async def test_a_paused_bots_own_stopped_turn_goes_with_the_clear(
+        self, tmp_path, monkeypatch, fast_waits
+    ):
+        """Resume continues what ``stopped`` names: the Bot's own turn belonged to
+        the dropped conversation, so it leaves; the Bot stays paused for its worker."""
+        isolate_pause_store(monkeypatch, tmp_path / "work-ledger" / "crew-pause.json")
+        state = _make_state(tmp_path)
+        slot = _bound_slot(state)
+        crew_pause.pause(slot.key, ["worker-1"], [slot.key, "worker-1"])
+        _record_discard(state, [])
+        status, body = await _press(state)
+        assert (status, body["outcome"]) == (200, "cleared")
+        assert crew_pause.record(slot.key)["stopped"] == ["worker-1"]
+        assert crew_pause.root_paused(slot.key)
+
+    @pytest.mark.asyncio
+    async def test_a_paused_bots_stopped_turn_stays_owed_while_nothing_is_cleared(
+        self, tmp_path, monkeypatch, fast_waits
+    ):
+        """The drop is saved before the clear: a pause file that refuses it clears
+        nothing, and a clear that stays queued puts the Bot's own turn back."""
+        isolate_pause_store(monkeypatch, tmp_path / "work-ledger" / "crew-pause.json")
+        state = _make_state(tmp_path)
+        slot = _bound_slot(state)
+        crew_pause.pause(slot.key, ["worker-1"], [slot.key, "worker-1"])
+        owed = sorted([slot.key, "worker-1"])
+        order: list[str] = []
+        _record_discard(state, order)
+
+        def _fail(*_a, **_k):
+            raise OSError("disk full")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(crew_pause, "atomic_write", _fail)
+            status, body = await _press(state)
+        assert (status, body.get("code")) == (500, "pause_file_unsaved")
+        assert order == []
+        assert crew_pause.record(slot.key)["stopped"] == owed
+
+        state.sessions.discard_conversation = AsyncMock(return_value=False)
+        status, body = await _press(state)
+        assert (status, body["outcome"]) == (200, "queued")
+        assert crew_pause.record(slot.key)["stopped"] == owed
 
 
 def _held_entry(slot, queue_id: str, content: str, *, written: bool) -> None:

@@ -2,6 +2,24 @@
   {
     "config_options": [
       {
+        "category": "speed",
+        "currentValue": "off",
+        "description": "Faster responses on supported models",
+        "id": "fast",
+        "name": "Fast mode",
+        "options": [
+          {
+            "name": "Off",
+            "value": "off"
+          },
+          {
+            "name": "On",
+            "value": "on"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "mode",
         "currentValue": "default",
         "description": "Session permission mode",
@@ -22,24 +40,6 @@
             "description": "Create a plan before making changes",
             "name": "Plan",
             "value": "plan"
-          }
-        ],
-        "type": "select"
-      },
-      {
-        "category": "model_config",
-        "currentValue": "off",
-        "description": "Faster responses on supported models",
-        "id": "fast",
-        "name": "Fast mode",
-        "options": [
-          {
-            "name": "On",
-            "value": "on"
-          },
-          {
-            "name": "Off",
-            "value": "off"
           }
         ],
         "type": "select"
@@ -52,6 +52,24 @@
   {
     "config_options": [
       {
+        "category": "speed",
+        "currentValue": "on",
+        "description": "Faster responses on supported models",
+        "id": "fast",
+        "name": "Fast mode",
+        "options": [
+          {
+            "name": "Off",
+            "value": "off"
+          },
+          {
+            "name": "On",
+            "value": "on"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "mode",
         "currentValue": "default",
         "description": "Session permission mode",
@@ -72,24 +90,6 @@
             "description": "Create a plan before making changes",
             "name": "Plan",
             "value": "plan"
-          }
-        ],
-        "type": "select"
-      },
-      {
-        "category": "model_config",
-        "currentValue": "on",
-        "description": "Faster responses on supported models",
-        "id": "fast",
-        "name": "Fast mode",
-        "options": [
-          {
-            "name": "On",
-            "value": "on"
-          },
-          {
-            "name": "Off",
-            "value": "off"
           }
         ],
         "type": "select"

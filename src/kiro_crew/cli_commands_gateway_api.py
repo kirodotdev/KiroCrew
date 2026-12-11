@@ -469,6 +469,8 @@ def _artifact(args: argparse.Namespace) -> None:
             # for the cli_commands facade, as in `spawn list`.
             from kiro_crew.loopback_http import deadline_expired
 
+            if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
+                return {"error": f"gateway not running (cannot reach dashboard on port {port})"}
             if not deadline_expired(exc):
                 return {"error": str(exc)}
             busy = f"gateway on port {port} is up but did not answer in time (busy)"
@@ -478,6 +480,19 @@ def _artifact(args: argparse.Namespace) -> None:
                 "error": f"{busy}; the change may have been applied -- "
                 "check `kirocrew artifact list` before re-running"
             }
+
+    def _read_stdin() -> str:
+        # Text-mode stdin decodes in the console code page (cp1252 on Windows):
+        # switch it to strict UTF-8, like --content-file, keeping its newline
+        # handling. A stream that cannot be reconfigured is read as it is.
+        reconfigure = getattr(sys.stdin, "reconfigure", None)
+        try:
+            if reconfigure is not None:
+                reconfigure(encoding="utf-8", errors="strict")
+            return sys.stdin.read()
+        except UnicodeDecodeError:
+            print("Error: could not read stdin: not UTF-8 text", file=sys.stderr)
+            sys.exit(1)
 
     def _read_content(args: argparse.Namespace) -> str:
         if getattr(args, "content_file", None):
@@ -507,7 +522,7 @@ def _artifact(args: argparse.Namespace) -> None:
         if getattr(args, "content", None):
             return args.content
         if not sys.stdin.isatty():
-            return sys.stdin.read()
+            return _read_stdin()
         print(
             "Error: provide --content, --content-file, or pipe content via stdin", file=sys.stderr
         )
@@ -574,37 +589,49 @@ def _artifact(args: argparse.Namespace) -> None:
         if version is not None:
             path = f"/api/artifacts/{seg}/versions/{int(version)}"
         docx_arg = getattr(args, "docx", None)
+        xlsx_arg = getattr(args, "xlsx", None)
+        out_arg = docx_arg if docx_arg is not None else xlsx_arg
+        noun = "Word file" if docx_arg is not None else "spreadsheet file"
         shown = ""
-        if docx_arg is not None:  # an empty name is refused below, never swallowed
-            shown = safe_terminal_line(Path(docx_arg).name) or "an empty name"
+        if out_arg is not None:  # an empty name is refused below, never swallowed
+            shown = safe_terminal_line(Path(out_arg).name) or "an empty name"
             try:
-                target = Path(docx_arg).expanduser()
+                target = Path(out_arg).expanduser()
                 refused = not target.name or is_sensitive_path(str(target.resolve()))
             except (OSError, RuntimeError, ValueError):
                 refused = True
             if refused:
-                print(f"Error: cannot write a Word file to {shown}", file=sys.stderr)
+                print(f"Error: cannot write a {noun} to {shown}", file=sys.stderr)
                 sys.exit(1)
         d = _request("GET", path)
         if d.get("error"):
             print(f"Error: {d['error']}", file=sys.stderr)
             sys.exit(1)
-        if docx_arg is not None:
+        if out_arg is not None:
             kind = str(d.get("kind"))
             if kind not in ("markdown", "text"):
                 print(
                     f"Error: a {safe_terminal_line(kind)} artifact cannot be written as a "
-                    "Word file (markdown or text only)",
+                    f"{noun} (markdown or text only)",
                     file=sys.stderr,
                 )
                 sys.exit(2)
-            from kiro_crew.artifact_docx import DocxTooLarge, write_docx
+            from kiro_crew.artifact_docx import DocxTooLarge, write_docx, write_new_file
+            from kiro_crew.artifact_xlsx import NoTables, XlsxTooLarge
+            from kiro_crew.artifact_xlsx import build as build_xlsx
 
             source = d.get("content")
+            source = source if isinstance(source, str) else ""
             try:
-                write_docx(source if isinstance(source, str) else "", target, kind == "markdown")
-            except DocxTooLarge:
-                print("Error: too large to write as a Word file", file=sys.stderr)
+                if docx_arg is not None:
+                    write_docx(source, target, kind == "markdown")
+                else:
+                    write_new_file(build_xlsx(source), target)
+            except (DocxTooLarge, XlsxTooLarge):
+                print(f"Error: too large to write as a {noun}", file=sys.stderr)
+                sys.exit(1)
+            except NoTables:
+                print("Error: the artifact has no table to write", file=sys.stderr)
                 sys.exit(1)
             except FileExistsError:
                 print(f"Error: {shown} already exists; nothing written", file=sys.stderr)
@@ -691,7 +718,7 @@ def _artifact(args: argparse.Namespace) -> None:
         if getattr(args, "content", None) or getattr(args, "content_file", None):
             body["content"] = _read_content(args)
         elif not sys.stdin.isatty():
-            stdin_data = sys.stdin.read()
+            stdin_data = _read_stdin()
             if stdin_data:
                 body["content"] = stdin_data
         if getattr(args, "name", None):

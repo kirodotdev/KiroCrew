@@ -26,8 +26,21 @@ from __future__ import annotations
 
 import logging
 
-from kiro_crew.computer_use import policy, windows_ffi
-from kiro_crew.computer_use.types import AppRef, ComputerUseError
+from kiro_crew.computer_use import (
+    app_identity,
+    enable_state,
+    policy,
+    windows_ffi,
+    windows_program_identity,
+)
+from kiro_crew.computer_use.app_identity import (
+    ANCHOR_HOST_TITLE,
+    ANCHOR_IMAGE_PATH,
+)
+from kiro_crew.computer_use.types import (
+    AppRef,
+    ComputerUseError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -91,21 +104,68 @@ _ERR_NO_MATCH = (
 #: packaged app at once. Neither is what they asked for, and the permissive half is
 #: silent.
 #:
-#: Lowercase, compared against the image name.
-_WINDOW_HOST_PROCESSES: frozenset[str] = frozenset(
-    {
-        "applicationframehost.exe",  # packaged / UWP apps
-        "runtimebroker.exe",
-    }
-)
+#: Lowercase file names. A file of one of these names is a host only at its system folder
+#: path, and only when this account cannot change it
+#: (:func:`windows_program_identity.is_system_window_host`): a program saved under a
+#: host's file name anywhere else is an ordinary app, named by its file.
+_WINDOW_HOST_PROCESSES: frozenset[str] = windows_program_identity.WINDOW_HOST_PROCESSES
 
 
-def _is_hosted(info: windows_ffi.WindowInfo) -> bool:
-    """Whether this window belongs to an app FRONTED by a host process."""
-    return info.exe_name.lower() in _WINDOW_HOST_PROCESSES
+class _Identities:
+    """Per-enumeration memo of window-host readings and host answers.
+
+    Only a reported path whose file name is a window host's is resolved while listing,
+    because only the host classification needs it here; every other program file is
+    resolved by the allowed-apps check, and only when an entry matched. So a listing with
+    no allowed-apps list, or no host-named window, reads no file. One listing can hold
+    dozens of windows of one host, so each distinct path is resolved and checked once,
+    after the window enumeration has returned. Nothing outlives the listing that built it.
+    """
+
+    def __init__(self) -> None:
+        self._canonical: dict[str, str] = {}
+        self._hosts: dict[str, bool] = {}
+        self._wow64: "bool | None" = None
+        self._wow64_read = False
+
+    def host_canonical(self, reported: str) -> str:
+        """The resolved form of *reported* when it is named like a window host, else ``""``."""
+        if app_identity.program_file_name(reported) not in _WINDOW_HOST_PROCESSES:
+            return ""
+        if reported not in self._canonical:
+            reading = windows_program_identity.read_image_path(reported)
+            self._canonical[reported] = reading.canonical
+        return self._canonical[reported]
+
+    def is_host(self, canonical: str) -> bool:
+        if not canonical:
+            return False
+        if app_identity.program_file_name(canonical) not in _WINDOW_HOST_PROCESSES:
+            return False
+        if not self._wow64_read:
+            self._wow64 = windows_program_identity.is_wow64_gateway()
+            self._wow64_read = True
+        # Under WOW64 the system folder this process sees is not the app's, so no window
+        # is classified as hosted; an unknown answer is treated the same way.
+        if self._wow64 is not False:
+            return False
+        if canonical not in self._hosts:
+            self._hosts[canonical] = windows_program_identity.is_system_window_host(canonical)
+        return self._hosts[canonical]
 
 
-def _display_name(info: windows_ffi.WindowInfo) -> str:
+def _is_hosted(info: windows_ffi.WindowInfo, memo: "_Identities | None" = None) -> bool:
+    """Whether this window belongs to an app FRONTED by the system window host.
+
+    Requires the program file the kernel reports to resolve to itself and to be a host
+    at its system folder path. A window with a host's file name that fails either is an
+    ordinary app.
+    """
+    memo = memo if memo is not None else _Identities()
+    return memo.is_host(memo.host_canonical(info.image_path))
+
+
+def _display_name(info: windows_ffi.WindowInfo, hosted: "bool | None" = None) -> str:
     """The name the operator would recognise for this window's app.
 
     The executable name is preferred over the window title because it is stable
@@ -122,7 +182,8 @@ def _display_name(info: windows_ffi.WindowInfo) -> str:
     Its instability across documents is the accepted cost — a wrong answer here is
     an action in an app the operator excluded.
     """
-    if _is_hosted(info) and info.title.strip():
+    hosted = _is_hosted(info) if hosted is None else hosted
+    if hosted and info.title.strip():
         return info.title
     if info.exe_name:
         # ``chrome.exe`` reads worse than ``chrome`` in a tool result, and the
@@ -131,7 +192,7 @@ def _display_name(info: windows_ffi.WindowInfo) -> str:
     return info.title
 
 
-def _app_ref(info: windows_ffi.WindowInfo) -> AppRef:
+def _app_ref(info: windows_ffi.WindowInfo, memo: "_Identities | None" = None) -> AppRef:
     """Build an :class:`AppRef` for one window.
 
     ``bundle_id`` holds the executable NAME rather than a path or a fabricated
@@ -142,25 +203,38 @@ def _app_ref(info: windows_ffi.WindowInfo) -> AppRef:
     an invented identifier would match nothing a user could guess.
 
     **For a HOSTED window, ``bundle_id`` is the title too.** ``check_app`` matches
-    BOTH ``bundle_id`` and ``name``, so leaving the host's image name in either field
-    keeps the bypass open: an operator's deny rule on the real app would still match
-    nothing, and a rule on the host would still catch every packaged app. Both
-    policy-matched fields therefore carry the only identity such a window has.
+    BOTH ``bundle_id`` and ``name``, so a host's file name left in either field would
+    make an operator's deny rule on the real app match nothing, and a rule on the host
+    would catch every packaged app. Both policy-matched fields therefore carry the only
+    identity such a window has, and the ref is anchored as hosted.
+
+    **Every other window is anchored on its program file.** A file NAME is carried by a
+    program of that name in any folder, so it cannot say which program an allowed-apps
+    entry covers. The ref carries the path the kernel reports (``image_path``; for a
+    window named like a host that resolved, its resolved form), and an allowed-apps entry
+    covers the window only when that file names itself and is installed where this
+    account cannot change it (``WindowsBackend.verify_anchor``, which resolves it).
+    The name fields come from the process's module list, for display, resolution and the
+    deny lists.
     """
-    hosted = _is_hosted(info) and bool(info.title.strip())
+    memo = memo if memo is not None else _Identities()
+    canonical = memo.host_canonical(info.image_path)
+    hosted = memo.is_host(canonical) and bool(info.title.strip())
     return AppRef(
-        name=_display_name(info),
+        name=_display_name(info, hosted),
         pid=info.pid,
         bundle_id=info.title if hosted else info.exe_name,
         window_id=info.root_hwnd,
         window_title=info.title,
+        anchor=ANCHOR_HOST_TITLE if hosted else ANCHOR_IMAGE_PATH,
+        image_path=canonical or info.image_path,
     )
 
 
-def _denied_title(title: str) -> bool:
+def _denied_title(title: str, bot_name: str) -> bool:
     """Whether *title* trips the built-in denylist (Kiro Crew's own window)."""
     probe = AppRef(name="", pid=0, window_title=title)
-    return policy.denied_rule_for(probe) is not None
+    return policy.denied_rule_for(probe, bot_name) is not None
 
 
 def list_apps() -> tuple[AppRef, ...]:
@@ -195,6 +269,10 @@ def list_apps() -> tuple[AppRef, ...]:
     # from an empty desktop — and resolve_app would then name computer_list_apps
     # as the remedy, pointing the model at the call that just lied to it.
     seen: dict[int, AppRef] = {}
+    bot_name = enable_state.dashboard_bot_name()
+    # The window-host readings run here, after the enumeration returned, so the
+    # ``EnumWindows`` callback itself does no file I/O.
+    memo = _Identities()
     for info in windows_ffi.window_list():
         if info.class_name in _SHELL_CLASSES:
             continue
@@ -204,7 +282,7 @@ def list_apps() -> tuple[AppRef, ...]:
         # ``_denied_title`` guard below forbids ("a denied window is never overwritten
         # by an innocuous sibling"). A denylist rule matching this window's title means
         # this window must be refused, and it cannot be refused if it was never listed.
-        if _is_transient(info.class_name) and not _denied_title(info.title):
+        if _is_transient(info.class_name) and not _denied_title(info.title, bot_name):
             continue
         if info.pid <= 0:
             continue
@@ -213,9 +291,9 @@ def list_apps() -> tuple[AppRef, ...]:
         if not info.exe_name and not info.title.strip():
             continue
         existing = seen.get(info.root_hwnd)
-        if existing is not None and _denied_title(existing.window_title):
+        if existing is not None and _denied_title(existing.window_title, bot_name):
             continue
-        seen[info.root_hwnd] = _app_ref(info)
+        seen[info.root_hwnd] = _app_ref(info, memo)
     return tuple(seen.values())
 
 

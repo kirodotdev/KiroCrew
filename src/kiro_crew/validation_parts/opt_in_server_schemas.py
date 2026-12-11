@@ -324,8 +324,22 @@ WORK_LEDGER_RECORD_SCHEMA: ToolSchema = ToolSchema(
         FieldSpec("pick_why", str, max_len=WORK_ASK_OUTCOME_CHARS),
         # ``retire``: only a conductor's reasons; ``crew_unreachable`` is the hub's.
         FieldSpec("reason", str, allowed=frozenset(WORK_CONDUCTOR_RETIRE_REASONS)),
+        # When the patrol rechecks a ``pending`` verdict. The pairing is checked below;
+        # whether it parses, is in the future and within a day is the store's check.
+        FieldSpec("pending_wake_at", str, max_len=40),
     ],
+    custom_validator=lambda cleaned: _validate_work_record(cleaned),
 )
+
+
+def _validate_work_record(cleaned: dict[str, Any]) -> None:
+    """``pending_wake_at`` asks for a recheck, so it rides only on a ``pending`` verdict."""
+    if cleaned.get("pending_wake_at") is not None and (
+        cleaned.get("action") != "verdict" or cleaned.get("verdict") != "pending"
+    ):
+        raise ValidationError(
+            "pending_wake_at", "is allowed only with action verdict and verdict pending"
+        )
 
 
 def _validate_work_report(cleaned: dict[str, Any]) -> None:
@@ -792,5 +806,30 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
     "save_notes": ToolSchema(
         tool_name="save_notes",
         fields=[FieldSpec("text", str, required=True, max_len=_goals.NOTES_MAX_CHARS)],
+    ),
+    "memory_list": ToolSchema(
+        tool_name="memory_list",
+        fields=[
+            # ``change_card_memory.MEMORY_KINDS``, spelled out: importing it here
+            # would load it before every server's tool list.
+            FieldSpec(
+                "kind",
+                str,
+                required=True,
+                max_len=9,
+                allowed=frozenset({"fact", "episode", "directive"}),
+            ),
+            FieldSpec("query", str, max_len=200),
+            FieldSpec("sort", str, max_len=16),
+            FieldSpec("offset", int),
+            FieldSpec("limit", int),
+        ],
+    ),
+    "propose_memory_changes": ToolSchema(
+        tool_name="propose_memory_changes",
+        fields=[
+            FieldSpec("changes", list, required=True),
+            FieldSpec("reason", str, max_len=500),
+        ],
     ),
 }

@@ -1,6 +1,6 @@
 ---
 title: The dashboard agent may offer a close-session chip, confirmed by a second click, when its work is done
-status: accepted
+status: superseded
 author: rnoack1, with kirocrew
 created: 2026-11-14
 last-audited: 2026-11-14
@@ -9,12 +9,12 @@ doc-pr: null
 implementation-prs: [6823]
 tracking-issues: []
 supersedes: []
-superseded-by: []
+superseded-by: [../decisions/2026-12-04-the-dashboard-offers-no-agent-close-session-chip.md]
 ---
 
 # RFC: The dashboard agent may offer a close-session chip, confirmed by a second click, when its work is done
 
-Status: accepted on 2026-11-22 by maintainer bolichen97, in a [signed review of #37053](https://github.com/kirodotdev/KiroCrew/pull/37053#pullrequestreview-6014925649). Nothing is built on main yet. Code references were read on main at `f9ebf3a1e2`. This document changes no code. [#6823](https://github.com/kirodotdev/KiroCrew/pull/6823) changes what the default dashboard agent says at the end of its work, and the First Principles lane reads that decision from the base branch.
+Status: superseded. On 2026-12-04 the repository owner, maintainer iamwhatever, removed the chip ([#47419](https://github.com/kirodotdev/KiroCrew/issues/47419), recorded in [the decision entry](../decisions/2026-12-04-the-dashboard-offers-no-agent-close-session-chip.md)): it duplicates the sidebar ✕ and Cmd/Ctrl+W, sits red right above the send button, and closes with no dialog or undo. The dashboard rule and the chip are no longer on main; the note chip keeps the shared tag grammar. Before that: accepted on 2026-11-22 by maintainer bolichen97, in a [signed review of #37053](https://github.com/kirodotdev/KiroCrew/pull/37053#pullrequestreview-6014925649). The one phase, [#6823](https://github.com/kirodotdev/KiroCrew/pull/6823), merged on 2026-12-01, so the dashboard rule (`_DIFF_RULE_DASHBOARD` in `src/kiro_crew/context_assembly/output_contract.py`) and the chip (`website/src/components/FollowUpBar.tsx`, `website/src/app-sdk/protocol/optionActionTag.ts`) are on main. *Current state on main* below records main before that merge. Code references were read on main at `f9ebf3a1e2`. This document changes no code.
 
 ## Summary
 

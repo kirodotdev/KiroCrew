@@ -92,6 +92,13 @@ export function SourceGroup({
   // does not flicker between 1 page and its real page count.
   const total = data?.total ?? count
   const totalPages = Math.ceil(total / GROUP_PAGE_SIZE)
+  // The page being read can empty under the pager (a delete, an archive, a
+  // folder losing files). The pager hides at one page, so step back to the
+  // last page that still has items rather than strand an empty list.
+  useEffect(() => {
+    if (!data || page <= 1 || data.items.length > 0) return
+    setPage(Math.max(1, Math.ceil(data.total / GROUP_PAGE_SIZE)))
+  }, [data, page])
   const pager = usePagerFocus()
 
   // Publish what is on screen, and retract it when this group stops rendering

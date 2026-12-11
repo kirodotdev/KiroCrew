@@ -2,14 +2,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   DEFAULT_PANEL_TOGGLE_BINDINGS,
+  isTerminalClearEvent,
   loadPanelToggleOverrides,
   matchPanelToggleEvent,
   PANEL_TOGGLE_IDS,
   PANEL_TOGGLES_SKIPPING_SHELL,
   PANEL_TOGGLE_SHORTCUTS_EVENT,
   PANEL_TOGGLE_SHORTCUTS_KEY,
+  requestStopTurn,
   resolvePanelToggleBinding,
+  STOP_TURN_EVENT,
   setPanelToggleBinding,
+  TERMINAL_FOCUS_PANEL_TOGGLE_IDS,
+  TERMINAL_PANEL_TOGGLE_IDS,
 } from './panelToggleShortcuts'
 
 afterEach(() => {
@@ -96,7 +101,19 @@ describe('defaults', () => {
   })
 
   it('covers exactly the known panel command ids', () => {
-    expect([...PANEL_TOGGLE_IDS].sort()).toEqual(['left-sidebar', 'session-panel', 'side-panel', 'side-terminal', 'terminal', 'terminal-close', 'terminal-new', 'terminal-next', 'terminal-prev'])
+    expect([...PANEL_TOGGLE_IDS].sort()).toEqual(['left-sidebar', 'recent-day', 'recent-off', 'recent-week', 'session-panel', 'side-panel', 'side-terminal', 'stop-turn', 'terminal', 'terminal-clear', 'terminal-close', 'terminal-new', 'terminal-next', 'terminal-prev'])
+  })
+
+  /* Clear terminal is answered by the focused terminal's own handler, never at
+     the workbench, so it must not join the skip-shell set (whose capture
+     listener would claim it with no action behind it) and must sort last, where
+     a chord it shares cannot shadow another id in the first-match walk. */
+  it('ships Clear terminal unbound, terminal-scoped, last, and outside the skip-shell set', () => {
+    expect(DEFAULT_PANEL_TOGGLE_BINDINGS['terminal-clear']).toBeNull()
+    expect(TERMINAL_FOCUS_PANEL_TOGGLE_IDS.has('terminal-clear')).toBe(true)
+    expect(TERMINAL_PANEL_TOGGLE_IDS.has('terminal-clear')).toBe(true)
+    expect(PANEL_TOGGLES_SKIPPING_SHELL.has('terminal-clear')).toBe(false)
+    expect(PANEL_TOGGLE_IDS[PANEL_TOGGLE_IDS.length - 1]).toBe('terminal-clear')
   })
 
   /* Mirrors VS Code's `terminal.integrated.commandsToSkipShell`: only the commands
@@ -111,6 +128,70 @@ describe('defaults', () => {
     for (const id of PANEL_TOGGLE_IDS) {
       if (!id.endsWith('terminal') && !id.startsWith('terminal')) expect(PANEL_TOGGLES_SKIPPING_SHELL.has(id)).toBe(false)
     }
+  })
+})
+
+/* The Stop button is the one default way to stop a reply
+   (docs/decisions/2026-12-08-a-person-may-bind-a-stop-key-in-settings-shortcuts.md),
+   so the stop key ships with no chord, and a recorded one needs a modifier:
+   a bare Escape is the side panel's and the pickers'. */
+describe('stop-turn', () => {
+  it('ships unbound and outside the terminal sets', () => {
+    expect(DEFAULT_PANEL_TOGGLE_BINDINGS['stop-turn']).toBeNull()
+    expect(TERMINAL_PANEL_TOGGLE_IDS.has('stop-turn')).toBe(false)
+    expect(PANEL_TOGGLES_SKIPPING_SHELL.has('stop-turn')).toBe(false)
+    expect(matchPanelToggleEvent(ke({ key: 'Escape', code: 'Escape' }), {}, true)).toBeNull()
+  })
+
+  it('refuses a bare Escape and keeps a chord with a modifier', () => {
+    expect(setPanelToggleBinding('stop-turn', { key: 'Escape' })).toBe(false)
+    expect(loadPanelToggleOverrides()['stop-turn']).toBeUndefined()
+    expect(setPanelToggleBinding('stop-turn', { key: '.', mod: true, shift: true })).toBe(true)
+    const overrides = loadPanelToggleOverrides()
+    expect(matchPanelToggleEvent(ke({ key: '>', code: 'Period', metaKey: true, shiftKey: true }), overrides, true)).toBe('stop-turn')
+  })
+
+  it('reports a request as claimed only when a listener takes it', () => {
+    expect(requestStopTurn(false)).toBe(false)
+    const seen: boolean[] = []
+    const take = (e: Event) => { seen.push((e as CustomEvent<{ repeat: boolean }>).detail.repeat); e.preventDefault() }
+    window.addEventListener(STOP_TURN_EVENT, take)
+    try {
+      expect(requestStopTurn(true)).toBe(true)
+    } finally {
+      window.removeEventListener(STOP_TURN_EVENT, take)
+    }
+    expect(seen).toEqual([true])
+  })
+})
+
+describe('isTerminalClearEvent', () => {
+  it('never matches while unbound', () => {
+    expect(isTerminalClearEvent(ke({ key: 'k', code: 'KeyK', metaKey: true }), {}, true)).toBe(false)
+  })
+
+  it('matches the bound chord with the platform primary modifier', () => {
+    const overrides = { 'terminal-clear': { key: 'k', mod: true } }
+    expect(isTerminalClearEvent(ke({ key: 'k', code: 'KeyK', metaKey: true }), overrides, true)).toBe(true)
+    expect(isTerminalClearEvent(ke({ key: 'k', code: 'KeyK', ctrlKey: true }), overrides, false)).toBe(true)
+    expect(isTerminalClearEvent(ke({ key: 'k', code: 'KeyK', ctrlKey: true }), overrides, true)).toBe(false)
+  })
+
+  /* Inside a terminal the other ids either yield to the shell or were taken by
+     the capture-phase listener, so the clear chord must win regardless of list
+     order — first-match would hand a shared Cmd+B to the session panel. */
+  it('matches even when an earlier id shares the chord', () => {
+    const overrides = { 'terminal-clear': { key: 'b', mod: true } }
+    const e = ke({ key: 'b', code: 'KeyB', metaKey: true })
+    expect(matchPanelToggleEvent(e, overrides, true)).toBe('session-panel')
+    expect(isTerminalClearEvent(e, overrides, true)).toBe(true)
+  })
+
+  it('reads the stored overrides live by default', () => {
+    const e = ke({ key: 'p', code: 'KeyP', metaKey: true, shiftKey: true })
+    expect(isTerminalClearEvent(e, undefined, true)).toBe(false)
+    localStorage.setItem(PANEL_TOGGLE_SHORTCUTS_KEY, JSON.stringify({ 'terminal-clear': { key: 'p', mod: true, shift: true } }))
+    expect(isTerminalClearEvent(e, undefined, true)).toBe(true)
   })
 })
 

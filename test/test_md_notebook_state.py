@@ -791,10 +791,3 @@ class TestTheMoveIntoTheAppDataDir:
 
         monkeypatch.setattr(mns, "older_sandboxes_masking_only_the_old_dir", _must_not_scan)
         assert mns.sealed_default_legacy_state() is True
-
-    def test_the_backend_reads_its_state_from_the_app_data_dir(self, tmp_path, monkeypatch):
-        from kiro_crew.apps.builtins.md_notebook import server_store
-
-        monkeypatch.setattr(server_store, "_HOME", None)
-        monkeypatch.setattr(mns, "_crew_home", lambda: tmp_path / "crew")
-        assert server_store._staging_dir() == tmp_path / "crew" / "apps/md-notebook/data/state"

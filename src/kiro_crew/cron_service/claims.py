@@ -67,6 +67,10 @@ class _RunClaim:
     started_monotonic: float | None = None
     #: Jitter seconds the run slept before executing; the reaper's allowance.
     jitter: float | None = None
+    #: Epoch time the run's jitter wait ends, while it is in that wait; None before
+    #: the wait and from the moment it ends. A run that holds this has executed
+    #: nothing yet, so a reader shows it as waiting, not running.
+    waiting_until: float | None = None
     #: The job object this run executes and mutates, stamped with ``started_monotonic``.
     #: Every store reload replaces the registry's job objects, and the runtime-only
     #: markers the run set (``run_never_started``, ``fire_time_denied``) stay on this
@@ -93,6 +97,10 @@ class _RunClaim:
     #: the reaper killed this run and writes its terminal row, so the run's
     #: finalizer writes none. Same lifetime as ``cancelled``.
     reaped: bool = False
+    #: Set as the run's ``finally`` begins. ``stop()`` cancels a run, and cancels
+    #: it again when a bound cuts the stop, only while this is unset: a cancel
+    #: landing in the finally would end its settle before its row and its merge.
+    settling: bool = False
     #: Set by ``_execute`` when it resets this run's outcome fields. Until then
     #: the job still holds the previous run's ``last_status`` / ``last_error``,
     #: so a run stopped before this point has no outcome of its own.

@@ -34,6 +34,11 @@ export interface ArtifactPublication {
    *  unrecognised value.
    *  Optional so an older gateway that omits it reads as "". */
   notice_code?: string
+  /** When the destination deletes the copy (ISO 8601, UTC), or empty for no known
+   *  expiry. Optional so an older gateway that omits it reads as no expiry. */
+  expires_at?: string
+  /** Whether `expires_at` has passed, decided by the gateway's clock at read time. */
+  expired?: boolean
 }
 
 /** A publishing provider's self-described capabilities for a given artifact kind,
@@ -162,8 +167,14 @@ export interface Artifact {
   /** The shown `content` had text masked (credentials, suspicious URLs), so it is
    *  not the stored content; saving it back would write the placeholders. */
   content_redacted?: boolean
-  /** Original source path for file-backed artifacts (live pointer). */
+  /** The same for `name`: a rename sends the whole name back. */
+  name_redacted?: boolean
+  /** The same for `tags`: a tag change sends the whole list back. */
+  tags_redacted?: boolean
+  /** Original source path; a live pointer unless source_copy_only is true. */
   source_path?: string
+  /** The store owns a copy; source_path is retained only for provenance and deduplication. */
+  source_copy_only?: boolean
   /** True when the live state differs from the latest numbered snapshot.
    * Computed at GET time — accounts for both silent saves and external
    * file edits to source_path. Drives the "Snapshot Live" button. */
@@ -305,6 +316,9 @@ export interface ArtifactComment {
   anchor_orphaned?: boolean
   created_at: string
   updated_at: string
+  /** True when an app wrote the comment through the Crew API: the app's text,
+   * not the user's. Labelled as from an app and never sent to a chat. */
+  from_app?: boolean
 }
 
 // ── WebApp Artifact types (kind="webapp") ────────────────────────────────────

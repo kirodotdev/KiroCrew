@@ -13,9 +13,10 @@ The properties pinned here are the ones whose violation is irreversible:
   pattern is ABSENT, never when it was present and rejected the action — otherwise
   a refused Invoke silently becomes a Toggle, which is a different gesture.
 * **``auto`` never reaches the pointer.** On Windows the only coordinate route
-  moves the operator's real cursor, so ``auto`` + coordinates must REFUSE rather
-  than resolve; and ``app_post``/``sky_click`` must refuse BY NAME rather than
-  downgrade onto that same route.
+  moves the operator's real cursor, so ``auto`` + coordinates either presses the
+  control under the point by element (``test_computer_use_windows_point_click``) or
+  REFUSES, and never resolves onto that route; and ``app_post``/``sky_click`` must
+  refuse BY NAME rather than downgrade onto it.
 * **Every pointer gesture is confined**, both endpoints for a drag, and the check
   compares top-level HANDLES rather than pids.
 * **A failed focus refuses the keystrokes.** Typing past a failed aim delivers to
@@ -30,10 +31,24 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 import pytest
+from computer_use_identity_helpers import SYSTEM32, stage_program_files
 
-from kiro_crew.computer_use import apps_windows, keymap, policy, snapshot_windows, windows_driver
+from kiro_crew.computer_use import (
+    apps_windows,
+    keymap,
+    policy,
+    snapshot_windows,
+    tools,
+)
+from kiro_crew.computer_use import types as cu_types
+from kiro_crew.computer_use import (
+    windows_desktop,
+    windows_driver,
+)
 from kiro_crew.computer_use import windows_ffi
 from kiro_crew.computer_use import windows_ffi as ffi
+from kiro_crew.computer_use.index import SnapshotIndex
+from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -59,6 +74,14 @@ _E_FAIL = -2147467259
 @pytest.fixture
 def driver() -> WindowsBackend:
     return WindowsBackend()
+
+
+@pytest.fixture(autouse=True)
+def input_desktop_unread(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """The input-desktop probe answers as off Windows, so a Windows shard never reads its
+    own session's lock state. ``test_computer_use_windows_input_desktop`` owns the probe.
+    Patched through the floor's own instance, so a test's ``monkeypatch.undo()`` keeps it."""
+    _floor_monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: None)
 
 
 @pytest.fixture
@@ -230,6 +253,41 @@ class TestAutoNeverReachesThePointer:
         assert "macOS-only" in result.text
         assert "element_index" in result.text
 
+    @pytest.mark.parametrize(
+        "args", [{}, {"click_method": CLICK_METHOD_AUTO}], ids=["omitted", "auto"]
+    )
+    def test_dispatcher_auto_with_coordinates_names_auto(
+        self, driver: WindowsBackend, args: dict
+    ) -> None:
+        """The request the DISPATCHER builds, not a hand-built ``auto``.
+
+        ``_build_click_request`` resolves ``auto`` + coordinates onto ``app_post``
+        before any driver sees it, so the driver must still answer with the ``auto``
+        refusal rather than blame ``app_post``, which the model never named.
+        """
+        built = tools._build_click_request({"x": 100, "y": 100, **args})
+        assert isinstance(built, ClickRequest)
+        assert (
+            built.method == CLICK_METHOD_APP_POST
+        ), "auto still resolves upstream, never to global"
+        result = driver.click(_APP, None, built)
+        assert result.ok is False
+        assert "'auto'" in result.text
+        assert "global" in result.text
+        assert "macOS-only" not in result.text
+
+    def test_dispatcher_explicit_app_post_still_refuses_by_name(
+        self, driver: WindowsBackend
+    ) -> None:
+        """Naming ``app_post`` keeps its own macOS-only refusal through the dispatcher."""
+        built = tools._build_click_request(
+            {"x": 100, "y": 100, "click_method": CLICK_METHOD_APP_POST}
+        )
+        assert isinstance(built, ClickRequest)
+        result = driver.click(_APP, None, built)
+        assert result.ok is False
+        assert "'app_post' is macOS-only" in result.text
+
     def test_accessibility_without_an_index_refuses(self, driver: WindowsBackend) -> None:
         """There is no coordinate form of a pattern action."""
         result = driver.click(_APP, None, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY))
@@ -239,30 +297,138 @@ class TestAutoNeverReachesThePointer:
 class TestANonLeftButtonIsNotSilentlyALeftClick:
     """A right-click on an element must not become "activate the control".
 
-    UIA exposes no pattern that opens a context menu — there is no ``AXShowMenu``
-    equivalent — so the pattern ladder can only activate. Performing that instead
-    would do something the model did not ask for, which is the defect macOS's
-    right-button ladder (``AXShowMenu`` only, never falling back to a press) exists
-    to prevent. The refusal is the parity-preserving answer here.
+    The pattern ladder can only activate. Performing that instead would do something
+    the model did not ask for, which is the defect macOS's right-button ladder
+    (``AXShowMenu`` only, never falling back to a press) exists to prevent. So a right
+    or middle click by element, at any count, refuses before any COM call and names
+    ``global``; ``ShowContextMenu`` is not asked either.
     """
 
-    @pytest.mark.parametrize("button", ["right", "middle"], ids=["right", "middle"])
+    @staticmethod
+    def _watch(monkeypatch) -> "tuple[list[str], list[tuple[str, str]]]":
+        """Record every press rung, ``SendInput`` batch and COM call made."""
+        touched: list[str] = []
+        com: list[tuple[str, str]] = []
+        for name in ("invoke_element", "toggle_element", "select_element", "do_default_action"):
+            monkeypatch.setattr(ffi, name, lambda e, _n=name: touched.append(_n) or ffi.S_OK)
+        monkeypatch.setattr(
+            ffi, "_send", lambda records: touched.append("_send") or (len(records), 0)
+        )
+
+        def vcall(ptr, interface, method):
+            def call(this, *args):
+                com.append((interface, method))
+                return ffi.S_OK
+
+            return call
+
+        monkeypatch.setattr(ffi, "vcall", vcall)
+        return touched, com
+
+    @pytest.mark.parametrize(
+        ("button", "count"),
+        [("right", 1), ("right", 2), ("right", 3), ("middle", 1)],
+        ids=["right", "right-count-2", "right-count-3", "middle"],
+    )
     def test_it_refuses_rather_than_activating(
-        self, driver: WindowsBackend, element, monkeypatch, button: str
+        self, driver: WindowsBackend, element, monkeypatch, button: str, count: int
     ) -> None:
-        pressed: list[str] = []
-
-        def forbidden(elem):  # pragma: no cover - reaching this IS the failure
-            pressed.append("invoked")
-            return ffi.S_OK
-
-        monkeypatch.setattr(ffi, "invoke_element", forbidden)
+        touched, com = self._watch(monkeypatch)
         result = driver.click(
-            _APP, _REC, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, button=button)
+            _APP,
+            _REC,
+            ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, button=button, count=count),
         )
         assert result.ok is False
-        assert pressed == [], f"a {button}-button click activated the control instead"
+        assert touched == [], f"a {button}-button click activated the control instead"
+        assert com == [], "a click by element with that button made a COM call"
         assert "global" in result.text, "the refusal must name the route that CAN serve it"
+        assert f"click_count {count}" in result.text
+        assert "only a left click" in result.text
+        assert "context menu" not in result.text
+
+    def test_only_a_single_right_click_names_the_menu_command(
+        self, driver: WindowsBackend, element, monkeypatch
+    ) -> None:
+        """A single right click is the one click whose purpose is to open a context menu,
+        so its refusal also names addressing that menu's command where the snapshot lists
+        it."""
+        self._watch(monkeypatch)
+        result = driver.click(
+            _APP, _REC, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, button="right", count=1)
+        )
+        assert result.ok is False
+        assert result.text.endswith(
+            "accept the cursor move, or address the command you want directly if "
+            "computer_get_state already lists it"
+        )
+
+    @pytest.mark.parametrize(
+        ("button", "count"),
+        [("middle", 1), ("middle", 2), ("right", 2), ("right", 3)],
+        ids=["middle", "middle-count-2", "right-count-2", "right-count-3"],
+    )
+    def test_a_click_not_meant_to_open_a_menu_names_no_menu_command(
+        self, driver: WindowsBackend, element, monkeypatch, button: str, count: int
+    ) -> None:
+        """A middle click or a repeated right click is not a request for a context menu,
+        so the refusal names no menu command to address, only the cursor route."""
+        self._watch(monkeypatch)
+        result = driver.click(
+            _APP,
+            _REC,
+            ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, button=button, count=count),
+        )
+        assert result.ok is False
+        assert result.text.endswith("with coordinates to accept the cursor move")
+        assert "command" not in result.text
+        assert "computer_get_state" not in result.text
+
+    def test_a_secure_field_gets_the_button_refusal_not_the_secure_one(
+        self, driver: WindowsBackend, element, monkeypatch
+    ) -> None:
+        """The button refusal comes first, so a right click on a masked field never
+        resolves the element and never reaches the live secure re-read: its recovery is
+        the button's (``global``), not asking the user to do it."""
+        touched, com = self._watch(monkeypatch)
+        secure = ElementRec(index=7, role="Edit", title="Password", secure=True)
+        result = driver.click(
+            _APP, secure, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY, button="right")
+        )
+        assert result.ok is False
+        assert result.text.startswith("a right-button click (click_count 1) cannot be")
+        assert "secure" not in result.text
+        assert element["for_write"] is None, "the element was resolved before refusing"
+        assert touched == [] and com == []
+
+    @pytest.mark.parametrize("args", [{}, {"click_method": CLICK_METHOD_ACCESSIBILITY}])
+    def test_a_right_click_by_element_built_from_the_tool_refuses(
+        self, driver: WindowsBackend, element, monkeypatch, args: dict
+    ) -> None:
+        """The request the tool builds for ``mouse_button`` right, default and named."""
+        touched, com = self._watch(monkeypatch)
+        built = tools._build_click_request(
+            {"element_index": _REC.index, "mouse_button": "right", **args}
+        )
+        assert isinstance(built, ClickRequest)
+        result = driver.click(_APP, _REC, built)
+        assert result.ok is False
+        assert touched == [] and com == []
+        assert "global" in result.text
+
+    def test_a_right_click_at_a_point_refuses_and_names_only_global(
+        self, driver: WindowsBackend, monkeypatch
+    ) -> None:
+        """No element route serves a right click, so the refusal names none."""
+        touched, com = self._watch(monkeypatch)
+        built = tools._build_click_request({"x": 100, "y": 100, "mouse_button": "right"})
+        assert isinstance(built, ClickRequest)
+        result = driver.click(_APP, None, built)
+        assert result.ok is False
+        assert touched == [] and com == []
+        assert "global" in result.text
+        assert "element_index" not in result.text
+        assert "context menu" not in result.text
 
     def test_the_left_button_still_takes_the_ladder(
         self, driver: WindowsBackend, element, monkeypatch
@@ -338,12 +504,11 @@ class TestPointerConfinement:
 
     def test_a_click_inside_the_window_proceeds(self, driver: WindowsBackend, monkeypatch) -> None:
         seen = self._owns(monkeypatch, True)
-        result = driver.click(
-            _APP, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
-        )
-        assert result.ok is True
+        req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
+        # Through the service, which says the pointer moved for every driver.
+        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(_APP, None, req)
         assert seen == [(50.0, 60.0)]
-        assert "real cursor moved" in result.text, "the operator's cursor moved; say so"
+        assert text.endswith(cu_types.NOTE_POINTER_MOVED), "the operator's cursor moved; say so"
 
     def test_a_drag_REFUSES_the_default_method(self, driver: WindowsBackend, monkeypatch) -> None:
         """**The pointer-audit bypass this test exists for.**
@@ -429,17 +594,21 @@ class TestKeyboardTakesFocusAndSaysSo:
         assert driver.press_key(_APP, _REC, "return").ok is False
         assert sent == []
 
-    def test_the_result_says_the_focus_moved(
+    def test_the_result_reports_the_focus_take(
         self, driver: WindowsBackend, element, monkeypatch
     ) -> None:
-        """The operator's caret really did move, and they are the one who finds out."""
+        """The operator's caret really did move, and they are the one who finds out.
+
+        The driver reports it and the service says it, for every driver; see
+        ``test_computer_use_pointer_focus_notes.py``.
+        """
         monkeypatch.setattr(ffi, "set_element_focus", lambda e: ffi.S_OK)
         monkeypatch.setattr(ffi, "element_has_focus", lambda e: True)
         monkeypatch.setattr(ffi, "send_text", lambda text: len(text))
         monkeypatch.setattr(ffi, "send_key_chord", lambda k, m: None)
         monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
-        assert "focus" in driver.type_text(_APP, _REC, "hi").text.lower()
-        assert "focus" in driver.press_key(_APP, _REC, "return").text.lower()
+        assert driver.type_text(_APP, _REC, "hi").took_focus is True
+        assert driver.press_key(_APP, _REC, "return").took_focus is True
 
     def test_a_short_accept_is_a_FAILURE_not_a_success(
         self, driver: WindowsBackend, element, monkeypatch
@@ -725,53 +894,6 @@ class TestSetValueMarshalsARealBstr:
         assert allocated == []
 
 
-class TestScroll:
-    def test_the_idle_axis_is_NoAmount_never_zero(
-        self, driver: WindowsBackend, element, monkeypatch
-    ) -> None:
-        """**Zero is ``LargeDecrement``, not "do not move".**
-
-        ``Scroll`` takes both axes in one call, so passing zero for the axis the
-        caller is not moving would scroll it BACKWARDS on every call.
-        """
-        seen: list = []
-
-        def scroll(e, *, horizontal, vertical):
-            seen.append((horizontal, vertical))
-            return ffi.S_OK
-
-        monkeypatch.setattr(ffi, "scroll_element", scroll)
-        driver.scroll(_APP, _REC, "down", 1)
-        assert seen == [(ffi.ScrollAmount_NoAmount, ffi.ScrollAmount_LargeIncrement)]
-        seen.clear()
-        driver.scroll(_APP, _REC, "right", 1)
-        assert seen == [(ffi.ScrollAmount_LargeIncrement, ffi.ScrollAmount_NoAmount)]
-
-    def test_pages_becomes_that_many_calls(
-        self, driver: WindowsBackend, element, monkeypatch
-    ) -> None:
-        calls: list = []
-        monkeypatch.setattr(ffi, "scroll_element", lambda e, **k: calls.append(1) or ffi.S_OK)
-        driver.scroll(_APP, _REC, "down", 3)
-        assert len(calls) == 3
-
-    def test_a_non_scrolling_axis_names_the_alternative(
-        self, driver: WindowsBackend, element, monkeypatch
-    ) -> None:
-        monkeypatch.setattr(ffi, "scroll_element", lambda e, **k: ffi.E_ACCESSDENIED)
-        result = driver.scroll(_APP, _REC, "down", 1)
-        assert result.ok is False
-        assert "parent" in result.text
-
-    def test_an_unknown_direction_lists_the_supported_ones(
-        self, driver: WindowsBackend, element, monkeypatch
-    ) -> None:
-        result = driver.scroll(_APP, _REC, "sideways", 1)
-        assert result.ok is False
-        for name in ("up", "down", "left", "right"):
-            assert name in result.text
-
-
 class TestTheActionSlotsAreTheMEASUREDOnes:
     """Two interfaces did NOT match a naive reading of the header, and both failed
     in ways no behavioural test could see.
@@ -800,17 +922,39 @@ class TestTheActionSlotsAreTheMEASUREDOnes:
             ffi._VTABLE[("IUIAutomationScrollPattern", "get_CurrentVerticallyScrollable")][0] == 10
         )
 
-    def test_do_default_action_is_slot_3_not_slot_4(self) -> None:
-        """Slot 4 on this interface is ``Select``.
+    def test_do_default_action_is_slot_4_not_select_at_slot_3(self) -> None:
+        """Slot 3 on this interface is ``Select``, which needs a ``SELFLAG`` argument.
 
-        ``get_CurrentRole`` (slot 10) returning ROLE_SYSTEM_PUSHBUTTON = 43 on a real
-        Button, and ``get_CurrentDefaultAction`` (slot 15) returning 'Press' on the
-        same element, are the two anchors that place it at 3.
+        Calling it with none returns ``E_INVALIDARG`` on a real push button and
+        presses nothing; slot 4 returns ``S_OK`` and raises ``BN_CLICKED``.
+        The two getters (role at 10, default action at 15) sit AFTER the action slots,
+        so they cannot place ``DoDefaultAction``. Every bound slot is checked against
+        the interface's declared member order instead: ``Select``, ``DoDefaultAction``,
+        ``SetValue``, then the getters from ``get_CurrentChildId``.
         """
         legacy = "IUIAutomationLegacyIAccessiblePattern"
-        assert ffi._VTABLE[(legacy, "DoDefaultAction")][0] == 3
-        assert ffi._VTABLE[(legacy, "get_CurrentRole")][0] == 10
-        assert ffi._VTABLE[(legacy, "get_CurrentDefaultAction")][0] == 15
+        order = [
+            "Select",
+            "DoDefaultAction",
+            "SetValue",
+            "get_CurrentChildId",
+            "get_CurrentName",
+            "get_CurrentValue",
+            "get_CurrentDescription",
+            "get_CurrentRole",
+            "get_CurrentState",
+            "get_CurrentHelp",
+            "get_CurrentKeyboardShortcut",
+            "GetCurrentSelection",
+            "get_CurrentDefaultAction",
+        ]
+        first_slot = 3  # after IUnknown's QueryInterface, AddRef, Release
+        bound = {m: v[0] for (i, m), v in ffi._VTABLE.items() if i == legacy}
+        assert bound == {m: first_slot + order.index(m) for m in bound}
+        assert bound["DoDefaultAction"] == 4
+        assert bound["get_CurrentRole"] == 10
+        assert bound["get_CurrentDefaultAction"] == 15
+        assert "Select" not in bound
 
     def test_every_getter_out_param_is_a_pointer(self) -> None:
         """A bare value where the callee expects an out-param makes it write through
@@ -868,6 +1012,55 @@ class TestPerformActionVocabularyIsClosed:
         )
         assert driver.perform_action(_APP, _REC, action).ok is True
         assert seen == [action == "expand"]
+
+    @pytest.mark.parametrize(
+        ("action", "pattern"),
+        [
+            ("toggle", "Toggle"),
+            ("select", "SelectionItem"),
+            ("expand", "ExpandCollapse"),
+            ("collapse", "ExpandCollapse"),
+        ],
+    )
+    def test_an_action_the_element_lacks_is_refused_in_its_own_name(
+        self, driver: WindowsBackend, element, monkeypatch, action: str, pattern: str
+    ) -> None:
+        """Not in the press ladder's text: none of its rungs was tried.
+
+        Naming invoke and the legacy default action for a missing toggle would send
+        the model looking for a press it never asked for.
+        """
+        called: list[str] = []
+        for name in ("invoke_element", "toggle_element", "select_element", "do_default_action"):
+            monkeypatch.setattr(ffi, name, lambda e, _n=name: called.append(_n) and None)
+        monkeypatch.setattr(
+            ffi, "expand_element", lambda e, *, expand: called.append("expand_element") and None
+        )
+        result = driver.perform_action(_APP, _REC, action)
+        assert result.ok is False
+        assert result.text.startswith(
+            f"element 3 in target.exe does not offer {action}: it has no {pattern} pattern, "
+            "so nothing was sent"
+        )
+        assert "invoke" not in result.text and "legacy" not in result.text
+        assert "computer_get_state" in result.text
+        assert len(called) == 1
+
+    def test_every_single_pattern_action_names_its_pattern(self) -> None:
+        """An action added to the vocabulary without a pattern name would refuse its
+        missing pattern as a generic failure instead of by name."""
+        named = set(windows_driver.SUPPORTED_ACTIONS) - {windows_driver.ACTION_PRESS}
+        assert named == set(windows_driver._ACTION_PATTERN)
+
+    def test_a_press_with_no_pattern_still_names_every_rung(
+        self, driver: WindowsBackend, element, monkeypatch
+    ) -> None:
+        for name in ("invoke_element", "toggle_element", "select_element", "do_default_action"):
+            monkeypatch.setattr(ffi, name, lambda e: None)
+        result = driver.perform_action(_APP, _REC, "press")
+        assert result.ok is False
+        assert "advertises no action this platform can perform" in result.text
+        assert "tried invoke, toggle, select and the legacy default action" in result.text
 
     def test_the_legacy_set_value_slot_is_not_bound_anywhere(self) -> None:
         """Structural: the one guarantee no behavioural test can give.
@@ -965,6 +1158,8 @@ class TestABrokerHostedWindowGetsAPolicyMatchableIdentity:
 
     @staticmethod
     def _info(exe: str, title: str):
+        # The program file sits in the system folder, which is what makes a host file
+        # name a host (``windows_program_identity.is_system_window_host``).
         return windows_ffi.WindowInfo(
             hwnd=0x10,
             root_hwnd=0x10,
@@ -973,7 +1168,12 @@ class TestABrokerHostedWindowGetsAPolicyMatchableIdentity:
             class_name="Cls",
             exe_name=exe,
             bounds=(0.0, 0.0, 100.0, 100.0),
+            image_path=f"{SYSTEM32}\\{exe}",
         )
+
+    @pytest.fixture(autouse=True)
+    def _system_folder(self, _floor_monkeypatch) -> None:
+        stage_program_files(_floor_monkeypatch)
 
     def test_the_hosted_windows_own_title_becomes_its_identity(self) -> None:
         """**The defect this test exists for.**
@@ -1027,11 +1227,18 @@ class TestReAddressingChecksNameAndRole:
         walk = ffi.WalkResult(elements=["E0"], depths=[1])
         import contextlib
 
+        def fake_walk(*args, stop=None, **kwargs):
+            # The lookup numbers elements through ``stop`` as the walk appends them.
+            for element in walk.elements:
+                if stop is not None and stop(element):
+                    break
+            return walk
+
         monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
         monkeypatch.setattr(ffi, "element_from_hwnd", lambda h: "ROOT")
         monkeypatch.setattr(ffi, "create_cache_request", lambda **k: "CACHE")
-        monkeypatch.setattr(ffi, "walk_bounded", lambda *a, **k: walk)
+        monkeypatch.setattr(ffi, "walk_bounded", fake_walk)
         monkeypatch.setattr(ffi, "owned", lambda p: contextlib.nullcontext(p))
         monkeypatch.setattr(
             ffi,

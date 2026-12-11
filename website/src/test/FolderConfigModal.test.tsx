@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import FolderConfigModal from '../components/FolderConfigModal'
 import { ApiError } from '../api/apiError'
 import { ChatFolder } from '../types'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -745,6 +746,27 @@ describe('FolderConfigModal', () => {
       })
     })
 
+    it('seeds the chat expiry time, reports an edit, and holds Save on hours the server refuses', async () => {
+      const cronFolder = folder('f4', { name: 'Cron runs', chat_expiry_hours: 24 })
+      const onSubmit = vi.fn().mockResolvedValue(undefined)
+      render(
+        <FolderConfigModal open={true} mode="edit" folder={cronFolder} folders={[cronFolder]}
+          installedAgents={AGENTS} onClose={vi.fn()} onSubmit={onSubmit} />
+      )
+      const hours = screen.getByRole('spinbutton', { name: 'Chat expiry time (hours)' })
+      expect(hours).toHaveValue(24)
+      const save = screen.getByTestId('folder-config-submit')
+      for (const bad of ['0', '1.5', '87601']) {
+        fireEvent.change(hours, { target: { value: bad } })
+        expect(save).toBeDisabled()
+      }
+      fireEvent.change(hours, { target: { value: '12' } })
+      expect(save).not.toBeDisabled()
+      fireEvent.click(save)
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+      expect(onSubmit.mock.calls[0][0]).toMatchObject({ chatExpiryHours: '12', touched: ['chatExpiryHours'] })
+    })
+
     it('seeds the icon from the folder and reports an icon edit', async () => {
       const iconFolder = folder('f2', { name: 'Rockets', icon: '🚀' })
       const onSubmit = vi.fn().mockResolvedValue(undefined)
@@ -876,6 +898,17 @@ describe('FolderConfigModal', () => {
     expect(dir.placeholder).toContain('/projects/root')
   })
 
+  it('shows the chat expiry time a subfolder would inherit as a placeholder, never a value', () => {
+    const folders = [
+      folder('a', { name: 'Cron runs', chat_expiry_hours: 12 }),
+      folder('b', { name: 'Nightly', parent_id: 'a' }),
+    ]
+    open({ folders, parentId: 'b' })
+    const hours = screen.getByTestId('folder-config-chat-expiry') as HTMLInputElement
+    expect(hours.value).toBe('')
+    expect(hours.placeholder).toBe('12')
+  })
+
   it('inherits through a grandparent', () => {
     const folders = [
       folder('a', { name: 'Kiro', project_dir: '/projects/root' }),
@@ -956,7 +989,7 @@ describe('FolderConfigModal', () => {
     fireEvent.click(screen.getByTestId('folder-config-browse'))
     const combo = await screen.findByRole('combobox', { name: /project directory path/i })
     fireEvent.change(combo, { target: { value: '/proj/root' } })
-    fireEvent.mouseDown(screen.getByText('Select'))
+    pressMouse(screen.getByText('Select'))
     fireEvent.click(screen.getByTestId('folder-config-submit'))
     await waitFor(() => expect(onSubmit).toHaveBeenCalled())
     const submitted = onSubmit.mock.calls[0][0]
@@ -1205,7 +1238,7 @@ describe('FolderConfigModal', () => {
       // Type an absolute path into the picker's combobox and commit it.
       const combo = await screen.findByRole('combobox', { name: /project directory path/i })
       fireEvent.change(combo, { target: { value: path } })
-      fireEvent.mouseDown(screen.getByText('Select'))
+      pressMouse(screen.getByText('Select'))
     }
 
     it('renders no directory rows for a folder with none', () => {
@@ -1287,6 +1320,22 @@ describe('FolderConfigModal', () => {
       expect(inherited.textContent).toContain('/org/standards')
       // Read-only: no editable control (remove button) inside the inherited group.
       expect(inherited.querySelector('button')).toBeNull()
+    })
+
+    it('shows a cut-off own or inherited directory in the tip on keyboard focus, never in a native title', () => {
+      const folders = [
+        folder('org', { name: 'Org', steering_dirs: ['/org/standards'] }),
+        folder('repo', { name: 'Repo', parent_id: 'org', steering_dirs: ['/repo/rules'] }),
+      ]
+      open({ mode: 'edit', folder: folders[1], folders })
+      for (const dir of ['/repo/rules', '/org/standards']) {
+        const line = screen.getByText(dir)
+        expect(line).toHaveAttribute('title', '')
+        expect(line).toHaveAttribute('tabindex', '0')
+        fireEvent.focus(line)
+        expect(screen.getByRole('tooltip')).toHaveTextContent(dir)
+        fireEvent.blur(line)
+      }
     })
 
     it('does not list an ancestor owned by another principal as inherited', () => {

@@ -8,9 +8,10 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_announced_children``, ``_announced_overflow``,
-``_mcp_sign_in_ended_hooks``, ``_pending_init_notifications``, ``_routed_requests``,
-``_session_activity_at``, ``_session_cwds``, ``_session_harness_states``,
-``_session_inits_in_flight``, ``_session_mcp_reports``, ``_session_queues``,
+``_mcp_consent_hooks``, ``_mcp_sign_in_ended_hooks``, ``_pending_init_notifications``,
+``_prompt_request_ids``, ``_routed_requests``, ``_session_activity_at``, ``_session_cwds``,
+``_session_harness_states``, ``_session_inits_in_flight``, ``_session_mcp_reports``,
+``_session_queues``,
 ``_subagent_owner``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``.
 
@@ -26,10 +27,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+import time
+from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew import kas_registry_loopback
+from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_start import _split_init_frames
+from kiro_crew.acp.session_frame_queue import set_parked
 from kiro_crew.acp.session_handle import AcpRequestTimeout
 from kiro_crew.acp.types import (
     MCP_ROSTER_COMPLETE_NOTE,
@@ -65,7 +70,8 @@ _MCP_PROGRESS_NAME_LEN_CAP = 64
 #: ``test/fixtures/acp_frames/<harness>/session-evict-live.jsonl``):
 #:   - kiro-cli: ``data: "Session not found"``
 #:   - KAS: ``message: "Session '<sid>' not found"``
-#:   - codex-acp: ``data: {"details": "Session <sid> not found"}``
+#:   - codex-acp: ``message: "Session <sid> not found"`` (up to 2.3.0:
+#:     ``data: {"details": "Session <sid> not found"}``)
 _RPC_SESSION_ABSENT_RE = re.compile(
     r"\bsession(?:\s+(?:'[^']*'|\"[^\"]*\"|[\w.:-]+))?\s+not found\b",
     re.IGNORECASE,
@@ -81,7 +87,8 @@ def _rpc_error_is_session_absent(rpc_error: object) -> bool:
     """
     if not isinstance(rpc_error, dict):
         return False
-    # Check both `message` and `data`; codex nests the text inside a `data` dict.
+    # Check both `message` and `data`; codex-acp up to 2.3.0 nests the text inside
+    # a `data` dict.
     parts: list[str] = []
     for field in ("message", "data"):
         value = rpc_error.get(field)
@@ -164,6 +171,33 @@ def _queued_behind_note(ahead: list[tuple[str, float]]) -> str:
 _TERMINATE_TIMEOUT = 5.0
 
 
+def _when_answered_late(exc: BaseException, what: str, then: Callable[[], None]) -> None:
+    """Run *then* if the request *exc* timed out on is answered with success later.
+
+    ``_send_and_await`` keeps listening for a teardown verb it lists in
+    ``_LATE_ANSWER_METHODS`` and hands the caller the request's future as
+    ``late_answer``. Any other failure carries none. A late error answer and the
+    runtime's death run nothing, so the caller's unconfirmed state and retry stand.
+    """
+    late = getattr(exc, "late_answer", None)
+    if late is None:
+        return
+    since = time.monotonic()
+
+    def settle(answer: "asyncio.Future[Any]") -> None:
+        if answer.cancelled() or answer.exception() is not None:
+            return
+        logger.info(
+            "%s answered %.1fs after the %gs wait ended",
+            what,
+            time.monotonic() - since,
+            _TERMINATE_TIMEOUT,
+        )
+        then()
+
+    late.add_done_callback(settle)
+
+
 def session_activity_at(self: AcpRuntime, session_id: str) -> float | None:
     """Monotonic time of the last backend frame attributable to *session_id*.
 
@@ -183,6 +217,12 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
     self._switched_model_record().pop(session_id, None)
     self._session_activity_at.pop(session_id, None)
     self._mcp_sign_in_ended_hooks.pop(session_id, None)
+    self._mcp_consent_hooks.pop(session_id, None)
+    _kas_mcp_apps.forget_app_asks(self, session_id)
+    # Its registry loopback record too: a load the host refused is evicted with
+    # no handle to tear down, and the fresh session that replaces it on this
+    # runtime must not find that record beside its own.
+    kas_registry_loopback.forget(pid=self.pid, session_id=session_id)
     # Clean up any pending routed requests for this session
     stale = [k for k, v in self._routed_requests.items() if v == session_id]
     for k in stale:
@@ -220,17 +260,46 @@ def mark_turn_active(self: AcpRuntime, session_id: str, active: bool) -> None:
     Called by ``AcpSessionHandle.prompt()`` on entry and (in a finally)
     on every exit path. Child permission requests are routed only while
     the owner is marked active; otherwise they are answered fail-closed
-    immediately, because nothing reads the queue until the next turn.
+    immediately, because nothing reads the queue until the next turn. The
+    session's queue is parked between turns and read during one
+    (``session_frame_queue``).
     """
     if active:
         self._turn_active_sessions.add(session_id)
     else:
         self._turn_active_sessions.discard(session_id)
+    set_parked(self._session_queues.get(session_id), not active)
 
 
-async def terminate_session(
-    self: AcpRuntime, session_id: str, *, delete_cloud_session: bool = False
-) -> None:
+def forget_routed_request(self: AcpRuntime, req_id: int) -> None:
+    """Stop routing *req_id*: the engine ended that request without answering it.
+
+    For a terminal the engine signals in band and never answers (kiro-cli's
+    tool-interrupted marker: it waits for the next prompt). A late answer then
+    falls to "Unmatched response id", and the session reads as owing nothing.
+    """
+    self._routed_requests.pop(req_id, None)
+    self._prompt_request_ids.discard(req_id)
+
+
+def session_prompt_unanswered(self: AcpRuntime, session_id: str) -> bool:
+    """Whether the engine still owes *session_id* the answer to a prompt it was sent.
+
+    The engine's own view of "this session's turn is still running". The reader
+    pops a prompt's routed id when the engine's answer arrives, before the answer
+    reaches the session queue, so this turns False at a real terminal whatever the
+    consumer is still doing. A synthetic terminal (the cancel-unacked recovery, a
+    tool stall, the turn ceiling, an abandoned consumer) gets no answer, so the id
+    stays routed. It is keyed by the session id, so it does not depend on any
+    handle's ``_cancelled`` / ``_turn_done`` flags and survives a handle swap.
+    Death and ``unregister_session`` drop the ids with the session.
+    """
+    return any(
+        self._routed_requests.get(req_id) == session_id for req_id in self._prompt_request_ids
+    )
+
+
+async def terminate_session(self: AcpRuntime, session_id: str) -> None:
     """Evict a session from kiro-cli (freeing its memory), then unregister locally.
 
     Sends the ``_kiro.dev/session/terminate`` request so the multiplexed
@@ -285,7 +354,7 @@ async def terminate_session(
         if not self._dead and self._process is not None:
             policy = self._harness.teardown
             unclaimed = session_id in self._unclaimed_new_sessions
-            if policy.local_only and not (delete_cloud_session or unclaimed):
+            if policy.local_only and not unclaimed:
                 return
             self._unconfirmed_teardowns.add(session_id)
             try:
@@ -302,7 +371,12 @@ async def terminate_session(
                         timeout=_TERMINATE_TIMEOUT,
                     )
                     self._unconfirmed_teardowns.discard(session_id)
-            except Exception:
+            except Exception as exc:
+                _when_answered_late(
+                    exc,
+                    f"the teardown of {session_id}",
+                    lambda: self._unconfirmed_teardowns.discard(session_id),
+                )
                 logger.debug(
                     "session teardown failed for %s (runtime dead/slow); "
                     "proceeding with local unregister",
@@ -608,16 +682,18 @@ async def release_session(self: AcpRuntime, session_id: str) -> bool:
         self.unregister_session(session_id)
 
 
-async def delete_session_record(self: AcpRuntime, session_id: str) -> bool:
+async def delete_session_record(
+    self: AcpRuntime, session_id: str, *, timeout: float = _TERMINATE_TIMEOUT
+) -> bool:
     """Delete the persisted record of a session this process need not hold.
 
     Sends the harness's teardown verb for a session that was released
     earlier, possibly by another process that has since exited. On KAS that
     is ``_kiro/session/delete``, which finds the record by its id alone and
     answers success for an id it does not hold. Returns ``True`` only when
-    the host answered, so the caller keeps the record's entry and tries
-    again on any failure. A host whose teardown is a notification cannot
-    confirm a delete, and answers ``False``.
+    the host answered within *timeout*, so the caller keeps the record's entry
+    and tries again on any failure. A host whose teardown is a notification
+    cannot confirm a delete, and answers ``False``.
     """
     policy = self._harness.teardown
     if self._dead or self._process is None or policy.notification:
@@ -626,7 +702,7 @@ async def delete_session_record(self: AcpRuntime, session_id: str) -> bool:
         await self._send_and_await(
             policy.method,
             {"sessionId": session_id},
-            timeout=_TERMINATE_TIMEOUT,
+            timeout=timeout,
         )
     except Exception:
         logger.debug("deleting the record of %s failed", session_id, exc_info=True)
@@ -831,6 +907,7 @@ def _open_mcp_report(self: AcpRuntime, session_id: str, servers: Any) -> McpSess
     """
     report = McpSessionReport(folded_on_arrival=True)
     report.begin_session(servers)
+    report.gateway_stub_names = _kas_mcp_apps.gateway_stub_names(servers)
     self._mcp_reports()[session_id] = report
     return report
 

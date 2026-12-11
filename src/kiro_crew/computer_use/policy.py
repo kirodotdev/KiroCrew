@@ -15,8 +15,17 @@ the same data reached through *the operator's own windows*.
 
 from __future__ import annotations
 
+import unicodedata
+
 from kiro_crew import security
+from kiro_crew.computer_use import app_identity
+from kiro_crew.computer_use.app_identity import (
+    ANCHOR_HOST_TITLE,
+    ANCHOR_IMAGE_PATH,
+    REASON_UNCHECKED,
+)
 from kiro_crew.computer_use.types import (
+    ANCHOR_UNSET,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
@@ -93,7 +102,9 @@ _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
         # is Chrome's or Safari's and the two lists above cannot fire. The window
         # title is the only signal that survives that hosting, so it carries the
         # same rule. Substrings, not exact strings: the tab title takes a badge
-        # prefix ("(3) Kiro Crew") and popouts a "<label> — Kiro Crew" suffix.
+        # prefix ("(3) Kiro Crew") and popouts a "<label> — Kiro Crew" suffix. A
+        # renamed bot's tab shows ``dashboard.bot_name`` instead, which
+        # ``denied_rule_for`` matches beside this table (``_shows_bot_name``).
         title_substrings=("kiro crew", "kirocrew"),
     ),
 )
@@ -107,7 +118,41 @@ def blocked_app_categories() -> tuple[dict[str, str], ...]:
     return tuple({"category": d.category, "reason": d.reason} for d in _DENIED_BUNDLE_PREFIXES)
 
 
-def denied_rule_for(app: AppRef) -> DeniedApp | None:
+def _fold(text: str) -> str:
+    """*text* lowercased, without invisible format characters, whitespace collapsed."""
+    visible = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return " ".join(visible.split()).lower()
+
+
+def _shows_bot_name(title: str, bot_name: str) -> bool:
+    """Whether *title* shows *bot_name* where the dashboard tab puts it.
+
+    The shell titles its tab ``[(N) ][<label> — ]<product>``: every catalog's
+    ``app.tab_title`` puts `` — `` before the product, and the product is the bot name,
+    after the instance label when one is set. The browser then appends its own suffix
+    (`` - Google Chrome``, Edge's `` and 2 more pages - Personal - Microsoft Edge``).
+    So the name matches after that separator, ending the title or followed by a space,
+    or, on a title with no label (after the badge), as the whole title or followed by
+    `` - ``, `` — `` or `` and ``. Never as a bare substring: a short name
+    such as "Atlas" would refuse an unrelated "Atlas notes - Notepad". Both sides are
+    folded the same way, so neither a space the browser keeps (a no-break space) nor
+    the direction marks a right-to-left browser wraps a title in can make them differ.
+    """
+    name = _fold(bot_name)
+    if not name:
+        return False
+    title = _fold(title)
+    marker = f"— {name}"
+    if title.endswith(marker) or f"{marker} " in title:
+        return True
+    if title.startswith("("):
+        close = title.find(") ")
+        if close > 1 and title[1:close].isdigit():
+            title = title[close + 2 :]
+    return title == name or title.startswith((f"{name} - ", f"{name} — ", f"{name} and "))
+
+
+def denied_rule_for(app: AppRef, bot_name: str = "") -> DeniedApp | None:
     """Return the built-in denylist rule matching *app*, or ``None``.
 
     THREE independent signals, any one of which denies — a driver may know the
@@ -127,15 +172,25 @@ def denied_rule_for(app: AppRef) -> DeniedApp | None:
 
     The known false-positive cost, stated rather than discovered: any window whose
     title merely CONTAINS "kiro crew" is refused — a code editor with this repo open,
-    a browser reading this very PR. That is accepted because the failure directions
-    are not symmetric. Refusing an unrelated window is visible and recoverable (the
+    a browser reading this very PR — and, with a renamed bot, any window titled
+    ``… — <bot name>`` or holding ``— <bot name> ``, and, after an optional ``(N) ``
+    badge, titled ``<bot name>`` or starting ``<bot name> - ``, ``<bot name> — `` or
+    ``<bot name> and `` (so is launching an app of that name). That is accepted
+    because the failure directions are not
+    symmetric. Refusing an unrelated window is visible and recoverable (the
     refusal names the target); failing to refuse our own dashboard silently hands the
     agent its own security settings. A title is also the only signal available — the
     driver has no page URL, and ``AXURL`` is not read anywhere in this package.
+
+    *bot_name* is the operator's ``dashboard.bot_name`` (:func:`_shows_bot_name`).
+
+    A Windows ref (:data:`ANCHOR_IMAGE_PATH` or :data:`ANCHOR_HOST_TITLE`) is read with
+    more subjects, never fewer: the bundle prefixes and name substrings also run against
+    its TITLE, which is where a hosted window carries its identity, and an image-path
+    ref adds the file name of the program the kernel reports for it
+    (:func:`_deny_subjects`).
     """
-    bundle = (app.bundle_id or "").strip().lower()
-    name = (app.name or "").strip().lower()
-    title = (app.window_title or "").strip().lower()
+    bundles, names, title = _deny_subjects(app)
     for rule in _DENIED_BUNDLE_PREFIXES:
         # Both sides are lowercased. Lowercasing only the *subject* was a real
         # defect: ``com.apple.userNotificationCenter`` is stored mixed-case (that
@@ -144,37 +199,72 @@ def denied_rule_for(app: AppRef) -> DeniedApp | None:
         # entry that cannot fire is worse than a missing one — it reads as
         # protection during review. ``TestDenylistCaseFolding`` walks the whole
         # table, so a future mixed-case entry cannot silently do nothing either.
-        if bundle and any(bundle.startswith(p.lower()) for p in rule.bundle_prefixes):
+        if any(bundle.startswith(p.lower()) for bundle in bundles for p in rule.bundle_prefixes):
             return rule
-        if name and any(sub.lower() in name for sub in rule.name_substrings):
+        if any(sub.lower() in name for name in names for sub in rule.name_substrings):
             return rule
         if title and any(sub.lower() in title for sub in rule.title_substrings):
+            return rule
+        if rule.category == CATEGORY_KIROCREW_SELF and _shows_bot_name(title, bot_name):
             return rule
     return None
 
 
-def title_is_denied(title: str) -> bool:
-    """Whether *title* alone trips a built-in denylist ``title_substrings`` rule.
+def _deny_subjects(app: AppRef) -> tuple[tuple[str, ...], tuple[str, ...], str]:
+    """``(bundle subjects, name subjects, title)`` the deny paths test *app* by.
+
+    The bundle id, name and title are always subjects. A Windows ref adds its title to
+    the bundle and name subjects: a window named like a host but not treated as one
+    carries its file name in ``bundle_id`` and ``name``, while a hosted window carries
+    its title there, so every rule that would match the title in those fields matches
+    it either way. An image-path ref adds the reported program file's name to both
+    lists, so a deny by name also matches a process whose own module list names it
+    differently. Empty subjects are dropped.
+    """
+    bundle = (app.bundle_id or "").strip().lower()
+    name = (app.name or "").strip().lower()
+    title = (app.window_title or "").strip().lower()
+    bundles = [bundle]
+    names = [name]
+    if app.anchor in (ANCHOR_IMAGE_PATH, ANCHOR_HOST_TITLE):
+        bundles.append(title)
+        names.append(title)
+    if app.anchor == ANCHOR_IMAGE_PATH:
+        program = app_identity.program_file_name(app.image_path)
+        bundles.append(program)
+        names.append(program)
+    return tuple(b for b in bundles if b), tuple(n for n in names if n), title
+
+
+def title_is_denied(title: str, bot_name: str = "") -> bool:
+    """Whether *title* alone trips the built-in denylist's title rule.
 
     Exposed for the window-enumeration layer, which must decide WHICH window of a
     multi-window process to surface. Input is delivered per-PID
     (``CGEventPostToPid``), so if any window of a process is our own dashboard the
-    whole process has to refuse — ``apps_macos.list_apps`` therefore prefers a
-    denied title over an innocuous one rather than keeping whichever window the
-    window server happened to list first.
+    whole process has to refuse. ``floors.representative_window``, which every
+    driver that keeps one window per process calls, therefore prefers a denied
+    title over an innocuous one rather than keeping whichever window the window
+    server happened to list first.
 
     Lives here, next to the table it reads, so the enumeration layer cannot drift
-    from the policy layer's idea of a denied title.
+    from the policy layer's idea of a denied title. *bot_name* is the same configured
+    name :func:`denied_rule_for` takes.
     """
     subject = (title or "").strip().lower()
     if not subject:
         return False
     return any(
         sub.lower() in subject for rule in _DENIED_BUNDLE_PREFIXES for sub in rule.title_substrings
-    )
+    ) or _shows_bot_name(subject, bot_name)
 
 
-def check_app(app: AppRef, cfg: PolicyConfig) -> str | None:
+def check_app(
+    app: AppRef,
+    cfg: PolicyConfig,
+    *,
+    verify_anchor: "app_identity.AnchorVerifier | None" = None,
+) -> str | None:
     """Refuse *app* as a computer-use target, or return ``None`` to allow it.
 
     Order is deliberate and tightest-first:
@@ -187,14 +277,22 @@ def check_app(app: AppRef, cfg: PolicyConfig) -> str | None:
     their way past it, and an empty allow-list means "everything not denied"
     rather than "nothing" — the allow-list is an optional narrowing, not the
     primary enable (that lives on the keystone state file).
+
+    *verify_anchor* is the dispatch's identity check (``service.anchor_verifier``). An
+    allowed-apps entry that matches by name is honoured only when that check answers
+    ``None`` for *app*; see :func:`_allow_refusal`. It is consulted only after an entry
+    matched, so an empty list or a name outside it costs no check.
     """
-    rule = denied_rule_for(app)
+    rule = denied_rule_for(app, cfg.bot_name)
     if rule is not None:
         return REFUSAL_DENIED_APP.format(app=app.bundle_id or app.name, reason=rule.reason)
 
     bundle = (app.bundle_id or "").strip().lower()
     name = (app.name or "").strip().lower()
     title = (app.window_title or "").strip().lower()
+    program = (
+        app_identity.program_file_name(app.image_path) if app.anchor == ANCHOR_IMAGE_PATH else ""
+    )
     for pattern in cfg.extra_denied_apps:
         # The TITLE is matched for a DENY only, never for the allow-list below. Deliberately
         # asymmetric, for the same reason the built-in floor reads ``title_substrings``:
@@ -208,20 +306,92 @@ def check_app(app: AppRef, cfg: PolicyConfig) -> str | None:
         # operator uses to narrow. The known cost is the mirror of the built-in title rule's:
         # an unrelated window whose title happens to contain a denied pattern is refused,
         # which is visible and recoverable, where the reverse is neither.
-        if _matches_operator_pattern(pattern, bundle, name, title):
+        if _matches_operator_pattern(pattern, bundle, name, title) or (
+            _matches_operator_pattern(pattern, program, "")
+        ):
             return REFUSAL_DENIED_APP.format(
                 app=app.bundle_id or app.name,
                 reason="added to the blocked list by the operator",
             )
 
-    if cfg.allowed_apps and not any(
-        _matches_operator_pattern(pattern, bundle, name) for pattern in cfg.allowed_apps
-    ):
-        return REFUSAL_DENIED_APP.format(
-            app=app.bundle_id or app.name,
-            reason="not in the operator's allowed-apps list",
-        )
-    return None
+    if not cfg.allowed_apps:
+        return None
+    reason = _allow_refusal(app, cfg.allowed_apps, bundle, name, verify_anchor)
+    if reason is None:
+        return None
+    return REFUSAL_DENIED_APP.format(app=app.bundle_id or app.name, reason=reason)
+
+
+def _allow_refusal(
+    app: AppRef,
+    allowed: tuple[str, ...],
+    bundle: str,
+    name: str,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+) -> str | None:
+    """Why a non-empty *allowed* list does not cover *app*, or ``None`` when it does.
+
+    The entry is matched by name first, exactly as before (bundle id or display name,
+    never the title). An image-path ref must ALSO match by the file name of the program
+    Windows reports for it, so a display name can never stand in for the program file;
+    when no path was reported the name match stands only to pick the refusal, which the
+    check below then gives. A name outside the list is refused without asking anyone.
+
+    After a match, every ref asks *verify_anchor*, and only ``None`` allows. With no
+    verifier, an unanchored ref keeps the plain name match (the in-process callers that
+    never had one), while an anchored ref is refused: a ref that names its program file
+    is never trusted without the check that reads it.
+    """
+    matched = any(_matches_operator_pattern(pattern, bundle, name) for pattern in allowed)
+    if matched and app.anchor == ANCHOR_IMAGE_PATH and app.image_path:
+        file_name, stem = app_identity.anchored_names(app.image_path)
+        matched = any(_matches_operator_pattern(pattern, file_name, stem) for pattern in allowed)
+    if not matched:
+        return "not in the operator's allowed-apps list"
+    if verify_anchor is None:
+        if app.anchor == ANCHOR_UNSET:
+            return None
+        return REASON_UNCHECKED
+    return app_identity.checked(verify_anchor, app)
+
+
+def typed_text_denied(session_key: str, *, agent: str = "", app_context: str = "") -> list[str]:
+    """The deny set for typed text: default-on rows plus every pin that applies.
+
+    The tool gate checks a computer-use call under the ``mcp`` scope only, so a
+    bound profile's ``commands`` deny plane never sees the typed text. Its pins are
+    added here next to the ceiling's, so a pin-only row a profile pins still
+    refuses. Resolving the profile can walk the profile store, so it runs only off
+    the event loop (``tools.dispatch_tool`` is blocking and runs on a worker
+    thread). On the loop, for a deny-all or fallback profile, or when resolution
+    fails, every pin-only row is included: fail closed, as before those rows
+    became pin-only. ``PlatformCompositionError`` propagates, as it does from
+    ``dispatch_tool``.
+    """
+    from kiro_crew.platform import governance_profiles as profiles
+    from kiro_crew.platform.context import PlatformCompositionError
+    from kiro_crew.security.denied_rules import PIN_ONLY_DENIED_RULES
+
+    pin_only = {rule.id for rule in PIN_ONLY_DENIED_RULES}
+    try:
+        # A profile that failed to load may have pinned them with its bind lost.
+        pins = security.pinned_builtin_command_ids() | security.unloadable_profile_pin_ids()
+        if profiles._on_event_loop():
+            pins |= pin_only
+        else:
+            profile = profiles.resolve_active_scope(session_key, agent=agent, app=app_context)
+            if profile is not None and (
+                profile.name.startswith("_deny_all") or profile.fallback_reason
+            ):
+                pins |= pin_only
+            elif profile is not None:
+                patterns = profile.pinned_command_patterns()
+                pins |= security._resolved_pin_ids(patterns, "profile-pin")
+    except PlatformCompositionError:
+        raise
+    except Exception:
+        pins = pin_only
+    return security.compute_effective_denied(security.BUILTIN_DENIED_RULES, (), False, (), pins)
 
 
 def check_input_target(
@@ -229,6 +399,10 @@ def check_input_target(
     rec: ElementRec | None,
     text: str,
     cfg: PolicyConfig,
+    *,
+    session_key: str | None = None,
+    agent: str = "",
+    app_context: str = "",
 ) -> str | None:
     """Refuse an input action, or return ``None`` to allow it.
 
@@ -252,6 +426,9 @@ def check_input_target(
     The *app* argument is not re-checked here — :func:`check_app` runs first at
     the single dispatch chokepoint — but it is taken so refusals can name the
     target, and so a future per-app input rule has a home.
+
+    With *session_key* the text scan also applies the pins of the profile bound
+    to that session (:func:`typed_text_denied`); without it, only the ceiling's.
     """
     if rec is not None and rec.secure:
         return REFUSAL_SECURE_TARGET.format(
@@ -268,11 +445,16 @@ def check_input_target(
     reason = security.audit_bash_exfiltration(text)
     if reason:
         return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
-    # ``is_denied`` with ``denied_regexes=None`` fails CLOSED to the full
-    # built-in rule set — the right posture here: a user opt-out from a bash
-    # deny rule is a decision about commands the AGENT runs under the tool gate,
-    # not a licence to type the same command into somebody else's window.
-    reason = security.is_denied(text)
+    # Every default-on built-in rule plus the pins that apply, never the user's
+    # opt-outs — the right posture here: a user opt-out from a bash deny rule is a
+    # decision about commands the AGENT runs under the tool gate, not a licence to
+    # type the same command into somebody else's window.
+    denied = (
+        None
+        if session_key is None
+        else typed_text_denied(session_key, agent=agent, app_context=app_context)
+    )
+    reason = security.is_denied(text, denied_regexes=denied)
     if reason:
         return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
     return None

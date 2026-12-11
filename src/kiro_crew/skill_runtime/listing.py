@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from itertools import batched
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Callable, Iterator
 
 if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader, _ScopedSkillEntry
@@ -236,6 +236,42 @@ def list_skills(
     fingerprint_hint = loader._catalog_fingerprint_hint(project_dir)
     scanned = time.monotonic()
 
+    def hinted_fingerprint(skill_file: Path, mapping_root: str | None) -> str | None:
+        # A mapped row's fingerprint carries its mapping root, so the hint
+        # (which records the bare stat) would not match what is stored.
+        return None if mapping_root else fingerprint_hint.get(str(skill_file))
+
+    def stored_metadata(name: str, skill_file: Path, fingerprint: str) -> dict | None:
+        cached = cached_metadata.get(str(skill_file))
+        if cached and cached[0] == fingerprint and cached[1].get("_catalog_key") == name:
+            return cached[1]
+        return None
+
+    def touches_disk(entry: _ScopedSkillEntry) -> bool:
+        """Whether reading this row opens or stats a file.
+
+        A confined row always reads its bytes. An unconfined row needs no
+        syscall when this process's walk fingerprinted it and the stored
+        metadata still carries that fingerprint.
+        """
+        name, skill_file, project_root, mapping_root = entry
+        if project_root is not None:
+            return True
+        hinted = hinted_fingerprint(skill_file, mapping_root)
+        return hinted is None or stored_metadata(name, skill_file, hinted) is None
+
+    def needs_pool() -> bool:
+        """Whether enough rows touch the disk to be worth reading in parallel."""
+        if len(entries) < sk._CATALOG_READ_BATCH:
+            return False
+        touching = 0
+        for entry in entries:
+            if touches_disk(entry):
+                touching += 1
+                if touching >= sk._CATALOG_READ_BATCH:
+                    return True
+        return False
+
     def read_entry(
         entry: _ScopedSkillEntry,
     ) -> tuple[dict[str, str], int, str, tuple[str, str, dict] | None, int] | None:
@@ -260,9 +296,7 @@ def list_skills(
         if project_root is not None:
             meta, size_bytes = loader._confined_frontmatter_and_size(skill_file, project_root)
         else:
-            # A mapped row's fingerprint carries its mapping root, so the hint
-            # (which records the bare stat) would not match what is stored.
-            hinted = None if mapping_root else fingerprint_hint.get(str(skill_file))
+            hinted = hinted_fingerprint(skill_file, mapping_root)
             if hinted is not None:
                 fingerprint = hinted
                 mtime, size_bytes = _fingerprint_mtime_and_size(hinted)
@@ -287,9 +321,9 @@ def list_skills(
                     fingerprint += f":{mapping_root}"
                 mtime = st.st_mtime
                 size_bytes = st.st_size
-            cached = cached_metadata.get(str(skill_file))
-            if cached and cached[0] == fingerprint and cached[1].get("_catalog_key") == name:
-                meta = cached[1]
+            stored = stored_metadata(name, skill_file, fingerprint)
+            if stored is not None:
+                meta = stored
             else:
                 reads += 1
                 loader._fm_cache.pop(str(skill_file), None)
@@ -315,7 +349,7 @@ def list_skills(
             tuple[dict[str, str], int, str, tuple[str, str, dict] | None, int] | None,
         ]
     ]:
-        if len(entries) < sk._CATALOG_READ_BATCH:
+        if not needs_pool():
             for entry in entries:
                 yield entry, read_entry(entry)
             return
@@ -326,6 +360,7 @@ def list_skills(
                 futures = [pool.submit(copy_context().run, read_entry, entry) for entry in batch]
                 yield from zip(batch, (future.result() for future in futures))
 
+    owned_under_root = _owned_checker(loader._dir)
     for entry, read in rows():
         if read is None:
             continue  # one unreadable file, already warned about; the index goes on
@@ -375,7 +410,7 @@ def list_skills(
                 # record it), else ``None``. Never the file's mtime: an edit,
                 # copy or restore moves that, so an old skill would sort as new.
                 "created_at": loader._auto_created_ts(meta) or None,
-                "owned": loader._owned_hint(skill_file),
+                "owned": owned_under_root(skill_file),
             }
         )
     assembled = time.monotonic()
@@ -410,10 +445,48 @@ def _owned_hint(loader: SkillsLoader, skill_file: Path) -> bool:
     here and is still refused there; the failure mode is a toggle that
     reports an error, never an unowned file being rewritten.
     """
-    try:
-        return skill_file.is_relative_to(loader._dir)
-    except (OSError, ValueError):
-        return False
+    return _owned_checker(loader._dir)(skill_file)
+
+
+def _owned_checker(root: Path) -> Callable[[Path], bool]:
+    """A function answering ``path.is_relative_to(root)`` that shares work across paths.
+
+    ``path`` is under ``root`` when it equals it or ``root`` is among its
+    parents; each directory's answer is kept for the checker's lifetime, so
+    the many skills of one tree walk their common ancestors once. Only
+    equality, hashing and ``.parent`` of the paths are used, so the comparison
+    is pathlib's own on every platform (case folding included).
+    """
+    under: dict[Path, bool] = {}
+
+    def directory_under_root(directory: Path) -> bool:
+        pending: list[Path] = []
+        while True:
+            known = under.get(directory)
+            if known is not None:
+                break
+            if directory == root:
+                known = True
+                under[directory] = known
+                break
+            parent = directory.parent
+            if parent == directory:
+                known = False
+                under[directory] = known
+                break
+            pending.append(directory)
+            directory = parent
+        for visited in pending:
+            under[visited] = known
+        return known
+
+    def owned(skill_file: Path) -> bool:
+        try:
+            return skill_file == root or directory_under_root(skill_file.parent)
+        except (OSError, ValueError):
+            return False
+
+    return owned
 
 
 def _usage_fields(loader: SkillsLoader, key: str) -> dict[str, int | float | None]:

@@ -33,7 +33,7 @@ type Answer = { status: number; body: unknown }
 /** Route the component's requests; /api/update/check answers with `check`. */
 function stubFetch(
   check: Record<string, unknown>,
-  { config = () => Promise.resolve({ status: 200, body: { auto_update: true } }), autoUpdateSave, autoUpdatePin }: {
+  { config = () => Promise.resolve({ status: 200, body: { overnight_update: true } }), autoUpdateSave, autoUpdatePin }: {
     config?: () => Promise<Answer>
     autoUpdateSave?: (body: Record<string, unknown>) => Answer
     /** GET /api/update/auto; unpinned when absent. */
@@ -56,7 +56,7 @@ function stubFetch(
     }
     if (url.includes('/api/update/auto')) {
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-      return json(autoUpdateSave ? autoUpdateSave(body) : { status: 200, body: { ok: true, auto_update: body.enabled } })
+      return json(autoUpdateSave ? autoUpdateSave(body) : { status: 200, body: { ok: true, overnight_update: body.enabled } })
     }
     if (url.includes('/api/changelog')) return json({ status: 200, body: { content: '' } })
     return json({ status: 200, body: {} })
@@ -118,6 +118,19 @@ describe('AboutPanel gateway update check', () => {
     store.dispatch(sseStatus({ ...BLANK_STATUS, version: '0.4.0rc14' } as never))
     mountWeb()
     expect(await screen.findByText('v0.4.0rc14')).toBeTruthy()
+  })
+
+  it('the Check button POSTs, so the gateway runs the manual check', async () => {
+    // GET is the isolated check every other caller shares; only the click's POST
+    // may sign in with the owner's own git config (their credential helper).
+    const spy = stubFetch({ check_status: 'succeeded', update_available: false, error_code: null })
+    mountWeb()
+    await pressCheck()
+    await waitFor(() => {
+      const posts = spy.mock.calls.filter(([input, init]) =>
+        String(input).includes('/api/update/check') && init?.method === 'POST')
+      expect(posts.length).toBe(1)
+    })
   })
 
   it('a check that could not run reports the failure, not "up to date"', async () => {
@@ -616,6 +629,18 @@ describe('AboutPanel gateway update check', () => {
     expect(screen.queryByRole('button', { name: /^Update(?! the gateway)/ })).toBeNull()
   })
 
+  it('a container below its minimum version shows the image and its pull command with no check', async () => {
+    stubFetch({ check_status: 'deferred', update_available: null, error_code: null, unavailable_reason: 'managed_by_image' })
+    store.dispatch(sseStatus({
+      ...BLANK_STATUS, update_required: true, update_image_version: '0.12.2',
+      update_image_command: 'docker pull example/kirocrew:0.12.2', update_min_version: '0.12.0',
+    } as never))
+    mountWeb()
+    const note = await screen.findByTestId('container-image-required')
+    expect(note.textContent).toContain('0.12.2')
+    expect(note.textContent).toContain('docker pull example/kirocrew:0.12.2')
+  })
+
   it('a container with no confirmed image keeps only today\'s line, and an off-site notes link is dropped', async () => {
     stubFetch({
       check_status: 'deferred',
@@ -741,19 +766,25 @@ describe('AboutPanel gateway update check', () => {
     // "Couldn't check for updates" line this PR adds.
     expect(await screen.findByTestId('hero-not-checked')).toBeTruthy()
     expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
+    // No check time is known, so no "Last checked" line either.
+    expect(screen.getByTestId('about-check-for-updates')).toBeTruthy()
+    expect(screen.queryByTestId('about-last-checked')).toBeNull()
   })
 
   it('a background check that ran without a verdict is not "Not checked yet"', async () => {
-    // The backend stamps `update_last_checked_at` on failure too, so the card
-    // reads "Last checked ..." and the hero must not deny the check ran.
+    // The backend stamps `update_last_checked_at` on failure too, so the line
+    // beside Check for updates reads "Last checked ..." and the hero must not
+    // deny the check ran.
     stubFetch({})
     pushStatus({ update_check_status: 'failed', update_last_checked_at: 1_700_000_000 })
     mountWeb()
-    await screen.findByText(/Last checked/)
-    expect(screen.queryByTestId('hero-not-checked')).toBeNull()
-    expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
+    const lastChecked = await screen.findByTestId('about-last-checked')
+    expect(lastChecked.textContent).toMatch(/^Last checked /)
+    expect(lastChecked.textContent).not.toMatch(/next automatic check/)
     // The failure itself is shown once, in the card's notice.
     expect(screen.getByTestId('check-failed')).toBeTruthy()
+    expect(screen.queryByTestId('hero-not-checked')).toBeNull()
+    expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
   })
 
   it('the hero pill goes green once a check reports current', async () => {
@@ -862,13 +893,22 @@ describe('AboutPanel gateway update check', () => {
     expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
   })
 
-  // The gateway's `auto_update` row is one SettingsToggle in every state. The
+  // The gateway's `overnight_update` row is one SettingsToggle in every state. The
   // gateway's `update_auto_effect` decides whether it can be flipped and the
   // note under it (`gatewayAutoUpdateCopy`, unit-tested on its own).
-  const LABEL = i18nT('pages.settings.aboutPanel.automatic_updates')
+  const LABEL = i18nT('pages.settings.aboutPanel.overnight_update')
   const NOTIFY_ONLY = i18nT('pages.settings.aboutPanel.auto_update_notify_only_on_this_install')
-  const autoUpdateRow = () => document.querySelector<HTMLElement>('[data-setting-key="auto_update"]')
+  const autoUpdateRow = () => document.querySelector<HTMLElement>('[data-setting-key="overnight_update"]')
   const note = () => screen.queryByTestId('auto-update-note')
+  // A lock stays on the page: the held line is body text under the row, not
+  // screen-reader-only copy and not inside the info tip.
+  const heldLine = () => screen.queryByTestId('auto-update-held-line')
+  const onPage = (el: HTMLElement | null) => {
+    expect(el).not.toBeNull()
+    expect(el!.closest('.sr-only')).toBeNull()
+    expect(el!.closest('[data-settings-hint]')).toBeNull()
+    expect(heldLine()).toContainElement(el)
+  }
   // The Toggle is a role="switch" div, so its held state is `aria-disabled`.
   const live = () => expect(screen.getByRole('switch', { name: LABEL })).not.toHaveAttribute('aria-disabled')
   const held = () => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-disabled', 'true')
@@ -881,6 +921,7 @@ describe('AboutPanel gateway update check', () => {
     await waitFor(live)
     expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true')
     expect(note()).toBeNull()
+    expect(heldLine()).toBeNull()
   })
 
   it('keeps the same row, held off with its reason, when the effect turns to notify', async () => {
@@ -895,6 +936,7 @@ describe('AboutPanel gateway update check', () => {
     act(() => { pushStatus({ update_auto_effect: 'notify' }) })
     await waitFor(held)
     expect(note()).toHaveTextContent(NOTIFY_ONLY)
+    onPage(note())
     expect(autoUpdateRow()).toBe(row)
   })
 
@@ -943,20 +985,21 @@ describe('AboutPanel gateway update check', () => {
   })
 
   it('carries both deep-link anchors from the first paint, before the saved value is read', async () => {
-    // `key:auto_update` (the agent's route) resolves on the key, the palette's id
-    // form on the registry label; a search that probes once must find the row.
+    // `key:overnight_update` (the agent's route) and the palette's id form both resolve
+    // on the key; the registry label is the row's other anchor. Both are on the
+    // row before the saved value is read.
     stubFetch({}, { config: () => new Promise(() => {}) })
     pushStatus({ update_auto_effect: 'install' })
     mountWeb()
 
     await waitFor(() => expect(autoUpdateRow()).not.toBeNull())
     held()
-    const entry = SETTINGS_REGISTRY.find(e => e.configKey === 'auto_update')
+    const entry = SETTINGS_REGISTRY.find(e => e.configKey === 'overnight_update')
     expect(autoUpdateRow()?.dataset.settingLabel).toBe(i18nT(entry!.labelKey!))
   })
 
   it("takes the saved value from a check's answer, so a change made elsewhere appears", async () => {
-    stubFetch({ check_status: 'succeeded', update_available: false, auto_update: false })
+    stubFetch({ check_status: 'succeeded', update_available: false, overnight_update: false })
     pushStatus({ update_auto_effect: 'install' })
     mountWeb()
     await waitFor(() => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true'))
@@ -970,14 +1013,14 @@ describe('AboutPanel gateway update check', () => {
     let answerCheck: () => void = () => {}
     let saved = true
     const spy = stubFetch({}, {
-      config: () => Promise.resolve({ status: 200, body: { auto_update: saved } }),
-      autoUpdateSave: body => { saved = body.enabled as boolean; return { status: 200, body: { ok: true, auto_update: saved } } },
+      config: () => Promise.resolve({ status: 200, body: { overnight_update: saved } }),
+      autoUpdateSave: body => { saved = body.enabled as boolean; return { status: 200, body: { ok: true, overnight_update: saved } } },
     })
     const route = spy.getMockImplementation()!
     spy.mockImplementation(async (input: unknown, init?: RequestInit) => {
       if (!String(input).includes('/api/update/check')) return route(input, init)
       await new Promise<void>(resolve => { answerCheck = resolve })
-      return route(input, init).then(r => ({ ...r, json: async () => ({ check_status: 'succeeded', auto_update: true }) }))
+      return route(input, init).then(r => ({ ...r, json: async () => ({ check_status: 'succeeded', overnight_update: true }) }))
     })
     pushStatus({ update_auto_effect: 'install' })
     mountWeb()
@@ -1024,7 +1067,7 @@ describe('AboutPanel gateway update check', () => {
     stubFetch({}, {
       config: () => Promise.resolve({ status: 500, body: { error: 'zzq' } }),
       autoUpdateSave: body => (++saves === 1
-        ? { status: 200, body: { ok: true, auto_update: body.enabled } }
+        ? { status: 200, body: { ok: true, overnight_update: body.enabled } }
         : { status: 500, body: { error: 'boom' } }),
     })
     pushStatus({ update_auto_effect: 'install' })
@@ -1069,7 +1112,7 @@ describe('AboutPanel gateway update check', () => {
   it('says a refresh failed, and keeps the last value read', async () => {
     let fail = false
     stubFetch({}, {
-      config: () => Promise.resolve(fail ? { status: 500, body: { error: 'zzq' } } : { status: 200, body: { auto_update: false } }),
+      config: () => Promise.resolve(fail ? { status: 500, body: { error: 'zzq' } } : { status: 200, body: { overnight_update: false } }),
     })
     pushStatus({ update_auto_effect: 'install' })
     const { qc } = mountWeb()
@@ -1089,7 +1132,7 @@ describe('AboutPanel gateway update check', () => {
     let fail = true
     const failed = { status: 500, body: { error: 'config store locked', code: 'config_read_failed' } }
     stubFetch({}, {
-      config: () => Promise.resolve(fail ? failed : { status: 200, body: { auto_update: false } }),
+      config: () => Promise.resolve(fail ? failed : { status: 200, body: { overnight_update: false } }),
     })
     pushStatus({ update_auto_effect: 'install' })
     const { qc } = mountWeb()
@@ -1119,7 +1162,7 @@ describe('AboutPanel gateway update check', () => {
     let pinned = false
     stubFetch({}, {
       autoUpdatePin: () => ({ status: 200, body: { overlay_override: pinned } }),
-      autoUpdateSave: () => ({ status: 409, body: { error: 'auto_update is set in config.local.json', code: 'auto_update_overlay_owned', overlay_override: true } }),
+      autoUpdateSave: () => ({ status: 409, body: { error: 'overnight_update is set in config.local.json', code: 'auto_update_overlay_owned', overlay_override: true } }),
     })
     pushStatus({ update_auto_effect: 'install' })
     // The dashboard client's default: nothing goes stale on its own.
@@ -1152,6 +1195,7 @@ describe('AboutPanel gateway update check', () => {
 
     const pin = await screen.findByTestId('auto-update-pin-note')
     expect(pin).toHaveTextContent(i18nT('pages.settings.aboutPanel.auto_update_pinned_user'))
+    onPage(pin)
     await waitFor(held)
     expect(screen.getByRole('switch', { name: LABEL }).closest('[aria-describedby]')?.getAttribute('aria-describedby') ?? '')
       .toContain(pin.id)
@@ -1217,7 +1261,7 @@ describe('AboutPanel gateway update check', () => {
     pushStatus({ update_auto_effect: 'install' })
     const { qc } = mountWeb()
     await waitFor(() => expect(fetchSpy.mock.calls.some(([u, init]) => String(u).includes('/api/update/auto') && ((init as RequestInit | undefined)?.method ?? 'GET').toUpperCase() === 'GET')).toBe(true))
-    await waitFor(() => expect(qc.getQueryState(['update.auto_update.overlay'])?.status).toBe('error'))
+    await waitFor(() => expect(qc.getQueryState(['update.overnight_update.overlay'])?.status).toBe('error'))
     live()
     expect(screen.queryByTestId('auto-update-pin-note')).toBeNull()
   })
@@ -1237,7 +1281,7 @@ describe('AboutPanel gateway update check', () => {
 
   it('notes the pin when a save is accepted but config.local.json still decides', async () => {
     stubFetch({}, {
-      autoUpdateSave: () => ({ status: 200, body: { ok: true, auto_update: true, overlay_override: true } }),
+      autoUpdateSave: () => ({ status: 200, body: { ok: true, overnight_update: true, overlay_override: true } }),
     })
     pushStatus({ update_auto_effect: 'install' })
     mountWeb()
@@ -1254,8 +1298,8 @@ describe('AboutPanel gateway update check', () => {
     let answerRead: (() => void) | null = null
     stubFetch({}, {
       config: () => answerRead === null && saved === false
-        ? new Promise(resolve => { answerRead = () => resolve({ status: 200, body: { auto_update: saved } }) })
-        : Promise.resolve({ status: 200, body: { auto_update: saved } }),
+        ? new Promise(resolve => { answerRead = () => resolve({ status: 200, body: { overnight_update: saved } }) })
+        : Promise.resolve({ status: 200, body: { overnight_update: saved } }),
       autoUpdateSave: body => { saved = body.enabled as boolean; return { status: 502, body: { error: 'zzq lost' } } },
     })
     pushStatus({ update_auto_effect: 'install' })
@@ -1283,9 +1327,9 @@ describe('AboutPanel gateway update check', () => {
     let reads = 0
     let calls = 0
     stubFetch({}, {
-      config: () => Promise.resolve(++reads === 1 ? { status: 200, body: { auto_update: true } } : { status: 500, body: { error: 'zzq down' } }),
+      config: () => Promise.resolve(++reads === 1 ? { status: 200, body: { overnight_update: true } } : { status: 500, body: { error: 'zzq down' } }),
       autoUpdateSave: body => (++calls === 1
-        ? { status: 200, body: { ok: true, auto_update: body.enabled } }
+        ? { status: 200, body: { ok: true, overnight_update: body.enabled } }
         : { status: 500, body: { error: 'zzq refused' } }),
     })
     pushStatus({ update_auto_effect: 'install' })
@@ -1306,7 +1350,7 @@ describe('AboutPanel gateway update check', () => {
     stubFetch({}, {
       config: () => fail
         ? Promise.resolve({ status: 500, body: { error: 'zzq' } })
-        : new Promise(resolve => { release = () => resolve({ status: 200, body: { auto_update: true } }) }),
+        : new Promise(resolve => { release = () => resolve({ status: 200, body: { overnight_update: true } }) }),
     })
     pushStatus({ update_auto_effect: 'install' })
     const { qc } = mountWeb()

@@ -109,7 +109,7 @@ export function DriveFilesSearchResults({ pane }: { pane: DriveFilesPane }) {
     setPath, setPreview, renaming, renameValue, setRenameValue, renameError, setQuery,
     debouncedQuery, setHighlightKey, confirmDelete, setConfirmDelete, rememberMenuOpener,
     skipRestoreIfDialog, openShare, handOff, deleteMut, openConfirmDelete, deleteFailedFor,
-    renameMut, openRename, closeRename, commitRename, searchQ, download,
+    renameMut, openRename, closeRename, commitRename, searchQ, download, ime,
   } = pane
   return (
     <div data-testid="drive-search-results">
@@ -210,6 +210,7 @@ export function DriveFilesSearchResults({ pane }: { pane: DriveFilesPane }) {
                             aria-label={i18nT('apps.awsControl.console.file_actions')}
                             onPointerDown={rememberMenuOpener}
                             onKeyDown={rememberMenuOpener}
+                            onClick={rememberMenuOpener}
                             data-testid="drive-search-more"
                           >
                             <MoreHorizontal className="h-3.5 w-3.5" />
@@ -270,10 +271,7 @@ export function DriveFilesSearchResults({ pane }: { pane: DriveFilesPane }) {
                         <Input
                           value={renameValue}
                           onChange={(e) => setRenameValue(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') commitRename(hit.key)
-                            if (e.key === 'Escape') closeRename()
-                          }}
+                          {...ime.bindEnter({ onEnter: () => commitRename(hit.key), onEscape: closeRename })}
                           autoFocus
                           aria-label={i18nT('apps.awsControl.console.rename')}
                           className="w-full min-w-0 sm:w-[260px]"
@@ -355,7 +353,7 @@ export function DriveFilesGrid({ pane }: { pane: DriveFilesPane }) {
     highlightProps, confirmDelete, setConfirmDelete, confirmFolder, setConfirmFolder,
     rememberMenuOpener, skipRestoreIfDialog, openShare, openMove, handOff, folders, files,
     deleteMut, openConfirmDelete, deleteFailedFor, folderDeleteMut, dropTarget, moveBusy, movingKey,
-    renameMut, openRename, closeRename, commitRename, dropProps, dragProps, download,
+    renameMut, openRename, closeRename, commitRename, dropProps, dragProps, download, ime,
   } = pane
   return (
     /* `gap-3` rather than the old `-mr-3` bleed plus `mr-3 mb-3` on every
@@ -468,6 +466,7 @@ export function DriveFilesGrid({ pane }: { pane: DriveFilesPane }) {
                     data-testid="drive-grid-more"
                     onPointerDown={rememberMenuOpener}
                     onKeyDown={rememberMenuOpener}
+                    onClick={rememberMenuOpener}
                   >
                     <MoreHorizontal className="h-3.5 w-3.5" />
                   </IconButton>
@@ -536,10 +535,7 @@ export function DriveFilesGrid({ pane }: { pane: DriveFilesPane }) {
                 <Input
                   value={renameValue}
                   onChange={(e) => setRenameValue(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') commitRename(f.key)
-                    if (e.key === 'Escape') closeRename()
-                  }}
+                  {...ime.bindEnter({ onEnter: () => commitRename(f.key), onEscape: closeRename })}
                   autoFocus
                   aria-label={i18nT('apps.awsControl.console.rename')}
                   className="w-full min-w-0"
@@ -581,7 +577,7 @@ export function DriveFilesTable({ pane }: { pane: DriveFilesPane }) {
     rememberMenuOpener, skipRestoreIfDialog, openShare, openMove, handOff, attachScroller, edges,
     folders, files, deleteMut, openConfirmDelete, deleteFailedFor, folderDeleteMut, dropTarget,
     moveBusy, movingKey, renameMut, openRename, closeRename, commitRename, dropProps, dragProps,
-    download,
+    download, ime,
   } = pane
   return (
     /* Borderless, the stock shadcn table posture: row dividers only, no
@@ -779,6 +775,7 @@ export function DriveFilesTable({ pane }: { pane: DriveFilesPane }) {
                           data-testid="drive-more"
                           onPointerDown={rememberMenuOpener}
                           onKeyDown={rememberMenuOpener}
+                          onClick={rememberMenuOpener}
                         >
                           <MoreHorizontal className="h-3.5 w-3.5" />
                         </IconButton>
@@ -812,10 +809,7 @@ export function DriveFilesTable({ pane }: { pane: DriveFilesPane }) {
                       <Input
                         value={renameValue}
                         onChange={(e) => setRenameValue(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') commitRename(f.key)
-                          if (e.key === 'Escape') closeRename()
-                        }}
+                        {...ime.bindEnter({ onEnter: () => commitRename(f.key), onEscape: closeRename })}
                         autoFocus
                         aria-label={i18nT('apps.awsControl.console.rename')}
                         className="w-full min-w-0 sm:w-[260px]"

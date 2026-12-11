@@ -51,7 +51,7 @@ const {
 const { createUpdateReporter } = require("./runtime/update/state-reporter");
 const { createManagedLane } = require("./runtime/update/managed-lane");
 const { runStartupApply: applyArmedUpdateAtStart } = require("./runtime/update/startup-apply");
-const { createFeedLane, gatewayStillRunningNotificationBody } = require("./runtime/update/feed-lane");
+const { createFeedLane } = require("./runtime/update/feed-lane");
 
 // The Linux package formats this app ships. A format is BOTH the feed
 // sub-directory a package install reads its channel file from AND the download
@@ -66,8 +66,8 @@ const LINUX_PACKAGE_EXTENSIONS = new Set(["deb", "rpm"]);
 // The two single-arch macOS builds, spelled the way electron-builder spells
 // the arch (its ${arch} artifact macro) and the way sign-and-notarize.yml names
 // the per-arch feed directory and DMG suffix. The universal build is the
-// absence of a stamp, never a third value, so the default path stays the
-// universal one.
+// absence of a stamp, never a third value; an unstamped build follows its host
+// (resolveMacFeedArch).
 const MAC_DIST_ARCHES = new Set(["arm64", "x64"]);
 
 /**
@@ -77,15 +77,14 @@ const MAC_DIST_ARCHES = new Set(["arm64", "x64"]);
  * extraMetadata on the single-arch legs and nothing on the universal one.
  *
  * WHY a build-time stamp and not process.arch: a universal app and an
- * arm64-only app both answer "arm64" on Apple Silicon, yet they must follow
- * different feeds -- a universal client fed the arm64-only zip would lose its
- * x86_64 slice on the next update, silently, and the reverse would double the
- * download the single-arch install was chosen to avoid. Only the build knows
- * which one it produced.
+ * arm64-only app both answer "arm64" on Apple Silicon, and an x64-only app must
+ * stay on x64 there. Only the build knows which one it produced. A stamped
+ * build keeps its own feed; an unstamped one follows its host (see
+ * resolveMacFeedArch).
  *
  * Fail-safe direction: an unreadable package.json or an unknown value resolves
- * to "" -- the universal feed, which every mac install could run -- rather than
- * throwing on the one path that exists to keep the app updatable.
+ * to "" (no stamp, so resolveMacFeedArch falls back to the host arch) rather
+ * than throwing on the one path that exists to keep the app updatable.
  *
  * @param {object} [o]
  * @param {() => any} [o.readPackageJson] injected for tests; defaults to the
@@ -101,6 +100,26 @@ function resolveMacDistArch({ readPackageJson = () => require("./package.json") 
     return "";
   }
   return MAC_DIST_ARCHES.has(value) ? value : "";
+}
+
+/**
+ * Which mac lane this install follows: the build's stamp when it has one, else
+ * the machine's own arch, so a universal install updates onto the single-arch
+ * build for its machine. A universal app running as its x86_64 slice under
+ * Rosetta still answers arm64. An arch it cannot name answers "", the
+ * universal feed.
+ *
+ * @param {object} o
+ * @param {string} o.osArch process.arch
+ * @param {boolean} o.translated app.runningUnderARM64Translation === true
+ * @param {() => any} [o.readPackageJson] injected for tests (see resolveMacDistArch)
+ * @returns {string}
+ */
+function resolveMacFeedArch({ osArch, translated, readPackageJson } = {}) {
+  const stamp = resolveMacDistArch(readPackageJson ? { readPackageJson } : undefined);
+  if (stamp) return stamp;
+  if (osArch === "arm64" || translated) return "arm64";
+  return osArch === "x64" ? "x64" : "";
 }
 
 /**
@@ -670,7 +689,8 @@ function resolveChannel(stamped, preference, required = "") {
  * A packager can number its builds with a fourth part (`0.12.0.3`, then
  * `0.12.0.4`). semver has no fourth part and coerces both to `0.12.0`, so when
  * the first three parts tie the fourth decides; a version without one counts
- * as `.0`.
+ * as `.0`. An edition shell's stamp of that build (`0.12.0-4`, see
+ * channelForVersion) is the same build, not a prerelease of `0.12.0`.
  *
  * @param {string} candidate
  * @param {string} current
@@ -678,6 +698,8 @@ function resolveChannel(stamped, preference, required = "") {
  */
 function isNewerVersion(candidate, current) {
   if (!candidate || !current) return null;
+  candidate = editionBuildAsFourPart(candidate);
+  current = editionBuildAsFourPart(current);
   let semver;
   try {
     semver = require("semver");
@@ -693,6 +715,13 @@ function isNewerVersion(candidate, current) {
   } catch {
     return null;
   }
+}
+
+// `0.12.0-4` (an edition build as the shell carries it, with or without a
+// leading `v`) -> `0.12.0.4`.
+function editionBuildAsFourPart(version) {
+  const v = String(version).trim().replace(/^v(?=\d)/, "");
+  return EDITION_BUILD_STAMP.test(v) ? v.replace("-", ".") : v;
 }
 
 // The fourth part of a four-part build number (`0.12.0.4` -> 4), else 0.
@@ -782,8 +811,8 @@ function shouldAutoOffer({ candidate, current, followedChannel, defaultChannel }
  * `-arm64` suffix — completely untouched. The single-arch macOS builds ride
  * the same seam: electron-updater appends NO arch suffix on darwin, so
  * feed/<channel>/arm64/ and feed/<channel>/x64/ (written by
- * sign-and-notarize.yml's mac_variant legs) are the only way an arm64-only
- * app and the universal app can each read their own latest-mac.yml.
+ * sign-and-notarize.yml's mac_variant legs) are the only way a mac install can
+ * read a per-arch latest-mac.yml.
  *
  * @param {{base:string, channel:string, variant?:string}} o
  * @returns {string}
@@ -822,18 +851,16 @@ function buildFeedBase({ base, channel, variant = "" }) {
  * @param {string} [osArch]   process.arch value; defaults to the running arch
  * @param {string} [linuxFormat] resolved package format ("deb"/"rpm"), or "" for
  *        an AppImage / unknown shape
- * @param {string} [macDistArch] which macOS build this is: "" (universal) or
- *        "arm64" / "x64" (see resolveMacDistArch)
+ * @param {string} [macDistArch] which mac lane this install follows: "" (the
+ *        universal DMG) or "arm64" / "x64" (see resolveMacFeedArch)
  * @returns {string|null}
  */
 function manualDownloadUrl(channel, osPlatform, osArch = process.arch, linuxFormat = "", macDistArch = "") {
   if (!channelHasLane(channel)) return null;
-  // On darwin the arch comes from the BUILD, not the host: the universal DMG
-  // runs anywhere, so a universal install is offered KiroCrew.dmg whatever
-  // process.arch says, and a single-arch install is offered its own DMG
-  // (KiroCrew-arm64.dmg / KiroCrew-x64.dmg, the latest aliases
-  // sign-and-notarize.yml's mac_variant legs write) so a reinstall keeps the
-  // install the user chose. Linux has no universal
+  // On darwin the arch comes from macDistArch, not osArch: "" is offered
+  // KiroCrew.dmg, and arm64 / x64 is offered its own DMG (KiroCrew-arm64.dmg /
+  // KiroCrew-x64.dmg, the latest aliases sign-and-notarize.yml's mac_variant
+  // legs write). Linux has no universal
   // binary: publish-linux.yml publishes one artifact per arch per format under
   // the basenames below, so handing a user the wrong one is an immediate
   // "cannot execute binary file" — or, for a package, one dpkg/rpm refuses.
@@ -982,7 +1009,7 @@ function classifyError(err) {
   if (code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" || /Cannot find channel/i.test(raw)) {
     return { code: "no-release", detail };
   }
-  if (code === "ERR_UPDATER_NO_CHECKSUM" || /sha512|checksum/i.test(raw)) {
+  if (code === "ERR_UPDATER_NO_CHECKSUM" || code === "ERR_KIROCREW_UPDATE_UNVERIFIED" || /sha512|checksum/i.test(raw)) {
     return { code: "integrity", detail };
   }
   if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|socket hang up|timed? ?out/i.test(`${code} ${raw}`)) {
@@ -1003,19 +1030,16 @@ function classifyError(err) {
  * @param {object} deps
  * @param {import("electron").App} deps.app
  * @param {object} deps.autoUpdater            - electron-updater AppUpdater
- * @param {typeof import("electron").dialog} deps.dialog
- * @param {typeof import("electron").Notification} deps.Notification
  * @param {() => string} deps.getFlavor        - returns "beta" | "stable"
  * @param {() => Promise<void>} deps.stopGateway - graceful, awaitable gateway stop
  * @param {string} [deps.osPlatform]           - process.platform override (tests)
  * @param {string} [deps.osArch]               - process.arch override (tests). Picks the
- *   per-arch Linux AppImage for the manual-reinstall link; darwin ignores it
- *   (which mac DMG to offer is a property of the BUILD, see macDistArch).
- * @param {string} [deps.macDistArch]          - which macOS build this is: "" for the
- *   universal DMG, "arm64" / "x64" for a single-arch one. Selects the feed
- *   directory and the manual-reinstall DMG. Defaults to the stamp in the app's
- *   own package.json (resolveMacDistArch); injected so tests can assert the
- *   per-arch routing without a packaged build.
+ *   per-arch Linux AppImage for the manual-reinstall link and, on darwin, the
+ *   host arch an unstamped build follows (see macDistArch).
+ * @param {string} [deps.macDistArch]          - which mac lane this install follows: ""
+ *   (the universal feed), "arm64" or "x64". Selects the feed directory and the
+ *   manual-reinstall DMG. Defaults to the build stamp, else the host arch
+ *   (resolveMacFeedArch); injected so tests can assert the routing.
  * @param {string} [deps.platform]             - display platform override (tests);
  *   defaults to `${osPlatform}-${osArch}`
  * @param {string} [deps.resourcesPath]        - process.resourcesPath override
@@ -1031,9 +1055,9 @@ function classifyError(err) {
  *   - every open window, so a darwin install can close one that refuses to
  *   (defaults to Electron's BrowserWindow.getAllWindows)
  * @param {string} [deps.feedBase]             - override feed host
- * @param {(state:object) => void} [deps.onUpdateState] - if provided, the
- *   in-app UI drives the install prompt: state transitions are pushed here
- *   ({state, version, notes, channel}) and the native dialog is suppressed.
+ * @param {(state:object) => void} [deps.onUpdateState] - if provided, state
+ *   transitions are pushed here ({state, version, notes, channel}) for the
+ *   dashboard's badge and update panel. No dialog is ever shown.
  * @param {{info:Function,warn:Function,error:Function}} [deps.log]
  * @returns {{check:Function, download:Function, install:Function, getInfo:Function}}
  */
@@ -1041,8 +1065,6 @@ function initAutoUpdate(deps) {
   const {
     app,
     autoUpdater,
-    dialog,
-    Notification,
     getFlavor,
     getChannelPreference = () => "",
     // The channel the policy requires, "" when none (an oss build). Read fresh,
@@ -1059,11 +1081,7 @@ function initAutoUpdate(deps) {
     // test/update-ipc-registration.test.js pins that wiring so it cannot
     // disappear unnoticed.
     getAutoDownloadPreference = () => false,
-    notifyUpdateFound = null,
     stopGateway,
-    // On Windows, BaseWindow emits 'session-end' but App does not. Pass the window
-    // provider so feed-lane can register the pending-update notice on the right object.
-    getMainWindow = () => null,
     // Host hook: an install is now in flight, so a gateway that stops answering
     // is INTENTIONAL. main.js uses it to disarm the liveness watchdog, which
     // otherwise resurrects the gateway mid-swap. Optional (absent in tests).
@@ -1083,10 +1101,12 @@ function initAutoUpdate(deps) {
     // test without a real AppImage mount or a real /opt install.
     linuxInstall = null,
     probeAppImageWritable = isAppImageContainerWritable,
-    // Which macOS build this is (see resolveMacDistArch). Resolved once: it
-    // is a build-time constant, and it must exist before getInfo() is defined
-    // for the same temporal-dead-zone reason as `linux` below.
-    macDistArch = osPlatform === "darwin" ? resolveMacDistArch() : "",
+    // Which mac lane this install follows (see resolveMacFeedArch). Resolved
+    // once, and it must exist before getInfo() is defined for the same
+    // temporal-dead-zone reason as `linux` below.
+    macDistArch = osPlatform === "darwin"
+      ? resolveMacFeedArch({ osArch, translated: app.runningUnderARM64Translation === true })
+      : "",
     // Externally-managed verdict, injected for the same reason as linuxInstall:
     // assertable in tests without a real marker file. undefined = read the
     // marker from disk; null = not managed; object = managed.
@@ -1127,6 +1147,8 @@ function initAutoUpdate(deps) {
     gatewayArm = null,
     startupApplyError = null,
     isOwnGateway = null,
+    // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
+    verifyLinuxUpdate = undefined,
   } = deps;
 
   // Linux install shape. Resolved once, and BEFORE getInfo() is defined: the
@@ -1146,8 +1168,7 @@ function initAutoUpdate(deps) {
     ? externallyManaged
     : readExternallyManaged({ resourcesPath });
 
-  // When the in-app UI is wired (onUpdateState provided), it owns the prompt;
-  // the native dialog stays as the fallback for headless / no-renderer cases.
+  // Lifecycle pushes reach a renderer only when one is wired (onUpdateState).
   const uiDriven = typeof onUpdateState === "function";
   // The channel, lane pair, lifecycle pushes and replayable info payload both
   // lanes report through. Created BEFORE any gate for the same temporal-dead-
@@ -1206,9 +1227,6 @@ function initAutoUpdate(deps) {
       launchCheckDelayMs: LAUNCH_CHECK_DELAY_MS,
       checkIntervalMs: CHECK_INTERVAL_MS,
       isPolicyGoverned,
-      getMainWindow,
-      Notification,
-      osPlatform,
       log,
       ...(updateArm ? { updateArm } : {}),
       gatewayArm,
@@ -1310,22 +1328,19 @@ function initAutoUpdate(deps) {
   return createFeedLane({
     app,
     autoUpdater,
-    dialog,
-    Notification,
     getAutoDownloadPreference,
     getRequiredChannel,
-    notifyUpdateFound,
     stopGateway,
     onInstallDispatched,
     onInstallFailed,
     osPlatform,
+    osArch,
     linux,
     macDistArch,
+    verifyLinuxUpdate,
     nativeAutoUpdater,
     getAllWindows,
-    getMainWindow,
     feedBase,
-    uiDriven,
     log,
     reporter,
     buildFeedBase,
@@ -1344,7 +1359,7 @@ function initAutoUpdate(deps) {
  * spawns and before the main window opens (D-c). Only an install whose
  * EXTERNALLY-MANAGED marker names an updateCommand can have one.
  */
-function runStartupApply({ app, store, resourcesPath = process.resourcesPath, log, managed = undefined, probeGateway = null, Notification = null, showApplying = null }) {
+function runStartupApply({ app, store, resourcesPath = process.resourcesPath, log, managed = undefined, probeGateway = null, showApplying = null }) {
   return applyArmedUpdateAtStart({
     app,
     store,
@@ -1353,12 +1368,6 @@ function runStartupApply({ app, store, resourcesPath = process.resourcesPath, lo
     log,
     probeGateway,
     showApplying,
-    notifyGatewayRunning: Notification
-      ? (stopCommand) => new Notification({
-        title: "Update not installed",
-        body: gatewayStillRunningNotificationBody(stopCommand),
-      }).show()
-      : null,
   });
 }
 
@@ -1375,6 +1384,7 @@ module.exports = {
   manualDownloadUrl,
   resolveLinuxInstall,
   resolveMacDistArch,
+  resolveMacFeedArch,
   readExternallyManaged,
   runStartupApply,
   canRewriteMarker,

@@ -22,10 +22,13 @@ import pytest
 
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
     METHOD_CANCEL,
+    METHOD_METADATA,
     METHOD_SESSION_UPDATE,
+    UPDATE_SESSION_INFO,
     JsonRpcMessage,
 )
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until, finished
@@ -223,3 +226,99 @@ async def test_a_turn_cut_mid_tool_names_the_open_call_the_session_and_the_last_
     assert "[session=dashboard:slot-a sid=sA]" in caplog.text
     assert "open tool calls: 'tc-write-1' ('write', open " in caplog.text
     assert f"s); {frame_note}" in caplog.text
+
+
+class _BillingBackend(_Backend):
+    """A backend that bills the open prompt as it ends: ``late`` goes out before its answer."""
+
+    def __init__(self, queue: asyncio.Queue, late: list[JsonRpcMessage]) -> None:
+        super().__init__(queue, compact_ends=True, open_tool_call="tc-write-1")
+        self._late = late
+
+    def _end_open_turn(self, stop_reason: str) -> None:
+        if self._open is not None:
+            for frame in self._late:
+                self._queue.put_nowait(frame)
+        super()._end_open_turn(stop_reason)
+
+
+def _metadata(credits: float, *, ownerless: bool = False) -> JsonRpcMessage:
+    frame = JsonRpcMessage(
+        method=METHOD_METADATA,
+        params={"sessionId": "sA", "meteringUsage": [{"unit": "credit", "value": credits}]},
+    )
+    frame.fanout_no_owner = ownerless
+    return frame
+
+
+def _kas_turn_completion(credits: float) -> JsonRpcMessage:
+    update = {
+        "sessionUpdate": UPDATE_SESSION_INFO,
+        "_meta": {
+            "kiro": {
+                "kind": "turn_completion",
+                "promptTurnSummaries": [{"usage": credits, "unit": "credit"}],
+            }
+        },
+    }
+    return JsonRpcMessage(
+        method=METHOD_SESSION_UPDATE, params={"sessionId": "sA", "update": update}
+    )
+
+
+async def _cut_mid_tool(handle: AcpSessionHandle) -> None:
+    """Leave a prompt at its first tool call, as a caller's timeout does."""
+    tool_seen = asyncio.Event()
+
+    async def _consume() -> None:
+        async with aclosing(handle.prompt("write", timeout=FALLBACK_TIMEOUT_SECS)) as events:
+            async for event in events:
+                if event.kind == EVENT_TOOL_CALL:
+                    tool_seen.set()
+                    await asyncio.Event().wait()
+
+    consumer = asyncio.ensure_future(_consume())
+    await await_until(tool_seen, what="the tool call reaching the consumer")
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(consumer, what="the cut consumer unwinding")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backend_id", "late", "billed"),
+    [
+        ("", [_metadata(1.0), _metadata(0.5)], 1.5),
+        ("", [_metadata(1.5, ownerless=True)], 0.0),
+        ("", [], 0.0),
+        (ACP_BACKEND_KAS, [_kas_turn_completion(1.5)], 1.5),
+    ],
+    ids=["metadata", "co-tenant-metadata", "nothing-billed", "kas-turn-completion"],
+)
+async def test_closing_a_cut_turn_bills_what_its_close_reads_to_that_turn(backend_id, late, billed):
+    queue: asyncio.Queue = asyncio.Queue()
+    backend = _BillingBackend(queue, late)
+    backend.acp_backend = backend_id
+    handle = AcpSessionHandle("sA", queue, backend)
+    await _cut_mid_tool(handle)
+    cut_turn_stats = handle.last_prompt_stats
+
+    await finished(handle.close_abandoned_turn(), "the cut turn's close")
+
+    assert handle.last_prompt_stats is cut_turn_stats
+    assert cut_turn_stats.credits == billed
+    backend._open_tool_call = ""
+    reply = await _reply(handle)
+    assert reply == "pong"
+    assert backend.wire == ["prompt", METHOD_CANCEL, "prompt"], "the next prompt closed it again"
+    assert handle.last_prompt_stats.credits == 0.0, "the next turn was billed the cut one's credits"
+
+
+@pytest.mark.asyncio
+async def test_closing_with_no_cut_turn_sends_nothing():
+    handle, backend = _make(compact_ends=True)
+    await _reply(handle)
+
+    await finished(handle.close_abandoned_turn(), "a close with nothing to close")
+
+    assert backend.wire == ["prompt"]

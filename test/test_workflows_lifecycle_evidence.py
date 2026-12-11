@@ -70,9 +70,7 @@ GOOD_SCRIPT = (
 )
 
 
-# --------------------------------------------------------------------------- #
 # (1) HOST per-event clock, separate from the fixed script ctx.now
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -110,9 +108,7 @@ async def test_host_event_clock_is_deterministic_when_patched(monkeypatch) -> No
     assert all(s != NOW_SENTINEL for s in stamps)
 
 
-# --------------------------------------------------------------------------- #
 # (2) Restart writeback through a real WorkflowRunStore on disk
-# --------------------------------------------------------------------------- #
 
 
 def _seed_running(base_dir, run_id: str = "wf_r1", **overrides) -> None:
@@ -216,9 +212,7 @@ def test_demoted_host_run_remains_reopenable_after_writeback(tmp_path) -> None:
     assert reg.get("wf_host").status == STATUS_RUNNING
 
 
-# --------------------------------------------------------------------------- #
 # (3) Caller cancellation drains cleanup BEFORE the terminal event
-# --------------------------------------------------------------------------- #
 
 
 def _assert_terminal_after_cleanup(res) -> None:
@@ -346,9 +340,7 @@ async def test_cancel_drains_async_cleanup_that_raises_without_unhandled_error()
     assert unhandled == []
 
 
-# --------------------------------------------------------------------------- #
 # (4a) Agent-return matrix: the engine pins the payload, not its business meaning
-# --------------------------------------------------------------------------- #
 
 _ONE_CALL = (
     'META = {"name": "one"}\n' "async def workflow(ctx):\n" '    return await ctx.agent("go")\n'
@@ -394,9 +386,7 @@ async def test_agent_return_matrix_pins_payloads_and_errors(
         assert res.agent_errors.get(0) == expected_error
 
 
-# --------------------------------------------------------------------------- #
 # (4b) One held call must not starve independent fast calls at concurrency=2
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -449,9 +439,7 @@ async def test_concurrency_two_one_held_call_does_not_block_later_fast_calls() -
     assert res.result[1:] == ["fast:f0", "fast:f1", "fast:f2", "fast:f3", "fast:f4"]
 
 
-# --------------------------------------------------------------------------- #
 # (4c) A FINISHED run exposes its settled per-call outputs additively
-# --------------------------------------------------------------------------- #
 
 
 def test_finished_snapshot_exposes_agent_results_in_full_detail() -> None:
@@ -548,6 +536,69 @@ def test_mcp_result_exposes_redacted_finished_agent_outputs(monkeypatch, aggrega
     assert token not in raw
     assert payload["agent_errors"] == {"1": "agent returned no result"}
     assert payload["result"] == aggregate
+
+
+def test_mcp_result_leaves_out_a_running_calls_progress(monkeypatch) -> None:
+    import json
+
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import workflows
+    from kiro_crew.workflows.events import EventStream
+
+    stream = EventStream("wf_prog")
+    handle = RunHandle(run_id="wf_prog", name="example", status=STATUS_FINISHED)
+    handle.events = [
+        stream.agent_started("t", agent_id="a0", label="L", phase="", call_index=0),
+        stream.agent_progress("t", agent_id="a0", turns=1, last_tool="Read a.txt", elapsed_s=0.1),
+        stream.agent_finished("t", agent_id="a0", result_summary="ok", ok=True),
+    ]
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "wf-worker:wf_prog:r")
+    monkeypatch.setattr(mcp_core, "_get", lambda path, *, session_key: handle.snapshot())
+    monkeypatch.setattr(workflows, "_wf_return", lambda tool, text, **kw: text)
+
+    payload = json.loads(workflows.workflow_result("workflow_result", {"run_id": "wf_prog"}))
+    assert [e["type"] for e in payload["events"]] == ["agent_started", "agent_finished"]
+
+
+def _finished_run_result_reply(monkeypatch, event_result) -> tuple[dict, str]:
+    import json
+
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import workflows
+    from kiro_crew.workflows.events import EventStream
+
+    stream = EventStream("wf_once")
+    handle = RunHandle(run_id="wf_once", name="example", status=STATUS_FINISHED)
+    handle.result = {"report": ["REPORT-0 " + "x" * 200, "REPORT-1 " + "y" * 200]}
+    handle.events = [stream.run_finished("t", result=event_result(handle.result), duration_s=1.5)]
+    # What GET /api/workflows/runs/{id} hands the tool, as JSON.
+    snapshot = json.loads(json.dumps(handle.snapshot(include_events=True)))
+    monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: "wf-worker:wf_once:r")
+    monkeypatch.setattr(mcp_core, "_get", lambda path, *, session_key: snapshot)
+    monkeypatch.setattr(workflows, "_wf_return", lambda tool, text, **kw: text)
+    return snapshot, workflows.workflow_result("workflow_result", {"run_id": "wf_once"})
+
+
+def test_mcp_result_sends_a_finished_runs_result_once(monkeypatch) -> None:
+    import json
+
+    snapshot, raw = _finished_run_result_reply(monkeypatch, lambda result: result)
+    assert raw.count('"REPORT-0 ') == 1
+    payload = json.loads(raw)
+    assert payload["result"] == snapshot["result"]
+    [finished] = payload["events"]
+    assert finished["type"] == "run_finished"
+    assert finished["data"] == {"duration_s": 1.5}
+
+
+def test_mcp_result_keeps_a_run_finished_copy_that_differs(monkeypatch) -> None:
+    import json
+
+    snapshot, raw = _finished_run_result_reply(monkeypatch, lambda result: {"other": True})
+    payload = json.loads(raw)
+    assert payload["result"] == snapshot["result"]
+    [finished] = payload["events"]
+    assert finished["data"] == {"result": {"other": True}, "duration_s": 1.5}
 
 
 def test_completion_summary_distinguishes_calls_from_verified_artifacts() -> None:

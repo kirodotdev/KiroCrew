@@ -53,6 +53,115 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ── Stage 0: the review diff, built where there is nothing to reach ──────────
+  # The diff `generate`'s model reads comes from .github/scripts/review_diff.py,
+  # which omits the body of a whole-file deletion off the security-relevant
+  # paths and of a locale catalog hunk that removes lines and adds none. That
+  # is a Python program, and `generate` holds the Bedrock credential
+  # and runs none, so it is built HERE and crosses to `generate` as an artifact.
+  # This job holds `contents: read` and nothing else: no `id-token`, so no AWS
+  # assume is possible, and no write scope. It runs the builder's BASE commit
+  # blob, never the checkout's copy, for the reason every review lane does.
+  #
+  # The scope is resolved in `generate`, so this job cannot know it and builds
+  # the diff for every same-repo event Dependabot did not open. Its failure must
+  # cost exactly what a failed prefetch costs, no more: `continue-on-error` keeps
+  # a failed build from reddening the run, and `generate` runs whatever this job
+  # concluded (`!cancelled()`), so it still resolves the scope and the human
+  # override itself and its download fails closed exactly where the diff is
+  # read. A change outside the surface, a Dependabot PR and an accepted override
+  # read no diff, so a failed build leaves them as they were.
+  diff:
+    name: Security scope diff (no credential)
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    # On the label alongside `validate` and `publish`, the lane's other jobs that
+    # hold no credential. Label rather than `group:` for the reason `generate`
+    # gives.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+    continue-on-error: true
+    # A full-history checkout on the runner fleet can take most of fifteen
+    # minutes even with the blobless filter below; 20 leaves headroom.
+    timeout-minutes: 20
+    steps:
+      # The trusted BASE, as in `generate`: the head arrives as objects only and
+      # is never checked out, so no file the pull request commits lands here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          # Full history: the three-dot range below needs the merge-base.
+          fetch-depth: 0
+          # Blobless: every commit still arrives and the checked-out tree is
+          # complete; git fetches older blobs on demand instead of downloading
+          # every historical blob up front.
+          filter: blob:none
+          persist-credentials: false
+
+      # The same three-dot range `generate` resolves the review scope over, read
+      # as data and never applied or executed.
+      - name: Build the review diff (base-owned builder, data only)
+        id: build
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PATCH: ${{ runner.temp }}/authentic.patch
+        run: |
+          set -uo pipefail
+          # `git diff` needs the OBJECTS. This workspace is the BASE checkout, so
+          # fetch-depth: 0 supplies the base history and the head is fetched here.
+          for sha in "$BASE_SHA" "$HEAD_SHA"; do
+            if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$sha" || true
+            fi
+          done
+          if ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+            echo "::error::head SHA $HEAD_SHA not present after fetch; failing closed."
+            exit 1
+          fi
+          # From the base branch the checkout fetched, not base.sha, which can predate
+          # a rebased branch's base; base.sha stays the builder's source.
+          diff_base="$(git rev-parse --verify -q "refs/remotes/origin/$BASE_REF^{commit}")" || diff_base="$BASE_SHA"
+          rm -f "$PATCH"
+          builder=.github/scripts/review_diff.py
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "$builder")"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for $builder; failing closed."
+            exit 1
+          elif [ -n "$listed" ]; then
+            staged="$(mktemp -d "$RUNNER_TEMP/review-diff.XXXXXX")/review_diff.py"
+            git show "$BASE_SHA:.github/scripts/review_diff.py" > "$staged" \
+              && python3 "$staged" --base-commit "$BASE_SHA" "$diff_base...$HEAD_SHA" > "$PATCH" \
+              || { echo "::error::The base-owned review diff builder failed; failing closed."; exit 1; }
+          else
+            echo "::warning::$builder is absent on the base commit ($BASE_SHA); handing over the raw diff (bootstrap for the pull request that introduces it)."
+            if git --attr-source="$BASE_SHA" rev-parse --verify -q "$BASE_SHA^{commit}" > /dev/null 2>&1; then
+              git --attr-source="$BASE_SHA" diff --no-color "$diff_base...$HEAD_SHA" > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            else
+              echo "::warning::This git cannot read attributes from the base commit; diffing every file as text."
+              git diff --no-color "$diff_base...$HEAD_SHA" --text --no-textconv --no-ext-diff > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            fi
+          fi
+          echo "Built the review diff ($(wc -c < "$PATCH") bytes)."
+
+      # The diff of a pull request whose page already shows it, so the artifact
+      # discloses nothing new. `generate` downloads it under RUNNER_TEMP and
+      # applies the size and empty-diff refusals there. Only a build that
+      # finished uploads: a failed one leaves `generate` nothing to download,
+      # which is the fail-closed answer, never a partial patch.
+      - name: Upload the review diff
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: security-scope-diff
+          path: ${{ runner.temp }}/authentic.patch
+          if-no-files-found: error
+          retention-days: 1
+
   # ── Stage 1 of 4: the model's half ───────────────────────────────────────────
   # Proposes candidates and emits the review. Publishes no verdict and no comment:
   # both belong to the deterministic stages below.
@@ -82,16 +191,21 @@ jobs:
     # fleet, so this exclusion stands unchanged; the fork lane already runs
     # this identical fence on this same group.
     #
-    # Of the four jobs in either lane, only `generate` holds `id-token: write`,
-    # so only `generate` assumes the Bedrock role. `generate` and `publish` have
-    # no `paths:` filter, so every pull-request event that is not superseded
-    # draws at least two jobs from this definition's cap, which the review
-    # lanes also draw on.
+    # Of the jobs in either lane, only `generate` holds `id-token: write`, so
+    # only `generate` assumes the Bedrock role. `diff`, `generate` and `publish`
+    # have no `paths:` filter, so every same-repo pull-request event that is not
+    # superseded draws three jobs from this definition's cap (two for
+    # Dependabot), which the review lanes also draw on.
     #
     # Targeted by LABEL, not `group:`: this workflow fires on `pull_request`,
     # so a contributor's own fork runs it in a repository no organization
     # group admits.
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # `!cancelled()`, not the implicit `success()`: `diff` is skipped on a fork or
+    # Dependabot PR and may fail, and this job must still resolve the scope and
+    # the override in both cases, exactly as it does with nothing upstream.
+    needs: diff
+    if: ${{ !cancelled() }}
     # OIDC for Bedrock, and read-only on the PR: this stage proposes candidates and
     # posts nothing.
     permissions:
@@ -179,9 +293,9 @@ jobs:
           # applied -- the posture fork-security-scope-review.yml has always run,
           # which also ends the last trust-posture divergence between the two lanes.
           ref: ${{ github.event.pull_request.base.sha }}
-          # Full history: `git show` must reach the BASE tree for the contract, the
-          # scope resolver diffs base...head, and the prefetch below needs both
-          # objects -- a shallow base clone has neither.
+          # Full history: `git show` must reach the BASE tree for the contract, and
+          # the scope resolver diffs base...head, which needs both objects -- a
+          # shallow base clone has neither.
           fetch-depth: 0
           # Blobless: every commit still arrives and the checked-out tree is
           # complete; git fetches older blobs on demand instead of downloading
@@ -198,6 +312,7 @@ jobs:
         if: github.event.pull_request.head.repo.full_name == github.repository
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           FORCED: ${{ contains(github.event.pull_request.labels.*.name, 'security-scope-review') }}
         run: |
@@ -259,11 +374,15 @@ jobs:
           # failure produced an empty `touched`, which the `else` writes as
           # `in_scope=false` -- "measured, nothing here" over a run that measured
           # nothing. Keep the status separate from the output, and say which it was.
+          #
+          # The range starts where `diff`'s build starts it, at the base branch as
+          # the checkout fetched it, for the reason given there.
+          diff_base="$(git rev-parse --verify -q "refs/remotes/origin/$BASE_REF^{commit}")" || diff_base="$BASE_SHA"
           rc=0
-          touched="$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- \
+          touched="$(git diff --name-only "$diff_base...$HEAD_SHA" -- \
             ${surface[@]+"${surface[@]}"} 2>&1)" || rc=$?
           if [ "$rc" -ne 0 ]; then
-            echo "::error::could not diff $BASE_SHA...$HEAD_SHA against the review surface, so whether this change touches it is unknown. Failing closed rather than answering \`false\`. git said: $touched"
+            echo "::error::could not diff $diff_base...$HEAD_SHA against the review surface, so whether this change touches it is unknown. Failing closed rather than answering \`false\`. git said: $touched"
             exit 1
           fi
           if [ -n "$touched" ]; then
@@ -418,12 +537,27 @@ jobs:
           # keep true of whatever the base carries.
           rm -f candidates.json
 
-      # Re-derive the diff AUTHORITATIVELY as a DATA FILE, pinned to
-      # (base_sha...head_sha), BEFORE any credential exists. A prefetched data
-      # file costs this lane no `Bash(...)` grant beside a live Bedrock
-      # credential, where letting the model run `git diff` itself costs three.
-      # It is the same shape the fork lane uses. Nothing applies or executes it.
-      - name: Prefetch the diff as a data file (never applied, never executed)
+      # The diff as a DATA FILE, pinned to (base...head_sha), BEFORE any
+      # credential exists. A prefetched data file costs this lane no `Bash(...)`
+      # grant beside a live Bedrock credential, where letting the model run
+      # `git diff` itself costs three. Nothing applies or executes it. `diff`
+      # built it with the base-owned builder, which this job cannot run; it is
+      # downloaded under RUNNER_TEMP, never into the workspace, where a PR-planted
+      # symlink at a workspace path would redirect the write. A `diff` that failed
+      # uploaded nothing, so this step fails closed wherever the diff is read.
+      - name: Prefetch the diff the diff job built (data only, never applied)
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          steps.scope.outputs.in_scope == 'true'
+          && github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          )
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: security-scope-diff
+          path: ${{ runner.temp }}
+
+      - name: Refuse an oversized or empty diff
         if: >-
           github.event.pull_request.head.repo.full_name == github.repository
           && (
@@ -431,27 +565,14 @@ jobs:
           && github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
           )
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PATCH: ${{ runner.temp }}/authentic.patch
         run: |
           set -uo pipefail
-          # `git diff` needs the OBJECTS. This workspace is the BASE checkout, so
-          # fetch-depth: 0 supplies the base history and the head is fetched here.
-          for sha in "$BASE_SHA" "$HEAD_SHA"; do
-            if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
-              git fetch --no-tags origin "$sha" || true
-            fi
-          done
-          if ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
-            echo "::error::head SHA $HEAD_SHA not present after fetch; failing closed."
+          if [ ! -f "$PATCH" ] || [ -L "$PATCH" ]; then
+            echo "::error::the diff job's artifact holds no regular authentic.patch; failing closed."
             exit 1
           fi
-          # Written under RUNNER_TEMP, never into the workspace: the reviewed tree
-          # is checked out here, and a PR-planted symlink at a workspace path
-          # would redirect this write.
-          rm -f "$PATCH"
-          git diff --no-color "$BASE_SHA...$HEAD_SHA" > "$PATCH"
           # The same 1 MB cap the fork lane fails closed on: a diff too large to
           # review must not read as a review that found nothing.
           if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 1000000 ]; then
@@ -459,7 +580,7 @@ jobs:
             exit 1
           fi
           if [ ! -s "$PATCH" ]; then
-            echo "::error::empty diff for $BASE_SHA...$HEAD_SHA; failing closed."
+            echo "::error::empty diff for head $HEAD_SHA; failing closed."
             exit 1
           fi
           echo "Prefetched the diff ($(wc -c < "$PATCH") bytes) as a data file."
@@ -1355,6 +1476,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           LEG: ${{ matrix.os }}
         run: |
@@ -1413,9 +1535,11 @@ jobs:
               echo "head commit's copy. Every later run takes it from the base ref."
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
+          # The head's fork point, not base.sha (docs/ci/denial-differential.md#how-it-answers).
+          fork_point="$(git merge-base "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null)" || fork_point="$BASE_SHA"
           rc=0
           python "$DENY_DIFF" \
-            --base "$BASE_SHA" \
+            --base "$fork_point" \
             --head "$HEAD_SHA" \
             --corpus normalized.json \
             --platform auto \

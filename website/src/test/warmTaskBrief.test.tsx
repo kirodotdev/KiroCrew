@@ -569,6 +569,17 @@ describe('the waiting cards', () => {
     expect(screen.getByTestId('warm-brief-status')).toHaveAttribute('data-status', 'on_track')
   })
 
+  it('marks the waiting block as one its crewmate bubble spans the column for; a finished brief carries no mark', () => {
+    const waiting = render(<WarmBriefCard brief={briefOf({ waiting: SHOT.slice(0, 2), waiting_total: 2 })} />)
+    const marked = waiting.container.querySelectorAll('[data-fills-bubble]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0]).toBe(screen.getByTestId('warm-brief-waiting'))
+    waiting.unmount()
+    const finished = render(<WarmBriefCard brief={briefOf({ status: 'done', lines: [{ text: 'Shard 1 passed twice.', facts: [] }], done: ['Moved the lock'], next: ['Watch tonight'] })} />)
+    expect(screen.getByTestId('warm-brief-done')).toBeInTheDocument()
+    expect(finished.container.querySelector('[data-fills-bubble]')).toBeNull()
+  })
+
   it('a long title keeps every character in a wrapping card', () => {
     const long = 'A very very long waiting title '.repeat(4).trim()
     render(<WarmBriefCard brief={briefOf({ waiting: [{ title: long, ask: 'x' }], waiting_total: 1 })} />)

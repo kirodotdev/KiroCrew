@@ -146,7 +146,69 @@ async def test_status_unauthenticated(tmp_path, monkeypatch):
         "has_refresh_token": False,
         "refresh_rejected": False,
         "usable": False,
+        "profile": None,
+        "can_change_profile": False,
     }
+
+
+_COMPANY_PROFILE_ARN = "arn:aws:codewhisperer:eu-central-1:123456789012:profile/ABCDEF123456"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["identity_center", "external_idp"])
+async def test_status_names_the_region_and_account_of_a_company_profile(
+    tmp_path, monkeypatch, identity
+):
+    monkeypatch.setenv("KIRO_AUTH_TRANSPORT", "device")
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Enterprise" if identity == "identity_center" else "ExternalIdp",
+            identity=identity,
+            profile_arn=_COMPANY_PROFILE_ARN,
+        )
+    )
+    status = await KasLoginService(store, session=_FakeSession()).status()
+    assert status["profile"] == {"region": "eu-central-1", "account": "123456789012"}
+    # The Region and account only, never the ARN itself.
+    assert _COMPANY_PROFILE_ARN not in status.values()
+
+
+@pytest.mark.asyncio
+async def test_status_names_no_profile_for_a_social_sign_in(tmp_path, monkeypatch):
+    # A social sign-in's profile is Kiro's own, so its account is not the user's.
+    monkeypatch.setenv("KIRO_AUTH_TRANSPORT", "device")
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Google",
+            identity="social",
+            profile_arn=_COMPANY_PROFILE_ARN,
+        )
+    )
+    status = await KasLoginService(store, session=_FakeSession()).status()
+    assert status["profile"] is None
+
+
+@pytest.mark.asyncio
+async def test_status_names_no_profile_for_an_unparseable_company_arn(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIRO_AUTH_TRANSPORT", "device")
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Enterprise",
+            identity="identity_center",
+            profile_arn="arn:aws:x",
+        )
+    )
+    status = await KasLoginService(store, session=_FakeSession()).status()
+    assert status["profile"] is None
 
 
 @pytest.mark.asyncio
@@ -783,6 +845,25 @@ async def test_begin_idc_sends_the_canonical_start_url(tmp_path, monkeypatch, ty
 
 
 @pytest.mark.parametrize(
+    "typed",
+    [
+        "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com",
+        "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com/#/",
+        "ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com/",
+    ],
+)
+@pytest.mark.asyncio
+async def test_begin_idc_sends_an_instance_named_portal_with_no_path(tmp_path, monkeypatch, typed):
+    """SSO-OIDC answers "Invalid start url provided" to this host with ``/start``
+    added, so a portal URL pasted with no path reaches AWS with no path."""
+    service, _ = _service(tmp_path)
+    result = await _begin_oidc(service, monkeypatch, "idc", start_url=typed)
+    canonical = "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com"
+    assert result["_seen"]["start_url"] == canonical
+    assert service._pending[result["login_id"]].start_url == canonical
+
+
+@pytest.mark.parametrize(
     "typed, reason",
     [
         ("http://acme.awsapps.com/start", "not_https"),
@@ -903,6 +984,7 @@ async def test_poll_idc_control_plane_failure_is_error(tmp_path, monkeypatch):
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": 403},
     }
     assert TokenStore(tmp_path).resolve() is None
     with pytest.raises(UnknownLoginError):
@@ -927,6 +1009,7 @@ async def test_poll_idc_one_refusal_and_one_empty_list_is_lookup_failed(tmp_path
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": 403},
     }
     assert TokenStore(tmp_path).resolve() is None
 
@@ -1183,6 +1266,7 @@ async def test_poll_idc_bad_later_page_is_error_and_saves_nothing(
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": second_page.status},
     }
     assert TokenStore(tmp_path).resolve() is None
 

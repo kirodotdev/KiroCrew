@@ -50,3 +50,33 @@ describe('ReportProblemModal deliveries', () => {
       .not.toBeInTheDocument()
   })
 })
+
+describe('ReportProblemModal accidental dismiss', () => {
+  beforeEach(() => { vi.restoreAllMocks() })
+
+  it('keeps a typed note when Escape is pressed', async () => {
+    const onClose = vi.fn()
+    renderWithProviders(<ReportProblemModal open onClose={onClose} />)
+    await userEvent.type(screen.getByRole('textbox', { name: 'What happened?' }), 'half a report')
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('closes on Escape when nothing was typed', async () => {
+    const onClose = vi.fn()
+    renderWithProviders(<ReportProblemModal open onClose={onClose} />)
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on Escape once the report is collected', async () => {
+    vi.spyOn(api, 'collectDiagnostics').mockResolvedValue(BUNDLE as never)
+    const onClose = vi.fn()
+    renderWithProviders(<ReportProblemModal open onClose={onClose} />)
+    await userEvent.type(screen.getByRole('textbox', { name: 'What happened?' }), 'done report')
+    await userEvent.click(screen.getByRole('button', { name: 'Prepare issue' }))
+    await waitFor(() => expect(screen.getByText('Saved to')).toBeInTheDocument())
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})

@@ -51,6 +51,7 @@ _ALLOWED_STDLIB = frozenset(
         "os",
         "os.path",
         "pathlib",
+        "shlex",
         "sys",
         "types",
         "typing",
@@ -852,6 +853,38 @@ def test_every_route_reason_reads_back_from_its_own_sentence():
         assert host_auth.kas_sentence_route(text) == route, route
 
 
+def test_a_kas_message_names_the_sign_out_that_lets_a_waiting_key_in(monkeypatch):
+    """``agent.kas_api_key_sign_in`` is on and the key is set, but the engine was
+    started on a stored sign-in: "sign in again" alone hides the way to the key, so
+    the message ends with the sign-out, and only for a route that recorded it."""
+    from kiro_crew.acp import kas_route
+
+    monkeypatch.delenv("KIROCREW_POD", raising=False)
+    plain = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_CONFIGURED)
+    waiting = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_CONFIGURED, key_waits=True)
+    base = host_auth.signed_out_message("kas", route=plain)
+    assert "kirocrew kas logout" not in base
+
+    text = host_auth.signed_out_message("kas", route=waiting)
+    assert text == f"{base} {host_auth.kas_key_waits_note(quoted=True)}"
+    assert text.endswith("run `kirocrew kas logout`, then `kirocrew restart`.")
+    # The sentence still reads back as its route, so the row stays a signed-out
+    # row: the dashboard keeps its sign-in strip and Resume.
+    assert host_auth.kas_sentence_route(text) == plain
+    assert host_auth.kas_signed_out_route(text) == "bundle"
+
+    # A caller with no runtime reads the last spawn: the model-refused message,
+    # where an expired sign-in also lands, in the panel's plain form.
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", waiting)
+    refused = host_auth.bedrock_auth_remedy("kas")
+    assert refused.endswith("run kirocrew kas logout, then kirocrew restart.")
+    assert "`" not in refused
+
+    # Inside a pod the bare commands would act on the host's Kiro Crew.
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    assert host_auth.signed_out_message("kas", route=waiting) == base
+
+
 # The kiro-cli command named is the one this host's spawn runs
 
 _BUNDLED_POSIX_DIR = "/Applications/Kiro Crew.app/Contents/Resources/kiro-cli"
@@ -1065,3 +1098,77 @@ def test_a_host_vault_harness_names_the_config_surface_that_feeds_it() -> None:
     for declaration in declarations:
         for text in (declaration.sign_in_remedy, declaration.signed_out_message):
             assert "Secrets" in text, declaration.backend
+
+
+def test_terminal_kas_sign_in_names_the_pod_home_inside_a_pod(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pod's Crew sign-in lives in its own data home, so the command carries it.
+
+    The bare ``kirocrew kas login`` run from a host shell signs in the host's home
+    and leaves the pod signed out. The dashboard sentence stays as it is.
+    """
+    sentence = host_auth.signed_out_message(ACP_BACKEND_KAS, route=None)
+    monkeypatch.delenv("KIROCREW_POD", raising=False)
+    assert host_auth.KAS_TERMINAL_SIGN_IN in host_auth.for_terminal(sentence)
+
+    home = "/home/u/.kiro/crew/pods/my pod"
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    monkeypatch.setenv("KIROCREW_HOME", home)
+    with monkeypatch.context() as posix:
+        posix.setattr(host_auth.os, "name", "posix")
+        text = host_auth.for_terminal(sentence)
+    assert "`KIROCREW_HOME='/home/u/.kiro/crew/pods/my pod' kirocrew kas login`" in text
+    assert "this pod's dashboard" in text
+    # PowerShell reads a POSIX ``NAME=value`` prefix as a command.
+    monkeypatch.setenv("KIROCREW_HOME", "C:\\pods\\it's")
+    with monkeypatch.context() as nt:
+        nt.setattr(host_auth.os, "name", "nt")
+        windows = host_auth.for_terminal(sentence)
+    assert (
+        "`$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME='C:\\pods\\it''s'; "
+        "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }`"
+    ) in windows
+    monkeypatch.setenv("KIROCREW_HOME", home)
+    # The doctor's bundle remedy is already in terminal form and gets the same swap.
+    from kiro_crew.agent_sdk import kas_bundle
+
+    assert "KIROCREW_HOME=" in host_auth.for_terminal(kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY)
+    # The sentence a dashboard matches is untouched.
+    assert host_auth.signed_out_message(ACP_BACKEND_KAS, route=None) == sentence
+
+    monkeypatch.setenv("KIROCREW_POD", "0")
+    assert host_auth.KAS_TERMINAL_SIGN_IN in host_auth.for_terminal(sentence)
+
+
+@pytest.mark.parametrize("quote", ["'", "\u2018", "\u2019", "\u201a", "\u201b"])
+def test_pod_sign_in_command_doubles_every_powershell_single_quote(
+    monkeypatch: pytest.MonkeyPatch, quote: str
+) -> None:
+    """PowerShell ends a single-quoted string on U+2018..U+201B as well as on ASCII
+    ', so a pod home such as ``O\u2019Brien`` must have each one doubled or the
+    pasted sign-in command stops at the path."""
+    home = f"C:\\Users\\O{quote}Brien\\pod"
+    env = {"KIROCREW_POD": "1", "KIROCREW_HOME": home}
+    with monkeypatch.context() as nt:
+        nt.setattr(host_auth.os, "name", "nt")
+        command = host_auth.pod_kas_login_command(env)
+    assert command == (
+        f"$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME='C:\\Users\\O{quote * 2}Brien\\pod'; "
+        "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }"
+    )
+
+
+def test_doctor_keeps_the_pod_sign_in_command_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Split across lines, the home assignment and the login run apart."""
+    home = "/home/u/.kiro/crew/pods/" + "a-long-worktree-name-" * 3
+    env = {"KIROCREW_POD": "1", "KIROCREW_HOME": home}
+    assert host_auth.pod_kas_login_command({}) == ""
+    with monkeypatch.context() as posix:
+        posix.setattr(host_auth.os, "name", "posix")
+        command = host_auth.pod_kas_login_command(env)
+    assert command == f"KIROCREW_HOME={home} kirocrew kas login"
+    render._print_wrapped(f"This is a pod: sign it in with `{command}` (or not)", keep=(command,))
+    assert any(command in line for line in capsys.readouterr().out.splitlines())

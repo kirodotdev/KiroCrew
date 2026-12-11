@@ -5,8 +5,7 @@ which AWS profiles the user deploys with: name, region, last-verified account,
 and which one is the default. Profile *names* are the only credential-adjacent
 data stored — never keys, never tokens.
 
-Security boundary (mirrors ``kiro_crew.metrics.profile_install``, the
-precedent for explicit named-profile installs):
+Security boundary:
 
 * Reads: profile *names* come from ``aws configure list-profiles`` (CLI output,
   names only). We never open ``~/.aws/config`` or ``~/.aws/credentials``.
@@ -73,7 +72,9 @@ def _legacy_config_path() -> Path:
 
 DEFAULT_REGION = engine.DEFAULT_REGION
 
-_MAX_PROFILES = 50
+#: The most entries the registry keeps; the loader drops any past it, and every writer
+#: stops adding at it.
+MAX_PROFILES = 50
 _NOTE_MAX = 256
 
 # Same shapes handlers.py enforces for the legacy single-profile config — these
@@ -287,7 +288,7 @@ def _parse_registry(raw: Any) -> dict[str, Any]:
                    verified_at=str(p.get("verified_at", "")),
                    note=str(p.get("note", "")))
         for p in entries if _well_formed_entry(p)
-    ][:_MAX_PROFILES]
+    ][:MAX_PROFILES]
     default = str(raw.get("default", ""))
     if default and not any(p["name"] == default for p in profiles):
         # str(): the stored name may be a bare number (``123456789012``), which

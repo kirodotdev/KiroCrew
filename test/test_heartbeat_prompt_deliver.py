@@ -59,9 +59,10 @@ class TestPromptDashboardDeliver:
         prompt = call_args.args[0]
         assert "Fix these comments" in prompt
         # run_chat coro and state are passed through in the documented positional order;
-        # the turn runs as the gateway's synthetic payload, under the heartbeat kind.
+        # the turn runs as the gateway's synthetic payload, under the heartbeat kind,
+        # its text sent as injected context.
         assert call_args.args[1].func is _run_chat
-        assert call_args.args[1].keywords == {"_synthetic_payload": True}
+        assert call_args.args[1].keywords == {"_synthetic_payload": True, "_text_injected": True}
         assert call_args.args[2] is state
         assert call_args.kwargs == {"gateway_prompt_kind": "heartbeat_prompt"}
 
@@ -121,7 +122,11 @@ class TestPromptDashboardDeliver:
         assert state.push_slots_update.call_count == int(ran)
         if ran:
             state.notify.assert_called_once_with(
-                "heartbeat", "Heartbeat", "CR check\n\nFix these", meta={"slot": "chat-1"}
+                "heartbeat",
+                "Heartbeat",
+                "CR check\n\nFix these",
+                meta={"slot": "chat-1"},
+                i18n={"id": "heartbeat_result"},
             )
         else:
             state.notify.assert_not_called()
@@ -246,7 +251,11 @@ class TestDashboardSlotInjectDeliver:
             ("assistant", "Heartbeat\n\nresult", "msg msg-a")
         ]
         state.notify.assert_called_once_with(
-            "heartbeat", "Heartbeat", "test\n\nresult", meta={"slot": "chat-1-1776476208"}
+            "heartbeat",
+            "Heartbeat",
+            "test\n\nresult",
+            meta={"slot": "chat-1-1776476208"},
+            i18n={"id": "heartbeat_result"},
         )
 
     @pytest.mark.asyncio()

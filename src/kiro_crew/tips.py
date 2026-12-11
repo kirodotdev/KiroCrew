@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.config.loader import KiroCrewConfig
@@ -29,7 +30,9 @@ from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 from kiro_crew.platform import PROFILE_STANDALONE, current_context, safe_context_call
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.suggestions import recent_history_excerpt
 from kiro_crew.tips_allowlist import TIP_DOC_ALLOWLIST
+from kiro_crew.tips_exploratory import load_exploratory_tips
 from kiro_crew.tips_metrics import record_tip_feedback_metric, tip_metric_labels
 
 # Re-exported: callers import ``tips.CatalogEntry``, while the dataclass lives in
@@ -96,7 +99,7 @@ Each tip must have:
 - feature: the feature name from the catalog
 - body: 1-2 sentences; state what it does, then END with the exact action to \
 take — a keyboard shortcut (e.g. press Cmd+K), a Settings path (e.g. \
-Settings > Display > Interface), a config command (e.g. \
+Settings > Display > Appearance), a config command (e.g. \
 `kirocrew config set session.pool_size 2`), or a ready-to-send message
 - why: 1 factual sentence connecting it to THIS user's actual recent workflow \
 (name the specific activity; if the connection is weak, pick a different feature \
@@ -123,7 +126,7 @@ Respond with ONLY a JSON array. No explanation, no markdown fences.
 # Filled into the ``{language}`` slot of ``_PROMPT_TEMPLATE`` when the workspace has
 # an explicit UI language. A tip renders beside chrome in that language, so it
 # follows the configured tag and not the language of the user context
-# (``chat_title._TITLE_LANGUAGE_TEMPLATE``). ``id``, ``feature`` and ``doc`` stay as
+# (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``). ``id``, ``feature`` and ``doc`` stay as
 # given: ``doc`` is matched against the catalog and doubles as the dismissal
 # identity. The tag is shape- and catalog-validated by ``context.ui_language_tag``
 # before it reaches the prompt.
@@ -500,6 +503,10 @@ class TipsCache:
     # ``TipsPool.metric_tip_ids``); empty for the public pool, whose shipped ids
     # the counter already knows.
     metric_tip_ids: frozenset[str] = frozenset()
+    # The exploratory bank (kiro_crew.tips_exploratory), shown beside
+    # "Thinking..." and never in the tip card. Public pool only: an edition
+    # pool replaces every public tip, and these advertise public features.
+    exploratory: list[dict] = field(default_factory=list)  # type: ignore[type-arg]
     state: TipsState = field(default_factory=TipsState)
     # LoopBoundLock, not asyncio.Lock: the cache is stored on the
     # long-lived DashboardState, which outlives any single event loop.
@@ -772,6 +779,7 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                 pool = await loop.run_in_executor(None, _resolve_pool)
                 catalog: list[CatalogEntry]
                 metric_tip_ids: frozenset[str] = frozenset()
+                exploratory: list[dict] = []  # type: ignore[type-arg]
                 if pool is not None:
                     # Full replacement: neither the bundled/scanned public
                     # catalog nor the bundled curated file is consulted, so no
@@ -801,6 +809,9 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                         )
                         catalog = await loop.run_in_executor(None, _scan_docs_catalog)
                     curated = await loop.run_in_executor(None, _load_curated_tips)
+                    exploratory = [
+                        dict(t) for t in await loop.run_in_executor(None, load_exploratory_tips)
+                    ]
                 st = await loop.run_in_executor(None, _load_state)
                 if _reconcile_pool(st, pool_id):
                     # The reconciliation that matters already happened IN MEMORY,
@@ -822,6 +833,7 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                 cache.catalog = catalog
                 cache.curated = curated
                 cache.metric_tip_ids = metric_tip_ids
+                cache.exploratory = exploratory
                 cache.state = st
                 if st.load_failed:
                     # Serve this request from defaults, but keep nothing: the
@@ -927,7 +939,9 @@ def _build_context(state: DashboardState) -> str:
             parts.append(f"## Active Projects\n{projects[:3000]}")
         recent_history = memory.read_recent_history(days=2)
         if recent_history:
-            parts.append(f"## Recent Activity\n{recent_history[:4000]}")
+            parts.append(
+                f"## Recent Activity (newest first)\n{recent_history_excerpt(recent_history)}"
+            )
     except Exception:
         logger.debug("Failed to read memory for tips", exc_info=True)
     return "\n\n".join(parts)
@@ -1296,11 +1310,18 @@ async def refresh_tips(state: DashboardState, cache: TipsCache) -> None:
 
 
 async def maybe_refresh(state: DashboardState, cache: TipsCache) -> None:
-    """Trigger a background refresh if tips are stale."""
+    """Trigger a background refresh if tips are stale.
+
+    Not while Kiro's per-user rate limit is in force: the call would be throttled
+    and its fallback would replace the cached tips for the whole interval. The
+    first poll after the pause regenerates.
+    """
     now = time.time()
     if now - cache.state.last_generated < _REFRESH_INTERVAL_SECS:
         return
     if cache._task and not cache._task.done():
+        return
+    if user_rate_limit_pauses_background(state.sessions):
         return
     task = asyncio.create_task(refresh_tips(state, cache))
     cache._task = task
@@ -1468,6 +1489,34 @@ async def api_tips_all(request: web.Request) -> web.Response:
     return web.json_response({"tips": _redact_tips(cache.curated)})
 
 
+async def api_tips_exploratory(request: web.Request) -> web.Response:
+    """GET /api/tips/exploratory — the exploratory tips the thinking row may show.
+
+    Returns ``{"tips": [{id, body, requires}]}``: the active pool's exploratory
+    bank minus the tips this user dismissed. Empty when ``tips_enabled`` is off,
+    the user opted out of tips, the saved state could not be read, or an
+    edition pool is active (it has no exploratory bank). Read-only: showing a
+    tip is reported through ``/api/tips/feedback``.
+    """
+    loop = asyncio.get_running_loop()
+    cfg = await loop.run_in_executor(None, KiroCrewConfig.load)
+    if not cfg.dashboard.tips_enabled:
+        return web.json_response({"tips": []})
+    cache = await get_tips_cache(request.app["state"])
+    # Under the feedback lock: a dismissal is in ``st.dismissed`` before it is
+    # saved, so a read waits until it is saved or rolled back.
+    async with cache._lock:
+        st = cache.state
+        if st.opted_out or st.load_failed:
+            return web.json_response({"tips": []})
+        tips = [
+            {"id": t["id"], "body": t["body"], "requires": t["requires"]}
+            for t in cache.exploratory
+            if _scoped(st, str(t["id"])) not in st.dismissed
+        ]
+    return web.json_response({"tips": tips})
+
+
 # Cap on the `id` a feedback call may name. Tip ids are catalog- or
 # curated-authored slugs; the bound exists so an unbounded client string is
 # never carried into the persisted dismissal state.
@@ -1489,6 +1538,9 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
     - optin: re-enable tips
 
     ack/snooze also update last_shown_ts (cadence gate resets).
+
+    An exploratory tip (``/api/tips/exploratory``) touches neither the cadence
+    nor the offered tip: ack/dismiss only add it to the dismissed list.
     """
     state: DashboardState = request.app["state"]
     cache = await get_tips_cache(state)
@@ -1544,7 +1596,18 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
         # Labelled BEFORE the action mutates state: "shown" and "ack" clear the
         # offered tip, which is one of the places the doc is read from.
         tip_source, tip_doc = tip_metric_labels(cache, st, tip_id)
-        if action == "shown":
+        # An exploratory dismissal that could not be saved is taken back out,
+        # so the route never serves state the file does not hold.
+        unsaved_dismissal: str | None = None
+        if tip_id and any(t.get("id") == tip_id for t in cache.exploratory):
+            # An exploratory tip lives on the thinking row, outside the tip
+            # card's cadence and offered slot: a dismissal (or ack) only adds
+            # it to the shared dismissed list, and every other action is a
+            # counter event alone, so it never delays or clears a card tip.
+            if action in ("ack", "dismiss") and _scoped(st, tip_id) not in st.dismissed:
+                unsaved_dismissal = _scoped(st, tip_id)
+                st.dismissed.append(unsaved_dismissal)
+        elif action == "shown":
             # Display-time signal: start cadence + release the offered slot, but
             # keep the tip eligible (NOT dismissed) for future re-selection.
             # Record the id -> doc mapping first: offered is cleared here and the
@@ -1618,6 +1681,11 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
             st.opted_out = False
 
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, _save_state, st)
+        try:
+            await loop.run_in_executor(None, _save_state, st)
+        except BaseException:
+            if unsaved_dismissal is not None:
+                st.dismissed.remove(unsaved_dismissal)
+            raise
     record_tip_feedback_metric(action, tip_source, tip_doc, tip_id, cache.metric_tip_ids)
     return web.json_response({"ok": True})

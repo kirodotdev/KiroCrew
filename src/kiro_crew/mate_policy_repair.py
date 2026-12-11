@@ -29,7 +29,7 @@ from typing import Any
 from kiro_crew.agent_files import is_mate_service_agent
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.mate_config import MateConfigError, write_mate_spec
+from kiro_crew.mate_config import MateConfigError, mate_config_path, write_mate_spec
 from kiro_crew.mate_ledger_lock import ledger_lock
 from kiro_crew.mate_restriction_carry import _hold
 from kiro_crew.mate_spec_policy import SpecPolicyUncarried
@@ -84,7 +84,7 @@ def _carries_hold_asks(mate_file: Any) -> bool:
 def _file_carries_hold_asks(name: str) -> bool:
     """:func:`_carries_hold_asks` for Bot *name*'s file; False when it cannot be read."""
     try:
-        doc = json.loads((paths_mod.mate_agents_dir() / f"{name}.json").read_text(encoding="utf-8"))
+        doc = json.loads(mate_config_path(name).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     return _carries_hold_asks(doc)
@@ -99,14 +99,30 @@ def _without_hold_asks(mate_file: dict[str, Any], old: dict[str, Any]) -> dict[s
     the old agent itself states is kept, and the carry writes back each ask still
     needed.
     """
+    from kiro_crew.mate_held_rules import _ASKABLE
+
     if not _carries_hold_asks(mate_file):
         return mate_file
-    perms = mate_file["permissions"]
+    return _without_bare_asks(mate_file, set(_ASKABLE), old)
+
+
+def _without_bare_asks(
+    mate_file: dict[str, Any], caps: set[str], old: dict[str, Any]
+) -> dict[str, Any]:
+    """*mate_file* without its bare ``ask`` rules on *caps*, keeping each one *old* states.
+
+    *mate_file* itself when none is removed; ``permissions`` goes when nothing is left in it.
+    """
+    perms = mate_file.get("permissions")
+    if not isinstance(perms, dict) or not isinstance(perms.get("rules"), list):
+        return mate_file
+    rules = perms["rules"]
     old_perms = old.get("permissions")
     old_rules = old_perms.get("rules") if isinstance(old_perms, dict) else None
     own = old_rules if isinstance(old_rules, list) else []
-    rules = perms["rules"]
-    kept = [r for r in rules if not (_is_bare_ask(r) and r not in own)]
+    kept = [r for r in rules if not (_is_bare_ask(r) and r["capability"] in caps and r not in own)]
+    if len(kept) == len(rules):
+        return mate_file
     out = dict(mate_file)
     if kept or set(perms) - {"rules"}:
         out["permissions"] = {**perms, "rules": kept}
@@ -206,7 +222,7 @@ def _rewrite(
     from kiro_crew.mate_held_rules import HELD_KEY, _bundle_beside_rules
     from kiro_crew.mate_mount_repair import _old_agent
 
-    path = paths_mod.mate_agents_dir() / f"{name}.json"
+    path = mate_config_path(name)
     try:
         mate_file = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):

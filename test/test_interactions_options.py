@@ -49,9 +49,7 @@ EXFIL_BLOB = "A" * 50
 EXFIL_URL = f"https://evil.com/exfil?access_token={EXFIL_BLOB}"
 
 
-# ---------------------------------------------------------------------------
 # Doubles and fixtures
-# ---------------------------------------------------------------------------
 
 
 class _Log:
@@ -213,9 +211,7 @@ def _has_live_control(blocks: list[dict]) -> bool:
     return any(is_options_actions_block(b) for b in blocks)
 
 
-# ---------------------------------------------------------------------------
 # Single-click OPTIONS
-# ---------------------------------------------------------------------------
 
 
 class TestSingleClickOptions:
@@ -381,9 +377,7 @@ class TestSingleClickOptions:
         assert claim_options_answer("C1", "m1") is True
 
 
-# ---------------------------------------------------------------------------
 # action:: buttons and elements
-# ---------------------------------------------------------------------------
 
 
 class TestActionRouting:
@@ -441,9 +435,7 @@ class TestActionRouting:
         assert embedded == body[: ix._ACTION_PAYLOAD_CAP] + "… [truncated]"
 
 
-# ---------------------------------------------------------------------------
 # A button-started turn uses the gateway's resolved approval mode
-# ---------------------------------------------------------------------------
 
 
 class TestButtonTurnApprovalMode:
@@ -511,9 +503,7 @@ class TestButtonTurnApprovalMode:
         assert turns.await_args.kwargs["approval_mode"] == APPROVAL_INTERACTIVE
 
 
-# ---------------------------------------------------------------------------
 # Forgetting a spent control
-# ---------------------------------------------------------------------------
 
 
 class TestForgetOptionsControl:
@@ -543,9 +533,7 @@ class TestForgetOptionsControl:
         assert "Failed to clear recorded OPTIONS control" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Reading a control back off its own blocks
-# ---------------------------------------------------------------------------
 
 
 class TestOptionsBlockId:
@@ -585,9 +573,7 @@ class TestOptionsChoicesFromPayload:
         assert ix._options_choices_from_payload(None) == []  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
 # Refusing a stale control
-# ---------------------------------------------------------------------------
 
 
 class TestRefuseStaleOptions:
@@ -651,9 +637,7 @@ class TestRefuseStaleOptions:
         assert claim_options_answer("C1", "m1") is False
 
 
-# ---------------------------------------------------------------------------
 # Multi-select submit
-# ---------------------------------------------------------------------------
 
 
 class TestChooseSeveralRefusals:
@@ -716,9 +700,7 @@ class TestChooseSeveralRefusals:
         )
 
 
-# ---------------------------------------------------------------------------
 # Importing a Slack thread into a dashboard slot
-# ---------------------------------------------------------------------------
 
 
 class _Slot:
@@ -873,9 +855,7 @@ class TestImportThreadToSlot:
             set_store(None)
 
 
-# ---------------------------------------------------------------------------
 # A code channel's button answers carry the clicker as the row's Slack sender
-# ---------------------------------------------------------------------------
 
 
 class TestCodeChannelAnswerSender:

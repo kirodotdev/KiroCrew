@@ -36,6 +36,8 @@ that; this module owns everything after the bytes arrive.
 from __future__ import annotations
 
 import asyncio
+import codecs
+import io
 import logging
 import mimetypes
 import os
@@ -70,6 +72,21 @@ IMAGE_MIMETYPES = {
     "image/gif",
     "image/webp",
     "image/bmp",
+}
+
+#: The picture type an untyped file's extension names. Channels that type a file
+#: from its name read the HOST's ``mimetypes`` table, and CPython 3.12 on a host
+#: with no ``/etc/mime.types`` has no ``.webp`` row, so the same upload was a
+#: picture on one host and an unknown file on another. A fixed table makes it a
+#: picture everywhere; it is only a hint, since the IMAGE branch sniffs the bytes
+#: and refuses a file that is not a picture.
+_IMAGE_MIME_BY_SUFFIX = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
 }
 
 _TEXT_PREFIXES = ("text/",)
@@ -207,7 +224,9 @@ def attachment_suffix(name: str, mimetype: str = "") -> str:
     return safe_suffix(implied or "")
 
 
-def classify(mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = ()) -> str:
+def classify(
+    mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = (), suffix_hint: str = ""
+) -> str:
     """Map a mimetype (with filename as a fallback signal) to a class.
 
     ``audio_mimetypes`` lets a channel declare prefixes it treats as audio even
@@ -218,9 +237,16 @@ def classify(mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = (
     The knowledge belongs to the channel, so the channel supplies it rather than
     this module accumulating per-channel special cases.
 
-    Parameters after ``;`` are dropped first (see :func:`base_mimetype`).
+    Parameters after ``;`` are dropped first (see :func:`base_mimetype`). An
+    untyped file whose name's extension or the channel's ``suffix_hint``
+    (Teams' ``fileType``) names a picture is typed from
+    :data:`_IMAGE_MIME_BY_SUFFIX`.
     """
-    mt = base_mimetype(mimetype)
+    mt = (
+        base_mimetype(mimetype)
+        or _IMAGE_MIME_BY_SUFFIX.get(os.path.splitext(name or "")[1].lower())
+        or _IMAGE_MIME_BY_SUFFIX.get("." + suffix_hint.lstrip(".").lower(), "")
+    )
     if mt in IMAGE_MIMETYPES:
         return IMAGE
     if any(mt.startswith(p) for p in (*audio_mimetypes, *_AUDIO_PREFIXES)):
@@ -281,10 +307,32 @@ _MIME_SUFFIX = {
 #: would reach the image sink without passing :func:`sniff_image_mime`. Kept in
 #: sync with ``acp.prompt_blocks.IMAGE_MEDIA_TYPES`` by a contract test rather
 #: than an import, so this module's dependency surface stays unchanged.
-_INLINEABLE_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+_INLINEABLE_IMAGE_SUFFIXES = frozenset(_IMAGE_MIME_BY_SUFFIX)
 #: Public name for readers outside this module: a downloaded file that keeps
 #: one of these suffixes was sniffed as that picture type.
 INLINEABLE_IMAGE_SUFFIXES = _INLINEABLE_IMAGE_SUFFIXES
+
+
+#: The signature of an OLE2 compound file: every Word, Excel and PowerPoint
+#: 97-2003 file starts with it.
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _is_ole2(path: str) -> bool:
+    """Whether *path* starts with the OLE2 signature (blocking; call offloaded).
+
+    ``doc_parser`` maps ``application/msword`` and ``application/vnd.ms-powerpoint``
+    onto its .docx/.pptx ZIP readers so a mislabelled .docx still parses, but a
+    real Word or PowerPoint 97-2003 file is an OLE2 compound file no parser here
+    reads. Such a file is an unknown format, kept whole like an ``.xls``, rather
+    than refused as a document with no text. Any other unparseable document is
+    still refused: its bytes may be text the redacting parse never saw.
+    """
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(len(_OLE2_MAGIC)) == _OLE2_MAGIC
+    except OSError:
+        return False
 
 
 def _audit(source: str, operation: str, outcome: str, name: str, error: str = "") -> None:
@@ -322,10 +370,7 @@ async def _fetch(download: DownloadFn, url: str, suffix: str) -> str:
     try:
         await download(url, dest)
     except BaseException:
-        try:
-            os.unlink(dest)
-        except OSError:
-            pass
+        unlink_temp(dest)
         raise
     return dest
 
@@ -333,9 +378,23 @@ async def _fetch(download: DownloadFn, url: str, suffix: str) -> str:
 def _read_text_file(path: str, limit: int) -> tuple[str, str]:
     """Read a text attachment and redact+truncate it (blocking; call offloaded).
 
+    A file that starts with a UTF-16 byte-order mark (what Windows PowerShell
+    5.1's ``>`` and ``Out-File`` and Notepad's "Unicode" save) is decoded as
+    UTF-16, any other file as UTF-8, both with ``errors="replace"`` and the
+    newline translation of a text-mode ``open``. A whole leading UTF-8 mark
+    (what Notepad's "UTF-8 with BOM" writes) is skipped; a file that only starts
+    like one is decoded from its first byte, so its bytes are replaced, not
+    dropped. One handle serves the sniff and the read, so the bytes sniffed are
+    the bytes decoded.
+
     Returns what :func:`_clean_text` returns."""
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return _clean_text(fh.read(), limit)
+    with open(path, "rb") as raw:
+        head = raw.read(3)
+        utf16 = head[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        raw.seek(3 if head == codecs.BOM_UTF8 else 0)
+        encoding = "utf-16" if utf16 else "utf-8"
+        with io.TextIOWrapper(raw, encoding=encoding, errors="replace") as fh:
+            return _clean_text(fh.read(), limit)
 
 
 def _truncate(content: str, limit: int) -> tuple[str, str]:
@@ -372,10 +431,7 @@ def _write_whole_text(text: str) -> str:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
     except BaseException:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        unlink_temp(path)
         raise
     return path
 
@@ -451,7 +507,7 @@ async def ingest_attachments(
     # path where the caller never receives the result.
     try:
         for att in attachments[: lim.max_attachments]:
-            kind = classify(att.mimetype, att.name, audio_mimetypes)
+            kind = classify(att.mimetype, att.name, audio_mimetypes, att.suffix_hint)
 
             if kind == AUDIO and not handle_audio:
                 continue  # transcribed upstream
@@ -520,7 +576,7 @@ async def ingest_attachments(
 
             try:
                 # Authoritative size check: metadata may have lied or been absent.
-                actual = os.path.getsize(dest)
+                actual = await asyncio.to_thread(os.path.getsize, dest)
                 if actual > cap:
                     out.rejections.append(
                         f"[Attachment {att.name} ({actual} bytes) — too large, limit {cap}]"
@@ -533,6 +589,9 @@ async def ingest_attachments(
                         f"too large after download: {actual}",
                     )
                     continue
+
+                if kind == DOCUMENT and await asyncio.to_thread(_is_ole2, dest):
+                    kind = OTHER  # kept whole for the agent's tools, as an .xls is
 
                 if kind == IMAGE:
                     # Offloaded: opens and reads the file header.
@@ -645,7 +704,9 @@ async def ingest_attachments(
                             "no_text_extracted",
                         )
                         continue
-                    body, whole = _clean_text(raw, lim.max_text_inject)
+                    # A parsed document can yield megabytes of text, so it is
+                    # redacted in a worker thread, as the TEXT branch's is.
+                    body, whole = await asyncio.to_thread(_clean_text, raw, lim.max_text_inject)
                     body = await _hand_over_whole_text(out, body, whole)
                     out.text_blocks.append(f"[Document: {att.name}]\n{body}\n[End of document]")
                     _audit(source, f"{source}.attachment_download", "success", att.name)
@@ -656,10 +717,7 @@ async def ingest_attachments(
             finally:
                 # Anything not handed to the caller is deleted here.
                 if dest:
-                    try:
-                        os.unlink(dest)
-                    except OSError:
-                        pass
+                    unlink_temp(dest)
     except BaseException:
         await cleanup_offloaded(out.temp_paths)
         raise
@@ -673,13 +731,30 @@ async def ingest_attachments(
     return out
 
 
+def unlink_temp(path: str) -> None:
+    """Delete one attachment temp file; a refused delete leaves one warning.
+
+    A missing file is silent. Any other ``OSError`` (a Windows scanner holding
+    the file, a read-only folder) leaves the file and logs its error class,
+    ``errno`` and ``winerror`` -- never the path: the file is the user's upload.
+    """
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning(
+            "could not delete an attachment temp file: %s errno=%s winerror=%s",
+            type(exc).__name__,
+            exc.errno,
+            getattr(exc, "winerror", None),
+        )
+
+
 def cleanup(paths: list[str]) -> None:
     """Best-effort deletion of temp paths handed back by :func:`ingest_attachments`."""
     for p in paths:
-        try:
-            os.unlink(p)
-        except OSError:
-            pass
+        unlink_temp(p)
 
 
 async def cleanup_offloaded(paths: list[str]) -> None:
@@ -782,12 +857,12 @@ async def transcribe_audio_attachments(result: IngestResult, source: str) -> Ing
 def image_location_note(path: str) -> str:
     """Tell the agent where an inlined image is saved.
 
-    ``build_prompt_blocks`` replaces an inlined image's path with
-    ``[image: <name>]``, so the model sees the picture but not where the file
-    is, and its file tools cannot open the original. This note names the folder
-    and the file SEPARATELY: a whole path ending in an image suffix would be
-    rewritten to the marker again, while a folder alone matches no image path.
-    Every messaging channel adds it; the dashboard keeps its prompt unchanged.
+    ``build_prompt_blocks`` keeps an inlined image's path after its
+    ``[image: <name>]`` marker; this note adds that a channel's saved copy lasts
+    only until the turn ends. It names the folder and the file SEPARATELY: a
+    whole path ending in an image suffix would be rewritten to the marker again,
+    while a folder alone matches no image path. Every messaging channel adds it;
+    a dashboard turn needs none, since the path the user wrote stays.
     """
     folder, name = os.path.split(path)
     return (

@@ -218,11 +218,12 @@ _READINESS_ADMISSION_CASES = [
     # A re-run is the only monitored start no other event covers.
     ("workflow_run", "pull_request", "CI", 2, True),
     ("workflow_run", "pull_request", "Internal Content Scan Gate", 3, True),
-    # The two lanes that start on `labeled`/`unlabeled`, which
+    # The three lanes that start on `labeled`/`unlabeled`, which
     # `pull_request_target` does not subscribe to, are exempt on a first
     # attempt as well.
     ("workflow_run", "pull_request", "Issue Gate", 1, True),
     ("workflow_run", "pull_request", "Security Scope Review", 1, True),
+    ("workflow_run", "pull_request", "PR Policy", 1, True),
     # `dynamic` and the Sensitive Change Review approval run are admitted on a
     # FIRST attempt, so the concurrency suffix has to call them `hold` too.
     ("workflow_run", "dynamic", "CodeQL", 1, True),
@@ -657,7 +658,6 @@ class TestPrReadiness:
         assert "edited" not in types("code-review.yml")
         assert "pull_request.title" not in code_review
         assert "pull_request.body" not in code_review
-        # fix_loop_metrics reads code-review.yml runs as proof PR Hygiene ran.
         assert types("code-review.yml") <= types("pr-hygiene.yml")
         assert "edited" in types("pr-hygiene.yml")
 
@@ -953,12 +953,12 @@ class TestPrReadiness:
     def test_the_exempt_lanes_are_the_only_ones_pull_request_target_cannot_hear(
         self,
     ) -> None:
-        # Why the exemption list is two lanes and not three. A monitored lane
-        # needs an attempt-1 exemption only when its first attempt starts on a
+        # Why the exemption list is these three lanes. A monitored lane needs
+        # an attempt-1 exemption only when its first attempt starts on a
         # pull-request activity type this workflow's own `pull_request_target`
         # trigger does not subscribe to. Enumerate that from the workflow files
-        # rather than trusting the two names, so adding `labeled` to a third
-        # lane fails here instead of silently losing its first hold.
+        # rather than trusting the names, so adding `labeled` to a fourth lane
+        # fails here instead of silently losing its first hold.
         readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
         readiness_on = readiness.get("on") or readiness[True]
         heard = set(readiness_on["pull_request_target"]["types"])
@@ -980,7 +980,7 @@ class TestPrReadiness:
             if types - heard:
                 unheard.add(str(doc["name"]))
 
-        assert unheard == {"Issue Gate", "Security Scope Review"}, (
+        assert unheard == {"Issue Gate", "Security Scope Review", "PR Policy"}, (
             "the attempt-1 exemption list in the job gate and the concurrency "
             f"key must name exactly these lanes: {sorted(unheard)}"
         )

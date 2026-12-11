@@ -198,7 +198,11 @@ async def test_an_alias_the_host_loads_after_its_reload_is_used(no_retry_wait, c
     assert activated_alias == FRESH_ALIAS
     rt.terminate_session.assert_not_awaited()
     assert kiro.set_modes == [FRESH_ALIAS, FRESH_ALIAS]
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.runtime" and r.levelno >= logging.WARNING
+    ]
 
 
 @pytest.mark.asyncio

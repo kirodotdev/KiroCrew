@@ -168,6 +168,17 @@ def test_the_caller_renames_itself_and_only_itself(_events) -> None:
     )
 
 
+def test_a_rename_retitles_the_callers_open_thread_without_a_reopen() -> None:
+    _seed()
+    state = FakeState()
+    slot = _thread(state, ASSISTANT_MEMBER_NAME)
+    slot.title = "Bot"
+    status, body = _update(state, {"display_name": "Pebble"})
+    assert status == 200, body
+    assert slot.title == "Pebble"
+    assert state.titles == [(MATE_SLOT, "Pebble")]
+
+
 def test_an_old_thread_cannot_change_the_crewmate_that_replaced_it(_events) -> None:
     """Mate deleted and created again while its old thread still ran: the old
     turn's thread is on the deleted crewmate's store, so the new row is kept."""
@@ -958,6 +969,35 @@ def test_a_rename_says_other_mates_still_reach_it_by_its_short_name(monkeypatch)
     assert "other Bots still reach you by your short name, mate" in out
 
 
+@pytest.mark.parametrize(
+    "member, before, after",
+    [(ORDINARY, "Scout", "Ship Captain"), (ASSISTANT_MEMBER_NAME, "Bot", "Ship Captain")],
+)
+def test_a_rename_changes_the_display_name_in_the_identity_block_and_not_the_short_name(
+    member: str, before: str, after: str
+) -> None:
+    from kiro_crew.context_assembly.member import build_member_section
+
+    def identity() -> str:
+        _invalidate_config_cache()
+        section = build_member_section(member, include_briefing=False)
+        return section[: section.index("[HOW YOU WORK]")]
+
+    _seed()
+    state = FakeState()
+    _thread(state, member)
+    short_name = f"Your short name is {member}: it is a system identifier"
+    was = identity()
+    assert f"You are {before}." in was and f"Your display name is {before}:" in was
+    assert short_name in was
+    status, body = _update(state, {"display_name": after})
+    assert status == 200, body
+    now = identity()
+    assert f"You are {after}." in now and f"Your display name is {after}:" in now
+    assert f"Your display name is {before}:" not in now
+    assert short_name in now
+
+
 def test_the_shim_says_nothing_changed_when_the_gateway_refused(monkeypatch) -> None:
     monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: ("dashboard:chat-1", ""))
     monkeypatch.setattr(
@@ -992,6 +1032,19 @@ def test_a_card_backed_ask_names_the_request_never_a_kind(monkeypatch) -> None:
             "dashboard:member-mate",
         ),
     ]
+
+
+def test_the_memory_card_text_never_says_nothing_changes(monkeypatch) -> None:
+    """Banned UI copy: a bot repeats whatever its tool text tells it to say."""
+    from kiro_crew.mcp_mate_tool_list import _tool_definitions
+
+    tool = next(t for t in _tool_definitions() if t["name"] == "propose_memory_changes")
+    monkeypatch.setattr(mcp_mate, "_strict_session_key", lambda: ("dashboard:member-mate", ""))
+    monkeypatch.setattr(mcp_mate, "_post", lambda *_a, **_k: {"id": "c1", "status": "pending"})
+    out = mcp_mate._call_tool_inner("propose_memory_changes", {"changes": []})
+    assert "how many changes" in out
+    for text in (tool["description"], out):
+        assert "nothing changes" not in text.lower()
 
 
 def test_every_member_tool_is_granted_and_schema_checked() -> None:
@@ -1093,6 +1146,35 @@ def test_an_ask_fixes_the_kind_and_the_member_itself(_proposed) -> None:
         "draft": {"operations": [], "member": "x"},
     }
     assert all(p["slot_key"] == MATE_SLOT for p in _proposed)
+
+
+def test_a_memory_ask_names_the_callers_own_store_and_only_its_changes(
+    monkeypatch, _proposed
+) -> None:
+    from kiro_crew.dashboard import member_memory_records
+
+    _seed()
+    state = FakeState()
+    _thread(state, ASSISTANT_MEMBER_NAME).memory_store = "member-mate"
+    monkeypatch.setattr(member_memory_records, "own_store", lambda member: "member-mate")
+    changes = [{"kind": "fact", "id": "a", "action": "delete", "reason": "stale"}]
+    status, _ = _propose(state, {"request": "memory", "params": {"changes": changes}})
+    assert status == 200
+    assert _proposed[-1]["kind"] == "crewmate.memory"
+    assert _proposed[-1]["params"] == {
+        "member": ASSISTANT_MEMBER_NAME,
+        "store": "member-mate",
+        "changes": changes,
+    }
+    # The bot never names the store itself.
+    bad = {"changes": changes, "store": "member-other"}
+    status, answer = _propose(state, {"request": "memory", "params": bad})
+    assert (status, answer["code"]) == (400, "invalid_params")
+    # A thread on another store (the bot was deleted and made again) is refused.
+    monkeypatch.setattr(member_memory_records, "own_store", lambda member: "member-mate-new")
+    status, answer = _propose(state, {"request": "memory", "params": {"changes": changes}})
+    assert (status, answer["code"]) == (403, "not_own_store")
+    assert len(_proposed) == 1
 
 
 def test_only_a_crewmate_thread_can_ask(_proposed) -> None:

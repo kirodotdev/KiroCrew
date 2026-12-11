@@ -21,10 +21,12 @@ from aiohttp import web
 from kiro_crew import work_ledger, work_preview
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.resolve import unit_for_session_key
-from kiro_crew.dashboard import trace_binding
+from kiro_crew.dashboard import session_control_replay, trace_binding
 from kiro_crew.dashboard.handlers.work_ledger_caller import (
     _caller_key,
     _contained_channel_caller,
+    _readmit_caller,
+    _refuse_non_internal,
     _worker_binding,
 )
 from kiro_crew.dashboard.handlers.work_ledger_recording import (
@@ -78,9 +80,10 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 async def api_work_brief(request: web.Request) -> web.Response:
     """GET /api/work-ledger/brief — the ONE item this session was dispatched for.
 
-    Title, acceptance, round, the conductor's latest decision, and this worker's
-    own last status/summary. Deliberately not the conductor's goal and not a
-    sibling's anything: a worker has no reason to see its peers.
+    Title, acceptance, round, the conductor's latest decision, this worker's
+    own last status/summary, and its own session key. Deliberately not the
+    conductor's goal and not a sibling's anything: a worker has no reason to see
+    its peers.
     """
     key, refusal = await _caller_key(request, "work_brief")
     if refusal is not None:
@@ -130,7 +133,8 @@ async def api_work_brief(request: web.Request) -> web.Response:
     _audit(key, "work_brief", "ok", resources=item_id)
     # The call got through, so an earlier undelivered one stops being reported.
     await asyncio.to_thread(work_ledger.clear_undelivered, key)
-    return web.json_response({"brief": brief})
+    # The caller's own key, never another session's (RFC §Visibility model).
+    return web.json_response({"brief": {**brief, "session_key": key}})
 
 
 #: A route refusal rather than a store code: the store never sees the report.
@@ -144,7 +148,20 @@ async def api_work_report(request: web.Request) -> web.Response:
     ``wake_at`` and ``discussion`` are optional. There is no ``item_id``, no ``session``, no ``acceptance``, no
     ``verdict`` and no ``state``, so no round trip through here can write a
     conductor-owned field.
+
+    A resend of the same ``request_id`` gets the first report's reply rather than a
+    second report (``session_control_replay``).
     """
+    refused = _refuse_non_internal(request, "work_report")
+    if refused is not None:
+        return refused
+    return await session_control_replay.once(
+        request, "work_report", lambda: _work_report(request), readmit=_readmit_caller
+    )
+
+
+async def _work_report(request: web.Request) -> web.Response:
+    """:func:`api_work_report` for one post, run once per ``request_id``."""
     key, refusal = await _caller_key(request, "work_report")
     if refusal is not None:
         return refusal
@@ -178,6 +195,8 @@ async def api_work_report(request: web.Request) -> web.Response:
     if bad is not None:
         return bad
     assert body is not None
+    # The tool's resend id, which ``once`` has read; the schema refuses an unknown key.
+    body = session_control_replay.without_request_fields(body)
     # ``reply`` is a status only under the remote-dispatch preview; with it off the
     # schema, and so the refusal, is the one from before the status existed.
     remote_dispatch = await asyncio.to_thread(work_preview.remote_dispatch)

@@ -1,11 +1,11 @@
 """The KAS engine's model catalog, read off the ``model`` select it advertises.
 
-Measured on the bundled engine (KAS 0.66.117, run from Kiro Crew's own install
-with no kiro-cli on the host; the frame is
+Measured on the bundled engine (KAS 0.66.117, and again on 0.66.157, run from
+Kiro Crew's own install with no kiro-cli on the host; the frame is
 ``test/fixtures/acp_frames/kas/bundle-session-live.jsonl``): neither the
 ``session/new`` response nor the ``config_option_update`` that follows it carries
-a ``models`` object, and from 0.66.117 the ``model`` select comes only in that
-update, not in the response. The model list is the ``configOptions``
+a ``models`` object. On 0.66.117 and 0.66.127 the ``model`` select came only in
+that update; 0.66.157 sends it in the response as well. The model list is the ``configOptions``
 ``model`` select alone, one option per served model --
 ``{value, name, description, _meta.kiro.{rateMultiplier, rateUnit, hasEffort,
 ...}}`` -- and no option carries a structured context-window field.
@@ -50,6 +50,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import model_registry
+from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
 logger = logging.getLogger(__name__)
@@ -164,40 +165,44 @@ def catalog_rows_from_session(resp: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-#: :func:`vault_identity`'s default: the machine mode a NEW spawn would get.
-_CONFIGURED: Any = object()
-
-
-def vault_identity(machine: object = _CONFIGURED) -> str:
-    """The vault identity fingerprint now; ``""`` when empty or unreadable.
+def vault_identity(machine: object = engine_sign_in.CONFIGURED) -> str:
+    """The account key of the engine's sign-in now; ``""`` when there is none or it cannot be read.
 
     Blocking (reads the vault); call off the loop. Never raises. The one read
-    both the KAS harness's stamp (``acp/harness/kas.py``, ``SessionExtras.vault_identity``)
-    and the picker's match go through. On a workload-identity host it is the
-    workload's own key, and the vault is not read.
+    both the KAS harness's stamp (:func:`spawn_identity`) and the picker's match go
+    through: :func:`engine_sign_in.engine_sign_in`'s ``identity``. A stored sign-in
+    gives the vault identity fingerprint; on a workload-identity host it is the
+    workload's own key, and the vault is not read. A pod with no sign-in of its own
+    uses its host socket's key (``pod_host_sign_in.catalog_identity``).
 
     In KAS machine mode (``agent_sdk/kas_machine.py``) the rows are keyed by the token
     file, first, as the spawn gives machine mode precedence on any host. The
     harness's stamp passes *machine*, the settings its process was started with
     (``None`` for Crew's own sign-in), so a retained engine keeps recording under the
     file it still reads after the configuration changes; the picker leaves it out
-    and matches the configured file.
+    and matches the configured file, or the ``KIRO_API_KEY`` a new chat signs in with.
     """
-    from kiro_crew import workload_identity
-    from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
-
-    if machine is _CONFIGURED:
-        machine = configured_machine_auth()
-    key = getattr(machine, "catalog_identity", "")
-    if isinstance(key, str) and key:
-        return key
-    if workload_identity.active():
-        return workload_identity.catalog_identity()
+    identity = engine_sign_in.engine_sign_in(machine, warn=False).identity
+    if identity:
+        return identity
     # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel, which must not
     # load on the session drivers' import path (see kiro_crew.acp.kas_host_auth).
-    from kiro_crew.auth.bridge import vault_identity_fingerprint
+    from kiro_crew import pod_host_sign_in
 
-    return vault_identity_fingerprint()
+    return pod_host_sign_in.catalog_identity()
+
+
+def spawn_identity(harness: object) -> str:
+    """The account key a request on *harness*'s process goes out under.
+
+    The key the launch handed that process when it signs in with ``KIRO_API_KEY``
+    (``KasHarness.spawn_api_key_identity``), else :func:`vault_identity` under the
+    machine settings of the same launch. Blocking; never raises.
+    """
+    keyed = getattr(harness, "spawn_api_key_identity", "")
+    if isinstance(keyed, str) and keyed:
+        return keyed
+    return vault_identity(getattr(harness, "spawn_machine_auth", None))
 
 
 def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> bool:
@@ -210,6 +215,12 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
     not wipe a catalog a ``session/new`` recorded a moment ago, and neither must
     one whose select names only the session's current model (a KAS
     ``session/load`` from kiro-cli 3.4; ``select_lists_only_its_current_model``).
+    Nor does a select that names ``auto`` alone replace rows recorded for the
+    same account that name a concrete model: an engine whose model list has not
+    landed yet answers ``session/load`` with that one entry (measured on the
+    bundled 0.66.117 behind a slow list call) and sends the full list only in a
+    later ``config_option_update``. On a cold recording, or one for another
+    account, it records as before.
 
     *identity* is the vault fingerprint read as the producing session's request
     went out (``AcpSessionHandle.request_vault_identity``), kept with the rows.
@@ -239,13 +250,31 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
                 )
                 return False
             with _LOCK:
-                _recorded = rows
-                _recorded_identity = identity
+                kept = (
+                    not rows_name_a_model(rows)
+                    and _recorded is not None
+                    and _recorded_identity == identity
+                    and rows_name_a_model(_recorded)
+                )
+                if not kept:
+                    _recorded = rows
+                    _recorded_identity = identity
+            if kept:
+                logger.debug(
+                    "KAS model catalog not recorded: an auto-only select does not replace "
+                    "the models recorded for this account"
+                )
+                return False
             logger.debug(
                 "KAS model catalog recorded from the session's model select (%d rows)", len(rows)
             )
             return True
     return False
+
+
+def rows_name_a_model(rows: list[dict[str, Any]]) -> bool:
+    """Whether catalog *rows* name a model besides ``auto`` (see :func:`record_catalog`)."""
+    return any(row.get("model_name") != "auto" for row in rows)
 
 
 def config_options_refuse_auto(config_options: Any) -> bool:

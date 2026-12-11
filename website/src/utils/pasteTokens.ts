@@ -1,6 +1,7 @@
-import { safeSetItem } from './safeStorage'
+import { safeGetItem, safeSetItem } from './safeStorage'
 import { mergeRecoveredDraft } from './chatDrafts'
 import { knowledgeEnvelopeEndInRow } from './knowledgeEnvelope'
+import { fenceCodePaste, onOwnLines, startsWithFence } from '../components/composerCodePaste'
 /**
  * Paste-token utilities.
  *
@@ -215,6 +216,20 @@ export function carryPastes(text: string, carried: PasteBlock[], kept: PasteBloc
   return { text: remapped, full, pastes: [...kept, ...blocks] }
 }
 
+/** The blocks the draft's tokens point at that `kept` lost, taken from `sent` by id, or by seq for a legacy token. Each keeps the
+ *  seq its token shows now, since applying the payload earlier may have renumbered it. */
+export function restoreMissingBlocks(text: string, kept: PasteBlock[], sent: PasteBlock[]): PasteBlock[] {
+  if (!text || !sent.length) return kept
+  const have = new Set(kept.map(b => b.id))
+  const out = kept.slice()
+  for (const { start, end, block } of findTokenRanges(text, sent)) {
+    if (have.has(block.id)) continue
+    have.add(block.id)
+    out.push({ ...block, seq: Number(new RegExp(PASTE_TOKEN_REGEX.source).exec(text.slice(start, end))![1]) })
+  }
+  return out.length === kept.length ? kept : out
+}
+
 /**
  * Put a carried payload back into a composer's text under the shared recovery
  * rule. The exact-duplicate test runs against the payload WITH its tokens
@@ -298,6 +313,13 @@ export function pruneBlocks(text: string, blocks: PasteBlock[]): PasteBlock[] {
   return next.length === blocks.length ? blocks : next
 }
 
+/** The text a token at [start, end) of `text` expands to: the block's
+ *  content, with a fenced block moved onto lines of its own. */
+export function blockExpansion(text: string, start: number, end: number, block: PasteBlock): string {
+  if (!startsWithFence(block.content)) return block.content
+  return onOwnLines(block.content, text.slice(Math.max(0, start - 1), start), text.slice(end, end + 1))
+}
+
 export function expandAll(text: string, blocks: PasteBlock[]): string {
   if (!text || !blocks.length) return text
   const ranges = findTokenRanges(text, blocks)
@@ -305,9 +327,24 @@ export function expandAll(text: string, blocks: PasteBlock[]): string {
   let out = text
   for (let i = ranges.length - 1; i >= 0; i--) {
     const r = ranges[i]
-    out = out.slice(0, r.start) + r.block.content + out.slice(r.end)
+    out = out.slice(0, r.start) + blockExpansion(out, r.start, r.end, r.block) + out.slice(r.end)
   }
   return out
+}
+
+/** The fenced form of `text` pasted after `before`, or null to paste it as it is.
+ *  The decision reads `before` with its chips expanded, as the draft is sent.
+ *  Returns null while `fencePastedCode` (Settings > Chat > Paste Code as a
+ *  Code Block) is off. */
+export function fenceCodePasteInDraft(
+  text: string,
+  before: string,
+  blocks: PasteBlock[],
+  editorData: string,
+  fencePastedCode: boolean,
+): string | null {
+  if (!fencePastedCode) return null
+  return fenceCodePaste(text, { editorData, draftBeforeCaret: expandAll(before, blocks) })
 }
 
 /**
@@ -396,9 +433,9 @@ export function recollapsePastes(content: string, blocks: PasteBlock[], from = 0
  * repeated paste sent with different files cannot have its FIFO entry consumed
  * by the wrong send.
  *
- * Falls back to `readStoredPasteForSend` for messages that have no in-memory
- * counterpart (e.g. after page reload or chat switch) — the localStorage side
- * table populated by `saveStoredPaste`, for a row whose `sendId` saved it — and
+ * Falls back to the localStorage side table populated by `saveStoredPaste`
+ * (read once per merge) for messages that have no in-memory counterpart (e.g.
+ * after page reload or chat switch), for a row whose `sendId` saved it, and
  * finally to self-contained re-collapse from the row's own `meta.pastes`.
  *
  * Why: the backend only sees/stores the LLM-facing expanded text. Without
@@ -426,6 +463,8 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
   // stays FIFO-matchable and a later id-less row with identical expanded
   // content would inherit this send's pastes/files (a cross-row leak).
   const byId = new Map<string, PreservedEntry>()
+  // One read of the side table for the whole merge, not one per user row.
+  const storedForSend = storedPasteForSendLookup()
   for (const m of existing) {
     const pastes = (m.meta?.pastes as PasteBlock[] | undefined) || []
     if (m.role === 'user' && pastes.length) {
@@ -470,7 +509,7 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
   if (
     !queue.length &&
     !byId.size &&
-    !incoming.some(m => m.role === 'user' && readStoredPasteForSend(m.content.trimEnd(), m.meta?.sendId)) &&
+    !incoming.some(m => m.role === 'user' && storedForSend(m.content.trimEnd(), m.meta?.sendId)) &&
     !incoming.some(needsSelfCollapse)
   ) {
     return incoming
@@ -561,7 +600,7 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
           consumeHeld()
           return { ...m, content: held.content, meta: newMeta }
         }
-        const storedForWire = readStoredPasteForSend(m.content.trimEnd(), sid)
+        const storedForWire = storedForSend(m.content.trimEnd(), sid)
         if (storedForWire) {
           consumeHeld()
           const sideMeta: Record<string, unknown> = { ...m.meta, pastes: storedForWire.pastes }
@@ -605,7 +644,7 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
       }
     }
     // 3) localStorage side table, for a row whose sendId saved the entry
-    const stored = readStoredPasteForSend(m.content.trimEnd(), m.meta?.sendId)
+    const stored = storedForSend(m.content.trimEnd(), m.meta?.sendId)
     if (stored) {
       const newMeta: Record<string, unknown> = { ...m.meta, pastes: stored.pastes }
       if (stored.files && stored.files.length) newMeta.files = stored.files
@@ -815,9 +854,8 @@ function nextStoreSeq(store: Store): number {
 }
 
 function readStore(): Store {
-  if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(STORE_KEY)
+    const raw = safeGetItem(STORE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw)
     if (typeof parsed !== 'object' || !parsed) return {}
@@ -835,7 +873,6 @@ function readStore(): Store {
 }
 
 function writeStore(store: Store): void {
-  if (typeof localStorage === 'undefined') return
   // Bound the store on three axes, newest-first so the most recent pastes
   // always survive: (1) drop TTL-expired entries, (2) cap entry count, and
   // (3) cap total serialized bytes via a byte-aware LRU. The newest entry is
@@ -904,7 +941,18 @@ export function readStoredPaste(expandedContent: string): StoredPaste | null {
 
 /** The stored paste for a row whose text matches AND whose `sendId` saved it. */
 export function readStoredPasteForSend(expandedContent: string, sendId: unknown): StoredPaste | null {
-  if (typeof sendId !== 'string' || !sendId) return null
-  const stored = readStoredPaste(expandedContent)
-  return stored && Array.isArray(stored.sendIds) && stored.sendIds.includes(sendId) ? stored : null
+  return storedPasteForSendLookup()(expandedContent, sendId)
+}
+
+/** `readStoredPasteForSend` over a single read of the side table, taken at the
+ *  first lookup that needs it. For a caller that looks up many rows in one go
+ *  and writes nothing between them: each read parses the whole stored blob. */
+function storedPasteForSendLookup(): (expandedContent: string, sendId: unknown) => StoredPaste | null {
+  let store: Store | undefined
+  return (expandedContent, sendId) => {
+    if (typeof sendId !== 'string' || !sendId || !expandedContent) return null
+    store ??= readStore()
+    const stored = store[expandedContent]
+    return stored && Array.isArray(stored.sendIds) && stored.sendIds.includes(sendId) ? stored : null
+  }
 }

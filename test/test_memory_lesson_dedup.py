@@ -718,6 +718,9 @@ def _frozen_clocks(monkeypatch) -> None:
             return datetime.fromisoformat(stamp())
 
     monkeypatch.setattr(vector_memory, "_now_iso", stamp)
+    # Life ids are random in product code; both runs draw the same seeded sequence.
+    life_ids = iter(range(1, 1_000_000))
+    monkeypatch.setattr(memory_record_metadata, "_new_life_id", lambda: f"{next(life_ids):016x}")
     monkeypatch.setattr(memory_record_metadata, "datetime", _Clock)
 
 

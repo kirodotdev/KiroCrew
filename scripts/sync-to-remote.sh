@@ -197,6 +197,16 @@ for f in crons.json hooks.json folders.json tags.json tag_boards.json autonudge.
     run scp -q ~/.kiro/crew/"$f" "$HOST":~/.kiro/crew/
   fi
 done
+# The remote runs only loop rows its digest record holds, so the record travels
+# with autonudge.json; with no local record, drop the remote's so it adopts them.
+if [ -f ~/.kiro/crew/autonudge.json ]; then
+  if [ -f ~/.kiro/crew/.vault/autonudge-row-digests.json ]; then
+    run ssh "$HOST" "mkdir -p -m 700 ~/.kiro/crew/.vault"
+    run scp -q ~/.kiro/crew/.vault/autonudge-row-digests.json "$HOST":~/.kiro/crew/.vault/
+  else
+    run ssh "$HOST" "rm -f ~/.kiro/crew/.vault/autonudge-row-digests.json"
+  fi
+fi
 
 # --- [6] Dotfiles ---
 echo "  [6/7] Dotfiles (skipped by default)..."

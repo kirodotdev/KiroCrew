@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew.cron import CronJob, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
 from kiro_crew.session_surface import set_dashboard_surfaced
 
@@ -194,7 +195,7 @@ def test_the_switch_round_trips_and_persistence_turns_it_off(tmp_path):
         name="m", message="x", every_secs=86400, persistent_session=False, new_chat_per_run=True
     )
     plain = svc.add_job(name="p", message="x", every_secs=3600)
-    raw = {j["id"]: j for j in json.loads((tmp_path / "crons.json").read_text())["jobs"]}
+    raw = {j["id"]: j for j in json.loads((tmp_path / _CRONS_FILE).read_text())["jobs"]}
     assert raw[job.id]["new_chat_per_run"] is True
     assert "new_chat_per_run" not in raw[plain.id]
     assert CronService().get_job(job.id).new_chat_per_run is True

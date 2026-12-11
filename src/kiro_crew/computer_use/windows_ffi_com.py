@@ -40,6 +40,8 @@ S_OK = 0
 #: A real HRESULT rather than a sentinel of our own, so a caller that only checks
 #: ``!= S_OK`` still treats it as the failure it is.
 E_ACCESSDENIED = -2147024891  # 0x80070005
+#: UI Automation's answer for an action on a control that is disabled right now.
+UIA_E_ELEMENTNOTENABLED = -2147220992  # 0x80040200
 COINIT_MULTITHREADED = 0x0
 CLSCTX_INPROC_SERVER = 0x1
 # RPC_E_CHANGED_MODE: this thread already has an apartment of the other kind.
@@ -101,7 +103,14 @@ UIA_ExpandCollapseExpandCollapseStatePropertyId = 30070
 UIA_IsInvokePatternAvailablePropertyId = 30031
 UIA_IsTogglePatternAvailablePropertyId = 30041
 UIA_IsSelectionItemPatternAvailablePropertyId = 30036
-UIA_IsExpandCollapsePatternAvailablePropertyId = 30026
+#: **30028, not 30026.** 30026 is ``ItemStatus``, a ``VT_BSTR`` that never reads
+#: ``True``, so an element read through it advertises ``expand`` and ``collapse`` on
+#: no control at all, while the ``perform_action`` call itself would succeed.
+UIA_IsExpandCollapsePatternAvailablePropertyId = 30028
+#: ``IsScrollPatternAvailable``. Read by :mod:`scroll_windows` off the addressed element
+#: and its containers in the lookup's own walk, so finding the nearest scroller costs no
+#: live ``GetCurrentPattern`` on a container that cannot scroll.
+UIA_IsScrollPatternAvailablePropertyId = 30034
 #: **30019, not 30097.** Scored against ``get_CurrentIsPassword`` over 15 real
 #: ``Edit`` controls on four UI frameworks, 30019 agreed 15/15 and 30097 agreed
 #: 0/15 — 30097 is ``LegacyIAccessibleHelp``, a ``VT_BSTR``. A wrong id still
@@ -109,6 +118,11 @@ UIA_IsExpandCollapsePatternAvailablePropertyId = 30026
 #: box but EMPTY, hence falsy, for a real password box with no placeholder: the
 #: secure floor would fail OPEN precisely where it has to hold.
 UIA_IsPasswordPropertyId = 30019
+#: **30016, not 30017.** 30017 is ``IsContentElement``, which is False on control-view
+#: elements such as a ``ScrollBar``, so a hit test that skipped elements by it would
+#: climb past a scroll bar instead of stopping there. Only an explicit False skips an
+#: element in ``point_hit_windows``: the property's default is True.
+UIA_IsControlElementPropertyId = 30016
 
 # TreeScope flags. Subtree = element + all descendants.
 TreeScope_Element = 1
@@ -144,10 +158,15 @@ ExpandCollapseState_LeafNode = 3
 #: ``ScrollAmount``. ``NoAmount`` is the "do not move this axis" value — required,
 #: because ``Scroll`` takes both axes in one call and a scroll of one axis must pass
 #: it for the other rather than a zero, which is ``LargeDecrement``.
+#:
+#: **LargeIncrement is 3, not 4.** 4 is ``SmallIncrement``, the arrow-key step, and
+#: ``Scroll`` answers ``S_OK`` for it, so a page down or right sent as 4 moves about a
+#: line with no failure to catch: one such page moved an Explorer list from 9.199% to
+#: 9.212%. The values are the ones ``UIAutomationCore.dll``'s own type library declares.
 ScrollAmount_LargeDecrement = 0
 ScrollAmount_SmallDecrement = 1
 ScrollAmount_NoAmount = 2
-ScrollAmount_LargeIncrement = 4
+ScrollAmount_LargeIncrement = 3
 
 #: ``UIA_ScrollPatternNoScroll`` — the sentinel ``ScrollPercent`` reports for an
 #: axis that does not scroll. A real percentage is 0..100, so this is unambiguous.
@@ -239,6 +258,11 @@ class WindowInfo:
     class_name: str
     exe_name: str
     bounds: "tuple[float, float, float, float] | None"
+    #: The program file the process was created from, as the kernel records it
+    #: (``QueryFullProcessImageNameW``), unresolved. ``""`` when it could not be read.
+    #: ``exe_name`` comes from the process's own module list and is kept for display,
+    #: resolution and the deny lists; an allowed-apps entry is matched against this.
+    image_path: str = ""
 
 
 # ── Flat Win32 function table ──
@@ -374,6 +398,14 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
         wintypes.DWORD,
         [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, wintypes.DWORD],
     ),
+    # The kernel's record of the file a process was created from, fixed at creation.
+    # ``GetModuleFileNameExW`` above reads the target's own module list instead.
+    (
+        "kernel32",
+        "QueryFullProcessImageNameW",
+        wintypes.BOOL,
+        [ctypes.c_void_p, wintypes.DWORD, ctypes.c_wchar_p, ctypes.POINTER(wintypes.DWORD)],
+    ),
 )
 
 # ── COM vtable table: the ONLY place a slot index may appear ──
@@ -399,6 +431,37 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
         20,
         ctypes.c_long,
         [ctypes.POINTER(ctypes.c_void_p)],
+    ),
+    # The hit test behind a coordinate ``auto`` click (``point_hit_windows``). These
+    # three are counted from the interface's declaration order, between
+    # ``ElementFromHandle`` (6) and ``CreatePropertyCondition`` (23), both read off the
+    # OS type library: ``CompareElements`` is the first method after IUnknown, then
+    # ``ElementFromPointBuildCache`` follows ``GetRootElementBuildCache`` (9) and
+    # ``ElementFromHandleBuildCache`` (10), and ``get_ControlViewWalker`` follows
+    # ``CreateTreeWalker`` (13). The ``BOOL`` result of ``CompareElements`` is a 4-byte
+    # ``int``, not a ``VARIANT_BOOL``.
+    ("IUIAutomation", "CompareElements"): (
+        3,
+        ctypes.c_long,
+        [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)],
+    ),
+    ("IUIAutomation", "ElementFromPointBuildCache"): (
+        11,
+        ctypes.c_long,
+        [POINT, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+    ),
+    ("IUIAutomation", "get_ControlViewWalker"): (
+        14,
+        ctypes.c_long,
+        [ctypes.POINTER(ctypes.c_void_p)],
+    ),
+    # IUIAutomationTreeWalker: the six plain moves (``GetParentElement`` 3 to
+    # ``NormalizeElement`` 8), then their cache-building forms in the same order, so
+    # ``GetParentElementBuildCache`` is 9. A NULL parent with ``S_OK`` is the root.
+    ("IUIAutomationTreeWalker", "GetParentElementBuildCache"): (
+        9,
+        ctypes.c_long,
+        [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
     ),
     # IUIAutomationElement
     ("IUIAutomationElement", "BuildUpdatedCache"): (
@@ -468,7 +531,9 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
     #   for every call while the panel never moved, so the driver reported "scrolled
     #   2 page(s)" over an unchanged window. Caught only by reading the panel's own
     #   scroll percentage back and seeing it pinned.
-    # * ``LegacyIAccessiblePattern.DoDefaultAction`` at slot 4 is ``Select``.
+    # * ``LegacyIAccessiblePattern.DoDefaultAction`` is slot 4. Slot 3 is ``Select``,
+    #   which needs a ``SELFLAG`` argument a no-argument call never passes, so it
+    #   returns ``E_INVALIDARG`` and presses nothing.
     #
     # So each ACTION slot below is fixed by anchoring the GETTERS around it, never by
     # counting members from the header. The anchor is named on each interface that
@@ -534,13 +599,15 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
     # generic write path: this interface also exposes ``SetValue``, which would be
     # an un-gated route around ValuePattern, so that slot is NOT bound here.
     #
-    # This interface's layout is the one that did NOT match a naive reading of the
-    # header, which is why the anchors are named: ``get_CurrentRole`` (slot 10)
-    # returned 43 = ``ROLE_SYSTEM_PUSHBUTTON`` on a real Button, and
-    # ``get_CurrentDefaultAction`` (slot 15) returned ``'Press'`` on the same
-    # element. Two independent anchors agreeing is what fixes ``DoDefaultAction`` at
-    # slot 3; an off-by-one here would have called ``Select``.
-    ("IUIAutomationLegacyIAccessiblePattern", "DoDefaultAction"): (3, ctypes.c_long, []),
+    # The vtable order is ``Select`` (3), ``DoDefaultAction`` (4), ``SetValue`` (5),
+    # then the getters from ``get_CurrentChildId`` (6), so ``get_CurrentRole`` is 10
+    # and ``get_CurrentDefaultAction`` is 15. Those two getters returned
+    # ``ROLE_SYSTEM_PUSHBUTTON`` (43) and ``'Press'`` on a real Button. They sit AFTER
+    # the action slots, so they fix the getters and say nothing about whether
+    # ``DoDefaultAction`` is 3 or 4. Slot 3 is ``Select``, which answers
+    # ``E_INVALIDARG`` when called with no argument on a real push button. Slot 4
+    # presses it (``BN_CLICKED``, ``S_OK``), as measured on Windows 11.
+    ("IUIAutomationLegacyIAccessiblePattern", "DoDefaultAction"): (4, ctypes.c_long, []),
     ("IUIAutomationLegacyIAccessiblePattern", "get_CurrentRole"): (
         10,
         ctypes.c_long,

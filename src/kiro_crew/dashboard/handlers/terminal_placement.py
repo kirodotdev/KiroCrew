@@ -32,8 +32,8 @@ async def _remote_terminal_argv(
     """``(argv, "", "")`` for a shell in ``slot_name``'s remote workspace, else
     ``(None, why, error_code)``."""
     from kiro_crew.coder.session_browse import (
-        CloudSandboxOnly,
         ConnectedComputerOnly,
+        KiroCloudRemoved,
         NotRemote,
         remote_terminal_argv,
     )
@@ -51,10 +51,10 @@ async def _remote_terminal_argv(
         return await remote_terminal_argv(effective_session_key(slot)), "", ""
     except NotRemote:
         return None, "This chat runs on this machine, not a remote environment", _WRONG_MACHINE
-    except (CloudSandboxOnly, ConnectedComputerOnly) as exc:
-        # Before their base class: neither a Kiro Cloud sandbox nor a connected
-        # computer has a shell this tab can reach, now or later, so the tab parks
-        # rather than redialing an outage.
+    except (ConnectedComputerOnly, KiroCloudRemoved) as exc:
+        # Before their base class: neither a connected computer nor a chat of the
+        # removed Kiro Cloud Sessions has a shell this tab can reach, now or later,
+        # so the tab parks rather than redialing an outage.
         return None, f"No terminal for this chat: {exc}", _WRONG_MACHINE
     except SessionEnvironmentUnavailable as exc:
         return None, f"The remote workspace is not available: {exc}", _PLACEMENT_UNAVAILABLE

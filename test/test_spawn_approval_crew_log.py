@@ -65,9 +65,7 @@ def _close_subagent_managers(close_subagent_managers):
     """Every manager built here is closed at teardown; the body is in ``conftest``."""
 
 
-# --------------------------------------------------------------------------
 # reading the log
-# --------------------------------------------------------------------------
 
 
 def _entries() -> list[dict]:
@@ -112,9 +110,7 @@ def _open_session() -> None:
     emit.on_turn_started(SESSION, ASKING_TURN, "user")
 
 
-# --------------------------------------------------------------------------
 # manager doubles -- a DEFAULT install, where every auto-approve rung is off
-# --------------------------------------------------------------------------
 
 
 def _mock_sessions() -> MagicMock:
@@ -196,9 +192,7 @@ def _pinned_parent(monkeypatch):
     monkeypatch.setattr(resolve, "unit_for_session_key", lambda _sessions, _key: SESSION)
 
 
-# --------------------------------------------------------------------------
 # the bug
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -423,9 +417,7 @@ async def test_an_unresolvable_parent_writes_neither_half(_pinned_parent, monkey
     assert folded["unmatched_decisions"] == 0
 
 
-# --------------------------------------------------------------------------
 # the reader the gate needs
-# --------------------------------------------------------------------------
 
 
 def test_dispatch_origin_answers_for_a_pin_the_opener_has_not_reached():
@@ -448,9 +440,7 @@ def test_dispatch_origin_refuses_a_child_with_no_pin_at_all():
     assert emit.dispatch_origin("") == ("", 0)
 
 
-# --------------------------------------------------------------------------
 # the pair is all-or-nothing by construction
-# --------------------------------------------------------------------------
 
 
 def test_the_decision_helper_is_a_no_op_for_a_request_that_was_not_written():

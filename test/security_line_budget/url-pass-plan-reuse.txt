@@ -1,0 +1,2 @@
++28
+The URL redaction pass and the credential pass share one credential plan when the URL pass leaves the text unchanged, so untrusted text holding a link is scanned once instead of twice with the same output. That is the combined pass in exfil.py (redact_exfiltration_urls_then_credentials, sharing _redact_urls_keeping_plan with redact_exfiltration_urls) and its one facade name.

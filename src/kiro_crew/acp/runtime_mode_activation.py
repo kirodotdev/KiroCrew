@@ -23,10 +23,12 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import acp_tool_gate
+from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp._dispatch import parse_session_modes, set_mode_params
 from kiro_crew.acp.session_handle import AcpModeNotFound, AcpRuntimeError, AcpSessionHandle
 from kiro_crew.acp.types import ACP_BACKENDS_MARKDOWN_AGENT_SPECS, METHOD_SET_MODE
-from kiro_crew.agent import markdown_spec_for_agent
+from kiro_crew.acp_backends import ACP_BACKENDS_SPEC_FILE_GRANTS
+from kiro_crew.agent import kiro_agents_dir_path, markdown_spec_for_agent
 from kiro_crew.metrics.events import SKILL_VIEW_FALLBACKS, emit_counter
 
 if TYPE_CHECKING:
@@ -300,7 +302,10 @@ async def _spawn_agent_not_loaded_reason(self: AcpRuntime, spawn_agent: str) -> 
             )
     # Setup rewrites only Kiro Crew's own specs, so for a configured
     # agent.default_agent it does not write, the remedy is the setting.
-    from kiro_crew.dashboard.side_readonly_spec import missing_default_agent_explanation
+    from kiro_crew.dashboard.side_readonly_spec import (
+        _home_relative,
+        missing_default_agent_explanation,
+    )
 
     default = await asyncio.to_thread(missing_default_agent_explanation, spawn_agent)
     if default is not None:
@@ -311,8 +316,8 @@ async def _spawn_agent_not_loaded_reason(self: AcpRuntime, spawn_agent: str) -> 
             f"relies on. {remedy}"
         )
     return (
-        f"Its ~/.kiro/agents/{spawn_agent}.json is missing, or the backend "
-        f"refused to load it. Refusing to run the backend's own default "
+        f"Its {_home_relative(kiro_agents_dir_path())}/{spawn_agent}.json is missing, "
+        f"or the backend refused to load it. Refusing to run the backend's own default "
         f"agent in its place, which would silently drop every Kiro Crew "
         f"tool the agent's prompt relies on. Run `kirocrew setup "
         f"--agent-only` to rewrite the agent config."
@@ -583,6 +588,13 @@ async def _activate_mode_bracketed(
         # that view which is checked, before each send.
         if getattr(self, "_native_skill_projection", None) is None:
             await self._refuse_over_ceiling_mode(session_id, mode_agent, None)
+        # kiro-cli resolves the activated name against the checkout first, so a
+        # project spec for *mode_agent* would bring its own servers and hooks.
+        if getattr(self, "_acp_backend", "") in ACP_BACKENDS_SPEC_FILE_GRANTS:
+            refusal = await project_commands_mod.kiro_runtime_command_refusal(self, mode_agent)
+            if refusal:
+                await self.terminate_session(session_id)
+                raise AcpRuntimeError(refusal)
     try:
         projection_now: Any = None
         used_generation = 0

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import { copyToClipboard } from '../utils/clipboard'
@@ -17,6 +17,7 @@ import { copyToClipboard } from '../utils/clipboard'
  *
  * ``label`` overrides the accessible name's noun for callers where "branch" is
  * not accurate — the project chip shows a short commit on a detached HEAD.
+ * ``icon`` renders before the name, inside the button, so it copies too.
  *
  * A pointer press would focus this button before ``click`` runs, pulling focus
  * out of whatever the user was typing in (the composer sits right above the
@@ -27,10 +28,12 @@ export default function CopyBranchButton({
   branch,
   label = 'branch name',
   className = '',
+  icon,
 }: {
   branch: string
   label?: string
   className?: string
+  icon?: ReactNode
 }) {
   const [copied, setCopied] = useState(false)
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -56,6 +59,7 @@ export default function CopyBranchButton({
       aria-label={copied ? i18nT('components.copyBranchButton.copied', { label, branch }) : i18nT('components.copyBranchButton.copy', { label, branch })}
       title={copied ? i18nT('components.copyBranchButton.copied_2') : i18nT('components.copyBranchButton.copy_2', { label })}
     >
+      {icon}
       <span className="truncate">{branch}</span>
       {copied ? (
         <Check className="lucide-inline shrink-0 text-ok" />

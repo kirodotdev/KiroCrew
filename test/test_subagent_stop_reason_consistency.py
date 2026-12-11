@@ -116,7 +116,7 @@ class TestClassifyStopReason:
 
     def test_no_stop_reason_is_ever_an_unknown_success(self):
         """Anything the table does not know is `failed`, never `succeeded`."""
-        for reason in ("timeout", "max_tokens", "error", "ERROR: x", "end_turn "):
+        for reason in ("timeout", "max_turns", "error", "ERROR: x", "end_turn "):
             cls = classify_stop_reason(reason)
             assert cls.name == STOP_CLASS_FAILED and cls.known is False, reason
 
@@ -141,6 +141,30 @@ async def test_end_turn_is_success():
     done = _done_event(events)
     assert done["outcome"] == "completed"
     assert done["stop_class"] == STOP_CLASS_SUCCEEDED and done["partial"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("idle_secs", [None, 95.0])
+async def test_end_turn_keeps_watchdog_provenance(idle_secs):
+    def factory(*args, **kwargs):
+        async def events():
+            yield _text("Work in progress")
+            event = _complete(STOP_REASON_END_TURN)
+            event.stale_idle_secs = idle_secs
+            yield event
+
+        return events()
+
+    mgr = _manager(_mock_sessions(factory))
+    info = await _spawn_and_wait(mgr)
+    assert info.stale_idle_secs == idle_secs
+    # Persisted beside result_complete, so a restart's orphan notice keeps it.
+    from kiro_crew.subagent_persistence import read_state
+
+    assert (read_state(info.id) or {}).get("stale_idle_secs") == idle_secs
+    assert info.stop_reason == STOP_REASON_END_TURN
+    assert info.outcome == "completed"
+    assert info.error == ""
 
 
 @pytest.mark.asyncio

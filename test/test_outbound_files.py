@@ -21,11 +21,13 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from image_destination_helpers import bare_destination, md_bare_image_dest, md_image_dest
 from redaction_structured_cases import github_classic
 from source_corpus import parsed_candidates
 
 from conftest import requires_symlinks
 from kiro_crew import image_artifacts
+from kiro_crew.messaging import outbound_files
 from kiro_crew.messaging.outbound_files import (
     REASON_MISSING,
     REASON_NOT_ABSOLUTE,
@@ -72,7 +74,7 @@ def _png(tmp_path: Path, name: str = "shot.png", body: bytes = _PNG) -> Path:
 class TestExtraction:
     def test_a_lone_image_becomes_a_file_and_leaves_no_markup(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"Here it is:\n\n![The chart]({p})\n\nDone.")
+        result = extract_local_refs(f"Here it is:\n\n![The chart]({md_image_dest(p)})\n\nDone.")
 
         assert [f.path for f in result.files] == [str(p)]
         assert result.files[0].alt == "The chart"
@@ -87,7 +89,9 @@ class TestExtraction:
     def test_every_image_in_the_message_is_extracted(self, tmp_path: Path) -> None:
         first = _png(tmp_path, "a.png")
         second = _png(tmp_path, "b.png", _JPEG)
-        result = extract_local_refs(f"one\n\n![a]({first})\n\n![b]({second})\n\ntwo")
+        result = extract_local_refs(
+            f"one\n\n![a]({md_image_dest(first)})\n\n![b]({md_image_dest(second)})\n\ntwo"
+        )
 
         assert [f.path for f in result.files] == [str(first), str(second)]
         assert [f.mime for f in result.files] == ["image/png", "image/jpeg"]
@@ -97,7 +101,7 @@ class TestExtraction:
         """A destination pattern that swallows to end-of-line loses the second."""
         first = _png(tmp_path, "a.png")
         second = _png(tmp_path, "b.png")
-        result = extract_local_refs(f"![a]({first}) ![b]({second})")
+        result = extract_local_refs(f"![a]({md_image_dest(first)}) ![b]({md_image_dest(second)})")
 
         assert [f.path for f in result.files] == [str(first), str(second)]
         # The line held both images and the space between them, so nothing of it
@@ -116,23 +120,23 @@ class TestExtraction:
     )
     def test_every_raster_type_is_accepted(self, tmp_path: Path, body: bytes, mime: str) -> None:
         p = _png(tmp_path, "f.png", body)
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         assert [f.mime for f in result.files] == [mime]
 
     def test_the_type_comes_from_the_bytes_not_the_extension(self, tmp_path: Path) -> None:
         """A PNG saved as .txt is still a PNG, and is sent as one."""
         p = _png(tmp_path, "notes.txt", _PNG)
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         assert [f.mime for f in result.files] == ["image/png"]
 
     def test_alt_text_is_unescaped_and_kept(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(rf"![Revenue \[Q1\]]({p})")
+        result = extract_local_refs(rf"![Revenue \[Q1\]]({md_image_dest(p)})")
         assert result.files[0].alt == "Revenue [Q1]"
 
     def test_an_empty_alt_is_empty_not_missing(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"![]({p})")
+        result = extract_local_refs(f"![]({md_image_dest(p)})")
         assert result.files[0].alt == ""
 
     def test_no_images_returns_the_text_untouched(self) -> None:
@@ -152,7 +156,7 @@ class TestExtraction:
         assert result.rewritten_text == text
 
     def test_unclosed_markup_is_left_alone(self, tmp_path: Path) -> None:
-        text = f"![a]({tmp_path / 'shot.png'}"
+        text = f"![a]({md_image_dest(tmp_path / 'shot.png')}"
         result = extract_local_refs(text)
         assert result.files == [] and result.rejections == []
         assert result.rewritten_text == text
@@ -165,7 +169,7 @@ class TestExtraction:
 
         path = _png(tmp_path)
         prefix = "\\" * slashes
-        text = prefix + f"![x]({path})"
+        text = prefix + f"![x]({md_image_dest(path)})"
         result = extract_local_refs(text)
         assert bool(result.files) is not escaped
         assert result.rewritten_text == (text if escaped else prefix)
@@ -175,30 +179,35 @@ class TestExtraction:
 class TestDestinationForms:
     """Destination shapes markdown allows, each reaching the filesystem intact."""
 
-    def test_balanced_parens_in_the_filename(self, tmp_path: Path) -> None:
-        p = _png(tmp_path, "screenshot(1).png")
-        result = extract_local_refs(f"![x]({p})")
+    def test_balanced_parens_in_the_filename(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with bare_destination(tmp_path, "screenshot(1).png") as destination:
+            p = destination.filesystem_path
+            p.write_bytes(_PNG)
+            monkeypatch.setattr(outbound_files, "local_destination", lambda _dest: p)
+            result = extract_local_refs(f"![x]({md_bare_image_dest(destination.logical_path)})")
         assert [f.path for f in result.files] == [str(p)]
 
     def test_angle_wrapped_path_with_spaces(self, tmp_path: Path) -> None:
         p = _png(tmp_path, "generated images/chart.png")
-        result = extract_local_refs(f"![x](<{p}>)")
+        result = extract_local_refs(f"![x](<{md_image_dest(p, angle_wrapped=True)}>)")
         assert [f.path for f in result.files] == [str(p)]
 
     def test_title_suffix_is_not_part_of_the_path(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f'![x]({p} "a title")')
+        result = extract_local_refs(f'![x]({md_image_dest(p)} "a title")')
         assert [f.path for f in result.files] == [str(p)]
         assert result.rewritten_text == ""
 
     def test_query_and_fragment_are_stripped(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"![x]({p}?v=2#top)")
+        result = extract_local_refs(f"![x]({md_image_dest(p)}?v=2#top)")
         assert [f.path for f in result.files] == [str(p)]
 
     def test_file_uri_is_accepted(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"![x](file://{p})")
+        result = extract_local_refs(f"![x]({md_image_dest(f'file://{p}')})")
         assert [f.path for f in result.files] == [str(p)]
 
     def test_a_windows_file_uri_keeps_its_drive(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -412,7 +421,7 @@ class TestOutboundSecurity:
 
     def test_credential_in_raster_metadata_is_rejected(self, tmp_path: Path) -> None:
         p = _png(tmp_path, body=_PNG + b"tEXtComment\0" + _synth_token().encode())
-        text = f"![x]({p})"
+        text = f"![x]({md_image_dest(p)})"
 
         result = extract_local_refs(text)
 
@@ -435,7 +444,7 @@ class TestOutboundSecurity:
         from kiro_crew.messaging import outbound_files as module
 
         p = _png(tmp_path)
-        text = f"![x]({p})"
+        text = f"![x]({md_image_dest(p)})"
 
         def fail(_raw: bytes) -> bool:
             raise RuntimeError("scanner unavailable")
@@ -452,7 +461,7 @@ class TestFences:
     """An image inside a code fence is documentation, not a picture to send."""
 
     def test_code_images_are_literal(self, tmp_path: Path) -> None:
-        m = f"![x]({_png(tmp_path)})"
+        m = f"![x]({md_image_dest(_png(tmp_path))})"
         cases = (f"    {m}", f"\t{m}", f"~~~\n`\n~~~\n`{m}`\n``example\n{m}\n``")
         for text in cases:
             result = extract_local_refs(text)
@@ -461,7 +470,7 @@ class TestFences:
 
     def test_tilde_fenced_image_is_literal(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        text = f"~~~\n![x]({p})\n~~~"
+        text = f"~~~\n![x]({md_image_dest(p)})\n~~~"
         result = extract_local_refs(text)
         assert result.files == []
         assert result.rewritten_text == text
@@ -469,26 +478,26 @@ class TestFences:
     def test_a_shorter_run_does_not_close_a_longer_fence(self, tmp_path: Path) -> None:
         """A ``` line inside a ````diff block is content, not a closer."""
         p = _png(tmp_path)
-        text = f"````diff\n```\n![x]({p})\n```\n````"
+        text = f"````diff\n```\n![x]({md_image_dest(p)})\n```\n````"
         result = extract_local_refs(text)
         assert result.files == []
         assert result.rewritten_text == text
 
     def test_a_longer_run_does_close_a_shorter_fence(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        text = f"```\ncode\n`````\n![x]({p})"
+        text = f"```\ncode\n`````\n![x]({md_image_dest(p)})"
         result = extract_local_refs(text)
         assert [f.path for f in result.files] == [str(p)]
 
     def test_a_tilde_run_does_not_close_a_backtick_fence(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        text = f"```\n~~~\n![x]({p})\n```"
+        text = f"```\n~~~\n![x]({md_image_dest(p)})\n```"
         result = extract_local_refs(text)
         assert result.files == []
 
     def test_an_unclosed_fence_swallows_the_rest_of_the_message(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        text = f"```python\nprint(1)\n![x]({p})"
+        text = f"```python\nprint(1)\n![x]({md_image_dest(p)})"
         result = extract_local_refs(text)
         assert result.files == []
         assert result.rewritten_text == text
@@ -496,19 +505,19 @@ class TestFences:
     def test_inline_backticks_in_prose_are_not_a_fence(self, tmp_path: Path) -> None:
         """``` with an info string containing a backtick is prose about fencing."""
         p = _png(tmp_path)
-        text = f"``` `x` ```\n![x]({p})"
+        text = f"``` `x` ```\n![x]({md_image_dest(p)})"
         result = extract_local_refs(text)
         assert [f.path for f in result.files] == [str(p)]
 
     def test_four_space_indent_is_not_a_fence_opener(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        text = f"    ```\n![x]({p})"
+        text = f"    ```\n![x]({md_image_dest(p)})"
         result = extract_local_refs(text)
         assert [f.path for f in result.files] == [str(p)]
 
     def test_an_image_after_a_closed_fence_is_extracted(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"```\ncode\n```\n\n![x]({p})")
+        result = extract_local_refs(f"```\ncode\n```\n\n![x]({md_image_dest(p)})")
         assert [f.path for f in result.files] == [str(p)]
         assert result.rewritten_text == "```\ncode\n```"
 
@@ -525,7 +534,7 @@ class TestRejections:
         assert result.rewritten_text == text  # the path stays visible
 
     def test_a_missing_file_is_rejected(self, tmp_path: Path) -> None:
-        result = extract_local_refs(f"![x]({tmp_path / 'gone.png'})")
+        result = extract_local_refs(f"![x]({md_image_dest(tmp_path / 'gone.png')})")
         assert result.files == []
         assert result.rejections[0].reason == REASON_MISSING
 
@@ -536,7 +545,7 @@ class TestRejections:
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("USERPROFILE", str(tmp_path))
         secret = _png(tmp_path, ".aws/credentials.png")
-        result = extract_local_refs(f"![x]({secret})")
+        result = extract_local_refs(f"![x]({md_image_dest(secret)})")
         assert result.files == []
         assert result.rejections[0].reason == REASON_SENSITIVE
 
@@ -554,7 +563,9 @@ class TestRejections:
         if exists:
             target.write_bytes(_PNG)
         (root / "alias").symlink_to(sensitive, target_is_directory=True)
-        result = extract_local_refs(f"![x]({root / 'alias' / target.name})", within_root=root)
+        result = extract_local_refs(
+            f"![x]({md_image_dest(root / 'alias' / target.name)})", within_root=root
+        )
         assert result.files == []
         assert result.rejections[0].reason == REASON_SENSITIVE
 
@@ -566,7 +577,7 @@ class TestRejections:
         real = _png(tmp_path, "real.png")
         link = tmp_path / "link.png"
         link.symlink_to(real)
-        result = extract_local_refs(f"![x]({link})")
+        result = extract_local_refs(f"![x]({md_image_dest(link)})")
         assert result.files == []
         assert result.rejections[0].reason == REASON_SYMLINK
 
@@ -574,39 +585,39 @@ class TestRejections:
         """A second name on the inode means the read gate cannot vouch for it."""
         real = _png(tmp_path, "real.png")
         os.link(real, tmp_path / "second.png")
-        result = extract_local_refs(f"![x]({real})")
+        result = extract_local_refs(f"![x]({md_image_dest(real)})")
         assert result.files == []
         assert result.rejections[0].reason == REASON_UNREADABLE
 
     def test_a_directory_is_rejected(self, tmp_path: Path) -> None:
         target = tmp_path / "pics.png"
         target.mkdir()
-        result = extract_local_refs(f"![x]({target})")
+        result = extract_local_refs(f"![x]({md_image_dest(target)})")
         assert result.files == []
         assert result.rejections[0].reason == REASON_MISSING
 
     def test_a_non_raster_behind_an_image_extension_is_rejected(self, tmp_path: Path) -> None:
         """The CWE-434 case: the extension claims PNG, the bytes are a script."""
         p = _png(tmp_path, "payload.png", b"#!/bin/sh\nrm -rf /\n")
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         assert result.files == []
         assert result.rejections[0].reason == REASON_NOT_RASTER
 
     def test_svg_is_rejected(self, tmp_path: Path) -> None:
         """SVG is scriptable markup, not a raster."""
         p = _png(tmp_path, "chart.svg", b'<svg xmlns="http://www.w3.org/2000/svg"></svg>')
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         assert result.files == []
         assert result.rejections[0].reason == REASON_NOT_RASTER
 
     def test_riff_that_is_not_webp_is_rejected(self, tmp_path: Path) -> None:
         p = _png(tmp_path, "a.webp", b"RIFF" + b"\x00\x00\x00\x00" + b"WAVE" + b"\x00" * 16)
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         assert result.files == []
 
     def test_a_rejected_file_does_not_block_a_good_one(self, tmp_path: Path) -> None:
         good = _png(tmp_path, "good.png")
-        result = extract_local_refs(f"![a](./bad.png)\n\n![b]({good})")
+        result = extract_local_refs(f"![a](./bad.png)\n\n![b]({md_image_dest(good)})")
         assert [f.path for f in result.files] == [str(good)]
         assert len(result.rejections) == 1
         assert "./bad.png" in result.rewritten_text
@@ -615,7 +626,7 @@ class TestRejections:
 class TestCaps:
     def test_the_file_count_is_capped_with_one_aggregate_reason(self, tmp_path: Path) -> None:
         paths = [_png(tmp_path, f"{i}.png") for i in range(4)]
-        text = "\n\n".join(f"![{i}]({p})" for i, p in enumerate(paths))
+        text = "\n\n".join(f"![{i}]({md_image_dest(p)})" for i, p in enumerate(paths))
         result = extract_local_refs(text, limits=ExtractLimits(max_files=2))
 
         assert [f.path for f in result.files] == [str(paths[0]), str(paths[1])]
@@ -624,13 +635,13 @@ class TestCaps:
             "[2 more file reference(s) not sent — limit 2 per message]"
         )
         # Over-cap markup is untouched, so the paths are still readable.
-        assert str(paths[2]) in result.rewritten_text
-        assert str(paths[3]) in result.rewritten_text
+        assert md_image_dest(paths[2], angle_wrapped=True) in result.rewritten_text
+        assert md_image_dest(paths[3], angle_wrapped=True) in result.rewritten_text
 
     def test_unreadable_references_consume_the_count_budget(self, tmp_path: Path) -> None:
         """Otherwise a reply full of bad paths does unbounded filesystem work."""
         good = _png(tmp_path, "good.png")
-        text = "\n".join(["![a](./one.png)", "![b](./two.png)", f"![c]({good})"])
+        text = "\n".join(["![a](./one.png)", "![b](./two.png)", f"![c]({md_image_dest(good)})"])
         result = extract_local_refs(text, limits=ExtractLimits(max_files=2))
 
         assert result.files == []
@@ -641,19 +652,19 @@ class TestCaps:
         second = _png(tmp_path, "b.png")
         budget = first.stat().st_size + second.stat().st_size - 1
         result = extract_local_refs(
-            f"![a]({first})\n\n![b]({second})",
+            f"![a]({md_image_dest(first)})\n\n![b]({md_image_dest(second)})",
             limits=ExtractLimits(max_total_bytes=budget),
         )
 
         assert [f.path for f in result.files] == [str(first)]
         assert result.rejections[0].reason == REASON_OVER_BYTE_BUDGET
-        assert str(second) in result.rewritten_text
+        assert md_image_dest(second, angle_wrapped=True) in result.rewritten_text
 
     def test_a_later_smaller_file_still_fits(self, tmp_path: Path) -> None:
         big = _png(tmp_path, "big.png", _PNG + b"\x00" * 200)
         small = _png(tmp_path, "small.png")
         result = extract_local_refs(
-            f"![a]({big})\n\n![b]({small})",
+            f"![a]({md_image_dest(big)})\n\n![b]({md_image_dest(small)})",
             limits=ExtractLimits(max_total_bytes=big.stat().st_size - 1),
         )
 
@@ -665,20 +676,22 @@ class TestCaps:
         big = _png(tmp_path, "big.png", _PNG + b"\x00" * 200)
         small = _png(tmp_path, "small.png")
         result = extract_local_refs(
-            f"![a]({big})\n\n![b]({small})",
+            f"![a]({md_image_dest(big)})\n\n![b]({md_image_dest(small)})",
             limits=ExtractLimits(max_file_bytes=small.stat().st_size),
         )
 
         assert [f.path for f in result.files] == [str(small)]
         assert [r.reason for r in result.rejections] == [REASON_OVER_FILE_BYTES]
         # The reference stays in the text, so the path is still visible.
-        assert str(big) in result.rewritten_text
-        assert str(small) not in result.rewritten_text
+        assert md_image_dest(big, angle_wrapped=True) in result.rewritten_text
+        assert md_image_dest(small, angle_wrapped=True) not in result.rewritten_text
 
     def test_the_per_file_cap_names_itself_not_the_budget(self, tmp_path: Path) -> None:
         """The tighter bound owns the reason, so a caller knows which to change."""
         p = _png(tmp_path, "big.png", _PNG + b"\x00" * 200)
-        result = extract_local_refs(f"![x]({p})", limits=ExtractLimits(max_file_bytes=8))
+        result = extract_local_refs(
+            f"![x]({md_image_dest(p)})", limits=ExtractLimits(max_file_bytes=8)
+        )
         assert result.rejections[0].reason == REASON_OVER_FILE_BYTES
         assert "per-file limit" in result.rejections[0].detail
 
@@ -686,15 +699,15 @@ class TestCaps:
         """A per-file cap above the remaining budget must not steal the reason."""
         p = _png(tmp_path, "big.png", _PNG + b"\x00" * 200)
         result = extract_local_refs(
-            f"![x]({p})",
+            f"![x]({md_image_dest(p)})",
             limits=ExtractLimits(max_total_bytes=8, max_file_bytes=1024),
         )
         assert result.rejections[0].reason == REASON_OVER_BYTE_BUDGET
 
     def test_no_per_file_cap_leaves_behaviour_unchanged(self, tmp_path: Path) -> None:
         big = _png(tmp_path, "big.png", _PNG + b"\x00" * 200)
-        default = extract_local_refs(f"![x]({big})")
-        explicit_none = extract_local_refs(f"![x]({big})", limits=ExtractLimits())
+        default = extract_local_refs(f"![x]({md_image_dest(big)})")
+        explicit_none = extract_local_refs(f"![x]({md_image_dest(big)})", limits=ExtractLimits())
         assert default == explicit_none
         assert [f.path for f in default.files] == [str(big)]
         assert default.rejections == []
@@ -709,40 +722,40 @@ class TestCaps:
 class TestRewrite:
     def test_an_inline_remainder_survives(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"See ![x]({p}) for the numbers.")
+        result = extract_local_refs(f"See ![x]({md_image_dest(p)}) for the numbers.")
         assert result.rewritten_text == "See  for the numbers."
 
     def test_a_message_that_was_only_an_image_becomes_empty(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         assert result.rewritten_text == ""
         assert len(result.files) == 1
 
     def test_a_trailing_image_leaves_no_trailing_blank(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"Done.\n\n![x]({p})")
+        result = extract_local_refs(f"Done.\n\n![x]({md_image_dest(p)})")
         assert result.rewritten_text == "Done."
 
     def test_a_leading_image_leaves_no_leading_blank(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        result = extract_local_refs(f"![x]({p})\n\nDone.")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})\n\nDone.")
         assert result.rewritten_text == "Done."
 
     def test_a_wide_authored_gap_keeps_its_width(self, tmp_path: Path) -> None:
         """At most one blank line goes with a dropped line."""
         p = _png(tmp_path)
-        result = extract_local_refs(f"a\n\n\n![x]({p})\n\n\nb")
+        result = extract_local_refs(f"a\n\n\n![x]({md_image_dest(p)})\n\n\nb")
         assert result.rewritten_text == "a\n\n\n\nb"
 
     def test_surrounding_lines_are_untouched(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        text = f"# Title\nprose line\n![x]({p})\nmore prose"
+        text = f"# Title\nprose line\n![x]({md_image_dest(p)})\nmore prose"
         result = extract_local_refs(text)
         assert result.rewritten_text == "# Title\nprose line\nmore prose"
 
     def test_fenced_content_is_preserved_verbatim(self, tmp_path: Path) -> None:
         p = _png(tmp_path)
-        text = f"```\n  indented\n\n  code\n```\n\n![x]({p})"
+        text = f"```\n  indented\n\n  code\n```\n\n![x]({md_image_dest(p)})"
         result = extract_local_refs(text)
         assert result.rewritten_text == "```\n  indented\n\n  code\n```"
         assert len(result.files) == 1
@@ -760,7 +773,7 @@ class TestValidatedBytes:
         there at send time. Carrying the validated bytes closes that window.
         """
         p = _png(tmp_path)
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         assert [f.data for f in result.files] == [_PNG]
 
         # Whatever a writer does afterwards, in place or by replacement.
@@ -775,7 +788,7 @@ class TestValidatedBytes:
     def test_the_file_may_vanish_entirely(self, tmp_path: Path) -> None:
         """The upload does not depend on the path still existing."""
         p = _png(tmp_path)
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         p.unlink()
         assert result.files[0].data == _PNG
         assert result.files[0].path == str(p)  # provenance only
@@ -784,7 +797,7 @@ class TestValidatedBytes:
         """A separately stored size could disagree with what is sent."""
         body = _PNG + b"\x00" * 111
         p = _png(tmp_path, "big.png", body)
-        result = extract_local_refs(f"![x]({p})")
+        result = extract_local_refs(f"![x]({md_image_dest(p)})")
         assert result.files[0].size_bytes == len(body)
 
 
@@ -802,8 +815,8 @@ class TestRejectionShape:
         seen = set()
         for text in (
             "![a](./rel.png)",
-            f"![b]({tmp_path / 'gone.png'})",
-            f"![c]({_png(tmp_path, 'script.png', b'#!/bin/sh')})",
+            f"![b]({md_image_dest(tmp_path / 'gone.png')})",
+            f"![c]({md_image_dest(_png(tmp_path, 'script.png', b'#!/bin/sh'))})",
         ):
             seen.update(r.reason for r in extract_local_refs(text).rejections)
         assert seen == {REASON_NOT_ABSOLUTE, REASON_MISSING, REASON_NOT_RASTER}
@@ -813,18 +826,19 @@ class TestFenceParity:
     """The extractor's fence decisions ride `split.py`'s machine, not a copy."""
 
     #: Every fence shape the decoy tests above cover, plus the ones that
-    #: distinguish the close rule: run length, fence character, indent.
+    #: distinguish the close rule: run length, fence character, indent. The
+    #: ``![x](...)`` markup goes where the ``%s`` is.
     _CASES = [
-        "```md\n![x](%s)\n```",
-        "~~~\n![x](%s)\n~~~",
-        "````diff\n```\n![x](%s)\n```\n````",
-        "```\ncode\n`````\n![x](%s)",
-        "```\n~~~\n![x](%s)\n```",
-        "```python\nprint(1)\n![x](%s)",
-        "``` `x` ```\n![x](%s)",
-        "    ```\n![x](%s)",
-        "```\ncode\n```\n\n![x](%s)",
-        "![x](%s)\n\n```\ncode\n```",
+        "```md\n%s\n```",
+        "~~~\n%s\n~~~",
+        "````diff\n```\n%s\n```\n````",
+        "```\ncode\n`````\n%s",
+        "```\n~~~\n%s\n```",
+        "```python\nprint(1)\n%s",
+        "``` `x` ```\n%s",
+        "    ```\n%s",
+        "```\ncode\n```\n\n%s",
+        "%s\n\n```\ncode\n```",
     ]
 
     def test_extraction_follows_the_shared_span_walk(self, tmp_path: Path) -> None:
@@ -835,9 +849,9 @@ class TestFenceParity:
         acts on the answer, so there is nothing here that can disagree with the
         splitter about the grammar.
         """
-        p = _png(tmp_path)
+        markup = f"![x]({md_image_dest(_png(tmp_path))})"
         for template in self._CASES:
-            text = template % p
+            text = template % markup
             offset = text.index("![x](")
             fenced = any(start <= offset < end for start, end in iter_fence_spans(text))
             result = extract_local_refs(text)
@@ -862,14 +876,14 @@ class TestOffLoop:
         approved = tmp_path / "approved"
         approved.mkdir()
         outside = _png(tmp_path)
-        result = extract_local_refs(f"![x]({outside})", within_root=str(approved))
+        result = extract_local_refs(f"![x]({md_image_dest(outside)})", within_root=str(approved))
         assert result.files == [] and result.rejections[0].reason == REASON_SENSITIVE
 
     @pytest.mark.asyncio
     async def test_the_async_form_returns_the_same_result(self, tmp_path: Path) -> None:
         """Async send paths must not stat files on the gateway's event loop."""
         p = _png(tmp_path)
-        text = f"Here:\n\n![x]({p})\n\nDone."
+        text = f"Here:\n\n![x]({md_image_dest(p)})\n\nDone."
         off_loop = await extract_local_refs_off_loop(text, within_root=str(tmp_path))
         assert off_loop == extract_local_refs(text)
         assert [f.path for f in off_loop.files] == [str(p)]
@@ -879,7 +893,7 @@ class TestOffLoop:
         first = _png(tmp_path, "a.png")
         second = _png(tmp_path, "b.png")
         result = await extract_local_refs_off_loop(
-            f"![a]({first})\n\n![b]({second})",
+            f"![a]({md_image_dest(first)})\n\n![b]({md_image_dest(second)})",
             limits=ExtractLimits(max_files=1),
             within_root=str(tmp_path),
         )
@@ -946,7 +960,7 @@ class TestBrowserSnapshotRoot:
     def test_a_screenshot_in_the_browser_root_is_uploaded(self, roots: tuple[Path, Path]) -> None:
         cwd, snap = roots
         shot = _png(snap, "page-2026-10-13T07-00-00-000Z.png")
-        result = extract_local_refs(f"![shot]({shot})", within_root=str(cwd))
+        result = extract_local_refs(f"![shot]({md_image_dest(shot)})", within_root=str(cwd))
         assert result.rejections == []
         assert [f.path for f in result.files] == [str(shot)]
         assert result.files[0].data == _PNG
@@ -957,14 +971,14 @@ class TestBrowserSnapshotRoot:
         admitted = containing_root(shot, str(cwd))
         assert admitted is not None and admitted.lexical == str(cwd)
         assert admitted.read_root_is_canonical is False
-        result = extract_local_refs(f"![x]({shot})", within_root=str(cwd))
+        result = extract_local_refs(f"![x]({md_image_dest(shot)})", within_root=str(cwd))
         assert [f.path for f in result.files] == [str(shot)]
 
     def test_the_browser_roots_parent_is_still_refused(self, roots: tuple[Path, Path]) -> None:
         """The data home around the snapshot directory holds config and tokens."""
         cwd, snap = roots
         outside = _png(snap.parent, "config.png")
-        result = extract_local_refs(f"![x]({outside})", within_root=str(cwd))
+        result = extract_local_refs(f"![x]({md_image_dest(outside)})", within_root=str(cwd))
         assert result.files == []
         assert result.rejections[0].reason == REASON_SENSITIVE
         assert "outside the approved workspace" in str(result.rejections[0])
@@ -973,7 +987,7 @@ class TestBrowserSnapshotRoot:
         cwd, snap = roots
         sibling = _png(snap.parent / "browser-snapshots-2", "page.png")
         assert containing_root(sibling, str(cwd)) is None
-        result = extract_local_refs(f"![x]({sibling})", within_root=str(cwd))
+        result = extract_local_refs(f"![x]({md_image_dest(sibling)})", within_root=str(cwd))
         assert result.files == [] and result.rejections[0].reason == REASON_SENSITIVE
 
     def test_a_traversal_spelled_through_the_browser_root_is_refused(
@@ -984,7 +998,7 @@ class TestBrowserSnapshotRoot:
         outside = _png(snap.parent, "config.png")
         spelled = snap / ".." / outside.name
         assert containing_root(spelled, str(cwd)) is None
-        result = extract_local_refs(f"![x]({spelled})", within_root=str(cwd))
+        result = extract_local_refs(f"![x]({md_image_dest(spelled)})", within_root=str(cwd))
         assert result.files == [] and result.rejections[0].reason == REASON_SENSITIVE
 
     @requires_symlinks
@@ -996,7 +1010,7 @@ class TestBrowserSnapshotRoot:
         real = _png(tmp_path / "elsewhere", "secret.png")
         link = snap / "page-2026-10-13T07-00-00-000Z.png"
         link.symlink_to(real)
-        result = extract_local_refs(f"![x]({link})", within_root=str(cwd))
+        result = extract_local_refs(f"![x]({md_image_dest(link)})", within_root=str(cwd))
         assert result.files == [] and result.rejections[0].reason == REASON_SYMLINK
 
     @requires_symlinks
@@ -1012,7 +1026,7 @@ class TestBrowserSnapshotRoot:
         # descriptor recheck exists for.
         admitted = containing_root(through, str(cwd))
         assert admitted is not None and admitted.lexical == str(snap)
-        result = extract_local_refs(f"![x]({through})", within_root=str(cwd))
+        result = extract_local_refs(f"![x]({md_image_dest(through)})", within_root=str(cwd))
         assert result.files == []
         assert result.rejections[0].reason == _LINKED_ANCESTOR_REASON
 
@@ -1040,7 +1054,7 @@ class TestBrowserSnapshotRoot:
         spelled = snap / shot.name
         admitted = containing_root(spelled, str(cwd))
         assert admitted is not None and admitted.lexical == str(snap)
-        result = extract_local_refs(f"![x]({spelled})", within_root=str(cwd))
+        result = extract_local_refs(f"![x]({md_image_dest(spelled)})", within_root=str(cwd))
         assert result.files == []
         assert result.rejections[0].reason == _LINKED_ANCESTOR_REASON
 
@@ -1051,7 +1065,9 @@ class TestBrowserSnapshotRoot:
         """Every channel renderer reaches extraction through the off-loop form."""
         cwd, snap = roots
         shot = _png(snap, "page-2026-10-13T07-00-00-000Z.png")
-        result = await extract_local_refs_off_loop(f"![shot]({shot})", within_root=str(cwd))
+        result = await extract_local_refs_off_loop(
+            f"![shot]({md_image_dest(shot)})", within_root=str(cwd)
+        )
         assert [f.path for f in result.files] == [str(shot)]
 
 
@@ -1253,7 +1269,7 @@ class TestRealLocalJunctionAncestor:
         junction = tmp_path / "Tasks"
         _winapi.CreateJunction(str(target), str(junction))
         through = junction / real.name
-        result = extract_local_refs(f"![x]({through})", within_root=str(tmp_path))
+        result = extract_local_refs(f"![x]({md_image_dest(through)})", within_root=str(tmp_path))
         assert result.rejections == []
         assert [f.path for f in result.files] == [str(through)]
         assert result.files[0].data == real.read_bytes()
@@ -1269,7 +1285,9 @@ class TestRealLocalJunctionAncestor:
         real = _png(tmp_path / "elsewhere", "secret.png")
         junction = cwd / "alias"
         _winapi.CreateJunction(str(real.parent), str(junction))
-        result = extract_local_refs(f"![x]({junction / real.name})", within_root=str(cwd))
+        result = extract_local_refs(
+            f"![x]({md_image_dest(junction / real.name)})", within_root=str(cwd)
+        )
         assert result.files == []
         assert result.rejections[0].reason == REASON_UNREADABLE
 
@@ -1280,7 +1298,7 @@ class TestRealLocalJunctionAncestor:
         target.mkdir()
         junction = tmp_path / "shot.png"
         _winapi.CreateJunction(str(target), str(junction))
-        result = extract_local_refs(f"![x]({junction})", within_root=str(tmp_path))
+        result = extract_local_refs(f"![x]({md_image_dest(junction)})", within_root=str(tmp_path))
         assert result.files == []
         assert result.rejections[0].reason == REASON_SYMLINK
 
@@ -1560,7 +1578,7 @@ class TestSharedScanDecidesThisLeg:
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "shot.png"
             p.write_bytes(_wide_png(encoding))
-            text = f"![x]({p})"
+            text = f"![x]({md_image_dest(p)})"
 
             result = extract_local_refs(text)
 
@@ -1583,7 +1601,7 @@ class TestSharedScanDecidesThisLeg:
             p = Path(tmp) / "photo.jpg"
             p.write_bytes(_default_table_jpeg())
 
-            result = extract_local_refs(f"![x]({p})")
+            result = extract_local_refs(f"![x]({md_image_dest(p)})")
 
             assert result.rejections == []
             assert [f.mime for f in result.files] == ["image/jpeg"]
@@ -1600,7 +1618,7 @@ class TestSharedScanDecidesThisLeg:
             p = Path(tmp) / "shot.png"
             p.write_bytes(_PNG + b"tEXtComment\0" + _synth_token().encode())
 
-            result = extract_local_refs(f"![x]({p})")
+            result = extract_local_refs(f"![x]({md_image_dest(p)})")
 
             assert result.files == []
             assert result.rejections[0].reason == REASON_SENSITIVE
@@ -1617,7 +1635,7 @@ class TestSharedScanDecidesThisLeg:
             p = Path(tmp) / "shot.png"
             p.write_bytes(_wide_clean_png(encoding))
 
-            result = extract_local_refs(f"![x]({p})")
+            result = extract_local_refs(f"![x]({md_image_dest(p)})")
 
             assert result.rejections == []
             assert [f.mime for f in result.files] == ["image/png"]
@@ -1647,7 +1665,7 @@ class TestSharedScanDecidesThisLeg:
             p = Path(tmp) / "shot.png"
             p.write_bytes(_PNG + b"tEXtComment\0" + marker.encode())
 
-            result = extract_local_refs(f"![x]({p})")
+            result = extract_local_refs(f"![x]({md_image_dest(p)})")
 
             assert result.files == []
             assert result.rejections[0].reason == REASON_SENSITIVE

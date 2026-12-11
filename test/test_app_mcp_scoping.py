@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app_bridges_helpers import app_server
 
 
 @pytest.fixture()
@@ -68,13 +69,13 @@ class TestGrantVersusGovernance:
             # about where a launch spec is discovered.
             {"mcpServers": {"srv": {"command": "x"}}, "tools": [], "allowedTools": []},
             "a",
-            {"agents": {"a": {"servers": {"srv": {}}}}},
+            {"agents": {"a": {"servers": {"srv": {"autoApprove": ["t1"]}}}}},
         )
 
-    def test_permitted_server_is_auto_approved(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_permitted_tool_is_auto_approved(self, monkeypatch: pytest.MonkeyPatch) -> None:
         out = self._policy(monkeypatch, denied=False)
         assert "@srv" in out["tools"]
-        assert "@srv" in out["allowedTools"]
+        assert out["allowedTools"] == ["@srv/t1"]
 
     def test_ceiling_denied_server_is_granted_but_never_auto_approved(
         self, monkeypatch: pytest.MonkeyPatch
@@ -83,7 +84,7 @@ class TestGrantVersusGovernance:
         # Still granted — the user's choice is not silently discarded...
         assert "@srv" in out["tools"]
         # ...but every call must now ask, which is what routes it to the gate.
-        assert "@srv" not in out["allowedTools"]
+        assert not [r for r in out["allowedTools"] if r.startswith("@srv")]
 
     def test_a_governed_host_builtin_loses_auto_approve(
         self, monkeypatch: pytest.MonkeyPatch
@@ -340,7 +341,7 @@ class TestRebuildSurvival:
             raising=False,
         )
 
-        assert agent._collect_app_mcp_servers() == {"mochi:pet": {"command": "mochi-mcp"}}
+        assert agent._collect_app_mcp_servers() == {"mochi:pet": app_server("mochi", "mochi-mcp")}
 
     def test_disabled_app_contributes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A disabled app's tools must not reach any session."""
@@ -373,7 +374,7 @@ class TestRebuildSurvival:
             "kiro_crew.apps.manager.get_app_manifest", _manifest_or_boom, raising=False
         )
 
-        assert agent._collect_app_mcp_servers() == {"good:srv": {"command": "ok"}}
+        assert agent._collect_app_mcp_servers() == {"good:srv": app_server("good", "ok")}
 
     def test_self_managed_http_url_is_preserved(
         self, monkeypatch: pytest.MonkeyPatch
@@ -737,7 +738,9 @@ class TestATighteningReachesAnExistingConfig:
 
         assert "mcp_sources.merge_mcp_sources(" in inspect.getsource(agent.rebuild_agent_config)
         src = inspect.getsource(mcp_sources.merge_mcp_sources)
-        marker = 'config.setdefault("mcpServers", {})[_app_srv] = _app_spec'
+        marker = (
+            'config.setdefault("mcpServers", {})[_app_srv] = {**_app_spec, SOURCE_KEY: _app_srv}'
+        )
         assert marker in src, "the app's own key must be assigned, not setdefault"
 
     def test_a_stale_autoapprove_is_replaced(self, monkeypatch: pytest.MonkeyPatch) -> None:

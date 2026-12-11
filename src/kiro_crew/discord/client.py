@@ -45,7 +45,6 @@ import importlib as _importlib
 import json
 import logging
 import math
-import os
 import random
 import re
 import sys as _sys
@@ -63,6 +62,7 @@ from kiro_crew import _facade_mirror
 from kiro_crew.discord import client_gateway as _client_gateway
 from kiro_crew.discord import client_recheck as _client_recheck
 from kiro_crew.discord import client_rest as _client_rest
+from kiro_crew.discord.client_gateway import DiscordTargetMessage  # noqa: F401
 from kiro_crew.discord.client_gateway import DiscordInbound, DiscordInteraction
 from kiro_crew.discord.client_recheck import SendPermission
 from kiro_crew.discord.client_rest import (
@@ -71,6 +71,7 @@ from kiro_crew.discord.client_rest import (
     _classify_edit,
     _remember,
 )
+from kiro_crew.http_proxy import env_or_system_proxy
 from kiro_crew.http_proxy import proxy_for_url as _proxy_for_url
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.identity import channel_outbound_permitted
@@ -164,8 +165,21 @@ _INTENT_GUILD_MESSAGES = 1 << 9
 _INTENT_MESSAGE_CONTENT = 1 << 15
 _THREAD_INTENTS = _INTENT_GUILD_MESSAGES | _INTENT_MESSAGE_CONTENT
 
+
+def _intents_for(enable_guild_threads: bool) -> int:
+    """The IDENTIFY intents for a DM-only or a thread-capable connection."""
+    return _INTENT_DIRECT_MESSAGES | (_THREAD_INTENTS if enable_guild_threads else 0)
+
+
+#: Bound on the ``GET /users/@me`` that checks a new token before a reconnect.
+_VERIFY_TIMEOUT_SECS = 10.0
+
+
 # Discord channel types: announcement thread, public thread, private thread.
 _THREAD_CHANNEL_TYPES = frozenset({10, 11, 12})
+# Discord channel types that hold only threads (posts): forum, and media (a
+# forum variant whose posts are the same public threads).
+_FORUM_CHANNEL_TYPES = frozenset({15, 16})
 # Discord's error code for a thread create on a message that already has one.
 _THREAD_ALREADY_CREATED = 160004
 _CALLBACK_CHANNEL_MESSAGE_WITH_SOURCE = 4
@@ -186,6 +200,11 @@ _CALLBACK_DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE = 5
 #: before it is sent rather than discovered by a 400.
 _APP_COMMAND_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 _APP_COMMAND_DESC_LIMIT = 100
+#: A MESSAGE command (right-click a message -> Apps) follows its own rule: its
+#: name is the menu label, which may hold capitals and spaces, up to 32
+#: characters, and it carries no description.
+_APP_COMMAND_MESSAGE = 3
+_APP_MESSAGE_COMMAND_NAME_MAX = 32
 
 #: Upper bound on remembered ``DM channel id -> user id`` pairings. One entry per
 #: distinct peer this process has opened a DM with, so an operator-sized roster
@@ -237,7 +256,8 @@ class DiscordClient:
         self._on_message = on_message
         self._on_interaction = on_interaction
         self._intents = _INTENT_DIRECT_MESSAGES | (_THREAD_INTENTS if enable_guild_threads else 0)
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -434,6 +454,121 @@ class DiscordClient:
                 if self._session and not self._session.closed:
                     await self._session.close()
                     self._session = None
+
+    # ── In-place reconnect (a new token or new intents, no channel restart) ──
+
+    def uses_token(self, token: str) -> bool:
+        """True when this client already authenticates with *token*."""
+        return token == self._token
+
+    @property
+    def guild_intents(self) -> bool:
+        """True when the connection requests the server-thread intents."""
+        return self._intents == _intents_for(True)
+
+    async def verify_token(self, token: str) -> tuple[str, str]:
+        """Ask Discord who *token* is (``GET /users/@me``), without touching the connection.
+
+        Returns ``(bot user id, "")`` when Discord accepts it, or ``("", reason)``
+        with Discord's own short message when it refuses (401 or 403 only). A
+        network failure, a rate limit or a server error raises: an unverifiable
+        token is not a rejected one. Nothing returned or logged here carries the
+        token.
+        """
+        url = _client_rest._API_BASE + "/users/@me"
+        session = await self._ensure_session()
+        async with session.get(
+            url,
+            headers={"Authorization": f"Bot {token}"},
+            proxy=self._proxy_for(url),
+            timeout=aiohttp.ClientTimeout(total=_VERIFY_TIMEOUT_SECS),
+        ) as resp:
+            try:
+                data = await resp.json(content_type=None)
+            except Exception:
+                data = None
+            body = data if isinstance(data, dict) else {}
+            if 200 <= resp.status < 300:
+                user_id = str(body.get("id", "") or "")
+                return (user_id, "") if user_id else ("", "no user id in the answer")
+            if resp.status in (401, 403):
+                return "", (str(body.get("message", "") or "") or f"HTTP {resp.status}")[:60]
+            # A 429, a 5xx or anything else says nothing about the token:
+            # unverifiable, not rejected.
+            raise aiohttp.ClientResponseError(
+                resp.request_info, (), status=resp.status, message="token check unavailable"
+            )
+
+    async def reconnect(
+        self, *, token: str | None = None, enable_guild_threads: bool | None = None
+    ) -> None:
+        """Drop the Gateway connection and IDENTIFY afresh with *token* and/or new intents.
+
+        The caller has verified *token* (:meth:`verify_token`). Turn handlers
+        already running keep running on this client: their next REST call
+        sends the new token, so an in-flight reply is not cut off. The old
+        WebSocket, its heartbeat and the loop task are closed and awaited
+        before the new loop starts, so two Gateway connections never run at
+        once and no message is delivered twice. The HTTP session, which holds
+        no credential, stays open for the requests running turns have in
+        flight. The fresh IDENTIFY gives up the resume window, so
+        events sent while the connection was being swapped are not replayed.
+
+        Raises ``RuntimeError`` on a client that :meth:`close` shut down. A
+        client stopped by a fatal close (bad token, disallowed intents) is
+        revived, which is how a corrected token recovers it.
+        """
+        if self._closed and not self.fatal_error:
+            raise RuntimeError("Discord client is closed")
+        self._stop_heartbeat()
+        ws = self._ws
+        if ws is not None and not ws.closed:
+            try:
+                await ws.close()
+            except Exception:
+                logger.debug("Discord reconnect: closing the old WebSocket failed", exc_info=True)
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.debug(
+                    "Discord reconnect: the old gateway loop ended with an error", exc_info=True
+                )
+        self._stop_heartbeat()
+        if token is not None:
+            # The HTTP session is kept: it carries no credential (every REST
+            # attempt reads the token afresh), and closing it would cancel the
+            # requests and downloads running turns have in flight. ``close()``
+            # closes it at shutdown, after draining those turns.
+            self._token = token
+        if enable_guild_threads is not None:
+            self._intents = _intents_for(enable_guild_threads)
+        # A fresh IDENTIFY: a RESUME cannot change the token or the intents.
+        self._session_id = ""
+        self._seq = None
+        self._resume_url = ""
+        self._failures_since_session = 0
+        self.fatal_error = ""
+        self.ready.clear()
+        await self.start()
+
+    async def wait_connected(self, timeout: float = 15.0) -> bool:
+        """Like :meth:`wait_ready`, but False as soon as the connection fails non-recoverably."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while not self.ready.is_set():
+            remaining = deadline - loop.time()
+            if self.fatal_error or remaining <= 0:
+                return False
+            try:
+                await asyncio.wait_for(self.ready.wait(), min(0.25, remaining))
+            except asyncio.TimeoutError:
+                pass
+        return True
 
     def set_message_handler(self, on_message: Callable[[DiscordInbound], Awaitable[None]]) -> None:
         """Set/replace the inbound-message handler after construction.
@@ -697,6 +832,12 @@ class DiscordClient:
         for cmd in commands:
             name = str(cmd.get("name", "") or "")
             desc = str(cmd.get("description", "") or "")
+            if cmd.get("type") == _APP_COMMAND_MESSAGE:
+                if name != name.strip() or not 1 <= len(name) <= _APP_MESSAGE_COMMAND_NAME_MAX:
+                    logger.warning("Discord: skipping malformed message command %r", name)
+                    continue
+                rows.append({k: v for k, v in cmd.items() if k != "description"})
+                continue
             if not _APP_COMMAND_NAME_RE.match(name) or not desc:
                 logger.warning("Discord: skipping malformed application command %r", name)
                 continue
@@ -873,7 +1014,7 @@ class DiscordClient:
             resp.raise_for_status()
             fh = await asyncio.to_thread(open, dest, "wb")
             try:
-                async for chunk in resp.content.iter_chunked(8192):
+                async for chunk in resp.content.iter_chunked(65536):
                     await asyncio.to_thread(fh.write, chunk)
             finally:
                 await asyncio.to_thread(fh.close)
@@ -977,6 +1118,24 @@ class DiscordClient:
         channel_type = int(result["type"])
         self._channel_types[channel_id] = channel_type
         return channel_type in _THREAD_CHANNEL_TYPES
+
+    async def is_forum_channel(self, channel_id: str) -> bool:
+        """Confirm ``channel_id`` is a forum or media channel, failing closed.
+
+        The same reasoning as :meth:`is_thread_channel`: an id on
+        ``allowed_channel_ids`` does not prove its type, and only a forum's
+        posts may be admitted on their opener's authority. Discord cannot
+        convert a forum to another type, so the type is cached like a thread's.
+        """
+        cached = self._channel_types.get(channel_id)
+        if cached is not None:
+            return cached in _FORUM_CHANNEL_TYPES
+        result = await self._api("GET", f"/channels/{channel_id}", None)
+        if not isinstance(result, dict) or not isinstance(result.get("type"), int):
+            return False
+        channel_type = int(result["type"])
+        self._channel_types[channel_id] = channel_type
+        return channel_type in _FORUM_CHANNEL_TYPES
 
     async def thread_origin(self, channel_id: str) -> ThreadOrigin | None:
         """Who opened thread ``channel_id`` and under which channel, from Discord.
@@ -1162,19 +1321,8 @@ def _build_upload_form(
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve outbound proxy from environment."""
-    for var in (
-        "HTTPS_PROXY",
-        "HTTP_PROXY",
-        "ALL_PROXY",
-        "https_proxy",
-        "http_proxy",
-        "all_proxy",
-    ):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()
 
 
 #: BASE imports this module binds for its importers and for the patches the mirror
@@ -1213,12 +1361,15 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.discord.client_gateway import (  # noqa: F401
+        _COMMAND_TYPE_MESSAGE,
         _DEFAULT_HEARTBEAT_SECS,
         _GATEWAY_URL,
         _HANDLED_INTERACTIONS,
         _INTERACTION_APPLICATION_COMMAND,
+        _INTERACTION_AUTOCOMPLETE,
         _INTERACTION_MESSAGE_COMPONENT,
         _MAX_HEARTBEAT_SECS,
+        _MAX_SELECT_VALUES,
         _MIN_HEALTHY_CONN_SECS,
         _MIN_HEARTBEAT_SECS,
         _OP_DISPATCH,
@@ -1234,8 +1385,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _WS_HEARTBEAT_SECS,
         _command_options,
         _find_button_label,
+        _focused_option,
         _heartbeat_interval_secs,
         _reply_message_id,
+        _select_values,
+        _snowflake,
+        _target_message,
     )
     from kiro_crew.discord.client_recheck import (  # noqa: F401
         _REVOKED_DETAIL,

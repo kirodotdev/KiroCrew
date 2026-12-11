@@ -23,6 +23,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    NATIVE_CHILD_RUNNING_STATUSES,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_TIMEOUT,
     BackgroundCardRow,
@@ -243,7 +244,7 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
     """
     if not isinstance(subagents, list):
         return
-    _running = ("working", "running", "pending", "queued", "in_progress", "")
+    _running = NATIVE_CHILD_RUNNING_STATUSES
     now = time.time()
     # Track which sids are still reported by kiro-cli this update
     _seen_sids: set[str] = set()
@@ -377,6 +378,8 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
             tool, _ = redact_exfiltration_urls(smsg)
             tool, _ = redact_credentials(tool)
             info["last_tool"] = tool[:80]
+            # This title names no call, so a replay must not pair it with one.
+            info.pop("last_tool_call_id", None)
             state.broadcast_ws(
                 "subagent_tool",
                 {"id": card_id, "slot": slot.key, "tool": tool[:80]},
@@ -670,8 +673,9 @@ async def _on_subagent_list(turn: _ChatTurn, event) -> None:
     # A co-tenant's roster, fanned out by a shared runtime, is not this turn's.
     turn._turn_native_activity = turn._turn_native_activity or not event.runtime_global
     _rows = event.subagents
+    # Every KAS turn: a dispatch's approval card shows the task (approval_card_fields).
+    remember_dispatch_tasks(turn._engine_dispatch_tasks, _rows)
     if turn_runs_engine_children(turn):
-        remember_dispatch_tasks(turn._engine_dispatch_tasks, _rows)
         _rows = engine_rows(_rows, _native_tracker, engine_turn_key(turn))
     _native_subagent_sync(state, slot, _rows, _native_tracker, _native_card_output)
 

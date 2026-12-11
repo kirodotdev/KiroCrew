@@ -404,6 +404,34 @@ class TestSealAppliesToAPreviouslyAbsentCeiling:
         ]
         assert not missing, f"materialised but not named as required: {missing}"
 
+    def test_an_uncreatable_bot_move_ledger_refuses_and_a_created_one_is_required(
+        self, crew_home, tmp_path, monkeypatch
+    ):
+        """The ledger holds a moved Bot's held limits, and a Bot can move after a spawn.
+
+        One that cannot be created would stay writable inside the sandbox, so the spawn
+        is refused; one this spawn created is required, so the launcher refuses it gone.
+        """
+        (ledger,) = sandbox._resolved_mate_ledger_targets()
+        assert ledger.startswith(str(tmp_path) + os.sep)
+        assert os.path.isdir(os.path.dirname(os.path.dirname(ledger)))
+        assert not os.path.lexists(ledger)
+        real = sandbox._publish_empty_ceiling
+
+        def no_ledger(target, *args, **kwargs):
+            return False if target == ledger else real(target, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(sandbox, "_publish_empty_ceiling", no_ledger)
+            with pytest.raises(sandbox.SandboxCeilingUnsealable) as refused:
+                sandbox.namespace_argv(["/bin/true"])
+            assert ledger in str(refused.value)
+            assert not os.path.lexists(ledger)
+
+        argv = sandbox.namespace_argv(["/bin/true"])
+        assert os.path.isfile(ledger)
+        assert ledger in _written_plan(argv)["required_mask_targets"]
+
     def test_relocated_data_home_is_covered(self, tmp_path, monkeypatch):
         """A data home that escapes ``$HOME`` gets the same treatment.
 
@@ -1028,7 +1056,29 @@ class TestMaskableDirsAreMaterializedBeforeTheSpawn:
     def test_namespace_argv_materializes_the_masked_dirs(self, crew_home):
         sandbox.namespace_argv(["/bin/true"])
 
+        assert (crew_home / "transfer-staging").is_dir()
         assert (crew_home / "aws-control-staging").is_dir()
+
+    @_POSIX_ONLY
+    @pytest.mark.parametrize("mode", ["standard", "cc", "strict"])
+    def test_files_already_under_the_legacy_staging_leaf_stay_masked(self, crew_home, mode):
+        """A host that holds files under ``aws-control-staging`` keeps them hidden.
+
+        The gateway's own staging leaf is ``transfer-staging``, and the AWS Control
+        app's copies stage under the other name. Both are masked in every mode, and a
+        populated legacy directory is left as it is: nothing moves or removes it.
+        """
+        legacy = crew_home / "aws-control-staging"
+        legacy.mkdir(mode=0o700)
+        (legacy / "left-over").write_bytes(b"object bytes")
+
+        sandbox._materialize_maskable_dirs()
+        hidden = set(_namespace_plan(mode).sensitive_dirs)
+
+        assert str(legacy) in hidden
+        assert str(crew_home / "transfer-staging") in hidden
+        assert (crew_home / "transfer-staging").is_dir()
+        assert (legacy / "left-over").read_bytes() == b"object bytes"
 
     def test_a_file_squatting_the_name_refuses_the_spawn(self, crew_home):
         # A plain file where the directory should be cannot be masked by the dir

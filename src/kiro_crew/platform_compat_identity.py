@@ -1,8 +1,9 @@
 """Who a process is.
 
 Its parent, image and command line, its start identity and start time (this
-process's own too), the user that owns it, its Linux namespaces and cgroups, its
-macOS sandbox, and whether its argv matches an expected one.
+process's own too), the user that owns it, the user at the other end of a unix
+socket, its Linux namespaces and cgroups, its macOS sandbox, and whether its argv
+matches an expected one.
 
 One of the owners ``kiro_crew.platform_compat`` is split into: every name here stays
 readable and patchable as ``kiro_crew.platform_compat.<name>``.
@@ -15,6 +16,7 @@ import enum
 import hashlib
 import os
 import re
+import socket
 import struct
 import subprocess
 import sys
@@ -25,6 +27,7 @@ from typing import Sequence
 
 from kiro_crew.platform_compat_native import (
     _SUBPROCESS_NO_WINDOW,
+    IS_LINUX,
     IS_POSIX,
     IS_WINDOWS,
     _close_process_handle,
@@ -299,14 +302,10 @@ def get_process_start_id(pid: int) -> str | None:
     return None
 
 
-def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
-    """Compare live Linux user AND mount namespaces; unknown is never a match.
-
-    These kernel identities survive reparenting and cannot be replaced by a
-    descendant with identities from its parent's user namespace. Comparing both
-    prevents a new mount view in the same user namespace from borrowing host
-    authority. Process incarnation checks bracket the reads to reject PID reuse.
-    """
+def _bracketed_namespace_identities(
+    pid: int, reference_pid: int, namespaces: tuple[str, ...]
+) -> bool | None:
+    """Compare *namespaces* of two live Linux processes inside a start-id bracket."""
     if sys.platform != "linux" or any(
         isinstance(value, bool) or not isinstance(value, int) or value <= 1
         for value in (pid, reference_pid)
@@ -319,7 +318,7 @@ def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
         identities = []
         for value in (pid, reference_pid):
             identity = []
-            for namespace in ("user", "mnt"):
+            for namespace in namespaces:
                 info = Path(f"/proc/{value}/ns/{namespace}").stat()
                 identity.append((info.st_dev, info.st_ino))
             identities.append(identity)
@@ -328,6 +327,37 @@ def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
         return identities[0] == identities[1]
     except (OSError, ValueError):
         return None
+
+
+def process_namespaces_match(pid: int, reference_pid: int) -> bool | None:
+    """Compare live Linux user AND mount namespaces; unknown is never a match.
+
+    These kernel identities survive reparenting and cannot be replaced by a
+    descendant with identities from its parent's user namespace. Comparing both
+    prevents a new mount view in the same user namespace from borrowing host
+    authority. Process incarnation checks bracket the reads to reject PID reuse.
+    """
+    return _bracketed_namespace_identities(pid, reference_pid, ("user", "mnt"))
+
+
+def process_mount_namespaces_match_without_user_namespaces(
+    pid: int, reference_pid: int
+) -> bool | None:
+    """Compare mount namespaces, only on a Linux kernel built without user namespaces.
+
+    ``/proc/self/ns/user`` is absent exactly when the kernel lacks
+    ``CONFIG_USER_NS``, a kernel-wide fact, so no process can hold a private user
+    namespace there. Anywhere else, and on any doubt, the answer is ``None``.
+    """
+    if sys.platform != "linux":
+        return None
+    try:
+        Path("/proc/self/ns/user").stat()
+    except FileNotFoundError:
+        return _bracketed_namespace_identities(pid, reference_pid, ("mnt",))
+    except (OSError, ValueError):
+        return None
+    return None
 
 
 def process_is_sandboxed(pid: int) -> bool | None:
@@ -817,10 +847,18 @@ def process_command_line(pid: int) -> str:
             )
             return out.strip()
         if IS_WINDOWS:
+            # Every ``""`` below writes one line saying why. Imported here, not at the
+            # top: the facade exports every top-level binding of this owner, and
+            # ``test_the_static_shape_of_the_facade`` pins that export set, so even a
+            # module binding fails it.
+            from kiro_crew import process_command_line_log
+
+            started = time.monotonic()
             # Query WMI for the exact PID's command line. PowerShell is always
             # present on supported Windows; -NoProfile keeps it fast.
             powershell_bin = trusted_system_bin("powershell")
             if powershell_bin is None:
+                process_command_line_log.log_unread(pid, "no_powershell", started)
                 return ""
             # A command line is arbitrary user text (an install path under a
             # non-ASCII account name is the common case), and PowerShell is one
@@ -835,22 +873,31 @@ def process_command_line(pid: int) -> str:
             # unrepresentable character away (cp950 turns "é" into "e"), and the
             # callers below compare the result to decide whether a listening PID
             # is our own gateway -- a corrupted string fails that check quietly.
-            out = subprocess.check_output(
-                [
-                    powershell_bin,
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
-                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}')"
-                    ".CommandLine",
-                ],
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                creationflags=_SUBPROCESS_NO_WINDOW,
-                **UTF8_TEXT,
-            )
-            return out.strip()
+            try:
+                out = subprocess.check_output(
+                    [
+                        powershell_bin,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+                        f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}')"
+                        ".CommandLine",
+                    ],
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    creationflags=_SUBPROCESS_NO_WINDOW,
+                    **UTF8_TEXT,
+                )
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                reason = process_command_line_log.unread_reason(exc)
+                process_command_line_log.log_unread(pid, reason, started, exc)
+                return ""
+            result = out.strip()
+            if not result:
+                # A process that has gone, or one this account may not read.
+                process_command_line_log.log_unread(pid, "empty_output", started)
+            return result
     except (OSError, subprocess.SubprocessError, ValueError):
         return ""
     return ""
@@ -936,6 +983,33 @@ def effective_uid() -> int | None:
     if not IS_POSIX:
         return None
     return os.geteuid()
+
+
+#: Linux ``struct ucred``, as ``SO_PEERCRED`` returns it: pid_t pid, uid_t uid, gid_t gid.
+_UCRED_FORMAT = "=iII"
+
+
+def unix_socket_peer_uid(sock: socket.socket) -> int | None:
+    """The effective uid of the process at the other end of a connected unix socket.
+
+    Linux only: ``SO_PEERCRED`` reports the credentials the kernel recorded when the
+    peer connected or started listening, which the peer cannot forge. ``None`` where
+    the OS does not say: another platform (OpenBSD's ``SO_PEERCRED`` has another
+    layout), or a read that failed or came back short. A caller that gates on the
+    uid decides what ``None`` means.
+    """
+    option = getattr(socket, "SO_PEERCRED", None)
+    if not IS_LINUX or option is None:
+        return None
+    size = struct.calcsize(_UCRED_FORMAT)
+    try:
+        raw = sock.getsockopt(socket.SOL_SOCKET, option, size)
+    except OSError:
+        return None
+    if len(raw) != size:
+        return None
+    _pid, uid, _gid = struct.unpack(_UCRED_FORMAT, raw)
+    return int(uid)
 
 
 #: Seconds before the ``ps`` start-time probe is abandoned. Only the BSD leg

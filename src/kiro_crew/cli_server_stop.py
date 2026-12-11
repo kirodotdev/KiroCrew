@@ -2,7 +2,9 @@
 
 ``_stop`` asks a running gateway for an authenticated shutdown first, and signals a pid
 only once it is shown to be this home's gateway (its lock, its loopback listener, its
-command line); it then stops the MCP gateway daemon. The service-alias and lock-holder
+command line); it then stops the MCP gateway daemon. Before it ends a gateway it asks
+whether a worktree removal or a cutover is in progress, and stops nothing while one
+is (:func:`_refuse_if_held_off`). The service-alias and lock-holder
 refusals live here because ``kirocrew restart`` makes the same checks.
 
 Split out of ``kiro_crew.cli_server``, which stays the import path and the patch target: every
@@ -34,11 +36,17 @@ from kiro_crew.cli_server_peer import (
 )
 from kiro_crew.config.loader import config_dir, read_local_secret
 from kiro_crew.gateway_lock import LockHolder, LockProbeError, lock_holder
+from kiro_crew.gateway_shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
 from kiro_crew.port_resolution import _basename_stem, _is_kirocrew_process, resolve_client_port
 from kiro_crew.sel import sel
 from kiro_crew.service import controller as service_controller
 
 _SHUTDOWN_RESPONSE_MAX_BYTES = 4096
+
+#: Bound on the Windows ``taskkill /T`` that stops the gateway's tree. The walk
+#: grows fast with the tree: 11.9 s for about 1,500 processes and 158.8 s for
+#: about 2,300 on a real host, so the bound leaves room past that.
+_STOP_TREE_TIMEOUT_SECS = 600.0
 
 
 def _request_gateway_shutdown(port: int) -> bool:
@@ -105,13 +113,84 @@ def _request_gateway_shutdown(port: int) -> bool:
     return bool(isinstance(payload, dict) and payload.get("ok") and payload.get("shutting_down"))
 
 
+#: Seconds the held-off ask may take; a gateway that has not answered by then is stopped.
+_HELD_OFF_ASK_TIMEOUT_SECS = 5
+
+#: The codes every restart inside the gateway is refused with while a worktree removal
+#: or a cutover runs (``kiro_crew.restart_pending.refusal``), each with the work it names.
+HELD_OFF_WORK = {"removal_in_progress": "a worktree removal", "cutover_in_progress": "a cutover"}
+
+#: Exit status of a stop or a restart held off that way (``EX_TEMPFAIL``): nothing was
+#: stopped, and a later try may succeed.
+EXIT_HELD_OFF = 75
+
+
+def _refuse_if_held_off(port: int) -> None:
+    """Exit without stopping anything while the gateway reports a removal or a cutover.
+
+    Ending the gateway cuts that work: an app backend's ``git worktree remove`` half
+    way, or a cutover between its live-target pointer and service definition writes.
+    Every restart inside the gateway refuses then (``kiro_crew.restart_pending``),
+    and the plain ``POST /api/restart/when-idle`` read names the code as
+    ``held_off``. Any other outcome returns and the stop goes on as before: no
+    secret, no answer, a refused peer, an older gateway without the field. So a
+    wedged gateway that does not answer is still stopped, and the refusal names the
+    command that stops it anyway, for work that does not finish.
+    """
+    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    if not secret:
+        return
+    request = urllib.request.Request(
+        f"http://{_CLI_LOOPBACK}:{port}/api/restart/when-idle",
+        method="POST",
+        headers={"X-Internal-Secret": secret, "Content-Type": "application/json"},
+        data=b"{}",
+    )
+    try:
+        with _owner_verified_secret_urlopen(
+            request, port, timeout=_HELD_OFF_ASK_TIMEOUT_SECS, operation="gateway_stop"
+        ) as response:
+            answer = json.loads(response.read())
+    except (
+        _GatewayPeerRefused,
+        http.client.HTTPException,
+        OSError,
+        RecursionError,
+        UnicodeError,
+        ValueError,
+        urllib.error.URLError,
+    ):
+        return
+    code = answer.get("held_off") if isinstance(answer, dict) else None
+    work = HELD_OFF_WORK.get(code) if isinstance(code, str) else None
+    if work is None:
+        return
+    sel().log_api_access(
+        caller="cli",
+        operation="gateway_stop",
+        outcome="denied",
+        source="cli",
+        resources=f"port={port} reason={code}",
+    )
+    pid = _recorded_gateway_pid(port)
+    anyway = "" if pid is None else f"\n   To stop it anyway, run: {_manual_stop_command(pid)}"
+    print(
+        f"❌ Not stopping the gateway on port {port}: {work} is in progress. "
+        f"Try again once it has finished.{anyway}"
+    )
+    sys.exit(EXIT_HELD_OFF)
+
+
 def _report_authenticated_shutdown(port: int, reason: str = "listener_lookup_empty") -> bool:
     """Request, audit, and report an authenticated graceful shutdown.
 
-    *reason* names the path that asked, since two of them do: the port lookup
-    found nobody (the default), or it found a listener no argv pattern
-    classifies (``argv_declined_listener``). The SEL record separates them.
+    *reason* names the path that asked, since three of them do: the port lookup
+    found nobody (the default), it found a listener no argv pattern classifies
+    (``argv_declined_listener``), or it found this home's gateway on Windows,
+    which has no SIGTERM (``windows_found_listener``). The SEL record separates them.
+    A removal or a cutover in progress exits first (:func:`_refuse_if_held_off`).
     """
+    _refuse_if_held_off(port)
     if not _request_gateway_shutdown(port):
         return False
     sel().log_api_access(
@@ -583,7 +662,9 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
             resources=f"port={port} via=service",
         )
         _refuse_if_gateway_outlived_service_stop()
-        print("✅ Stopped kirocrew service. To remove it: kirocrew service uninstall")
+        print("✅ Stopped kirocrew service.")
+        print("   An enabled service starts again at the next boot or login.")
+        print("   To keep it stopped, remove it: kirocrew service uninstall")
         _stop_mcp_gateway_daemon()
         return
 
@@ -742,28 +823,59 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
         )
         sys.exit(1)
 
+    # Windows has no SIGTERM, and the tree kill below ends the gateway before its
+    # own shutdown sequence (state flush, child reaping) runs. So ask it to stop
+    # itself first, as the desktop app's stop does, and wait as long as a service
+    # manager waits before its hard kill. Only a gateway that refused the request
+    # or outlived the wait is tree-killed.
+    graceful = platform_compat.IS_WINDOWS and _report_authenticated_shutdown(
+        port, "windows_found_listener"
+    )
+    if not platform_compat.IS_WINDOWS:
+        # SIGTERM ends the gateway without asking it, so ask first.
+        _refuse_if_held_off(port)
+    if graceful:
+        # Classify each survivor again: once the gateway exits, an unrelated
+        # process may get its pid before the wait looks again.
+        alive = _wait_for_pids_exit(pids, TOTAL_SHUTDOWN_BUDGET_SECS)
+        pids = [p for p in alive if _is_kirocrew_process(p)]
+
     sent: set[int] = set()
     denied: list[int] = []
+    # taskkill's exit code for each denied pid, in ``denied`` order (Windows).
+    denied_taskkill_exits: list[int | None] = []
+    timed_out: list[int] = []
     for pid in pids:
         if platform_compat.IS_WINDOWS:
-            # No POSIX signals or graceful shutdown for a detached console-less
-            # gateway: kill_process_tree uses `taskkill /T /F` so the gateway's
+            # A gateway that refused the request above or outlived its wait:
+            # kill_process_tree uses `taskkill /T /F` so the gateway's
             # detached kiro-cli / MCP-server children are reaped too (a single-PID
             # kill_pid would orphan them). kill_process_tree raises
             # ProcessLookupError / PermissionError / OSError on non-zero
             # taskkill exit — same shape POSIX uses.
+            alive_before = platform_compat.pid_exists(pid)
             try:
-                platform_compat.kill_process_tree(pid, platform_compat.SIGTERM)
+                platform_compat.kill_process_tree(
+                    pid, platform_compat.SIGTERM, timeout=_STOP_TREE_TIMEOUT_SECS
+                )
                 sent.add(pid)
             except ProcessLookupError:
-                pass  # already gone
-            except PermissionError:
+                # taskkill /T exits 128 when any process of the tree is gone by
+                # the time it reaches it, the gateway included, so a gateway it
+                # just ended also lands here. Alive a moment ago means stopped.
+                if alive_before:
+                    sent.add(pid)
+            except TimeoutError:
+                timed_out.append(pid)
+            except PermissionError as exc:
                 denied.append(pid)
-            except OSError:
+                denied_taskkill_exits.append(getattr(exc, "taskkill_exit", None))
+            except OSError as exc:
                 # Generic taskkill failure — re-check liveness rather than
                 # guessing whether the pid is denied vs really gone.
                 if platform_compat.pid_exists(pid):
                     denied.append(pid)
+                    denied_taskkill_exits.append(getattr(exc, "taskkill_exit", None))
             continue
         try:
             os.kill(pid, signal.SIGTERM)
@@ -781,23 +893,28 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
                 break
 
     if sent:
+        _via = " via=tree_kill" if platform_compat.IS_WINDOWS else ""
         sel().log_api_access(
             caller="cli",
             operation="gateway_stop",
             outcome="allowed",
             source="cli",
-            resources=f"pids={sorted(sent)} port={port}",
+            resources=f"pids={sorted(sent)} port={port}{_via}",
         )
         _verb = "Terminated" if platform_compat.IS_WINDOWS else "Sent SIGTERM to"
         print(f"✅ {_verb} gateway (pid {', '.join(str(p) for p in sorted(sent))}).")
+    if sent or graceful:
         _stop_mcp_gateway_daemon()
     if denied:
+        resources = f"pids={denied} port={port}"
+        if platform_compat.IS_WINDOWS:
+            resources += f" taskkill_exit={denied_taskkill_exits}"
         sel().log_api_access(
             caller="cli",
             operation="gateway_stop",
             outcome="denied",
             source="cli",
-            resources=f"pids={denied} port={port}",
+            resources=resources,
         )
         # Windows has no sudo: taskkill is denied across an elevation
         # boundary, so the remedy is an elevated terminal.
@@ -808,7 +925,24 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
         )
         print(f"❌ No permission to stop pid {', '.join(str(p) for p in denied)} — {remedy}")
         sys.exit(1)
-    if not sent:
+    if timed_out:
+        # Not a refusal: taskkill was still walking the tree when its bound ran
+        # out, so the gateway may be half stopped. Saying "No permission" here
+        # sent operators to an Administrator terminal for nothing.
+        sel().log_api_access(
+            caller="cli",
+            operation="gateway_stop",
+            outcome="denied",
+            source="cli",
+            resources=f"pids={timed_out} port={port} reason=taskkill_timeout",
+        )
+        print(
+            f"❌ Stopping pid {', '.join(str(p) for p in timed_out)} did not finish within "
+            f"{_STOP_TREE_TIMEOUT_SECS:g} s (taskkill was still ending its processes). "
+            "Run kirocrew stop again."
+        )
+        sys.exit(1)
+    if not sent and not graceful:
         sel().log_api_access(
             caller="cli",
             operation="gateway_stop",
@@ -942,8 +1076,8 @@ def _stop_mcp_gateway_daemon() -> None:
     backends kept speaking a wire shape the new gateway did not read. Stopping
     it here, synchronously, means the replacement always spawns its own.
 
-    Best-effort: a stop that finds no daemon, or one this user may not signal,
-    is reported and never fails the command that called it.
+    Best-effort: every outcome but ``absent`` prints one line, and none fails
+    the command that called it.
     """
     try:
         from kiro_crew.mcp_gateway.daemon_control import stop_daemon
@@ -964,6 +1098,8 @@ def _stop_mcp_gateway_daemon() -> None:
         )
     elif outcome == "unverified":
         print("⚠️  Something other than gatewayd answers the MCP gateway socket; left it alone.")
+    elif outcome == "unreachable":
+        print("⚠️  Could not reach the MCP gateway daemon to stop it; nothing was signalled.")
 
 
 def _pid_exited(pid: int) -> bool:
@@ -973,3 +1109,37 @@ def _pid_exited(pid: int) -> bool:
     would TERMINATE the process on Windows instead of probing it.
     """
     return not platform_compat.pid_exists(pid)
+
+
+def _wait_for_pids_exit(pids: list[int], timeout: float) -> list[int]:
+    """Block until every pid in *pids* is gone. Return the ones still alive.
+
+    An empty return means they all exited. :func:`_restart` uses this to keep a
+    replacement gateway from starting while the incumbent is still shutting down.
+
+    The incumbent holds an exclusive ``flock`` on ``<KIROCREW_HOME>/gateway.lock``
+    (see :mod:`kiro_crew.gateway_lock`) for its whole lifetime, and the release
+    happens only after ``asyncio.run(_gateway(...))`` returns — so the lock
+    outlives dashboard teardown, cron-scheduler stop, conversation-log flushes,
+    and MCP child reaping. The replacement's acquire is a single non-blocking
+    attempt that prints a refusal and exits 1, so spawning it too early leaves NO
+    gateway running at all. ``_stop`` reports nothing back, which is why restart
+    does its own bounded wait; ``_stop`` itself uses this on Windows to give a
+    gateway that accepted the authenticated shutdown time to finish it.
+
+    Pid reuse is possible but fails SAFE: the caller classifies the pids as
+    Kiro Crew gateways once, before the stop, and a pid recycled onto an unrelated
+    process only makes this wait time out. That produces a loud refusal, never a
+    premature "the incumbent is gone" all-clear. Re-classifying inside the loop
+    would invert that -- a recycled pid would read as "not a gateway" and let the
+    replacement spawn while the real incumbent still holds the lock. ``_stop``
+    tree-kills what this returns, so it classifies the survivors again first.
+    """
+    if not pids:
+        return []
+    deadline = time.monotonic() + timeout
+    while True:
+        alive = [p for p in pids if not _pid_exited(p)]
+        if not alive or time.monotonic() >= deadline:
+            return alive
+        time.sleep(0.1)

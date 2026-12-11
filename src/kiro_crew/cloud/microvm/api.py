@@ -710,7 +710,7 @@ def create_microvm_image(
     """Ask Lambda to build an image from the recipe zip at *code_artifact_uri*.
 
     Returns as soon as the service accepts the build, with the image in
-    ``CREATING``. Waiting for it is :func:`wait_image_active`'s job, because a
+    ``CREATING``. Waiting for it is :meth:`ImageResolver.wait_active`'s job, because a
     build takes minutes and a single blocking call for that dies to any timeout --
     the same reason ``RunMicrovm`` answers ``PENDING`` rather than provisioning
     inside the request.
@@ -911,25 +911,17 @@ def image_version_status(
 def staging_dir(prefix: str) -> Iterator[Path]:
     """A private directory for a file the AWS CLI must read by name.
 
-    Cut by the app that provides the ``transfer_staging`` seam, under the
-    ``aws-control-staging`` root, which every agent sandbox masks, so a same-UID
-    sandboxed agent cannot read a control secret or an activation code while the
-    call runs. A ``0600`` file in the shared temp directory does not stop that,
+    Cut under the gateway's own transfer staging root
+    (:mod:`kiro_crew.deploy.transfer_staging`), which every agent sandbox masks, so a
+    same-UID sandboxed agent cannot read a control secret or an activation code while
+    the call runs. A ``0600`` file in the shared temp directory does not stop that,
     because the agent runs as the same user. The CLI child is granted this one
-    directory through ``visible_dirs``. Removed on exit.
-
-    Refused, with :class:`RuntimeError`, when no app provides the seam: falling back
-    to the shared temp directory would hand the secret to that same agent.
+    directory through ``visible_dirs``. Removed on exit. A root that cannot be cut
+    raises; there is never a fallback to the shared temp directory.
     """
-    from kiro_crew.apps import seams
+    from kiro_crew.deploy.transfer_staging import pinned_staging
 
-    staging = seams.transfer_staging()
-    if staging is None:
-        raise RuntimeError(
-            "no sandbox-masked staging root is available, so no secret is written: "
-            "the app that provides the transfer_staging seam is not installed"
-        )
-    with staging.pinned_staging(prefix) as (path, _fd):
+    with pinned_staging(prefix) as (path, _fd):
         yield Path(path)
 
 

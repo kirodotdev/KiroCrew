@@ -79,6 +79,7 @@ import { AnimatePresence, animate, motion } from 'framer-motion'
 import OverlayDrawer from '../../components/OverlayDrawer'
 import { isTrapEntry } from '../../lib/routeHistoryPosition'
 import { RunInTerminalScope } from '../../components/runInTerminalScope'
+import { FilePopoutHost } from '../../components/FilePopoutHost'
 import TeamDialog from './TeamDialog'
 import { TEAM_PARAM } from './teamGroups'
 import { SidePanelDockHost } from '../../components/SidePanelGlyph'
@@ -602,6 +603,38 @@ export default function MembersPage() {
     exportDraft.current = dirty
     setExportAtStake(dirty)
   }, [])
+  // The Settings page's starters box: an unsaved draft, and a save in flight, held the
+  // way Goals holds its own (a save in flight refuses the exit, a draft asks).
+  const startersDraft = useRef({ dirty: false, busy: false })
+  const [startersAtStake, setStartersAtStake] = useState(false)
+  const onStartersDraftChange = useCallback((dirty: boolean, busy: boolean) => {
+    startersDraft.current = { dirty, busy }
+    setStartersAtStake(dirty || busy)
+  }, [])
+  // The Profile card face's avatar builder: open is a pick not yet applied, and
+  // its Apply save in flight refuses the exit, the way the starters box does.
+  const avatarDraft = useRef({ dirty: false, busy: false })
+  const [avatarAtStake, setAvatarAtStake] = useState(false)
+  const onAvatarDraftChange = useCallback((dirty: boolean, busy: boolean) => {
+    avatarDraft.current = { dirty, busy }
+    setAvatarAtStake(dirty || busy)
+  }, [])
+  const mayLeaveAvatar = useCallback(async () => {
+    if (avatarDraft.current.busy) return false
+    if (!avatarDraft.current.dirty) return true
+    return confirmSched({
+      title: t('components.markdownPanel.discard_unsaved_changes'),
+      confirmLabel: t('components.markdownPanel.discard_changes_button'),
+    })
+  }, [confirmSched, t])
+  const mayLeaveStarters = useCallback(async () => {
+    if (startersDraft.current.busy) return false
+    if (!startersDraft.current.dirty) return true
+    return confirmSched({
+      title: t('components.markdownPanel.discard_unsaved_changes'),
+      confirmLabel: t('components.markdownPanel.discard_changes_button'),
+    })
+  }, [confirmSched, t])
   const mayLeaveExport = useCallback(async () => {
     if (!exportDraft.current) return true
     return confirmSched({
@@ -629,11 +662,11 @@ export default function MembersPage() {
     // same question the Schedules draft asks.
     if (crewModalAtStakeRef.current && !window.confirm(t('pages.membersPage.edit_leave_draft'))) return false
     if (!schedulesMounted) return true
-    if (schedSaving.current || goalsDraft.current.busy) return false
-    return await mayLeaveGoals() && await mayLeaveExport() && await mayLeaveSchedules()
-  }, [schedulesMounted, mayLeaveGoals, mayLeaveExport, mayLeaveSchedules, t, crewModalAtStakeRef, crewModalBusyRef, schedSaving])
+    if (schedSaving.current || goalsDraft.current.busy || startersDraft.current.busy || avatarDraft.current.busy) return false
+    return await mayLeaveGoals() && await mayLeaveExport() && await mayLeaveStarters() && await mayLeaveAvatar() && await mayLeaveSchedules()
+  }, [schedulesMounted, mayLeaveGoals, mayLeaveExport, mayLeaveStarters, mayLeaveAvatar, mayLeaveSchedules, t, crewModalAtStakeRef, crewModalBusyRef, schedSaving])
   schedAtStakeRef.current = useCallback(
-    () => schedulesMounted && (schedSaving.current || schedDraftDirty.current || goalsDraft.current.dirty || goalsDraft.current.busy || exportDraft.current),
+    () => schedulesMounted && (schedSaving.current || schedDraftDirty.current || goalsDraft.current.dirty || goalsDraft.current.busy || exportDraft.current || startersDraft.current.dirty || startersDraft.current.busy || avatarDraft.current.dirty || avatarDraft.current.busy),
     [schedulesMounted, schedDraftDirty, schedSaving],
   )
   // Leaving the ROUTE is the last exit, and the registry that owns it is synchronous, so
@@ -649,9 +682,11 @@ export default function MembersPage() {
     // the registry cannot await the app's confirm dialog.
     if (crewModalAtStakeRef.current && !window.confirm(t('pages.membersPage.edit_leave_draft'))) return false
     if (!schedulesMounted) return true
-    if (schedSaving.current || goalsDraft.current.busy) return false
+    if (schedSaving.current || goalsDraft.current.busy || startersDraft.current.busy || avatarDraft.current.busy) return false
     if (goalsDraft.current.dirty && !window.confirm(t('components.markdownPanel.discard_unsaved_changes'))) return false
     if (exportDraft.current && !window.confirm(`${t('pages.membersPage.export_discard_lessons')}\n${t('pages.membersPage.export_discard_lessons_body')}`)) return false
+    if (startersDraft.current.dirty && !window.confirm(t('components.markdownPanel.discard_unsaved_changes'))) return false
+    if (avatarDraft.current.dirty && !window.confirm(t('components.markdownPanel.discard_unsaved_changes'))) return false
     if (!schedDraftDirty.current) return true
     const ok = window.confirm(t('pages.membersPage.schedules_leave_draft'))
     if (ok) releaseSchedRetention()
@@ -662,7 +697,7 @@ export default function MembersPage() {
   // discarded the draft silently while every wired in-app exit asked. The New crewmate
   // dialog on this same page already publishes, which is what made the gap uneven rather
   // than merely absent.
-  const anyDraftAtStake = schedAtStake || goalsAtStake || exportAtStake || crewModalAtStake || crewModalBusy
+  const anyDraftAtStake = schedAtStake || goalsAtStake || exportAtStake || startersAtStake || avatarAtStake || crewModalAtStake || crewModalBusy
   usePublishNavigationStake(anyDraftAtStake)
   // A reload or a tab close is not a route change, so the guard above never sees it; the
   // browser's own prompt is the only thing that can. Registered while a Schedules draft,
@@ -795,6 +830,8 @@ export default function MembersPage() {
     // in its transcripts draws the right-dock pane.
     <SidePanelDockHost value={false}>
     <RunInTerminalScope.Provider value={runInTerminalScope}>
+    {/* A file link's menu pops the file out for the chat this page's side panel opens it for. */}
+    <FilePopoutHost slot={thread.confirmedSlot || null}>
     <div
       className="flex h-full min-h-0"
       data-testid="members-page"
@@ -818,7 +855,7 @@ export default function MembersPage() {
                 style={{ opacity: rosterDrawerScrim, marginTop: vv.offsetTop, marginBottom: keyboardInset }}
                 // A drag's release lands here as a click: it must not run a
                 // second close over the settle.
-                onClick={() => { if (!rosterDrawerDragging) closeRosterDrawer() }}
+                onClick={() => { if (!rosterDrawerDragging.current) closeRosterDrawer() }}
               />
             )}
           </AnimatePresence>
@@ -845,8 +882,10 @@ export default function MembersPage() {
           </OverlayDrawer>
         </>
       )}
-      {/* Card columns (roster + thread) keep the page's original insets. */}
-      <div className="flex flex-1 min-w-0 gap-2 pr-2 pb-2">
+      {/* Card columns (roster + thread) keep the page's original insets. The
+          right one is a desktop card inset: in the phone layout the thread is
+          the page, and the chat column's own px-4 is its whole side inset. */}
+      <div className="flex flex-1 min-w-0 gap-2 md:pr-2 pb-2">
       {/* Member list. Below md the page is single-pane: the roster IS the
           page until a member is picked, then the thread takes over and the
           header's back button returns here. Two fixed rails (264+300px)
@@ -928,10 +967,12 @@ export default function MembersPage() {
           leave={leave} setEditingCrew={setEditingCrew} profile={profile} threadColumnRef={threadColumnRef}
           slotsLoaded={slotsLoaded} active={active} activeSlug={activeSlug}
           activeMemberName={activeMemberName} onGoalsDraftChange={onGoalsDraftChange}
-          onExportDraftChange={onExportDraftChange}
+          onExportDraftChange={onExportDraftChange} onStartersDraftChange={onStartersDraftChange} onAvatarDraftChange={onAvatarDraftChange}
           // The copy lands through the import card, so it is offered exactly
           // where both Import from file doors are.
           copyOpen={createHeld === null && !importHeld}
+          // The pause routes and their read are the owner's, as Import is.
+          pauseOpen={!importHeld}
         />
         <MembersPageSidePanel
           layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
@@ -976,9 +1017,12 @@ export default function MembersPage() {
           because the hook's own loading dialog lives inside the lazy chunk. When no
           edit is requested the fallback is null, so a closed dialog renders nothing. */}
       <Suspense fallback={editingCrew ? <CrewEditorChunkLoading /> : null}>
-        <CrewEditorModal ctl={crewEditor} />
+        {/* The editor's way to this bot's Profile card: close the editor, open
+            the card on its Profile tab. The editor's guard has asked by now. */}
+        <CrewEditorModal ctl={crewEditor} initialSection={crewEditing.crewLandingSection} onOpenProfile={() => { crewEditing.closeCrewEditor(); openProfile('profile') }} />
       </Suspense>
     </div>
+    </FilePopoutHost>
     </RunInTerminalScope.Provider>
     </SidePanelDockHost>
   )

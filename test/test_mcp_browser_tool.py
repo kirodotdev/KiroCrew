@@ -28,6 +28,7 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.mcp_tools import browser as mod
+from kiro_crew.messaging.outbound_files import md_destination
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.validation import build_tool_response
 
@@ -196,7 +197,8 @@ def test_navigate_to_non_public_target_is_refused_without_posting(
 ) -> None:
     monkeypatch.setattr(mod, "_post_command", _must_not_post)
     monkeypatch.setattr(mod, "_allowed_local_origins", lambda: frozenset())
-    for url in ("http://localhost:5476/", "http://169.254.169.254/", "file:///etc/passwd", 5):
+    monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: 5476)
+    for url in ("http://localhost:5173/", "http://169.254.169.254/", "file:///etc/passwd", 5):
         out = mod.browser("browser", {"op": "navigate", "args": {"url": url}})
         assert out == mod._URL_GATE_TEXT, url
     assert "playwright" not in mod._URL_GATE_TEXT
@@ -204,6 +206,7 @@ def test_navigate_to_non_public_target_is_refused_without_posting(
 
 def test_new_tab_url_runs_through_the_same_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "_allowed_local_origins", lambda: frozenset())
+    monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: 5476)
     monkeypatch.setattr(mod, "_post_command", _must_not_post)
     out = mod.browser(
         "browser", {"op": "tabs", "args": {"action": "new", "url": "http://127.0.0.1:9/"}}
@@ -497,6 +500,31 @@ def test_screenshot_result_is_the_path_and_how_to_show_it() -> None:
         "Browser screenshot saved: /tmp/shots/a.png",
         "Show it with ![screenshot](/tmp/shots/a.png)",
     ]
+
+
+@pytest.mark.parametrize(
+    ("path", "destination"),
+    [
+        ("/srv/shared files/.kiro/crew/shots/a.png", "/srv/shared files/.kiro/crew/shots/a.png"),
+        ("/data/shots(1/a.png", "/data/shots(1/a.png"),
+        ("/data/shots)/a.png", "/data/shots)/a.png"),
+        (r"D:\data\.kiro\crew\shots\a.png", "D:/data/.kiro/crew/shots/a.png"),
+        (r"D:\shared files\.kiro\crew\shots\a.png", "D:/shared files/.kiro/crew/shots/a.png"),
+    ],
+)
+def test_the_markup_to_show_a_screenshot_reads_back_as_its_file(
+    path: str, destination: str
+) -> None:
+    """The hint's markup reads back as the file.
+
+    A space or a lone parenthesis needs the ``<...>`` form, and a Windows path is written
+    with ``/`` because the dashboard's CommonMark parser drops the backslash in ``\\.kiro``.
+    """
+    saved, show = mod._result_text("screenshot", {"ok": True, "path": path}).splitlines()
+    assert saved == f"Browser screenshot saved: {path}"
+    opener = "Show it with ![screenshot]("
+    assert show.startswith(opener), show
+    assert md_destination(show[len(opener) :]) == destination
 
 
 def _shots() -> Path:

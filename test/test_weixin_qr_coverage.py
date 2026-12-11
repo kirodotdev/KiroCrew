@@ -23,6 +23,7 @@ from kiro_crew.hidden_leaf_staging import EnvStagingRefused
 LONG = "x" * 300
 PNG = "data:image/png;base64,QQ=="
 LOGIN = "https://login.example.invalid/q"
+PROXY = "http://proxy.invalid:8080"
 BAD_FOLDER = {"code": "invalid_session_folder"}
 CREDS = {"bot_token": "tok", "ilink_bot_id": "acct"}
 
@@ -82,6 +83,7 @@ def _start(monkeypatch, client: SimpleNamespace, render: Any = None):
         return PNG
 
     monkeypatch.setattr(qr, "WeixinClient", MagicMock(return_value=client))
+    monkeypatch.setattr(qr, "_resolve_weixin_proxy", lambda: PROXY)
     monkeypatch.setattr(qr, "_render_qr_data_uri", render or paint)
     return (*_run(qr.weixin_qr_start, SimpleNamespace()), rendered)
 
@@ -98,7 +100,8 @@ def test_start_renders_the_login_url_or_falls_back_to_the_token(
     sessions["stale"] = {"client": None, "created_at": 0}
     status, body, rendered = _start(monkeypatch, client)
     assert (status, rendered, body["qrcode_img_content"]) == (200, [scanned], PNG)
-    qr.WeixinClient.assert_called_once_with(token="", base_url=qr.ILINK_BASE_URL)
+    # the sign-in client is handed the forward proxy the handler resolved
+    qr.WeixinClient.assert_called_once_with(token="", base_url=qr.ILINK_BASE_URL, proxy=PROXY)
     # the expired entry was pruned, and the new session keeps the live client
     kept = {"client": client, "qrcode": "hex", "created_at": 1234.5}
     assert sessions == {body["session_id"]: kept}
@@ -207,7 +210,10 @@ def _config(creds: dict[str, str] | None = None, **weixin: Any) -> SimpleNamespa
 
 def _get(monkeypatch, cfg: SimpleNamespace, state: Any = None):
     monkeypatch.setattr(qr, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg))
-    request = SimpleNamespace(app={} if state is None else {"state": state})
+    # No app claim, as on the internal transport: the owner gate passes.
+    request = SimpleNamespace(
+        app={} if state is None else {"state": state}, get=lambda _key, default=None: default
+    )
     return _run(qr.weixin_config_get, request)
 
 
@@ -280,6 +286,14 @@ def _save(monkeypatch, tmp_path: Path, body: Any, config: str = "{}", state: Any
         ({"enabled": "yes"}, {"error": "enabled must be a boolean"}),
         ({"dm_policy": "everyone"}, {"error": "invalid dm_policy"}),
         ({"allowed_user_ids": "u-1"}, {"error": "allowed_user_ids must be a list"}),
+        (
+            {"allowed_user_ids": ["wxid_ok", "some-handle"]},
+            {
+                "error": "invalid WeChat user id: some-handle (expected the iLink id of the "
+                "sender, such as ...@im.wechat, not a WeChat handle)",
+                "code": "invalid_id",
+            },
+        ),
         ({"session_folder": 5}, {"error": "Folder name must be text", **BAD_FOLDER}),
         ({"session_folder": "a/b"}, {"error": "Folder name cannot contain / or \\", **BAD_FOLDER}),
     ],
@@ -288,6 +302,67 @@ def test_config_save_rejects_a_bad_body_and_writes_nothing(monkeypatch, tmp_path
     saved = _save(monkeypatch, tmp_path, body, config='{"keep": 1}')
     assert (saved.status, saved.body) == (400, reply)
     assert saved.path.read_text(encoding="utf-8") == '{"keep": 1}'
+    saved.applied.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("value", "is_peer_id"),
+    [
+        ("wxid_abc123", True),
+        ("o9cq801Z@im.wechat", True),
+        ("a5ace6fd482e@im.bot", True),
+        ("some-handle", False),
+        ("13800138000", False),
+        ("someone@example.com", False),
+        ("wxid_", False),
+        ("@im.wechat", False),
+        ("o9cq 801Z@im.wechat", False),
+        # these two fail only at the end anchor
+        ("wxid_abc def", False),
+        ("o9cq@im.wechat/x", False),
+    ],
+)
+def test_only_an_ilink_peer_id_passes_the_allow_list_shape_check(value, is_peer_id):
+    assert qr._is_ilink_peer_id(value) is is_peer_id
+
+
+def test_config_save_refuses_an_added_entry_that_is_not_text(monkeypatch, tmp_path):
+    saved = _save(monkeypatch, tmp_path, {"allowed_user_ids": [[2]]}, config='{"keep": 1}')
+    assert (saved.status, saved.body["code"]) == (400, "invalid_id")
+    assert saved.path.read_text(encoding="utf-8") == '{"keep": 1}'
+
+
+# A list saved before the shape check can hold entries the check refuses. The
+# panel sends the whole list on every change, so those must not block a save.
+_STORED_BEFORE_THE_CHECK = json.dumps(
+    {"weixin": {"allowed_user_ids": ["some-handle", "a nickname", "wxid_real"]}}
+)
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        ["a nickname", "wxid_real"],  # one refused entry removed
+        ["some-handle", "a nickname"],  # the real sender removed
+        ["some-handle", "a nickname", "wxid_real", "o9cq@im.wechat"],  # a valid id added
+        [],
+    ],
+)
+def test_config_save_lets_an_already_stored_entry_stay_or_go(monkeypatch, tmp_path, wanted):
+    saved = _save(
+        monkeypatch, tmp_path, {"allowed_user_ids": wanted}, config=_STORED_BEFORE_THE_CHECK
+    )
+    assert saved.status == 200
+    written = json.loads(saved.path.read_text(encoding="utf-8"))
+    assert written["weixin"]["allowed_user_ids"] == wanted
+
+
+def test_config_save_still_refuses_a_new_handle_beside_stored_ones(monkeypatch, tmp_path):
+    body = {"allowed_user_ids": ["some-handle", "a nickname", "another-handle"]}
+    saved = _save(monkeypatch, tmp_path, body, config=_STORED_BEFORE_THE_CHECK)
+    assert (saved.status, saved.body["code"]) == (400, "invalid_id")
+    assert "another-handle" in saved.body["error"]
+    assert saved.path.read_text(encoding="utf-8") == _STORED_BEFORE_THE_CHECK
     saved.applied.assert_not_awaited()
 
 
@@ -301,7 +376,11 @@ def test_config_save_refuses_to_overwrite_a_corrupt_config(monkeypatch, tmp_path
 
 def test_config_save_writes_each_field_and_keeps_the_rest_of_the_file(monkeypatch, tmp_path):
     state = object()
-    body = {"enabled": True, "dm_policy": "allowlist", "allowed_user_ids": [" u-1 ", "", 2]}
+    body = {
+        "enabled": True,
+        "dm_policy": "allowlist",
+        "allowed_user_ids": [" wxid_u-1 ", "", "o9cq@im.wechat"],
+    }
     body["session_folder"] = " Team "
     config = '{"other": {"a": 1}, "weixin": "garbled"}'  # a non-object section is replaced
     saved = _save(monkeypatch, tmp_path, body, config=config, state=state)
@@ -311,7 +390,7 @@ def test_config_save_writes_each_field_and_keeps_the_rest_of_the_file(monkeypatc
     assert written["weixin"] == {
         "enabled": True,
         "dm_policy": "allowlist",
-        "allowed_user_ids": ["u-1", "2"],
+        "allowed_user_ids": ["wxid_u-1", "o9cq@im.wechat"],
         "session_folder": "Team",
     }
     saved.applied.assert_awaited_once()

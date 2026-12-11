@@ -812,6 +812,7 @@ class TelegramClient:
     _album_flush_after = _client_albums._album_flush_after
     _flush_album = _client_albums._flush_album
     _flush_all_albums = _client_albums._flush_all_albums
+    _flush_sender_albums = _client_albums._flush_sender_albums
 
     async def close(self) -> None:
         """Gracefully shut down."""
@@ -1540,6 +1541,11 @@ class TelegramClient:
             if key == "document" and isinstance(msg.get("animation"), dict):
                 continue
             if key in msg and isinstance(msg[key], dict):
+                if key == "video_note":
+                    # The Bot API's VideoNote carries no mime_type (nor file_name),
+                    # and a round video message is always MPEG-4. Without a type it
+                    # reaches the agent as an unknown ``file.bin``.
+                    msg[key].setdefault("mime_type", "video/mp4")
                 attachments.append(msg[key])
         # Stickers are intentionally excluded — they are decorative, not
         # content the model should ingest.
@@ -1634,6 +1640,7 @@ class TelegramClient:
                     f"{inbound.chat_id}:{group_id}", inbound, update_id=update_id
                 )
                 return
+            self._flush_sender_albums(inbound)
             self._spawn_handler(inbound, (update_id,) if update_id else ())
 
         elif "callback_query" in update:

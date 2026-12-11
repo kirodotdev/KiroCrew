@@ -214,11 +214,11 @@ def _layout_cleanup_escaped(app_source: Path, clone_root: Path) -> str:
         )
     try:
         root = clone_root.resolve()
-        target = app_source.resolve()
+        target = platform_compat.resolve_refusing_loops(app_source)
     except (OSError, RuntimeError) as exc:
-        # Exactly what ``Path.resolve`` raises: ``OSError`` for a path it cannot
-        # walk, and ``RuntimeError`` for a symlink LOOP -- non-strict resolution
-        # re-raises ELOOP that way -- which a script can plant as easily as an
+        # ``OSError`` for a path the resolve cannot walk, and ``RuntimeError`` for a
+        # symlink LOOP (``resolve_refusing_loops`` raises it on every interpreter,
+        # as 3.12's own non-strict resolve did) -- which a script can plant as easily as an
         # escape (``rm -rf pkg && ln -s pkg pkg``). Either way the cleanup skips
         # and the rollback that follows still runs; an escaping exception here
         # would leave the poisoned checkout in the live slot for every retry.

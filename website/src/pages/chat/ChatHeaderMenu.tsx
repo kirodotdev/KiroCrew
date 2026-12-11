@@ -1,10 +1,15 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import type React from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, MessageSquarePlus, Plug, Rows2, Save } from 'lucide-react'
+import { ChevronDown, ChevronRight, KeyRound, MessageSquarePlus, Plug, Rows2, Save } from 'lucide-react'
 
 import { api } from '../../api/client'
+import { sendTurn } from '../../chat-core/transport/sendTurn'
+import { sendFailureCopy } from '../../chat-core/transport/receiptCopy'
+import ErrorNotice, { ErrorNoticeMenuItem } from '../../components/ErrorNotice'
+import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import SessionActionsMenu from '../../components/SessionActionsMenu'
+import SearchMenuRow from '../../components/chatHistorySearch/SearchMenuRow'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,14 +23,16 @@ import {
 import { i18nT } from '../../i18n/t'
 import { deriveLoadedMcpTools } from '../../lib/mcpLoadedTools'
 import { useAppSelector } from '../../store'
-import type { McpServer } from '../../types'
+import type { ChatMessage, McpServer } from '../../types'
 import InitialPromptSubmenu from './InitialPromptSubmenu'
 import McpToolsPanel from './McpToolsPanel'
+
+const NO_MESSAGES: ChatMessage[] = []
 
 /** The session header's dropdown: reveal, rename, auto-title, mode, the MCP
  *  servers and initial-prompt submenus and the rest of SessionActionsMenu. Header chrome, so it
  *  lives beside the page, not in the message-content module. */
-export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTitle, mode, sidebarOnScreen, omitPopout, triggerLabel, newSessionHere, onSplitDown, memoryMode, onPromote, promoting }: {
+export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTitle, mode, sidebarOnScreen, omitPopout, triggerLabel, newSessionHere, onSplitDown, memoryMode, onPromote, promoting, onOpenSearch }: {
   activeSlot: string | null; agent?: string; onReveal?: () => void; onRename?: () => void; onAutoTitle?: () => void; mode?: string
   /** Whether the sidebar (and its folder-order banner) is on screen -- see SessionActionsMenu. */
   sidebarOnScreen?: boolean
@@ -54,6 +61,10 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   onPromote?: () => void
   /** A keep is in flight; the item is disabled so a double click makes one copy. */
   promoting?: boolean
+  /** Desktop only: opens this chat's history search. A first row here, not a
+   *  button in the title row, whose trailing group already holds its peers
+   *  (`max-two-buttons-per-row`); the row names the find shortcut. */
+  onOpenSearch?: () => void
 }) {
   // Controlled open state: lets the colour-swatch row (not a Radix menu item)
   // close the menu after a pick, via the onColorPicked hook passed below.
@@ -61,11 +72,26 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   // MCP server list is fetched lazily when its submenu opens (driven by the
   // Radix Sub's open state).
   const [mcpOpen, setMcpOpen] = useState(false)
-  const { data: servers = [] } = useQuery<{ name: string; enabled?: boolean }[]>({
-    queryKey: ['mcp-servers', agent],
-    queryFn: () => api.mcpActive(agent || undefined),
+  // The slot names the chat whose live session the server asks for its backend:
+  // a backend that does not read mcp.json is not listed its servers. That answer
+  // changes when the session starts, so every open asks again (`staleTime: 0`
+  // opts out of the client's `Infinity` default, as McpInfoButton does).
+  const serversQ = useQuery<{ name: string; enabled?: boolean }[]>({
+    queryKey: ['mcp-servers', agent, activeSlot],
+    queryFn: () => api.mcpActive(agent || undefined, activeSlot || undefined),
     enabled: mcpOpen,
+    staleTime: 0,
   })
+  const mcpServersErrorId = useId()
+  // Closing the menu closes its MCP submenu too, so the next open of that
+  // submenu enables the server read again and asks afresh.
+  const onMenuOpenChange = (next: boolean) => {
+    setOpen(next)
+    if (!next) {
+      setMcpOpen(false)
+      setSignInFailure('')
+    }
+  }
   // Tool Search mode for this session's MCP tools (shared ['kirocrewConfig']
   // cache). When on, tool specs are deferred (search-and-call), so every server
   // shows as connected but its tools load only when used; when off, every spec
@@ -81,16 +107,27 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   // "loaded this session" set comes from scanning this slot's tool_search
   // results and MCP tool calls in the chat store. See deriveLoadedMcpTools for
   // the caveats.
-  const { data: fullServers = [] } = useQuery<McpServer[]>({
+  const fullServersQ = useQuery<McpServer[]>({
     queryKey: ['mcp-servers-full'],
     queryFn: () => api.mcpServers(),
     enabled: mcpOpen,
+    // Asked again on each open, like the active list above: a tool disabled on
+    // the MCP Servers page meanwhile would otherwise keep its old count here.
+    staleTime: 0,
   })
+  // A failed re-ask of either list keeps the earlier answer in the cache; that
+  // answer may be about a session or tools that have since changed, so a failure
+  // shows no list at all.
+  const mcpReadFailed = serversQ.isError || fullServersQ.isError
+  const servers = mcpReadFailed ? [] : serversQ.data ?? []
+  const fullServers = fullServersQ.data
   const toolsByServer = useMemo(
-    () => Object.fromEntries(fullServers.map(s => [s.name, { tools: s.tools, disabledTools: s.disabledTools }])),
+    () => Object.fromEntries((fullServers ?? []).map(s => [s.name, { tools: s.tools, disabledTools: s.disabledTools }])),
     [fullServers],
   )
-  const sessionMessages = useAppSelector(s => s.chat.messages)
+  // Only the open MCP submenu draws this set. Closed, the selection is a constant,
+  // so a streamed chunk neither re-renders this always-mounted menu nor rescans.
+  const sessionMessages = useAppSelector(s => (mcpOpen ? s.chat.messages : NO_MESSAGES))
   const loadedTools = useMemo(() => deriveLoadedMcpTools(sessionMessages), [sessionMessages])
   // What this slot's session actually reported about its MCP servers. Pushed by
   // the gateway onto the same `slots` array the snapshot rehydrates, so it needs
@@ -100,9 +137,47 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   const sessionReport = useAppSelector(
     s => (activeSlot ? s.dashboard.slots?.find(sl => sl.key === activeSlot)?.mcp_report : null) ?? null,
   )
+  // Sign in sends the message that starts a waiting server's sign-in, as typed:
+  // the gateway reads that ask only from a person's own message.
+  const [signInPending, setSignInPending] = useState(false)
+  const [signInFailure, setSignInFailure] = useState('')
+  const signIn = (name: string) => {
+    if (!activeSlot || signInPending) return
+    setSignInPending(true)
+    setSignInFailure('')
+    // The gateway matches the server's name, not the words around it, so the
+    // sentence is in the reader's language.
+    const message = i18nT('pages.chatPage.mcp_sign_in_message', { name })
+    // Spoken at the send, as the composer's own send is.
+    announceSentIn(activeSlot, message)
+    void sendTurn({ slot: activeSlot, message }).then(receipt => {
+      setSignInPending(false)
+      // A failed send is named in place and the item stays; any other answer closes the menu.
+      if (receipt.status === 'refused' || receipt.status === 'transport-error') {
+        setSignInFailure(sendFailureCopy(receipt.status === 'refused' ? receipt.reason : undefined, false))
+      } else setOpen(false)
+    })
+  }
+  const signInErrorId = useId()
+  // A menu item, not a bare button: the menu's keyboard navigation reaches only
+  // its own items. Selecting it keeps the menu open until the send is answered.
+  const renderSignIn = (name: string) => (
+    <DropdownMenuItem
+      data-testid="mcp-session-sign-in"
+      disabled={signInPending}
+      onSelect={event => {
+        event.preventDefault()
+        signIn(name)
+      }}
+    >
+      <KeyRound size={13} className="shrink-0 text-muted" aria-hidden="true" />
+      {i18nT('pages.overview.mcpTab.sign_in')}
+      <span className="sr-only">{name}</span>
+    </DropdownMenuItem>
+  )
 
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
+    <DropdownMenu open={open} onOpenChange={onMenuOpenChange}>
       <DropdownMenuTrigger asChild>
         {triggerLabel !== undefined ? (
           /* No aria-label here: the visible title IS the accessible name, and the
@@ -125,6 +200,12 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
             <DropdownMenuItem data-testid="mobile-new-session-here" disabled={newSessionHere.disabled} onSelect={newSessionHere.onSelect}>
               <MessageSquarePlus size={13} className="shrink-0 text-muted" /> {newSessionHere.label}
             </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        {activeSlot && onOpenSearch && (
+          <>
+            <SearchMenuRow onSelect={onOpenSearch} testId="chat-header-search" />
             <DropdownMenuSeparator />
           </>
         )}
@@ -165,9 +246,42 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
                   toolsByServer={toolsByServer}
                   loaded={loadedTools}
                   toolSearchOn={toolSearchOn}
-                  loading={servers.length === 0}
+                  loading={serversQ.isPending}
                   sessionReport={sessionReport}
+                  renderSignIn={renderSignIn}
                 />
+                {signInFailure && (
+                  <>
+                    <ErrorNotice id={signInErrorId} variant="inline" className="mt-2" message={signInFailure} />
+                    <ErrorNoticeMenuItem
+                      Item={DropdownMenuItem}
+                      message={signInFailure}
+                      describedBy={signInErrorId}
+                    />
+                  </>
+                )}
+                {/* An answer with no servers says so, in McpInfoButton's words,
+                    rather than leaving the heading over nothing. */}
+                {serversQ.isSuccess && !mcpReadFailed && servers.length === 0 && (
+                  <div className="text-muted text-[12px] italic">{i18nT('pages.chat.mcpInfoButton.none_loaded')}</div>
+                )}
+                {/* A refused read says so, with the hand-off as its own menu row,
+                    instead of staying on "Loading". */}
+                {mcpReadFailed && (
+                  <>
+                    <ErrorNotice
+                      id={mcpServersErrorId}
+                      variant="inline"
+                      className="mt-2"
+                      message={i18nT('pages.chat.mcpInfoButton.load_failed')}
+                    />
+                    <ErrorNoticeMenuItem
+                      Item={DropdownMenuItem}
+                      message={i18nT('pages.chat.mcpInfoButton.load_failed')}
+                      describedBy={mcpServersErrorId}
+                    />
+                  </>
+                )}
               </DropdownMenuSubContent>
             </DropdownMenuSub>,
             // The session's first prompt, with Copy and "New session from this

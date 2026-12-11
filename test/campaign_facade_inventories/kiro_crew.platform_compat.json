@@ -173,6 +173,7 @@
   "process_incarnation_id",
   "process_is_sandboxed",
   "process_matches",
+  "process_mount_namespaces_match_without_user_namespaces",
   "process_namespaces_match",
   "process_owner_uid",
   "process_owns_loopback_listener",

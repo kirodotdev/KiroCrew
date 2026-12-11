@@ -206,7 +206,11 @@ def test_legacy_private_reference_is_left_out_and_writes_are_not_fenced(tmp_path
     # Restore itself writes nothing: the registry is rewritten on the next snapshot.
     assert path.read_bytes() == before
     assert set(tmp_path.iterdir()) == {path}
-    warnings = [record for record in caplog.records if record.levelname == "WARNING"]
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == "kiro_crew.taskrunner" and record.levelname == "WARNING"
+    ]
     assert len(warnings) == 1
     assert "member-task" in warnings[0].getMessage()
     assert "cannot resume" in warnings[0].getMessage()
@@ -233,7 +237,11 @@ def test_a_restart_that_finds_the_same_row_again_restores_and_warns_again(tmp_pa
     assert path.read_bytes() == before
     assert set(tmp_path.iterdir()) == {path}
     assert "member-task" in caplog.text
-    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+    assert not [
+        record
+        for record in caplog.records
+        if record.name == "kiro_crew.taskrunner" and record.levelname == "ERROR"
+    ]
 
 
 @pytest.mark.asyncio

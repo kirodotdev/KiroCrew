@@ -13,6 +13,7 @@ import type { McpApplyChange, McpServer } from '../../types'
 import { Badge, Btn, ContentSkeleton, SearchInput } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import RestartButton from '../../components/RestartButton'
+import InfoTip from '../../components/InfoTip'
 import { fmtList, joinSentences } from '../../i18n/format'
 import { findReport, parseErrorCode } from '../../utils/errorReport'
 import { OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL, docSectionHref } from '../../utils/docsLink'
@@ -316,7 +317,12 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       const fresh = effectiveOAuth(banner, pending)
       const mint = mintByServer[provider.slug]
       const outcome = mintOutcome(mint, pending)
-      if (!(server?.status === 'ok' || fresh?.completed || fresh?.failed || outcome.clearWait)) {
+      // A pre-registered provider's server can answer without credentials (it asks
+      // only at the first tool call), so reachability is no verdict there: a mint
+      // this tab started ends the wait by its own result.
+      const reachable = server?.status === 'ok'
+        && !(isPreregisteredProvider(provider) && pending.token)
+      if (!(reachable || fresh?.completed || fresh?.failed || outcome.clearWait)) {
         continue
       }
       cleared.push(provider.slug)
@@ -387,6 +393,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
           let error: string
           let detail: string | undefined
           let help: Feedback['help']
+          let crewSignIn: Feedback['crewSignIn']
           // A refused sign-in an org admin's policy can cause links the provider's
           // admin checklist, when the registry names one.
           const adminGuide = docSectionHref(guide)
@@ -434,6 +441,17 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
             case 'mint_sign_in_rejected':
               error = t('pages.connectionsPage.mint_failure_sign_in_rejected')
               break
+            case 'mint_no_sign_in_request':
+              // The server reported ready without asking for a sign-in, so a retry
+              // ends the same way. A card that MCP sign-in by Kiro Crew would serve
+              // once turned on shows the line naming that switch instead.
+              error = t('pages.connectionsPage.mint_failure_no_sign_in_request', { provider: name })
+              crewSignIn = {
+                text: t('pages.connectionsPage.action_failed', {
+                  error: t('pages.connectionsPage.mint_failure_no_sign_in_request_kas', { provider: name }),
+                }),
+              }
+              break
             case 'mint_url_rejected':
               // Name WHICH endpoint was refused when the backend could reduce it
               // to a copy-ready host/path. The error line stays one sentence;
@@ -457,6 +475,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
             text: t('pages.connectionsPage.action_failed', { error }),
             ...(detail ? { detail } : {}),
             ...(help ? { help } : {}),
+            ...(crewSignIn ? { crewSignIn } : {}),
           }
         }
         return next
@@ -962,14 +981,18 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     <section className="min-w-0" aria-label={t('pages.connectionsPage.connections')}>
       {/* Apply & Restart lives here because a Connect adds an MCP server: a
           newly enabled server reaches a chat that is already running only after
-          its session is relaunched. The muted line beside it says what restarts
-          and what is kept BEFORE the click. */}
-      <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border pb-2 sm:justify-end sm:pb-1.5">
-        <span className="min-w-0 max-w-[34rem] text-[11.5px] leading-snug text-muted">{t('components.restartButton.beside_hint')}</span>
+          its session is relaunched. The tip beside it says what restarts and
+          what is kept BEFORE the click, and the confirm says it again. */}
+      <div className="mb-4 flex min-w-0 items-center gap-1.5 border-b border-border pb-2 sm:justify-end sm:pb-1.5 [&_button]:whitespace-nowrap">
         <RestartButton />
+        <InfoTip text={t('components.restartButton.beside_hint')} />
       </div>
 
       <div id="connections-services-panel">
+          {/* A Connect adds an MCP server, and a Bot's worker gets a server only
+              from that Bot's own abilities: the MCP Servers page's note, so a
+              Connected card is not read as reaching Bots. */}
+          {servicesEnabled && <p className="mb-3 text-[11.5px] leading-snug text-muted">{t('pages.mcpPage.bot_workers_note')}</p>}
           {servicesEnabled && <div className="mb-4 flex items-center gap-3">
             <SearchInput
               value={search}
@@ -1086,6 +1109,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                     grantSharedWith={status?.grantSharedWith}
                     grantSharedUnconfirmed={status?.grantSharedUnconfirmed}
                     backendLacksOauth={status?.backendLacksOauth === true}
+                    crewSignInOffered={status?.crewSignInOffered === true}
                     needsCrewSignIn={status?.needsCrewSignIn === true}
                     crewSignInNotOwned={status?.crewSignInNotOwned === true}
                     crewMintRefused={status?.crewMintRefused}
@@ -1160,7 +1184,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                     >
                       <header className="flex items-center gap-2.5">
                         <ProviderLogo slug="gmail" />
-                        <h3 id="connection-google-heading" className="m-0 min-w-0 flex-1 truncate text-[14px] font-semibold text-text-strong">
+                        <h3 id="connection-google-heading" className="-m-1 min-w-0 flex-1 truncate p-1 text-[14px] font-semibold text-text-strong">
                           {/* A forced-open entry cannot close, so its name is
                               plain text rather than a toggle with a chevron. */}
                           {googleForcedOpen ? t('pages.connectionsPage.google_entry_name') : (

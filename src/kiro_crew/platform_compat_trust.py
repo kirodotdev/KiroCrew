@@ -86,7 +86,10 @@ def _windows_system_dirs() -> tuple[str, ...]:
     and the conventional install path follow only as fallbacks for the
     unexpected case where the API call fails. PowerShell ships in a versioned
     directory beside the system binaries, not inside it, so it is appended per
-    root rather than assumed to sit alongside ``taskkill``.
+    root rather than assumed to sit alongside ``taskkill``. The inbox OpenSSH client
+    (``ssh``, ``scp``, ``sftp``, ``ssh-keygen``) ships in the ``OpenSSH``
+    subdirectory, owned by TrustedInstaller like the rest, and is appended the same
+    way: derived from the same root, never from the environment.
 
     **The early ``return`` below is what makes "fallback" mean fallback**, and it is
     load-bearing rather than tidy. Appending the environment-derived path alongside a
@@ -110,11 +113,19 @@ def _windows_system_dirs() -> tuple[str, ...]:
             dirs.append(buf.value)
     except Exception:
         pass
+
+    def with_subdirs(roots: list[str]) -> tuple[str, ...]:
+        return (
+            tuple(roots)
+            + tuple(os.path.join(d, "WindowsPowerShell", "v1.0") for d in roots)
+            + tuple(os.path.join(d, "OpenSSH") for d in roots)
+        )
+
     if dirs:
         # The API answered. Adding an environment-derived sibling here would buy
         # nothing (the real directory is already in hand) and would cost the
         # guarantee every caller of this function relies on.
-        return tuple(dirs) + tuple(os.path.join(d, "WindowsPowerShell", "v1.0") for d in dirs)
+        return with_subdirs(dirs)
     root = os.environ.get("SystemRoot") or r"C:\Windows"
     # Case-insensitive dedupe: the conventionally-cased fallback can name the same
     # directory as the environment-derived one and must not be probed twice.
@@ -123,7 +134,7 @@ def _windows_system_dirs() -> tuple[str, ...]:
         if fallback.casefold() not in seen:
             seen.add(fallback.casefold())
             dirs.append(fallback)
-    return tuple(dirs) + tuple(os.path.join(d, "WindowsPowerShell", "v1.0") for d in dirs)
+    return with_subdirs(dirs)
 
 
 #: ``FOLDERID_Documents`` — the Known Folder PowerShell derives ``$PROFILE``
@@ -134,11 +145,10 @@ def _windows_system_dirs() -> tuple[str, ...]:
 _FOLDERID_DOCUMENTS = "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}"
 
 #: ``(sub-directory, file)`` pairs under Documents that Windows PowerShell 5.1
-#: reads before running a ``-Command``. This is the shell kiro-cli spawns, so
-#: this is the profile set that matters here. The two files are the all-hosts
+#: reads before running a ``-Command``. The two files are the all-hosts
 #: ``profile.ps1`` and its host-specific companion. PowerShell 7 (``pwsh``) has
-#: its own profiles under ``Documents\PowerShell``; kiro-cli does not spawn it,
-#: so those files never run before the command and are deliberately not listed.
+#: its own profiles under ``Documents\PowerShell``; the engines measured to start
+#: ``pwsh`` start it with ``-NoProfile``, so those files are deliberately not listed.
 _POWERSHELL_USER_PROFILES = (
     ("WindowsPowerShell", "profile.ps1"),
     ("WindowsPowerShell", "Microsoft.PowerShell_profile.ps1"),
@@ -193,8 +203,9 @@ def windows_powershell_profile_paths() -> tuple[str, ...] | None:
     unless it was started with ``-NoProfile``. They live under the user's own
     Documents folder, so whatever can write as the user -- an agent included --
     can write them, and a function defined there shadows any program name. A
-    caller that vouches for a program by name has to know none of them exist.
-    Existence is the caller's question; this only names where to look.
+    caller that vouches for a program by name has to know none of them exist,
+    unless it knows the shell starts with ``-NoProfile``. Existence is the
+    caller's question; this only names where to look.
     """
 
     documents = windows_documents_dir()
@@ -268,14 +279,21 @@ def trusted_git_bin() -> str | None:
     ``None`` means "do not spawn git at all". Callers MUST treat it as a refusal;
     falling back to a bare ``"git"`` reinstates the hazard.
     """
-    git = trusted_system_bin("git")
-    if git is None and IS_WINDOWS:
+    # The quiet probe first, so a miss is logged only once the Windows fallback
+    # has missed too: logging it up front reports "treated as unavailable" for a
+    # git this function then returns.
+    git = trusted_system_bin_quiet("git")
+    if git is not None:
+        return git
+    if IS_WINDOWS:
         for directory in _WINDOWS_GIT_DIRS:
             candidate = os.path.join(directory, "git.exe")
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
+        _log_tool_outside_trusted_dirs("git", _trusted_bin_search()[0] + _WINDOWS_GIT_DIRS)
         return None
-    return git
+    _log_tool_outside_trusted_dirs("git", _trusted_bin_search()[0])
+    return None
 
 
 def trusted_system_bin(name: str) -> str | None:

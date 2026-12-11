@@ -55,10 +55,20 @@ _EMPHASIS_RUN = re.compile(r"(?:[*_~`]|\|\|)+")
 # between a credential field name and its assignment punctuation, so it shares
 # this sequence too. The bullet pass replaces its marker with a visible bullet
 # and remains the renderer's own. The fence pattern's separate newline and
-# same-line alternatives keep an unclosed opener linear; its content group is
-# ``None`` for a same-line fence, which a ``\1`` template reads as empty and a
-# callable must read as ``match.group(1) or ""``.
-TELEGRAM_FALLBACK_FENCE = re.compile(r"```(?:[^\n]*\n(.*?)|[^\n]*)```", re.DOTALL)
+# same-line alternatives keep an unclosed opener linear. Group 1 is the content
+# of a fence with a body on its own lines; group 2 is the body of a same-line
+# span. Every reader takes the text through :func:`telegram_fallback_fence_text`,
+# which trims a same-line body the way the HTML ``<code>`` span shows it, so the
+# redaction readings see what the reader will see.
+TELEGRAM_FALLBACK_FENCE = re.compile(r"```(?:[^\n]*\n(.*?)|([^\n]*))```", re.DOTALL)
+
+
+def telegram_fallback_fence_text(match: re.Match[str]) -> str:
+    """Return the fence body exactly as Telegram displays it."""
+    block = match.group(1)
+    return block if block is not None else match.group(2).strip()
+
+
 TELEGRAM_FALLBACK_INLINE_CODE = re.compile(r"`([^`\n]+)`")
 TELEGRAM_FALLBACK_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*)$", re.MULTILINE)
 
@@ -86,7 +96,7 @@ TELEGRAM_FALLBACK_LINK_TEXT = r"\1 (\2)"
 TELEGRAM_FALLBACK_PASSES: tuple[
     tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...
 ] = (
-    (TELEGRAM_FALLBACK_FENCE, r"\1"),
+    (TELEGRAM_FALLBACK_FENCE, telegram_fallback_fence_text),
     (TELEGRAM_FALLBACK_INLINE_CODE, r"\1"),
     (TELEGRAM_FALLBACK_HEADING, telegram_fallback_heading_text),
     (TELEGRAM_FALLBACK_BOLD_STAR, r"\1"),
@@ -972,6 +982,10 @@ def severs_a_credential(
     forms = [list(pieces)]
     if present is not None:
         forms.append([present(piece) for piece in pieces])
+    # The readings repeat heavily: every interior window of equal pieces is one
+    # string, and a window equal to a prefix or a piece is that string again.
+    # The scan is what costs, so each distinct text is scanned once per grade.
+    redactor = _remembering(redactor, {})
     return any(_sequence_severs(form, redactor) for form in forms)
 
 

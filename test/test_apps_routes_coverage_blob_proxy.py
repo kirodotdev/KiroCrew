@@ -27,9 +27,35 @@ import kiro_crew.apps.routes as routes_mod
 from conftest import requires_symlinks
 from kiro_crew.apps.routes import _is_safe_repo_identifier
 
-# ---------------------------------------------------------------------------
+
+def _transfer_env_for(sentinel: str, url: str, **extra: str) -> dict[str, str]:
+    """The whole blob-proxy transfer env: the builder's sentinel plus the network isolation.
+
+    Re-derived from ``_git_network_env`` so a key added to or dropped from the
+    anonymous or minimal spawn env fails the exact comparison below. The owner
+    config read is stubbed empty by :func:`_pin_transfer_git`; the temp HOME an
+    index-originated transfer gets is popped by :func:`_without_temp_home`.
+    """
+    from kiro_crew.apps.registry_pipeline.checkout import _GIT_CLONE_LOCALE
+    from kiro_crew.apps.registry_pipeline.subprocess_env import _git_network_env
+
+    return {**_git_network_env({"_env": sentinel}, url), "LC_ALL": _GIT_CLONE_LOCALE, **extra}
+
+
+def _without_temp_home(env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k not in ("HOME", "XDG_CONFIG_HOME")}
+
+
+def _pin_transfer_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read no host git config and name one git, so the env compared is the code's own."""
+    import kiro_crew.apps.registry_pipeline.checkout as checkout_mod
+
+    monkeypatch.setattr(checkout_mod, "_read_owner_transfer_config", lambda *_a, **_kw: [])
+    monkeypatch.setattr(checkout_mod, "_trusted_git", lambda: "/usr/bin/git")
+    monkeypatch.setattr(routes_mod, "_trusted_git", lambda: "/usr/bin/git", raising=False)
+
+
 # No-bundled-entry blob clone-URL resolution (inline URL-form check)
-# ---------------------------------------------------------------------------
 
 
 class TestNoEntryBlobCloneUrlResolution:
@@ -160,9 +186,7 @@ class TestNoEntryBlobCloneUrlResolution:
         assert git_url == "https://github.com/org/external-app.git"
 
 
-# ---------------------------------------------------------------------------
 # GET /api/apps/blob — SSRF gate + cache
-# ---------------------------------------------------------------------------
 
 
 class TestBlobProxy:
@@ -644,12 +668,10 @@ class TestBlobProxy:
         assert not _is_safe_repo_identifier("org/app")
 
 
-# ---------------------------------------------------------------------------
 # Blob-fetch credential posture (same-repo carve-out at the
 # third clone chokepoint).  These pin the env + sandbox-mode PAIR the blob
 # clone uses per origin, without asserting raw git argv (wrap_argv is patched
 # to capture only the mode it was handed).
-# ---------------------------------------------------------------------------
 
 
 class _FakeProc:
@@ -786,11 +808,15 @@ class TestFetchGitBlobCredentialPosture:
         monkeypatch.setattr(routes_mod, "minimal_env", lambda **extra: {"_env": "minimal"})
         monkeypatch.setattr(routes_mod, "anonymous_git_env", lambda **extra: {"_env": "anonymous"})
         monkeypatch.setattr(routes_mod, "_context_clone_sandbox_mode", lambda url: "context-mode")
+        _pin_transfer_git(monkeypatch)
 
         def _fake_wrap(cmd: list[str], *, mode: str, **kwargs: Any) -> tuple[list[str], None]:
             captured["mode"] = mode
             # ``wrap_argv_async`` hands the socket request on only when it is set.
             captured["forward"] = kwargs.get("forward_ssh_auth_sock", False)
+            # Asked which forward it applied, the wrap reports the request, or a refusal.
+            applied = captured["forward"] and not captured.get("wrap_refuses_agent")
+            kwargs.get("forward_ssh_auth_sock_out", []).append(applied)
             # The clone argv is ``git clone ... <git_url> <tmp_root>`` — the URL
             # the process will actually clone is the second-to-last element.  We
             # DON'T assert the full argv (wrap_argv/cgroup lesson); we read back
@@ -841,9 +867,10 @@ class TestFetchGitBlobCredentialPosture:
         )
 
         assert ok is False  # the fake clone fails → graceful fallback
-        # Same-repo carve-out flips BOTH knobs together.
+        # Same-repo carve-out flips BOTH knobs together. The transfer env is built
+        # on minimal_env (the sentinel) and carries the network isolation on top.
         assert cap["mode"] == "context-mode"
-        assert cap["env"] == {"_env": "minimal"}
+        assert cap["env"] == _transfer_env_for("minimal", url)
         # The privilege escalation left an SEL audit record for the URL cloned.
         assert cap["grants"] == [("app_blob_proxy", url)]
         # The threaded URL is the one actually cloned — decision and clone agree.
@@ -869,7 +896,9 @@ class TestFetchGitBlobCredentialPosture:
 
         assert ok is False
         assert cap["mode"] == "strict"
-        assert cap["env"] == {"_env": "anonymous"}
+        assert _without_temp_home(cap["env"]) == _transfer_env_for(
+            "anonymous", "ssh://forge.example/org/sibling.git"
+        )
         # The default (anonymous) path grants no credentials → no audit record.
         assert cap["grants"] == []
         assert cap["cloned_url"] == "ssh://forge.example/org/sibling.git"
@@ -895,6 +924,43 @@ class TestFetchGitBlobCredentialPosture:
 
         assert ok is False  # the fake clone fails → graceful fallback
         assert cap["forward"] is owner_designated
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("posture", ["default", "owner", "owner-wrap-refuses-agent"])
+    async def test_blob_clone_is_handed_a_live_agent_socket_only_for_the_owners_url(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, posture: str
+    ) -> None:
+        """Only the owner's clone, and only when its wrap keeps the agent, is found a socket."""
+        from kiro_crew.apps.registry_pipeline import subprocess_env
+
+        _setup_env(tmp_path, monkeypatch)
+        url = "ssh://forge.example/org/registry.git"
+        cap = self._capture(monkeypatch, url)
+        cap["wrap_refuses_agent"] = posture == "owner-wrap-refuses-agent"
+        live = "/tmp/ssh-live/agent.2"
+        # raising=False: on a tree without the repair this fails on its assertion below.
+        monkeypatch.setattr(
+            subprocess_env,
+            "resolve_ssh_auth_sock",
+            lambda env: env.update(SSH_AUTH_SOCK=live),
+            raising=False,
+        )
+
+        ok = await routes_mod._fetch_git_blob(
+            url,
+            "main",
+            "assets/logo.png",
+            tmp_path / "out.png",
+            git_url=url,
+            owner_designated=posture != "default",
+        )
+
+        assert ok is False  # the fake clone fails → graceful fallback
+        # Only the owner's clone whose wrap keeps the agent is handed the live socket;
+        # a default (anonymous) or refused clone starts with no socket.
+        agent = {"SSH_AUTH_SOCK": live} if posture == "owner" else {}
+        sentinel = "anonymous" if posture == "default" else "minimal"
+        assert _without_temp_home(cap["env"]) == _transfer_env_for(sentinel, url, **agent)
 
     @pytest.mark.asyncio
     async def test_injected_cloneurl_never_becomes_the_credentialed_clone_target(
@@ -939,7 +1005,7 @@ class TestFetchGitBlobCredentialPosture:
         )
         assert ok is False
         assert cap["mode"] == "context-mode"
-        assert cap["env"] == {"_env": "minimal"}
+        assert cap["env"] == _transfer_env_for("minimal", url_a)
         assert cap["grants"] == [("app_blob_proxy", url_a)]
         assert cap["cloned_url"] == url_a
         assert all(url_b not in grant for _op, grant in cap["grants"])
@@ -1269,6 +1335,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         monkeypatch.setattr(routes_mod, "minimal_env", lambda **extra: {"_env": "minimal"})
         monkeypatch.setattr(routes_mod, "anonymous_git_env", lambda **extra: {"_env": "anonymous"})
         monkeypatch.setattr(routes_mod, "_context_clone_sandbox_mode", lambda url: "context-mode")
+        _pin_transfer_git(monkeypatch)
 
         def _fake_wrap(cmd: list[str], *, mode: str, **_kwargs: Any) -> tuple[list[str], None]:
             captured["mode"] = mode
@@ -1305,7 +1372,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         assert url_b not in captured["cloned_url"]
         # Owner credentials were granted for urlA — and the SEL grant names urlA,
         # so credentials never reached urlB.
-        assert captured["env"] == {"_env": "minimal"}
+        assert captured["env"] == _transfer_env_for("minimal", url_a)
         assert captured["mode"] == "context-mode"
         assert grants == [("app_blob_proxy", url_a)]
         assert all(url_b not in g for _op, g in grants)
@@ -1357,6 +1424,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         monkeypatch.setattr(routes_mod, "minimal_env", lambda **extra: {"_env": "minimal"})
         monkeypatch.setattr(routes_mod, "anonymous_git_env", lambda **extra: {"_env": "anonymous"})
         monkeypatch.setattr(routes_mod, "_context_clone_sandbox_mode", lambda url: "context-mode")
+        _pin_transfer_git(monkeypatch)
 
         def _fake_wrap(cmd: list[str], *, mode: str, **_kwargs: Any) -> tuple[list[str], None]:
             captured["mode"] = mode
@@ -1389,7 +1457,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         # Ambiguous provenance → anonymous + strict.  The load-bearing assertion:
         # owner credentials (minimal_env + context sandbox mode) are NEVER used,
         # so A's private repo is not cloned with a grant on a B-reachable request.
-        assert captured["env"] == {"_env": "anonymous"}
+        assert _without_temp_home(captured["env"]) == _transfer_env_for("anonymous", url_a)
         assert captured["mode"] == "strict"
         # No credential grant was made, so nothing is SEL-audited as an escalation.
         assert grants == []
@@ -1452,9 +1520,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         assert ran_on[0] != loop_thread
 
 
-# ---------------------------------------------------------------------------
 # Blob cache directory creation runs off the event loop
-# ---------------------------------------------------------------------------
 
 
 def _record_mkdir_threads(monkeypatch: pytest.MonkeyPatch, target: Path) -> list[str]:

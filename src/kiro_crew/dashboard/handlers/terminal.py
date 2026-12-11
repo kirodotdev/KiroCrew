@@ -735,7 +735,6 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             await _end_evicted_shell(request.app, ending, max_sessions)
 
         if existing:
-            # Reconnect to existing PTY.
             replaced = await _replace_terminal_ws(existing, ws)
             if not replaced:
                 _sel().log_api_access(
@@ -1598,10 +1597,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _format_idle,
         _notify_shell_failed,
         _orphan_timeout_s,
+        _push_reap_note,
         _record_orphan_reap,
         _shell_failure_note,
         _shell_to_evict,
         _sweep_terminals,
+        _timed_out_note_body,
         end_shells_if_policy_refuses,
         reap_orphaned_terminals,
     )

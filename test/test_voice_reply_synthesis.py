@@ -25,6 +25,8 @@ from voice_reply_helpers import (
     _prepared,
 )
 
+from kiro_crew import platform_compat
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 from kiro_crew.voice_reply import (
     SYSTEM_ENGINE_ESPEAK,
@@ -113,10 +115,10 @@ class TestSynthesizeSystem:
     async def test_a_non_string_voice_degrades_to_the_engine_default(self) -> None:
         """A hand-edited `"system_voice": []` must not reach any engine.
 
-        The value arrives raw from config.json and each engine breaks on it
-        differently: SAPI's `_ps_quote` raises AttributeError, and the two argv
-        engines raise TypeError inside the spawn. Coerced at this one consumer,
-        so the Slack loader and the `_SYNTHESIS_KEYS` table are both covered.
+        The value arrives raw from config.json and every engine breaks on a truthy
+        one such as 7: SAPI's `_spill_text` raises TypeError, and so do the two argv
+        engines inside the spawn. Coerced at this one consumer, so the Slack loader and the
+        `_SYNTHESIS_KEYS` table are both covered.
         """
         for bad in ([], {}, 7, None):
             fake_exec, captured = _writing_exec("-o")
@@ -907,15 +909,15 @@ class TestSynthesizePolly:
         assert wrap_called["n"] == 1, "wrap_argv must be invoked exactly once"
 
     @pytest.mark.asyncio
-    async def test_timeout_kills_and_returns_none(self, tmp_path) -> None:
-        """Polly timeout must kill the subprocess so it doesn't linger."""
-        import asyncio as _asyncio
-
+    async def test_timeout_kills_and_returns_none(self, tmp_path, monkeypatch) -> None:
+        """A Polly timeout ends the child's whole tree so it doesn't linger: a
+        Windows ``aws.cmd`` launcher's CLI child holds the pipes."""
+        tree_kill = AsyncMock()
+        monkeypatch.setattr(platform_compat, "kill_process_tree_async", tree_kill)
         proc = _mock_subprocess(returncode=0)
-
-        async def hang_wait_for(coro, timeout=None):
-            coro.close()
-            raise _asyncio.TimeoutError()
+        proc.pid, proc.returncode = UNALLOCATABLE_PID, None
+        # The bounded wait times out, and so does the bounded reap after the kill.
+        proc.communicate = AsyncMock(side_effect=asyncio.TimeoutError)
 
         with (
             patch(
@@ -926,14 +928,13 @@ class TestSynthesizePolly:
                 "asyncio.create_subprocess_exec",
                 return_value=proc,
             ),
-            patch("asyncio.wait_for", side_effect=hang_wait_for),
         ):
             assert await _synthesize_polly("<speak>hi</speak>") is None
 
-        proc.kill.assert_called_once()
+        tree_kill.assert_awaited_once_with(UNALLOCATABLE_PID, platform_compat.SIGKILL)
         # The reap goes through communicate(), not wait(): wait_for already
         # cancelled the pipe readers, so wait() on a full-PIPE child hangs.
-        proc.communicate.assert_awaited()
+        assert proc.communicate.await_count == 2
         proc.wait.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1126,14 +1127,14 @@ class TestSynthesizePolly:
         assert "sandbox_allow_unsandboxed_exec" not in caplog.text
 
 
-# ---------------------------------------------------------------------------
 # _synthesize_polly temp ownership under cancellation
-# ---------------------------------------------------------------------------
 
 
 class _CancelOnceProc:
     """Process double: first ``communicate`` raises ``CancelledError``, the
     second (the reap) records itself and returns."""
+
+    returncode = 0  # skips the tree kill, so ``kill()`` records the kill
 
     def __init__(self, events: list[str]):
         self._events = events
@@ -1153,6 +1154,8 @@ class _CancelOnceProc:
 class _CancelAlwaysProc:
     """Process double: EVERY ``communicate`` raises ``CancelledError`` — the
     second raise is the repeat cancellation landing on the reap await."""
+
+    returncode = 0  # skips the tree kill, so ``kill()`` records the kill
 
     def __init__(self, events: list[str]):
         self._events = events

@@ -37,6 +37,7 @@ from kiro_crew.mcp_gateway.admission import (
     OnQueued,
     QueuePosition,
 )
+from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.control_plane import CONTROL_PLANE_BACKENDS
 from kiro_crew.mcp_gateway.hashing import (
@@ -187,8 +188,10 @@ def _read_declared_env_sidecar(
 ) -> Optional[dict[str, str]]:
     """Return the sidecar ``declaring_agent`` declared for this server, or ``None``.
 
-    EXACT, by name: ``declaring_agent`` is read off the Register frame of the one
-    stub this read is for, and :func:`rewriter.env_sidecar_name` is injective
+    EXACT, by name: ``declaring_agent`` is the agent the daemon resolved for the
+    one stub this read is for (``connection._declaring_agent``: one the owning
+    gateway bound to that stub's session token, never the bare name its
+    Register frame carries), and :func:`rewriter.env_sidecar_name` is injective
     over ``(agent, server)``, so this can only ever open that stub's own
     declaration. That is the whole point -- the returned pairs are UNFILTERED,
     rotating secrets included, so opening another agent's file here would hand
@@ -197,9 +200,9 @@ def _read_declared_env_sidecar(
     ``AWS_SECRET``/``AWS_SESSION``/``OAUTH`` key, so two agents declaring one
     server with different credentials are indistinguishable by key alone.
 
-    ``declaring_agent`` empty (a stub predating the field, or one with no agent
-    behind it) yields a name the rewriter never writes, hence ``None`` and no
-    forwarding -- the same outcome such a stub got before, and fail-closed.
+    ``declaring_agent`` empty (a stub predating the field, one with no agent
+    behind it, or one the gateway did not bind to that agent) yields a name the
+    rewriter never writes, hence ``None`` and no forwarding -- fail-closed.
 
     ``None`` means no readable JSON object exists. The values are ungated;
     :func:`_declared_env_pairs` applies the coherence and approval gates.
@@ -375,8 +378,9 @@ def _declared_env_for_private_backend(
     The coherence gate still applies: a sidecar edited after this session
     started yields ``{}`` rather than values the running stub never hashed.
 
-    ``declaring_agent`` is the agent named on the Register frame of the ONE stub
-    this backend belongs to, and it is what selects the sidecar -- this is the
+    ``declaring_agent`` is the agent the daemon resolved for the ONE stub this
+    backend belongs to (``connection._declaring_agent``), and it is what selects
+    the sidecar -- this is the
     only reader that returns rotating secrets, so it is also the only one that
     must not scan. Reading a sidecar by anything the PoolKey carries would let
     another agent's credentials reach this backend, because
@@ -779,20 +783,8 @@ def _backend_work_dir() -> Optional[str]:
     return None if default is None else str(default)
 
 
-def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dict[str, str], str]]:
-    """Look up ``KIROCREW_MCP_TARGET_<SERVER>`` in the process env and return the
-    spawn tuple, or ``None`` if no mapping is set.
-
-    Wire format: ``KIROCREW_MCP_TARGET_SLACK_MCP="slack-mcp --stdio"``.
-    The server name is upper-cased with ``-`` replaced by ``_``. Env is
-    inherited from the gateway process with ``KIROCREW_CHANNEL_ID``
-    overlaid when the pool key carries one — this keeps cron / send_message
-    fallbacks pointed at the correct channel on a per-pool-key basis.
-
-    Defense-in-depth: env is scrubbed through
-    :func:`kiro_crew.mcp_gateway.manager._scrub_sensitive_env` so even if
-    the gateway process somehow inherited credential vars, backends won't.
-    """
+def _target_spec(pool_key: PoolKey) -> str:
+    """The ``KIROCREW_MCP_TARGET_<SERVER>`` mapping for *pool_key*, or ``""`` when none is set."""
     base = "KIROCREW_MCP_TARGET_" + pool_key.server_name.upper().replace("-", "_")
     # Accept the legacy MC_MCP_TARGET_ prefix for overlays/daemons written by
     # older versions that haven't been regenerated.
@@ -803,12 +795,63 @@ def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dic
     # instead of resolving to whichever agent sorted first alphabetically. Fall
     # back to the bare server-name entry for older overlays predating the
     # disambiguated keys.
-    spec = (
+    return (
         os.environ.get(base + "__" + pool_key.command_args_hash)
         or os.environ.get(base)
         or os.environ.get(legacy_base + "__" + pool_key.command_args_hash)
         or os.environ.get(legacy_base)
+        or ""
     )
+
+
+def _target_unknown_reason(pool_key: PoolKey) -> str:
+    """The ``_TargetUnknown`` text for a resolver that found no target for *pool_key*.
+
+    Both texts begin with ``stub_link.TARGET_UNKNOWN_REASON``, the frozen fragment a
+    stub matches, so either refusal stays fallback-eligible. A mapping that names a
+    command and still resolved to nothing was refused by the launch approval: that is
+    :func:`env_target_resolver`'s only ``None`` once such a mapping is found.
+    """
+    prefix = f"no target mapping for server {pool_key.server_name!r}"
+    if _target_spec(pool_key).strip():
+        return f"{prefix}: its launch is not an approved one; review it in MCP Servers > Sharing"
+    return f"{prefix}; set KIROCREW_MCP_TARGET_<SERVER> env var or pass a target_resolver"
+
+
+#: The variables that name ONE chat, which a backend gatewayd spawns must not inherit.
+#:
+#: Each is set on a chat's own process tree: the session key and the stub token by
+#: the ACP launch (``acp.client_spawn_env``), the channel by ``acp.client_start``,
+#: the host pid by the sandbox launcher, the label on an opted-in server
+#: (``acp.session_label.SESSION_LABEL_ENV``). A gateway started from such a tree (an
+#: agent shell, see :func:`bind_control_plane_to_owner`) hands them to this daemon,
+#: and a backend here serves every chat routed to it, so the values name a chat that
+#: is not the caller. The caller arrives per call in ``_meta.kirocrew.caller`` and
+#: the token per frame (``control_plane._caller_for_backend``), so no backend needs
+#: them from its environment. The daemon's own routing reads none of them.
+CHAT_IDENTITY_ENV: tuple[str, ...] = (
+    "KIROCREW_SESSION_KEY",
+    "KIROCREW_CHANNEL_ID",
+    "KIROCREW_HOST_PID",
+    "KIROCREW_SESSION_LABEL",
+    STUB_SESSION_TOKEN_ENV,
+)
+
+
+def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dict[str, str], str]]:
+    """Look up ``KIROCREW_MCP_TARGET_<SERVER>`` in the process env and return the
+    spawn tuple, or ``None`` if no mapping is set or its launch is not approved.
+
+    Wire format: ``KIROCREW_MCP_TARGET_SLACK_MCP="slack-mcp --stdio"``.
+    The server name is upper-cased with ``-`` replaced by ``_``. Env is
+    inherited from the gateway process without :data:`CHAT_IDENTITY_ENV`: a
+    backend learns its caller, channel included, per call.
+
+    Defense-in-depth: env is scrubbed through
+    :func:`kiro_crew.mcp_gateway.manager._scrub_sensitive_env` so even if
+    the gateway process somehow inherited credential vars, backends won't.
+    """
+    spec = _target_spec(pool_key)
     if not spec:
         return None
     parts = shlex.split(spec)
@@ -848,6 +891,10 @@ def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dic
     env = _scrub_sensitive_env(dict(os.environ))
     # The daemon's own setting; the backend gets the directory as its cwd instead.
     env.pop(BACKEND_WORK_DIR_ENV, None)
+    # One chat's identity, if the gateway's own shell carried one: see
+    # :data:`CHAT_IDENTITY_ENV`.
+    for key in CHAT_IDENTITY_ENV:
+        env.pop(key, None)
     # A reserved control plane receives the session token only after every
     # launcher-injection namespace is gone. Third-party backends never receive
     # that token and keep settings outside the four Python interpreter roots

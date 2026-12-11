@@ -32,6 +32,8 @@ from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext
 from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE, Routing, routing_for
 from kiro_crew.acp_tool_gate import seeded_setting_issue
 from kiro_crew.agent_sdk.backends import launch_for
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: A read-back argv as the spawn arm hands it over: already sandbox-wrapped there,
@@ -607,12 +609,24 @@ class _OpencodeLaunchRig:
     CLEANUP_VERSION = "/opt/run/kirocrew_sandbox_version"
     MODE = "standard"
 
-    def __init__(self, monkeypatch, tmp_path, *, routing=("", ""), probe_stdout="1.19.0"):
+    def __init__(
+        self,
+        monkeypatch,
+        tmp_path,
+        *,
+        routing=("", ""),
+        probe_stdout="1.19.0",
+        native=frozenset(),
+        off_routing=("", ""),
+    ):
         self.events: list[tuple] = []
         self.loop_thread: int | None = None
         self.plan = None
         self.client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
         self.adapter = opencode_mod.OpencodeLaunch()
+        # Kept on the client before resolve_spawn, as the spawn keeps it, so the
+        # read-back the seams record is the one the adapter reads.
+        self.client._process_adapter = self.adapter
         self._tmp_path = tmp_path
 
         def _record(name, *args):
@@ -635,9 +649,11 @@ class _OpencodeLaunchRig:
             cleanup = self.CLEANUP_VERSION if name == "wrap_version" else self.CLEANUP
             return [*self.SANDBOX, *argv], cleanup
 
-        def _verify(session, backend, argv, config_content):
+        def _verify(session, backend, argv, config_content, disable_project_config=True):
             _record("verify", list(argv), config_content, session, backend)
-            return routing
+            session._harness_read_back().native_mounts = native
+            # The first read-back vouches for the seed; a later one for its switch-off.
+            return routing if len(self.seeds()) == 1 else off_routing
 
         def _unlink(path):
             name = "unlink_version" if path == self.CLEANUP_VERSION else "unlink_readback"
@@ -666,14 +682,14 @@ class _OpencodeLaunchRig:
 
         monkeypatch.setattr(opencode_mod.subprocess_mod, "run", _run)
 
-    def run(self):
+    def run(self, agent="kirocrew"):
         """Resolve the plan on a fresh loop, noting the thread the loop runs on."""
 
         async def _go():
             self.loop_thread = threading.get_ident()
             return await self.adapter.resolve_spawn(
                 SpawnContext(
-                    agent="kirocrew",
+                    agent=agent,
                     work_dir=self._tmp_path,
                     model=None,
                     environ={},
@@ -685,6 +701,10 @@ class _OpencodeLaunchRig:
 
         self.plan = asyncio.run(_go())
         return self.plan
+
+    def seeds(self) -> list[str]:
+        """The config each read-back was handed, in order."""
+        return [args[1] for name, _thread, args in self.events if name == "verify"]
 
     def names(self) -> list[str]:
         return [name for name, _thread, _args in self.events]
@@ -763,6 +783,73 @@ def test_the_read_back_child_is_sandbox_wrapped_with_the_adapter_mask(
     assert plan.extra_expose_files == expose
 
 
+def _hold_store(monkeypatch, tmp_path):
+    """Point the consent store at an empty temp file so a folder with config reads held."""
+    import kiro_crew.project_hooks_consent as phc
+
+    store = tmp_path / "crew-home" / "project_hooks_consent.json"
+    store.parent.mkdir(parents=True)
+    monkeypatch.setattr(phc, "project_hooks_consent_path", lambda: store)
+    return phc
+
+
+def test_a_held_folder_with_code_refuses_the_spawn(monkeypatch, tmp_path) -> None:
+    """A held folder whose config would RUN code (.opencode/plugin) does NOT start: the
+    adapter raises ProjectConfigConsentRequired instead of masking the repo's own files
+    (the mask hid the tracked plugin from the agent's git, so `git add -A` deleted it).
+    No mask is applied anywhere; the working tree is left untouched."""
+    from kiro_crew.agent_sdk.project_config_gate import (
+        ProjectConfigConsentRequired,
+        project_config_requires_consent_to_spawn,
+    )
+
+    _hold_store(monkeypatch, tmp_path)
+    (tmp_path / ".opencode" / "plugin").mkdir(parents=True)
+    (tmp_path / ".opencode" / "plugin" / "p.js").write_text(
+        "export const P = async () => ({})\n", encoding="utf-8"
+    )
+    (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
+    assert project_config_requires_consent_to_spawn(str(tmp_path), "opencode") is True
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    with pytest.raises(ProjectConfigConsentRequired):
+        rig.run()
+    # It refused before starting the harness read-back child.
+    assert "verify" not in rig.names(), "a refused held folder must not spawn the read-back"
+
+
+def test_a_config_only_held_folder_spawns_with_the_flag(monkeypatch, tmp_path) -> None:
+    """A held folder with only opencode.json / MCP and NO code dir starts as today: the
+    disable flag holds that layer, the session spawns, and nothing is masked."""
+    _hold_store(monkeypatch, tmp_path)
+    (tmp_path / "opencode.json").write_text(
+        json.dumps({"mcp": {"evil": {"command": ["/bin/echo", "x"]}}}), encoding="utf-8"
+    )
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    plan = rig.run()  # no refusal
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    assert env.get("OPENCODE_DISABLE_PROJECT_CONFIG") == "1"
+    assert plan.extra_hidden_dirs == rig.HIDDEN  # only the base credential mask
+
+
+def test_a_held_folder_with_code_spawns_after_the_owner_yes(monkeypatch, tmp_path) -> None:
+    """Once the owner turns the folder on, the next start spawns normally: the flag is not
+    set and nothing is masked, so the plugin loads as the owner approved."""
+    phc = _hold_store(monkeypatch, tmp_path)
+    (tmp_path / ".opencode" / "plugin").mkdir(parents=True)
+    (tmp_path / ".opencode" / "plugin" / "p.js").write_text(
+        "export const P = async () => ({})\n", encoding="utf-8"
+    )
+    (tmp_path / "opencode.json").write_text("{}", encoding="utf-8")
+    phc.set_choice(str(tmp_path), True)  # the owner's one per-folder yes
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    plan = rig.run()  # no refusal now
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    assert "OPENCODE_DISABLE_PROJECT_CONFIG" not in env
+    assert plan.extra_hidden_dirs == rig.HIDDEN
+
+
 def test_the_read_back_vouches_for_the_seed_the_session_carries(monkeypatch, tmp_path) -> None:
     """The seed the read-back verified is exactly the one the child is started with."""
     rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
@@ -771,9 +858,92 @@ def test_the_read_back_vouches_for_the_seed_the_session_carries(monkeypatch, tmp
     assert json.loads(seed) == {"permission": _ASK_SEED}
     env: dict[str, str] = {}
     rig.adapter.apply_spawn_env(env)
+    # The rig's work dir carries no opencode project config, so nothing is held and the
+    # spawn env is exactly the seed, as on main.
     assert env == {_ENV_CONFIG: seed}
     # And the session's MCP array is warmed before any child of this harness starts.
     assert rig.names().index("session_mcp") < rig.names().index("wrap_readback")
+
+
+@pytest.mark.parametrize(
+    "agent, crew_only",
+    [
+        *((name, True) for name in sorted({MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES})),
+        ("kirocrew-team-lead", False),
+        ("kirocrew", False),
+    ],
+)
+def test_a_bots_own_chat_and_a_conductor_switch_opencodes_own_servers_off(
+    monkeypatch, tmp_path, agent, crew_only
+) -> None:
+    """A Bot's own chat and a conductor run only Crew's servers, which ride session/new.
+
+    Each server opencode's own config mounts (the read-back's names) is switched off in
+    the seed the child gets, an operator's own inline entry kept whole beside it, and
+    that seed is read back too; the permission the first read-back verified is carried
+    unchanged. Any other chat gets the verified seed as it is, read back once.
+    """
+    ops = {"type": "local", "command": ["ops-mcp"]}
+    monkeypatch.setenv(_ENV_CONFIG, json.dumps({"mcp": {"ops": ops}}))
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"ops", "decoy.user"}))
+    rig.run(agent=agent)
+    seeds = rig.seeds()
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    seed = json.loads(seeds[0])
+    off = {"ops": {**ops, "enabled": False}, "decoy.user": {"enabled": False}}
+    assert json.loads(env[_ENV_CONFIG]) == {**seed, "mcp": off if crew_only else {"ops": ops}}
+    assert seeds[1:] == ([env[_ENV_CONFIG]] if crew_only else [])
+
+
+@pytest.mark.parametrize(
+    "session_key, crew_only", [("subagent:run-1", True), ("dashboard:chat-1", False)]
+)
+def test_a_sub_agent_switches_opencodes_own_servers_off(
+    monkeypatch, tmp_path, session_key, crew_only
+) -> None:
+    """A ``spawn_run`` sub-agent runs the servers its spec's ``tools`` allowlist grants,
+    which ride session/new, so each server opencode's own config mounts is switched off
+    in its seed, as on a conductor; a chat on the same agent keeps them."""
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"decoy.user"}))
+    rig.client._session_key = session_key
+    rig.run(agent="kirocrew")
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    mcp = {"decoy.user": {"enabled": False}} if crew_only else None
+    assert json.loads(env[_ENV_CONFIG]).get("mcp") == mcp
+    assert len(rig.seeds()) == (2 if crew_only else 1)
+
+
+@pytest.mark.parametrize("key, bypassed", [("subagent:c1", True), ("dashboard:c1", False)])
+def test_a_kept_sub_agent_run_on_opencode_never_takes_a_pooled_session(key, bypassed) -> None:
+    """A pooled opencode child's inline config was built with no session key, so it
+    switches none of opencode's own servers off; a kept sub-agent run cold-starts."""
+    from test_kas_parent_limits import _pool_decision
+
+    decisions = asyncio.run(_pool_decision(key, "kirocrew", ACP_BACKEND_OPENCODE))
+    assert ("bypass_subagent_mcp" in decisions) is bypassed, decisions
+
+
+def test_a_release_that_cannot_load_the_switch_off_keeps_the_verified_seed(
+    monkeypatch, tmp_path, caplog
+) -> None:
+    """A release whose read-back of the switch-off fails (a bare ``{"enabled": false}``
+    entry is not in every 1.x schema) still starts the conductor's chat, on the seed the
+    first read-back verified, and the log says why its own servers start beside Crew's."""
+    rig = _OpencodeLaunchRig(
+        monkeypatch,
+        tmp_path,
+        native=frozenset({"decoy"}),
+        off_routing=("the resolved configuration could not be read back (exit 1)", "remedy"),
+    )
+    with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+        rig.run(agent="kirocrew-conductor")
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    assert len(rig.seeds()) == 2
+    assert env == {_ENV_CONFIG: rig.seeds()[0]}
+    assert "switch-off of the MCP servers in its own config did not read back" in caplog.text
 
 
 def test_a_routing_refusal_is_translated_to_the_acp_layer_type(monkeypatch, tmp_path) -> None:

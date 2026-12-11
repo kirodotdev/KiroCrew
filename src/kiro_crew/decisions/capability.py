@@ -76,8 +76,9 @@ DECISIONS_LOCAL_SCOPE = "capabilities.decisions_local"
 #: entry per decision model the picker offers, asked as ``providers:<id>``. The ids
 #: are the picker's own and are stable policy ids (a policy names them, so a rename
 #: would turn an allow or deny into a no-op): :data:`PROVIDER_HOSTED` for the hosted
-#: provider, each local preset id (``local_models.LOCAL_MODELS``) and
-#: :data:`PROVIDER_SAGEMAKER`. A ceiling that does not name the list permits every one,
+#: provider, each local preset id (``local_models.LOCAL_MODELS``),
+#: :data:`PROVIDER_SAGEMAKER` and the id of each entry an edition registered
+#: (``kiro_crew.decision_models``). A ceiling that does not name the list permits every one,
 #: so the standalone default is unchanged. "No model" (:data:`PROVIDER_NONE`) is never
 #: asked: it sends and runs nothing, so it is the way out under any ceiling. An
 #: endpoint the owner wrote by hand has no id and is never asked either; an LTS
@@ -147,9 +148,16 @@ def provider_id(endpoint: object, model: object) -> str | None:
     server on it (``gate._consented_for``), so the entry it answers to is the model
     that answers. Every check is an exact comparison; nothing here parses a host.
     """
+    from kiro_crew import decision_models
     from kiro_crew.decisions import local_models
     from kiro_crew.decisions.impl_sagemaker import is_sagemaker_endpoint
 
+    # An edition's registered entry answers to its own id. An ``edition://`` address
+    # that names no registered entry falls through and reads as hand-written; the
+    # gate never sends to it (``decision_models.blocks``).
+    entry = decision_models.for_endpoint(endpoint)
+    if entry is not None:
+        return entry.id
     if is_sagemaker_endpoint(endpoint):
         return PROVIDER_SAGEMAKER
     named = local_models.active_id(endpoint, model)
@@ -177,13 +185,32 @@ def edition_refuses(provider: str | None) -> bool:
 
 
 def provider_ids() -> tuple[str, ...]:
-    """Every allow-list id a decision model can have, in the picker's order."""
+    """Every allow-list id a decision model can have: the built-in models in the
+    picker's order, then each entry an edition registered."""
+    from kiro_crew import decision_models
     from kiro_crew.decisions import local_models
 
     return (
         PROVIDER_HOSTED,
         *(m.id for m in local_models.LOCAL_MODELS),
         PROVIDER_SAGEMAKER,
+        *(entry.id for entry in decision_models.registered()),
+    )
+
+
+def reserved_provider_ids() -> tuple[str, ...]:
+    """Every id an edition's registered entry may not take: the built-in models'
+    allow-list ids and the words the provider read answers for no model, a
+    hand-written address and Clef."""
+    from kiro_crew.decisions import local_models
+
+    return (
+        PROVIDER_HOSTED,
+        *(m.id for m in local_models.LOCAL_MODELS),
+        PROVIDER_SAGEMAKER,
+        PROVIDER_NONE,
+        PROVIDER_CLEF,
+        _UNGOVERNED,
     )
 
 
@@ -308,6 +335,15 @@ def is_decisions_denied(
     return any(denied)
 
 
+def row_offered(surface_key: str = DASHBOARD_SURFACE_KEY) -> bool:
+    """Whether the :data:`DECISIONS_SCOPE` row itself permits, asked without an SEL row.
+
+    An offer, like :func:`permitted_providers`: for a settings read that decides
+    what to ask or draw before any request acts on an answer. Fail-closed. Blocking.
+    """
+    return not _row_denied(surface_key, DECISIONS_SCOPE, audit=False)
+
+
 def permitted_providers(surface_key: str = DASHBOARD_SURFACE_KEY) -> dict[str, bool]:
     """``{provider id: whether the list allows it}`` for every id :func:`provider_ids` names.
 
@@ -332,6 +368,72 @@ def permitted_providers(surface_key: str = DASHBOARD_SURFACE_KEY) -> dict[str, b
         logger.debug("decisions governance answer moved mid-read; offering no model")
         return dict.fromkeys(ids, False)
     return answers
+
+
+#: A session key ``sel._infer_source`` files under each surface a turn can send from,
+#: so a display read can ask the ceiling as a turn on that surface would.
+SURFACE_KEYS: dict[str, str] = {
+    "cli": "cli_chat",
+    "cron": "cron:",
+    "subagent": "subagent:",
+    "taskrunner": "taskrunner",
+    "background": "_bg",
+    "heartbeat": "_hb",
+    **{
+        ns: f"{ns}:"
+        for ns in (
+            "discord",
+            "telegram",
+            "wecom",
+            "weixin",
+            "whatsapp",
+            "feishu",
+            "webex",
+            "teams",
+            "imessage",
+            "slack",
+        )
+    },
+}
+
+
+def still_sending(*, local: bool, provider: str | None, model: str, endpoint: str) -> dict | None:
+    """Which other surfaces still send when the dashboard surface refuses this model.
+
+    ``None`` when the dashboard surface sends (or the answer moved mid-read), else
+    ``{"surfaces": [bound surface ids that send], "unbound": <a surface with no
+    profile of its own sends>}``. Each surface is asked the send path's rows, list
+    entry and targets (``gate._consented_for`` and ``gate._targets_denied``, minus
+    ``points``) with ``audit=False``: a display read, not a request. The caller has
+    already held consent and the local-preset attestation. Blocking.
+    """
+    from kiro_crew.platform.governance_profiles import bound_surfaces
+
+    def sends(key: str) -> bool:
+        rows = [(DECISIONS_SCOPE, "")]
+        if local:
+            rows.append((DECISIONS_LOCAL_SCOPE, ""))
+        if provider not in (None, PROVIDER_NONE):
+            rows.append((DECISIONS_SCOPE, f"{PROVIDERS_LIST}:{provider}"))
+        return not any(_row_denied(key, s, i, audit=False) for s, i in rows) and not (
+            targets_denied(key, point=None, model=model, endpoint=endpoint, audit=False)
+        )
+
+    _prime_profiles()
+    before = _answer_generation()
+    if sends(DASHBOARD_SURFACE_KEY):
+        return None
+    bound = set(bound_surfaces())
+    surfaces = sorted(s for s in bound if s in SURFACE_KEYS and sends(SURFACE_KEYS[s]))
+    free = [
+        k
+        for s, k in SURFACE_KEYS.items()
+        if s not in bound and s not in ("background", "heartbeat")
+    ]
+    unbound = bool(free) and sends(free[0])
+    if before is None or _answer_generation() != before:
+        return None
+    return {"surfaces": surfaces, "unbound": unbound}
 
 
 def denied_sides(surface_key: str = DASHBOARD_SURFACE_KEY) -> tuple[bool, bool]:

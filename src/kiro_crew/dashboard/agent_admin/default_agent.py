@@ -239,7 +239,7 @@ async def api_default_agent(request: web.Request) -> web.Response:
     overridden = await asyncio.to_thread(_overlay_kiro_agent) is not None
     # Two defaults, two fields. `default_template` is what an agent-less session,
     # cron or slot RUNS, so the surfaces that label one (the Schedule page's
-    # agent column, the Worlds agent rail) read it here rather than the alias.
+    # agent column) read it here rather than the alias.
     response: dict[str, object] = {
         "default_agent": cfg.default_agent,
         "default_template": default_template(cfg),

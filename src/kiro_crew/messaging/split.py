@@ -1,10 +1,6 @@
 """Fence-safe markdown splitting, shared by every messaging channel.
 
-Six splitters grew independently — Telegram carries a
-``_split_text``/``_split_markdown`` pair, ``messaging/renderer.py`` chunks blind
-fixed-width, and Slack, Webex and Weixin have their own — so a fix landed in one
-never reached the others. This module is the single engine they converge on, and
-Discord is the first channel on it.
+One engine, so a fix made here reaches every channel that splits through it.
 
 Three properties make it safe for the shared path:
 
@@ -54,6 +50,13 @@ path is what made this ladder bypassable at budgets a fence's scaffolding
 consumes whole, and an exhaustive small-space oracle in the tests pins the
 property rather than the instances.
 
+Outside a fence a hard cut that would end inside a link, ``[label](url)``, moves
+back to its ``[`` when that keeps a quarter of the chunk and the cut there is
+clean: each chunk is posted on its own, so neither half of a torn link would
+read as one. A cut inside a bare url moves back to its first character the same way,
+because every platform links one by itself and the head left behind would be a
+working link to the wrong page.
+
 Byte-capped platforms wrap the character splitter with
 :func:`split_markdown_bytes`, which measures the produced chunks and shrinks the
 character budget until they fit. Still out of scope for callers to wrap: pipe
@@ -88,6 +91,7 @@ __all__ = [
     "bounded_for_delivery",
     "iter_fence_spans",
     "close_open_fence",
+    "rewrite_outside_fences",
     "iter_fence_lines",
     "rebalance_fenced_cuts",
     "fence_line_safe_offset",
@@ -163,6 +167,22 @@ _CLOSE_RE = re.compile(r"^ {0,3}((?:`{3,})|(?:~{3,}))[ \t]*$")
 # opening with any other character can never be one — the test a hard cut applies
 # to the remainder it defers.
 _DELIM_LEAD = frozenset(" `~")
+
+# A line starting like this may open a fence, and the rest of it is an info string.
+_OPENER_LEAD = re.compile(r" {0,3}(?:`{3}|~{3})")
+
+# A link cut short: ``[label``, ``[label](`` or ``[label](url``, the url holding any
+# parenthesis pair it has closed. A label with a bracket of its own is not read.
+_OPEN_LINK = re.compile(r"\[[^\[\]]*(?:\]\((?:[^()]|\([^()]*\))*(?:\([^()]*)?)?\Z")
+
+# The start of a bare url a platform links by itself: a scheme or ``www.`` that does not
+# continue a word.
+_BARE_URL_START = re.compile(r"(?<![A-Za-z0-9])(?:https?://|www\.)", re.IGNORECASE)
+_BARE_URL_SCHEMES = ("https://", "http://", "www.")
+_BARE_URL_SCHEME_MAX = max(map(len, _BARE_URL_SCHEMES))
+# Characters a url carries inside itself, so a scheme after one (``https://www.``,
+# ``?to=https://``) belongs to the url already open rather than starting one.
+_URL_INNER_CHARS = frozenset("/=?&.:#%@+~-_!$*")
 
 
 # Characters a GFM separator row may contain (``| --- |``, ``|:--|--:|``).
@@ -857,6 +877,9 @@ def split_markdown_safe_with_tier(
         # only ``frag[: take + 1]``, which is already complete whenever a cut is
         # on the table, so neither answer moves as a still-arriving line grows.
         width = 0 if fits else _safe_cut(fence, frag, take)
+        if width and not _OPENER_LEAD.match(line):
+            # A cut inside a link moves back to its ``[``.
+            width = _before_an_open_link(fence, frag, width, max(1, cap // 4 - used))
         clean = width if width and frag[width] not in _DELIM_LEAD else 0
         if buf and (fence is not None or used >= cap // 4 or fits or not clean):
             # Seal at a boundary. This empties the buffer, so the next iteration
@@ -1111,6 +1134,32 @@ def iter_fence_spans(text: str) -> Iterator[tuple[int, int]]:
         yield open_at, len(text)
 
 
+def rewrite_outside_fences(text: str, rewrite: Callable[[str], str]) -> str:
+    """*text* with *rewrite* applied to each stretch that lies outside a fenced block.
+
+    A fence's content is returned byte for byte, delimiter lines included, so a
+    whitespace rewrite (a cap on blank lines, say) never reaches code, where a
+    blank line separates two functions. The stretches are cut where
+    :func:`iter_fence_spans` puts the fences.
+
+    A fence's span ends after its closer's own line terminator, but that
+    terminator also begins whatever blank run follows the block. The span is
+    therefore shortened by that one newline, so *rewrite* reads the run as one
+    piece, the way it reads a run anywhere else in the text. A run that touches a
+    fence from outside is rewritten exactly as it is in text with no fence.
+    """
+    parts: list[str] = []
+    pos = 0
+    for start, end in iter_fence_spans(text):
+        if text.endswith("\n", start, end):
+            end -= 1
+        parts.append(rewrite(text[pos:start]))
+        parts.append(text[start:end])
+        pos = end
+    parts.append(rewrite(text[pos:]))
+    return "".join(parts)
+
+
 def close_open_fence(text: str) -> str:
     """*text*, with a closer line appended when it ends inside a fenced block.
 
@@ -1287,6 +1336,93 @@ def _safe_cut(fence: _Fence | None, frag: str, room: int) -> int:
         if frag[width] not in _DELIM_LEAD and not joins_previous(frag, width):
             return width
     return widest
+
+
+def _before_an_open_link(fence: _Fence | None, frag: str, width: int, floor: int) -> int:
+    """*width*, or the ``[`` of the link a cut there would tear, when moving back is clean.
+
+    Each chunk is posted on its own, so a cut inside ``[label](url)`` ends one post with a
+    dead ``[label](https://exa`` and opens the next with the url's tail. The cut stays at
+    *width* inside a fence, after a backslash or ``!``, inside a code span, when fewer than
+    *floor* characters would remain, and where :func:`_safe_cut` calls a cut unclean, so a
+    link near the start of a chunk, or longer than one, is still cut at the budget. Only
+    ``frag[:width + 1]`` is read: no look-ahead, so the cut stays prefix-stable.
+    """
+    start = frag.rfind("[", 0, width)
+    if fence is not None or start < floor or frag[start - 1] in "\\!":
+        return _before_a_bare_url(fence, frag, width, floor)
+    end = width + 1 if frag[width] == "(" else width
+    if (
+        frag.count("`", 0, start) % 2
+        or not _OPEN_LINK.match(frag, start, end)
+        or _advance(fence, frag[:start]) is not fence
+        or joins_previous(frag, start)
+    ):
+        return _before_a_bare_url(fence, frag, width, floor)
+    return start
+
+
+def _before_a_bare_url(fence: _Fence | None, frag: str, width: int, floor: int) -> int:
+    """*width*, or the start of the bare url a cut there would tear, when moving back is clean.
+
+    A platform links a bare ``https://...`` by itself, so a cut inside one ends the post with a
+    WORKING link to the wrong page -- the url's head -- and opens the next post with its tail
+    as text. A cut inside the scheme itself (``htt|ps://``) moves back too, judged by the
+    character after the cut, and an angle autolink keeps its ``<``. The guards are the
+    Markdown link's: no move inside a fence, inside a code span, for the url of a Markdown
+    link (``](`` before it, which that rule owns), when fewer than *floor* characters would
+    remain, or where the cut there is not clean. Only ``frag[:width + 1]`` is read, so the
+    cut stays prefix-stable.
+    """
+    if fence is not None or frag[width].isspace():
+        return width
+    lo = width
+    while lo > 0 and not frag[lo - 1].isspace():
+        lo -= 1
+    # The LAST url start before the cut is the one the cut is inside: a whole scheme
+    # before the cut, or one the cut splits, read up to the character after the cut.
+    start = -1
+    for m in _BARE_URL_START.finditer(frag, lo, width):
+        if _opens_a_url(frag, m.start(), lo, start >= 0):
+            start = m.start()
+    for p in range(max(lo, width - _BARE_URL_SCHEME_MAX + 1), width):
+        head = frag[p : width + 1].lower()
+        if _opens_a_url(frag, p, lo, 0 <= start < p) and any(
+            s.startswith(head) for s in _BARE_URL_SCHEMES
+        ):
+            start = max(start, p)
+            break
+    # A url ends at whitespace or at a character no url carries unescaped (CJK prose,
+    # fullwidth punctuation), so a cut past that point is not inside it.
+    # shortcut: a url with a raw non-ASCII path (``/wiki/中文``) is still cut at the
+    # budget there; read a url's extent by the platform's own autolink rule if one is
+    # ever needed.
+    if start < 0 or not frag[start:width].isascii():
+        return width
+    if start > lo and frag[start - 1] == "<":
+        start -= 1
+    if (
+        start < floor
+        or frag.endswith("](", 0, start)
+        or frag.count("`", 0, start) % 2
+        or _advance(fence, frag[:start]) is not fence
+        or joins_previous(frag, start)
+    ):
+        return width
+    return start
+
+
+def _opens_a_url(frag: str, at: int, lo: int, inside: bool) -> bool:
+    """Whether a scheme at *at* starts a url: at the word's start or after a character
+    that is not an ASCII letter or digit (``**https://``, ``Log:https://``). *inside*
+    says a url already started earlier in the word; a scheme then starts a new one only
+    after a character that url would not carry (``(``, ``,``), never after ``/`` or ``=``."""
+    if at == lo:
+        return True
+    before = frag[at - 1]
+    if before.isascii() and before.isalnum():
+        return False
+    return not (inside and before in _URL_INNER_CHARS)
 
 
 def _seal_cost(fence: _Fence | None) -> int:

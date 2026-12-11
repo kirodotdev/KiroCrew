@@ -92,9 +92,9 @@ async def test_the_relay_spawn_records_the_notice_for_its_release(
     assert bool(harness.agent_prompt_notice) is warns
 
 
-def _bundle(monkeypatch, tmp_path):
+def _bundle(monkeypatch, tmp_path, version="0.66.33"):
     bundle = SimpleNamespace(
-        version="0.66.33", node_version="22", node_bin=tmp_path / "node", acp_server=tmp_path / "s"
+        version=version, node_version="22", node_bin=tmp_path / "node", acp_server=tmp_path / "s"
     )
     monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(kas_bundle_install, "installed_bundle", lambda: bundle)
@@ -113,16 +113,33 @@ async def test_a_bundle_respawn_clears_what_a_relay_spawn_recorded(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_only_a_relay_at_the_floor_is_taken_to_apply_the_prompt(monkeypatch, tmp_path):
-    """No capture shows the bundled engine applying a custom agent's prompt, so a
-    respawn onto it does not keep what a relay release at the floor established."""
+async def test_a_respawn_onto_an_old_engine_drops_what_the_relay_established(monkeypatch, tmp_path):
+    """Crew's own engine is judged by its own release, so a respawn onto one below
+    the engine floor does not keep what a relay release at the floor established."""
     harness = kas_harness.KasHarness()
     _relay(monkeypatch, tmp_path, NEW)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert harness.agent_prompt_applied
+    assert harness.session_head_sent
     _bundle(monkeypatch, tmp_path)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert not harness.agent_prompt_applied
+    assert not harness.session_head_sent
+
+
+@pytest.mark.asyncio
+async def test_crews_own_engine_at_the_pin_applies_the_prompt_and_takes_no_head(
+    monkeypatch, tmp_path
+):
+    """The pinned engine is past the release that applies a custom agent's prompt;
+    the session head stays on the relay, the route it was measured on."""
+    from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
+
+    harness = kas_harness.KasHarness()
+    _bundle(monkeypatch, tmp_path, version=KAS_PIN_VERSION)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert harness.agent_prompt_applied
+    assert not harness.session_head_sent
 
 
 @pytest.mark.parametrize(("agents", "warns"), [(AGENTS, True), ([], False), (None, False)])

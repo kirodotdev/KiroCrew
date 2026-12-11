@@ -44,7 +44,7 @@ from kiro_crew.providers.base import (
     EVENT_TOOL_RESULT,
     LLMEvent,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +70,7 @@ def _init_repo(root: Path) -> Path:
         check=True,
         capture_output=True,
         env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return root
 
@@ -280,7 +281,7 @@ class TestResolveRepoRoots:
         at_limit = "/" + "a" * (touches.MAX_REPO_PATH_CHARS - 1)
         oversized = at_limit + "b"
         monkeypatch.setattr(touches, "find_git_root", lambda path: path)
-        monkeypatch.setattr(touches, "is_sensitive_path", lambda path: False)
+        monkeypatch.setattr(touches, "is_sensitive_canonical_path", lambda path: False)
         realpath = touches.os.path.realpath
         first = str(tmp_path / "first")
         second = str(tmp_path / "second")
@@ -450,7 +451,7 @@ class TestResolveRepoRoots:
 
     def test_sensitive_root_is_dropped(self, tmp_path, monkeypatch):
         repo = _init_repo(tmp_path / "repo")
-        monkeypatch.setattr(touches, "is_sensitive_path", lambda p: p == _real(repo))
+        monkeypatch.setattr(touches, "is_sensitive_canonical_path", lambda p: p == _real(repo))
         assert touches.resolve_repo_roots([str(repo / "x")]) == []
 
     def test_distinct_roots_take_their_latest_position(self, tmp_path):
@@ -1249,7 +1250,7 @@ class TestStatusAdmitsTouchedRoots:
         (repo / "new.txt").write_text("x\n")
         state = _State(s=_Slot(project=str(tmp_path), repos=[_real(repo)]))
         async with TestClient(TestServer(_app(state))) as client:
-            resp = await client.get(f"/api/project/git/status?path={_real(repo)}")
+            resp = await client.get("/api/project/git/status", params={"path": _real(repo)})
             assert resp.status == 200
             body = await resp.json()
         assert body["repo"] is True
@@ -1274,16 +1275,22 @@ class TestStatusAdmitsTouchedRoots:
         )
         async with TestClient(TestServer(_app(_State(s=slot)))) as client:
             for route in ("status", "log"):
-                resp = await client.get(f"/api/project/git/{route}?path={_real(forged_repo)}")
+                resp = await client.get(
+                    f"/api/project/git/{route}", params={"path": _real(forged_repo)}
+                )
                 assert resp.status == 403
             body = await (await client.get("/api/project/git/repos?slot=s")).json()
             assert body["repos"] == [{"path": _real(agent_repo), "source": "agent"}]
             assert slot._git_repos == [_real(agent_repo)]
             for route in ("status", "log"):
-                resp = await client.get(f"/api/project/git/{route}?path={_real(forged_repo)}")
+                resp = await client.get(
+                    f"/api/project/git/{route}", params={"path": _real(forged_repo)}
+                )
                 assert resp.status == 403
                 assert (await resp.json())["code"] == "unknown_project_dir"
-                resp = await client.get(f"/api/project/git/{route}?path={_real(agent_repo)}")
+                resp = await client.get(
+                    f"/api/project/git/{route}", params={"path": _real(agent_repo)}
+                )
                 assert resp.status == 200
                 assert (await resp.json())["repo"] is True
 
@@ -1292,7 +1299,7 @@ class TestStatusAdmitsTouchedRoots:
         repo = _init_repo(tmp_path / "repo")
         state = _State(s=_Slot(project=str(tmp_path)))
         async with TestClient(TestServer(_app(state))) as client:
-            resp = await client.get(f"/api/project/git/status?path={_real(repo)}")
+            resp = await client.get("/api/project/git/status", params={"path": _real(repo)})
             assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -1300,7 +1307,7 @@ class TestStatusAdmitsTouchedRoots:
         repo = _init_repo(tmp_path / "repo")
         state = _State(s=_Slot(app="other-app", repos=[_real(repo)]))
         async with TestClient(TestServer(_app(state, request_app="some-app"))) as client:
-            resp = await client.get(f"/api/project/git/status?path={_real(repo)}")
+            resp = await client.get("/api/project/git/status", params={"path": _real(repo)})
             assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -1308,7 +1315,7 @@ class TestStatusAdmitsTouchedRoots:
         repo = _init_repo(tmp_path / "repo")
         state = _State(s=_Slot(app="some-app", repos=[_real(repo)]))
         async with TestClient(TestServer(_app(state, request_app="some-app"))) as client:
-            resp = await client.get(f"/api/project/git/status?path={_real(repo)}")
+            resp = await client.get("/api/project/git/status", params={"path": _real(repo)})
             assert resp.status == 200
 
 
@@ -1412,7 +1419,9 @@ class TestExecutedToolTouches:
             body = await (await client.get("/api/project/git/repos?slot=s")).json()
             assert body["repos"] == []
             for route in ("status", "log"):
-                response = await client.get(f"/api/project/git/{route}?path={_real(repo)}")
+                response = await client.get(
+                    f"/api/project/git/{route}", params={"path": _real(repo)}
+                )
                 assert response.status == 403
                 assert (await response.json())["code"] == "unknown_project_dir"
 

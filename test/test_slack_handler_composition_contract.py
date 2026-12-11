@@ -208,7 +208,6 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_answer_permission_request": "permission_ladder",
     "_batch_refusal_outcome": "permission_ladder",
     "_bang_agent": "commands",
-    "_bang_allowlist": "commands",
     "_bang_channel": "commands",
     "_bang_dashboard": "commands",
     "_bang_link_to_dashboard": "commands",
@@ -216,6 +215,7 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_bang_stop": "commands",
     "_bang_thread_agent": "commands",
     "_bang_title": "commands",
+    "_bang_trust": "commands",
     "_bang_voice": "commands",
     "_bang_yolo": "commands",
     "_deliver_answer": "delivery",
@@ -249,8 +249,13 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: ``line_start`` on ``_filter_options_brackets`` (whether the text already sent
 #: ends a line, so a marker line is held from its start), and the keyword-only
 #: ``requester`` on ``post_linked_approval`` (the shared user whose message opened
-#: the linked slot's turn may answer its card).
-_BASE_SHAPE_DIGEST = "d6e87e1f52186fff15748ad776850b08a7da656862364e4501cdac468ec4a59a"
+#: the linked slot's turn may answer its card), and the keyword-only
+#: ``thread_trust`` on ``post_linked_approval`` and ``_build_approval_blocks`` (a
+#: Conductor thread's conductor's card reads "Trust this thread"), ``bot`` on
+#: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot), and the
+#: keyword-only ``reason_sent`` on ``_steer_host_deny`` (its notice says the tool
+#: result carries Crew's own reason when the reject that follows sends one).
+_BASE_SHAPE_DIGEST = "4393c5adde10aff0324dc2337e5679ebf32a9143bc1677bbe9043a8a5b1c6dde"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in

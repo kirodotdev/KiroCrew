@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import os
 import shutil
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import render
@@ -342,18 +343,9 @@ def _doctor_unreadable_allowed_commands(
         return
     findings: list[tuple[str, str, str, str]] = []
     try:
-        directories = [cli_doctor._agents_dir()]
-        if project_dir and not cli_doctor.is_sensitive_path(str(project_dir)):
-            directories.append(cli_doctor.project_agents_dir(project_dir))
-        for directory in directories:
-            for path in cli_doctor._strict_agent_json_specs(directory):
-                data = cli_doctor._read_agent_spec(path, operation="doctor", source="cli")
-                if not isinstance(data, dict):
-                    continue
-                name = data.get("name")
-                agent = name if isinstance(name, str) and name else path.stem
-                for key, entry, reason in unreadable_allowed_commands(data.get("toolsSettings")):
-                    findings.append((agent, key, entry, reason))
+        for agent, tools_settings in _spec_tools_settings(project_dir):
+            for key, entry, reason in unreadable_allowed_commands(tools_settings):
+                findings.append((agent, key, entry, reason))
     except Exception:  # noqa: BLE001 -- doctor must survive a broken spec tree
         cli_doctor.logger.debug("doctor: allowedCommands scan failed", exc_info=True)
         return
@@ -373,6 +365,77 @@ def _doctor_unreadable_allowed_commands(
         "toolsSettings."
     )
     issues.append("an agent spec has allowedCommands entries Kiro Crew cannot read")
+
+
+def _spec_tools_settings(project_dir: str | None) -> Iterator[tuple[str, Any]]:
+    """Each agent spec's name and ``toolsSettings``: the user-level specs, then the project's.
+
+    The project tree is skipped when it is a sensitive path. A spec the hardened
+    reader refuses is left out: the model-pin audit reports it. Raises on a tree
+    it cannot walk, so each caller decides how its row survives that.
+    """
+    directories = [cli_doctor._agents_dir()]
+    if project_dir and not cli_doctor.is_sensitive_path(str(project_dir)):
+        directories.append(cli_doctor.project_agents_dir(project_dir))
+    for directory in directories:
+        for path in cli_doctor._strict_agent_json_specs(directory):
+            data = cli_doctor._read_agent_spec(path, operation="doctor", source="cli")
+            if not isinstance(data, dict):
+                continue
+            name = data.get("name")
+            yield (name if isinstance(name, str) and name else path.stem), data.get("toolsSettings")
+
+
+def _doctor_codex_unenforced_allowlists(
+    cfg: KiroCrewConfig, project_dir: str | None, issues: list[str]
+) -> None:
+    """Name each agent spec whose shell or write allowlist a Codex session does not apply.
+
+    A spec's shell ``denyByDefault`` and write ``fallbackAction: "deny"`` are
+    enforced by kiro-cli itself, and by Kiro Crew's gate on the backends in
+    ``ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS``. Codex is in neither: no
+    codex-acp mode makes every shell command and edit ask Kiro Crew, so the gate
+    never sees them and neither allowlist restricts anything. A new chat already
+    says so in its session-start notice; scheduled jobs and crewmate workers get
+    no notice, so this row is where an operator learns it. Shown only when a
+    selected role runs Codex (a positive test), and silent once Codex joins that
+    set. Scans the specs ``_doctor_unreadable_allowed_commands`` scans.
+    """
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_CODEX,
+        ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
+    )
+    from kiro_crew.agent_sdk.tools_settings_reach import deny_by_default_allowlists
+
+    if ACP_BACKEND_CODEX in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS:
+        return
+    if not cli_doctor._selected_roles_run_codex(cfg):
+        return
+    findings: list[tuple[str, str]] = []
+    try:
+        for agent, tools_settings in _spec_tools_settings(project_dir):
+            allowlists = deny_by_default_allowlists(tools_settings)
+            if allowlists:
+                findings.append((agent, " and ".join(allowlists)))
+    except Exception:  # noqa: BLE001 -- doctor must survive a broken spec tree
+        cli_doctor.logger.debug("doctor: codex allowlist scan failed", exc_info=True)
+        return
+    if not findings:
+        return
+    # The agent name comes from a spec's own text, so it is shown through _safe_display.
+    for agent, lists in findings:
+        print(
+            f"  allowlists:  ⚠  {render._safe_display(agent)} sets a {lists} allowlist "
+            "that Codex sessions do not apply"
+        )
+    render._print_wrapped(
+        "On the Codex backend neither Codex nor Kiro Crew applies an agent spec's "
+        "toolsSettings shell or write allowlist: Codex's own mode and Kiro Crew's "
+        "approval settings decide what runs, and nothing refuses a command or write "
+        "because the allowlist leaves it out. Run an agent that relies on one on "
+        "kiro-cli, KAS, claude or opencode."
+    )
+    issues.append("an agent spec sets an allowlist that Codex sessions do not apply")
 
 
 def _doctor_claude_backend(issues: list[str], *, required: bool) -> None:
@@ -559,14 +622,12 @@ def _backend_policy_label(backend: str) -> str:
 def _doctor_agent_auth() -> None:
     """One sign-in row per selectable harness, projected from its declaration.
 
-    Replaces four per-provider answers that could disagree: an inline
-    ``kiro-cli whoami`` row, a Claude report with no auth line at all, no codex
-    row whatsoever, and a KAS block asserting in prose whose token it used. Each
-    was a separate edit, so a harness that became selectable without one was
-    simply silent here -- which is how a signed-out harness could read as ready.
-    Now the row comes from ``agent_sdk.host_auth``, the same declaration the
+    Every row comes from ``agent_sdk.host_auth``, the same declaration the
     credential floor and ``GET /api/acp-backends`` read, so doctor cannot say
-    something the panel contradicts.
+    something the panel contradicts. The loop covers every selectable harness and
+    reads each one's remedy, signed-out message and store label from its
+    declaration, so a harness that becomes selectable gets a row with no edit
+    here, and a signed-out one cannot read as ready by being left out.
 
     Iterates ``acp_backends.selectable_backend_values()`` -- the sorted form of
     ``selectable_backends()``, which is already this module's neighbourhood via
@@ -600,8 +661,16 @@ def _doctor_agent_auth() -> None:
         signs_in_separately,
     )
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HOST_AUTH_CALLBACK
-    from kiro_crew.agent_sdk.host_auth import for_terminal, sign_in_remedy, signed_out_message
+    from kiro_crew.agent_sdk.host_auth import (
+        for_terminal,
+        pod_kas_login_command,
+        sign_in_remedy,
+        signed_out_message,
+    )
     from kiro_crew.kiro_cli_bundle import spawn_login_command
+
+    # A pod's sign-in command, kept on one line by the wrapping printer below.
+    pod_login = (pod_kas_login_command(os.environ),)
 
     # Read through the facade, as every family does: a second binding here would
     # be one a patch of ``cli_doctor.ACP_BACKEND_KAS`` does not reach.
@@ -629,6 +698,7 @@ def _doctor_agent_auth() -> None:
     vault_owns = False
     vault_detail: str | None = None
     vault_probed = False
+    key_signs_in = False
 
     for backend in backends:
         try:
@@ -668,15 +738,18 @@ def _doctor_agent_auth() -> None:
                     # degrades to the kiro-cli branch below rather than losing the
                     # row.
                     from kiro_crew.auth.bridge import (
+                        api_key_sign_in_applies,
                         describe_vault_identity,
                         vault_holds_identity,
                     )
 
                     vault_owns = vault_holds_identity()
                     vault_detail = describe_vault_identity()
+                    key_signs_in = api_key_sign_in_applies(os.environ)
                 except Exception:
                     vault_owns = False
                     vault_detail = None
+                    key_signs_in = False
             if vault_owns:
                 # Ownership and health are separate facts: the vault still owns the
                 # next spawn when the issuer has REJECTED its refresh token, because
@@ -695,7 +768,7 @@ def _doctor_agent_auth() -> None:
                 if backend == kas_backend and kas_bundle_route:
                     # No second store to mention: the bundle has no kiro-cli owner.
                     continue
-                if host_probed and host_signed_in is True:
+                if host_signed_in is True:
                     # Both stores hold a sign-in, and they can be DIFFERENT
                     # accounts (the usage reader's identity checks exist for
                     # exactly that). Reported, not adjudicated: the relay uses the
@@ -706,12 +779,18 @@ def _doctor_agent_auth() -> None:
                         "(the kiro-cli row reports it); the relay uses the vault."
                     )
                 continue
+            if backend == kas_backend and kas_bundle_route and key_signs_in:
+                # agent.kas_api_key_sign_in: the engine signs in with the key itself.
+                print(f"  {label.ljust(13)}✅ KIRO_API_KEY (agent.kas_api_key_sign_in)")
+                continue
             if backend == kas_backend and kas_bundle_route:
                 # Nothing usable in the vault and no fallback owner: the engine's
                 # first prompt will fail with its own "not signed in". The remedy
                 # names Crew's sign-in alone, never ``kiro-cli login``.
                 print(f"  {label.ljust(13)}⏹ Kiro Crew vault; not signed in")
-                render._print_wrapped(kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY)
+                render._print_wrapped(
+                    for_terminal(kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY), keep=pod_login
+                )
                 if vault_detail:
                     render._print_wrapped(f"crew vault: {vault_detail}")
                 continue
@@ -735,7 +814,7 @@ def _doctor_agent_auth() -> None:
                 state = "could not check" if host_signed_in is None else "not signed in"
                 glyph = "⚠  " if host_signed_in is None else "⏹ "
                 print(f"  {label.ljust(13)}{glyph}{source}; {state} (KAS through kiro-cli's relay)")
-                render._print_wrapped(for_terminal(remedy))
+                render._print_wrapped(for_terminal(remedy), keep=pod_login)
             if vault_detail:
                 render._print_wrapped(f"crew vault: {vault_detail}")
             continue

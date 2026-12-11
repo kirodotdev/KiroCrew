@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { selectPersonSlots } from '../store/dashboardSlice'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -95,12 +95,20 @@ export default function SessionsPage() {
   }, [tags, visible])
   const tagById = useMemo(() => new Map(tags.map(t => [t.id, t])), [tags])
 
+  // A query is an explicit request for a specific session, so it wins over
+  // the browsing chip: while the box has text the chip pauses (it filters
+  // nothing) rather than intersecting with the search, the same rule the
+  // sidebar's tag filter, status chips and folder filter follow.
+  const searchActive = query.trim() !== ''
+  // `aria-describedby` target for the paused chip's text below.
+  const chipPausedId = useId()
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return visible.filter(s => {
+      if (q) return (s.title ?? s.key).toLowerCase().includes(q)
       if (chip === 'unread' && !unread.has(s.key)) return false
       if (chip.startsWith('tag:') && !(s.tags ?? []).includes(chip.slice(4))) return false
-      if (q && !(s.title ?? s.key).toLowerCase().includes(q)) return false
       return true
     })
   }, [visible, chip, query, unread])
@@ -131,7 +139,7 @@ export default function SessionsPage() {
     setCreating(true)
     setCreateError(null)
     try {
-      const slot = await dispatch(createSlot({ defaultFolder: true, crewModeDefault: true })).unwrap()
+      const slot = await dispatch(createSlot({ defaultFolder: true, crewModeDefault: true, previousProject: true })).unwrap()
       if (slot?.key) navigate(`/chat?sid=${encodeURIComponent(slot.key)}`)
     } catch (err) {
       // errMessage, not `err instanceof Error`: unwrap() throws a serialized
@@ -162,7 +170,18 @@ export default function SessionsPage() {
       active
         ? 'bg-accent-subtle border-accent text-accent'
         : 'border-border-strong text-muted hover:border-[var(--border-hover)]'
-    }`
+    }${active && chip !== 'all' && searchActive ? ' border-dashed opacity-70' : ''}`
+  // The one active narrowing chip while a search is typed wears the sidebar's
+  // paused look (dashed border, dimmed: the look the sidebar's FilterChip gives
+  // a filter that is set but not narrowing), with the paused text as tooltip
+  // and description. `all` is not a narrowing and never pauses.
+  const chipPaused = (active: boolean) => active && chip !== 'all' && searchActive
+  const pausedText = i18nT('pages.chatSidebar.filter_paused_while_searching')
+  // The hover text also says that a click clears the chip (it resets to All),
+  // the same composition the sidebar's paused chips use. The description stays
+  // the bare paused text: the click is already the button's own affordance.
+  const pausedTitle = (name: string) =>
+    `${pausedText} · ${i18nT('pages.chatSidebar.clear_named_filter', { filter: name })}`
 
   return (
     <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden" data-testid="sessions-page">
@@ -215,6 +234,8 @@ export default function SessionsPage() {
           type="button"
           className={chipCls(chip === 'unread')}
           {...radioChip(chip === 'unread')}
+          title={chipPaused(chip === 'unread') ? pausedTitle(i18nT('pages.sessionsPage.filter_unread')) : undefined}
+          aria-describedby={chipPaused(chip === 'unread') ? chipPausedId : undefined}
           onClick={() => setChip(chip === 'unread' ? 'all' : 'unread')}
           data-testid="sessions-chip-unread"
         >
@@ -227,12 +248,17 @@ export default function SessionsPage() {
             type="button"
             className={chipCls(chip === `tag:${t.id}`)}
             {...radioChip(chip === `tag:${t.id}`)}
+            title={chipPaused(chip === `tag:${t.id}`) ? pausedTitle(t.name) : undefined}
+            aria-describedby={chipPaused(chip === `tag:${t.id}`) ? chipPausedId : undefined}
             onClick={() => setChip(chip === `tag:${t.id}` ? 'all' : `tag:${t.id}`)}
             data-testid={`sessions-chip-tag-${t.id}`}
           >
             {t.name}
           </button>
         ))}
+        {chip !== 'all' && searchActive && (
+          <span id={chipPausedId} data-testid="filters-paused-caption" className="text-[11px] text-muted">{pausedText}</span>
+        )}
       </RadioChipGroup>
 
       <div className="flex-1 min-h-0 overflow-y-auto pb-8 md:px-6">
@@ -295,7 +321,7 @@ export default function SessionsPage() {
                 {groups[g].map((s, i) => (
                   <button
                     key={s.key}
-                    className={`w-full flex items-center gap-3 px-4 py-2.5 text-left cursor-pointer hover:bg-bg-hover border-border ${
+                    className={`w-full flex items-center gap-3 px-4 py-2.5 text-left cursor-pointer hover:bg-bg-hover border-border focus-visible:outline-offset-[-2px] focus-visible:rounded-md ${
                       i < groups[g].length - 1 ? 'border-b' : 'border-b md:border-b-0'
                     }`}
                     onClick={() => navigate(`/chat?sid=${encodeURIComponent(s.key)}`)}

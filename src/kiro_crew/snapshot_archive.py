@@ -26,6 +26,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.snapshot_components import (
     COMPONENTS,
@@ -34,8 +35,10 @@ from kiro_crew.snapshot_components import (
     _is_host_local,
     _never_ships,
     _tree_roots_replace_clears,
+    is_named_workspace_tree,
     is_product_tree_database,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
@@ -73,6 +76,7 @@ def _safe_name(value: object, default: str = "unknown", limit: int = 300) -> str
 
 def _rejection_recording_filter(
     rejected: list[str],
+    rejected_named: list[str] | None = None,
 ) -> "Callable[..., tarfile.TarInfo | None]":
     """`_data_filter`, plus a record of every entry it DROPPED for a structural reason.
 
@@ -87,16 +91,30 @@ def _rejection_recording_filter(
     a tree that replace clears: there a hostile entry is dropped and the restore succeeds
     (`test_symlink_filtered_out`). Only inside a cleared tree does a drop delete the
     operator's own tree.
+
+    A drop under a top-level ``workspace-<name>/`` goes to *rejected_named* instead: that
+    tree is replaced only when the manifest declares ``named-workspaces``, which extraction
+    cannot know yet, so the caller decides once it has read the manifest.
     """
     cleared_trees = _tree_roots_replace_clears()
+    cleared_folded = {t.casefold() for t in cleared_trees}
 
     def _f(info: tarfile.TarInfo, dest: str = "") -> tarfile.TarInfo | None:
         kept = _data_filter(info, dest)
         if kept is None and not _never_ships(info.name):
-            # Entries are `<bundle-root>/<tree>/...`; the tree is what decides.
-            parts = PurePosixPath(info.name).parts
-            if len(parts) > 1 and parts[1] in cleared_trees:
+            # Entries are `<bundle-root>/<tree>/...`; the tree is what decides. Split the
+            # way extraction will write it: Windows honours `\` as a separator too, so a
+            # `<root>/workspace\x` member lands in `workspace/` there and must count.
+            # Its names compare without case there, as the filesystem does.
+            windows = platform_compat.IS_WINDOWS
+            parts = (PureWindowsPath if windows else PurePosixPath)(info.name).parts
+            tree = parts[1] if len(parts) > 1 else ""
+            if windows:
+                tree = tree.casefold()
+            if tree and tree in (cleared_folded if windows else cleared_trees):
                 rejected.append(_safe_name(info.name))
+            elif rejected_named is not None and tree and is_named_workspace_tree(tree):
+                rejected_named.append(_safe_name(info.name))
         return kept
 
     return _f
@@ -384,7 +402,7 @@ def _copy_database_consistently(
                 ),
             )
         return DB_UNSAFE_SOURCE
-    ro_uri = f"{src.absolute().as_uri()}?mode=ro"
+    ro_uri = read_only_uri(src)
     immutable_for: Exception | None = None
     try:
         try:
@@ -762,7 +780,7 @@ def _staging_is_pinned(*, allow_unpinned: bool, what: str) -> bool:
 
     This is the whole "refuse rather than fall back" rule, in one place. The reason it
     is a refusal and not a warning: a by-name walk is not a slightly weaker version of
-    a pinned walk, it is the mechanism whose failure closed two pull requests. An
+    a pinned walk, because an ancestor swapped mid-walk can redirect every deeper open. An
     operator who needs a snapshot on a platform without ``dir_fd`` can still have one,
     but they say so on the command line and the archive records that they did, so the
     weaker mode is never something the tool chose on their behalf.
@@ -803,7 +821,9 @@ def _staging_ignore(tree: str, root: Path) -> Callable[[str, list[str]], set[str
         rel = os.path.relpath(directory, root_str)
         below = () if rel == os.curdir else Path(rel).parts
         for name in contents:
-            if _is_host_local((*tree_parts, *below, name)):
+            parts = (*tree_parts, *below, name)
+            # Derived layouts must not reach SQLite backup: a hot journal needs a write.
+            if _is_host_local(parts) or is_graph_layout_file(parts):
                 skipped.add(name)
         return skipped
 
@@ -998,30 +1018,84 @@ def _bound_gib(max_bytes: int) -> str:
     return f"{gib:.0f}" if gib >= 1 else f"{gib:.3g}"
 
 
+def _most(tally: dict[str, int]) -> str:
+    """The three biggest entries of *tally*, largest first, as text."""
+    top = sorted(tally.items(), key=lambda kv: kv[1], reverse=True)[:3]
+    return ", ".join(f"{_safe_name(name)} ({n:,})" for name, n in top)
+
+
+def _rebuildable_root(parts: tuple[str, ...], rebuildable_dirs: frozenset[str]) -> str | None:
+    """The rebuildable folder the directory *parts* sits in, or None.
+
+    A rebuildable folder is one named in `REBUILDABLE_DIRS` inside a workspace tree
+    (``workspace/`` or ``workspace-<name>/``), where code checkouts live; elsewhere those
+    names are the person's own data.
+    """
+    if not parts or not (parts[0] == "workspace" or is_named_workspace_tree(parts[0])):
+        return None
+    for i, part in enumerate(parts[1:], start=1):
+        if part in rebuildable_dirs:
+            return PurePosixPath(*parts[: i + 1]).as_posix()
+    return None
+
+
+def _entries_refusal(
+    max_count: int, count: int, by_folder: dict[str, int], rebuildable: dict[str, int]
+) -> _ArchiveTooLarge:
+    """The entry-bound refusal, naming the biggest folders and any that tools rebuild."""
+    message = (
+        f"This snapshot declares more than {max_count:,} entries, which `kirocrew restore` "
+        f"refuses ({count:,} entries; most in {_most(by_folder)})"
+    )
+    if rebuildable:
+        message += (
+            f". Folders that tools rebuild hold {sum(rebuildable.values()):,} of them, most "
+            f"in {_most(rebuildable)}; deleting them is safe, a package install puts them back"
+        )
+    return _ArchiveTooLarge(message, kind="entries")
+
+
 def _refuse_oversized_tree(stage: Path, *, max_bytes: int | None = None) -> None:
     """Refuse a staged bundle the archive bound would refuse, BEFORE it is archived.
 
     The writer's half of :func:`_refuse_oversized_archive`: it counts the same entries
     and regular-file bytes, so what passes here restores at the same bound, and a refusal
-    costs no compression pass. Links count as entries and are never followed. The message
-    names the largest top-level entry, the cheapest one to drop with ``--components``.
+    costs no compression pass. Links count as entries and are never followed. The byte
+    message names the largest top-level entry, the cheapest one to drop with
+    ``--components``. The entry message names the biggest folders two levels deep, as
+    the import's size refusal does, and the rebuildable ones among them, so the walk keeps
+    counting past the entry bound (without stat'ing files) to name them.
     """
     facade = _facade()
+    # Imported here: `portability` imports the snapshot facade at module load.
+    from kiro_crew.portability import REBUILDABLE_DIRS
+
     max_count = facade._MAX_ARCHIVE_MEMBERS
     if max_bytes is None:
         max_bytes = facade._MAX_ARCHIVE_BYTES
     total = 0
     count = 1  # the bundle's root directory is a member of its own
     by_top: dict[str, int] = {}
+    by_folder: dict[str, int] = {}
+    rebuildable: dict[str, int] = {}
     for dirpath, dirnames, filenames in os.walk(stage):
-        count += len(dirnames) + len(filenames)
-        if count > max_count:
-            raise _ArchiveTooLarge(
-                f"This snapshot declares more than {max_count:,} entries, which "
-                "`kirocrew restore` refuses",
-                kind="entries",
-            )
         rel_dir = Path(dirpath).relative_to(stage)
+        names = (*dirnames, *filenames)
+        count += len(names)
+        # An entry counts for the folder two levels deep that holds it, else for its top
+        # folder, as `portability_archive._largest_folders` keys them; the root's own
+        # entries count for themselves.
+        if rel_dir.parts:
+            key = PurePosixPath(*rel_dir.parts[:2]).as_posix()
+            by_folder[key] = by_folder.get(key, 0) + len(names)
+        else:
+            for name in names:
+                by_folder[name] = by_folder.get(name, 0) + 1
+        root = _rebuildable_root(rel_dir.parts, REBUILDABLE_DIRS)
+        if root is not None:
+            rebuildable[root] = rebuildable.get(root, 0) + len(names)
+        if count > max_count:
+            continue  # past the entry bound only the tallies matter
         for fn in filenames:
             try:
                 st = os.lstat(os.path.join(dirpath, fn))
@@ -1032,6 +1106,8 @@ def _refuse_oversized_tree(stage: Path, *, max_bytes: int | None = None) -> None
             total += st.st_size
             top = rel_dir.parts[0] + "/" if rel_dir.parts else fn
             by_top[top] = by_top.get(top, 0) + st.st_size
+    if count > max_count:
+        raise _entries_refusal(max_count, count, by_folder, rebuildable)
     if total > max_bytes:
         largest, largest_bytes = max(by_top.items(), key=lambda kv: kv[1])
         raise _ArchiveTooLarge(
@@ -1204,6 +1280,22 @@ def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
     except (OSError, EOFError, tarfile.TarError, zlib.error):
         return False
     return manifest_read
+
+
+def _bundle_carries_data(archive: tarfile.TarFile) -> bool:
+    """Whether the open *archive* holds any regular file besides its root ``MANIFEST.json``.
+
+    A run whose data home holds nothing the selected components carry, as when a
+    scheduled run reads a data home nobody has used, writes a bundle with only its
+    manifest. ``snapshot_main`` asks this of the bundle it just wrote, through the
+    read-back probe that already walked every header, so the ``--keep`` prune never
+    counts such a bundle as a backup.
+    """
+    for member in archive:
+        parts = PurePosixPath(member.name).parts
+        if member.isfile() and len(parts) >= 2 and parts[1:] != ("MANIFEST.json",):
+            return True
+    return False
 
 
 def _bundle_carries_named_stores(snap: Path) -> bool:

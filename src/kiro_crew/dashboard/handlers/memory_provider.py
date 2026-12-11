@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import math
 import secrets
@@ -126,14 +125,18 @@ def _is_owner(request: web.Request) -> bool:
 
 
 async def _caller(request: web.Request, operation: str) -> str:
-    """``"owner"``; raises a 403 for anyone else (an app token, an agent's secret)."""
+    """``"owner"``; raises a refusal for anyone else (an app token, an agent's secret)."""
     if _is_owner(request):
         return "owner"
     _audit(str(request.get("app") or request.get("user") or "unknown"), operation, "denied")
-    raise web.HTTPForbidden(
-        text=json.dumps({"error": "Only the owner may use this route.", "code": "owner_only"}),
-        content_type="application/json",
-    )
+    from kiro_crew.dashboard.handlers._shared import _owner_denial_response
+
+    # The caller is refused above. The shared tail only picks the label: 401
+    # ``stale_session_reauth`` for a session signed before the owner was
+    # configured, 403 ``owner_only`` for everyone else.
+    denied = _owner_denial_response(request, "Only the owner may use this route.")
+    refusal = web.HTTPUnauthorized if denied.status == 401 else web.HTTPForbidden
+    raise refusal(text=denied.text, content_type="application/json")
 
 
 def _store_name(raw: object) -> str:
@@ -210,7 +213,7 @@ async def _prepare_builtin(store: str, provider: MemoryProvider) -> web.Response
     """Open a named store before Crew's own memory reads it, as the lesson routes do."""
     if provider is not builtin.BUILTIN or not store:
         return None
-    from kiro_crew.dashboard.handlers.cron_lessons import _prepare_member_lesson_store
+    from kiro_crew.dashboard.handlers.cron import _prepare_member_lesson_store
 
     return await _prepare_member_lesson_store(store)
 
@@ -629,7 +632,7 @@ async def api_memory_provider_item(request: web.Request) -> web.Response:
             isinstance(expected, bool) or not isinstance(expected, int) or expected < 0
         ):
             return _json_error("expected_revision must be an integer", "invalid_item")
-        if migration.screen_refuses(new):
+        if migration.screen_refuses(new, new_lesson=False):
             return _respond(
                 {"outcome": "refused", "reason": "content_screen", "provider": provider_id}
             )

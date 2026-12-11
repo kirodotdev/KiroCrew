@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import QueueStack, { SubagentDeliveryProgress, isAppMessageQueued, isServerWrittenQueued, isSystemDelivery, isNonInteractiveQueued } from '../components/QueueStack'
 import type { ChatMessage } from '../types'
+import { hydrateQueuedBubbles, normalizeQueueEntries } from '../store/chatSlice'
 import { buildOutgoingTurn } from '../chat-core/composer/outgoingTurn'
 import { quoteBlock } from '../chat-core/composer/messageQuote'
 import type { KnowledgeBlock } from '../pages/chat/useKnowledgeFetch'
@@ -214,6 +215,30 @@ describe('QueueStack pasted entry', () => {
     // The edit is on record under its new wire text, so the store finds the
     // blocks for the edited row and the sent bubble finds them after a reload.
     expect(readStoredPaste(expected.trim())).toMatchObject({ displayTxt: `look at ${T1} now`, pastes: [P1] })
+  })
+
+  it('keeps a fenced chip through a queued edit when typed fences wrap it', () => {
+    const fenced: PasteBlock = { id: 'fenced', seq: 2, lines: 3, content: '```python\na = 1\nb = 2\n```' }
+    const token = formatToken(fenced)
+    const typed = `\`\`\`\n${token}\n\`\`\``
+    const row = pasted({ text: typed, pastes: [fenced] })
+    const onEdit = vi.fn()
+    const view = render(<QueueStack messages={[row]} onCancel={() => {}} onEdit={onEdit} />)
+
+    const input = openEditor()
+    expect(input.value).toBe(typed)
+    const edited = `${typed}\nthanks`
+    fireEvent.change(input, { target: { value: edited } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const wire = buildOutgoingTurn({ text: edited, pastes: [fenced] }, 'send').wire
+    expect(onEdit).toHaveBeenCalledWith('q1', wire, [fenced])
+    expect(readStoredPaste(wire.trim())).toMatchObject({ displayTxt: edited, pastes: [fenced] })
+
+    view.unmount()
+    const editedRow = { ...row, content: wire, meta: { ...row.meta, pastes: [fenced] } } as ChatMessage
+    render(<QueueStack messages={[editedRow]} onCancel={() => {}} onEdit={() => {}} />)
+    expect(openEditor().value).toBe(edited)
   })
 
   it('records the edit only when it commits, never per keystroke, and without the attachment list', () => {
@@ -927,6 +952,17 @@ describe('QueueStack server-written entry (resource wake, MCP-App message)', () 
     expect(screen.queryByLabelText('Edit queued message')).toBeNull()
     expect(screen.getByLabelText('Cancel queued message')).toHaveAttribute('title', 'Cancel queued message')
     expect(screen.getByTestId('queue-card').textContent).toContain('demo')
+  })
+
+  it('a written entry offers no edit, and a cancel only when it is withdrawable', () => {
+    const card = (withdrawable: boolean) => hydrateQueuedBubbles([], normalizeQueueEntries([{ id: 'q1', content: 'held', meta: { written: true, withdrawable } }]))[0]
+    const { rerender } = render(<QueueStack messages={[card(false)]} onCancel={vi.fn()} onEdit={vi.fn()} />)
+    expect(screen.queryByLabelText('Cancel queued message')).toBeNull()
+    rerender(<QueueStack messages={[card(true), queued('next', 'q2')]} onCancel={vi.fn()} onEdit={vi.fn()} onReorder={vi.fn()} onInterrupt={vi.fn()} />)
+    fireEvent.click(document.querySelector('[aria-expanded]')!)
+    const held = screen.getAllByTestId('queue-card')[0]
+    expect([...held.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Send now', 'Cancel queued message'])
+    expect(held.querySelector('[aria-label="Cancel queued message"]')).toHaveAttribute('title', 'Cancel queued message')
   })
 
   it('the person\'s own queued message keeps its pencil and its move-back-to-input cancel', () => {

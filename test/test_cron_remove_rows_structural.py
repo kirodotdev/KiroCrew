@@ -185,5 +185,5 @@ def test_remove_job_rows_filters_rows_and_returns_rollback(tmp_path):
     assert child.session_key == "", "child of the removed cron must drop to ownerless"
     assert bystander.session_key == "dashboard:x", "unrelated owners are untouched"
     assert restore == [
-        (child, f"cron:{parent.id}")
-    ], "rollback list must name each released child with its previous owner"
+        (child, f"cron:{parent.id}", "")
+    ], "rollback list must name each released child with its previous owner and creator"

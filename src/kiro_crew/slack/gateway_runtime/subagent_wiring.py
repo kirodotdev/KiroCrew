@@ -353,13 +353,28 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         )
         return slot
 
-    _approve_subagent = self._interactive_approval("subagent", slot_resolver=_spawn_slot_resolver)
-    # A SECOND instance of the same callback, differing only in the
+    async def _approve_subagent(
+        event: LLMEvent, parent_session_key: str = ""
+    ) -> bool | HostSpawnDecision:
+        # A running child's tool prompt. An answer given with nobody asked comes
+        # back as the host's, so the parent's crew log does not record it as a
+        # person's. Built per request: a tool request's id is counted per
+        # connection, so two children can ask with the same one at once.
+        causes: list[str] = []
+        approve = self._interactive_approval(
+            "subagent",
+            slot_resolver=_spawn_slot_resolver,
+            on_host_decision=lambda _request_id, cause: causes.append(cause),
+        )
+        approved = await approve(event, parent_session_key)
+        return HostSpawnDecision(approved, causes[0]) if causes else approved
+
+    # The spawn gate's instance of the same callback, differing in the
     # unreachable behaviour. It is a separate closure because the one above is
-    # also wired as ``on_tool_approval``: a mid-run tool prompt has no
-    # terminal path that could report the refusal, so raising there would turn
-    # a recoverable park into a lost turn. It also reports the answers it gave
-    # with nobody asked, keyed by the request's unique ``spawn:<id>``.
+    # wired as ``on_tool_approval``: a mid-run tool prompt has no terminal path
+    # that could report the refusal, so raising there would turn a recoverable
+    # park into a lost turn. Its answers given with nobody asked are keyed by
+    # the request's unique ``spawn:<id>``.
     _host_decided: dict[str, str] = {}
     _approve_spawn_gate = self._interactive_approval(
         "subagent",
@@ -461,6 +476,10 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                 "queued": _tab_queued_depth(info.parent_session_key, slot_name, extra),
             }
         if etype == "subagent_injection_failed":
+            # The held wave members ride the event for the ledger below only:
+            # delivery records are not part of the UI frame.
+            held_deliveries = list(extra.get("held_deliveries") or ())
+            extra = {key: value for key, value in extra.items() if key != "held_deliveries"}
             # Show error in UI + queue for LLM context on next turn.
             slot = self.dashboard_state.get_slot(slot_name)
             if slot is not None and getattr(slot, "window_pending", False) is True:
@@ -481,7 +500,10 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                     )
                     slot = None
             if slot:
-                task_preview = redact_and_truncate(info.task or "", 100)
+                # Imported here: this function runs with the gateway's module globals.
+                from kiro_crew.preview_text import clip_preview
+
+                task_preview = clip_preview(redact_and_truncate(info.task or ""), 100)
                 error_text, _ = redact_exfiltration_urls(extra.get("error", "timed out"))
                 error_text, _ = redact_credentials(error_text)
                 # The visible transcript card must state the run's real
@@ -497,7 +519,13 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                     f"Task: {task_preview}\n\n"
                     f"Usage: {usage}\n\n"
                     f"Error: {error_text}\n"
-                    f"Warning: Result delivery failed — {outcome_line}",
+                    f"Warning: Result delivery failed — {outcome_line}"
+                    + (
+                        "\nAlso not delivered, held in the same wave digest: "
+                        + ", ".join(f"`{d.agent_id}`" for d in held_deliveries)
+                        if held_deliveries
+                        else ""
+                    ),
                     "msg msg-a",
                     meta={
                         SUBAGENT_COMPLETION_META_KEY: single_completion_meta(
@@ -518,22 +546,22 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                     slot._pending_subagent_failures.append(failure_msg)
                     # A completed run keeps no delivered tombstone while its
                     # report is undelivered, and the drain that hands this
-                    # notice to the parent writes it, keyed on the text.
+                    # notice to the parent writes it, keyed on the text. So do
+                    # the wave digest members the notice names.
+                    owed = held_deliveries
                     if info.outcome == "completed":
+                        owed.insert(
+                            0,
+                            SubagentDelivery(
+                                info.id,
+                                info.elapsed,
+                                info.credits,
+                                leaked_process=(getattr(info, "_leaked_process", False) is True),
+                            ),
+                        )
+                    if owed:
                         try:
-                            slot.note_pending_subagent_delivery(
-                                failure_msg,
-                                [
-                                    SubagentDelivery(
-                                        info.id,
-                                        info.elapsed,
-                                        info.credits,
-                                        leaked_process=(
-                                            getattr(info, "_leaked_process", False) is True
-                                        ),
-                                    )
-                                ],
-                            )
+                            slot.note_pending_subagent_delivery(failure_msg, owed)
                         except Exception:
                             logger.debug(
                                 "Subagent %s: could not record the notice's delivery",
@@ -545,10 +573,11 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
                     "Injected timeout error for subagent %s into slot %s", info.id, slot_name
                 )
             self.dashboard_state.broadcast_ws(etype, {**base, **extra})
-        elif etype == "subagent_chunk":
-            # Heavy data — only to subscribed clients. At scale (>threshold
-            # active agents) the coalescer absorbs it into the ~1s
-            # subagent_batch_chunks frame instead of a per-event frame.
+        elif etype in ("subagent_chunk", "subagent_thinking"):
+            # Heavy data (the agent's text, or its reasoning) — only to
+            # subscribed clients. At scale (>threshold active agents) the
+            # coalescer absorbs it into the ~1s subagent_batch_chunks frame
+            # instead of a per-event frame.
             if self._subagent_coalescer().handle(etype, {**base, **extra}):
                 return
             self.dashboard_state.broadcast_ws_subagent_subscribers(etype, {**base, **extra})
@@ -587,6 +616,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         msg: str,
         meta: dict | None = None,
         delivery: SubagentDelivery | None = None,
+        visible: bool = True,
     ) -> bool | str:
         """Inject an orphan notification into the parent dashboard slot.
 
@@ -602,6 +632,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         *delivery* is the tombstone the notice owes. It is recorded on the
         slot's ledger under the queued text, for the drain of that text to
         write, and ``ORPHAN_NOTICE_OWED`` tells the manager it was taken.
+        ``visible=False`` queues the notice for the parent agent only: no row.
         """
         # Deliver to whichever tab shows the parent conversation, including a
         # channel-born one; only a parent with no tab wants the owner DM.
@@ -639,7 +670,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
             == agent_id
             for row in slot.messages
         )
-        if not shown:
+        if not shown and visible:
             slot.append(
                 "assistant",
                 safe_msg,

@@ -11,6 +11,7 @@ import json
 
 import pytest
 from app_manager_helpers import app_home_fixture  # noqa: F401 - fixture
+from pin_table_helpers import pin_nothing
 
 from kiro_crew import platform_compat
 from kiro_crew.apps.manager import (
@@ -106,6 +107,7 @@ def _ship_test_builtin(monkeypatch, root, manifest_data):
     shipped_app.mkdir(parents=True)
     (shipped_app / "app.json").write_text(json.dumps(manifest_data), encoding="utf-8")
     monkeypatch.setattr(execution, "_BUILTINS_DIR", shipped)
+    pin_nothing(monkeypatch, root / "pins")
     return shipped_app
 
 

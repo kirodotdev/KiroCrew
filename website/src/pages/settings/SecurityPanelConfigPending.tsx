@@ -113,6 +113,13 @@ const SECURITY_RULES: ReadonlyArray<{
     key: 'hooks.auto_approve_tool_identities',
     hint: c => kept(c) ? i18nT('pages.settings.securityPanel.configPending.hint_auto_approve') : null,
   },
+  // The server launches each of those grants is bound to. Any change can widen:
+  // removing a binding or adding a launch lets the grant approve another server.
+  {
+    file: 'config',
+    key: 'hooks.auto_approve_tool_identity_launches',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_auto_approve'),
+  },
   // The standing approve-every-tool grant, in each spelling the gateway reads. Any
   // change to it (removing a `false` included) can change which tools ask first.
   {
@@ -342,9 +349,12 @@ function ConfigPendingCard({ item }: { item: ConfigPendingLeaf }) {
       ) : run.isError && (
         <ErrorNotice askAgent message={errorText} report={report} />
       )}
+      {/* A neutral button here is filled, with the strong edge: the plain edge
+          vanishes on the tint. */}
       <div className="flex flex-wrap gap-2">
         <Btn
           primary={!asksFirst}
+          className={asksFirst ? 'border-border-strong bg-bg-elevated' : undefined}
           disabled={applyBlockedBy !== undefined || refusedHere || run.isPending}
           aria-describedby={applyBlockedBy}
           aria-label={i18nT('pages.settings.securityPanel.configPending.apply_file', { file })}
@@ -354,6 +364,7 @@ function ConfigPendingCard({ item }: { item: ConfigPendingLeaf }) {
         </Btn>
         {/* Neutral, not danger: putting back the saved version is the safe choice. */}
         <Btn
+          className="border-border-strong bg-bg-elevated"
           disabled={run.isPending}
           aria-label={i18nT('pages.settings.securityPanel.configPending.discard_file', { file })}
           onClick={() => void discard()}

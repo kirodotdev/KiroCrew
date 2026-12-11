@@ -212,8 +212,8 @@ def _resolve_app_backend_url(name: str) -> str | None:
             pass
 
     # 3. Fallback: derive from the MCP server URL (common for self-managed apps)
-    # e.g. crew-companion declares mcpServers."crew-companion".url =
-    # "http://127.0.0.1:7778/mcp" -> the backend is at http://127.0.0.1:7778
+    # e.g. an app that declares mcpServers."<name>".url =
+    # "http://127.0.0.1:7778/mcp" has its backend at http://127.0.0.1:7778
     #
     # Shared with register_builtin_apps(), which uses the SAME function to decide
     # whether to issue the .app_secret this proxy signs with. Keeping one
@@ -367,7 +367,6 @@ async def handle_app_api_proxy(
             status=403,
         )
 
-    # Resolve backend URL
     backend_url = _resolve_app_backend_url(name)
     if not backend_url:
         return web.json_response(

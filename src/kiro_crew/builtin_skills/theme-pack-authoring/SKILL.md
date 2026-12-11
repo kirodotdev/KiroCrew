@@ -179,7 +179,7 @@ Two different filters run, and they disagree by design:
 
 Consequence: a rule can pass install and never render. The browser console
 lists any rules the runtime dropped from the active theme (`[theme]
-overrides.css: dropped …`), and Settings → Display shows the same list under the
+overrides.css: dropped …`), and Settings → Display → Appearance shows the same list under the
 theme selector whenever the active theme has any, with a link to the theming
 contract. That notice is condition-derived: it disappears on its own once you fix
 the pack and re-install, and that vanishing IS the confirmation. If a rule you
@@ -212,7 +212,7 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 
 ## Validate and install
 
-**Install IS the validator.** Install via Settings → Display → Install theme
+**Install IS the validator.** Install via Settings → Display → Appearance → Install Theme
 (local folder path or a `github.com` repo URL). A refusal message names exactly
 what to change; re-install overwrites, which is the update path. Iterate by
 editing the pack source and re-installing — do not hand-edit the installed copy

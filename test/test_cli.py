@@ -5,14 +5,15 @@ Covers the doctor's full report, update failure paths, banner spelling and the
 """
 
 import contextlib
+import importlib
 import os
-import sys
 import urllib.error
 from unittest.mock import MagicMock, patch
 
 import pytest
 from cli_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _doctor_reads_current_tz_data,
+    _doctor_reads_no_installed_service,
     _doctor_reads_the_warm_probe_cache,
     _healthy_agent_file,
     _noop_probe_server,
@@ -307,6 +308,63 @@ class TestDoctor:
         out = capsys.readouterr().out
         assert "ssh -NL" in out
 
+    @pytest.mark.parametrize(
+        ("connection", "ssm", "expected"),
+        [
+            (None, False, None),
+            # Session Manager sets no SSH variable: a placeholder, the machine's own
+            # name and the port-forward document.
+            (
+                None,
+                True,
+                [
+                    "     ssh -NL 9999:localhost:9999 <the host you reach this box on>",
+                    "     (this machine calls itself ip-10-0-0-2)",
+                    "     or Session Manager: AWS-StartPortForwardingSession"
+                    " (localPortNumber=9999, portNumber=9999)",
+                ],
+            ),
+            # A routable server address is the host the laptop reached.
+            (
+                "10.0.0.1 50000 52.10.20.30 22",
+                False,
+                ["     ssh -NL 9999:localhost:9999 52.10.20.30"],
+            ),
+            (
+                "10.0.0.1 50000 10.0.0.2 22",
+                False,
+                [
+                    "     ssh -NL 9999:localhost:9999 <the host you ssh to>",
+                    "     (this machine calls itself ip-10-0-0-2)",
+                ],
+            ),
+        ],
+        ids=["local", "session-manager", "ssh-routable", "ssh-private"],
+    )
+    def test_doctor_remote_access_hint_names_a_host_the_laptop_can_reach(
+        self, monkeypatch, capsys, connection, ssm, expected
+    ):
+        import kiro_crew.cli_doctor as _doc
+        from kiro_crew.doctor_checks import services
+
+        for name in ("SSH_CONNECTION", "SSH_CLIENT"):
+            monkeypatch.delenv(name, raising=False)
+        if connection:
+            monkeypatch.setenv("SSH_CONNECTION", connection)
+        monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: ssm)
+        monkeypatch.setattr(_doc, "machine_hostname", lambda: "ip-10-0-0-2")
+        services._doctor_remote_access_hint(9999)
+        out = capsys.readouterr().out
+        if expected is None:
+            assert out == ""
+        else:
+            assert out.splitlines() == [
+                "",
+                "  💡 Remote access: Run on your LOCAL machine:",
+                *expected,
+                "     Then run: kirocrew token",
+            ]
+
     def test_doctor_slack_workspace_allowed_ok(self, tmp_path, capsys):
         """Slack configured + the bot token in the configured workspace
         allowlist -> doctor reports the workspace OK. validate_enterprise is
@@ -404,12 +462,12 @@ def _patch_path():
 def _git_resolvable():
     """Pin git's resolution so these tests do not depend on the host's layout.
 
-    The probe resolves git from fixed system directories, and on Windows git lives
-    under ``C:\\Program Files\\Git``, so the real lookup would decline before the mocked
+    The probe resolves git from fixed install directories only, so on a host that
+    keeps git elsewhere the real lookup would decline before the mocked
     ``subprocess.run``.
     """
     with patch(
-        "kiro_crew.platform.update_capability.trusted_system_bin",
+        "kiro_crew.platform.update_capability.trusted_git_bin",
         return_value="/usr/bin/git",
     ):
         yield
@@ -544,7 +602,7 @@ class TestBannerBranding:
         import kiro_crew.cli_chat as chat_mod
 
         # cli.py, every module split out of it, and cli_chat.
-        split_out = [sys.modules[name] for name in cli_mod._OWNERS]
+        split_out = [importlib.import_module(name) for name in cli_mod._OWNERS]
         split_out += [
             cli_mod.cli_parser_gateway,
             cli_mod.cli_parser_agent,

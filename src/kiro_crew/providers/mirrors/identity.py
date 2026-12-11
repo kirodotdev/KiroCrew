@@ -14,8 +14,9 @@ would eventually stop matching:
    channel cannot hand them a session identity and they would answer ``not_bound``
    to every call. DERIVED from the managed set, never enumerated -- a server added
    to that set later must land here by construction.
-3. That the identity rides ONLY the control plane. An element the agent spec
-   describes is one whose command, args and env the spec chose, so handing it this
+3. That the identity rides ONLY the control plane, or an element a mirror rebuilds
+   from the managed launch (codex: the dashboard and the work ledger). An element
+   the agent spec describes is one whose command, args and env the spec chose, so handing it this
    session's credential would let a hand-edited line drive the session it was
    mounted into. That line is the same on every transport, and a mirror author
    copying an ``_identity_env`` helper is exactly the person who might place the
@@ -160,7 +161,8 @@ def identity_bound_crew_servers() -> frozenset[str]:
     """Crew's own managed servers that mounting would leave UNUSABLE on an array.
 
     Every managed server minus the control plane. The control plane is the part a
-    projection rebuilds with this session's identity; everything else reaches the
+    projection rebuilds with this session's identity (a mirror may rebuild others
+    from the managed launch, as codex does); everything else reaches the
     backend from the agent spec unreplaced, so it would come up bound to no session
     and answer ``not_bound`` to every call. That present-but-unusable shape is the
     defect this whole folder exists to kill, so those names are withheld and the

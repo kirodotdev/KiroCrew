@@ -6,40 +6,15 @@ import { PierreCode } from '../pierre'
 import { HOVER_NONE_ACTIONS_ROW_CLS, HOVER_NONE_ACTION_BTN_CLS } from '../utils/touchActions'
 import { useStagedMount, VIEWPORT_PRELOAD_MARGIN_PX } from './pierreStaging'
 import { useNearViewport } from '../hooks/useNearViewport'
-import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { CodeCommentContext, holdCodeBlock, holdCodeChip, type CodeLineAnnotationMeta } from './codeComments'
-import { ProseFencesContext } from './codeBlockProse'
+import { useCodeBlockWrap } from './codeBlockProse'
 import ErrorNotice from './ErrorNotice'
-import { setCodeWrap, useCodeWrap } from '../hooks/useCodeWrap'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
 import { holdVisibleCodeText } from '../utils/visibleText'
 import { codeShadowRoots, watchText } from '../utils/pierreShadow'
-
-/** A block taller than this repeats its action row at the bottom, so copying
- *  or editing never costs a scroll back to the top. Fixed rather than
- *  viewport-relative: it matches the editor's own `max-h-[480px]` cap
- *  (EditableCodeBlock), keeps the check deterministic across window sizes,
- *  and avoids a resize listener for a threshold the content itself already
- *  measures via ResizeObserver. */
-const TALL_CODE_BLOCK_PX = 480
-
-/** Fence tags whose content is prose, not source code. A markdown paragraph is
- *  one long source line, so rendering it under `white-space: pre` turns every
- *  paragraph into a horizontal scrub — these tags soft-wrap instead. The set
- *  stays small and explicit: an unknown or missing tag is code and KEEPS the
- *  horizontal scroll (that is the reported requirement, not an oversight).
- *  `error-report` is the dashboard's own tag (utils/errorReport.prompt.ts):
- *  a `- Message: …` line is one long sentence, and clipping it at the bubble
- *  edge hid the very text the user asked the agent to diagnose. The approval
- *  command tag (lib/approvalNotificationBody.ts) is here for the same reason:
- *  the feed row that authorizes a command must show all of it, and a shell
- *  line wider than the feed column would otherwise scroll off the edge. */
-const PROSE_LANGS = new Set(['markdown', 'md', 'text', 'txt', 'plaintext', 'plain', 'error-report', APPROVAL_COMMAND_TAG])
-const isProseLang = (lang?: string) => !!lang && PROSE_LANGS.has(lang.toLowerCase())
 
 /** Module constant so the options reference is stable across renders — Pierre
  *  diffs options/files by reference first (same pattern as CMD_CODE_OPTIONS in
@@ -51,6 +26,11 @@ const PROSE_CODE_OPTIONS = { overflow: 'wrap' } as const
  *  is in a shadow root, and this custom property is the one input that crosses
  *  the boundary: it sets that reserved height. */
 const WRAPPED_SURFACE_STYLE = { '--diffs-scrollbar-gutter-override': '0px' } as CSSProperties
+
+/** Where the sticky header stops: under the chat transcript's title row and
+ *  pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt), else
+ *  the top of its scroller. */
+const STICKY_HEADER_STYLE: CSSProperties = { top: 'var(--mc-transcript-top-inset, 0px)' }
 
 /** The element that scrolls the code sideways: Pierre's `[data-code]` box once
  *  the highlighter has drawn, else the plain `<pre>` standing in for it (this
@@ -87,13 +67,9 @@ function useCodeFadeRight(rootRef: React.RefObject<HTMLElement | null>, wrapped:
   return edges.right
 }
 
-/** The copy button plus any caller-supplied actions (e.g. the pencil edit button),
- *  as one reusable row -- shared between the header and the footer duplicate so
- *  the two stay visually identical without a copy-pasted JSX block.
- *  Under `max-two-buttons-per-row` (AUTOSDE), the row carries AT MOST 2 buttons:
- *  at most 1 caller action (e.g. Edit) + 1 Copy button. The Wrap toggle sits in
- *  the header left group alongside the language label, keeping this action row
- *  strictly under the 2-action cap without hiding the toggle on completed blocks. */
+/** The header's right-hand row: the copy button plus any caller-supplied
+ *  actions (e.g. Run in terminal). The Wrap toggle sits in the header's
+ *  left group beside the language label. */
 function CodeBlockActions(
   {
     headerActions,
@@ -265,21 +241,18 @@ function GutterButton(
 }
 
 export const CodeBlock = memo(function CodeBlock(
-  { code, lang, complete, headerActions, footerActions, sourceStartLine }: {
+  { code, lang, complete, headerActions, sourceStartLine, sourceEndLine, 'data-sourcepos': sourcepos }: {
     code: string; lang?: string; complete: boolean; headerActions?: React.ReactNode
-    /** Actions for the footer duplicate, when it differs from the header's.
-     *  Defaults to `headerActions`. Exists because the header and footer are
-     *  separate rows under `max-two-buttons-per-row` (AUTOSDE) -- a header
-     *  that already carries Run + Edit + Copy (legacy status, pre-existing)
-     *  would push the NEW footer row over the 2-action cap if it just
-     *  mirrored the header, so a caller with 2+ header actions passes a
-     *  trimmed set here instead of letting the footer inherit all of them. */
-    footerActions?: React.ReactNode
     /** 1-based line (in the enclosing markdown source) of this block's FIRST
      *  CONTENT line — the block assembler's `startLine`. Only set where the
      *  renderer runs with source positions (artifact pages); combined with a
      *  mounted `CodeCommentContext` it enables line-anchored commenting. */
     sourceStartLine?: number
+    /** The block assembler's `endLine`, set beside `sourceStartLine`. */
+    sourceEndLine?: number
+    /** A fence the block assembler leaves to react-markdown has no `sourceStartLine`;
+     *  its block-relative `data-sourcepos` (rehypeSourcepos) places it instead. */
+    'data-sourcepos'?: string
   },
 ) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -294,22 +267,8 @@ export const CodeBlock = memo(function CodeBlock(
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
-  const [contentRef, contentHeight] = useMeasuredHeight<HTMLDivElement>()
-  const isTall = contentHeight > TALL_CODE_BLOCK_PX
-  // A host can add its own prose tags (`ChatEmbed`'s `proseFences`): an app
-  // that defines a fence for a record or a reply, not for source code.
-  const hostProse = useContext(ProseFencesContext)
-  const prose = isProseLang(lang) || (!!lang && hostProse.has(lang.toLowerCase()))
-  // One chat setting every code block follows: a press on any block sets it,
-  // and until the first press each block keeps its own default (prose wraps).
-  // A press the storage refused still wraps for this page, and the notice says
-  // the choice will not survive a reload.
-  const codeWrap = useCodeWrap()
-  const isWrapped = codeWrap === 'auto' ? prose : codeWrap === 'wrap'
-  const [wrapSaveFailed, setWrapSaveFailed] = useState(false)
-  const toggleWrap = () => {
-    setWrapSaveFailed(!setCodeWrap(isWrapped ? 'nowrap' : 'wrap'))
-  }
+  // The chat's one wrap choice, shared with the code editor in Edit & resend.
+  const { isWrapped, toggle: toggleWrap, saveFailed: wrapSaveFailed, dismissSaveFailed: dismissWrapSaveFailed } = useCodeBlockWrap(lang)
   // Stable file identity per (code, lang): Pierre diffs options/files by
   // reference first, so a fresh object every render would force re-renders.
   const file = useMemo(() => ({ name: `snippet.${lang || 'txt'}`, contents: code }), [code, lang])
@@ -413,8 +372,26 @@ export const CodeBlock = memo(function CodeBlock(
 
   return (
     // 'code-block' is a stable theming hook — see website/docs/theming-contract.md
-    <div ref={nearRef} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1">
+    // `overflow-clip`, not `overflow-hidden`: clip rounds the corners without
+    // making the block a scroll container, so the sticky header below sticks to
+    // the page's scroller instead of to this box.
+    // `data-source-lines`: the fence's own source lines, opening to closing, which
+    // a copy of a preview selection as Markdown reads (markdownPanelSourcePos.ts),
+    // as it reads `data-sourcepos` on a fence without them.
+    // `pb-7` with the code body's `-mb-7`: the block keeps its height, but its
+    // content box, which bounds how far the sticky header can slide, ends one
+    // code line plus its bottom padding (28px) short of the bottom edge. So the
+    // header leaves with the block before it reaches the last line, and a block
+    // of one line keeps its code in view instead of the header covering it.
+    // In chat the line follows the message font size, and so does this reserve
+    // (styles/message-font-size.css).
+    <div ref={nearRef} data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
+      {/* Sticky, so the header stays in view while any part of a long block is
+          on screen. In a chat transcript it stops under the title row and the
+          pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt);
+          elsewhere at the top of its scroller. z-[1] over the code body's own
+          stacking context, and under the transcript's top overlay. */}
+      <div className="sticky z-[1] bg-bg-elevated flex items-center justify-between px-3 py-1" style={STICKY_HEADER_STYLE}>
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
           <button
@@ -442,7 +419,7 @@ export const CodeBlock = memo(function CodeBlock(
           composer), so navigating to the chat could discard what was typed.
           Dismissable, as the table notice is. */}
       {wrapSaveFailed && (
-        <ErrorNotice variant="inline" className="px-3 pb-1" message={i18nT('components.codeBlock.wrap_not_saved')} onDismiss={() => setWrapSaveFailed(false)} />
+        <ErrorNotice variant="inline" className="px-3 pb-1" message={i18nT('components.codeBlock.wrap_not_saved')} onDismiss={dismissWrapSaveFailed} />
       )}
       {/* tabIndex=0 + role/label: a horizontally-scrollable region must be keyboard
           focusable so keyboard-only users can scroll it (axe scrollable-region-focusable).
@@ -451,7 +428,7 @@ export const CodeBlock = memo(function CodeBlock(
           conditioning tabIndex on the tag would move keyboard behavior with content
           type, and a focusable non-scrolling region is harmless. */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-      <div ref={contentRef} className="pierre-surface" style={isWrapped ? WRAPPED_SURFACE_STYLE : undefined} tabIndex={0} role="region" aria-label={lang ? i18nT('components.codeBlock.code_region', { lang }) : i18nT('components.codeBlock.code_label')}>
+      <div /* focus-cue-ok: the ring is drawn on the .code-block card above, via has-[>.pierre-surface:focus-visible]. */ className="pierre-surface relative z-0 -mb-7 outline-hidden" style={isWrapped ? WRAPPED_SURFACE_STYLE : undefined} tabIndex={0} role="region" aria-label={lang ? i18nT('components.codeBlock.code_region', { lang }) : i18nT('components.codeBlock.code_label')}>
         {/* The fade sits on this inner box, not on the focusable region: a
             mask hides everything outside its box, the focus ring included. */}
         <div data-fade-right={fadeRight ? 'true' : undefined} className="edge-fade-x">
@@ -484,17 +461,6 @@ export const CodeBlock = memo(function CodeBlock(
         </div>
         {!complete && <div className="px-3 pb-2 text-muted text-[12px] italic animate-pulse">{i18nT('components.codeBlock.generating')}</div>}
       </div>
-      {isTall && (
-        // border-transparent at rest, group-hover reveals it with the actions:
-        // an always-visible border painted an empty ~28px strip under every
-        // tall block at rest (actions are opacity-0 until hover), which read
-        // as missing content rather than a footer. The height is still
-        // reserved unconditionally, so revealing the border on hover does not
-        // shift layout.
-        <div data-testid="code-block-footer" className={`flex items-center justify-end px-3 py-1 border-t border-transparent group-hover/code:border-border [@media(hover:none)]:border-border transition-colors ${HOVER_NONE_ACTIONS_ROW_CLS}`}>
-          <CodeBlockActions headerActions={footerActions ?? headerActions} copied={copied} onCopy={copy} />
-        </div>
-      )}
     </div>
   )
 })

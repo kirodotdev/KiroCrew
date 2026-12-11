@@ -299,6 +299,27 @@ class TestNothingUnprovableLeavesTheHost:
         # The local bundle is untouched, so the operator still holds the complete copy.
         assert any(n.endswith("shot.png") for n in _member_names(out))
 
+    def test_only_the_upload_offers_the_upload_remedies(self, tmp_path, workdir):
+        """The shared copy names the files; the upload adds its own controls to that.
+
+        An app's export (``apps/host_exports_sdk.py``) also calls ``redacted_bundle_copy``
+        and offers neither ``--components`` nor the backup directory's switch.
+        """
+        png = b"\x89PNG\r\n\x1a\n\xff\xd8\xff\xe0binary"
+        out = _bundle_with(tmp_path, {"workspace/shot.png": png})
+        with pytest.raises(snap.RedactionFailed) as shared:
+            snap.redacted_bundle_copy(out, workdir)
+        bare = str(shared.value)
+        assert "shot.png" in bare, bare
+        assert "--components" not in bare and "backup directory" not in bare, bare
+        upload_dir = tmp_path / "upload"
+        upload_dir.mkdir()
+        with pytest.raises(snap.RedactionFailed) as upload:
+            _prepare(out, upload_dir)
+        told = str(upload.value)
+        assert told.startswith(bare) and "--components" in told, told
+        assert isinstance(upload.value.__cause__, snapshot_redact.OpaqueFilesPresent)
+
     def test_a_corrupt_product_database_refuses_rather_than_shipping_without_it(
         self, tmp_path, workdir
     ):

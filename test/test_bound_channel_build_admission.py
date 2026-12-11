@@ -203,6 +203,7 @@ async def test_an_unprompted_group_turn_gives_up_silently(monkeypatch) -> None:
         renderer=renderer,
         session_key=KEY,
         approval_mode="auto",
+        owner="",
         unprompted=True,
     )
     async with _every_slot_held(monkeypatch):

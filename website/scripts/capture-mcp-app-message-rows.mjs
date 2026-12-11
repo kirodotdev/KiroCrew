@@ -27,6 +27,7 @@
 import { mkdirSync } from 'node:fs'
 
 import { json } from './lib/boot-api.mjs'
+import { screenshotRetryingCaptureFailure } from './lib/screenshot-retry.mjs'
 import { openTranscriptHarness } from './lib/transcript-harness.mjs'
 
 const OUT = process.argv[2] || '../temp-screenshots/mcp-app-message-rows'
@@ -46,6 +47,10 @@ const BANNER_OPEN = `[MCP app message from "${APP_LABEL}"]`
 const BANNER_CLOSE = '[End of MCP app message]'
 const ACK_TEXT = '✅ Acknowledged: "Deploy summary ready"'
 const WRAPPED = `${BANNER_OPEN}\n${ACK_TEXT}\n${BANNER_CLOSE}`
+// Both states wear the same honest attribution: "Sent by the {app} app"
+// (host-authored chrome states only what the host verified — no gesture
+// claim), on the transcript row AND the queued card.
+const ATTRIBUTION = 'Sent by the deploy-status app'
 
 /** Dispatched-as-a-turn: the inject row + the assistant's reaction. */
 const DISPATCHED = [
@@ -105,18 +110,17 @@ for (const theme of ['light', 'dark']) {
     detail.running = running
     detail.queue = running ? QUEUED_QUEUE : []
     slots[0].running = running
-    await h.load(theme, { settle: 1200 })
+    // Wait for the row itself: the checks below read the page once, and the
+    // absence checks pass trivially on a transcript that has not drawn yet.
+    await h.load(theme, { selector: `text=${ATTRIBUTION}`, settle: 1200 })
     const body = await h.page.locator('body').innerText()
-    // Both states wear the same honest attribution: "Sent by the {app} app"
-    // (host-authored chrome states only what the host verified — no gesture
-    // claim), on the transcript row AND the queued card.
-    const pillOk = body.includes('Sent by the deploy-status app')
+    const pillOk = body.includes(ATTRIBUTION)
     check(pillOk, `${name} ${theme}: the row carries the app attribution (honest wording)`)
     check(body.includes('Deploy summary ready'), `${name} ${theme}: the message text itself is visible`)
     check(!body.includes(BANNER_OPEN), `${name} ${theme}: the machine envelope is stripped`)
     check(!body.includes(BANNER_CLOSE), `${name} ${theme}: the end banner is stripped too`)
     const file = `${OUT}/${name}-${theme}.png`
-    await h.page.screenshot({ path: file, fullPage: false })
+    await screenshotRetryingCaptureFailure(h.page, { path: file, fullPage: false })
     console.log(`wrote ${file}`)
   }
 }

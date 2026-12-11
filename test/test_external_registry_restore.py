@@ -221,8 +221,9 @@ class TestRestoreCollision:
         def _stubborn_rmtree(path, ignore_errors=False, **kwargs):
             nonlocal rmtree_call_count
             rmtree_call_count += 1
-            # ALL rmtree calls on dest silently fail (simulating locked files).
-            if Path(str(path)) == dest:
+            # ALL rmtree calls on dest silently fail (simulating locked files),
+            # also in the extended-length spelling rmtree_force uses on Windows.
+            if Path(str(path).removeprefix("\\\\?\\")) == dest:
                 return  # silently fail — dest remains
             original_rmtree(path, ignore_errors=ignore_errors)
 

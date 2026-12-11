@@ -9,7 +9,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_disposable_work_dir``, ``_effort_per_model``,
-``_work_dir_claim_probe``.
+``_start_effort_applied``, ``_work_dir_claim_probe``.
 
 Instance fields read: ``_client``, ``_configured_model``, ``essential_delivery``,
 ``member_context``, ``memory_mode``.
@@ -91,11 +91,14 @@ async def start(self: AcpProvider) -> None:
         # dead predecessor of this data home (session_work_dir); the shutdown
         # reclaim below keys on the flag and on the mark naming this process.
         await asyncio.to_thread(mark_run_dir, Path(self._client._work_dir))
+    # Set by a start that pushed its effort with the model (``kas_start_pin``).
+    self._start_effort_applied = False
     # The workspace cli.json is read and written here and nowhere on the event
     # loop: construction touches no file. Off the loop: the cli.json lock is
     # shared with sibling threads and processes, and an acquire on the loop
     # thread makes one attempt and never waits, so a brief overlap would refuse
     # the write.
+    await self._clear_default_overlay_entry()
     await self._recover_effort_overlay()
     # Re-apply the overlay on every (re)start to cover resume / model swap.
     # (no-op for claude backend — that path applies effort live below.)
@@ -144,7 +147,8 @@ async def start(self: AcpProvider) -> None:
             await self._client.confirm_member_projection()
 
     await self._bind_unbound_effort()
-    await self._apply_initial_effort()
+    if not self._start_effort_applied:
+        await self._apply_initial_effort()
 
 
 async def shutdown(self: AcpProvider) -> None:
@@ -168,10 +172,10 @@ async def shutdown(self: AcpProvider) -> None:
             finally:
                 try:
                     if self.is_kas_backend:
-                        # The ``_client.shutdown()`` above already ended a non-persistent
-                        # session with ``_kiro/session/delete`` (the handle's ``destroy``),
-                        # so a second delete would only leave a ``released_sessions``
-                        # entry for a record the engine does not hold.
+                        # The ``_client.shutdown()`` above already deleted a non-persistent
+                        # session's record or left its delete to ``released_sessions``
+                        # (``AcpSessionProvider._shutdown_session``), so a second delete
+                        # would only send the same verb again.
                         pass
                     elif self.memory_mode != "persistent" and session_id:
                         await self.cleanup_session(session_id)
@@ -182,6 +186,11 @@ async def shutdown(self: AcpProvider) -> None:
                         await self._reclaim_work_dir()
         raised = False
     finally:
+        # A required run's mark ends with this provider, the holder ``get_or_create``
+        # marked its start with (``required_harness.session_start_mark``).
+        from kiro_crew import required_harness
+
+        required_harness.release_picks_held_by(self)
         try:
             _settle_shutdown_confirmation(self, inner, session_id, raised=raised, held=held)
         except Exception:  # noqa: BLE001 - never mask the shutdown's own outcome

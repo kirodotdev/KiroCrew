@@ -54,10 +54,14 @@ describe('Kiro Memory setting', () => {
     expect(label.compareDocumentPosition(badge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(badge.compareDocumentPosition(info) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(toggle()).toHaveAccessibleName('Kiro Memory')
-    expect(within(row).getByText('Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.')).toBeVisible()
+    // The explanation lives in the info tip only; the row carries no line under it.
+    expect(within(row).queryByText(/Use existing Kiro memories/)).toBeNull()
 
     await user.click(info)
-    expect(await screen.findByRole('tooltip')).toHaveTextContent("Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged.")
+    const tip = await screen.findByRole('tooltip')
+    expect(tip).toHaveTextContent('Personal chats can read memories saved by other Kiro clients, read-only.')
+    expect(tip).toHaveTextContent('Off, Kiro Agent chats here read none of them')
+    expect(tip).toHaveTextContent('Applies from the next new chat.')
     expect(toggle()).toHaveAttribute('aria-checked', 'false')
     expect(writes).toEqual([])
     await user.keyboard('{Escape}')

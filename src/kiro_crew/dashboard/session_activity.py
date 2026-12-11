@@ -83,7 +83,11 @@ def session_activity(state: Any, slot: Any, *, slot_key: str = "") -> tuple[Sess
         _add(activity, "compaction")
     if is_preparing(slot):
         _add(activity, "preparing")
-    if bool(getattr(slot, "_pending_synthesis", False)):
+    # deferred: stop_report_hold loads the queue drain.
+    from kiro_crew.dashboard import stop_report_hold
+
+    # Armed while a person's Stop holds the tab, it starts nothing until the next turn.
+    if bool(getattr(slot, "_pending_synthesis", False)) and not stop_report_hold.holds(slot):
         _add(activity, "synthesis")
 
     key = (

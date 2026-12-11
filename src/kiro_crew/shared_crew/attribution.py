@@ -26,6 +26,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.shared_crew.codec import SCHEMA_VERSION
 from kiro_crew.shared_crew.contracts import (
     MESSAGE_AUTHOR_META_KEY,
@@ -263,13 +264,21 @@ def creator_of_public(raw: object) -> Principal:
     return principal_or_unknown(raw.get("creator"))
 
 
-def author_meta(actor: ActorContext) -> dict[str, Any]:
-    """The value stored under ``meta[MESSAGE_AUTHOR_META_KEY]`` for a message.
+def author_stamp(principal: Principal) -> dict[str, Any]:
+    """The value stored under ``meta[MESSAGE_AUTHOR_META_KEY]`` for *principal*.
 
-    The public shape: a message row reaches every collaborator's browser, so it
-    carries the id and label only.
+    The public shape plus ``provider``: a message row reaches every
+    collaborator's browser, so it carries the id, label and provider only (no
+    issuer or subject). ``provider`` lets the edit rule tell a relay teammate's
+    row from the owner's with the preview off (``edit_rule``); a row stamped
+    before it has none and never reads as a relay teammate's.
     """
-    return actor.principal.to_public_dict()
+    return {**principal.to_public_dict(), "provider": principal.provider}
+
+
+def author_meta(actor: ActorContext) -> dict[str, Any]:
+    """The author stamp (:func:`author_stamp`) of *actor*'s principal."""
+    return author_stamp(actor.principal)
 
 
 def stamp_message_author(meta: dict[str, Any], actor: ActorContext) -> dict[str, Any]:
@@ -338,7 +347,7 @@ def stamp_principal_author(meta: dict[str, Any], principal: Principal) -> dict[s
     A channel sender has no Shared Crew principal and is stamped Unknown; Crew
     automation is stamped with its bounded system principal. Never a client claim.
     """
-    meta[MESSAGE_AUTHOR_META_KEY] = principal.to_public_dict()
+    meta[MESSAGE_AUTHOR_META_KEY] = author_stamp(principal)
     return meta
 
 
@@ -355,13 +364,49 @@ def _label(text: str) -> str:
     return " ".join(kept.split())[:_SENDER_LABEL_MAX]
 
 
-def sender_line(slot: Any, row: Any, *, owner_id: str = "") -> str:
+def person_label(principal: Principal) -> str:
+    """*principal*'s one-line label: the display name, else the login; ``""`` for a non-person."""
+    if not is_person(principal):
+        return ""
+    return _label(principal.display.name) or _label(principal.display.login)
+
+
+def _writers(slot: Any, owners: frozenset[str]) -> set[str]:
+    """Who wrote the session's user rows: ``"owner"`` for the owner, else a person's id.
+
+    A steer the person took back is no row they wrote.
+    """
+    return {
+        "owner" if p.id in owners else p.id
+        for m in getattr(slot, "messages", None) or ()
+        if isinstance(m, Mapping)
+        and m.get("role") == "user"
+        and not is_retracted_steer_row(m)
+        and is_person(p := message_author(m.get("meta")))
+    }
+
+
+def others_wrote(slot: Any, *, owner_id: str = "") -> bool:
+    """Whether a person other than the owner wrote in this session.
+
+    Read off the authors stamped on its stored rows, so it holds after a
+    restart and whatever the Crew's sharing mode reads now.
+    """
+    from kiro_crew.shared_crew.owner import owner_principal_ids
+
+    return bool(_writers(slot, owner_principal_ids(owner_id)) - {"owner"})
+
+
+def sender_line(slot: Any, row: Any, *, owner_id: str = "", shared: bool = False) -> str:
     """The line put before a user row's text in the agent's prompt, or ``""``.
 
     Present when the row's server-stamped author is a person other than this
-    machine's owner, or when more than one person has written in the session,
-    so the agent knows who sent each message. Only the prompt carries it; the
-    stored row keeps the text as typed.
+    machine's owner, when more than one person has written in the session, or,
+    for the owner, when *shared* says others can write in this Crew
+    (``memory_changes.crew_is_shared``), so the agent knows who sent each
+    message and an unnamed one never passes for the owner's. Only the prompt
+    carries it; the stored row keeps the text as typed. A look-alike tag in that
+    text is neutralized where the prompt is built (``markers.neutralize_sender_tag``).
     """
     if not isinstance(row, Mapping) or row.get("role") != "user":
         return ""
@@ -371,21 +416,15 @@ def sender_line(slot: Any, row: Any, *, owner_id: str = "") -> str:
     from kiro_crew.shared_crew.owner import owner_principal_ids
 
     owners = owner_principal_ids(owner_id)
-    people = {
-        "owner" if p.id in owners else p.id
-        for m in getattr(slot, "messages", None) or ()
-        if isinstance(m, Mapping)
-        and m.get("role") == "user"
-        and is_person(p := message_author(m.get("meta")))
-    }
+    people = _writers(slot, owners)
     if author.id in owners:
-        if len(people) <= 1:
+        if len(people) <= 1 and not shared:
             return ""
         import kiro_crew.shared_crew.access_set as access_set
 
         name, login = "owner", _label(access_set.owner_login())
     else:
         login = _label(author.display.login)
-        name = _label(author.display.name) or login or "unknown"
+        name = person_label(author) or "unknown"
     shown = f"{name} ({login})" if login and login != name else name
     return f"[from: {shown}]\n"

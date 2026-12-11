@@ -177,11 +177,9 @@ def _require_pr(value: Any) -> int | None:
 
 
 def _require_wake_at(value: Any, status: str) -> str | None:
-    """A report's ``wake_at``: an instant with a zone, at most a day ahead, on ``progress``.
+    """A report's ``wake_at``: a wake time (:func:`_require_wake_time`), on ``progress``.
 
-    Returned as a UTC stamp at seconds precision, so every reader parses one shape and
-    its width is that of the store's other stamps. ``None`` when the report names no
-    wait. Each rule refuses with its own code.
+    ``None`` when the report names no wait.
     """
     if value is None:
         return None
@@ -191,23 +189,34 @@ def _require_wake_at(value: Any, status: str) -> str | None:
             code=CODE_WAKE_AT_REQUIRES_PROGRESS,
             field="wake_at",
         )
+    return _require_wake_time(value, "wake_at", too_far="a longer wait is a 'blocked' report")
+
+
+def _require_wake_time(value: Any, name: str, *, too_far: str = "") -> str:
+    """*value* as an instant with a zone, in the future and at most a day ahead.
+
+    The time rules a worker's ``wake_at`` and a conductor's ``pending_wake_at`` share,
+    each refusing with its own code and *name* as the field. Returned as a UTC stamp at
+    seconds precision, so every reader parses one shape and its width is that of the
+    store's other stamps. *too_far* is the hint a too-far refusal adds.
+    """
     parsed = _parse_iso(value) if isinstance(value, str) else None
     if parsed is None or parsed.tzinfo is None:
         raise WorkLedgerError(
-            f"wake_at must be an ISO-8601 time with a zone; got {value!r}",
+            f"{name} must be an ISO-8601 time with a zone; got {value!r}",
             code=CODE_WAKE_AT_INVALID,
-            field="wake_at",
+            field=name,
         )
     ahead = (parsed - datetime.now(timezone.utc)).total_seconds()
     if ahead <= 0:
         raise WorkLedgerError(
-            f"wake_at {value!r} is not in the future", code=CODE_WAKE_AT_IN_PAST, field="wake_at"
+            f"{name} {value!r} is not in the future", code=CODE_WAKE_AT_IN_PAST, field=name
         )
     if ahead > MAX_WAKE_AT_SECS:
         raise WorkLedgerError(
-            f"wake_at {value!r} is more than a day ahead; a longer wait is a 'blocked' report",
+            f"{name} {value!r} is more than a day ahead" + (f"; {too_far}" if too_far else ""),
             code=CODE_WAKE_AT_TOO_FAR,
-            field="wake_at",
+            field=name,
         )
     return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
 
@@ -525,6 +534,21 @@ def is_pending_overdue(item: WorkItem, *, now: datetime | None = None) -> bool:
     return moment - started > timedelta(seconds=PENDING_BUDGET_SECS)
 
 
+def is_recheck_due(item: WorkItem, *, now: datetime | None = None) -> bool:
+    """Whether *item*'s ``pending`` acceptance asked for a recheck that is now due.
+
+    True for an open item whose worker reported ``done``, whose verdict reads
+    ``pending`` and whose ``pending_wake_at`` is at or before *now*. An unreadable
+    stamp is never due: the patrol's floor turn still rechecks the item.
+    """
+    if item.is_terminal or item.status != "done" or item.verdict != "pending":
+        return False
+    due = parse_stamp(item.pending_wake_at) if item.pending_wake_at else None
+    if due is None:
+        return False
+    return (now or datetime.now().astimezone()) >= due
+
+
 def is_acceptance_concrete(acceptance: Any) -> bool:
     """Whether *acceptance* names a bar ``accept_eval.py`` can actually evaluate.
 
@@ -548,7 +572,11 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
     ``git_commit`` ``branch`` / ``base`` that does not match the evaluator's pattern, a
     ``git_commit`` ``repo`` or ``file`` ``path`` that is not a string, a
     ``file`` ``exists`` that is not a bool. An explicit ``null`` in an OPTIONAL read
-    field is absence, so concrete; in a required one the type rule refuses it.
+    field is absence, so concrete; in a required one the type rule refuses it. The
+    optional pins are held to the evaluator's rules too: a ``pr_merged`` ``head``
+    that is not a hex commit id, and a ``file`` ``min_bytes`` that is not a
+    non-negative integer or ``newer_than`` that is not a zoned ISO-8601 time, or
+    either beside ``"exists": false``.
 
     The type rules mirror ``accept_eval.py``'s error-only guards across a process
     boundary; a test pins them against the script. A ``cmd`` bar stays in the batch,
@@ -577,6 +605,11 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
         # Required here, unlike ``pr_checks``, and held to the evaluator's pattern.
         repo = acceptance.get("repo")
         if not isinstance(repo, str) or not ACCEPTANCE_GH_REPO.fullmatch(repo):
+            return False
+        head = acceptance.get("head")
+        if head is not None and (
+            not isinstance(head, str) or not ACCEPTANCE_GIT_BASE.fullmatch(head)
+        ):
             return False
     if kind == "edition_check":
         check = acceptance.get("check")
@@ -608,7 +641,36 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
         # one — the reason that guard is a type check rather than ``bool()``.
         if not isinstance(acceptance.get("exists", True), bool):
             return False
+        return _file_pins_concrete(acceptance)
     return True
+
+
+def _file_pins_concrete(acceptance: dict[str, Any]) -> bool:
+    """Whether a ``file`` bar's optional pins are ones ``accept_eval.py`` can read."""
+    min_bytes = acceptance.get("min_bytes")
+    newer_than = acceptance.get("newer_than")
+    if min_bytes is None and newer_than is None:
+        return True
+    if acceptance.get("exists", True) is False:
+        return False
+    if min_bytes is not None and (
+        isinstance(min_bytes, bool) or not isinstance(min_bytes, int) or min_bytes < 0
+    ):
+        return False
+    return newer_than is None or _is_zoned_instant(newer_than)
+
+
+def _is_zoned_instant(value: Any) -> bool:
+    """``accept_eval.py``'s ``_parse_instant``: ISO-8601 with a zone, ``Z`` read as UTC."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).utcoffset() is not None
+    except ValueError:
+        return False
 
 
 def _is_placeholder(value: Any) -> bool:

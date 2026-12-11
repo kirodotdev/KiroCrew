@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _READ_PATH_EXTRA_MAGIC,
         _STREAM_HOLDBACK_JWT_MAX,
         _STREAM_HOLDBACK_MAX,
+        _UNC_PATH_REFUSED_ERROR,
         SNIFF_BYTES,
         _file_write_blocking,
         _open_checked,
@@ -37,8 +38,10 @@ if TYPE_CHECKING:
         _resolve_project_relative,
         _run_path_probe,
         _sel,
+        _unc_path_refused,
         bounded_read,
         git_command_env,
+        git_path_output,
         is_sensitive_path,
         platform_compat,
         read_bounded_json,
@@ -139,6 +142,10 @@ async def api_file_read(request: web.Request) -> web.Response:
             outcome="denied",
             resources=raw_path,
         )
+        if _unc_path_refused(raw_path):
+            return web.json_response(
+                {"error": _UNC_PATH_REFUSED_ERROR, "code": "unc_path_refused"}, status=400
+            )
         return web.json_response({"error": "invalid or forbidden path"}, status=400)
     if outcome.kind in ("dir", "missing"):
         # Both a directory and a missing path are 404 for a READ — there is no
@@ -455,7 +462,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
     owner_denied = await require_owner_dashboard_request(request, "file_diff")
     if owner_denied is not None:
         return owner_denied
-    raw_path = request.query.get("path", "").strip()
+    raw_path = request.query.get("path", "")
     if not raw_path:
         _sel().log_api_access(
             caller=request.get("user", "dashboard"),
@@ -550,8 +557,10 @@ async def api_file_diff(request: web.Request) -> web.Response:
                 errors="replace",
                 timeout=5,
                 env=_env,
-            ).stdout.strip()
-            rel = os.path.relpath(raw_path, root)
+            ).stdout
+            root = git_path_output(root)
+            # `HEAD:<path>` takes forward slashes only; Windows' relpath gives backslashes.
+            rel = os.path.relpath(raw_path, root).replace(os.sep, "/")
             # `diff HEAD` and `status` run a repo-named `filter.<name>.clean` on
             # the file, and `diff.textconv=` does not reach `diff.<name>.command`
             # or a config-defined hook. None has a key to pin, so such a repo

@@ -27,6 +27,7 @@ from kiro_crew.secrets_mediation.dispatch import (
 from kiro_crew.secrets_mediation.policy import PolicyError, policy_path
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import async_wait_until
 
 CANARY = "sk-canary-3f9a2b7c1d8e-DO-NOT-LEAK"
 OPAQUE_CREDENTIAL = "opaque-7a9c2d4e6f8b1a3c5e7d9f0b2a4c6e8f"
@@ -442,7 +443,12 @@ async def test_a_stalled_origin_is_cut_off_at_the_deadline(tmp_path, monkeypatch
 
     async def _spy_wait_for(aw, timeout):
         budgets.append(timeout)
-        return await real_wait_for(aw, timeout)
+        send = asyncio.ensure_future(aw)
+        # The budget is spent on the stalled send itself: the vet and the vault
+        # read before it run first, so a slow host cannot use it up before the
+        # request is issued. A send that ends early still reaches wait_for.
+        await async_wait_until(lambda: net.sends or send.done(), describe=lambda: net.sends)
+        return await real_wait_for(send, timeout)
 
     monkeypatch.setattr(dispatch, "asyncio", _AsyncioWith(wait_for=_spy_wait_for))
     resp = await perform_mediated_request(_req(timeout_s=0.3), tmp_path)

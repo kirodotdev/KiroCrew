@@ -46,6 +46,12 @@ class _TranscriptLog:
     def read_messages_chained(self, session_key: str) -> list[dict]:
         return list(self.rows)
 
+    def read_newest_first(self, session_key, consume, *, chained=False):
+        return consume(reversed(self.rows))
+
+    def read_oldest_first(self, session_key, consume, *, chained=False):
+        return consume(iter(self.rows))
+
     def recent(self, session_key: str, max_messages: int = 20, **_kwargs: object) -> list[dict]:
         return list(self.rows[-max_messages:])
 
@@ -73,6 +79,9 @@ class _Rig:
         # Goldens pin composition, not reply style: start every scenario at
         # normal length; scenarios that test a level set it themselves.
         self.cfg.dashboard.verbosity = "default"
+        # The goldens were recorded under the old relevance tests; the rule's own
+        # tests pin what enforce changes.
+        self.cfg.memory.relevance_rule = "off"
         monkeypatch.setattr(ctx, "datetime", _FrozenClock)
         monkeypatch.setattr(ctx, "get_local_tz", lambda: ("UTC", timezone.utc))
         monkeypatch.setattr(ctx.KiroCrewConfig, "load", lambda *a, **k: self.cfg)

@@ -808,6 +808,13 @@ async def authorize_and_update_nudge(
     #: its watch through a metadata edit would look armed and observe nothing.
     watch: Any = None,
     expect_fingerprint: Any = None,
+    #: Why a pause stops the loop, recorded as its ``stopped_reason``; only with
+    #: ``active=False``. ``None`` lets the service record ``manual``. An app reaches this
+    #: only through ``AppNudges.update``, which prefixes its marker with its own name.
+    stopped_reason: str | None = None,
+    #: Re-taken by the service on the live row under its lock (``svc.update``); when
+    #: it fails there nothing is written and the update is refused 409.
+    precondition: Callable[[Any], bool] | None = None,
     source: str,
     caller: str = "",
 ) -> tuple[Any | None, str | None, int]:
@@ -973,6 +980,10 @@ async def authorize_and_update_nudge(
     # unattended.
     if active is not None and not isinstance(active, bool):
         return _deny("active must be a boolean", 400)
+    if stopped_reason is not None and (
+        active is not False or not isinstance(stopped_reason, str) or not stopped_reason
+    ):
+        return _deny("stopped_reason is recorded only on a pause (active false)", 400)
 
     def _critical_invoked_audit() -> None:
         sel().log_tool_invocation(
@@ -993,6 +1004,7 @@ async def authorize_and_update_nudge(
                         ("active", active),
                         ("banner", banner),
                         ("watch", watch),
+                        ("stopped_reason", stopped_reason),
                     )
                     if v is not None
                 ),
@@ -1018,6 +1030,8 @@ async def authorize_and_update_nudge(
             judge=judge,
             watch=watch,
             expect_fingerprint=expect_fingerprint,
+            stopped_reason=stopped_reason,
+            precondition=precondition,
         )
     except AutoNudgeStaleBaseline:
         # Refused under the store's own lock, so the newer goal is still there. 409 rather
@@ -1032,6 +1046,8 @@ async def authorize_and_update_nudge(
         _audit("error", f"svc.update failed: {type(exc).__name__}")
         raise
     if loop is None:
+        if precondition is not None:
+            return _deny("the loop changed before the update; nothing was applied", 409)
         return _deny("loop not found", 404)
     _audit("success", session_key=loop.slot_key)
     return loop, None, 200
@@ -1622,6 +1638,8 @@ async def authorize_and_add_nudge(
                 "admission_check": admission_check,
                 "creation_surface": creation_surface,
             }
+            if monitor.also_wake_on:
+                add_monitor_kwargs["also_wake_on"] = list(monitor.also_wake_on)
             if not replace_existing:
                 add_monitor_kwargs["replace_existing"] = False
             if replace_stopped:

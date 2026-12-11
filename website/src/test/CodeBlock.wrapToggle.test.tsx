@@ -8,11 +8,10 @@
 //    classes between `overflow-x-auto` and `whitespace-pre-wrap break-words`.
 // 2. In the highlighted branch, PierreCode receives `options={{ overflow: 'wrap' }}`
 //    when wrap is enabled, and undefined when scroll is active.
-// 3. The wrap toggle sits in the header left group beside the language label,
-//    keeping tall-block footer actions strictly under the max-two-buttons cap.
+// 3. The wrap toggle sits in the header left group beside the language label.
 // 4. Prose blocks wrap by default, but can be unwrapped if desired.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 
 import { CodeBlock } from '../components/CodeBlock'
@@ -33,25 +32,12 @@ import { copyCode } from '../utils/clipboard'
 
 const LONG_CODE = 'const someVeryLongIdentifier = "This is a very long line that would usually force horizontal scrolling in the code block regions";'
 
-const originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect
-
-function stubPierreSurfaceHeight(height: number) {
-  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-    const h = this.classList.contains('pierre-surface') ? height : 0
-    return { height: h, width: 0, top: 0, left: 0, right: 0, bottom: h, x: 0, y: 0, toJSON() {} } as DOMRect
-  }
-}
-
 describe('CodeBlock: line-wrap toggle', () => {
   beforeEach(() => {
     __resetStagingForTests()
     __resetCodeWrapForTests()
     pierreCalls.length = 0
     vi.mocked(copyCode).mockClear()
-  })
-
-  afterEach(() => {
-    HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect
   })
 
   describe('fallback branch (plain <pre> stand-in)', () => {
@@ -131,17 +117,6 @@ describe('CodeBlock: line-wrap toggle', () => {
     })
   })
 
-  describe('tall blocks with repeated footer actions', () => {
-    it('keeps footer actions clean under max-two-buttons-per-row cap', () => {
-      stubPierreSurfaceHeight(600)
-      render(<CodeBlock code={LONG_CODE} lang="ts" complete={false} />)
-
-      const toggleButtons = screen.getAllByTestId('code-block-wrap-toggle')
-      expect(toggleButtons).toHaveLength(1)
-      expect(screen.getByTestId('code-block-footer')).toBeInTheDocument()
-    })
-  })
-
   describe('copy functionality remains unaffected', () => {
     it('copying works in both wrapped and unwrapped states', async () => {
       render(<CodeBlock code={LONG_CODE} lang="ts" complete={false} />)
@@ -161,7 +136,7 @@ describe('CodeBlock: line-wrap toggle', () => {
     })
   })
 
-  describe('chat code blocks with caller actions (e.g. completed EditableCodeBlock)', () => {
+  describe('chat code blocks with caller actions (e.g. completed RunnableCodeBlock)', () => {
     it('shows wrap toggle in header left group alongside caller actions and copy button', () => {
       render(
         <CodeBlock

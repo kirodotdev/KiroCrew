@@ -77,7 +77,8 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                         "still unknown."
                     )
                     # The gateway's words, not the person's: an `inject` row on the
-                    # run and queued paths alike, and a synthetic payload for its turn.
+                    # run and queued paths alike, and a synthetic payload for its turn,
+                    # sent as injected context, so a picture its text names stays a path.
                     # The turn reports this run: started now, it takes the run from
                     # the context; queued, from the entry's meta (queue_drain).
                     from kiro_crew.tracing import workflows as trace_workflows
@@ -85,7 +86,9 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
                     with trace_workflows.delivering(run_id):
                         started = slot.enqueue_or_run_prompt(
                             prompt,
-                            functools.partial(_run_chat, _synthetic_payload=True),
+                            functools.partial(
+                                _run_chat, _synthetic_payload=True, _text_injected=True
+                            ),
                             state,
                             gateway_prompt_kind=WORKFLOW_FOLLOWUP_KIND,
                             extra_meta={trace_workflows.META_RUN_ID: run_id},

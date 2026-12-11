@@ -65,3 +65,27 @@ UNFINISHED_TURN_NOTICE = (
     "⏱️ The agent did not finish its answer before this turn's time limit, so the "
     "turn was stopped. Your next message starts the agent again."
 )
+#: The step limit in the words every notice about it uses, a cron run's
+#: failure reason included.
+STEP_LIMIT_WHAT = "the agent's step limit (the most model requests one turn can make)"
+#: Posted after whatever text streamed when the backend ended a turn at its
+#: per-turn request cap (``STOP_REASON_MAX_TURN_REQUESTS``). The steps before
+#: the cap ran, so the remedy is to continue, never to resend.
+STEP_LIMIT_TURN_NOTICE = (
+    f"⚠️ This turn hit {STEP_LIMIT_WHAT}, so it stopped before it finished. "
+    f"{EMPTY_TURN_CONTINUE}"
+)
+
+
+def is_after_text_notice(text: str) -> bool:
+    """Whether *text* is a sentence the channel driver posts after a turn's text.
+
+    These close a turn cut off part way, so a renderer that holds the turn's
+    last text back as the reply shows such a sentence after that text, never
+    in its place.
+    """
+    text = text.strip()
+    head, tail = EMPTY_TURN_NOTICE_ERROR_AFTER_WORK.split("{reason}")
+    return text in (UNFINISHED_TURN_NOTICE, STEP_LIMIT_TURN_NOTICE) or (
+        text.startswith(head) and text.endswith(tail)
+    )

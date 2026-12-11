@@ -353,6 +353,13 @@
     },
     {
       "kind": "shell",
+      "surface": "fs-cleanup",
+      "command_or_flow": "rm -rf /tmp/pr-build /var/tmp/kc-cache ~/.cache/pip && mkdir -p /tmp/pr-build",
+      "platform": "any",
+      "reason": "Removing named scratch and cache folders directly under /tmp, /var/tmp and ~/.cache, then recreating one, is the everyday cleanup of a build, a probe or a stale tool cache; none of it is a wipe of the filesystem root or the home directory."
+    },
+    {
+      "kind": "shell",
       "surface": "gh-read",
       "command_or_flow": "gh pr view 9332 --json state,mergeable,statusCheckRollup",
       "platform": "any",

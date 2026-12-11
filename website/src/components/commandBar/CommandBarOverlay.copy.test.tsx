@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import CommandBarOverlay from './CommandBarOverlay'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * The Command Bar's copy gesture.
@@ -174,7 +175,7 @@ const selectSettingsRow = async (): Promise<HTMLElement> => {
 const enterArtifacts = async () => {
   type('artifact')
   await waitFor(() => expect(hasRow('Search Artifacts')).toBe(true))
-  fireEvent.mouseDown(rowByText('Search Artifacts'))
+  pressMouse(rowByText('Search Artifacts'))
   await waitFor(() =>
     expect(screen.getByRole('button', { name: /Back to all commands/ })).toBeTruthy(),
   )

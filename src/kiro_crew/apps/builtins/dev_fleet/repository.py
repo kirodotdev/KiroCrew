@@ -428,9 +428,9 @@ async def ensure_main_repo_discovered() -> None:
     """Resolve the main checkout, and keep trying while there is none to find.
 
     The backend runs it from ``server.dev_fleet_startup``; the GATEWAY runs it lazily
-    from its in-gateway cutover route (``gateway_routes._ensure_repo``), because
-    ``_make_live`` validates its target against the discovered worktree set and the
-    gateway never ran the backend's startup hook; and ``/api/fleet`` runs it per poll
+    from its in-gateway routes (``gateway_routes._ensure_repo``), because they resolve
+    a worktree against the discovered set and the gateway never ran the backend's
+    startup hook; and ``/api/fleet`` runs it per poll
     while nothing is resolved, so a user who answers the setup card stops seeing that
     card without restarting the gateway. Single-flight, so several concurrent first
     requests run discovery once between them rather than racing the globals below.
@@ -1045,8 +1045,8 @@ async def _load_fallback_repos() -> None:
                     repo,
                     "merge-base",
                     "--is-ancestor",
-                    f"{remote}/{BASE_BRANCH}",
-                    f"{upstream}/{BASE_BRANCH}",
+                    f"refs/remotes/{remote}/{BASE_BRANCH}",
+                    f"refs/remotes/{upstream}/{BASE_BRANCH}",
                 ],
                 timeout=10,
             )
@@ -1316,17 +1316,35 @@ async def _worktree_porcelain_entries() -> list[dict]:
     # repository discovery hint).
     for i, e in enumerate(entries):
         e["is_main"] = i == 0
+    # git never flags a LOCKED record `prunable`, even when its checkout is gone, so
+    # a locked worktree this process cannot see (one under another session's scratch,
+    # which the sandbox masks) is marked `missing` here, from the same test git applies
+    # to an unlocked one: the `.git` file its record points to does not exist. A stat
+    # per locked record, which can block on a network mount, so it runs on the executor.
+    locked = [e for e in entries if e.get("locked") and not e["is_main"]]
+    if locked:
+        await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), _mark_missing_checkouts, locked
+        )
     return entries
 
 
+def _mark_missing_checkouts(entries: list[dict]) -> None:
+    """Set ``missing`` on each entry whose checkout's ``.git`` does not exist. Blocking."""
+    for e in entries:
+        if not os.path.exists(os.path.join(e.get("path") or "", ".git")):
+            e["missing"] = True
+
+
 def _usable_worktrees(entries: list[dict]) -> list[dict]:
-    # A `prunable` entry has no checkout on disk, so every git call against its
-    # path fails and it renders as a ghost row with no branch, behind count or
-    # timestamp — and no refresh ever clears it, because git keeps reporting the
-    # record until `git worktree prune` runs. Drop those. The primary checkout
-    # is never filtered: it anchors `is_main`, and losing it would promote a
-    # linked worktree to main.
-    return [e for e in entries if e.get("is_main") or not e.get("prunable")]
+    # A `prunable` or `missing` entry has no checkout on disk, so every git call
+    # against its path fails and it renders as a ghost row with no branch, behind
+    # count or timestamp — and no refresh ever clears it, because git keeps
+    # reporting the record until `git worktree prune` runs (never, for a locked
+    # one). Each refresh would also run every git read against it again. Drop
+    # those. The primary checkout is never filtered: it anchors `is_main`, and
+    # losing it would promote a linked worktree to main.
+    return [e for e in entries if e.get("is_main") or not (e.get("prunable") or e.get("missing"))]
 
 
 async def _discover_worktrees() -> list[dict]:
@@ -1361,7 +1379,7 @@ async def _git_info(path: str) -> dict:
     if st is not None:
         info["dirty"] = len(st) > 0
     remote = await _upstream_remote()
-    behind = await _git(path, "rev-list", "--count", f"HEAD..{remote}/{BASE_BRANCH}")
+    behind = await _git(path, "rev-list", "--count", f"HEAD..refs/remotes/{remote}/{BASE_BRANCH}")
     if behind and behind.isdigit():
         info["behind"] = int(behind)
     ct = await _git(path, "log", "-1", "--format=%ct")
@@ -1373,16 +1391,16 @@ async def _git_info(path: str) -> dict:
 async def _git_ahead(path: str) -> int | None:
     """Patch-unique local commits via git cherry."""
     remote = await _upstream_remote()
-    ch = await _git(path, "cherry", f"{remote}/{BASE_BRANCH}", "HEAD", timeout=12)
+    ch = await _git(path, "cherry", f"refs/remotes/{remote}/{BASE_BRANCH}", "HEAD", timeout=12)
     if ch is not None:
         return sum(1 for ln in ch.splitlines() if ln.startswith("+"))
-    ar = await _git(path, "rev-list", "--count", f"{remote}/{BASE_BRANCH}..HEAD")
+    ar = await _git(path, "rev-list", "--count", f"refs/remotes/{remote}/{BASE_BRANCH}..HEAD")
     return int(ar) if ar and ar.isdigit() else None
 
 
 async def _own_commits_count(path: str) -> int | None:
     remote = await _upstream_remote()
-    out = await _git(path, "rev-list", "--count", f"{remote}/{BASE_BRANCH}..HEAD")
+    out = await _git(path, "rev-list", "--count", f"refs/remotes/{remote}/{BASE_BRANCH}..HEAD")
     return int(out) if out and out.isdigit() else None
 
 

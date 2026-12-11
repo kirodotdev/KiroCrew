@@ -86,14 +86,13 @@ from kiro_crew.computer_use.types import (
     OVERLAY_MODULE,
     OVERLAY_READY_LINE,
 )
+from kiro_crew.testing.wait import default_timeout
 
 _SCREEN_W = 3008.0
 _SCREEN_H = 1692.0
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fakes
-# ──────────────────────────────────────────────────────────────────────────
 class _FakeStdin:
     """An ``asyncio`` StreamWriter stand-in that records what was written."""
 
@@ -272,9 +271,7 @@ def spawned(monkeypatch):
     return {"procs": created, "kwargs": kwargs_log, "argv": argv_log, "configure": _factory}
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Enable gate
-# ──────────────────────────────────────────────────────────────────────────
 class TestEnableGate:
     def test_disabled_off_macos_even_when_config_says_yes(self, monkeypatch):
         """No cross-platform equivalent exists, so the answer is no, not a try."""
@@ -291,7 +288,7 @@ class TestEnableGate:
     def test_default_off_when_the_config_field_is_absent(self, monkeypatch):
         """A build whose dataclass predates the field must not start drawing.
 
-        The field is owned by ``config/integration_sections.py``, so this module reads it through
+        The field is owned by ``config/sections_computer_use.py``, so this module reads it through
         ``getattr``; a missing field can only ever mean "no decoration".
         """
 
@@ -325,9 +322,7 @@ class TestEnableGate:
         assert cursor_motion_enabled() is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Supervisor: the no-op contract
-# ──────────────────────────────────────────────────────────────────────────
 class TestNoOpWhenDisabled:
     @pytest.mark.asyncio
     async def test_nothing_is_spawned_off_macos(self, monkeypatch):
@@ -369,9 +364,7 @@ class TestNoOpWhenDisabled:
         await overlay.stop()  # idempotent
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Supervisor: spawn / write / reap
-# ──────────────────────────────────────────────────────────────────────────
 class TestSupervisorLifecycle:
     @pytest.mark.asyncio
     async def test_first_move_spawns_once_and_ships_the_sampled_path(self, enabled, spawned):
@@ -721,10 +714,10 @@ class TestShowPointerMotion:
         """The singleton must hold on the pool the pointer path actually runs on.
 
         ``show_pointer_motion`` is SYNC and is called from ``tools._perform`` inside
-        ``dispatch_tool``, which the gateway offloads onto ``subprocess_executor()``
-        — an 8-worker pool — so ``get_shared_overlay`` is reached concurrently from
-        real threads. Without a lock two callers both saw ``None``, built two
-        ``CursorOverlay`` objects and orphaned one: unreachable afterwards (``stop``
+        ``dispatch_tool``, which the gateway offloads onto computer use's dispatch
+        pool, which runs several calls at once, so ``get_shared_overlay`` is reached
+        concurrently from real threads. Without a lock two callers both saw ``None``,
+        built two ``CursorOverlay`` objects and orphaned one: unreachable afterwards (``stop``
         and ``reset_shared_overlay`` both go through the global), so its
         ``overlay_proc`` child leaks for the gateway's life, and the two fake cursors
         fight over the screen — the exact thing the singleton exists to prevent.
@@ -752,9 +745,7 @@ class TestShowPointerMotion:
             overlay_mod.reset_shared_overlay()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Renderer: window construction against a fake ObjC runtime
-# ──────────────────────────────────────────────────────────────────────────
 class TestWindowConstruction:
     def test_the_load_bearing_selectors_are_all_sent(self):
         runtime = _FakeRuntime()
@@ -1031,9 +1022,7 @@ class TestAnimation:
         assert slept == [0.01]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Renderer: the stdin command protocol
-# ──────────────────────────────────────────────────────────────────────────
 class TestCommandParsing:
     @pytest.mark.parametrize(
         "line",
@@ -1212,6 +1201,72 @@ class TestRendererEntryPoint:
             ),
         )
         assert proc_mod.main([]) == 0
+        assert runtime.origins()[-1][0] == pytest.approx(42.0 - 5.0)
+        assert "close" in runtime.selectors()
+
+    def test_main_runs_commands_the_reader_queued_right_after_an_empty_drain(self, monkeypatch):
+        """The reader can queue every command AND set ``stop`` between the main
+        loop's drain and its ``stop`` check.
+
+        That order is forced here: stdin blocks until the loop's first ``stop``
+        read, which then lets the reader run to EOF before it answers. The loop
+        must still run the queued move and quit, not return with them pending.
+        The gate rides on the loop-top read being ``main``'s first ``is_set``
+        call; an earlier read would open it before the drain it targets.
+        """
+        import io
+
+        runtime = _FakeRuntime()
+        reader_may_read = threading.Event()
+        gate_timed_out: list[bool] = []
+
+        class _Stdin(io.StringIO):
+            def readline(self, *args):
+                # A gate that never opens in time is EOF, not a reader-thread
+                # exception: the main thread asserts on it, so a harness failure
+                # reads as one instead of as the bug itself.
+                if not reader_may_read.wait(default_timeout()):
+                    gate_timed_out.append(True)
+                    return ""
+                return super().readline(*args)
+
+        class _StopReadAfterTheReaderFinishes(threading.Event):
+            def __init__(self) -> None:
+                super().__init__()
+                self._first_read = True
+
+            def is_set(self) -> bool:
+                if self._first_read:
+                    self._first_read = False
+                    reader_may_read.set()
+                    assert super().wait(default_timeout()), "the reader never reached EOF"
+                return super().is_set()
+
+        class _Threading:
+            Event = _StopReadAfterTheReaderFinishes
+
+            def __getattr__(self, name):
+                return getattr(threading, name)
+
+        monkeypatch.setattr(platform_compat, "IS_MACOS", True)
+        monkeypatch.setattr(proc_mod, "ObjCRuntime", lambda: runtime)
+        monkeypatch.setattr(proc_mod, "threading", _Threading())
+        monkeypatch.setattr(
+            proc_mod.sys,
+            "stdin",
+            _Stdin(
+                json.dumps(
+                    {OVERLAY_CMD_KEY: OVERLAY_CMD_MOVE, OVERLAY_KEY_X: 42.0, OVERLAY_KEY_Y: 84.0}
+                )
+                + "\n"
+                + json.dumps({OVERLAY_CMD_KEY: OVERLAY_CMD_QUIT})
+                + "\n"
+            ),
+        )
+        assert proc_mod.main([]) == 0
+        assert reader_may_read.is_set(), "the loop never read stop, so the race was not forced"
+        assert not gate_timed_out, "the reader hit EOF before the loop read stop"
+        assert runtime.origins(), "the queued move was dropped"
         assert runtime.origins()[-1][0] == pytest.approx(42.0 - 5.0)
         assert "close" in runtime.selectors()
 

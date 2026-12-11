@@ -39,6 +39,11 @@ _RESTRICTED = ["incognito", "temporary"]
 
 #: What a claude session asks for beside its options (``acp.raw_sdk_tasks``).
 _RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The adapter's own idle compaction, off in every claude session's settings.
+_IDLE_OFF = {"idleCompaction": False}
 
 
 def _client(tmp_path, mode: str, **kw) -> AcpClient:
@@ -54,7 +59,11 @@ def _options(client: AcpClient) -> dict:
 @pytest.mark.parametrize("mode", _RESTRICTED)
 def test_a_restricted_session_turns_auto_memory_off(tmp_path, mode):
     """Both the process env and the flag tier carry the switch."""
-    assert _options(_client(tmp_path, mode)) == {"env": _OFF, "settings": {"env": _OFF}}
+    assert _options(_client(tmp_path, mode)) == {
+        "settingsDelivery": "argv",
+        "env": _OFF,
+        "settings": {"env": _OFF, "permissions": {"ask": _SCHEDULER_ASKS}, **_IDLE_OFF},
+    }
 
 
 @pytest.mark.parametrize("mode", _RESTRICTED)
@@ -73,7 +82,13 @@ def test_a_settings_tier_cannot_turn_the_switch_back_on(tmp_path, mode):
 
 def test_a_persistent_session_keeps_its_empty_envelope(tmp_path):
     assert _client(tmp_path, "persistent")._claude_session_meta() == {
-        "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+        "claudeCode": {
+            "options": {
+                "settingsDelivery": "argv",
+                "settings": {"permissions": {"ask": _SCHEDULER_ASKS}, **_IDLE_OFF},
+            },
+            "emitRawSDKMessages": _RAW_SDK_FILTER,
+        }
     }
 
 
@@ -84,7 +99,9 @@ def test_the_switch_composes_with_a_zero_tool_session(tmp_path, mode):
     options = _options(client)
     assert options["strictMcpConfig"] is True
     assert options.get("env") == (None if mode == "persistent" else _OFF)
-    assert options.get("settings") == (None if mode == "persistent" else {"env": _OFF})
+    assert options.get("settings") == (
+        _IDLE_OFF if mode == "persistent" else {"env": _OFF, **_IDLE_OFF}
+    )
 
 
 @pytest.mark.parametrize("mode", [*_RESTRICTED, "persistent"])
@@ -110,10 +127,15 @@ def test_the_switch_composes_with_the_exclusion_path(tmp_path, mode):
     options = _options(client)
     assert options["settingSources"] == ["user"]
     assert options["allowDangerouslySkipPermissions"] is False
+    asked = {
+        **inline,
+        "permissions": {**inline["permissions"], "ask": _SCHEDULER_ASKS},
+        **_IDLE_OFF,
+    }
     if mode == "persistent":
-        assert options["settings"] == inline
+        assert options["settings"] == asked
     else:
-        assert options["settings"] == {**inline, "env": {"AWS_REGION": "us-west-2", **_OFF}}
+        assert options["settings"] == {**asked, "env": {"AWS_REGION": "us-west-2", **_OFF}}
     assert inline == {"env": {"AWS_REGION": "us-west-2"}, "permissions": {"deny": ["Bash(rm:*)"]}}
     assert options.get("env") == (None if mode == "persistent" else _OFF)
 
@@ -189,8 +211,9 @@ def test_a_memory_withholding_subagent_turns_auto_memory_off(tmp_path):
     assert provider._client.backend == ACP_BACKEND_CLAUDE
     assert provider._client.memory_mode == "persistent"
     assert _options(provider._client) == {
+        "settingsDelivery": "argv",
         "env": _OFF,
-        "settings": {"env": _OFF},
+        "settings": {"env": _OFF, "permissions": {"ask": _SCHEDULER_ASKS}, **_IDLE_OFF},
         "strictMcpConfig": True,
     }
 

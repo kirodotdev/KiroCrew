@@ -96,7 +96,8 @@ The caller that acts on exit 3 is CI (`ci.yml` decides the matrix from
 `--targets`), and CI running the full suite is exactly right: that is where the
 full suite belongs. The LOCAL gate does not consume this script's verdict at all --
 `scripts/local-gate.py` and `run_scoped_tests.py` run the change-related set and
-leave the full suite to CI regardless of whether a diff is leaf-only.
+leave the full suite to CI regardless of whether a diff is leaf-only. Their
+pre-push tier does run this script's gate list (`gates_for`) for any `test/` change.
 """
 
 from __future__ import annotations
@@ -251,8 +252,9 @@ def _index_tree(root: Path) -> _TreeIndex:
     tree many times in one process -- once per changed-file batch in `classify()`,
     and dozens of times in `_self_test` (once per stem in its dependency-check
     loop, and again once per `test/test_*.py` candidate while it hunts for a clean
-    leaf). Nothing changes which files exist or what they contain within a single
-    process, so answering from one index is exact, not an approximation.
+    leaf). Nothing changes which files the checkout holds or what they contain
+    within a single process, so answering from one index of it is exact, not an
+    approximation (:func:`_tree_index` keeps no other root's).
 
     What is cached is the INDEX, not the text. Holding every scanned file's source
     (~140 MB across `src/`, `test/` and `scripts/`, and most of it stored two
@@ -286,7 +288,23 @@ def _index_tree(root: Path) -> _TreeIndex:
     return _TreeIndex(importers, mentioners, readers)
 
 
-_index_tree_cached = functools.lru_cache(maxsize=None)(_index_tree)
+def _tree_index(root: Path) -> _TreeIndex:
+    """``root``'s index: the checkout's is kept for the process, any other is built.
+
+    A root other than the checkout is a fixture tree under a test's ``tmp_path``,
+    and that path does not name one tree: pytest removes a passing test's
+    ``tmp_path`` (``tmp_path_retention_policy = failed``) and hands the same path
+    to a later test whose name shares its first 30 characters, so an index kept by
+    path would answer that test from the files of the one before it.
+    """
+    if root == REPO_ROOT:
+        return _checkout_index()
+    return _index_tree(root)
+
+
+@functools.lru_cache(maxsize=None)
+def _checkout_index() -> _TreeIndex:
+    return _index_tree(REPO_ROOT)
 
 
 def _run_git(argv: list[str]) -> str:
@@ -346,7 +364,7 @@ def importers_of(stems: set[str], root: Path) -> dict[str, str]:
     """
     if not stems:
         return {}
-    index = _index_tree_cached(root)
+    index = _tree_index(root)
     found: dict[str, str] = {}
     for stem in stems:
         if stem in index.importers:
@@ -376,7 +394,7 @@ def mentions_of(stems: set[str], root: Path) -> dict[str, str]:
     odd = sorted(stem for stem in stems if not _WORD.match(stem))
     if odd:
         raise SelectionUntrustworthy(f"{odd[0]!r} is not a module stem; cannot check mentions")
-    index = _index_tree_cached(root)
+    index = _tree_index(root)
     found: dict[str, str] = {}
     for stem in stems:
         if stem in index.mentioners:
@@ -410,7 +428,7 @@ def readers_of(stems: set[str], root: Path) -> list[str]:
     for path in sorted(test_dir.glob("*.txt")):
         if stems.intersection(_LISTED_MODULE.findall(_read(path))):
             names.add(path.name)
-    index = _index_tree_cached(root)
+    index = _tree_index(root)
     return sorted({reader for name in names for reader in index.readers.get(name, ())})
 
 
@@ -468,6 +486,26 @@ def _tree_reading_helpers(test_dir: Path) -> set[str]:
         and _SCANS_A_DIR.search(text := _read(path))
         and _REACHES_TEST_TREE.search(text)
     }
+
+
+def gates_for(paths: list[str], root: Path = REPO_ROOT) -> list[str] | None:
+    """The tests an edit to the test files *paths* can flip while naming none of them.
+
+    Every corpus gate, and every test that reads one of the changed leaf modules by its
+    file name (:func:`readers_of`), less *paths* themselves, sorted. The leaf lane runs
+    them once beside the edit, and ``run_scoped_tests.tree_scan_tier`` runs the same
+    list before a push for any change under ``test/``, so the local gate cannot skip a
+    gate this lane would run. None when the corpus-gate derivation found nothing, which
+    cannot be true in this repo: the scan is broken, and an empty list would read as
+    "nothing to run".
+    """
+    gates = corpus_gates(root)
+    if not gates:
+        return None
+    stems = {
+        Path(p).stem for p in paths if p.startswith("test/") and _LEAF_NAME.match(p[len("test/") :])
+    }
+    return sorted(set(gates).union(readers_of(stems, root)).difference(paths))
 
 
 def classify(
@@ -532,17 +570,13 @@ def classify(
     if missing:
         return None, f"full suite: {missing[0]} is not on disk, so it cannot be run"
 
-    gates = corpus_gates(root)
-    if not gates:
+    gates = gates_for(paths, root)
+    if gates is None:
         return None, (
             "full suite: the corpus-gate derivation found no test that scans the "
             "test/ tree, which cannot be true in this repo -- treating the scan as "
             "broken rather than trusting an empty result"
         )
-
-    # The tests that read a changed module by name run once beside it.
-    gates = sorted(set(gates).union(readers_of(stems, root)))
-    gates = [g for g in gates if g not in set(paths)]
     return (paths, gates), (
         f"leaf tests: {len(paths)} modified leaf test file(s) repeated, plus "
         f"{len(gates)} corpus gate(s) that read the test/ tree, run once"

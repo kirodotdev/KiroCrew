@@ -572,7 +572,7 @@ class _ConvertFailed(Exception):
 def _sensitive_hidden_dirs() -> tuple[str, ...]:
     """Trust-root paths to hide from the child, beyond ``strict`` mode's own list.
 
-    Same derivation as the Papyrus compiler's: ``strict`` hides the third-party
+    ``strict`` hides the third-party
     credential dirs, but Kiro Crew's own keystone files (``.local_secret``,
     ``sel_hmac.key``, ...) sit in the data home, and LibreOffice reads files --
     a crafted deck can link or embed one. Re-anchored under the live data home
@@ -1238,6 +1238,14 @@ def _refuse_open(denied: _files._OpenDenied, raw_path: str) -> _Refusal:
     answer identical inputs identically.
     """
     code, res = denied.code, denied.path
+    if code == "invalid_path" and _files._unc_path_refused(res):
+        return _Refusal(
+            web.json_response(
+                {"error": _files._UNC_PATH_REFUSED_ERROR, "code": "unc_path_refused"}, status=400
+            ),
+            "denied",
+            res,
+        )
     if code == "invalid_path":
         return _Refusal(
             web.json_response(

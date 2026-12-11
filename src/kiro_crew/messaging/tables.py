@@ -95,9 +95,18 @@ _SEPARATOR_CHARS = frozenset("-:| \t")
 #: user's choices as a card.
 _PROTOCOL_PREFIXES = ("[OPTIONS", "[STEERING")
 
-#: Zero-width characters that occupy no column. Combining marks are handled
-#: separately via ``unicodedata.combining``.
+#: Zero-width characters that occupy no column. Marks are handled separately,
+#: by combining class and by general category.
 _ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff")
+
+#: Nonspacing (``Mn``) and enclosing (``Me``) marks are drawn onto the
+#: character before them. Their combining class is often 0 (Thai vowel signs,
+#: many Indic vowel signs, the keycap U+20E3), so the class alone counts them.
+_ZERO_WIDTH_MARKS = frozenset({"Mn", "Me"})
+
+#: VARIATION SELECTOR-16 is an ``Mn`` mark that keeps its column: it turns a
+#: text-default symbol such as U+26A0 into a two-column emoji.
+_EMOJI_PRESENTATION = "\ufe0f"
 
 #: East Asian widths that occupy two columns in a monospace cell.
 _WIDE_EAST_ASIAN = frozenset("WF")
@@ -213,6 +222,8 @@ def display_width(text: str) -> int:
     total = 0
     for ch in text:
         if ch in _ZERO_WIDTH or unicodedata.combining(ch):
+            continue
+        if ch != _EMOJI_PRESENTATION and unicodedata.category(ch) in _ZERO_WIDTH_MARKS:
             continue
         total += 2 if unicodedata.east_asian_width(ch) in _WIDE_EAST_ASIAN else 1
     return total
@@ -661,25 +672,11 @@ def _is_separator_row(line: str) -> bool:
 
 def _is_markdown_block_starter(content: str) -> bool:
     """Whether unindented *content* starts a block that cannot be a table row."""
-    if content.startswith(">"):
-        return True
-    if len(content) >= 2 and content[0] in "-+*" and content[1] in " \t":
+    if content.startswith(">") or _list_marker_end(content):
         return True
 
     hashes = len(content) - len(content.lstrip("#"))
-    if 1 <= hashes <= 6 and (hashes == len(content) or content[hashes] in " \t"):
-        return True
-
-    digits = 0
-    while digits < min(9, len(content)) and content[digits].isdigit():
-        digits += 1
-    return (
-        digits > 0
-        and digits < len(content)
-        and content[digits] in ".)"
-        and digits + 1 < len(content)
-        and content[digits + 1] in " \t"
-    )
+    return 1 <= hashes <= 6 and (hashes == len(content) or content[hashes] in " \t")
 
 
 def _is_row_candidate(line: str) -> bool:

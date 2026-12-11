@@ -74,15 +74,12 @@ _KEPT_TOKEN_RE = re.compile(r"\x00(\d+)\x00")
 _EMPHASIS_RES = (
     re.compile(r"\*\*\*([^*]+)\*\*\*"),
     re.compile(r"\*\*([^*]+)\*\*"),
-    re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])"),
+    re.compile(r"(?<![\w*])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\w*])"),
     re.compile(r"___([^_]+)___"),
     re.compile(r"__([^_]+)__"),
     re.compile(r"(?<![\w_])_([^_\n]+)_(?![\w_])"),
     re.compile(r"~~([^~]+)~~"),
 )
-
-#: Three or more consecutive newlines collapse to a paragraph break.
-_BLANK_RUN_RE = re.compile(r"\n{3,}")
 
 
 def to_plaintext(text: str) -> str:
@@ -93,8 +90,19 @@ def to_plaintext(text: str) -> str:
     """
     if not text:
         return ""
+    # Imported here: this module's other importers (chat titles, computer-use
+    # output) only cut on graphemes and never flatten a reply.
+    from kiro_crew.messaging.markup import flatten_pipe_tables
+    from kiro_crew.messaging.split import rewrite_outside_fences
+
+    # A pipe table becomes one labelled line per row, the reduction WhatsApp
+    # applies; a table inside a fence is code and stays as written.
+    text = rewrite_outside_fences(text, flatten_pipe_tables)
     out: list[str] = []
     fence: str | None = None
+    # True while the last line kept was a blank prose line, so a run of them
+    # collapses to one paragraph break; fence bodies never set or read it.
+    after_blank_prose = False
     for line in text.split("\n"):
         match = _FENCE_RE.match(line)
         if match is not None:
@@ -114,14 +122,23 @@ def to_plaintext(text: str) -> str:
             # Same character but shorter, or a different delimiter entirely:
             # content inside the fence, not a closer.
             out.append(line)
+            after_blank_prose = False
             continue
         if fence is not None:
             out.append(line)
+            after_blank_prose = False
             continue
-        out.append(_flatten_block(line))
+        flat = _flatten_block(line)
+        if not flat:
+            if after_blank_prose:
+                continue
+            after_blank_prose = True
+        else:
+            after_blank_prose = False
+        out.append(flat)
     # Trim blank lines only. A bare .strip() would eat the indentation of a
     # leading code line, which is semantic inside a fence.
-    return _BLANK_RUN_RE.sub("\n\n", "\n".join(out)).strip("\n")
+    return "\n".join(out).strip("\n")
 
 
 def _flatten_block(line: str) -> str:

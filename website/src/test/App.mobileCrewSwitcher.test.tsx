@@ -10,7 +10,7 @@
  * ladder protects — present.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import type { RootState } from '../store'
 import App from '../App'
@@ -99,5 +99,12 @@ describe('crew switcher at phone widths', () => {
     // is the navigation), and the chat page's title slot must still be there.
     expect(screen.queryByLabelText('Open menu')).toBeNull()
     expect(screen.getByTestId('mobile-topbar-slot')).toBeTruthy()
+  })
+
+  it('keeps the named crew chip on the phone chat page: only the Bots page bar is icon-only', async () => {
+    const { container } = renderWithProviders(<App />, { route: '/chat', preloadedState: state })
+    await screen.findByLabelText('Switch crew')
+    await waitFor(() => expect(container.querySelector('.tb-crew-active-chip')).not.toBeNull())
+    expect(container.querySelector('.tb-crew-active-chip')).toHaveTextContent('Local')
   })
 })

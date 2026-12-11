@@ -216,19 +216,21 @@ _HISTORY_CHECK_VERBS: frozenset[str] = frozenset(
     {"@kirocrew-work/accept_eval", "@kirocrew-work/patrol_budget"}
 )
 #: Spec name -> every ``allowedTools`` grant any release has shipped on it. Retired
-#: today: the goal conductor's bare ``@kirocrew-core`` and ``patrol_budget``. Beyond
-#: each spec's current tuple the table holds exactly those entries (pinned by test),
-#: so an entry can join it only as a grant some release is shown to have shipped. The pipeline
-#: conductor's read and record verbs were shipped for one release, retired, and are
-#: shipped again as the base every conductor holds; ``work_ask_record`` joined that
-#: base later.
+#: today: the goal conductor's bare ``@kirocrew-core``, ``patrol_budget`` on the goal
+#: conductor and its ledger alias, and the folder verbs (``chat_folder_tree`` and
+#: ``chat_folder_create`` on all four specs, ``chat_folder_file_self`` on every spec
+#: that shipped it). Beyond each spec's current tuple the table holds exactly those
+#: entries (pinned by test), so an entry can join it only as a grant some release is
+#: shown to have shipped. The pipeline conductor's read and record verbs were shipped
+#: for one release, retired, and are shipped again as the base every conductor holds;
+#: ``work_ask_record`` joined that base later.
 _SHIPPED_GRANT_HISTORY: dict[str, frozenset[str]] = {
     "kirocrew-conductor": (
         frozenset({"session", "report", "tool_search", "@kirocrew-core"})
         | _HISTORY_CORE_VERBS
         | {"@kirocrew-core/select_crew", "@kirocrew-core/reset_conversation"}
         | _HISTORY_DASHBOARD_VERBS
-        | {"@kirocrew-dashboard/chat_folder_file_self"}
+        | {"@kirocrew-dashboard/chat_folder_file_self", "@kirocrew-dashboard/worker_capabilities"}
         | _HISTORY_WORK_VERBS
         | {"@kirocrew-work/work_ledger_rebuild", "@kirocrew-work/work_ask_record"}
         | _HISTORY_CHECK_VERBS
@@ -238,7 +240,7 @@ _SHIPPED_GRANT_HISTORY: dict[str, frozenset[str]] = {
         | _HISTORY_CORE_VERBS
         | {"@kirocrew-core/select_crew", "@kirocrew-core/reset_conversation"}
         | _HISTORY_DASHBOARD_VERBS
-        | {"@kirocrew-dashboard/chat_folder_file_self"}
+        | {"@kirocrew-dashboard/chat_folder_file_self", "@kirocrew-dashboard/worker_capabilities"}
         | _HISTORY_WORK_VERBS
         | {"@kirocrew-work/work_ledger_rebuild", "@kirocrew-work/work_ask_record"}
         | _HISTORY_CHECK_VERBS

@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api }))
 
 import AppDetailBotGrants from './AppDetailBotGrants'
+import { i18nT } from '../i18n/t'
 import { PREVIEW_BOT_CHAT_APP_TOOLS, setPreviewFlag } from '../utils/previewFlags'
 
 function wrap(children: ReactNode) {
@@ -25,6 +26,8 @@ function wrap(children: ReactNode) {
 }
 
 beforeEach(() => {
+  // Nothing else clears these mocks, so calls and answers from an earlier test would carry in.
+  vi.resetAllMocks()
   api.members.mockResolvedValue({
     members: [
       { name: 'code-reviewer', slug: 'code-reviewer', display_name: 'Reviewer' },
@@ -54,6 +57,50 @@ describe('AppDetailBotGrants', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save bot access' }))
     await waitFor(() => expect(api.setAppBotGrants).toHaveBeenCalledWith('notes', ['writer', 'code-reviewer']))
     expect(await screen.findByRole('status')).toHaveTextContent('Saved.')
+  })
+
+  it('names the first Bot as the roster shows it, not by its config key', async () => {
+    api.members.mockResolvedValue({
+      members: [
+        { name: 'mate', slug: 'mate' },
+        { name: 'writer', slug: 'writer' },
+      ],
+    })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read', 'wake']} />))
+    const first = await screen.findByRole('checkbox', { name: i18nT('components.assistantWelcome.default_name') })
+    expect(first).toHaveAttribute('id', 'bot-grant-notes-mate')
+    expect(screen.queryByRole('checkbox', { name: 'mate' })).toBeNull()
+    expect(screen.getByText(i18nT('components.assistantWelcome.default_name'))).toBeInTheDocument()
+  })
+
+  it('shows the display name a Bot has, trimmed, even for the first Bot', async () => {
+    api.members.mockResolvedValue({ members: [{ name: 'mate', slug: 'mate', display_name: ' Scout ' }] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read']} />))
+    expect(await screen.findByRole('checkbox', { name: 'Scout' })).toBeInTheDocument()
+  })
+
+  it('sorts the first Bot by the name it shows', async () => {
+    api.members.mockResolvedValue({
+      members: [
+        { name: 'writer', slug: 'writer' },
+        { name: 'mate', slug: 'mate' },
+        { name: 'cat', slug: 'cat' },
+      ],
+    })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read']} />))
+    await screen.findByRole('checkbox', { name: i18nT('components.assistantWelcome.default_name') })
+    expect(screen.getAllByRole('checkbox').map(box => box.getAttribute('aria-label'))).toEqual([i18nT('components.assistantWelcome.default_name'), 'cat', 'writer'])
+  })
+
+  it('saves the first Bot by its slug, not its shown name', async () => {
+    api.members.mockResolvedValue({ members: [{ name: 'mate', slug: 'mate' }] })
+    api.getAppBotGrants.mockResolvedValue({ bots: [], declaredScopes: ['read'], scopes: ['read'] })
+    render(wrap(<AppDetailBotGrants appName="notes" declared={['read']} />))
+    const first = await screen.findByRole('checkbox', { name: i18nT('components.assistantWelcome.default_name') })
+    await waitFor(() => expect(first).toBeEnabled())
+    fireEvent.click(first)
+    fireEvent.click(screen.getByRole('button', { name: 'Save bot access' }))
+    await waitFor(() => expect(api.setAppBotGrants).toHaveBeenCalledWith('notes', ['mate']))
   })
 
   it('with no Bots, links to New bot and shows no Save', async () => {

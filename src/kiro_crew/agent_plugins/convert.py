@@ -49,6 +49,7 @@ from kiro_crew.agent_plugins.skills import (
     frontmatter_name,
     is_valid_skill_name,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.platform_compat_links import is_link_or_junction, unlink_link_or_junction
 from kiro_crew.user_json import loads_user_json
 
@@ -179,7 +180,7 @@ def convert_plugin(src: Path, dest: Path) -> ConversionReport:
         _write_servers(servers, staging, report)
         _write_json(staging / MANIFEST_FILE, manifest, MAX_MANIFEST_BYTES)
         _validate(staging, report)
-        os.replace(staging, dest)
+        replace_with_retry(staging, dest)
     except BaseException as exc:
         for tmp in (staging, scratch):
             if tmp is not None:
@@ -268,14 +269,28 @@ def normalize_name(value: object) -> str | None:
     return name or None
 
 
+#: The name Agent Plugins 1.1.0 gives the hooks configuration (§7.3.1).
+ROOT_HOOKS_FILE = "hooks.json"
+
+
 def _copy_package(src: Path, dest: Path, report: ConversionReport) -> None:
     """Copy the regular files of *src* into *dest*; links are never followed.
 
-    A ``.git`` or ``node_modules`` folder is skipped at any depth.
+    A ``.git`` or ``node_modules`` folder is skipped at any depth. A root
+    ``hooks.json``, file or folder, is left out and noted: the output targets
+    1.0.0, which has no hooks, and Agent Plugins 1.1.0 gives that name to hooks,
+    so KAS rejects a 1.0.0 plugin that holds one. Hooks are not converted (they
+    are named in ``not_converted`` when the client manifest declares them).
     """
     budget = _CopyBudget()
     for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
         rel_dir = os.path.relpath(dirpath, src)
+        if rel_dir == "." and ROOT_HOOKS_FILE in (*dirnames, *filenames):
+            report.notes.append(
+                f"the package's own {ROOT_HOOKS_FILE} was left out: a 1.0.0 plugin cannot carry one"
+            )
+            dirnames[:] = [d for d in dirnames if d != ROOT_HOOKS_FILE]
+            filenames = [f for f in filenames if f != ROOT_HOOKS_FILE]
         keep = []
         for d in sorted(dirnames):
             if d in _SKIP_DIRS:
@@ -397,12 +412,12 @@ def _place_skills(
                         where = _rel(entry, staging)
                         report.notes.append(f"{where} was replaced by a placed skill of that name")
                     else:
-                        os.replace(entry, fresh / entry.name)
+                        replace_with_retry(entry, fresh / entry.name)
             shutil.rmtree(target)
         else:
             report.notes.append(f"{SKILLS_DIR} was not a folder and was replaced")
             unlink_link_or_junction(target)
-    os.replace(fresh, target)
+    replace_with_retry(fresh, target)
 
 
 def _copy_skill(source: Path, target: Path, staging: Path, budget: _CopyBudget) -> None:

@@ -20,9 +20,11 @@ from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     HOOK_EVENT_USER_PROMPT_SUBMIT,
     ScriptHook,
+    ScriptHookResult,
     ScriptHookStore,
     run_script_hook,
 )
+from kiro_crew.shell_quoting import shell_quoted
 
 _IS_MACOS = platform.system() == "Darwin"
 _IS_WINDOWS = platform.system() == "Windows"
@@ -961,18 +963,43 @@ class TestScriptHookStoreFire:
     ):
         """A stored hook and a spec hook both read it; unknown, it is unset, never the ambient one."""
         monkeypatch.setenv("KIROCREW_SESSION_MODEL", "ambient")
-        command = _script_command(
-            tmp_path / "model_hook.py",
-            "import os; print(os.environ.get('KIROCREW_SESSION_MODEL', '<unset>'))\n",
-        )
+        body = "import os; print(os.environ.get('KIROCREW_SESSION_MODEL', '<unset>'))\n"
+        command = _script_command(tmp_path / "model_hook.py", body)
         hook_store.create(
             {"name": "stored", "event": HOOK_EVENT_USER_PROMPT_SUBMIT, "command": command}
         )
-        spec = ScriptHook(id="spec:a1:x", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=command)
+        # Its own script: a spec hook with the stored hook's command is skipped.
+        spec_command = _script_command(tmp_path / "model_hook_spec.py", body)
+        spec = ScriptHook(id="spec:a1:x", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=spec_command)
         results = await hook_store.fire(
             HOOK_EVENT_USER_PROMPT_SUBMIT, "hi", extra_hooks=[spec], session_model=model
         )
         assert [r.stdout.strip() for r in results] == [expected, expected], results
+
+    @pytest.mark.parametrize("replay", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_replayed_prompt_marks_every_hooks_stdin_only_when_asked(
+        self, hook_store: ScriptHookStore, monkeypatch, replay
+    ):
+        """The payload a stored hook and a spec hook are handed has ``"replay": true`` only on a replay."""
+        seen: list[dict] = []
+
+        async def fake_run(hook, context="", hook_event=None, **kwargs):
+            seen.append(dict(hook_event or {}))
+            return ScriptHookResult(
+                hook_id=hook.id, hook_name=hook.name, event=hook.event, exit_code=0
+            )
+
+        monkeypatch.setattr("kiro_crew.hooks.run_script_hook", fake_run)
+        hook_store.create(
+            {"name": "stored", "event": HOOK_EVENT_USER_PROMPT_SUBMIT, "command": "stored"}
+        )
+        spec = ScriptHook(id="spec:a1:x", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command="spec")
+        await hook_store.fire(
+            HOOK_EVENT_USER_PROMPT_SUBMIT, "hi", extra_hooks=[spec], replay=replay
+        )
+        expected = [True, True] if replay else ["<absent>", "<absent>"]
+        assert [p.get("replay", "<absent>") for p in seen] == expected, seen
 
 
 class TestRunScriptHookSpawnForm:
@@ -1434,7 +1461,7 @@ class TestRunScriptHookShellDenyList:
         # everything) the gate must let it through.
         from kiro_crew.security import is_denied
 
-        command = f"chmod 777 {tmp_path / 'probe'}"
+        command = f"chmod 777 {shell_quoted(tmp_path / 'probe')}"
         # Precondition: this command IS denied by default, so the pass below is the
         # opt-out at work and not a command the gate never matched.
         assert is_denied(command), "precondition: chmod 777 is a default deny rule"

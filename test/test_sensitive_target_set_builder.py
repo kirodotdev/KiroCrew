@@ -105,7 +105,7 @@ def _reference_targets(home_dirs: list[str], roots: _ResolvedRoots) -> tuple[set
         if full_real is not None:
             targets.add(full_real.casefold())
     if roots.kiro_home:
-        for leaf in paths_lists._KIRO_CLI_WRITE_TIER_LEAVES:
+        for leaf in (*paths_lists._KIRO_CLI_WRITE_TIER_LEAVES, paths_lists._KAS_KEYS_DIR):
             if leaf not in home_dirs:
                 continue
             tail = segments(leaf)[1:]

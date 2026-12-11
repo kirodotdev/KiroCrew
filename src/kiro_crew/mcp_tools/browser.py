@@ -22,8 +22,9 @@ directions on purpose:
   no other browser to fall back to, and there must not be one, or the control
   would not control anything. The gateway asks the same row again, fail-closed,
   and answers ``policy_denied``; that code ends a parked hand-back or ask wait too.
-* **The navigate gate**: only a public http(s) URL, or a loopback ``host:port``
-  the OPERATOR listed in ``dashboard.browser_local_origins``, is ever opened.
+* **The navigate gate**: only a public http(s) URL, or a local ``host:port``
+  (a loopback spelling or a dev name such as ``myapp.test``) the OPERATOR listed in
+  ``dashboard.browser_local_origins``, is ever opened.
   Everything else (loopback, private, link-local, the cloud metadata address, a
   parser-differential spelling) is refused, because those are where the user's
   own control planes live, this dashboard included. The same gate covers the
@@ -54,7 +55,8 @@ from kiro_crew.browser_harness import url_gate
 from kiro_crew.browser_harness.governance import DENIED_CODE, DENIED_TEXT
 from kiro_crew.browser_harness.op_classes import HARNESS_HELPER_OPS
 from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
-from kiro_crew.browser_harness.ops import SLOW_OPS
+from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
+from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
@@ -64,7 +66,7 @@ from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     schemas,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage
+from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage, format_ask_answers
 
 logger = logging.getLogger(__name__)
 
@@ -89,20 +91,42 @@ COMMAND_TIMEOUT_SECS = SLOW_COMMAND_TIMEOUT_SECS
 
 _RESULT_CAP = 20_000
 
+
+def _outline_cut(dropped: int) -> str:
+    """The line a snapshot ends with when its header pushed the outline past the cap."""
+    return f"\n(outline cut: {dropped} more elements after this line are not listed)"
+
+
 _NOT_INSTALLED_TEXT = (
     "Error: browsing is not set up on this host. Ask the user to install it from "
     "Settings -> Browser (one click), then call the tool again."
 )
 
 _URL_GATE_TEXT = (
-    "Error: the browser tool only opens public http(s) URLs, plus loopback origins "
+    "Error: the browser tool only opens public http(s) URLs, plus local origins "
     "the user listed under Settings -> Browser -> Local preview origins "
-    "(dashboard.browser_local_origins, exact host:port such as localhost:5173). "
+    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, or a "
+    "dev name such as myapp.test:80). "
     "A localhost, loopback, private or link-local address is refused otherwise. Do "
     "not edit the setting yourself; if the user wants it opened, ask them to add "
     "the origin there (or run `kirocrew config set dashboard.browser_local_origins "
     "'[\"localhost:5173\"]'`, which replaces the whole list), or to open it in "
     "their own browser."
+)
+
+_GATEWAY_PORT_GATE_TEXT = (
+    "Error: port {port} is this dashboard's own address. The browser tool never "
+    "opens it, even when it is listed under Settings -> Browser -> Local preview "
+    "origins, so adding it there will not help. If the user wants to see this "
+    "page, ask them to open it in their own browser."
+)
+
+_PORT_UNKNOWN_GATE_TEXT = (
+    "Error: the browser tool cannot open any local origin right now: it could not "
+    "read the dashboard's own port, so it cannot rule out that this address is the "
+    "dashboard. Listing it under Settings -> Browser -> Local preview origins will "
+    "not help until the port can be read. Ask the user to open it in their own "
+    "browser, or try again later."
 )
 
 
@@ -126,14 +150,30 @@ def _allowed_local_origins() -> frozenset[str]:
     return frozenset(e for e in raw if isinstance(e, str)) if isinstance(raw, list) else frozenset()
 
 
+def _gateway_port() -> int | None:
+    """The gateway's own port, or None when it cannot be read."""
+    try:
+        return mcp_core._api_port()
+    except Exception:
+        return None
+
+
 def _navigate_target_is_allowed_local(url: str, allowed: frozenset[str]) -> bool:
     """See :func:`kiro_crew.browser_harness.url_gate.target_is_allowed_local`; the gateway's
     own port is read here, in the shim, and an unknowable port refuses every local target."""
-    try:
-        port: int | None = mcp_core._api_port()
-    except Exception:
-        port = None
-    return url_gate.target_is_allowed_local(url, allowed, port)
+    return url_gate.target_is_allowed_local(url, allowed, _gateway_port())
+
+
+def _url_refusal_text(url: Any) -> str:
+    """What a refused *url* returns: the reason listing it cannot help, else the generic text."""
+    if isinstance(url, str):
+        port = _gateway_port()
+        reason = url_gate.local_refusal_reason(url, port)
+        if reason == "gateway_port":
+            return _GATEWAY_PORT_GATE_TEXT.format(port=port)
+        if reason == "port_unknown":
+            return _PORT_UNKNOWN_GATE_TEXT
+    return _URL_GATE_TEXT
 
 
 def _url_allowed(url: Any) -> bool:
@@ -296,7 +336,8 @@ def _result_text(op: str, result: Any) -> str:
             return _redacted(f"Browser {op}: popup closed{_popup_note(result)}")[:_RESULT_CAP]
     if op == "screenshot":
         path = str(result.get("path", ""))
-        text = f"Browser screenshot saved: {path}\nShow it with ![screenshot]({path})"
+        markup = f"![screenshot]({_encode_destination(path, angle_wrapped=False)})"
+        text = f"Browser screenshot saved: {path}\nShow it with {markup}"
         # The gateway's own fixed text (ops.py) naming an option it left out.
         warning = result.get("warning")
         if isinstance(warning, str) and warning:
@@ -313,7 +354,14 @@ def _result_text(op: str, result: Any) -> str:
         # The gateway's own fixed text (ops.py), never page content.
         note = f"\n(note: {result['note']})" if isinstance(result.get("note"), str) else ""
         popup = _popup_note(result)
-        return _redacted(f"{head}{partial}{note}{popup}\n{outline}")[:_RESULT_CAP]
+        text = _redacted(f"{head}{partial}{note}{popup}\n{outline}")
+        if len(text) <= _RESULT_CAP:
+            return text
+        # A header longer than the room the gateway leaves for it (``SNAPSHOT_OUTLINE_CAP``)
+        # pushes the outline past the cap. Keep whole lines only, since a cut line can end
+        # inside a ref (`[ref=e7` for e712), and count the elements this cut leaves out.
+        kept, dropped = fit_outline(text, _RESULT_CAP - len(_outline_cut(text.count("\n") + 1)))
+        return kept + _outline_cut(dropped)
     if op == "read":
         return _read_text(result)
     if op in HARNESS_HELPER_OPS:
@@ -656,7 +704,7 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)
     if gated is not None and not _url_allowed(gated):
-        return _URL_GATE_TEXT
+        return _url_refusal_text(gated)
 
     # The caller's session key, resolved LENIENTLY like every other X-Session-Key
     # tool (artifacts, sessions, skills): on a default install the strict
@@ -961,6 +1009,10 @@ class _CardWait(DeferredTool):
                 return _error_text("not_allowed", "the card was withdrawn before the user answered")
             self.next_due = mcp_core.time.monotonic() + 2
             return None
+        if answered in _CHAT_REPLY_TEXT:
+            # A reply typed in chat retires the card (``resolveAskAfterSend``) and is
+            # not a Deny: only Allow on the card runs the step, so it is not run.
+            return f"The browser {self.op} was not run. " + _CHAT_REPLY_TEXT[answered]
         if answered != "answered":
             return _error_text("not_allowed", f"the user's card ended unanswered ({answered})")
         status, payload = _post_command(
@@ -971,6 +1023,14 @@ class _CardWait(DeferredTool):
             self.timeout_s,
             approval=self.ask_id,
         )
+        typed = _typed_answer(status, payload)
+        if typed is not None:
+            # The route refused the step: words typed in the card's answer box are not
+            # a choice. The agent gets the person's words instead of a plain Deny.
+            return (
+                f"The browser {self.op} was not run. {_TYPED_ANSWER_TEXT}\n"
+                + format_ask_answers([(f"Browser {self.op}", typed)])
+            )
         text = _settle(self.op, status, payload)
         if text is None:
             return (
@@ -982,6 +1042,42 @@ class _CardWait(DeferredTool):
 
 #: Failed wait round-trips (gateway restarting) before the parked call gives up.
 _CARD_WAIT_MAX_ERRORS = 6
+
+#: What the agent is told when the user replied in chat instead of on the card, by
+#: the reason the card was retired with (``composer``: the message comes next;
+#: ``queued``: it arrives once this turn ends).
+_CHAT_REPLY_TEXT = {
+    "composer": (
+        "The user replied in chat instead of answering the step's card. Their message follows "
+        "as the next user message: read it, and if they want the step, call it again so "
+        "they can press Allow on the new card."
+    ),
+    "queued": (
+        "The user replied in chat instead of answering the step's card. Their message is queued "
+        "and arrives once this turn ends: finish what you can without the step, then read "
+        "it, and if they want the step, call it again so they can press Allow."
+    ),
+}
+
+#: What the agent is told when the user typed an answer in the card's own answer box
+#: instead of picking one of its choices. Their words follow it.
+_TYPED_ANSWER_TEXT = (
+    "The user typed an answer on the step's card instead of picking a choice. Typed words "
+    "never run a step or trust a site: read their answer below, and if they want the step, "
+    "call it again so they can press Allow on the new card."
+)
+
+
+def _typed_answer(status: int | None, payload: Any) -> str | None:
+    """The person's words when the route refused the step as a typed card answer.
+
+    ``browser_card_ask.take_approval`` answers ``typed_answer`` with the words in
+    ``answer`` when the card's answer is none of its choices.
+    """
+    if status != 200 or not isinstance(payload, dict) or payload.get("code") != "typed_answer":
+        return None
+    words = payload.get("answer")
+    return words if isinstance(words, str) and words.strip() else None
 
 
 def _options_arg(raw: Any) -> list[str]:

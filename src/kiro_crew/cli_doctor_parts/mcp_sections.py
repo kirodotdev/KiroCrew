@@ -407,7 +407,15 @@ def _doctor_mcp_tools(
         if server.status == "ok":
             count = len(server.tools)
             noun = "tool" if count == 1 else "tools"
-            print(f"  {ref}: ✅ {count} {noun}")
+            if server.probe_mode == "declared":
+                # No handshake ran: the list is the package's own declaration
+                # (mcp_discovery_probe), so the server is not shown as proven.
+                print(
+                    f"  {ref}: ⚠️  {count} {noun} "
+                    "(declared list; the server was not started to check it)"
+                )
+            else:
+                print(f"  {ref}: ✅ {count} {noun}")
             continue
         head, _, detail = (server.error or "unknown error").partition("\n")
         print(f"  {ref}: ❌ {head or 'unknown error'}")
@@ -472,11 +480,26 @@ def _doctor_mcp_governance(
     therefore still reports it healthy, so an affected host reads green here
     while `spawn_run`, `cron_add` and `learn_add` are absent from every session.
     """
+    from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
     try:
         declared = KiroCrewConfig.load().agent.mcp_registry_mode
     except Exception:
         logger.debug("config load failed in governance check", exc_info=True)
         declared = False
+    # The admin's security policy can declare it for the whole fleet, and then a
+    # local write cannot turn it off.
+    by_policy = registry_mode_set_by_policy()
+    declared = declared is True or by_policy
+    off_fix = (
+        "ask your administrator to change mcp_registry_mode in the security policy"
+        if by_policy
+        else "kirocrew config set agent.mcp_registry_mode false"
+    )
+    # The KAS start check is the host's answer, which a local identity read can
+    # miss; under a policy-set mode nobody here can start a chat with the mode off.
+    governed_answer = "" if by_policy else f"      {REGISTRY_GOVERNED_ANSWER}"
 
     # Same hardened reader as the Model section's spec reads: the agents dir is
     # user-writable, so an oversized or sensitively-symlinked spec is refused
@@ -542,8 +565,10 @@ def _doctor_mcp_governance(
                 print("  ⚠️  registry markers are present on the spec without the declaration")
             print(
                 "      run `kiro-cli whoami`. On a Builder ID or social sign-in kiro-cli "
-                "drops these servers; fix:  kirocrew config set agent.mcp_registry_mode false"
+                f"drops these servers; fix:  {off_fix}"
             )
+            if governed_answer:
+                print(governed_answer)
             print(f"      affected: {', '.join(marked) if marked else names}")
             issues.append("MCP governance identity unknown")
             return
@@ -567,7 +592,9 @@ def _doctor_mcp_governance(
         else:
             print("  ❌ registry markers are present on the spec without the declaration")
         print(f"      affected: {', '.join(marked) if marked else names}")
-        print("      fix:  kirocrew config set agent.mcp_registry_mode false")
+        print(f"      fix:  {off_fix}")
+        if governed_answer:
+            print(governed_answer)
         issues.append("MCP registry mode on non-IDC account")
         return
 
@@ -584,9 +611,15 @@ def _doctor_mcp_governance(
         print("  cannot verify the registry itself — that lives with your administrator")
         print(f"      these names must be allow-listed, exactly: {names}")
         print(
-            "      if tools are still missing in sessions, the account may no longer be "
-            "registry-governed — try `kirocrew config set agent.mcp_registry_mode false`"
+            "      if tools are still missing in sessions, the registry's catalog may not "
+            "list them (the enterprise MCP governance guide has the entries)"
         )
+        print(
+            "      turn registry mode off only on a profile that is no longer "
+            "registry-governed: " + (off_fix if by_policy else f"`{off_fix}`")
+        )
+        if governed_answer:
+            print(governed_answer)
         return
 
     print("  registry mode: off")

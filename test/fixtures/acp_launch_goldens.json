@@ -1,7 +1,8 @@
 {
   "antigravity": {
     "argv": [
-      "/opt/bin/agy_acp_server.par"
+      "/opt/bin/agy_acp_server.par",
+      "--uid="
     ],
     "env_added": {
       "ANTIGRAVITY_HARNESS_PATH": "/opt/bin/localharness_external",
@@ -42,6 +43,7 @@
     ],
     "env_added": {
       "CODEX_ACP_EXTERNAL_SANDBOX": "true",
+      "CODEX_CONFIG": "{\"tools\":{\"update_plan\":{\"enabled\":true}}}",
       "CODEX_SQLITE_HOME": "<scratch>",
       "DISABLE_MCP_CONFIG_FILTERING": "true",
       "KIROCREW_RUNTIME_AGENT": "kirocrew",
@@ -116,13 +118,19 @@
     ],
     "env_added": {
       "GOOSE_MODE": "approve",
+      "GOOSE_PATH_ROOT": "<goose-home>",
       "KIROCREW_RUNTIME_PYTHON": "<interpreter>",
+      "KIROCREW_SCRATCH": "<scratch>",
       "KIROCREW_SESSION_KEY": "golden-session",
       "KIROCREW_SPAWNED": "1",
       "KIROCREW_SPAWN_HOME": "<data-home>",
       "KIROCREW_SPAWN_INSTANCE": "<spawn-instance>",
       "KIROCREW_STUB_SESSION_TOKEN": "<session-token>",
-      "PATH": "<augmented-path>"
+      "KIRO_CHAT_LOG_FILE": "<scratch-log>",
+      "PATH": "<augmented-path>",
+      "TEMP": "<scratch>",
+      "TMP": "<scratch>",
+      "TMPDIR": "<scratch>"
     },
     "spawn_label": "goose acp",
     "stderr_label": "goose"
@@ -216,6 +224,7 @@
       "KIROCREW_PI_GATE_SESSION": "<nonce>",
       "KIROCREW_PI_MCP_HANDOFF": "/opt/run/kirocrew_pi_gate_mcp_handoff.json",
       "KIROCREW_PI_MCP_KEY": "0000000000000000000000000000000000000000000000000000000000000000",
+      "KIROCREW_PI_MCP_WAIT_MS": "8000",
       "KIROCREW_PI_STEER": "<steer-stem>",
       "KIROCREW_PI_STEER_KEY": "<steer-key>",
       "KIROCREW_RUNTIME_PYTHON": "<interpreter>",

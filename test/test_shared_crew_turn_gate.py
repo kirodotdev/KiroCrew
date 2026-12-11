@@ -289,7 +289,7 @@ async def test_channel_turn_is_charged_to_unknown_and_refusal_is_answered(servic
         return f"refused:{reason.value if reason else ''}"
 
     out = await turn_gate.run_channel_turn(
-        session_key="slack:1", text="hi", automation=False, run=run, refused=refused
+        session_key="slack:1", text="hi", automation=False, run=run, refused=refused, owner=""
     )
     assert out == "answered"
 
@@ -299,7 +299,7 @@ async def test_channel_turn_is_charged_to_unknown_and_refusal_is_answered(servic
 
     monkeypatch.setattr(service, "admit", refuse)
     out = await turn_gate.run_channel_turn(
-        session_key="slack:2", text="hi", automation=True, run=run, refused=refused
+        session_key="slack:2", text="hi", automation=True, run=run, refused=refused, owner=""
     )
     assert out == "refused:crew_queue_full"
     assert seen["budget_key"] == ag.AUTOMATION_PRINCIPAL.id
@@ -325,7 +325,14 @@ async def test_slack_message_reenters_its_handler_once_inside_admission(service,
         # The real handler checks in_channel_turn() and runs its body on re-entry.
         calls.append(turn_gate.in_channel_turn())
 
-    args = {"slack": _Slack(), "channel": "C1", "text": "hi", "thread_ts": None, "msg_ts": "1.2"}
+    args = {
+        "slack": _Slack(),
+        "channel": "C1",
+        "user_id": "U1",
+        "text": "hi",
+        "thread_ts": None,
+        "msg_ts": "1.2",
+    }
     await turn_gate.run_slack_message(handler, args)
     assert calls == [True]
 
@@ -408,6 +415,7 @@ async def test_native_slack_controls_do_not_wait_for_model_capacity(
             automation=False,
             run=running,
             refused=refused,
+            owner="",
         )
     )
     command = None
@@ -440,7 +448,7 @@ async def test_native_slack_controls_do_not_wait_for_model_capacity(
         if revoked:
             assert "🔒 YOLO mode disabled." in replies
         if user == "UOTHER":
-            assert "⛔ Owner-only command." in replies
+            assert any(reply.startswith("⛔ Only the owner can use that.") for reply in replies)
     finally:
         release.set()
         if command is not None and not command.done():

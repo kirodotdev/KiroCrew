@@ -10,7 +10,7 @@ import pytest
 from chat_test_helpers import _make_state
 from test_shared_crew_turn_outcome import ALICE, _service, _Slot
 
-from kiro_crew.dashboard import chat_runner, server
+from kiro_crew.dashboard import chat_runner, server, slot_retention
 from kiro_crew.dashboard.slot_queue_repository import durable_queue_entries, sanitize_restored_queue
 from kiro_crew.shared_crew import admission_entry
 from kiro_crew.shared_crew import admission_gate as ag
@@ -114,6 +114,8 @@ async def test_startup_drains_only_restored_parked_sends(
         ),
     )
     monkeypatch.setattr(server.cautious_boot, "pause_before", AsyncMock())
+    # The hourly idle sweep never ends; the finally below waits for every other task.
+    monkeypatch.setattr(slot_retention, "idle_slot_sweep_loop", AsyncMock())
     monkeypatch.setattr(chat_runner, "subagents_hold_user_messages", lambda *_: False)
     monkeypatch.setattr(chat_runner, "_parked_queue_drain_admitted", lambda: True)
     monkeypatch.setattr(

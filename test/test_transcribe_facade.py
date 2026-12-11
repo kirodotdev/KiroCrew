@@ -11,8 +11,9 @@ These tests pin what is particular to this one: every name the test trees patch 
 it reaches every module holding it; the owners are exactly the ``transcribe_*.py``
 siblings, each importing only the owners before it; the family logs through one logger
 named for the facade; an exception class an owner defines still reports the facade's
-module; and every project name the facade imported before its owners moved out stays
-bound on it, so a reader still type-checks through the facade path.
+module; every project name the facade imported before its owners moved out stays
+bound on it, so a reader still type-checks through the facade path; and no module
+outside the family imports an owner directly.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -90,7 +92,7 @@ def _test_tree_files() -> list[Path]:
         rel = path.relative_to(root).as_posix()
         if rel == "conftest.py" or rel.startswith("test/"):
             found.append(path)
-        elif rel.startswith("src/kiro_crew/apps/builtins/") and (
+        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py"
         ):
             found.append(path)
@@ -249,3 +251,21 @@ def test_every_project_name_the_facade_imported_stays_bound_on_it() -> None:
         and _home(getattr(transcribe, name)) not in family
     }
     assert served_from_outside == {}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "transcribe.py" in importers
+    assert importers - family == set()

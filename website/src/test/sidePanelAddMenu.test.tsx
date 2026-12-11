@@ -23,8 +23,10 @@ vi.mock('../components/ArtifactPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/FolderPanel', () => ({ default: () => null }))
 vi.mock('../components/WebPreviewPanel', () => ({ default: () => null }))
 vi.mock('../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -57,7 +59,7 @@ import { applyLockedControls } from '../utils/editionLocks'
 
 let panelController: ReturnType<typeof usePanelTabs>
 
-function Harness() {
+function Harness({ onOpenHistorySearch }: { onOpenHistorySearch?: () => void }) {
   const tabsCtl = usePanelTabs('slot-a')
   panelController = tabsCtl
   return (
@@ -66,17 +68,18 @@ function Harness() {
       slot="slot-a"
       onFileSave={async () => {}}
       onClose={() => {}}
+      onOpenHistorySearch={onOpenHistorySearch}
     />
   )
 }
 
 const newClient = () => new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
 
-function renderPanel(queryClient = newClient(), store = createTestStore()) {
+function renderPanel(queryClient = newClient(), store = createTestStore(), onOpenHistorySearch?: () => void) {
   return render(
     <QueryClientProvider client={queryClient}>
       <Provider store={store}>
-        <Harness />
+        <Harness onOpenHistorySearch={onOpenHistorySearch} />
       </Provider>
     </QueryClientProvider>,
   )
@@ -139,6 +142,22 @@ describe('side panel + menu (shadcn dropdown)', () => {
     await waitFor(() => expect(screen.queryByRole('menuitem', { name: 'Workflows' })).toBeNull())
     act(() => { store.dispatch(sseWorkflowEvent({ run_id: 'live-1', session_key: 'dashboard:slot-a', type: 'run_started' })) })
     expect(screen.getByRole('menuitem', { name: 'Workflows' })).toBeTruthy()
+  })
+
+  it("offers Search while the host has a chat to search, and opens that chat's search", () => {
+    const openSearch = vi.fn()
+    renderPanel(newClient(), createTestStore(), openSearch)
+    openMenu()
+    act(() => { fireEvent.click(screen.getByRole('menuitem', { name: 'Search' })) })
+    expect(openSearch).toHaveBeenCalledTimes(1)
+    // The host draws the search; the strip gains no tab of its own for it.
+    expect(screen.queryByRole('tab', { name: /Search/ })).toBeNull()
+  })
+
+  it('offers no Search where there is no chat to search', () => {
+    renderPanel()
+    openMenu()
+    expect(screen.queryByRole('menuitem', { name: 'Search' })).toBeNull()
   })
 
   it('dismisses on Escape', () => {
@@ -245,18 +264,28 @@ describe('side panel Crew tab in a build without conductor mode (LTS)', () => {
 
 describe('newMenuSections', () => {
   const DIAGNOSTICS = new Set(['logs', 'context', 'crewlog'] as const)
-  const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean }) =>
+  const kinds = (o: { terminalEnabled: boolean; summaryEnabled?: boolean; crewMode?: boolean; searchAvailable?: boolean }) =>
     newMenuSections({ summaryEnabled: true, hasWorkflowRuns: true, ...o }).map(g => g.items.map(i => i.kind))
+  // Every gate open: the catalog as the menu offers it. The cases below compare
+  // a gated menu with this one, so a new row needs no edit here.
+  const ungated = () => kinds({ terminalEnabled: true })
+  const without = (groups: string[][], ...gone: string[]) =>
+    groups.map(g => g.filter(k => !gone.includes(k))).filter(g => g.length)
 
   it('partitions every catalogued view exactly once', () => {
     // Both gates open, so nothing is filtered but the auto-pinned views. Any
     // view added to NEW_MENU_LABEL_KEY without being placed in a group — or
     // placed in two — fails here instead of quietly vanishing from the menu.
-    const flat = kinds({ terminalEnabled: true, crewMode: true }).flat()
+    const flat = kinds({ terminalEnabled: true, crewMode: true, searchAvailable: true }).flat()
     const pinned = ['changes', 'files', 'artifacts']
     const catalogued = Object.keys(NEW_MENU_LABEL_KEY).filter(k => !pinned.includes(k))
     expect([...flat].sort()).toEqual([...catalogued].sort())
     expect(new Set(flat).size).toBe(flat.length)
+  })
+
+  it('withholds Pinned memory through hiddenViews alone', () => {
+    const flat = newMenuSections({ terminalEnabled: true, summaryEnabled: true, hasWorkflowRuns: true, hiddenViews: new Set(['pinned-memory']) }).flatMap(g => g.items.map(i => i.kind))
+    expect(flat).not.toContain('pinned-memory')
   })
 
   it('offers Workers only on a Crew Mode root or one of its workers', () => {
@@ -272,8 +301,7 @@ describe('newMenuSections', () => {
     expect(flat).not.toContain('summary')
     // Only that row goes — its group still carries the rest, so the group is not
     // dropped and nothing else is collateral.
-    expect(kinds({ terminalEnabled: true, summaryEnabled: false })[0])
-      .toEqual(['command-center', 'pins', 'issues', 'links', 'subagents', 'workflows', 'git'])
+    expect(kinds({ terminalEnabled: true, summaryEnabled: false })).toEqual(without(ungated(), 'summary'))
   })
 
   it('keeps each group id fixed however the gates fall', () => {
@@ -307,11 +335,11 @@ describe('newMenuSections', () => {
   })
 
   it('groups by session output, workspaces, then diagnostics', () => {
-    expect(kinds({ terminalEnabled: true })).toEqual([
-      ['command-center', 'summary', 'pins', 'issues', 'links', 'subagents', 'workflows', 'git'],
-      ['side', 'browser', 'terminal'],
-      ['logs', 'context', 'crewlog'],
-    ])
+    const [output, workspaces, diagnostics, ...rest] = ungated()
+    expect(rest).toEqual([])
+    expect(output).toEqual(expect.arrayContaining(['summary', 'pins', 'pinned-memory', 'issues', 'git']))
+    expect(workspaces).toEqual(expect.arrayContaining(['side', 'browser', 'terminal']))
+    expect(new Set(diagnostics)).toEqual(new Set(DIAGNOSTICS))
   })
 
   it('drops a group the gates emptied instead of leaving a stray separator', () => {
@@ -327,16 +355,10 @@ describe('newMenuSections', () => {
     }
     // Terminal off and diagnostics withheld: diagnostics gone outright,
     // Terminal dropped from Workspaces — two groups, not three with a hole.
-    expect(newMenuSections({ terminalEnabled: false, summaryEnabled: true, hasWorkflowRuns: true, hiddenViews: DIAGNOSTICS }).map(g => g.items.map(i => i.kind))).toEqual([
-      ['command-center', 'summary', 'pins', 'issues', 'links', 'subagents', 'workflows', 'git'],
-      ['side', 'browser'],
-    ])
+    expect(newMenuSections({ terminalEnabled: false, summaryEnabled: true, hasWorkflowRuns: true, hiddenViews: DIAGNOSTICS }).map(g => g.items.map(i => i.kind)))
+      .toEqual(without(ungated(), 'terminal', ...DIAGNOSTICS))
     // Terminal off alone: diagnostics stay.
-    expect(kinds({ terminalEnabled: false })).toEqual([
-      ['command-center', 'summary', 'pins', 'issues', 'links', 'subagents', 'workflows', 'git'],
-      ['side', 'browser'],
-      ['logs', 'context', 'crewlog'],
-    ])
+    expect(kinds({ terminalEnabled: false })).toEqual(without(ungated(), 'terminal'))
   })
 })
 

@@ -68,7 +68,9 @@ async def api_dev_fleet_fleet(request: web.Request) -> web.Response:
     await worktree_ops._ensure_repo_resolved()
     try:
         data = (
-            (await fleet_state._fleet_refresh()) if fresh else (await fleet_state._fleet_cached())
+            (await fleet_state._fleet_refresh(after_action=True))
+            if fresh
+            else (await fleet_state._fleet_cached())
         )
     except repository.RepoNotConfigured:
         # Not an error: no checkout has been found yet. Reported as its own state
@@ -628,10 +630,9 @@ async def api_health(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "start_id": await live._cached_gateway_start_id()})
 
 
-# NOT here: the make-live and restart-gateway handlers. Both reach the live-target
-# pointer (or the cutover latch that guards it), which this sandboxed backend must
-# never touch — see gateway_routes.py, where they run in the gateway process behind
-# the dashboard owner's own request.
+# NOT here: Make live and Restart. Both reach the live-target pointer or the gateway's
+# own process, which this sandboxed backend must never touch: the page calls the
+# gateway's core routes for them with the dashboard owner's own session.
 
 
 __all__ = (

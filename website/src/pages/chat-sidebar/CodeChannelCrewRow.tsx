@@ -3,59 +3,48 @@
  *  speaks for the hidden workers, the fold toggle with their count, and the
  *  most pressing thing a folded worker wants. `SessionRow` places them; their
  *  markup lives here so the row file stays one readable unit. */
-import { ShieldCheck, CircleCheck, Loader2, TriangleAlert } from 'lucide-react'
+import { CircleCheck, Loader2, TriangleAlert } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
+import { attentionGlyph } from '../../lib/attentionIcon'
 import { DisclosureChevron } from './chrome'
 import type { CodeChannelCrewView, CrewAttention, CrewState } from './codeChannelCrew'
 import { CodeChannelBadge } from '../../components/CodeChannelBadge'
 import type { CodeChannelInfo } from '../../types'
+import type { CSSProperties, ReactNode } from 'react'
 
-/** The conductor's status line for its folded crew. `lineCls` and `iconPx` are
- *  the row's own status-line class and glyph size, so this line matches the
- *  lines around it. */
+/** The conductor's status line for its folded crew: the state's glyph and word
+ *  from `codeChannelCrewMark`, then the detail (the aggregate's label) in muted
+ *  ink. `lineCls` and `iconPx` are the row's own status-line class and glyph
+ *  size, so this line matches the lines around it. */
 export function CodeChannelCrewLine({ state: st, lineCls, iconPx }: { state: CrewState; lineCls: string; iconPx: number }) {
-  const withDetail = (text: string) => (st.detail ? `${text} · ${st.detail}` : text)
+  const { label, glyph, ink } = codeChannelCrewMark(st, iconPx)
+  // A waiting crew's tooltip counts its waiting workers; the others repeat the word.
+  const tip = st.key === 'needs_you' ? i18nT('pages.chatSidebar.code_channel_crew_waiting_title', { count: st.count }) : label
+  return (
+    <div className={lineCls} title={st.detail ? `${tip} · ${st.detail}` : tip} data-testid="code-channel-crew-state" data-crew-state={st.key}>
+      {glyph}
+      <span className="truncate"><span {...ink}>{label}</span>{st.detail ? <span className="text-muted"> · {st.detail}</span> : null}</span>
+    </div>
+  )
+}
+
+/** Each crew state's glyph and word, read by the status line above and, as one
+ *  title-line mark, by a title-only card. `ink` is the word's class and style. */
+export function codeChannelCrewMark(st: CrewState, iconPx: number): { label: string; glyph: ReactNode; ink: { className: string; style?: CSSProperties } } {
   if (st.key === 'needs_you') {
-    const title = withDetail(i18nT('pages.chatSidebar.code_channel_crew_waiting_title', { count: st.count }))
     // A worker's tool approval reads as its own row reads it.
-    const word = i18nT(st.approval ? 'pages.chatSidebar.needs_approval' : 'pages.chatSidebar.code_channel_crew_waiting')
-    return (
-      <div className={lineCls} title={title} data-testid="code-channel-crew-state" data-crew-state={st.key}>
-        <ShieldCheck size={iconPx} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden />
-        <span className="truncate"><span className="font-medium" style={{ color: 'var(--warn)' }}>{word}</span>{st.detail ? <span className="text-muted"> · {st.detail}</span> : null}</span>
-      </div>
-    )
+    return { label: i18nT(st.approval ? 'pages.chatSidebar.needs_approval' : 'pages.chatSidebar.code_channel_crew_waiting'), glyph: attentionGlyph('approval', iconPx), ink: { className: 'font-medium', style: { color: 'var(--warn)' } } }
   }
-  // The other states: a glyph, the state in words, and the trailing
-  // detail (the aggregate's label) in muted ink, like the lines above.
-  const detail = st.detail ? <span className="text-muted"> · {st.detail}</span> : null
   if (st.key === 'interrupted' || st.key === 'stuck') {
-    const label = i18nT(st.key === 'stuck' ? 'pages.chatSidebar.code_channel_crew_stuck' : 'pages.chatSidebar.code_channel_crew_interrupted', { count: st.count })
-    return (
-      <div className={lineCls} title={withDetail(label)} data-testid="code-channel-crew-state" data-crew-state={st.key}>
-        <TriangleAlert size={iconPx} className="shrink-0 text-danger" aria-hidden />
-        <span className="truncate"><span className="font-medium text-danger">{label}</span>{detail}</span>
-      </div>
-    )
+    return { label: i18nT(st.key === 'stuck' ? 'pages.chatSidebar.code_channel_crew_stuck' : 'pages.chatSidebar.code_channel_crew_interrupted', { count: st.count }), glyph: <TriangleAlert size={iconPx} className="shrink-0 text-danger" aria-hidden />, ink: { className: 'font-medium text-danger' } }
   }
   if (st.key === 'done') {
     const label = st.total != null && st.total > 0
       ? i18nT('pages.chatSidebar.code_channel_crew_done', { count: st.count, total: st.total })
       : i18nT('pages.chatSidebar.code_channel_crew_done_plain')
-    return (
-      <div className={lineCls} title={withDetail(label)} data-testid="code-channel-crew-state" data-crew-state={st.key}>
-        <CircleCheck size={iconPx} className="shrink-0 text-ok" aria-hidden />
-        <span className="truncate"><span className="font-medium text-ok">{label}</span>{detail}</span>
-      </div>
-    )
+    return { label, glyph: <CircleCheck size={iconPx} className="shrink-0 text-ok" aria-hidden />, ink: { className: 'font-medium text-ok' } }
   }
-  const label = i18nT('pages.chatSidebar.crew_attention_working', { count: st.count })
-  return (
-    <div className={lineCls} title={withDetail(label)} data-testid="code-channel-crew-state" data-crew-state={st.key}>
-      <Loader2 size={iconPx} className="shrink-0 text-accent animate-spin motion-reduce:animate-none" aria-hidden />
-      <span className="truncate"><span className="font-medium text-accent">{label}</span>{detail}</span>
-    </div>
-  )
+  return { label: i18nT('pages.chatSidebar.crew_attention_working', { count: st.count }), glyph: <Loader2 size={iconPx} className="shrink-0 text-accent animate-spin motion-reduce:animate-none" aria-hidden />, ink: { className: 'font-medium text-accent' } }
 }
 
 /** The fold for a code channel's workers (folder view only): a chevron and
@@ -94,7 +83,7 @@ export function CodeChannelCrewAttentionMark({ attention, interrupted, iconPx }:
       : i18nT('pages.chatSidebar.agent_finished_your_turn')
   const testProps = { role: 'img', 'aria-label': label, title: label, 'data-testid': 'code-channel-crew-attention', 'data-crew-attention': attention }
   if (attention === 'needs_you') {
-    return <span className="inline-flex shrink-0" {...testProps}><ShieldCheck size={iconPx} className="shrink-0" style={{ color: 'var(--warn)' }} aria-hidden /></span>
+    return <span className="inline-flex shrink-0" {...testProps}>{attentionGlyph('approval', iconPx)}</span>
   }
   if (attention === 'interrupted') {
     return <span className="inline-flex shrink-0" {...testProps}><TriangleAlert size={iconPx} className="shrink-0 text-danger" aria-hidden /></span>

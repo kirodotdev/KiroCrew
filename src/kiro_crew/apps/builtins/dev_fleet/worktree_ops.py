@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib as _importlib
-import json
 import os
 import sys
 import time
@@ -88,7 +87,7 @@ async def _rebase_locked(target: dict) -> dict:
     if await repository._git(path, "fetch", remote, base_branch, timeout=90) is None:
         return {"ok": False, "error": f"git fetch {remote} {base_branch} failed"}
     rc, stdout, stderr = await runtime._run_cmd(
-        ["git", "-C", path, "rebase", f"{remote}/{base_branch}"],
+        ["git", "-C", path, "rebase", f"refs/remotes/{remote}/{base_branch}"],
         timeout=180,
         mode="strict",
     )
@@ -152,7 +151,7 @@ async def _prunable(path: str, branch: str | None, pr_rows: list[dict] | None = 
     after the PR was merged by comparing branch OID to the PR's headRefOid.
 
     *pr_rows* is this head's PR batch from the preview's one-pass lookup
-    (``_fetch_pr_rows``); without it each lookup asks gh alone.
+    (``fleet_state._fetch_pr_rows``); without it each lookup asks gh alone.
     """
     # Resolve the full HEAD once so cache invalidation cannot alias distinct
     # commits that share an abbreviated prefix. Reuse it for the merge guard.
@@ -248,60 +247,6 @@ async def _prunable(path: str, branch: str | None, pr_rows: list[dict] | None = 
     return {**base, "ok": False, "code": "active"}
 
 
-#: Heads per ``_fetch_pr_rows`` request: 50 connections of at most
-#: ``_PR_HEAD_LOOKUP_LIMIT + 1`` rows stay far inside GitHub's GraphQL limits.
-_PR_BATCH_HEADS = 50
-# The connection ``gh pr list --head <b> --state all`` itself queries, so the
-# rows come back in its newest-first order, with every field either lookup reads.
-_PR_BATCH_FIELD = (
-    "h{i}: pullRequests(headRefName: $h{i}, states: [OPEN, CLOSED, MERGED], first: {n}, "
-    "orderBy: {{field: CREATED_AT, direction: DESC}}) "
-    "{{ nodes {{ number state url isDraft title body headRefOid }} }}"
-)
-
-
-async def _fetch_pr_rows(branches: list[str | None]) -> dict[str, list[dict]]:
-    """Every upstream PR on each of *branches*: one ``gh api graphql`` call per
-    ``_PR_BATCH_HEADS`` heads instead of one or two ``gh pr list`` calls a head.
-
-    A head's rows are what ``gh pr list --head <head> --state all`` returns, up to
-    the saturation sentinel, so fleet_state's ``_fetch_pr_status`` and
-    ``_fetch_pr_head_oid`` rule on them exactly as on their own query. A head
-    whose request failed is left out, and its lookups query it alone.
-    """
-    owner_repo = await fleet_state._get_owner_repo()
-    heads = sorted({b for b in branches if b and b != repository.BASE_BRANCH})
-    if not owner_repo or not heads:
-        return {}
-    owner, name = owner_repo.split("/", 1)
-    found: dict[str, list[dict]] = {}
-    for start in range(0, len(heads), _PR_BATCH_HEADS):
-        chunk = heads[start : start + _PR_BATCH_HEADS]
-        params = "".join(f", $h{i}: String!" for i in range(len(chunk)))
-        fields = " ".join(
-            _PR_BATCH_FIELD.format(i=i, n=fleet_state._PR_HEAD_LOOKUP_LIMIT + 1)
-            for i in range(len(chunk))
-        )
-        query = (
-            f"query($owner: String!, $name: String!{params}) "
-            f"{{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
-        )
-        # Heads travel as raw-string variables (-f), never spliced into the query.
-        argv = ["gh", "api", "graphql", "-f", f"query={query}"]
-        argv += ["-f", f"owner={owner}", "-f", f"name={name}"]
-        for i, head in enumerate(chunk):
-            argv += ["-f", f"h{i}={head}"]
-        rc, stdout, _ = await runtime._run_cmd(argv, timeout=15)
-        if rc != 0:
-            continue
-        try:
-            repo_rows = json.loads(stdout)["data"]["repository"]
-            found.update({head: repo_rows[f"h{i}"]["nodes"] for i, head in enumerate(chunk)})
-        except (ValueError, KeyError, TypeError):
-            continue
-    return found
-
-
 async def _prune_candidates() -> dict:
     worktrees = await repository._discover_worktrees()
     # The per-worktree verdict (_prunable) is several read-only git calls plus
@@ -316,7 +261,7 @@ async def _prune_candidates() -> dict:
     # read-only git (rev-parse, status, rev-list/cherry, merge-base) so it never
     # touches _GIT_MUTATION_LOCK, which only the destructive removal path holds.
     prunable = [w for w in worktrees if not w.get("is_main")]
-    pr_rows = await _fetch_pr_rows([w.get("branch") for w in prunable])
+    pr_rows = await fleet_state._fetch_pr_rows([w.get("branch") for w in prunable])
     sem = asyncio.Semaphore(_PRUNE_CONCURRENCY)
 
     async def _verdict(w: dict) -> tuple[dict, dict]:
@@ -790,16 +735,17 @@ __all__ = (
     "_auto_prune_reaper",
     "_background_tasks_disabled",
     "_ensure_repo_resolved",
+    "_pod_api",
     "_pod_checkout_guard",
     "_pod_down",
     "_pod_env",
     "_pod_logs",
     "_pod_provision",
     "_pod_provision_dismiss",
+    "_pod_provision_status",
     "_pod_restart",
     "_pod_token",
     "_pod_up",
-    "_fetch_pr_rows",
     "_prunable",
     "_prune_candidates",
     "_prune_dead_sync_base_refs",
@@ -851,10 +797,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.apps.builtins.dev_fleet.worktree_ops_pods import (  # noqa: F401
         _POD_DOWN_TIMEOUT_SECS,
         _POD_START_REFUSAL,
+        _PROVISION_TAIL_LINES,
         _WT_LOCKS,
         _is_number,
         _limit_argv,
         _mint_pod_token_locked,
+        _pod_api,
+        _pod_api_locked,
         _pod_checkout_guard,
         _pod_down,
         _pod_env,
@@ -862,6 +811,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _pod_ls,
         _pod_provision,
         _pod_provision_dismiss,
+        _pod_provision_status,
         _pod_restart,
         _pod_start,
         _pod_status,
@@ -900,6 +850,7 @@ if TYPE_CHECKING:  # names it serves from outside the owner family, from their h
     from kiro_crew.apps.builtins.dev_fleet import (  # noqa: F401
         live,
         npm_preflight,
+        pod_trust,
     )
     from kiro_crew.executors import (  # noqa: F401
         subprocess_executor,

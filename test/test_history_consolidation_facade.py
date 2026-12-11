@@ -129,19 +129,19 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         True,
         False,
-        "(self, key: 'str', include_history: 'bool' = True, *, prefs_window: 'PrefsWindow | None' = None) -> '_ConsolidationRefusedSentinel | None'",
+        "(self, key: 'str', include_history: 'bool' = True, *, prefs_window: 'PrefsWindow | None' = None, defer_unattended: 'bool' = False) -> '_ConsolidationRefusedSentinel | None'",
     ),
     "_count_off_loop": (
         "function",
         True,
         False,
-        "(self, key: 'str', claim: '_CountClaim', *, floor: 'int | None', floor_generation: 'int | None' = None) -> 'tuple[int, int] | None'",
+        "(self, key: 'str', claim: '_CountClaim', *, floor: 'int | None', floor_generation: 'int | None' = None) -> 'tuple[int, int, int] | None'",
     ),
     "_count_rows": (
         "function",
         False,
         False,
-        "(self, key: 'str', floor: 'int | None', floor_generation: 'int | None' = None) -> 'tuple[int, int] | None'",
+        "(self, key: 'str', floor: 'int | None', floor_generation: 'int | None' = None) -> 'tuple[int, int, int] | None'",
     ),
     "_dedupe_candidate": (
         "function",
@@ -201,6 +201,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         True,
         False,
         "(self, live_body: 'str', description: 'str', triggers: 'str', procedure_md: 'str') -> \"'str | None'\"",
+    ),
+    "_next_charge_abandons": (
+        "function",
+        False,
+        False,
+        "(self, key: 'str', span: 'AttemptedSpan') -> 'bool'",
     ),
     "_note_environment_failure": (
         "function",
@@ -620,7 +626,7 @@ def test_no_bound_member_depends_on_the_class_body_it_left() -> None:
 
 # -- patch reach -----------------------------------------------------------------------
 
-_PATCH_TREES = (_ROOT / "test", _SRC / "apps" / "builtins")
+_PATCH_TREES = (_ROOT / "test", _SRC / "apps" / "builtins", _SRC / "crew_image")
 _STRING_TARGET = re.compile(r"""["']kiro_crew\.history_consolidation\.([A-Za-z_]\w*)""")
 _ALIASES = (
     re.compile(r"from kiro_crew import [^\n]*?\bhistory_consolidation\b(?: as (\w+))?"),

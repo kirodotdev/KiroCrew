@@ -24,6 +24,7 @@ import { i18nT } from '../i18n/t'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { useFrameSrc } from '../hooks/useFrameSrc'
+import { useFrameAliveRecovery } from '../hooks/useFrameAliveRecovery'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 
 /** The selection an open comment composer annotates, resolved while it was
@@ -196,8 +197,8 @@ export default function RemoteArtifactDetailPage() {
     setOrphanedPostError(null)
     postMut.reset(); replyMut.reset(); markReviewMut.reset(); deleteMut.reset()
   }, [postMut, replyMut, markReviewMut, deleteMut])
-  const onAdd = useCallback((text: string) => { setOrphanedPostError(null); postMut.mutate({ text }) }, [postMut])
-  const onReply = useCallback((parentId: string, text: string) => { setOrphanedPostError(null); replyMut.mutate({ parentId, text }) }, [replyMut])
+  const onAdd = useCallback((text: string) => { setOrphanedPostError(null); return postMut.mutateAsync({ text }).then(() => true, () => false) }, [postMut])
+  const onReply = useCallback((parentId: string, text: string) => { setOrphanedPostError(null); return replyMut.mutateAsync({ parentId, text }).then(() => true, () => false) }, [replyMut])
   const onMarkReview = useCallback((id: string) => { setOrphanedPostError(null); markReviewMut.mutate(id) }, [markReviewMut])
   const onDelete = useCallback((id: string) => { setOrphanedPostError(null); deleteMut.mutate(id) }, [deleteMut])
   const noop = useCallback(() => {}, [])
@@ -261,7 +262,7 @@ export default function RemoteArtifactDetailPage() {
   const isHtml = ctype.includes('html')
   const isMarkdown = ctype.includes('markdown') || ctype.includes('text/md')
   const srcdoc = useMemo(
-    () => (isHtml && art?.content ? buildSrcdoc({ html: art.content, themeVars, mode: theme, enableComments: true, linkBridge: true }) : null),
+    () => (isHtml && art?.content ? buildSrcdoc({ html: art.content, themeVars, mode: theme, enableComments: true, linkBridge: true, aliveReply: true }) : null),
     [isHtml, art?.content, themeVars, theme],
   )
   // A gateway-served document, not a `blob:` URL — the same reason the artifact
@@ -270,6 +271,9 @@ export default function RemoteArtifactDetailPage() {
   const { url: blobUrl, failed, pending, retry } = useSandboxDoc(srcdoc)
   // Later documents replace the first in place (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
+  // The browser can reload this frame by itself onto its spent url: re-mint when
+  // the document stops answering (AGENT_PAGE_SANDBOX grants scripts).
+  useFrameAliveRecovery(iframeRef, blobUrl, true, retry)
   // Links in a shared page open through the host after a real click in this
   // frame (the frame itself grants no popups), or through the button it returns.
   const linkChip = useFrameLinkBridge([iframeRef])
@@ -622,6 +626,8 @@ export default function RemoteArtifactDetailPage() {
 
           {sidebarOpen && (
             <CommentsSidebar
+              // Per artifact, like the toolbars above: a box left open on A must not post to B.
+              key={`${provider}/${externalId}`}
               comments={comments}
               loading={commentsQuery.isFetching}
               remoteSyncError={remoteSyncError}

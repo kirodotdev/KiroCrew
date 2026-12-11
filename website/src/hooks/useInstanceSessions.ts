@@ -485,7 +485,7 @@ export function useInstanceSessions(
   const folderReads = useQueries({
     queries: listed.map(inst => ({
       queryKey: ['instance-folders', inst.id],
-      queryFn: () => api.crewPeerGet(inst.id, 'api/chat/folders') as Promise<unknown>,
+      queryFn: () => api.crewPeerFolders(inst.id),
       enabled: enabled && isConnected(inst),
       refetchInterval: FOLDERS_REFRESH_MS,
       retry: false,

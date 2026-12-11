@@ -14,6 +14,7 @@ import type { ChatSlot, PendingApproval } from '../../types'
 import { approvalTitle } from '../../pages/chat/command-center/model'
 import { ApprovalInputText } from '../ApprovalInputText'
 import { mateRootOf } from '../../lib/crewMode'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** One request's identity: its worker, origin, request id and delivery
  *  (`request_mid` for a native request, `request_instance` for a coordinator
@@ -32,6 +33,11 @@ const rootIn = (slot: ChatSlot, tree: ApprovalTree): string =>
 
 /** When this tab first saw each pending request, so the stack is oldest first. */
 const firstSeen = new Map<string, number>()
+/** Test seam: no request seen yet, as at load. */
+function __resetFirstSeenForTests(): void {
+  firstSeen.clear()
+}
+registerModuleStateReset(__resetFirstSeenForTests)
 
 export interface CrewApprovalRequest {
   worker: string
@@ -155,7 +161,8 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
   if (done) return null
   // A gone request no longer asks for a decision, so the card drops its warn tone.
   const tone = gone ? { border: 'border-border', icon: 'text-muted' } : { border: 'border-warn', icon: 'text-warn' }
-  if (compact) {
+  // A first-use AWS card takes the full form: the compact one folds the input away.
+  if (compact && approval.aws_first_use !== '1') {
     const busy = mutation.isPending || gone
     // An MCP tool ("@server/tool_name") reads as its tool's own name: its raw
     // arguments can carry session keys, which belong behind Details.

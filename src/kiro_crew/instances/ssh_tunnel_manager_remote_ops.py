@@ -1,14 +1,16 @@
 """Operations on a crew's own gateway, for ``kiro_crew.instances.ssh_tunnel_manager``.
 
 The diagnosis ladder (now or scheduled after a failed recovery), the shared gate a
-remote verb passes, ``kirocrew restart``, and the "Update remote" job with its
-version check.
+remote verb passes, ``kirocrew restart``, the "Update remote" job with its
+version check, and the restart window both of them open.
 
 Each ``SshTunnelManager`` member here is a module-level function whose first parameter
 is ``self``; the class in :mod:`kiro_crew.instances.ssh_tunnel_manager` binds it by
 name, so the instance state, every patch of a method and every ``__new__`` build stay
 on the one class.
 
+
+Instance fields written: ``_restarting``.
 
 Instance fields read: ``_registry``, ``_remote_update_idle_poll_secs``,
 ``_remote_update_idle_wait_secs``, ``_remote_update_verify_interval_secs``,
@@ -37,6 +39,8 @@ from kiro_crew.instances.remote_update import (
     FAIL_STILL_BUSY,
     PHASE_RESTARTING,
     PHASE_VERIFYING,
+    REMOTE_RESTART_APPLY_TIMEOUT_SECS,
+    REMOTE_RESTART_TIMEOUT_SECS,
     REMOTE_UPDATE_TIMEOUT_SECS,
     RESTART_WHEN_IDLE_SUBCOMMAND,
     STATE_SUCCEEDED,
@@ -172,15 +176,19 @@ async def restart_remote(self: SshTunnelManager, instance_id: str, *, force: boo
     check of its in-flight work, and a restart only if there is none. This
     route answers synchronously, so a busy crew is refused ``busy`` with its
     counts rather than waited on, and a crew too old to check is refused
-    ``peer_cannot_wait``. *force* runs the bare ``restart``.
+    ``peer_cannot_wait``. *force* runs the bare ``restart``. Either command may
+    restart the gateway, so both run on :data:`REMOTE_RESTART_TIMEOUT_SECS`,
+    or on the longer apply budget when the crew reports an armed update
+    (:func:`_restart_budget`).
     """
     target = await self._remote_command_target(instance_id, "restart")
     if isinstance(target, dict):
         return {"ok": False, "message": target["message"]}
     inst, params = target
+    budget = await _restart_budget(self, instance_id)
     if not force:
-        rc, err = await self._run_remote_subcommand(
-            inst, params, RESTART_WHEN_IDLE_SUBCOMMAND, stdout_tail=True
+        rc, err = await self._run_restart_command(
+            inst, params, RESTART_WHEN_IDLE_SUBCOMMAND, timeout_secs=budget
         )
         answer = read_gate_answer(rc, err)
         if answer.outcome == "busy":
@@ -205,12 +213,32 @@ async def restart_remote(self: SshTunnelManager, instance_id: str, *, force: boo
         if answer.outcome == "refused":
             return {"ok": False, "code": FAIL_IDLE_CHECK_FAILED, "message": err}
     else:
-        rc, err = await self._run_remote_subcommand(inst, params, "restart", stdout_tail=True)
+        rc, err = await self._run_restart_command(inst, params, "restart", timeout_secs=budget)
     if rc == 0:
         logger.info("Restarted remote gateway for %s", instance_id)
+        self._hold_until_answered(instance_id)
         return {"ok": True, "message": "remote gateway restart requested"}
     logger.warning("Remote restart for %s failed (rc=%s): %s", instance_id, rc, err)
     return {"ok": False, "message": err or f"restart exited {rc}"}
+
+
+async def _restart_budget(mgr: SshTunnelManager, instance_id: str) -> float:
+    """The budget for a restart command on *instance_id*, read from its ``/api/status``.
+
+    :data:`REMOTE_RESTART_APPLY_TIMEOUT_SECS` only when the crew reports an
+    update armed on it (a positive number in ``update_armed_at``): its new
+    gateway applies that update before it serves. Any other answer, a failed
+    read or an error keeps :data:`REMOTE_RESTART_TIMEOUT_SECS`. Nothing from
+    the payload is logged, kept or forwarded.
+    """
+    try:
+        ok, payload = await mgr.peer_capability(instance_id, "/api/status")
+    except Exception:
+        return REMOTE_RESTART_TIMEOUT_SECS
+    armed_at = payload.get("update_armed_at") if ok and isinstance(payload, dict) else None
+    if isinstance(armed_at, (int, float)) and not isinstance(armed_at, bool) and armed_at > 0:
+        return REMOTE_RESTART_APPLY_TIMEOUT_SECS
+    return REMOTE_RESTART_TIMEOUT_SECS
 
 
 def _cannot_wait_message(name: str, verb: str) -> str:
@@ -286,21 +314,22 @@ async def _run_remote_subcommand(
     params: _TransportParams,
     subcommand: str,
     *,
-    timeout_secs: float | None = None,
+    timeout_secs: float,
     stdout_tail: bool = False,
 ) -> tuple[int, str]:
     """Run ``kirocrew <subcommand>`` over *params*' transport.
 
     *subcommand* is built in this module, never from caller input: a literal, or
     ``update --release`` with this hub's own version (:func:`update_subcommand`).
-    *timeout_secs* overrides the runner's own default budget, and
-    *stdout_tail* asks the runner to add a redacted stdout tail to a
-    failure's message; both are passed only when set, so the default
-    call is the same one restart has always made.
+    *timeout_secs* is the command's whole budget, connect included, and every
+    caller names one (:data:`REMOTE_UPDATE_TIMEOUT_SECS` for ``update``,
+    :data:`REMOTE_RESTART_TIMEOUT_SECS` for a command that may restart the
+    gateway, :data:`REMOTE_RESTART_APPLY_TIMEOUT_SECS` when the crew reports an
+    armed update): the runners' own defaults are sized for a token mint, not a
+    restart, so a call cannot fall back on them. *stdout_tail* asks the runner
+    to add a redacted stdout tail to a failure's message, passed only when set.
     """
-    extra: dict[str, Any] = {}
-    if timeout_secs is not None:
-        extra["timeout_secs"] = timeout_secs
+    extra: dict[str, Any] = {"timeout_secs": timeout_secs}
     if stdout_tail:
         extra["stdout_tail"] = True
     if params.method == "ssm":
@@ -322,6 +351,67 @@ async def _run_remote_subcommand(
         connect_timeout_secs=self._mint_timeout_for(params.method),
         **extra,
     )
+
+
+async def _run_restart_command(
+    self: SshTunnelManager,
+    inst: Instance,
+    params: _TransportParams,
+    subcommand: str,
+    *,
+    timeout_secs: float,
+) -> tuple[int, str]:
+    """Run *subcommand*, which may restart *inst*'s gateway, as a restart in progress.
+
+    The crew reads as restarting (:func:`restart_in_progress`) while the command
+    runs, a busy or refused idle check included. What holds that past a zero
+    exit is the caller's: the update job's version check, or
+    :func:`_hold_until_answered` after a plain restart. Runs with the stdout
+    tail, which the idle check's answer is read from.
+    """
+    self._restarting[inst.id] += 1
+    try:
+        return await self._run_remote_subcommand(
+            inst, params, subcommand, timeout_secs=timeout_secs, stdout_tail=True
+        )
+    finally:
+        self._restarting[inst.id] -= 1
+
+
+def _hold_until_answered(self: SshTunnelManager, instance_id: str) -> None:
+    """Keep a restarted crew restarting until it answers its version read again.
+
+    A plain restart has no job to say when the crew is back, and a
+    service-managed crew's restart command returns before its new gateway
+    serves, so the window stays open in a tracked task until the first answer,
+    or until the update job's own verify window would have closed.
+    """
+    self._restarting[instance_id] += 1
+
+    async def _wait() -> None:
+        try:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self._remote_update_verify_secs
+            while not await self._peer_version(instance_id) and loop.time() < deadline:
+                await asyncio.sleep(self._remote_update_verify_interval_secs)
+        finally:
+            self._restarting[instance_id] -= 1
+
+    self._track_recovery(instance_id, asyncio.create_task(_wait()))
+
+
+def restart_in_progress(self: SshTunnelManager, instance_id: str) -> bool:
+    """Whether this hub is restarting *instance_id*'s gateway right now.
+
+    True while a command that may restart it runs, after a plain restart until
+    the crew answers again, and while its update job checks the version it came
+    back on. The sidebar's poll routes read it to answer a crew that does not
+    answer in that window ``proxy_peer_restarting``, not ``proxy_peer_unreachable``.
+    """
+    if self._restarting[instance_id] > 0:
+        return True
+    job = self._remote_updates.get(instance_id)
+    return job is not None and job.running and job.phase == PHASE_VERIFYING
 
 
 async def start_remote_update(
@@ -377,7 +467,12 @@ async def _update_then_restart(
     because the CLI prints its failure reasons to stdout. A failed
     ``update`` never restarts, so the remote keeps serving the build it
     has. The remote's own policy provider, install layout and updater
-    decide what ``update`` does.
+    decide what ``update`` does. Each restart command runs on
+    :data:`REMOTE_RESTART_TIMEOUT_SECS`, which covers the connect, the old
+    gateway's shutdown and the new one's boot, or on the longer apply budget
+    when the crew reports an armed update: a budget the restart
+    outlives reads as a failed restart, and the job ends before its
+    version check although the crew came back.
 
     A zero exit does not prove an install: ``kirocrew update`` also exits 0
     when it is already on its channel's newest build and when the install
@@ -417,7 +512,8 @@ async def _update_then_restart(
             return
     job.advance(PHASE_RESTARTING)
     if job.force:
-        rc, err = await self._run_remote_subcommand(inst, params, "restart", stdout_tail=True)
+        budget = await _restart_budget(self, iid)
+        rc, err = await self._run_restart_command(inst, params, "restart", timeout_secs=budget)
         if rc != 0:
             logger.warning("Remote restart after update for %s failed (rc=%s): %s", iid, rc, err)
             job.fail(err or f"restart exited {rc}")
@@ -430,7 +526,7 @@ async def _update_then_restart(
     # cannot show the crew changed. That is unverified, not a success.
     if not after or not job.version_before:
         outcome = STATE_UNVERIFIED
-    elif job.version_before and after == job.version_before:
+    elif after == job.version_before:
         outcome = STATE_UNCHANGED
     else:
         outcome = STATE_SUCCEEDED
@@ -448,18 +544,24 @@ async def _restart_when_idle(
     Each ask is one remote ``restart --when-idle --max-wait 0``: the crew checks
     its own turns, subagents and workflows, and restarts only when there are
     none. While it is busy the job shows ``waiting_for_idle`` with the counts
-    and asks again every ``_remote_update_idle_poll_secs``, for up to
+    (and the work the crew named, never logged) and asks again every
+    ``_remote_update_idle_poll_secs``, for up to
     ``_remote_update_idle_wait_secs``; then it fails ``still_busy``. A crew
     whose build has no idle check fails ``peer_cannot_wait``. Either is
-    retried with ``force``, which restarts at once.
+    retried with ``force``, which restarts at once. Every ask is the one
+    command that restarts when the crew is idle, so each runs on
+    :data:`REMOTE_RESTART_TIMEOUT_SECS`, or on the longer apply budget when the
+    crew reports an armed update (read once, before the first ask); a busy
+    answer returns at once.
     """
     iid = inst.id
     loop = asyncio.get_running_loop()
     deadline = loop.time() + self._remote_update_idle_wait_secs
+    budget = await _restart_budget(self, iid)
     while True:
         # With the stdout tail: the answer's marker is the CLI's last stdout line.
-        rc, err = await self._run_remote_subcommand(
-            inst, params, RESTART_WHEN_IDLE_SUBCOMMAND, stdout_tail=True
+        rc, err = await self._run_restart_command(
+            inst, params, RESTART_WHEN_IDLE_SUBCOMMAND, timeout_secs=budget
         )
         answer = read_gate_answer(rc, err)
         if answer.outcome == "restarted":
@@ -481,7 +583,7 @@ async def _restart_when_idle(
             job.advance(PHASE_RESTARTING)
             job.fail(err or f"restart exited {rc}")
             return False
-        job.wait_for_idle(answer.turns, answer.background)
+        job.wait_for_idle(answer.turns, answer.background, answer.holders, answer.holders_more)
         if loop.time() >= deadline:
             logger.info("Remote update for %s: still busy when the wait ran out", iid)
             job.fail(

@@ -403,6 +403,9 @@ class ChannelAgentMismatchError(Exception):
     """The thread's channel is served by a different agent than the import's slot."""
 
 
+#: Only the newest messages of an imported thread are kept, so the slot stays small.
+_IMPORT_THREAD_MAX_MESSAGES = 50
+
 IMPORT_CODE_CHANNEL_NOTICE = (
     "This thread is a Slack code channel's own session, so it cannot be imported"
     " into another dashboard session. Open the code channel's session instead."
@@ -490,10 +493,9 @@ async def _import_thread_to_slot(slack: Any, ds: Any, channel: str, thread_ts: s
     ]
     if not msgs:
         return None
-    # Cap to last 50 messages to avoid bloating the slot
-    truncated = len(msgs) > 50
+    truncated = len(msgs) > _IMPORT_THREAD_MAX_MESSAGES
     if truncated:
-        msgs = msgs[-50:]
+        msgs = msgs[-_IMPORT_THREAD_MAX_MESSAGES:]
     check_anchor_handoff(thread_ts, "")
     # The thread fetch awaited: read the channel's agent again before any slot.
     if channel_agent_mismatch(channel, "", "") is not None:
@@ -916,12 +918,12 @@ async def _answer_options(
 
 
 # ---------------------------------------------------------------------------
-# "Choose several..." -- the overflow menu's modal
+# "Choose several..." -- the multi-select modal
 # ---------------------------------------------------------------------------
 
 
 async def _open_options_several(payload: dict, action: dict, channel: str, msg_ts: str) -> None:
-    """The ⋯ menu's "Choose several..." item: open the multi-select modal.
+    """The card's "Choose several..." button (or an older card's ⋯ menu item): open the modal.
 
     Refuses an already answered card at once with a private "Already answered"
     instead of opening a form that could only lose. Staleness is judged when the

@@ -67,7 +67,8 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     ``events=<n>`` shortens each tail, ``item_id`` / ``state`` / ``since`` select
     rows (``accept_batch`` stays built from the WHOLE board, because its contract
     is the whole bar), and ``compact=true`` returns the status columns alone, the
-    derived flags among them, with no events, acceptance or batch. The route does
+    derived flags among them, with no events, acceptance or batch. A compact or
+    ``item_id`` read carries the goal's first line alone (:func:`_goal_line`). The route does
     not size the reply: the MCP tool that carries it to a model fits it to that
     runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers.
     """
@@ -123,7 +124,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     # worker in a thirty-minute build from being flagged. Derived for the compact
     # read too: a patrol that reads only the status columns must still see a dead
     # worker.
-    conductor_alive = _slot_open(state, key)
+    conductor_alive = _conductor_slot_open(state, key)
     # One read for the whole board: an open item whose conductor holds no active
     # work-ledger watch has nobody reading its reports, and the flag puts that in
     # front of the conductor's next turn.
@@ -204,6 +205,11 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         goal_items_used=record.goal_items_used,
         max_depth=depth_cap,
     )
+    if compact or options.get("item_id") is not None:
+        # A patrol or one-item read re-runs every cycle and needs the goal only to
+        # recognise it; the whole goal stays on the plain read. ``goal_id`` and
+        # ``goal_version`` still say whether it changed since that read.
+        conductor["goal"] = _goal_line(record.goal)
     payload: dict[str, Any] = {"conductor": conductor, "items": rows}
     if compact:
         payload["compact"] = True
@@ -363,25 +369,31 @@ def _row_with_flags(
     """
     row = item.to_dict()
     row["orphaned"] = work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive)
-    running, closed, looping, held = work_ledger.item_liveness(
-        board,
-        item,
-        running=lambda k: _slot_running(state, k),
-        closed=lambda k: _slot_closed(state, k),
-        looping=_slot_looping,
-        held=_slot_loop_held,
-        remote=remote_live if item.worker_instance_id else None,
-    )
-    pending = (
-        False if item.worker_instance_id else _slot_pending(state, item.worker_session_key or "")
-    )
-    row["stale"] = work_ledger.is_stale(
-        item,
-        worker_running=running or pending,
-        worker_closed=closed,
-        worker_looping=looping,
-        worker_loop_held=held,
-    )
+    # A terminal item is never stale (``is_stale``), so its worker's liveness is not
+    # read: the board keeps every closed item, and these reads run on the event loop.
+    row["stale"] = False
+    if not item.is_terminal:
+        running, closed, looping, held = work_ledger.item_liveness(
+            board,
+            item,
+            running=lambda k: _slot_running(state, k),
+            closed=lambda k: _slot_closed(state, k),
+            looping=_slot_looping,
+            held=_slot_loop_held,
+            remote=remote_live if item.worker_instance_id else None,
+        )
+        pending = (
+            False
+            if item.worker_instance_id
+            else _slot_pending(state, item.worker_session_key or "")
+        )
+        row["stale"] = work_ledger.is_stale(
+            item,
+            worker_running=running or pending,
+            worker_closed=closed,
+            worker_looping=looping,
+            worker_loop_held=held,
+        )
     row["acceptance_concrete"] = work_ledger.is_acceptance_concrete(item.acceptance)
     row["unpatrolled"] = item.state == "open" and not patrolled
     row["pending_overdue"] = work_ledger.is_pending_overdue(item)
@@ -426,6 +438,20 @@ def _published_payload(
         "published_fields_only": True,
         "note": _PUBLISHED_NOTE,
     }
+
+
+#: The most characters of the goal a compact or one-item read carries.
+_GOAL_LINE_MAX = 200
+
+
+def _goal_line(goal: str) -> str:
+    """*goal*'s first line, at most :data:`_GOAL_LINE_MAX` characters, ending in an
+    ellipsis when anything was left out (a later line or the rest of this one)."""
+    text = str(goal or "").strip()
+    line = (text.splitlines() or [""])[0].rstrip()
+    if len(line) > _GOAL_LINE_MAX:
+        return line[: _GOAL_LINE_MAX - 1].rstrip() + "\u2026"
+    return line + "\u2026" if line != text else line
 
 
 #: The fields a ``compact=true`` row carries: what a patrol cycle reads to decide
@@ -648,6 +674,27 @@ def _find_slot(state: DashboardState, key: str):
         if slot is not None:
             return slot
     return None
+
+
+def _conductor_slot_open(state: DashboardState, key: str) -> bool:
+    """Whether the conductor *key* (a ledger key) still has an open slot.
+
+    :func:`_slot_open` answers for a dashboard tab, whose slot key is the ledger key
+    (or its ``dashboard_`` spelling). An owner-DM channel conductor's tab is named by
+    its key's filename fold and linked to the channel key, which is the key its MCP
+    process presents and its board is filed under; ``caller_slot_key`` is the
+    resolver every session-control verb uses to find a caller's slot, and it finds
+    that tab. Anything unreadable answers False, as :func:`_slot_open` does.
+    """
+    if _slot_open(state, key):
+        return True
+    if not key:
+        return False
+    try:
+        return bool(session_control.caller_slot_key(state, key))
+    except Exception:  # pragma: no cover - a slot-table read must not fail a read
+        logger.debug("conductor slot lookup failed for %s", key, exc_info=True)
+        return False
 
 
 def _slot_open(state: DashboardState, key: str) -> bool:

@@ -21,13 +21,15 @@ Every route is the dashboard owner's (``require_owner_dashboard_request``). Writ
 are accepted only from this machine's own browser (like the rest of the Slack
 settings) and never from an app token or an internal caller. A write answers once
 the gateway's live config holds it, or 409 ``not_applied`` when the watcher
-deferred it. Each write is audited with the id it names; no message text exists
+deferred it, or 503 ``config_busy`` when another program held config.json past the
+replace retry (nothing was written; the page retries). Each write is audited with the id it names; no message text exists
 here to log.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from aiohttp import web
@@ -36,6 +38,8 @@ from kiro_crew.config.sections_slack import is_slack_user_id, shared_user_ids
 from kiro_crew.dashboard.origin import is_direct_local_request
 from kiro_crew.sel import sel
 from kiro_crew.slack import shared_access
+
+logger = logging.getLogger(__name__)
 
 #: Parallel Slack lookups on a GET; the list itself has no limit.
 _LOOKUP_CONCURRENCY = 4
@@ -196,6 +200,15 @@ def _not_applied(caller: str, operation: str) -> web.Response:
     return web.json_response({"error": msg, "code": "not_applied", "unread": _unread()}, status=409)
 
 
+def _config_busy(caller: str, operation: str) -> web.Response:
+    """config.json stayed held past ``replace_with_retry``; nothing was written, so a retry converges.
+
+    Call this inside the ``except`` block, where ``exc_info`` still sees it.
+    """
+    logger.warning("%s: config.json stayed held after retries", operation, exc_info=True)
+    return _deny(caller, operation, "config is busy; retry", code="config_busy", status=503)
+
+
 async def api_shared_access_put(request: web.Request) -> web.Response:
     """PUT /api/slack/shared-access -- turn shared access on or off."""
     caller = request.get("user", "dashboard")
@@ -225,7 +238,10 @@ async def api_shared_access_put(request: web.Request) -> web.Response:
             section["verify_with_slack"] = False
         section["enabled"] = enabled
 
-    stored = await _commit(_set)
+    try:
+        stored = await _commit(_set)
+    except PermissionError:
+        return _config_busy(caller, op)
     if not _live_matches(stored):
         return _not_applied(caller, op)
     sel().log_api_access(
@@ -299,7 +315,11 @@ async def api_shared_access_add(request: web.Request) -> web.Response:
         if user_id not in section["user_ids"]:
             section["user_ids"].append(user_id)
 
-    if not _live_matches(await _commit(_add)):
+    try:
+        stored = await _commit(_add)
+    except PermissionError:
+        return _config_busy(caller, op)
+    if not _live_matches(stored):
         return _not_applied(caller, op)
     sel().log_api_access(
         caller=caller, operation=op, outcome="ok", source="dashboard", resources=user_id
@@ -326,7 +346,10 @@ async def api_shared_access_remove(request: web.Request) -> web.Response:
     def _remove(section: dict) -> None:
         section["user_ids"] = [u for u in section["user_ids"] if u != user_id]
 
-    stored = await _commit(_remove)
+    try:
+        stored = await _commit(_remove)
+    except PermissionError:
+        return _config_busy(caller, op)
     # A re-listed id is checked with Slack again, not admitted from the cache.
     shared_access.forget(user_id)
     if not _live_matches(stored):

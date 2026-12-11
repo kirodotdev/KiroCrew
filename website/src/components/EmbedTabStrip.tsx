@@ -12,14 +12,14 @@ import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayT
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useWheelToHorizontal } from '../hooks/useWheelToHorizontal'
 import { TAB_ID_ATTR, useRevealActiveTab } from '../hooks/useRevealActiveTab'
+import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
 import {
-  TAB_STATUS_COLOR,
   removeTabAt,
   tabStatus,
-  tabStatusPulses,
   truncateTabTitle,
   type TabStatus,
 } from '../lib/sessionTabs'
+import { sessionTabMenuGlyph, sessionTabStatusMark } from '../lib/sessionTabMark'
 import { i18nT } from '../i18n/t'
 interface Tab { slug: string }
 /** A Sessions tab has no slug, so its position names it. */
@@ -108,7 +108,7 @@ export default function EmbedTabStrip() {
     // tab is held by identity, not index: a drag reorder moves the user's tab
     // to another index but keeps the same object, and a Sessions tab has no
     // slug that tells it apart from another.
-    mutationFn: (_fromTab: Tab | undefined) => createChatForView(dispatch, store.getState, { crewModeDefault: true }),
+    mutationFn: (_fromTab: Tab | undefined) => createChatForView(dispatch, store.getState, { crewModeDefault: true, previousProject: true }),
     onSuccess: ({ slot, opened, shown: onSamePage }: CreatedChatView, fromTab: Tab | undefined) => {
       const key = slot?.key
       if (!key) return
@@ -479,7 +479,7 @@ export default function EmbedTabStrip() {
           of the scroller itself would travel with the scrolled content, so the
           fades anchor to this non-scrolling parent. It also owns the flex
           sizing so the scroller keeps filling the row. */}
-      <div className="relative min-w-0 flex-1">
+      <div className="relative min-w-0 flex-1" {...OWNS_SCROLL_X_PROPS}>
         <div
           ref={setStrip}
           className="flex items-center gap-1 overflow-x-auto relative"
@@ -525,10 +525,9 @@ export default function EmbedTabStrip() {
               {tab.slug && (() => {
                 const status = getStatus(tab.slug)
                 return (
-                  <span
-                    className={`shrink-0 w-1.5 h-1.5 rounded-full self-center mr-0.5 ${tabStatusPulses(status) ? 'animate-pulse' : ''}`}
-                    style={{ background: TAB_STATUS_COLOR[status] }}
-                  />
+                  <span className="shrink-0 inline-flex items-center self-center mr-0.5">
+                    {sessionTabStatusMark(status)}
+                  </span>
                 )
               })()}
               <span className="whitespace-nowrap">{truncated}</span>
@@ -581,7 +580,7 @@ export default function EmbedTabStrip() {
             const title = getTitle(tab.slug, i)
             return {
               id: tabId(tab, i),
-              glyph: <span aria-hidden="true" className="block w-1.5 h-1.5 rounded-full" style={{ background: tab.slug ? TAB_STATUS_COLOR[getStatus(tab.slug)] : 'transparent' }} />,
+              glyph: sessionTabMenuGlyph(tab.slug ? getStatus(tab.slug) : null),
               title,
               tooltip: getHoverTitle(tab.slug, title),
             }

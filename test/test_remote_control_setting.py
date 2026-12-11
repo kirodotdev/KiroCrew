@@ -113,9 +113,12 @@ class TestTheSetting:
 
 
 class _FakeProvider:
-    def __init__(self, running: bool = True, state: str = "connected") -> None:
+    def __init__(
+        self, running: bool = True, state: str = "connected", *, personal_default: bool = False
+    ) -> None:
         self.is_running = running
         self.state = state
+        self.settings = SimpleNamespace(personal_default=personal_default)
 
     async def ensure_available(self, *, install: bool = True) -> str:
         return self.state if self.is_running else "disabled"
@@ -124,7 +127,10 @@ class _FakeProvider:
         """The client's own state; ``starting`` maps to ``reconnecting`` unless named."""
         if not self.is_running:
             return None
-        return {"state": getattr(self, "client_state", self.state)}
+        return {
+            "state": getattr(self, "client_state", self.state),
+            "cannot_host_yet": getattr(self, "cannot_host_yet", False),
+        }
 
 
 class _FakeManager:
@@ -440,7 +446,10 @@ class TestTheTerminalCommand:
         from kiro_crew.remote_control.cli import run
 
         run(_cli("on"))
-        assert "connects after Kiro Crew restarts" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "connects after Kiro Crew restarts" in out
+        # The exact command, not only "restart".
+        assert out.rstrip().endswith("To restart it now: kirocrew restart")
         assert _stored(config_file) is True
         run(_cli("off"))
         assert _stored(config_file) is False
@@ -461,6 +470,55 @@ class TestTheTerminalCommand:
             "locked": False,
             "by_default": False,
         }
+
+    @pytest.mark.parametrize(
+        "url, why",
+        [
+            ("lease.example.com", "the lease service URL must start with https://"),
+            (
+                "http://lease.example.com",
+                "the lease service URL must be https:// (http:// only for a loopback port-forward)",
+            ),
+            (
+                "https://lease.example.com",
+                "the lease service URL must name a built-in Kiro lease service host (leave "
+                "tunnel.relay_lease_url empty and set tunnel.relay_lease_region to pick one), "
+                "a host KIROCREW_RELAY_LEASE_HOSTS names, or this machine's loopback",
+            ),
+            ("https://management.us-east-1.kiro.dev", None),
+        ],
+    )
+    def test_status_says_a_lease_url_the_start_refuses_cannot_start(
+        self, config_file, monkeypatch, capsys, url, why
+    ) -> None:
+        from kiro_crew import edition
+        from kiro_crew.relay_client.provider import RelaySettings, RelaySettingsError
+        from kiro_crew.remote_control.cli import LOCKED_NOTICE, run
+
+        # The Region is not used while a URL is set, so an unknown one adds nothing.
+        tunnel = {"relay_enabled": True, "relay_lease_url": url, "relay_lease_region": "xx-test-9"}
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        problem = f"tunnel.relay_lease_url: {why}" if why else None
+        with pytest.raises(SystemExit):
+            run(_cli("status"))
+        text = f"Remote Control: can't start\n   {problem}\n" if why else "Remote Control: on\n"
+        assert capsys.readouterr().out == text
+        with pytest.raises(SystemExit):
+            run(_cli("status", "--json"))
+        state = {"requested": True, "locked": False, "by_default": False}
+        assert json.loads(capsys.readouterr().out) == (
+            {**state, "problem": problem} if why else state
+        )
+        if why:
+            # The words the start itself logs for these settings.
+            with pytest.raises(RelaySettingsError) as refused:
+                RelaySettings.from_config(KiroCrewConfig.load()).validate()
+            assert str(refused.value) == problem
+        # A locked build never starts the relay, so it names no problem.
+        monkeypatch.setattr(edition, "is_lts", lambda: True)
+        with pytest.raises(SystemExit):
+            run(_cli("status"))
+        assert capsys.readouterr().out == f"Remote Control: off\n{LOCKED_NOTICE}\n"
 
     def test_a_locked_build_refuses_on_and_status_says_why(
         self, config_file, monkeypatch, capsys
@@ -533,6 +591,8 @@ class TestTheRoute:
             "locked": False,
             "running": False,
             "connecting": False,
+            # No relay client in this gateway: only a restart connects it.
+            "restart_needed": True,
             "relayed": False,
         }
 
@@ -550,6 +610,7 @@ class TestTheRoute:
             "locked": True,
             "running": False,
             "connecting": False,
+            "restart_needed": False,
             "relayed": False,
         }
 
@@ -626,6 +687,94 @@ class TestTheRoute:
         guard.subscribe()
         body = await (await client.get("/api/remote-control")).json()
         assert body["connecting"] is False
+
+    @pytest.mark.parametrize(
+        ("client_running", "no_tunnel", "start_error", "needed"),
+        [
+            (False, False, "", True),
+            (True, False, "", False),
+            (False, True, "", False),
+            (False, False, "the relay cannot reach this gateway's bind address", False),
+        ],
+    )
+    async def test_get_says_when_only_a_restart_connects(
+        self, client, config_file, monkeypatch, client_running, no_tunnel, start_error, needed
+    ) -> None:
+        # Turned off, then on: the guard stopped the relay and never starts it, so only a
+        # restart connects. A client still reconnecting waits on something a restart
+        # does not fix, no restart lifts --no-tunnel, and a start the relay refused
+        # meets the same refusal after a restart.
+        from kiro_crew.dashboard.handlers import remote_control as handler
+
+        config_file.write_text(json.dumps({"tunnel": {"relay_enabled": True}}), encoding="utf-8")
+        provider = _FakeProvider(running=client_running, state="starting")
+        provider.client_state = "reconnecting"
+        if start_error:
+            # What RelayTunnelProvider reports with no client after a refused start.
+            monkeypatch.setattr(
+                provider, "status_snapshot", lambda: {"state": "stopped", "error": start_error}
+            )
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        guard.subscribe()
+        monkeypatch.setattr(handler, "publish_disabled", lambda: no_tunnel)
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["running"] is False and body["connecting"] is False
+        assert body["restart_needed"] is needed
+
+    @pytest.mark.parametrize(
+        ("tunnel", "held", "client_state", "personal_default", "marked"),
+        [
+            # Nobody chose, and the relay waits on this Crew's own sign-in.
+            ({}, True, "reconnecting", True, True),
+            # Nobody chose, and the wait is a fault on the way.
+            ({}, False, "reconnecting", True, False),
+            # Nobody chose, and the bind is one the relay cannot reach: no sign-in helps.
+            ({}, True, "stopped", True, False),
+            # Current config asks for explicit on or a team key: no personal-default hint.
+            ({"relay_enabled": True}, True, "reconnecting", True, False),
+            (
+                {"relay_lease_credential": "/k", "relay_lease_token_type": "API_KEY"},
+                True,
+                "reconnecting",
+                True,
+                False,
+            ),
+            # Config asks for personal sign-in, but the running relay still uses a team key.
+            ({}, True, "reconnecting", False, False),
+        ],
+        ids=[
+            "default-held",
+            "default-fault",
+            "default-bind",
+            "turned-on",
+            "team-key",
+            "running-team-config-personal",
+        ],
+    )
+    async def test_get_marks_only_a_default_personal_crew_that_cannot_host_yet(
+        self,
+        client,
+        config_file,
+        monkeypatch,
+        tunnel: dict,
+        held: bool,
+        client_state,
+        personal_default: bool,
+        marked,
+    ) -> None:
+        # The card shows one plain line for it instead of "on but not connected".
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        config_file.write_text(json.dumps({"tunnel": tunnel}), encoding="utf-8")
+        provider = _FakeProvider(state="starting", personal_default=personal_default)
+        provider.client_state = client_state
+        provider.cannot_host_yet = held
+        guard = RemoteControlGuard(_FakeManager(provider), provider)
+        monkeypatch.setattr(guard_mod, "_guard", guard)
+        guard.subscribe()
+        body = await (await client.get("/api/remote-control")).json()
+        assert body["requested"] is True and body["running"] is False
+        assert body.get("cannot_host_yet", False) is marked
 
     async def test_put_off_writes_false_and_stops_the_relay(
         self, client, config_file, monkeypatch

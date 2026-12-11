@@ -1,27 +1,24 @@
-"""GATE: Kiro Crew core does not depend on the Design Tweak (``design-tweak``) app's code.
+"""GATE: Kiro Crew core does not depend on the Design Tweak (``design-tweak``) app.
 
-The Design Tweak app is to leave this repository whole. That is only possible while
-nothing outside ``src/kiro_crew/apps/builtins/`` imports it or names it. Its agent
-tool, ``design_tweak_update_thread``, is declared in the app's own ``app.json``
+The app ships no wheel copy: it runs from its own repository at the commit its
+adoption pin names, so nothing in core may import it or name it. Its agent tool,
+``design_tweak_update_thread``, is declared in the app's own ``app.json``
 (``agentTools``) and served by the app's own backend process; the core lists it and
 forwards each call through the app-agnostic seam ``kiro_crew.apps.app_agent_tools``,
-and no route of the app is admitted to internal-secret callers.
+reading the ceiling from the block the pin row froze. The adoption pin row is data,
+not a core module, and is not read here.
 
 Two properties are pinned:
 
 1. **No core module or script imports the app.** Every module under
    ``src/kiro_crew`` outside ``apps/builtins/``, and every script under
-   ``scripts/``, is parsed. ``import``, ``from ... import`` (relative ones
-   resolved), ``from kiro_crew.apps.builtins import design_tweak``,
-   ``importlib.import_module`` and ``__import__`` with a literal name are all in
-   scope, and the probes below fail if any of those forms stops being caught.
-2. **No core string names the app**, except the pinned rows below. A path built from
-   ``"design_tweak"``, or a lookup keyed on the app id ``"design-tweak"`` or on its
-   tool's name, reaches the app as surely as an import does. Docstrings are prose and
-   are not read.
+   ``scripts/``, is parsed, and the probes below fail if any import form stops
+   being caught.
+2. **No core string names the app.** A path built from ``"design_tweak"``, or a
+   lookup keyed on the app id ``"design-tweak"`` or on its tool's name, reaches the
+   app as surely as an import does. Docstrings are prose and are not read.
 
-The scans are the shared ones in ``test/core_app_independence.py``. The dashboard half
-is ``website/src/apps/design-tweak/designTweakBoundary.test.ts``.
+The scans are the shared ones in ``test/core_app_independence.py``.
 
 If this goes red because core reached for the app, add a generic, app-keyed seam the
 app fills instead. Do not add an exemption.
@@ -42,20 +39,6 @@ APP_PACKAGE = "kiro_crew.apps.builtins.design_tweak"
 #: The tool's name starts with the package name, so the first spelling covers it.
 APP_NAMES = ("design_tweak", "design-tweak")
 
-#: (path relative to ``src/kiro_crew``, the literal): the core strings that still name
-#: the app, each with why it is not a seam. The security-posture redaction call-site
-#: table classifies every shipped file that calls a redactor, the app's three backend
-#: modules among them; it is the core's audit of code shipped in this tree, which an
-#: app may not classify for itself, and it fails on a stale row. Each row is deleted
-#: together with the file it names.
-KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("security_posture.py", "apps/builtins/design_tweak/backend/http_api.py"),
-        ("security_posture.py", "apps/builtins/design_tweak/backend/request_state.py"),
-        ("security_posture.py", "apps/builtins/design_tweak/backend/server.py"),
-    }
-)
-
 
 @pytest.fixture(scope="module")
 def core_trees() -> dict[Path, ast.AST]:
@@ -71,13 +54,10 @@ def test_no_core_module_or_script_imports_the_app(core_trees):
     )
 
 
-def test_the_strings_naming_the_app_are_the_pinned_list(core_trees):
-    unexpected, found = independence.core_name_strings(core_trees, APP_NAMES, KNOWN_NAME_REFERENCES)
+def test_no_core_string_names_the_app(core_trees):
+    unexpected, found = independence.core_name_strings(core_trees, APP_NAMES)
     assert not unexpected, "a core string names the design-tweak app:\n" + "\n".join(unexpected)
-    assert found == KNOWN_NAME_REFERENCES, (
-        "a pinned reference is gone; delete its row from KNOWN_NAME_REFERENCES: "
-        f"{sorted(KNOWN_NAME_REFERENCES - found)}"
-    )
+    assert found == set()
 
 
 @pytest.mark.parametrize(

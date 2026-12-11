@@ -77,6 +77,9 @@ import {
 import ConnectionsPage from '../pages/connections/ConnectionsPage'
 import { ApiError } from '../api/client'
 import { renderWithProviders } from './helpers'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 beforeEach(() => {
   mcpServers.mockReset().mockResolvedValue([])
@@ -285,6 +288,52 @@ describe('connecting a new provider', () => {
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(expected)
     })
+  })
+
+  it('names the Kiro Crew sign-in switch when turning it on would serve a card whose server asked no sign-in', async () => {
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{ slug: 'notion', status: 'not_connected', grantPresent: false, backendLacksOauth: true, crewSignInOffered: true }],
+    })
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'failed', reason: 'mint_no_sign_in_request', token: 'tok1',
+    })
+    mount()
+    await waitFor(() => expect(connectionsStatus).toHaveBeenCalled())
+
+    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+
+    await waitFor(() => {
+      expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
+        'Action failed: Notion did not ask for a sign-in, so nothing was connected. Turn on MCP sign-in by Kiro Crew to connect it.',
+      )
+    })
+    const link = within(card('notion')).getByRole('link', { name: 'Open Kiro Crew sign-in setting' })
+    expect(link.getAttribute('href')).toContain('feature-previews')
+  })
+
+  it.each([
+    { label: 'on a backend that keeps the OAuth client', row: undefined },
+    {
+      label: 'where the switch cannot serve this card (locked, or a backend the bridge never reaches)',
+      row: { slug: 'notion', status: 'not_connected', grantPresent: false, backendLacksOauth: true },
+    },
+  ])('says a retry will not help for a server that asked no sign-in $label', async ({ row }) => {
+    if (row) connectionsStatus.mockResolvedValue({ schema_version: 1, connections: [row] })
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'failed', reason: 'mint_no_sign_in_request', token: 'tok1',
+    })
+    mount()
+    if (row) await waitFor(() => expect(connectionsStatus).toHaveBeenCalled())
+
+    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+
+    await waitFor(() => {
+      expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
+        "Action failed: Notion did not ask for a sign-in, so nothing was connected. Connecting again won't change that here.",
+      )
+    })
+    expect(within(card('notion')).queryByRole('link', { name: 'Open Kiro Crew sign-in setting' })).toBeNull()
   })
 
   it.each([
@@ -538,6 +587,66 @@ describe('connecting a new provider', () => {
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'needs-attention'))
     expect(connectionsDisconnect).not.toHaveBeenCalled()
   })
+
+  it('keeps a pre-registered connect waiting on a healthy server until its mint reports', async () => {
+    const gmail = { ...server(), name: 'gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1', status: 'needs_auth' }
+    mcpServers.mockResolvedValue([gmail])
+    connectionsMint.mockResolvedValue({ ok: true, slug: 'gmail', state: 'minting', token: 'tok1' })
+    connectionsMintState.mockResolvedValue({ slug: 'gmail', state: 'minting', token: 'tok1' })
+    const { queryClient } = mount()
+    const row = () => document.getElementById('connection-gmail') as HTMLElement
+    const google = await waitFor(() => {
+      const el = document.getElementById('connection-google')
+      if (!el) throw new Error('no Google entry')
+      return el
+    })
+    if (!row()) fireEvent.click(within(google).getByRole('button', { name: /Choose Google products/ }))
+    fireEvent.click(await waitFor(() => within(row()).getByRole('button', { name: 'Connect' })))
+    await waitFor(() => expect(row()).toHaveAttribute('data-state', 'waiting-for-approval'))
+
+    // Google answers tools/list without credentials, so the probe reads healthy.
+    mcpServers.mockResolvedValue([{ ...gmail, status: 'ok' }])
+    const reads = mcpServers.mock.calls.length
+    await queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
+    await waitFor(() => expect(mcpServers.mock.calls.length).toBeGreaterThan(reads))
+    expect(row()).toHaveAttribute('data-state', 'waiting-for-approval')
+
+    connectionsMintState.mockResolvedValue({ slug: 'gmail', state: 'failed', reason: 'mint_no_sign_in_request', token: 'tok1' })
+    await waitFor(() => {
+      expect(row().textContent).toContain('Action failed:')
+    }, { timeout: 8000 }).catch(e => {
+      throw new Error(`${e}\nROW: ${row().getAttribute('data-state')} ${row().textContent}`)
+    })
+  }, 15000)
+
+  it.each([
+    { label: 'expires', end: { state: 'expired' } },
+    { label: 'fails', end: { state: 'failed', reason: 'mint_no_sign_in_request' } },
+  ])('never shows a pre-registered connect as connected when its mint $label on a healthy server', async ({ end }) => {
+    const gmail = { ...server(), name: 'gmail', url: 'https://gmailmcp.googleapis.com/mcp/v1', status: 'ok' }
+    mcpServers.mockResolvedValue([gmail])
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{ slug: 'gmail', status: 'not_connected', grantPresent: false }],
+    })
+    connectionsMint.mockResolvedValue({ ok: true, slug: 'gmail', state: 'minting', token: 'tok1' })
+    connectionsMintState.mockResolvedValue({ slug: 'gmail', state: 'minting', token: 'tok1' })
+    mount()
+    await waitFor(() => expect(connectionsStatus).toHaveBeenCalled())
+    const row = () => document.getElementById('connection-gmail') as HTMLElement
+    const google = await waitFor(() => {
+      const el = document.getElementById('connection-google')
+      if (!el) throw new Error('no Google entry')
+      return el
+    })
+    if (!row()) fireEvent.click(within(google).getByRole('button', { name: /Choose Google products/ }))
+    fireEvent.click(await waitFor(() => within(row()).getByRole('button', { name: /Connect|Authorize/ })))
+    await waitFor(() => expect(row()).toHaveAttribute('data-state', 'waiting-for-approval'))
+
+    connectionsMintState.mockResolvedValue({ slug: 'gmail', token: 'tok1', ...end })
+    await waitFor(() => expect(row()).not.toHaveAttribute('data-state', 'waiting-for-approval'), { timeout: 8000 })
+    expect(row()).not.toHaveAttribute('data-state', 'connected')
+  }, 15000)
 
   it('clears the local wait once the gateway reports the server healthy', async () => {
     const { queryClient } = mount()
@@ -1170,7 +1279,6 @@ describe('the authorization status feed', () => {
   })
 
   it('joins the shared-grant sentences the way the language does, with no space after 。 in Japanese', async () => {
-    const { i18next } = await import('../i18n/all')
     const { i18nT } = await import('../i18n/t')
     await i18next.changeLanguage('ja')
     try {
@@ -1389,7 +1497,7 @@ describe('the authorization status feed', () => {
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'not-verified'))
     // ...and with the verdict indeterminate, the HEDGE is the honest copy:
     // claiming "is not authorized" here would assert a fact nobody holds.
-    expect(within(card('notion')).getByText(/cannot see the authorization/)).toBeInTheDocument()
+    expect(within(card('notion')).getByText(/can't check it/)).toBeInTheDocument()
     expect(within(card('notion')).queryByText(/is not authorized/)).toBeNull()
   })
 })

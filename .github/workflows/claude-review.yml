@@ -177,14 +177,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # need SHA / merge_base X Y -- see the script's header.
+          # need SHA / base_tip BASE / merge_base X Y -- see the script's header.
           . "$GITHUB_WORKSPACE/.github/scripts/review-merge-base.sh"
           need "$BASE_SHA"
           need "$HEAD_SHA"
-          pr="$(merge_base "$BASE_SHA" "$HEAD_SHA")"
+          base="$(base_tip "$BASE_SHA")"
+          pr="$(merge_base "$base" "$HEAD_SHA")"
           need "$pr"
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
-          echo "merge-base of $BASE_SHA and $HEAD_SHA: $pr"
+          echo "merge-base of $base and $HEAD_SHA: $pr"
 
       # Non-blocking size signal: raise a concern when the REVIEWABLE diff is
       # large enough that a single review pass may not cover it reliably. Only
@@ -311,14 +312,43 @@ jobs:
       #
       # Written to runner.temp, NOT the workspace, so nothing the PR tracks can
       # shadow the path, and the tree is never modified by the fetch.
+      #
+      # The diff comes from .github/scripts/review_diff.py, which omits the body
+      # of a whole-file deletion off the security-relevant paths and of a locale
+      # catalog hunk that removes lines and adds none. It runs from
+      # its BASE commit blob, never from this checkout: the checkout is the
+      # change under review, which must not supply the program that decides
+      # which of its own lines the reviewer reads. A base tree without it is the
+      # bootstrap window and gets the raw diff, which omits nothing. See
+      # docs/ci/ci-and-reviews.md, "The diff a review lane reads".
       - name: Prefetch the reviewable diff (data only)
         if: github.event.pull_request.head.repo.full_name == github.repository
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MERGE_BASE: ${{ steps.merge_base.outputs.pr }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PATCH: ${{ runner.temp }}/pr.diff
         run: |
-          git diff --no-color "$MERGE_BASE..$HEAD_SHA" > "$PATCH"
+          builder=.github/scripts/review_diff.py
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "$builder")"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for $builder; failing closed."
+            exit 1
+          elif [ -n "$listed" ]; then
+            staged="$(mktemp -d "$RUNNER_TEMP/review-diff.XXXXXX")/review_diff.py"
+            git show "$BASE_SHA:.github/scripts/review_diff.py" > "$staged" \
+              && python3 "$staged" --base-commit "$BASE_SHA" "$MERGE_BASE..$HEAD_SHA" > "$PATCH" \
+              || { echo "::error::The base-owned review diff builder failed; failing closed."; exit 1; }
+          else
+            echo "::warning::$builder is absent on the base commit ($BASE_SHA); reviewing the raw diff (bootstrap for the pull request that introduces it)."
+            if git --attr-source="$BASE_SHA" rev-parse --verify -q "$BASE_SHA^{commit}" > /dev/null 2>&1; then
+              git --attr-source="$BASE_SHA" diff --no-color "$MERGE_BASE..$HEAD_SHA" > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            else
+              echo "::warning::This git cannot read attributes from the base commit; diffing every file as text."
+              git diff --no-color "$MERGE_BASE..$HEAD_SHA" --text --no-textconv --no-ext-diff > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            fi
+          fi
           if [ ! -s "$PATCH" ]; then
             echo "::error::Prefetched diff for $HEAD_SHA is empty; refusing to review nothing."
             exit 1

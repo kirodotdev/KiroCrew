@@ -183,8 +183,6 @@ def _package_modules(package: str) -> list[str]:
 # added to one is scanned without an edit here, and the floor fails a scan that
 # stops reaching the package's owners instead of passing on nothing.
 _SCANNED_PACKAGES = {
-    # The Research Lab facade and the campaign engine it is composed from.
-    "src/kiro_crew/apps/builtins/auto_research": 8,
     # The owners composed into the Slack gateway facade, slack/gateway.py.
     "src/kiro_crew/slack/gateway_runtime": 5,
     # The owners composed into the dashboard chat runner, dashboard/chat_runner.py.

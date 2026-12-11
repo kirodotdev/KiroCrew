@@ -132,16 +132,6 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     expect(screen.getByTestId('approval-body').textContent).toBe('')
     expect(screen.getByRole('button', { name: /Approve/ })).toBeTruthy()
   })
-
-  it('the command awaiting authorization carries no edit affordance', () => {
-    // EditableCodeBlock's scratch editor edits a local copy that is never
-    // written back; beside Approve that would let a reader authorize the
-    // original command while looking at their edit.
-    const body = approvalNotificationBody('agent', 'echo safe\nrm -rf target', 'clean up')
-    renderFeed([mkN({ ...approval, body })])
-    expect(screen.getByTestId('approval-body').querySelector('.code-block')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: 'Edit code block' })).toBeNull()
-  })
 })
 
 describe('NotificationFeed Phase 4: generic url actions', () => {

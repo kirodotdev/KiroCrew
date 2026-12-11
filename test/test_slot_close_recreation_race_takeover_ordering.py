@@ -760,7 +760,8 @@ async def test_handover_append_tightens_a_persistent_replacement_line(tmp_path):
     state.get_or_create_slot(NAME)
     # The replacement's line, as its own first save would have written it.
     record = ExecutionContext(None, MemoryStoreRef("default"), "template", "").to_record()
-    assert state.conversation_log.update_metadata_if(
+    assert await asyncio.to_thread(
+        state.conversation_log.update_metadata_if,
         history_key,
         {
             "memory_mode": "persistent",
@@ -951,7 +952,9 @@ async def test_handover_append_does_not_duplicate_rows_rotated_into_archives(tmp
     assert await save_slot_off_loop(state, slot, force=True)
     # One foreign append pushes the file over budget: rotation archives the
     # head and keeps the newest rows live. The window still holds all of them.
-    state.conversation_log.append(history_key, "assistant", "FOREIGN " + "y" * 40)
+    await asyncio.to_thread(
+        state.conversation_log.append, history_key, "assistant", "FOREIGN " + "y" * 40
+    )
     live = state.conversation_log.read_messages_chained(history_key)
     rotated = state.conversation_log.read_rotated_messages_chained(history_key)
     assert rotated, "the staging must have rotated rows into an archive"

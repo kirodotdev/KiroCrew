@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Router, UNSAFE_createMemoryHistory as createMemoryHistory, useLocation, useNavigate } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { createElement } from 'react'
-import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, useSettingHighlight } from './useSettingHighlight'
+import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, centerWhileSettling, useSettingHighlight } from './useSettingHighlight'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 // Mock scrollIntoView (not available in jsdom)
 beforeEach(() => {
@@ -136,7 +139,6 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
    * catalogs under a real language switch, so those two failures are reachable.
    */
   afterAll(async () => {
-    const { i18next } = await import('../i18n/all')
     await i18next.changeLanguage('en')
   })
 
@@ -153,6 +155,8 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
     { name: 'TTS with keyed STT', highlight: 'voice.provider-2', target: { settingId: 'voice.provider-2' }, sibling: { configKey: 'stt.provider' } },
     { name: 'TTS with unkeyed legacy row', highlight: 'voice.provider-2', target: { settingId: 'voice.provider-2' }, sibling: {} },
     { name: 'STT with explicit TTS', highlight: 'key:stt.provider', target: { configKey: 'stt.provider' }, sibling: { settingId: 'voice.provider-2' } },
+    // Settings search links the STT row by its registry id, which has no settingId.
+    { name: 'STT by its registry id with explicit TTS', highlight: 'voice.provider', target: { configKey: 'stt.provider' }, sibling: { settingId: 'voice.provider-2' } },
     // The one `key:` anchor that names NO registry entry and still waits: the
     // Kiro sign-in card, rendered only after its tab's config query. It is
     // authoritative before it mounts, exactly like
@@ -238,18 +242,131 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
     }
   })
 
+  // Settings search links every entry by its registry id. An entry with no
+  // settingId is found by its config key, else its label: the Feishu App Secret is
+  // a SecretField that carries only that label, the Slack row also its own config
+  // key. Both panels render after a request, which can finish well past the first
+  // probe tick.
+  it.each([
+    { name: 'a label-only secret field', id: 'channels.feishu-app-secret' },
+    { name: 'a row carrying its own config key', id: 'channels.agent-sessions-slack' },
+  ])('waits for $name whose panel mounts late', async ({ id }) => {
+    const { SETTINGS_REGISTRY } = await import('../components/commandPalette/settingsRegistry.gen')
+    const { i18nT } = await import('../i18n/t')
+    const entry = SETTINGS_REGISTRY.find(e => e.id === id)
+    expect(entry, `${id} must exist in the registry`).toBeTruthy()
+    expect(entry!.settingId).toBeUndefined()
+    const label = entry!.labelKey ? i18nT(entry!.labelKey as Parameters<typeof i18nT>[0]) : entry!.label
+    const row = settingControl(label, { configKey: entry!.configKey })
+    vi.useFakeTimers()
+    const view = renderHook(() => {
+      useSettingHighlight()
+      return useLocation().search
+    }, { wrapper: wrapper([`/settings/channels?channel=${entry!.params!.channel}&highlight=${id}`]) })
+
+    try {
+      act(() => { vi.advanceTimersByTime(300) })
+      expect(row.scrollIntoView).not.toHaveBeenCalled()
+      expect(view.result.current).toContain('highlight=')
+
+      await act(async () => { document.body.appendChild(row) })
+      expect(row.scrollIntoView).toHaveBeenCalledTimes(1)
+      expect(row.style.outlineOffset).toBe('4px')
+      expect(view.result.current).not.toContain('highlight=')
+    } finally {
+      view.unmount()
+      row.remove()
+      vi.clearAllTimers()
+    }
+  })
+
+  it.each([
+    { click: 'Slack in the channel list', to: '/settings/channels/slack' },
+    // A tab click names no pane; the list writes its first one, Slack, in later.
+    { click: 'the Channels tab', to: '/settings/channels' },
+  ])('does not ring the same label on a sibling pane a pending link rides to ($click)', async ({ to }) => {
+    // Discord's "Folder name" row renders only while its folder filing is on, so the
+    // link can still be waiting when the user clicks away. That click keeps the
+    // query string, and Slack's row carries the same label.
+    const { SETTINGS_REGISTRY } = await import('../components/commandPalette/settingsRegistry.gen')
+    const { i18nT } = await import('../i18n/t')
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'channels.folder-name-discord')
+    expect(entry, 'channels.folder-name-discord must exist in the registry').toBeTruthy()
+    expect(entry!.settingId).toBeUndefined()
+    const slackRow = settingControl(i18nT(entry!.labelKey as Parameters<typeof i18nT>[0]), {})
+    vi.useFakeTimers()
+    const view = renderHook(() => {
+      useSettingHighlight()
+      return { search: useLocation().search, navigate: useNavigate() }
+    }, { wrapper: wrapper(['/settings/channels/discord?highlight=channels.folder-name-discord']) })
+
+    try {
+      act(() => { vi.advanceTimersByTime(150) })
+      expect(view.result.current.search).toContain('highlight=')
+      act(() => { view.result.current.navigate(`${to}?highlight=channels.folder-name-discord`) })
+      await act(async () => { document.body.appendChild(slackRow) })
+      act(() => { vi.advanceTimersByTime(150) })
+      expect(slackRow.scrollIntoView).not.toHaveBeenCalled()
+      expect(slackRow.style.outlineOffset).toBe('')
+      // The link is kept for Discord's own pane.
+      expect(view.result.current.search).toContain('highlight=')
+    } finally {
+      view.unmount()
+      slackRow.remove()
+      vi.clearAllTimers()
+    }
+  })
+
+  it('a late row does not overwrite a navigation that is still pending', async () => {
+    // The user clicks another tab while a search link still waits for its panel.
+    // BrowserRouter applies that click in a transition, so the row can mount
+    // while the old location is still rendered, and a strip built from it would
+    // replace the click's entry with the page the user just left.
+    const { SETTINGS_REGISTRY } = await import('../components/commandPalette/settingsRegistry.gen')
+    const { i18nT } = await import('../i18n/t')
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'channels.feishu-app-secret')
+    expect(entry, 'channels.feishu-app-secret must exist in the registry').toBeTruthy()
+    expect(entry!.settingId).toBeUndefined()
+    expect(entry!.configKey).toBeUndefined()
+    const row = settingControl(i18nT(entry!.labelKey as Parameters<typeof i18nT>[0]), {})
+    vi.useFakeTimers()
+    const history = createMemoryHistory({
+      initialEntries: [`/settings/channels?channel=${entry!.params!.channel}&highlight=${entry!.id}`],
+    })
+    // The router keeps rendering this location, as BrowserRouter does while a
+    // click's navigation is still in its transition.
+    const at = history.location
+    const view = renderHook(() => useSettingHighlight(), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(Router, { location: at, navigator: history }, children),
+    })
+
+    try {
+      act(() => { vi.advanceTimersByTime(150) })
+      expect(history.location.search).toContain('highlight=')
+      act(() => { history.push('/settings/display') })
+      await act(async () => { document.body.appendChild(row) })
+      act(() => { vi.advanceTimersByTime(150) })
+      expect(row.scrollIntoView).not.toHaveBeenCalled()
+      expect(history.location.pathname + history.location.search).toBe('/settings/display')
+      expect(history.index).toBe(1)
+    } finally {
+      view.unmount()
+      row.remove()
+      vi.clearAllTimers()
+    }
+  })
+
   it('highlights a control whose rendered label is translated', async () => {
     // `/all` for the Japanese catalog: `../i18n` registers English only, so the
     // switch below would fall back to English and the label match would be
     // self-consistently wrong.
-    const { i18next } = await import('../i18n/all')
     const { i18nT } = await import('../i18n/t')
     const { SETTINGS_REGISTRY } = await import('../components/commandPalette/settingsRegistry.gen')
 
-    // `display.language` carries no configKey, so the label-derived id is its
+    // `general.language` carries no configKey, so the label-derived id is its
     // only route — and it is one of the anchors the curated tips pool ships.
-    const entry = SETTINGS_REGISTRY.find(e => e.id === 'display.language')
-    expect(entry, 'display.language must exist in the registry').toBeTruthy()
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'general.language')
+    expect(entry, 'general.language must exist in the registry').toBeTruthy()
     expect(entry!.labelKey, 'the generator must record its catalog key').toBeTruthy()
 
     await i18next.changeLanguage('ja')
@@ -270,7 +387,7 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
 
     vi.useFakeTimers()
     renderHook(() => useSettingHighlight(), {
-      wrapper: wrapper(['/settings?tab=display&highlight=display.language']),
+      wrapper: wrapper(['/settings/general?highlight=general.language']),
     })
     act(() => {
       vi.advanceTimersByTime(150)
@@ -283,5 +400,73 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
 
     vi.useRealTimers()
     document.body.removeChild(el)
+  })
+})
+
+describe('centerWhileSettling', () => {
+  it('keeps a highlighted row centered when the page grows above it, and leaves nothing behind', () => {
+    const el = document.createElement('div')
+    el.setAttribute('data-setting-key', 'agent.strands_model')
+    let top = 2654
+    Object.defineProperty(el, 'offsetTop', { configurable: true, get: () => top })
+    document.body.appendChild(el)
+    vi.useFakeTimers()
+    const { unmount } = renderHook(() => useSettingHighlight(), {
+      wrapper: wrapper(['/settings/agent?highlight=key%3Aagent.strands_model']),
+    })
+    act(() => { vi.advanceTimersByTime(150) })
+    const scroll = vi.mocked(Element.prototype.scrollIntoView)
+    expect(scroll.mock.calls).toEqual([[{ block: 'center', behavior: 'smooth' }]])
+    top += 741
+    act(() => { vi.advanceTimersByTime(50) })
+    expect(scroll).toHaveBeenCalledTimes(2)
+    expect(scroll).toHaveBeenLastCalledWith({ block: 'center', behavior: 'auto' })
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+    el.remove()
+  })
+
+  // A row whose layout position the test moves, and a clock the test steps one
+  // frame at a time, so nothing here waits on real frames.
+  function settleKit() {
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    let top = 100
+    Object.defineProperty(el, 'offsetTop', { configurable: true, get: () => top })
+    const scroll = vi.fn()
+    el.scrollIntoView = scroll
+    const frames: Array<() => void> = []
+    let now = 0
+    const cancel = centerWhileSettling(el, { raf: cb => frames.push(cb), caf: () => {}, now: () => now })
+    const frame = () => { now += 16; frames.shift()?.() }
+    return { el, scroll, frame, cancel, push: (px: number) => { top += px } }
+  }
+
+  it('centers smoothly, then re-centers only when content above pushes the row down', () => {
+    const kit = settleKit()
+    expect(kit.scroll.mock.calls).toEqual([[{ block: 'center', behavior: 'smooth' }]])
+    kit.frame()
+    kit.frame()
+    expect(kit.scroll).toHaveBeenCalledTimes(1)
+    kit.push(741)
+    kit.frame()
+    expect(kit.scroll).toHaveBeenCalledTimes(2)
+    expect(kit.scroll).toHaveBeenLastCalledWith({ block: 'center', behavior: 'auto' })
+    kit.frame()
+    expect(kit.scroll).toHaveBeenCalledTimes(2)
+    kit.cancel()
+    kit.el.remove()
+  })
+
+  it('gives way to the reader scrolling on their own', () => {
+    const kit = settleKit()
+    kit.frame()
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    kit.push(741)
+    kit.frame()
+    kit.frame()
+    expect(kit.scroll).toHaveBeenCalledTimes(1)
+    kit.el.remove()
   })
 })

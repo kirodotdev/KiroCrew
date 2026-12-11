@@ -394,7 +394,8 @@ describe('FileBrowserRail New file…', () => {
     ])
     // The upload refuses an empty body, so the new file holds one empty line.
     expect(await (H.api.uploadToDirectory.mock.calls[1][1] as File).text()).toBe('\n')
-    expect(screen.queryByRole('dialog')).toBeNull()
+    // The file opens before the dialog's unmount is committed, so wait for it.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('keeps Create on after a failure the same name may pass on a retry', async () => {
@@ -408,6 +409,38 @@ describe('FileBrowserRail New file…', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
 
     await within(dialog).findByTestId('new-file-error')
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
+  })
+
+  it('keeps Create on after a transport failure', async () => {
+    H.api.uploadToDirectory.mockReset().mockRejectedValueOnce(new Error('Failed to fetch'))
+    mount()
+    fireEvent.click(screen.getByTestId('new-file-request'))
+    const dialog = await screen.findByRole('dialog', { name: 'New file in drafts' })
+
+    fireEvent.change(within(dialog).getByLabelText('File name'), { target: { value: 'notes.md' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    await within(dialog).findByTestId('new-file-error')
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
+  })
+
+  it('keeps Create off after an invalid filename refusal until the name changes', async () => {
+    H.api.uploadToDirectory.mockReset()
+      .mockResolvedValueOnce({ ok: false, status: 400, code: 'invalid_filename', error: 'invalid filename' })
+    mount()
+    fireEvent.click(screen.getByTestId('new-file-request'))
+    const dialog = await screen.findByRole('dialog', { name: 'New file in drafts' })
+    const name = within(dialog).getByLabelText('File name')
+
+    fireEvent.change(name, { target: { value: 'a:b.md' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    expect(await within(dialog).findByTestId('new-file-error')).toHaveTextContent('invalid filename')
+    // The server refuses the same name the same way on every try.
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeDisabled()
+
+    fireEvent.change(name, { target: { value: 'a-b.md' } })
     expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
   })
 
@@ -622,7 +655,7 @@ describe('FileBrowserRail refresh', () => {
     const { qc } = mount()
     await waitFor(() =>
       expect(qc.getQueryState(['project-tree', DIR])?.status).toBe('error'))
-    expect(await screen.findByText("Couldn't load the file tree — Refresh to retry")).toBeInTheDocument()
+    expect(await screen.findByText('Loading the file tree timed out. A git repository or a smaller folder loads faster — Refresh to retry')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Retry/ })).not.toBeInTheDocument()
 
     const refresh = screen.getByLabelText('Refresh')
@@ -807,9 +840,9 @@ describe('FileBrowserRail resize grip', () => {
 })
 
   it.each([
-    ['a deadline', 'TimeoutError'],
-    ['any other failure', 'Error'],
-  ])('names the TREE, and Refresh as its remedy, when the bounded tree read fails with %s', async (_label, name) => {
+    ['a deadline', 'TimeoutError', 'Loading the file tree timed out. A git repository or a smaller folder loads faster'],
+    ['any other failure', 'Error', "Couldn't load the file tree"],
+  ])('names the TREE, and Refresh as its remedy, when the bounded tree read fails with %s', async (_label, name, copy) => {
     // Without this the rejected read painted an empty tree, which a reader takes as
     // "this project has no files" rather than as a gateway that never answered.
     H.api.projectTree.mockReset().mockRejectedValue(
@@ -821,12 +854,12 @@ describe('FileBrowserRail resize grip', () => {
     // header Refresh refetches this key, so the suffix FolderPanel's sibling arm carries is
     // as truthful here. Without it the icon-only Refresh above was the undiscoverable fix.
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent("Couldn't load the file tree — Refresh to retry")
+    expect(alert).toHaveTextContent(`${copy} — Refresh to retry`)
     expect(alert).not.toHaveTextContent(/Folder listing/)
   })
 
 describe('FileBrowserRail tree notice by mode', () => {
-  const TREE_NOTICE = "Couldn't load the file tree — Refresh to retry"
+  const TREE_NOTICE = 'Loading the file tree timed out. A git repository or a smaller folder loads faster — Refresh to retry'
   const treeFailed = (qc: QueryClient) =>
     waitFor(() => expect(qc.getQueryState(['project-tree', DIR])?.status).toBe('error'))
 
@@ -953,7 +986,7 @@ describe('FileBrowserRail tree notice by cause', () => {
 
   it.each([
     ['a deadline', Object.assign(new Error('slow'), { name: 'TimeoutError' }),
-      "Couldn't load the file tree", true],
+      'Loading the file tree timed out. A git repository or a smaller folder loads faster', true],
     ['a codeless failure', new Error('boom'), "Couldn't load the file tree", true],
     ['a refusal', new ApiError(403, 'no', JSON.stringify({ code: 'access_denied' })),
       'No access to this folder', false],

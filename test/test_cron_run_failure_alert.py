@@ -15,6 +15,7 @@ from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 
 from kiro_crew.cron import CronJob, CronSchedule
 from kiro_crew.slack.gateway import _FAILURE_REMINDER_SECS
@@ -105,6 +106,7 @@ async def _run_script(gw, job, script_result=None, *, vet_reason=None, side_effe
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.run_script_sandboxed", **mock_kw),
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=vet_reason),
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel"),
     ):
 
@@ -136,6 +138,7 @@ async def _run_command(gw, job, cmd_result=None, *, vet_reason=None, side_effect
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.run_command_sandboxed", **mock_kw),
         gate,
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel"),
     ):
 
@@ -169,6 +172,7 @@ async def _run_message_callback_raising(gw, job, exc):
         patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
         patch("kiro_crew.slack.gateway.sel"),
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=None),
+        inline_cron_gate_pool(),
     ):
 
         def capture_cron(on_job=None, **kw):
@@ -186,8 +190,11 @@ async def _run_message_callback_raising(gw, job, exc):
 
 
 def _bodies(gw) -> list[str]:
-    """Every notification body pushed during the run."""
-    return [str(c) for c in gw.dashboard_state.notify.call_args_list]
+    """Every notification body pushed during the run, sounding or not."""
+    ds = gw.dashboard_state
+    return [str(c) for c in ds.notify.call_args_list] + [
+        c.args[0].body for c in ds.notification_bus.push.call_args_list
+    ]
 
 
 class TestScriptFailureReachesTheUser:
@@ -227,6 +234,20 @@ class TestScriptFailureReachesTheUser:
         await _run_script(gw, _script_job(), side_effect=RuntimeError(CONFLICT))
         bodies = _bodies(gw)
         assert any("RuntimeError" in b and "data-home conflict" in b for b in bodies)
+
+    @pytest.mark.asyncio
+    async def test_reported_failure_is_told_without_an_exception_type(self) -> None:
+        """A failure the run reported is not a RuntimeError the script raised."""
+        gw = _make_gw()
+        job = _script_job()
+        reason = "Script exited with code 2. The end of its error output:\nwarning line 60"
+        await _run_script(gw, job, {"status": "error", "error": reason, "exit_code": 2})
+        assert job.last_error == reason
+        bodies = _bodies(gw)
+        assert any("Script exited with code 2" in b for b in bodies)
+        assert not any("RuntimeError" in b for b in bodies)
+        _, text = gw.slack.post_message.await_args.args
+        assert "RuntimeError" not in text
 
 
 class TestCommandFailureReachesTheUser:
@@ -354,7 +375,9 @@ class TestCommandFailureReachesTheUser:
         job = _command_job()
         await _run_command(gw, job, {"status": "ok", "output": "42 widgets", "exit_code": 0})
         assert job.last_status == "ok"
-        gw.slack.post_message.assert_not_awaited()
+        # The one post is the output itself, delivered to the job's channel.
+        [post] = gw.slack.post_message.await_args_list
+        assert "42 widgets" in post.args[1]
         assert not any("Run failed" in b for b in _bodies(gw))
 
 
@@ -402,9 +425,11 @@ class TestAlertNoiseControl:
         await _run_script(gw, job, {"status": "error", "error": CONFLICT})
         # The DM is the noisy surface, so it is the one withheld on a repeat.
         gw.slack.post_message.assert_awaited_once()
-        # The local bell still rings, marked as a repeat, so a user watching the
-        # feed can see the job is still down.
-        assert any("suppressed" in b for b in _bodies(gw))
+        # The local bell still records it, marked as a repeat and without a sound,
+        # so a user watching the feed can see the job is still down.
+        (repeat,) = [c.args[0] for c in gw.dashboard_state.notification_bus.push.call_args_list]
+        assert "suppressed" in repeat.body
+        assert (repeat.no_sound, repeat.priority) == (True, None)
         # Suppression is time-boxed, not permanent.
         job.last_failure_at -= _FAILURE_REMINDER_SECS + 1
         await _run_script(gw, job, {"status": "error", "error": CONFLICT})

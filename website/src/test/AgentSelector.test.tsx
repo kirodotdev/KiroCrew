@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
 import AgentSelector, { crewDisplayName } from '../components/AgentSelector'
 import type { KiroCrewAgent } from '../components/AgentSelector'
+import { i18nT } from '../i18n/t'
 
 const agents: KiroCrewAgent[] = [
   { name: 'coding', kiro_agent: 'kirocrew', workspace: 'default', memory_store: 'default' },
@@ -44,6 +45,18 @@ describe('AgentSelector', () => {
   it('uses defaultAgent when value is empty', () => {
     render(<AgentSelector agents={agents} defaultAgent="coding" value="" onChange={() => {}} />)
     expect(screen.getByText('coding')).toBeInTheDocument()
+  })
+
+  it('filters the first Bot by the name its row shows, and by its key', () => {
+    const withFirstBot: KiroCrewAgent[] = [...agents, { name: 'mate', kiro_agent: 'kirocrew', workspace: 'member-mate', memory_store: 'default' }]
+    render(<AgentSelector agents={withFirstBot} defaultAgent="coding" value="coding" onChange={() => {}} />)
+    fireEvent.click(screen.getByLabelText('Switch agent'))
+    const box = screen.getByLabelText(i18nT('components.agentSelector.filter_agents'))
+    const shown = i18nT('components.assistantWelcome.default_name')
+    fireEvent.change(box, { target: { value: shown } })
+    expect(within(screen.getByRole('listbox')).getAllByRole('option').map(o => o.textContent)).toEqual([expect.stringContaining(shown)])
+    fireEvent.change(box, { target: { value: 'mate' } })
+    expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(1)
   })
 })
 

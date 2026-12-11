@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 import types
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from kiro_crew.slack import enterprise
+from kiro_crew.testing.module_table import patched_sys_modules
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +62,7 @@ def _install_fake_slack_sdk(resp: dict | None = None, *, raise_exc: bool = False
 
     web_mod.WebClient = _FakeWebClient
     mod.web = web_mod
-    return patch.dict(sys.modules, {"slack_sdk": mod, "slack_sdk.web": web_mod})
+    return patched_sys_modules({"slack_sdk": mod, "slack_sdk.web": web_mod})
 
 
 def _write_allowlist(home, allowed_ids: list[str]) -> None:
@@ -78,9 +78,7 @@ def _write_allowlist(home, allowed_ids: list[str]) -> None:
     )
 
 
-# --------------------------------------------------------------------------
 # Default-open behaviour (no allowlist)
-# --------------------------------------------------------------------------
 
 
 def test_no_allowlist_accepts_any_workspace(tmp_path):
@@ -175,9 +173,7 @@ def test_set_validated_self_identity_records_and_clears():
         enterprise._validated_self_user_id = ""
 
 
-# --------------------------------------------------------------------------
 # Allowlist configured + auth.test succeeds
-# --------------------------------------------------------------------------
 
 
 def test_allowlist_accepts_listed_workspace(tmp_path):
@@ -427,9 +423,7 @@ def test_emptied_allowlist_goes_default_open_despite_caller_snapshot(tmp_path):
     assert enterprise.check_message_origin("T_ANY") is True
 
 
-# --------------------------------------------------------------------------
 # Fail-closed: allowlist configured + auth.test FAILS (the security hole)
-# --------------------------------------------------------------------------
 
 
 def test_auth_test_failure_with_config_allowlist_fails_closed(tmp_path):
@@ -530,9 +524,7 @@ def test_auth_test_failure_no_config_file_defaults_open(tmp_path):
     assert enterprise._allowlist_configured is False
 
 
-# --------------------------------------------------------------------------
 # check_message_origin direct coverage
-# --------------------------------------------------------------------------
 
 
 def test_check_message_origin_denies_empty_team_id_when_allowlist():
@@ -541,11 +533,9 @@ def test_check_message_origin_denies_empty_team_id_when_allowlist():
     assert enterprise.check_message_origin("") is False
 
 
-# --------------------------------------------------------------------------
 # Governance channels.posture (un-weakenable, agent cannot edit) — the
 # enterprise security policy pins allowed_enterprise_ids ABOVE the operator's
 # config.json allowlist. A workspace must satisfy BOTH.
-# --------------------------------------------------------------------------
 
 
 def _install_governance_posture(allowed_enterprise_ids: list[str]):
@@ -667,7 +657,6 @@ def test_governance_posture_empty_enterprise_id_ok_when_not_pinned(tmp_path):
         ctx_mod.reset_context()
 
 
-# --------------------------------------------------------------------------
 # Fail-closed: a corrupt config.json must not silently reopen the allowlist.
 #
 # KiroCrewConfig.load() degrades a torn/corrupt config to a *defaults* object
@@ -675,7 +664,6 @@ def test_governance_posture_empty_enterprise_id_ok_when_not_pinned(tmp_path):
 # not be read as "operator configured no allowlist", the default-open path.
 # These tests exercise the REAL loader against a
 # genuinely malformed file on disk.
-# --------------------------------------------------------------------------
 
 
 def test_corrupt_config_json_fails_closed(tmp_path):
@@ -980,7 +968,6 @@ class TestTrustedBotAdmission:
         assert enterprise.trusted_bot_admission("B_PEER", live) == (False, "untrusted_bot")
 
 
-# --------------------------------------------------------------------------
 # The two layers match the SAME allowlist against DIFFERENT id spaces
 #
 # ``validate_enterprise`` compares ``enterprise_id or team_id``, so an
@@ -992,7 +979,6 @@ class TestTrustedBotAdmission:
 # default-open) while nothing inbound can match it: every DM is denied and
 # startup reports success.  These tests pin the warning that makes that state
 # audible, and pin that it stays purely diagnostic.
-# --------------------------------------------------------------------------
 
 
 _GRID_AUTH_TEST = {
@@ -1123,9 +1109,7 @@ def test_degraded_config_does_not_warn_about_admitting_nothing(tmp_path, caplog)
     assert "admit no inbound message" not in _warnings(caplog)
 
 
-# --------------------------------------------------------------------------
 # Re-validation (a Slack reconnect) keeps an armed restriction in force
-# --------------------------------------------------------------------------
 
 
 def _probing_slack_sdk(seen: list[tuple[str, bool]], resp: dict):
@@ -1144,7 +1128,7 @@ def _probing_slack_sdk(seen: list[tuple[str, bool]], resp: dict):
 
     web_mod.WebClient = _ProbingWebClient
     mod.web = web_mod
-    return patch.dict(sys.modules, {"slack_sdk": mod, "slack_sdk.web": web_mod})
+    return patched_sys_modules({"slack_sdk": mod, "slack_sdk.web": web_mod})
 
 
 def test_revalidation_keeps_an_armed_allowlist_while_it_probes(tmp_path):
@@ -1194,7 +1178,7 @@ def test_revalidation_keeps_the_bot_identity_while_it_probes(tmp_path):
 
     web_mod.WebClient = _ProbingWebClient
     mod.web = web_mod
-    with patch.dict(sys.modules, {"slack_sdk": mod, "slack_sdk.web": web_mod}):
+    with patched_sys_modules({"slack_sdk": mod, "slack_sdk.web": web_mod}):
         assert enterprise.validate_enterprise("xoxb-token") is True
     assert seen == [("B1", "U1")]
     assert (enterprise.validated_self_bot_id(), enterprise.validated_self_user_id()) == ("B1", "U1")
@@ -1230,7 +1214,7 @@ def test_a_validation_holds_the_state_lock_a_reload_takes(tmp_path):
 
     web_mod.WebClient = _ProbingWebClient
     mod.web = web_mod
-    with patch.dict(sys.modules, {"slack_sdk": mod, "slack_sdk.web": web_mod}):
+    with patched_sys_modules({"slack_sdk": mod, "slack_sdk.web": web_mod}):
         assert enterprise.validate_enterprise("xoxb-token") is True
     assert others_could_take_it == [False]
 

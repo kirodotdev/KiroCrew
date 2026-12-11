@@ -1,0 +1,124 @@
+# Weekly check that the KAS pin's bundled Node (the `-node<N>` part of
+# `KAS_PIN_VERSION` in src/kiro_crew/acp/kas_pin.py) is still the newest
+# release of its major on nodejs.org. When it falls behind, this opens one
+# issue; packaging/kas-al2/README.md "When to rebuild" says how to move it.
+# The same run checks each agent harness's pin against its release list (`ROWS` in
+# .github/scripts/kas_node_watch.py): one issue and one label each, titled for the pin.
+#
+# ONE OPEN ISSUE: the title names the pinned and the newest Node, and the
+# watch closes any open issue of its own (the `kas-node-watch` label) whose
+# title is no longer the one due: superseded by a newer release, or the pin
+# moved. It never closes an issue a person filed under a label. A title
+# already filed, open or closed, is not filed again, so closing
+# one by hand without a bump keeps that version quiet. The lookups read the
+# issues REST API by label (`gh api .../issues?labels=`), never search:
+# `gh issue list --label` is a search query, the search index lags behind a
+# create, and title search is a phrase match.
+name: KAS Node Watch
+
+on:
+  schedule:
+    - cron: "0 15 * * 1" # Mondays 15:00 UTC
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+  contents: read
+
+# One run at a time, the one in progress never cancelled: two runs side by side
+# both list the titles before either files, and both file the same issue.
+concurrency:
+  group: kas-node-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Compare each pin with its release list
+    runs-on: ubuntu-latest
+    # 10 min for the check, plus the 20 min the gh wrapper may spend in total
+    # waiting out a spent API rate limit.
+    timeout-minutes: 30
+    steps:
+      - name: Check out the pins, the script and the gh wrapper action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/gh-rate-limit
+            .github/scripts/kas_node_watch.py
+            src/kiro_crew/acp/kas_pin.py
+            src/kiro_crew/acp/client_claude_session.py
+            src/kiro_crew/acp/client_turn_control.py
+            src/kiro_crew/acp/harness/antigravity.py
+            src/kiro_crew/acp/harness/mimocode.py
+            src/kiro_crew/agent_sdk/backends_launch.py
+            packaging/kiro-cli-version
+            test/real_adapters/package.json
+          sparse-checkout-cone-mode: false
+
+      - name: Install rate-limit-aware gh
+        uses: ./.github/actions/gh-rate-limit
+        with:
+          max-wait: "1200"
+
+      - name: Keep one open issue for each pin that is behind
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          watch=.github/scripts/kas_node_watch.py
+          gh label create kas-node-watch --repo "$REPO" --force \
+            --color 0E8A16 \
+            --description "The KAS pin's Node fell behind nodejs.org; filed by kas-node-watch.yml" \
+            >/dev/null \
+            || echo "::notice::Could not ensure the kas-node-watch label (continuing); it may already exist or label writes may be refused."
+          python3 "$watch" --rows > "$RUNNER_TEMP/watch-rows.tsv"
+          # A row that cannot be read or filed is skipped and reds the run at the
+          # end, so one release list being down does not hide the other rows.
+          failed=0
+          while IFS=$'\t' read -r row label urls <&3; do
+            dir="$RUNNER_TEMP/watch-$row"
+            mkdir -p "$dir"
+            lists=()
+            for url in $urls; do
+              list="$dir/list-${#lists[@]}.json"
+              # GitHub releases through gh: an anonymous read is limited by address.
+              case "$url" in
+                github:*) gh release list --repo "${url#github:}" --limit 100 \
+                  --json tagName,publishedAt,isDraft,isPrerelease > "$list" || list="$dir/missing" ;;
+                *) curl -fsSL --retry 3 "$url" -o "$list" || list="$dir/missing" ;;
+              esac
+              lists+=(--index "$list")
+            done
+            if [ "$label" != kas-node-watch ]; then
+              gh label create "$label" --repo "$REPO" --force --color 0E8A16 \
+                --description "A harness pin fell behind its releases; filed by kas-node-watch.yml" \
+                >/dev/null || echo "Could not ensure the $label label (continuing)."
+            fi
+            # DUE is empty when the pin is current; the body is written only for a
+            # title no issue under the label has yet.
+            if ! gh api --paginate "repos/$REPO/issues?state=all&labels=$label&per_page=100" \
+                --jq '.[] | select(.pull_request == null) | {number, title, state, login: .user.login} | tojson' \
+                > "$dir/issues.jsonl" \
+              || ! DUE="$(python3 "$watch" --row "$row" ${lists[@]+"${lists[@]}"} --issues "$dir/issues.jsonl" \
+                --repo "$REPO" --body-out "$dir/body.md" --close-out "$dir/close.txt")"; then
+              echo "::warning::$row: its pin, a release list or its issues could not be read; row skipped."
+              failed=1
+              continue
+            fi
+            note="The pin is current."
+            [ -z "$DUE" ] || note="Superseded: $DUE."
+            for number in $(cat "$dir/close.txt"); do
+              gh issue close "$number" --repo "$REPO" --comment "$note" || failed=1
+            done
+            if [ -s "$dir/body.md" ]; then
+              gh issue create --repo "$REPO" --title "$DUE" --label "$label" --body-file "$dir/body.md" \
+                || failed=1
+            elif [ -n "$DUE" ]; then
+              echo "Already filed: $DUE"
+            else
+              echo "$row: the pin is current."
+            fi
+          done 3< "$RUNNER_TEMP/watch-rows.tsv"
+          exit "$failed"

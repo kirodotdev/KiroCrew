@@ -18,6 +18,7 @@ import notificationsReducer from '../store/notificationsSlice'
 import instancesReducer from '../store/instancesSlice'
 import App from '../App'
 import { ThemeProvider } from '../hooks/useTheme'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 
 // Mock pages to isolate routing. CapabilitiesPage reports the live location so
 // the assertion can see the query string the redirect carried.
@@ -93,7 +94,7 @@ describe('/knowledge redirects into the Capabilities knowledge tab', () => {
     renderAt('/knowledge')
     await waitFor(() => {
       expect(screen.getByTestId('capabilities-page')).toBeInTheDocument()
-    })
+    }, LAZY_ROUTE_CHUNK)
     expect(screen.getByTestId('capabilities-page').textContent).toBe('/capabilities?tab=knowledge')
   })
 })

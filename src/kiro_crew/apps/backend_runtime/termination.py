@@ -10,6 +10,7 @@ is reached only through members vouched by the spawn's instance token.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import time
 from typing import Any
@@ -92,6 +93,53 @@ def _signal_backend_tree(
                 exc,
             )
     platform_compat.kill_process_tree(proc.pid, sig)
+
+
+def _own_spawned_tree(app_name: str, proc: subprocess.Popen, root_start_time: str | None) -> bool:
+    """Give a just-spawned, SUSPENDED Windows backend a tree Job, then resume it.
+
+    The exact-handle drain walks parent PIDs from the pinned root, so it cannot
+    reach a process whose own parent exited first. A venv's ``Scripts\\python.exe``
+    is a redirector that runs the base interpreter as its child: a launcher that
+    starts its server and exits leaves that server hanging off a parent already
+    gone, and without a Job every enable or restart leaves one more running. The
+    Job holds every descendant, and the drain's tree ends it
+    (``assign_windows_tree_job``). The child is created suspended so nothing
+    escapes before it joins.
+
+    Without an identity, a pin or a Job the backend runs as before: the drain
+    alone. Returns False only when the child could not be resumed and was killed
+    instead of being left frozen; the spawn then fails. POSIX returns True: the
+    backend leads its own process group there and nothing was suspended.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return True
+    pinned = root_start_time is not None and platform_compat.pin_windows_process_tree(
+        proc.pid, root_start_time
+    )
+    if pinned and not platform_compat.assign_windows_tree_job(proc.pid):
+        logger.warning(
+            "App %s: pid %d has no tree Job; processes whose parent exits first "
+            "may outlive its stop",
+            app_name,
+            proc.pid,
+        )
+    if platform_compat.resume_process_main_thread(proc.pid) or proc.poll() is not None:
+        return True
+    if platform_compat.get_ppid(proc.pid) != os.getpid():
+        # Not confirmed as our child, so not ours to kill: the survival check that
+        # follows reports whatever it is, as acp.client_spawn_env.finish_suspended_spawn does.
+        return True
+    logger.error("App %s: could not resume suspended pid %d; killing it", app_name, proc.pid)
+    try:
+        _signal_backend_tree(app_name, proc, root_start_time, platform_compat.SIGKILL)
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    return False
 
 
 def _drain_exited_root_tree(
@@ -357,19 +405,109 @@ def stop_app_backend(
         try:
             ap.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
+            # The audit row records what the kill call did, and is written as soon as
+            # it returns or raises, so no later wait can delay or lose it.
+            outcome = "sigkill_escalation"
+            refusal: OSError | None = None
             try:
                 platform_compat.kill_process_tree(ap.proc.pid, platform_compat.SIGKILL)
-            except (ProcessLookupError, OSError):
-                pass
+            except ProcessLookupError:
+                # The root exited between the wait and the kill.
+                outcome = "sigkill_root_gone"
+            except OSError as exc:
+                refusal = exc
+                outcome = "sigkill_failed"
             try:
                 sel().log_api_access(
                     caller="gateway",
                     operation="app_backend_stop",
-                    outcome="sigkill_escalation",
+                    outcome=outcome,
                     resources=f"{app_name} pid={ap.proc.pid}",
+                    error=str(refusal) if refusal is not None else "",
                 )
             except Exception as exc:
-                logger.debug("SEL audit failed for sigkill_escalation %s: %s", app_name, exc)
+                logger.debug("SEL audit failed for %s %s: %s", outcome, app_name, exc)
+            # ``taskkill /T`` can end the root and still fail on one descendant, and a
+            # timed-out invocation may already have landed, so a raised kill is judged
+            # by whether the ROOT then exits. That verdict goes to the return value and
+            # the log; the row above stays true either way.
+            root_exited = False
+            if refusal is not None:
+                try:
+                    ap.proc.wait(timeout=1)
+                    root_exited = True
+                except subprocess.TimeoutExpired:
+                    pass
+            if refusal is not None and root_exited:
+                # The root is gone but the kill reported an error, so descendants may
+                # survive it: the same drain, and the same reading of its verdict, as
+                # the exited-root branch below. A positive survivor refuses a withdrawn
+                # ceiling; an inconclusive drain is settled by the port probe below.
+                logger.warning(
+                    "App %s: backend pid %d exited after a SIGKILL that reported an "
+                    "error (%s); attempting to drain what it left behind",
+                    app_name,
+                    ap.proc.pid,
+                    refusal,
+                )
+                gone = _drain_exited_root_tree(
+                    app_name, ap.proc, ap.pid_start_time, ap.spawn_instance
+                )
+                if gone is False and _retry_if_serving is not None:
+                    logger.warning(
+                        "App %s: descendants of its backend root (pid %d) survived the "
+                        "drain, so the stop is reported as refused rather than successful",
+                        app_name,
+                        ap.proc.pid,
+                    )
+                    try:
+                        sel().log_api_access(
+                            caller="gateway",
+                            operation="app_backend_stop",
+                            outcome="rejected_descendant_serving",
+                            resources=f"{app_name} port={ap.port}",
+                        )
+                    except Exception as exc:
+                        logger.debug(
+                            "SEL audit failed for rejected_descendant_serving %s: %s",
+                            app_name,
+                            exc,
+                        )
+                    with _lock:
+                        _processes.setdefault(app_name, ap)
+                        if ap.port:
+                            _allocated_ports.setdefault(app_name, ap.port)
+                    return False
+                if gone is False:
+                    logger.warning(
+                        "App %s: a descendant outlived its backend root (pid %d) and "
+                        "survived the drain; the stop is reported as successful, as an "
+                        "ordinary stop tolerates",
+                        app_name,
+                        ap.proc.pid,
+                    )
+            elif refusal is not None:
+                logger.warning(
+                    "App %s: SIGKILL of backend pid %d was refused (%s); the backend may "
+                    "still be running, so the stop is reported as failed",
+                    app_name,
+                    ap.proc.pid,
+                    refusal,
+                )
+                if _retry_if_serving is not None:
+                    # A live root is a positive survivor, which a withdrawn ceiling
+                    # refuses on, as the exited-root branch below does. Only that caller
+                    # gets its record back: an ordinary stop's pop ends the health watch.
+                    with _lock:
+                        _processes.setdefault(app_name, ap)
+                        if ap.port:
+                            _allocated_ports.setdefault(app_name, ap.port)
+                elif ap.log_fh:
+                    try:
+                        ap.log_fh.close()
+                    except OSError:
+                        pass
+                return False
         if (
             _retry_if_serving is not None
             and ap.port

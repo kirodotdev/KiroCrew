@@ -23,6 +23,10 @@ export const ACP_BACKEND_KIRO = 'kiro'
  *  which completes first-run setup on kiro-cli ACP support, not a kiro-cli login. */
 export const ACP_BACKEND_KAS = 'kas'
 
+/** The off-by-default setting that lets the built-in engine sign in with a
+ *  `KIRO_API_KEY`, named verbatim where the dashboard says the key is not used. */
+export const KAS_API_KEY_SETTING = 'agent.kas_api_key_sign_in'
+
 /** kiro-cli and its KAS relay: the harnesses backed by the Kiro service. */
 export const KIRO_HARNESS_BACKENDS: readonly string[] = [ACP_BACKEND_KIRO, ACP_BACKEND_KAS]
 

@@ -8,22 +8,25 @@ answered in words; a miss on the control's own words is said plainly.
 from __future__ import annotations
 
 import pytest
+from ui_index_planted_app import plant_packaged_app
 
 from kiro_crew import mcp_guide, ui_index
 
 
 @pytest.mark.parametrize(
-    "query,lang",
+    "template,lang",
     [
-        ("uninstall Papyrus", "en"),
-        ("remove the Papyrus app", "en"),
-        ("卸载 Papyrus", "zh-CN"),
-        ("删除 Research Lab 应用", "zh-CN"),
+        ("uninstall {app}", "en"),
+        ("remove the {app} app", "en"),
+        ("卸载 {app}", "zh-CN"),
+        ("删除 {app} 应用", "zh-CN"),
     ],
 )
 def test_uninstalling_a_named_app_reaches_the_uninstall_guide_with_that_app_as_pick(
-    query: str, lang: str
+    template: str, lang: str, monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
+    # The app is planted, so the case does not depend on which built-ins ship.
+    query = template.format(app=plant_packaged_app(monkeypatch, tmp_path))
     d = ui_index.find_ui(query, lang)
     assert d["status"] == "ok" and not d["ambiguous"], d
     top = d["results"][0]

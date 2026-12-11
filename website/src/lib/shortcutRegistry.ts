@@ -1,4 +1,5 @@
 import { safeGetItem } from '../utils/safeStorage'
+import { registerModuleStateReset } from './moduleStateReset'
 
 /**
  * Shortcut registry — the ONE table behind every built-in dashboard chord.
@@ -271,9 +272,6 @@ export const SHORTCUT_REGISTRY: readonly ShortcutEntry[] = [
   { id: 'agent-monitor', group: 'actions', dispatch: 'code', defaults: both({ key: 'g', ctrl: true }) },
   // Bare Escape, handled by a capture-phase listener; listed for the reference.
   { id: 'stop-speaking', group: 'actions', dispatch: 'code', defaults: both({ key: 'Escape' }) },
-  // Bare Escape in the message box while a turn runs, handled by the composer's
-  // own key gate (chat-input/stopKey.ts); listed for the reference.
-  { id: 'stop-turn', group: 'actions', dispatch: 'code', defaults: both({ key: 'Escape' }) },
   // Bare Up/Down, handled by NotificationFeed while one of its rows has focus
   // (inbox page and bell sheet); listed for the reference.
   { id: 'notification-prev', group: 'actions', dispatch: 'code', defaults: both({ key: 'ArrowUp' }) },
@@ -311,7 +309,7 @@ export type ShortcutOverrides = Partial<Record<string, Chord | null>>
 /**
  * A chord a user may store: a non-empty key plus at least one non-shift
  * modifier. A bare key or Shift+key would fire mid-typing. `stop-speaking`
- * and `stop-turn` (bare Escape) are `code` entries and never reach this check.
+ * (bare Escape) is a `code` entry and never reaches this check.
  */
 export function isValidChord(c: Partial<Chord> | null | undefined): c is Chord {
   if (!c || typeof c.key !== 'string' || c.key.trim() === '') return false
@@ -469,14 +467,20 @@ export type LayoutMap = ReadonlyMap<string, string>
  */
 let layoutMap: LayoutMap | null = null
 const layoutListeners = new Set<() => void>()
+/** Bumped by the test reset, so a read an earlier test started cannot set this test's layout. */
+let layoutResets = 0
 
 export async function loadKeyboardLayout(): Promise<void> {
+  const startedIn = layoutResets
   const keyboard = (globalThis.navigator as { keyboard?: { getLayoutMap?: () => Promise<LayoutMap> } } | undefined)?.keyboard
+  let next: LayoutMap | null
   try {
-    layoutMap = (await keyboard?.getLayoutMap?.()) ?? null
+    next = (await keyboard?.getLayoutMap?.()) ?? null
   } catch {
-    layoutMap = null
+    next = null
   }
+  if (startedIn !== layoutResets) return
+  layoutMap = next
   for (const listener of layoutListeners) listener()
 }
 void loadKeyboardLayout()
@@ -489,6 +493,13 @@ export function subscribeKeyboardLayout(listener: () => void): () => void {
 export function keyboardLayoutSnapshot(): LayoutMap | null {
   return layoutMap
 }
+
+/** Test seam: no layout read, the US glyphs, as at load where the API is missing. */
+export function __resetKeyboardLayoutForTests(): void {
+  layoutResets += 1
+  layoutMap = null
+}
+registerModuleStateReset(__resetKeyboardLayoutForTests)
 
 /** What the layout prints on the key that fires `token`, or undefined when no key of `layout` does. */
 function layoutGlyph(token: string, positional: boolean, layout: LayoutMap | null): string | undefined {

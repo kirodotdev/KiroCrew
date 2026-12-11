@@ -1,0 +1,2 @@
++12
+A charged resolver miss is logged as the branch that charged it. The charged arm of _run_resolution_bounded picks its debug line by the blocked flag, and passes its StallCause to _mark_stalled, whose cooldown warning keeps "(stalled mount?)" for a filesystem stall and says "under load, uncharged probes used up" for a load-budget-spent charge. _mark_stalled's docstring names both charged misses. No gate decision, refusal text, charge or threshold moved.

@@ -136,11 +136,13 @@ class TestReleaseClearsEveryField:
             "generation",
             "started_monotonic",
             "jitter",
+            "waiting_until",
             "job",
             "task",
             "taken",
             "cancelled",
             "reaped",
+            "settling",
             "outcome_reset",
         }
 

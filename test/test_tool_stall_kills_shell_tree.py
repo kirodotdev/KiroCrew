@@ -27,7 +27,7 @@ from kiro_crew.acp.liveness import (
 )
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntime, AcpRuntimeError
 from kiro_crew.acp.session_handle import AcpSessionHandle
-from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
+from kiro_crew.acp.types import STOP_REASON_TOOL_STALL, JsonRpcMessage
 from kiro_crew.dashboard.state import build_tool_stall_recovery_prompt
 from kiro_crew.testing.ids import unallocatable_pids
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
@@ -1157,6 +1157,71 @@ def test_terminate_pids_pinned_does_not_count_a_survivor(
     assert host.pinned == {}
 
 
+@pytest.mark.parametrize("answer", ["kill-esrch", "open-esrch", "reaped-under-pin"])
+def test_terminate_pids_pinned_counts_an_unreaped_target_the_kill_finds_gone(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """A target that exited on SIGTERM but is not reaped still reads its start id in the
+    grace; the SIGKILL attempt that then finds it gone counts it as ended."""
+    host = _Pidfds(monkeypatch)
+    host.start_ids[_SHELL_PID] = "start-shell"
+    real_open = host._open
+
+    def read_start(pid: int) -> str | None:
+        # The parent reaps it after the unpinned survivor read, before the re-read under the pin.
+        if answer == "reaped-under-pin" and host.signals and host.pinned:
+            return None
+        return host.start_ids.get(pid)
+
+    def open_pidfd(pid: int) -> int:
+        if answer == "open-esrch" and host.signals:
+            raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH))
+        return real_open(pid)
+
+    def kill_finds_it_gone(_pid: int, sig: int) -> None:
+        if answer == "kill-esrch" and sig == platform_compat.SIGKILL:
+            raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH))
+
+    monkeypatch.setattr(platform_compat, "get_process_start_id", read_start)
+    monkeypatch.setattr(os, "pidfd_open", open_pidfd, raising=False)
+    host.on_signal = kill_finds_it_gone
+
+    assert platform_compat.terminate_pids_pinned([(_SHELL_PID, "start-shell")], grace_secs=0.0) == 1
+    assert host.signals[0] == (_SHELL_PID, "start-shell", platform_compat.SIGTERM)
+    assert host.pinned == {}
+
+
+def test_terminate_pids_pinned_does_not_count_a_gone_target_that_took_no_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _Pidfds(monkeypatch)
+    host.start_ids.update({_CHILD_PID: "start-child", _SHELL_PID: "start-shell"})
+
+    def child_refuses_term_then_vanishes(pid: int, sig: int) -> None:
+        if pid == _CHILD_PID:
+            raise PermissionError
+        if sig == platform_compat.SIGKILL:
+            del host.start_ids[pid]
+
+    host.on_signal = child_refuses_term_then_vanishes
+    real_open = host._open
+
+    def open_pidfd(pid: int) -> int:
+        if pid == _CHILD_PID and len(host.signals) > 1:
+            raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH))
+        return real_open(pid)
+
+    monkeypatch.setattr(os, "pidfd_open", open_pidfd, raising=False)
+
+    assert (
+        platform_compat.terminate_pids_pinned(
+            [(_CHILD_PID, "start-child"), (_SHELL_PID, "start-shell")], grace_secs=0.0
+        )
+        == 1
+    )
+    assert host.pinned == {}
+
+
 def _tenancy_runtime() -> SimpleNamespace:
     """Exactly the runtime fields ``session_tenancy`` reads, for one sole session."""
     return SimpleNamespace(
@@ -1253,6 +1318,10 @@ def test_native_subagent_roster_revokes_cleanup_tenancy_but_not_liveness(
     assert alone.stalled_shell_tree(RUNTIME) == []
 
 
+#: The engine's answer to the stalled prompt (request 1) once it took the cancel.
+_CANCELLED_ANSWER = JsonRpcMessage(id=1, result={"stopReason": "cancelled"})
+
+
 def _handle(tool: ToolCallState) -> AcpSessionHandle:
     runtime = MagicMock()
     runtime.pid = RUNTIME
@@ -1338,11 +1407,12 @@ async def test_stalled_shell_is_cancelled_then_its_tree_is_terminated(
         return 1
 
     monkeypatch.setattr(platform_compat, "terminate_pids_pinned", terminate)
+    handle._queue.put_nowait(_CANCELLED_ANSWER)
 
     events = [
         event
         async for event in handle._end_stalled_tool(
-            liveness.VERDICT_UNKNOWN, "shell child flat", 700.0
+            liveness.VERDICT_UNKNOWN, "shell child flat", 700.0, req_id=1
         )
     ]
 
@@ -1366,11 +1436,12 @@ async def test_mcp_stall_never_terminates_a_process(monkeypatch: pytest.MonkeyPa
         lambda *args, **kwargs: pytest.fail("an MCP stall must not signal a process"),
         raising=False,
     )
+    handle._queue.put_nowait(_CANCELLED_ANSWER)
 
     events = [
         event
         async for event in handle._end_stalled_tool(
-            liveness.VERDICT_UNKNOWN, "mcp subtree flat", 700.0
+            liveness.VERDICT_UNKNOWN, "mcp subtree flat", 700.0, req_id=1
         )
     ]
 

@@ -33,7 +33,7 @@ from pathlib import Path
 
 from kiro_crew import member_records
 from kiro_crew.apps.execution import APP_NAME_RE
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.pinned_fs import fd_real_path
@@ -190,9 +190,9 @@ def record(
             _copy_scripts(ui_real, tmp, allow_hardlinks=allow_hardlinks)
         if target.exists():
             previous = kind / f"{_OLD_PREFIX}{app_name}-{secrets.token_hex(4)}"
-            os.replace(target, previous)
+            replace_with_retry(target, previous)
         try:
-            os.replace(tmp, target)
+            replace_with_retry(tmp, target)
         except OSError:
             if previous is not None:
                 os.replace(previous, target)
@@ -227,6 +227,30 @@ def enabled() -> bool:
     except Exception:  # noqa: BLE001 - an unreadable config keeps the default
         logger.warning("agent.apps_ui_protected_copy: config load failed", exc_info=True)
         return False
+
+
+def ui_roots(
+    apps_root: Path, app_name: str, *, script: bool
+) -> tuple[Path, Path, Path | None] | None:
+    """The UI source, containment anchor and optional pinned root; ``None`` if unavailable.
+
+    Only an operator-granted dev root outside the install serves live scripts while
+    the protected copy is enabled. Its resolved root stays pinned across the open.
+    In-install dev grants still use the copy because the toggle route grants them without
+    operator confirmation; callers include ``kirocrew app startup`` and app-list reads,
+    which can reach ``served_root`` and trigger its one-time capture.
+    """
+    from kiro_crew.apps.dev_mode import dev_mode_granted_root
+
+    ui = apps_root / app_name / "ui"
+    anchor = Path(os.path.realpath(apps_root)) / app_name
+    live_root = os.path.realpath(ui)
+    if not script or not enabled():
+        return ui, anchor, None
+    if live_root == dev_mode_granted_root(app_name) and not Path(live_root).is_relative_to(anchor):
+        return Path(live_root), anchor, Path(live_root)
+    copy = served_root(apps_root, app_name)
+    return (copy, copy, None) if copy is not None else None
 
 
 def _set_aside_copies(app_name: str) -> list[Path]:

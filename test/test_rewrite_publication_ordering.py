@@ -996,7 +996,8 @@ async def test_commit_gate_fallback_lands_private_rows_under_a_restricted_line(
     _stage_pending_rewrite_with_tail(slot)
     history_key = slot_transcript_key(NAME)
     record = ExecutionContext(None, MemoryStoreRef("default"), "template", "").to_record()
-    assert state.conversation_log.update_metadata_if(
+    assert await asyncio.to_thread(
+        state.conversation_log.update_metadata_if,
         history_key,
         {
             "memory_mode": "persistent",
@@ -1101,7 +1102,9 @@ async def test_commit_gate_fallback_does_not_duplicate_rows_rotated_into_archive
     slot.drain()
     history_key = slot_transcript_key(NAME)
     assert await save_slot_off_loop(state, slot, force=True)
-    state.conversation_log.append(history_key, "assistant", "FOREIGN " + "y" * 40)
+    await asyncio.to_thread(
+        state.conversation_log.append, history_key, "assistant", "FOREIGN " + "y" * 40
+    )
     rotated = state.conversation_log.read_rotated_messages_chained(history_key)
     live = state.conversation_log.read_messages_chained(history_key)
     assert rotated and len(live) < 12

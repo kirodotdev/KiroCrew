@@ -44,6 +44,8 @@ from pathlib import Path  # noqa: F401
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast  # noqa: F401
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
     from kiro_crew.session_capabilities import LoadedCapabilities  # noqa: F401
     from kiro_crew.session_rss_rebound import RssHold
@@ -594,6 +596,7 @@ class SessionManager:
     _advance_session_generation = _claims._advance_session_generation
     session_keys = _claims.session_keys
     _has_allocation_reservation = _claims._has_allocation_reservation
+    restoring_start_in_flight = _claims.restoring_start_in_flight
     _spawn_in_flight = _claims._spawn_in_flight
     try_acquire = _claims.try_acquire
     is_retiring = _claims.is_retiring
@@ -610,6 +613,7 @@ class SessionManager:
     _parent_runtime_kwargs = _claims._parent_runtime_kwargs
     parent_work_scratch_dir = _claims.parent_work_scratch_dir
     is_session_sharing_eligible = _claims.is_session_sharing_eligible
+    session_sharing_refusal = _claims.session_sharing_refusal
     aws_profile_split_possible = _claims.aws_profile_split_possible
     project_aws_profile = _claims.project_aws_profile
     aws_profile_differs_from_parent = _claims.aws_profile_differs_from_parent
@@ -617,6 +621,7 @@ class SessionManager:
     _append_companion_runtime_rows = _claims._append_companion_runtime_rows
     get_or_create = _claims.get_or_create
     ending_key = _claims.ending_key
+    send_refusal = _claims.send_refusal
     allocation_requested_model = _claims.allocation_requested_model
     fresh_start_unclaimed = _claims.fresh_start_unclaimed
     rearm_first_turn = _claims.rearm_first_turn
@@ -652,6 +657,7 @@ class SessionManager:
     is_busy = _claims.is_busy
     touch = _claims.touch
     enqueue = _claims.enqueue
+    has_queued = _claims.has_queued
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled
@@ -721,6 +727,7 @@ class SessionManager:
     compaction_waits_for_turn = _turn_context.compaction_waits_for_turn
     mark_needs_reinjection = _turn_context.mark_needs_reinjection
     consume_needs_reinjection = _turn_context.consume_needs_reinjection
+    note_reinjection_landed = _turn_context.note_reinjection_landed
     remember_agent_spawn_context = _turn_context.remember_agent_spawn_context
     agent_spawn_context = _turn_context.agent_spawn_context
     provider_switch_replay_pending = _turn_context.provider_switch_replay_pending
@@ -748,10 +755,15 @@ class SessionManager:
     # -- Channel links, mirrors and origins (session_parts.links).
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
     clear_slack_link = _links.clear_slack_link
+    slack_owner_dm_mark = _links.slack_owner_dm_mark
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
+    slack_thread_owners = _links.slack_thread_owners
     channel_key_for_stem = _links.channel_key_for_stem
     set_mirror_link = _links.set_mirror_link
     get_mirror_link = _links.get_mirror_link
@@ -796,6 +808,7 @@ class SessionManager:
     teardown_scope = _teardown.teardown_scope
     tearing_down = _teardown.tearing_down
     set_child_teardown_handler = _teardown.set_child_teardown_handler
+    shared_session_keys_on_pid = _teardown.shared_session_keys_on_pid
     set_recycle_callback = _teardown.set_recycle_callback
     _fire_recycle_callback = _teardown._fire_recycle_callback
     remove = _teardown.remove
@@ -836,6 +849,8 @@ class SessionManager:
     _has_attached_subagents = _sweeps._has_attached_subagents
     set_injection_probe = _sweeps.set_injection_probe
     _has_pending_injection = _sweeps._has_pending_injection
+    set_idle_hold = _sweeps.set_idle_hold
+    _idle_held_keys = _sweeps._idle_held_keys
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -904,9 +919,12 @@ class SessionManager:
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
+        # Installed by the dashboard (set_idle_hold); None means the idle clock
+        # holds only the keys ``session.idle_exempt_keys`` lists.
+        self._idle_hold: "Callable[[], Iterable[str]] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
-        self._idle_compaction_probe: "Callable[[str], str | None] | None" = None
+        self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
         # Both cold-start widths are restart settings. Built on the gateway boot
         # path and the event loop, so "auto" is sized from the cached host
         # reading only (the floors until it exists); widen_cold_start_queues
@@ -960,13 +978,21 @@ class SessionManager:
         # surface that can reach the user (a dashboard notification, a Slack DM)
         # decides what to do with it. Args: (session_key, parked_secs).
         self.on_stuck_turn: Callable[[str, float], None] | None = None
+        # Fired by the idle sweep after it reset a session on the idle clock
+        # (not an orphan reap). The same kind of seam as ``on_stuck_turn``: the
+        # dashboard checks the chat for a message whose turn never took the
+        # session. Args: (session_key,).
+        self.on_idle_expired: Callable[[str], None] | None = None
         # Fired once per turn by the RSS tick for a session over the ceiling whose
         # memory is held by processes outside its runtime's tree. Args: (key, notice).
         self.on_leftover_memory: Callable[[str, str], None] | None = None
         # Fired by the host memory guard (``session_memory_guard``) for the tree it
         # stopped, or could not stop, at critical memory. Args: (key, notice,
         # ledger summary or None when nothing was stopped).
-        self.on_memory_guard_stop: Callable[[str, str, str | None], None] | None = None
+        self.on_memory_guard_stop: Callable[..., None] | None = None
+        # The work item a session key is bound to now (blocking), wired by the dashboard
+        # so a kernel kill is reported on the item bound when the guard saw the tree.
+        self.memory_guard_binding: Callable[[str], str | None] | None = None
         from kiro_crew.session_memory_guard import MemoryGuardState
 
         self._memory_guard = MemoryGuardState()
@@ -985,7 +1011,6 @@ class SessionManager:
             self,
             CompactionDeps(
                 logger=logger,
-                is_claude_backend=lambda provider: _is_claude_backend(provider),
                 is_cc_managed=lambda provider: bool(
                     ClaudeCodeProvider is not None
                     and isinstance(provider, ClaudeCodeProvider)

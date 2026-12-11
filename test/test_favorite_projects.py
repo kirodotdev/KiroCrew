@@ -9,10 +9,10 @@ is the validation and the owner gate, and a gate asserted by calling the handler
 directly is a gate that was never routed.
 
 Everything here is in-process: ``config_dir`` is redirected at ``tmp_path`` so no test
-touches the real crew home, and the one gate anchored on the real ``$HOME``
-(``is_sensitive_path``) is injected rather than satisfied with a credential directory
-on the machine running the suite -- the same two accommodations ``TestRecentProjects``
-makes in ``test_dashboard_chat_handlers_coverage.py``.
+touches the real crew home, and the path gates anchored on the real ``$HOME``
+(``is_sensitive_path``, ``is_sensitive_canonical_path``) are injected rather than satisfied
+with a credential directory on the machine running the suite -- the same two accommodations
+``TestRecentProjects`` makes in ``test_dashboard_chat_handlers_coverage.py``.
 """
 
 from __future__ import annotations
@@ -284,7 +284,10 @@ class TestFavoriteProjectsStore:
         proj = _home / "a"
         proj.mkdir()
         ch._write_favorite_projects([str(proj)])
-        with patch(f"{MOD}.is_sensitive_path", return_value=True):
+        with (
+            patch(f"{MOD}.is_sensitive_path", return_value=True),
+            patch(f"{MOD}.is_sensitive_canonical_path", return_value=True),
+        ):
             assert ch._read_favorite_projects() == []
 
     def test_an_unreachable_favourite_survives_someone_elses_write(self, _home):
@@ -511,8 +514,9 @@ class TestFavoriteProjectsEndpoints:
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.post("/api/favorite-projects", json={"path": str(proj)})
             assert resp.status == 200
-        # The stored list, not the display one: the display filter asks the bounded
-        # gate about each stored spelling, so it hides the entry until the cooldown ends.
+            # The add stores the canonical spelling, which the display filter judges
+            # with the same inline gate, so the reply lists it during the cooldown too.
+            assert (await resp.json())["dirs"] == [os.path.realpath(proj)]
         assert ch._load_favorite_projects() == [os.path.realpath(proj)]
 
     @pytest.mark.asyncio
@@ -584,7 +588,10 @@ class TestFavoriteProjectsEndpoints:
         proj = _home / "a"
         proj.mkdir()
         ch._write_favorite_projects([str(proj)])
-        with patch(f"{MOD}.is_sensitive_path", return_value=True):
+        with (
+            patch(f"{MOD}.is_sensitive_path", return_value=True),
+            patch(f"{MOD}.is_sensitive_canonical_path", return_value=True),
+        ):
             async with TestClient(TestServer(_make_app())) as client:
                 resp = await client.delete("/api/favorite-projects", params={"path": str(proj)})
                 assert resp.status == 200

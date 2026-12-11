@@ -59,7 +59,7 @@ def _probe(snippet: str) -> dict:
         text=True,
         encoding="utf-8",
         env=env,
-        timeout=120,
+        timeout=60,
     )
     assert proc.returncode == 0, f"probe failed:\n{proc.stdout}\n{proc.stderr}"
     # The data-home conflict warning goes to stderr; only stdout is parsed.
@@ -278,10 +278,17 @@ class TestDashboardImportIsLeaf:
             "print(json.dumps({\n"
             "    'mcp_apps': 'kiro_crew.dashboard.handlers.mcp_apps' in sys.modules,\n"
             "    'backend': 'kiro_crew.mcp_gateway.backend' in sys.modules,\n"
+            "    'service': 'kiro_crew.memory_graph_service' in sys.modules,\n"
+            "    'layout': 'kiro_crew.memory_graph_layout' in sys.modules,\n"
+            "    'numpy': 'numpy' in sys.modules,\n"
             "}))\n"
         )
         assert result["mcp_apps"] is False, "mcp_apps must load on first request, not at boot"
         assert result["backend"] is False, "the gateway backend must not ride dashboard boot"
+        # Graph routes register at boot, but their service and numpy load on first use.
+        assert result["service"] is False
+        assert result["layout"] is False
+        assert result["numpy"] is False
 
     def test_importing_origin_pulls_no_handler_tree(self) -> None:
         result = _probe(

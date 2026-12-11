@@ -231,6 +231,10 @@ class AcpRuntimeProtocol(Protocol):
     _session_harness_states: dict[str, Any]
     """What the host prepared for each session, by session id."""
 
+    recording_allowed: bool
+    """Whether agent-supplied text may reach the log. Latched False once anything on
+    the process runs outside persistent memory."""
+
     @property
     def pid(self) -> int | None:
         """Subprocess pid (sandbox launcher parent under the Linux namespace
@@ -334,6 +338,7 @@ class AcpRuntimeProtocol(Protocol):
         method: str,
         params: dict[str, Any],
         on_registered: "Callable[[asyncio.Future[dict[str, Any]]], None] | None" = None,
+        on_answered: "Callable[[], None] | None" = None,
     ) -> "asyncio.Future[dict[str, Any]]": ...
 
     def forget_request(self, future: "asyncio.Future[dict[str, Any]]") -> None: ...
@@ -364,12 +369,7 @@ class AcpRuntimeProtocol(Protocol):
 
     def unregister_session(self, session_id: str) -> None: ...
 
-    @property
-    def is_cloud_sandbox(self) -> bool: ...
-
-    async def terminate_session(
-        self, session_id: str, *, delete_cloud_session: bool = False
-    ) -> None: ...
+    async def terminate_session(self, session_id: str) -> None: ...
 
     def can_release(self) -> bool: ...
 

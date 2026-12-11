@@ -32,14 +32,14 @@ type Engine = {
 const fx = vi.hoisted(() => {
   const state: {
     engine: null | Record<string, unknown>
-    opts: null | { onPartial?: (text: string, sessionId: string | null) => void }
+    opts: null | { onPartial?: (text: string, sessionId: string | null, parts?: { parts: readonly string[]; finals: number }) => void }
   } = { engine: null, opts: null }
   return { state }
 })
 
 vi.mock('../../hooks/useVoiceInput', () => ({
   useVoiceInput: (_onText: unknown, opts: unknown) => {
-    fx.state.opts = opts as { onPartial?: (t: string, s: string | null) => void }
+    fx.state.opts = opts as { onPartial?: (t: string, s: string | null, parts?: { parts: readonly string[]; finals: number }) => void }
     return fx.state.engine
   },
   voiceInputSupported: true,
@@ -102,7 +102,9 @@ async function openStreamingWithPartial(
   engine.transport = 'stream'
   engine.partial = partial
   m.view.rerender()
-  act(() => { fx.state.opts?.onPartial?.(partial, 'slot-a') })
+  act(() => {
+    fx.state.opts?.onPartial?.(partial, 'slot-a', { parts: [partial], finals: 0 })
+  })
   return m
 }
 
@@ -141,7 +143,7 @@ describe('discard rolls the dictated region out of the composer', () => {
     expect(inputRef.current).toBe('my note ')
   })
 
-  it('keeps a suffix the user typed after the dictation', async () => {
+  it('keeps the dictated words and suffix the user took over while live', async () => {
     const engine = makeEngine()
     const { view, inputRef } = await openStreamingWithPartial(engine, 'my note ', 'hello world')
     const written = inputRef.current
@@ -152,7 +154,7 @@ describe('discard rolls the dictated region out of the composer', () => {
 
     act(() => { view.result.current.cancelVoice() })
 
-    expect(inputRef.current).toBe('my note  and mine')
+    expect(inputRef.current).toBe('my note hello world and mine')
   })
 
   /**

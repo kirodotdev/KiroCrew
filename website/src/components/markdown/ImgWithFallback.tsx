@@ -102,7 +102,7 @@ function onImageClick(e: React.MouseEvent<HTMLImageElement>, src: string | undef
 function BrokenImage({ path, alt, probeUrl, media }: { path: string; alt?: string; probeUrl?: string; media?: 'video' | 'audio' }) {
   // Names the path's tail, as the path chip does, so the reader knows WHICH
   // image's path failed to copy (#14294).
-  const { copied, press, failureBubble } = useTitleCuedCopy(path, i18nT('components.markdownRenderer.couldnt_copy_the_image_path_label', { label: basenameOf(path.replace(/[\\/]+$/, '')) || path }))
+  const { copied, press, failureBubble } = useTitleCuedCopy(path, () => i18nT('components.markdownRenderer.couldnt_copy_the_image_path_label', { label: basenameOf(path.replace(/[\\/]+$/, '')) || path }))
   const [confirmedGone, setConfirmedGone] = useState(false)
   useEffect(() => {
     // The verdict belongs to THIS probeUrl. A reused instance handed a different
@@ -164,7 +164,7 @@ function BrokenImage({ path, alt, probeUrl, media }: { path: string; alt?: strin
           : <Copy size={12} aria-hidden="true" className="shrink-0 opacity-70" />}
       </span>
       {/* No hand-off: this fallback renders in every MarkdownRenderer host,
-          including the meeting note's Preview (NoteSidebar), where the note
+          including the Meetings app's note Preview, where the note
           draft lives only in the view the hand-off would unmount, and which
           withholds the hand-off on its own notice for that reason. A shared
           renderer cannot tell which host holds a draft, so it never offers
@@ -340,7 +340,7 @@ function LocalMedia({ kind, src, label, title, compact, onError }: {
             aria-label={label}
             title={title}
             onError={onError}
-            className={compact ? 'ms-auto block w-[240px] max-w-full' : 'block w-full max-w-md'}
+            className={compact ? 'ms-auto block w-[240px] max-w-full' : 'block w-[28rem] max-w-full'}
           />
         )}
     </span>

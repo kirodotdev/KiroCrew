@@ -6,7 +6,7 @@ state before the prompt goes out, and must settle both on EVERY exit path:
 * the post-compaction re-injection flag, read-and-cleared before
   ``build_message`` so the compacted session gets its session-start context back
   exactly once, put back when the turn never lands, and armed when the backend
-  compacted the session during the turn;
+  compacted the session during the turn or when a fresh start did not land;
 * the skill-body dedup writes ``build_message`` records at build time, committed
   when the prompt reached the window and rolled back when it did not.
 
@@ -85,7 +85,10 @@ def rearm_first_turn(
 
 
 def stop_reason_landed(stop_reason: str | None) -> bool:
-    """Whether the turn that ended with *stop_reason* landed, for re-injection.
+    """Whether the turn that ended with *stop_reason* succeeded, for the landed settles.
+
+    The re-injection re-arm reads :func:`reinjection_landed` instead, which also
+    keeps a capped turn.
 
     ``None`` means no completion was observed at all -- the stream exhausted or
     was cut without an ``EVENT_COMPLETE`` -- and that is never landed: nothing
@@ -121,6 +124,29 @@ def driver_turn_landed(driver: Any) -> bool:
     return stop_reason_landed(getattr(driver, "last_stop_reason", "") or "")
 
 
+def reinjection_landed(stop_reason: str | None) -> bool:
+    """Whether the copy of the re-injected context a turn carried is in the conversation.
+
+    The verdict :func:`rearm_reinjection` reads, and only it: the stop class is
+    ``kept``. That is :func:`stop_reason_landed`, plus a turn the backend cut at
+    its token or step cap (``max_tokens``, ``max_turn_requests``): its steps
+    already ran and the backend keeps it, so re-arming would send the whole block
+    a second time. The dashboard's re-arm reads it too. ``None`` (no completion)
+    and every other terminal still re-arm.
+    """
+    if stop_reason is None:
+        return False
+    return classify_stop_reason(stop_reason).kept
+
+
+def driver_reinjection_landed(driver: Any) -> bool:
+    """:func:`reinjection_landed` for a completed ``TurnDriver.run``, read as
+    :func:`driver_turn_landed` reads it."""
+    if not getattr(driver, "completion_observed", False):
+        return reinjection_landed(None)
+    return reinjection_landed(getattr(driver, "last_stop_reason", "") or "")
+
+
 def rearm_reinjection(
     sessions: Any,
     session_key: str,
@@ -142,11 +168,32 @@ def rearm_reinjection(
       backend compacting its own window drops the session-start context, landed or
       not, so the next turn must send it again.
 
-    ``landed`` means the turn was recorded a success; a cancelled turn is NOT
-    landed, since the backend drops it from its transcript. Call from the turn's
-    ``finally``. Never raises.
+    A turn that consumed the flag, landed and saw no compaction settles the
+    session map's copy of the mark (``note_reinjection_landed``), so the next
+    session record (a restart, an idle resume) does not send the block again into
+    a conversation that holds it. ``note_turn_landed`` settles it too, but only on
+    a success stop; this settle follows the re-arm's own, wider verdict. The copy
+    keeps its guards: only the record that took it, never while a newer mark is
+    armed.
+
+    ``landed`` is :func:`reinjection_landed`'s verdict: the turn's copy is in the
+    conversation. A cancelled turn is NOT landed, since the backend drops it from
+    its transcript. Call from the turn's ``finally``. Never raises.
     """
-    if not compacted and (not consumed or landed):
+    if consumed and landed and not compacted:
+        # The copy this turn carried is in the conversation: the persisted mark
+        # must agree with the verdict that kept the in-memory flag clear, or
+        # the next session record sends the whole block again.
+        settle = getattr(sessions, "note_reinjection_landed", None)
+        if callable(settle):
+            try:
+                settle(session_key)
+            except Exception:
+                logger.debug(
+                    "settling the reinjection mark failed session=%s", session_key, exc_info=True
+                )
+        return
+    if not compacted and not consumed:
         return
     mark = getattr(sessions, "mark_needs_reinjection", None)
     if not callable(mark):
@@ -261,11 +308,15 @@ class TurnBracket:
       finished ``TurnDriver`` through :func:`driver_turn_landed`. Not called
       means not landed, which is the fail-safe reading for an exit by exception.
       A landed verdict is also noted on the session (:func:`note_turn_landed`).
+      The re-arm in :meth:`settle` reads the re-injection's own verdict from the
+      same evidence (:func:`reinjection_landed`), which also keeps a capped turn;
+      a ``bool`` sets both verdicts.
     * :meth:`compacted` -- record the latest attempt's ``TurnDriver``
       ``compaction_completed``; it is kept current, so reading it in ``finally``
       covers an exit by exception. Not called means no compaction.
     * :meth:`settle` -- re-arm the flag when it was taken and the turn did not
-      land, or when the backend compacted the session, THEN commit or roll back
+      land, or when the backend compacted the session, or when the claim
+      :meth:`owe_resume` recorded is still owed, THEN commit or roll back
       the skill bodies and settle the tab notices the build read. Only the first
       call acts, and it never raises.
     """
@@ -278,7 +329,10 @@ class TurnBracket:
         self._resume_owed = False
         self._resume_latest = False
         self._fresh_latest = False
+        self._claimed_provider: Any = None
         self._landed = False
+        #: The re-injection's own verdict (:func:`reinjection_landed`), for settle.
+        self._copy_landed = False
         self._compacted = False
         self._settled = False
         self._cancelled_from: Any = None
@@ -289,20 +343,38 @@ class TurnBracket:
         self._consumed = consume_reinjection(self._sessions, self._session_key)
         return self._consumed
 
-    def owe_resume(self, *, is_new: bool, resumed: bool) -> None:
+    def owe_resume(self, provider: Any, *, is_new: bool, resumed: bool) -> None:
         """Record what this attempt's claim was.
 
         A slim resume (``is_new`` and ``resumed``) re-sends the lessons and
         steering a compacted restored history may have lost, and the next claim
         is warm, so the debt is paid only when the attempt that lands is itself
         the resume. A fresh start sends the full session-start context, which
-        pays any earlier resume's debt. A warm claim leaves the debt as it was.
+        pays any earlier resume's debt, and owes that context itself until it
+        lands: the claim took the session's one-shot first-turn observation, so
+        the next claim is warm, and a fresh start that did not land (a Stop, an
+        error, a prompt that never went out) left the session without it. That
+        debt is owed only while *provider*, the one the claim took, is still the
+        live session's: a reset successor starts fresh on its own. A warm claim
+        leaves the debt as it was.
         """
+        self._claimed_provider = provider
         self._resume_latest = bool(is_new and resumed)
         if is_new and not resumed:
             self._resume_owed = False
         self._resume_owed = self._resume_owed or self._resume_latest
         self._fresh_latest = bool(is_new and not resumed)
+
+    def give_back_first_turn(self, provider: Any, *, is_new: bool, resumed: bool) -> None:
+        """:func:`rearm_first_turn` for this attempt's claim, which then owes nothing more.
+
+        The next claim reads the session as new again and sends the full session
+        start, so the fresh start's own debt is not also re-armed as a re-injection.
+        """
+        rearm_first_turn(
+            self._sessions, self._session_key, provider, is_new=is_new, resumed=resumed
+        )
+        self._fresh_latest = False
 
     async def take_cancelled_turn(self) -> str:
         """Read-and-clear ``prev_turn_cancelled``; return the restore to prepend, or ``""``.
@@ -340,11 +412,13 @@ class TurnBracket:
 
     def landed(self, evidence: Any) -> bool:
         if isinstance(evidence, bool):
-            self._landed = evidence
+            self._landed = self._copy_landed = evidence
         elif evidence is None or isinstance(evidence, str):
             self._landed = stop_reason_landed(evidence)
+            self._copy_landed = reinjection_landed(evidence)
         else:
             self._landed = driver_turn_landed(evidence)
+            self._copy_landed = driver_reinjection_landed(evidence)
         if self._landed:
             note_turn_landed(self._sessions, self._session_key)
         return self._landed
@@ -359,11 +433,15 @@ class TurnBracket:
         if self._settled:
             return
         self._settled = True
+        live = _live_session(self._sessions, self._session_key)
+        fresh_owed = self._fresh_latest and (
+            live is None or getattr(live, "provider", None) is self._claimed_provider
+        )
         rearm_reinjection(
             self._sessions,
             self._session_key,
-            consumed=self._consumed or self._resume_owed,
-            landed=self._landed
+            consumed=self._consumed or self._resume_owed or fresh_owed,
+            landed=self._copy_landed
             and (self._resume_latest or self._fresh_latest or not self._resume_owed),
             compacted=self._compacted,
         )

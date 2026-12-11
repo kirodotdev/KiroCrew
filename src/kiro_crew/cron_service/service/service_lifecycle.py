@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 from kiro_crew import host_timezone
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.store import CronStoreBusy, quarantine_unreadable_store
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
@@ -89,9 +90,10 @@ def _quarantine_unreadable_locked(self: CronService) -> Path | None:
             moved = quarantine_unreadable_store(self._path)
             if moved is not None:
                 self._load()
-    except (CronStoreBusy, OSError):
-        # The startup this exists to rescue must not fail on the lock itself
-        # (busy, or an unwritable lock file): keep the refusing store as-is.
+    except (CronStoreBusy, OSError, CronStoreMigrationError):
+        # The startup this exists to rescue must not fail on the lock itself (busy, or an
+        # unwritable lock file) or on an old-location store that could not be moved yet:
+        # keep the refusing store as-is.
         logger.warning("Could not lock the cron store; leaving the unreadable store in place")
         return None
     if moved is not None:
@@ -141,6 +143,11 @@ async def stop(self: CronService) -> None:
     ``_INTERRUPT_ALERT_WAIT_SECS``, because the gateway exits once this returns
     and a notice still in flight then reaches no one; one still running after
     the bound is cancelled.
+
+    A caller's bound that cuts this stop cancels again only the runs still in
+    their callback; a run already in its ``finally`` settles for as long as the
+    loop runs, and one the process ends first keeps its in-flight marker, which
+    the next ``start()`` files (``_file_cut_run``).
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
@@ -155,11 +162,26 @@ async def stop(self: CronService) -> None:
     if self._timer_task:
         self._timer_task.cancel()
         self._timer_task = None
-    tasks = [claim.task for claim in self._claims.values() if claim.task is not None]
-    for task in tasks:
-        task.cancel()
+    claims = [claim for claim in self._claims.values() if claim.task is not None]
+    tasks = [claim.task for claim in claims if claim.task is not None]
+    for claim in claims:
+        # One already in its finally is settling its own outcome: a cancel there
+        # would end it at its marker clear, before its row and its merge.
+        if not claim.settling and claim.task is not None:
+            claim.task.cancel()
     if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            # Shielded: a bound that cuts this stop (the gateway's graceful budget,
+            # a planned restart's) must not cancel a run again inside the finally
+            # that files its row, consumes or parks it, and starts its notice.
+            await asyncio.shield(asyncio.gather(*tasks, return_exceptions=True))
+        except asyncio.CancelledError:
+            # A run not yet settling is still in its callback's teardown, which
+            # the cut ends, as it always has, so the run files before the exit.
+            for claim in claims:
+                if not claim.settling and claim.task is not None:
+                    claim.task.cancel()
+            raise
     self._claims.clear()
     # A record the store lock refused is held in memory only; save it before
     # this process goes, or the next one finds the job due again.

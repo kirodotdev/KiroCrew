@@ -53,7 +53,7 @@ def schemas() -> list[dict[str, Any]]:
                 "it opens the channel's Code tab with your worktree's and helpers' changes; "
                 "never paste a diff into the channel, and if it finds nothing to show, send "
                 "the diff as an html view. Calls with the same view_key update the same tab; "
-                "a channel holds at most five tabs. The Plan tab comes from "
+                "Slack limits how many tabs a channel holds. The Plan tab comes from "
                 "code_channel_publish_plan_canvas." + _PIN
             ),
             "inputSchema": _obj(

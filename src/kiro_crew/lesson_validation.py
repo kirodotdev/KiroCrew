@@ -8,8 +8,15 @@ import re
 from collections.abc import Callable, Sequence
 
 from kiro_crew import context_omissions, injection_receipts
-from kiro_crew._sqlite_compat import is_cjk_char, script_runs
+from kiro_crew.cjk_script import is_cjk_char, script_runs
+from kiro_crew.lesson_tiers import (  # noqa: F401 - re-exported for existing importers
+    LESSON_APPLIES_ALWAYS,
+    LESSON_APPLIES_ON_TOPIC,
+    LESSON_APPLIES_UNSTATED,
+    LESSON_APPLIES_VALUES,
+)
 from kiro_crew.model_registry import MODEL_ID_LITERAL_PATTERN
+from kiro_crew.sentence_marks import SPACED_SENTENCE_ENDS, SPACELESS_SENTENCE_ENDS
 
 
 def utf8_encodable(value: str) -> bool:
@@ -28,7 +35,7 @@ def utf8_encodable(value: str) -> bool:
 
 _MODEL_ID_TOKEN_RE = rf"{MODEL_ID_LITERAL_PATTERN}" r"(?:\w|[.-](?=\w))*" r"(?!\w|[.-](?=\w))"
 _MODEL_CLAUSE_END_RE = (
-    r"(?=$|\n|[.,;:!?)\]]|\s+(?:"
+    rf"(?=$|\n|[.,;:!?){SPACED_SENTENCE_ENDS}{SPACELESS_SENTENCE_ENDS}\]]|\s+(?:"
     r"for|when|whenever|if|unless|in|on|at|to|over|instead|rather|and|or|but|as|"
     r"with|without|because|since|by|until|while|so|only|from|during|before|after|"
     r"except|via|per|not"
@@ -64,7 +71,7 @@ _MODEL_OBJECT_RE = (
 )
 _BEHAVIORAL_MODEL_PIN_RE = re.compile(
     rf"(?:\b(?:always|never|should|must)\s+{_MODEL_SELECTION_VERB_RE}"
-    rf"|(?:^|[.!?]\s+|\n\s*)"
+    rf"|(?:^|[.!?{SPACED_SENTENCE_ENDS}]\s+|[{SPACELESS_SENTENCE_ENDS}]\s*|\n\s*)"
     rf"\s*(?:(?:for|when)\b[^,\n]{{0,120}},\s*)?"
     rf"(?:(?:please|kindly)\s+)?(?:do\s+)?"
     rf"{_MODEL_SELECTION_VERB_RE})"
@@ -93,19 +100,41 @@ def contains_volatile_lesson_fact(
     )
 
 
-#: A lesson whose author stated it is a standing rule: it applies to the session
-#: regardless of what the user's current message is about.
-LESSON_APPLIES_ALWAYS = "always"
-#: A lesson whose author stated it is a past finding: worth having when the task
-#: touches it, not something to carry into every unrelated conversation.
-LESSON_APPLIES_ON_TOPIC = "on_topic"
-#: A row whose author never stated which of the two it is. Every lesson written
-#: before this field existed is in this class, and so is a row whose stored value
-#: is not one of the two literals above. Readers give it the DIRECTIVE tier's
-#: treatment, because demoting a real standing rule is the costlier mistake.
-LESSON_APPLIES_UNSTATED = "unstated"
+def oversized_lesson_reason(rule: object, negative: object = None) -> str | None:
+    """``rule_too_long`` or ``negative_too_long`` for a field over a new lesson's cap.
 
-LESSON_APPLIES_VALUES = (LESSON_APPLIES_ALWAYS, LESSON_APPLIES_ON_TOPIC)
+    ``LEARN_ADD_SCHEMA`` caps both fields at ``MAX_SHORT_STRING`` characters for
+    ``learn_add``, ``POST /api/lessons`` and ``kirocrew learn add``; every other
+    writer of a NEW lesson asks this, so the cap holds whoever writes. A stored
+    lesson that is already longer is not judged here: re-tier, delete, edit and
+    the legacy import reach it without this check, and the onboarding import
+    keeps its own paragraph limit instead. The length is the value's
+    as given: each writer passes the form it stores (stripped where it strips,
+    raw where it keeps the raw text), so padding can neither slip a long value
+    past the cap nor push a short one over it. A non-string field counts as
+    absent, as the writers treat it.
+    """
+    # Local: ``constants`` loads about a hundred modules, and the small MCP
+    # servers import this module on their listing path.
+    from kiro_crew.constants import MAX_SHORT_STRING
+
+    for field, value in (("rule", rule), ("negative", negative)):
+        if isinstance(value, str) and len(value) > MAX_SHORT_STRING:
+            return f"{field}_too_long"
+    return None
+
+
+def oversized_lesson_value_reason(value: object) -> str | None:
+    """:func:`oversized_lesson_reason` for a raw ``lesson.*`` semantic value.
+
+    A mapping is read for its ``rule`` and ``negative``; any other value is
+    measured whole as one rule. One linear pass and no legacy-separator
+    decoding, because callers run it on values no size bound has checked yet.
+    """
+    if isinstance(value, dict):
+        return oversized_lesson_reason(value.get("rule"), value.get("negative"))
+    return oversized_lesson_reason(value)
+
 
 #: The one instruction every model-facing write surface gives for choosing the
 #: tier: the ``learn_add`` schema description and the consolidation extraction
@@ -298,6 +327,25 @@ class _NonAlnumToSpace(dict[int, int]):
 _NON_ALNUM_TO_SPACE = _NonAlnumToSpace()
 
 
+class _NonWordToSpace(dict[int, int]):
+    """``str.translate`` table that keeps combining marks as well, so a marked word stays whole.
+
+    A vowel sign or a virama of Devanagari, Bengali, Tamil or Telugu is a combining
+    mark, not a letter: the alphanumeric split cuts such a word at every sign and
+    keeps only stray runs of bare consonants.
+    """
+
+    def __missing__(self, cp: int) -> int:
+        import unicodedata
+
+        ch = chr(cp)
+        self[cp] = cp if ch.isalnum() or unicodedata.category(ch).startswith("M") else 0x20
+        return self[cp]
+
+
+_NON_WORD_TO_SPACE = _NonWordToSpace()
+
+
 def _cjk_word_tokens(word: str) -> frozenset[str]:
     """Non-CJK pieces (length rule applied) and CJK pairs of one non-ASCII word."""
     pieces, pairs = split_cjk_word(word)
@@ -326,11 +374,15 @@ def _cached_cjk_word_tokens(word: str) -> frozenset[str]:
 
 def _tokenize(text: str, cjk_word_tokens: Callable[[str], frozenset[str]]) -> frozenset[str]:
     lowered = text.lower()
-    words = lowered.translate(_NON_ALNUM_TO_SPACE).split()
+    spaced = lowered.translate(_NON_ALNUM_TO_SPACE)
+    words = spaced.split()
     tokens = {word for word in words if len(word) >= _RELEVANCE_MIN_TOKEN}
-    if not lowered.isascii():  # only a non-ASCII word can hold CJK text
+    if not lowered.isascii():  # only a non-ASCII word can hold CJK text or a combining mark
         for word in [w for w in words if not w.isascii()]:
             tokens |= cjk_word_tokens(word)
+        marked = lowered.translate(_NON_WORD_TO_SPACE)
+        if marked != spaced:  # a word with no mark is in ``words`` already
+            tokens.update(word for word in marked.split() if len(word) >= _RELEVANCE_MIN_TOKEN)
     return frozenset(tokens)
 
 
@@ -340,7 +392,9 @@ def _relevance_tokens(text: str) -> frozenset[str]:
     The result is a superset of the plain word split: every alphanumeric word
     of length >= 3 is kept whole, and a word holding CJK text adds its non-CJK
     pieces (same length rule) and the pairs of its CJK runs (``split_cjk_word``).
-    A word with no CJK character contributes only itself.
+    A word with no CJK character contributes only itself. A word that holds a
+    combining mark (a Devanagari, Bengali, Tamil or Telugu word, whose vowel signs
+    the alphanumeric split cuts at) is kept whole as well.
     """
     return _tokenize(text, _cjk_word_tokens)
 
@@ -453,6 +507,7 @@ def render_lesson_tier(
     footer: str,
     omission: str,
     omission_kind: str = "",
+    kept_out: list[tuple[object, str]] | None = None,
 ) -> tuple[str, int]:
     """Render one lesson tier within *budget* characters.
 
@@ -464,7 +519,7 @@ def render_lesson_tier(
 
     ``budget`` of ``0`` is unbounded. An empty tier renders ``""`` rather than an
     empty labelled block, so a user with no lessons of a kind sees no header for
-    it.
+    it. *kept_out*, when given, is filled with the entries the block kept.
 
     **The omission notice is never dropped to fit.** When the budget is too small
     for even one lesson, the block is the header, the notice and the footer -- a
@@ -478,6 +533,8 @@ def render_lesson_tier(
     total = len(entries)
 
     def note(kept: Sequence[tuple[object, str]], omitted: int) -> None:
+        if kept_out is not None:
+            kept_out[:] = kept
         if not omission_kind:
             return
         if omission_kind in _RECEIPT_KIND:

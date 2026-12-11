@@ -19,6 +19,7 @@ import os
 import pathlib
 
 import pytest
+from botocore_model_helpers import installed_service_model
 
 from kiro_crew.cloud.microvm import api
 
@@ -193,11 +194,9 @@ class TestListPageSize:
         refused before a page is ever returned, which reads to the sweeper as an
         unreadable list rather than as zero orphans.
         """
-        botocore = pytest.importorskip("botocore")
-        import botocore.session
-
+        pytest.importorskip("botocore")
         try:
-            model = botocore.session.get_session().get_service_model("lambda-microvms")
+            model = installed_service_model("lambda-microvms")
         except Exception as exc:  # noqa: BLE001
             pytest.skip(f"the installed botocore does not know the service: {exc}")
         shape = model.operation_model("ListMicrovms").input_shape.members["maxResults"]
@@ -254,11 +253,8 @@ class TestActivationFilterSpelling:
         ``DescribeInstanceInformation`` takes ``Key``/``Values``. Nothing but the
         models decides which is which, so neither is asserted from memory.
         """
-        botocore = pytest.importorskip("botocore")
-        import botocore.session
-
-        session = botocore.session.get_session()
-        ssm = session.get_service_model("ssm")
+        pytest.importorskip("botocore")
+        ssm = installed_service_model("ssm")
         activations = ssm.operation_model("DescribeActivations").input_shape.members["Filters"]
         assert set(activations.member.members) == {"FilterKey", "FilterValues"}
         info = ssm.operation_model("DescribeInstanceInformation").input_shape.members["Filters"]
@@ -873,11 +869,15 @@ class TestDeleteSecret:
         assert logged == ["could not delete a crew secret: RuntimeError"]
 
 
+#: The staging leaf's other name, which stays masked beside core's own.
+_LEGACY_STAGING_LEAF = "aws-control-staging"
+
+
 class TestCredentialsAreStagedUnderTheMaskedRoot:
     """A same-UID sandboxed agent can read a 0600 file in the shared temp dir.
 
     So the control secret and the run-hook payload are written under the
-    ``aws-control-staging`` root, which every agent sandbox masks, and only the
+    ``transfer-staging`` root, which every agent sandbox masks, and only the
     one AWS CLI child is granted that directory.
     """
 
@@ -901,9 +901,26 @@ class TestCredentialsAreStagedUnderTheMaskedRoot:
         return seen
 
     def _root(self):
-        from kiro_crew.apps.builtins.aws_control.backend.storage import staging_root
+        """Core's own staging root, the leaf every agent sandbox masks."""
+        from kiro_crew import sandbox_leaves
+        from kiro_crew.config.paths import data_home
+        from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 
-        return staging_root().resolve()
+        assert STAGING_DIR_LEAF in sandbox_leaves._CREW_HIDDEN_LEAVES
+        return (data_home() / STAGING_DIR_LEAF).resolve()
+
+    def test_the_staging_leafs_other_name_stays_masked_and_unused(self, monkeypatch):
+        """The leaf the AWS Control app's own copies stage under keeps its mask, and core
+        never stages under it."""
+        from kiro_crew import sandbox_leaves
+        from kiro_crew.config.paths import data_home
+
+        assert _LEGACY_STAGING_LEAF in sandbox_leaves._CREW_HIDDEN_LEAVES
+        seen = self._capture(monkeypatch, {"ARN": "arn:secret"})
+        api.put_secret("kirocrew/crew/c/CONTROL_SECRET", "v4lue", region="us-east-1")
+        (call,) = seen
+        legacy = (data_home() / _LEGACY_STAGING_LEAF).resolve()
+        assert legacy not in pathlib.Path(call["path"]).resolve().parents
 
     def test_the_secret_is_staged_under_the_masked_root(self, monkeypatch):
         seen = self._capture(monkeypatch, {"ARN": "arn:secret"})

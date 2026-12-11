@@ -17,6 +17,11 @@ holds the warm pool while a recorded broken extract is still in place
 Only the relay prints the marker: it is kiro-cli's own error, and the bundle route runs
 Node with no kiro-cli in the chain. Nothing here runs unless a start already failed with
 that line, so a healthy host pays no filesystem call.
+
+shortcut: only the ``kas/<version>`` layout is recognised. kiro-cli 3.10 unpacks under
+``runtime/<version>-<sha256>/kas/``, whose version folder also holds kiro-cli's own node
+and bun, so a broken extract there is named but never moved; add that layout when a
+broken 3.10 extract is seen.
 """
 
 from __future__ import annotations
@@ -292,7 +297,7 @@ def _spawns_kas_relay(provider: object) -> bool:
     """
     from kiro_crew.acp.kas_route import last_spawn_route
 
-    if getattr(provider, "is_kas_backend", False) is not True:
+    if getattr(provider, "is_kas_backend", False) is not True:  # harness-ok: KAS relay extract
         return False
     route = last_spawn_route()
     return route is None or not route.bundle

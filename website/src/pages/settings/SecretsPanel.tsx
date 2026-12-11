@@ -17,6 +17,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../compo
 import { Field, FieldDescription, FieldError, FieldLabel } from '../../components/ui/field'
 import { Form, FormControl, FormField, FormItem, FormLabel } from '../../components/ui/form'
 import InfoTip from '../../components/InfoTip'
+import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import {
   api,
   isAuthExpiredError,
@@ -29,6 +31,7 @@ import {
 } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { SecretsOwnerOnlyNotice, useSecretsOwnerOnly } from './secretsOwnerOnly'
+import { RotateByNote, RotationDueChip } from './RotateByNote'
 import { fmtDateTime } from '../../i18n/format'
 import { settingsPath } from '../../components/settingsPath'
 import { connectionsOAuthClientEntryId } from '../../components/commandPalette/settingsManual'
@@ -87,8 +90,8 @@ const MASK = '••••••••'
  * the banner's own X emits it while the session is still broken, so resetting
  * on it erases a live "could not save" card the reader has not acted on and
  * nothing has fixed. `mc-auth-recovered` is emitted from `removeAuthBanner`
- * alone, every caller of which is gated on a 2xx or an accepted token
- * exchange, so it is the only one of the two that actually means authentication
+ * and the desktop app's accepted sign-in alone, each gated on a 2xx or an
+ * accepted token exchange, so it is the only one of the two that actually means authentication
  * succeeded.
  *
  * `isAuthExpiredError` is the second half of the guard. The event says auth
@@ -209,11 +212,13 @@ interface ItemValues {
   urls: string[]
   notes: string
   newUrl: string
+  /** The optional rotate-by day, `YYYY-MM-DD`, or empty for none. */
+  rotateBy: string
 }
 
 type LoginDraft = Pick<ItemValues, 'username' | 'password' | 'urls' | 'notes' | 'newUrl'>
 
-const emptyValues = (): ItemValues => ({ value: '', text: '', username: '', password: '', urls: [], notes: '', newUrl: '' })
+const emptyValues = (): ItemValues => ({ value: '', text: '', username: '', password: '', urls: [], notes: '', newUrl: '', rotateBy: '' })
 
 /** Whether *draft* holds anything the user typed since the form opened on *initial*. */
 function loginChanged(draft: LoginDraft, initial: LoginDraft): boolean {
@@ -236,6 +241,7 @@ function itemSchema(type: SecretItemType, editing: boolean) {
     urls: z.array(z.string()),
     notes: z.string(),
     newUrl: z.string(),
+    rotateBy: z.string(),
   })
 }
 
@@ -342,6 +348,7 @@ function ItemForm({
   name,
   type,
   initialLogin,
+  initialRotateBy,
   onSaved,
   onPendingChange,
   onCancel,
@@ -353,6 +360,9 @@ function ItemForm({
   name: string
   type: SecretItemType
   initialLogin?: Partial<Pick<ItemValues, 'username' | 'urls'>>
+  /** The stored rotate-by day when editing: a save without a date clears it,
+   *  so the form starts on it and a save that leaves it keeps it. */
+  initialRotateBy?: string
   /** Editing a stored item of this type: a hidden field left blank is not
    *  sent, so the server keeps its stored value instead of erasing it. */
   editing?: boolean
@@ -372,14 +382,14 @@ function ItemForm({
   const stillMounted = useStillMounted()
   // The host keys this form by type, so the type and the schema are fixed for
   // its life.
-  const [initial] = useState<ItemValues>(() => ({ ...emptyValues(), ...initialLogin }))
+  const [initial] = useState<ItemValues>(() => ({ ...emptyValues(), ...initialLogin, rotateBy: initialRotateBy ?? '' }))
   const [schema] = useState(() => itemSchema(type, editing))
   const form = useForm<ItemValues>({ resolver: zodResolver(schema), defaultValues: initial, mode: 'onChange' })
   const values = { ...initial, ...useWatch({ control: form.control }) } as ItemValues
   const { isValid } = form.formState
   // Every editable field counts, so the agent hand-off is withheld for any
   // unsaved edit (it navigates away and unmounts this form).
-  const hasDraft = Boolean(values.value || values.text) || loginChanged(values, initial)
+  const hasDraft = Boolean(values.value || values.text) || loginChanged(values, initial) || values.rotateBy !== initial.rotateBy
   useEffect(() => {
     onDraftChange(hasDraft)
   }, [hasDraft, onDraftChange])
@@ -401,7 +411,7 @@ function ItemForm({
 
   const save = useMutation({
     mutationKey: [WRITE_KEY, name],
-    mutationFn: (data: ItemValues) => api.secretsSave(name, body(data)),
+    mutationFn: (data: ItemValues) => api.secretsSave(name, body(data), data.rotateBy),
     // Returned, so the mutation stays pending until the host's refetch and
     // navigation are done.
     onSuccess: () => onSaved(stillMounted),
@@ -472,6 +482,22 @@ function ItemForm({
               )}
             />
           )}
+          <FormField
+            control={form.control}
+            name="rotateBy"
+            render={({ field }) => (
+              <FormItem>
+                <div className="flex items-center gap-1.5">
+                  <FormLabel>{i18nT('settings.secrets.rotate_by_label')}</FormLabel>
+                  <InfoTip text={i18nT('settings.secrets.rotate_by_hint')} placement="top" />
+                </div>
+                <FormControl>
+                  <Input {...field} type="date" className="w-full font-mono" />
+                </FormControl>
+                <RotateByNote name={name} rotateBy={values.rotateBy || undefined} preview />
+              </FormItem>
+            )}
+          />
         </fieldset>
         <div className="flex gap-2">
           <Btn primary type="submit" disabled={!isValid || frozen || disabled}>
@@ -579,6 +605,7 @@ function ManagedPane({
   secret,
   configured,
   unusedReason,
+  rotateBy,
   allowAgentHandoff,
   onDraftChange,
   lockedNames,
@@ -586,6 +613,7 @@ function ManagedPane({
   secret: ManagedSecret
   configured: boolean
   unusedReason: keyof typeof UNUSED_REASON_KEYS | undefined
+  rotateBy?: string
   allowAgentHandoff: boolean
   onDraftChange: (name: string, hasDraft: boolean) => void
   /** Names with a vault write in flight (see WRITE_KEY). This pane freezes
@@ -641,6 +669,7 @@ function ManagedPane({
   return (
     <div className="flex h-full flex-col gap-4">
       <DetailHeader icon={<ShieldCheck aria-hidden />} title={secret.name} subtitle={label} />
+      <RotateByNote name={secret.name} rotateBy={rotateBy} />
       {unusedReason && <p className="text-[12px] text-warn">{i18nT(UNUSED_REASON_KEYS[unusedReason])}</p>}
       <fieldset disabled={locked}>
         {/* The slot's own label, as in the default panel: it is the anchor
@@ -698,6 +727,16 @@ function ManagedPane({
       {deleteMutation.isError && (
         <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !value} message={i18nT('settings.secrets.delete_error', { error: (deleteMutation.error as Error).message })} />
       )}
+      {/* The WakaTime report, where an account is connected, has no summary
+          card on Usage, so the key's pane carries the way in. */}
+      {secret.kind === 'wakatime_api_key' && (
+        <Link
+          to={settingsPath({ tab: 'usage', params: { view: 'wakatime' } })}
+          className="self-start text-[13px] text-accent hover:underline"
+        >
+          {i18nT('settings.secrets.wakatime_report_link')}
+        </Link>
+      )}
     </div>
   )
 }
@@ -725,7 +764,7 @@ function WakatimeOAuthTokensPane({ secret }: { secret: ManagedSecret }) {
       <DetailHeader icon={<ShieldCheck aria-hidden />} title={secret.name} />
       <p className="text-[13px] text-muted">{i18nT('settings.secrets.wakatime_oauth_tokens_description')}</p>
       <Link
-        to={settingsPath({ tab: 'overview', params: { view: 'wakatime' } })}
+        to={settingsPath({ tab: 'usage', params: { view: 'wakatime' } })}
         className="self-start text-[13px] text-accent hover:underline"
       >
         {i18nT('settings.secrets.wakatime_oauth_tokens_manage')}
@@ -760,6 +799,7 @@ function authorizeCommand(name: string): string {
 function ItemPane({
   item,
   unusedReason,
+  rotateBy,
   allowAgentHandoff,
   onDraftChange,
   onDeleted,
@@ -767,6 +807,7 @@ function ItemPane({
 }: {
   item: SecretListItem
   unusedReason: keyof typeof UNUSED_REASON_KEYS | undefined
+  rotateBy?: string
   allowAgentHandoff: boolean
   onDraftChange: (name: string, hasDraft: boolean) => void
   onDeleted: () => void
@@ -828,6 +869,8 @@ function ItemPane({
         <div className="min-w-0 flex-1">
           <h4 className="truncate font-mono text-[17px] font-semibold text-text-strong">{item.name}</h4>
           <div className="mt-0.5 text-[12.5px] text-muted">{typeLabel(item.type)}</div>
+          {/* While editing, the form's own note under the field shows the date. */}
+          {!editing && <RotateByNote name={item.name} rotateBy={rotateBy} />}
         </div>
         {/* Two controls, per the row budget: Edit and Delete. */}
         {!editing && !item.corrupt && (
@@ -877,6 +920,7 @@ function ItemPane({
               name={item.name}
               type={item.type}
               initialLogin={pub ? { username: pub.username, urls: pub.urls } : undefined}
+              initialRotateBy={rotateBy}
               editing
               disabled={locked}
               onSaved={async () => {
@@ -901,27 +945,22 @@ function ItemPane({
           </FieldRow>
           {pub && (
             <>
-              {pub.urls.length === 0 ? (
-                <FieldRow label={i18nT('settings.secrets.websites_label')}>
-                  <span className="text-muted">{i18nT('settings.secrets.websites_none')}</span>
+              {/* No row at all for a login with no websites: the gap says it. */}
+              {pub.urls.map((href, i) => (
+                <FieldRow
+                  key={href}
+                  label={i === 0 ? i18nT('settings.secrets.websites_label') : undefined}
+                  mono
+                  actions={
+                    <IconButton aria-label={i18nT('settings.secrets.open_website', { href })} onClick={() => window.open(href, '_blank', 'noopener,noreferrer')}>
+                      <ExternalLink className="lucide-inline" aria-hidden />
+                    </IconButton>
+                  }
+                >
+                  <Globe className="lucide-inline shrink-0 text-muted" aria-hidden />
+                  <span className="truncate text-[13px]">{href}</span>
                 </FieldRow>
-              ) : (
-                pub.urls.map((href, i) => (
-                  <FieldRow
-                    key={href}
-                    label={i === 0 ? i18nT('settings.secrets.websites_label') : undefined}
-                    mono
-                    actions={
-                      <IconButton aria-label={i18nT('settings.secrets.open_website', { href })} onClick={() => window.open(href, '_blank', 'noopener,noreferrer')}>
-                        <ExternalLink className="lucide-inline" aria-hidden />
-                      </IconButton>
-                    }
-                  >
-                    <Globe className="lucide-inline shrink-0 text-muted" aria-hidden />
-                    <span className="truncate text-[13px]">{href}</span>
-                  </FieldRow>
-                ))
-              )}
+              ))}
             </>
           )}
           </FieldRows>
@@ -1035,6 +1074,9 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
     for (const name of names) if (!map.has(name)) map.set(name, { name, type: 'secret', revision: '' })
     return map
   }, [data?.items, names])
+  // A Map keeps the lookup to the entries the list carried: a name such as
+  // `constructor` finds no inherited member of a plain object.
+  const rotateByDates = useMemo(() => new Map(Object.entries(data?.rotate_by ?? {})), [data?.rotate_by])
   const managedNames = useMemo(() => new Set(managed.map(secret => secret.name)), [managed])
   const otherNames = names.filter(name => !managedNames.has(name))
 
@@ -1068,6 +1110,40 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
   const handleAddDraft = useCallback((hasDraft: boolean) => setAddDraft(hasDraft), [])
   const hasAnyDraft = addDraft || managedDraftNames.size > 0
 
+  /** A row's second line, with the "Rotation due" chip under it once the entry's date has passed. */
+  const withRotation = (name: string, summary: ReactNode): ReactNode => {
+    const rotateBy = rotateByDates.get(name)
+    return rotateBy ? <>{summary}<RotationDueChip name={name} rotateBy={rotateBy} inRow /></> : summary
+  }
+
+  // A typed name, value or login is only kept by an explicit Save or Add, so a
+  // Settings tab switch or sidebar jump would drop it. The themed dialog cannot
+  // answer synchronously (plain confirm() is lint-banned), so the guard refuses
+  // the exit while it asks. Discard remounts the panes, which empties the fields
+  // they hold, and finishes the leave when the layout can replay it; Cancel
+  // keeps the draft and stays. Discard is a no-op while a vault write is in
+  // flight: the write would land after the fields were emptied. The ref reads
+  // the latest pending state because Discard runs after the dialog's await.
+  const { confirm, confirmDialog } = useConfirm()
+  const [paneEpoch, setPaneEpoch] = useState(0)
+  const writingRef = useRef(pendingWrites.length > 0)
+  writingRef.current = pendingWrites.length > 0
+  useSidePanelLeaveGuard(proceed => {
+    if (!hasAnyDraft) return true
+    void confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      body: i18nT('settings.tabs.secrets.label'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }).then(discard => {
+      if (!discard || writingRef.current) return
+      setAddDraft(false)
+      setManagedDraftNames(new Set())
+      setPaneEpoch(epoch => epoch + 1)
+      proceed?.()
+    })
+    return false
+  }, hasAnyDraft)
+
   const rows: SubNavItem<string>[] = [
     {
       key: ADD_KEY,
@@ -1083,12 +1159,15 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
         labelOpaque: true,
         icon: <ShieldCheck className="lucide-inline text-muted" aria-hidden />,
         group: i18nT('settings.secrets.managed_title'),
-        summary: reason ? (
-          <StatusLine tone="warn" text={i18nT('settings.secrets.status_unused')} />
-        ) : configured ? (
-          <StatusLine tone="ok" text={i18nT('settings.secrets.status_set')} />
-        ) : (
-          <StatusLine tone="muted" text={i18nT('settings.secrets.status_not_set')} />
+        summary: withRotation(
+          secret.name,
+          reason ? (
+            <StatusLine tone="warn" text={i18nT('settings.secrets.status_unused')} />
+          ) : configured ? (
+            <StatusLine tone="ok" text={i18nT('settings.secrets.status_set')} />
+          ) : (
+            <StatusLine tone="muted" text={i18nT('settings.secrets.status_not_set')} />
+          ),
         ),
       }
     }),
@@ -1104,13 +1183,16 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
         // The backend's catalog omits a stored name it reports as unused
         // (WakaTime disabled, a global token beside per-host ones), so the
         // warning has to be read here too. Unreadable outranks unused.
-        summary: item.corrupt
-          ? <StatusLine tone="warn" text={i18nT('settings.secrets.status_unreadable')} />
-          : unusedReasons.has(name) && !referenced.has(name)
-            ? <StatusLine tone="warn" text={i18nT('settings.secrets.status_unused')} />
-            : pub?.username
-              ? <span className="text-[11.5px] text-muted">{pub.username}</span>
-              : undefined,
+        summary: withRotation(
+          name,
+          item.corrupt
+            ? <StatusLine tone="warn" text={i18nT('settings.secrets.status_unreadable')} />
+            : unusedReasons.has(name) && !referenced.has(name)
+              ? <StatusLine tone="warn" text={i18nT('settings.secrets.status_unused')} />
+              : pub?.username
+                ? <span className="text-[11.5px] text-muted">{pub.username}</span>
+                : undefined,
+        ),
       }
     }),
   ]
@@ -1131,7 +1213,9 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
   }
 
   return (
+    <>
     <SettingsSubNav
+      key={paneEpoch}
       items={rows}
       railWidth={272}
       listLabel={i18nT('settings.tabs.secrets.label')}
@@ -1166,6 +1250,7 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
               secret={managedSecret}
               configured={stored.has(active)}
               unusedReason={unusedReasons.get(active) as keyof typeof UNUSED_REASON_KEYS | undefined}
+              rotateBy={rotateByDates.get(active)}
               allowAgentHandoff={!hasAnyDraft}
               onDraftChange={handleManagedDraftChange}
               lockedNames={lockedNames}
@@ -1183,6 +1268,7 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
             item={item}
             // Same rule as the rail: an item some place uses is not "Not used".
             unusedReason={referenced.has(active) ? undefined : unusedReasons.get(active) as keyof typeof UNUSED_REASON_KEYS | undefined}
+            rotateBy={rotateByDates.get(active)}
             allowAgentHandoff={!hasAnyDraft}
             onDraftChange={handleManagedDraftChange}
             onDeleted={() => select(ADD_KEY)}
@@ -1191,5 +1277,7 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
         )
       }}
     </SettingsSubNav>
+    {confirmDialog}
+    </>
   )
 }

@@ -172,6 +172,10 @@ _MAX_WARNING_FAILURES: int = 2
 _POLICY_DETAIL_MAX_CHARS: int = 600
 
 
+#: How an ``exclude`` entry that is a ``@<server>/<tool>`` id pattern starts; a tool
+#: name never does.
+ID_PATTERN_STARTS = ("@", "*", "?")
+
 #: The ``ToolPolicy.included`` of a policy that narrows no server.
 _NO_INCLUDE: Mapping[str, frozenset[str]] = types.MappingProxyType({})
 
@@ -221,6 +225,20 @@ class ToolPolicy(NamedTuple):
         """The include list *server* applies, or ``None`` when it is not narrowed."""
         return self.included.get(server)
 
+    def excludes(self, server: str, tool: Any) -> bool:
+        """Whether *server* withholds *tool*: a bare name in ``excluded``, or an entry that
+        starts with ``@``, ``*`` or ``?`` matching ``@<server>/<tool>`` the way KAS matches
+        an ``excludedTools`` entry: ``*`` and ``?`` only, ``[`` and the rest literal."""
+        from fnmatch import fnmatchcase  # one stdlib name, not served by the facade
+
+        if tool in self.excluded:
+            return True
+        ref = f"@{server}/{tool}"
+        return isinstance(tool, str) and any(
+            entry.startswith(ID_PATTERN_STARTS) and fnmatchcase(ref, entry.replace("[", "[[]"))
+            for entry in self.excluded
+        )
+
 
 def _ambient_audit_session() -> str:
     """The session an AUDIT record names when the call carried no gateway caller.
@@ -246,9 +264,12 @@ def spawned_without_gateway_identity() -> bool:
 
     A server the gateway starts for a session carries the signed per-session
     token on its MCP element (``KIROCREW_STUB_SESSION_TOKEN``), and a sandboxed
-    one additionally carries the launcher's ``KIROCREW_HOST_PID``. A process with
-    neither was started by something else -- an editor's own MCP config, a shell
-    -- and has no channel through which it could ever prove a session identity.
+    one additionally carries the launcher's ``KIROCREW_HOST_PID``. A backend the
+    MCP gateway daemon spawns, shared or connection-private, carries neither, by
+    design, and carries the pool marker (``install_liveness.is_pooled_backend``)
+    instead. A process with none of the three was started by something else -- an
+    editor's own MCP config, a shell -- and has no channel through which it could
+    ever prove a session identity.
     ``KIROCREW_SESSION_KEY`` is deliberately NOT consulted here: it is exactly the
     variable a person copies into an editor config by hand, so its presence says
     nothing about who spawned the process.
@@ -256,6 +277,10 @@ def spawned_without_gateway_identity() -> bool:
     Read-only and env-only, so the answer is the same before and after a refusal
     and never depends on the gateway being reachable.
     """
+    # Local, like the claim import below, so this owner adds no module-level
+    # binding to the mcp_shared facade's mirror index.
+    from kiro_crew.install_liveness import is_pooled_backend
+
     # Deferred like session_token_sig's read of the same name: ``claim`` pulls in
     # the executor and transport graph, and this runs inside every stdio server,
     # which must not pay for it at import time.
@@ -264,6 +289,8 @@ def spawned_without_gateway_identity() -> bool:
     if os.environ.get(STUB_SESSION_TOKEN_ENV, ""):
         return False
     if os.environ.get("KIROCREW_HOST_PID", "").isdigit():
+        return False
+    if is_pooled_backend():
         return False
     return True
 
@@ -282,9 +309,10 @@ def external_client_identity_note(server: str = "kirocrew-core") -> str:
     Refusal decisions are untouched: this decorates a denial, it never grants.
 
     Callers gate it on :func:`spawned_without_gateway_identity`, so a server the
-    gateway did start (token on the element, or a launcher host pid) keeps its
-    existing wording -- its problem is a trust root or a spawn denial, and this
-    note would point it away from both.
+    gateway did start (token on the element, a launcher host pid, or the pool
+    marker of a backend the MCP gateway daemon spawned) keeps its existing wording
+    -- its problem is a trust root, a spawn denial or a missing claim, and this
+    note would point it away from all three.
 
     Two clauses are per-server. The read-only tools named are kirocrew-core's,
     so they appear only for it. The "leftover from an older install" clause

@@ -1,10 +1,10 @@
 """GATE: Kiro Crew core does not depend on the Notes (md-notebook) app's code.
 
-Notes (``md-notebook``) is to leave this repository whole. That is only possible while
-nothing outside ``src/kiro_crew/apps/builtins/`` imports it, and while the strings core
+Notes (``md-notebook``) ships no wheel copy: it runs from its own repository at the
+commit its adoption pin names, so nothing in core may import it, and the strings core
 keeps that name it are ones the app does not need from core. What the app needs from the
-core it imports from the core (the proxy auth, the atomic writer, the git runner, the
-state moves in ``md_notebook_state``).
+core it asks through the public backend SDK and the proxy signature check; the state
+moves in ``md_notebook_state`` are core's own move out of a layout core once owned.
 
 Two properties are pinned:
 
@@ -43,13 +43,6 @@ _LEGACY_TEMP_SWEEP = (
     "GitHub token in cleartext. Treat that token as exposed to anything that ran as this "
     "user and rotate it if in doubt."
 )
-_POSTURE_REASON = (
-    "Every md-notebook API error body. Handlers drive git and filesystem work over "
-    "caller-supplied vault URLs, ids and note paths, so an unmodeled exception carries "
-    "absolute paths and git stderr; `_safe_error` scrubs credentials (inside URLs too) and "
-    "host paths before the JSON reaches the browser \N{EM DASH} the same output-boundary "
-    "reason as the dashboard error sinks."
-)
 
 #: (path relative to ``src/kiro_crew``, or to the repo root for a script; the literal):
 #: the core strings that still name the app, each with why it is not a seam. Each row is
@@ -86,11 +79,6 @@ KNOWN_NAME_REFERENCES: frozenset[tuple[str, str]] = frozenset(
         #    not a capability the app asks for (app-kit-platform.md § 33, "A legacy state
         #    move holds the swap"); it goes with the old layouts above.
         ("apps/legacy_state_moves.py", "md-notebook"),
-        # -- The security-posture tables classify named files of the package, built-in
-        #    apps included: the core's audit of the app's code, not a reach into it.
-        ("security_posture_sinks_gateway.py", "md-notebook error middleware"),
-        ("security_posture_sinks_gateway.py", "apps/builtins/md_notebook/server_http.py"),
-        ("security_posture_sinks_gateway.py", _POSTURE_REASON),
     }
 )
 

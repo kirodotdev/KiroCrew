@@ -1,0 +1,17 @@
++85
+The self-protection floor gains the CLI stop family alongside the restart family:
+two argv matchers in argv_floor_self (the product CLI's own stop verb, and its
+service uninstall subcommand, which stops and removes the gateway's service), each
+reusing the shared subcommand walk the restart floor already uses, wired through
+deny_gate, the rule tables with their two refusal notes, and the facade exports and
+TYPE_CHECKING imports.
+A per-call memo of `_data_consumer_command_disqualified` (keyed by the argv, living
+only inside one gate call) is part of this rise: adding two more subcommand floors
+would otherwise push the per-decision argv sweep past its 10x cap, so the guard is
+charged once per frame across all the self-protection predicates instead of once per
+predicate. The answer is the same; only how often it is computed changes.
+shell_normalizer stays under the 2,000-line cap by moving the local-assignment
+resolver's value helpers (the protected name a substitution could produce and the
+parameter-transform and indirect-use patterns) into a new sibling
+shell_normalizer_values, which costs its docstring and imports. No pass widened and no
+threshold moved.

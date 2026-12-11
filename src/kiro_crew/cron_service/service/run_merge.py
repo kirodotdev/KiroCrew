@@ -40,6 +40,7 @@ from kiro_crew.cron_service.settlement import (
     pause_at_stored_limit,
 )
 from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable, _read_job_records
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.process_identity import failure_name
 
 if TYPE_CHECKING:
@@ -120,17 +121,21 @@ def _apply_to_current_schedule(target: CronJob, record: CronJob) -> None:
     The fired one-shot's park is the old schedule's, so a ``target`` another writer
     made recurring takes the run's result and generation but not the park. The
     stored limit decides the pause a failed run causes (:func:`pause_at_current_limit`).
+    A run that lifts ``target``'s auto-pause re-enables it unless a person paused
+    it, as a reload derives ``enabled`` (``store._record_is_enabled``).
 
     No notice is sent here, nor anywhere in the merge: the auto-pause notice
     fires on the stored pause's rising edge, at the save itself
     (``store_sync._save``), so a provisional apply, a reload swap, or the
     flush/merge race cannot lose or double it.
     """
-    enabled, user_paused = target.enabled, target.user_paused
+    enabled, user_paused, auto_paused = target.enabled, target.user_paused, target.auto_paused
     apply_run_record(target, record)
     if target.schedule != record.schedule:
         target.user_paused = user_paused
         target.enabled = enabled and not target.auto_paused
+    if auto_paused and not target.auto_paused and not target.user_paused:
+        target.enabled = True
     # After the restore, so a pause the stored limit lifts re-enables the job.
     pause_at_current_limit(target, record)
 
@@ -240,7 +245,7 @@ def _flush_held_run_records(self: CronService) -> None:
         with self._file_lock():
             self._sync()
             self._save_held_run_records_locked()
-    except (CronStoreBusy, OSError) as exc:
+    except (CronStoreBusy, OSError, CronStoreMigrationError) as exc:
         logger.warning("Cron: held run records not saved at stop: %s", exc)
 
 
@@ -290,7 +295,7 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             and (job.id not in by_id or by_id[job.id].schedule == job.schedule)
         )
         removed_one_shot = False
-        restore: list[tuple[CronJob, str]] = []
+        restore: list[tuple[CronJob, str, str]] = []
         consumed_row = False
         if delete_owed:
             # Presence check keeps the audit honest: a Done-script one-shot
@@ -340,8 +345,8 @@ def _merge_job_result(self: CronService, job: CronJob) -> None:
             # persist a release nothing asked for, from a consume that never
             # reached disk.
             if consumed_row:
-                for child, previous_owner in restore:
-                    child.session_key = previous_owner
+                for child, previous_owner, previous_origin in restore:
+                    child.session_key, child.released_app_origin = previous_owner, previous_origin
                 # The consumed row is still filtered out of self._jobs and
                 # only a reload can put it back, so drop the fingerprint to
                 # force one -- otherwise the next _save skips the reload and
@@ -447,7 +452,7 @@ async def _merge_terminal_state_with_retry(
         )
     except TerminalSettlementPending as exc:
         failure = exc.reason or "terminal settlement remains pending"
-    except CronStoreBusy as exc:
+    except (CronStoreBusy, CronStoreMigrationError) as exc:
         if not scheduled:
             raise
         failure = failure_name(exc)
@@ -589,6 +594,7 @@ def _merge_terminal_state_locked(
         target.run_generation = run_generation
         target.last_status = last_status
         target.last_error = last_error
+        target.last_error_kind = ""
         target.last_run_ts = last_run_ts
         if parking:
             target.enabled = False

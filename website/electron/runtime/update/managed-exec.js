@@ -196,16 +196,23 @@ function createManagedExec({ managed, managedPath, log }) {
     // `exit`, and until then Node holds the process handle, so Windows cannot
     // reuse the pid. taskkill is named by path under the same SystemRoot
     // anchor as the shell, and a taskkill that cannot run falls back to the
-    // single kill.
+    // single kill. That fallback is logged first, at error like this file's
+    // other failures (the start-time log has no warn), with taskkill's exit
+    // code, its spawn error code or the signal its own bound sent; never the
+    // message, which carries the path and taskkill's output.
     const killOnTimeout = () => {
       if (process.platform !== "win32" || !child.pid) { child.kill(); return; }
+      const singleKill = (err) => {
+        log.error(`[update] managed command tree kill failed: ${err.code ?? err.signal}; single kill used`);
+        child.kill();
+      };
       try {
         const taskkill = `${process.env.SystemRoot || "C:\\Windows"}\\System32\\taskkill.exe`;
         cp.execFile(taskkill, ["/T", "/F", "/PID", String(child.pid)], { windowsHide: true, timeout: 10000 }, (err) => {
-          if (err) child.kill();
+          if (err) singleKill(err);
         });
-      } catch {
-        child.kill();
+      } catch (err) {
+        singleKill(err);
       }
     };
     if (timeout) {

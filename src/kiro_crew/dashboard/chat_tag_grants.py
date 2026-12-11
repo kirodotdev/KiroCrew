@@ -99,12 +99,19 @@ _ROW_POLICIES = frozenset({"add-remove", "add-only", "none"})
 __all__ = ["DEFAULT_TAG_IDS", "is_grantable_tag_id"]
 
 
-#: Cached ``(stat_signature, {tag_id: (policy, status)})`` — the resolver runs
-#: on the event loop inside the chat_tag applier and the per-turn context
+#: Cached ``(stat_signature, {tag_id: (policy, status)}, retry_at)`` — the resolver
+#: runs on the event loop inside the chat_tag applier and the per-turn context
 #: injection, so re-parsing per call would be a read per tag; a stat signature
-#: is one syscall total.
+#: is one syscall total. ``retry_at`` is the ``time.monotonic()`` reading after
+#: which ``_load_rows`` reads the store again, set only when this snapshot came
+#: from a read of the store or its key that raised ``OSError``: fixing the key's
+#: permission moves no field of the store's stat signature, and on Windows neither
+#: does fixing the store's (``st_ctime_ns`` is the creation time there).
 _StoreSignature = tuple[int, int, int, int, int]
-_cache: tuple[_StoreSignature, dict[str, tuple[str, bool]]] | None = None
+_cache: tuple[_StoreSignature, dict[str, tuple[str, bool]], float | None] | None = None
+
+#: How long ``_load_rows`` serves a snapshot whose read raised ``OSError``.
+_UNREADABLE_RETRY_S = 5.0
 
 #: Why the store is currently serving ZERO or REDUCED grants for a reason
 #: other than a human's decision: unreadable document, store gone, or a boot
@@ -535,15 +542,18 @@ def _load_rows() -> dict[str, tuple[str, bool]]:
         return {}
     with _cache_lock:
         if _cache is not None and _cache[0] == sig:
-            return _cache[1]
+            retry_at = _cache[2]
+            if retry_at is None or time.monotonic() < retry_at:
+                return _cache[1]
     healthy = False
+    read_failed = False
     try:
         raw = _read_bounded_json(path, _MAX_STORE_BYTES)
         if not _provenance_valid(raw):
             raise GrantStoreUnreadable("provenance MAC missing or invalid")
         rows = _parse_rows(raw)
         healthy = True
-    except Exception:
+    except Exception as exc:
         logger.warning("agent-tag-policy store unreadable; resolving zero grants")
         # Cache the fail-closed empty result FOR THIS SIGNATURE: without it,
         # every resolver call re-reads and re-parses the malformed file — and
@@ -551,6 +561,7 @@ def _load_rows() -> dict[str, tuple[str, bool]]:
         # rereads land synchronously on the gateway event loop (a
         # finding). A rewrite of the store changes the signature and re-reads.
         rows = {}
+        read_failed = isinstance(exc, OSError)
     with _cache_lock:
         # Install ONLY if the store still carries the signature this read was
         # taken at: a concurrent authenticated write may have installed a
@@ -583,7 +594,7 @@ def _load_rows() -> dict[str, tuple[str, bool]]:
             return {}
         if reinstall_sig == sig:
             # Still the store we read: install our rows and the paired health.
-            _cache = (sig, rows)
+            _cache = (sig, rows, time.monotonic() + _UNREADABLE_RETRY_S if read_failed else None)
             _degraded = None if healthy else "unreadable"
         # Otherwise the signature DIFFERS but the store still exists: a
         # concurrent authenticated write installed a NEWER snapshot (and set its
@@ -687,7 +698,7 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
     sig = _stat_signature(path)
     if sig is not None:
         with _cache_lock:
-            _cache = (sig, _parse_rows(document, allow_oversized=True))
+            _cache = (sig, _parse_rows(document, allow_oversized=True), None)
             # A document this process just wrote and re-parsed is a healthy
             # store; a "missing"/"unreadable" flag from an earlier read is over.
             _degraded = None

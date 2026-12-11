@@ -66,6 +66,15 @@ website/) when present.
 
 Start from the changes this branch introduces relative to the base:
     git diff __MERGE_BASE__..HEAD
+When the file .review-diff/pr.diff exists, read it instead of running
+that command. It is the same diff with two differences: a whole-file
+deletion off the security-relevant paths keeps only its git header and a
+one-line stub naming the path and its removed-line count, and a hunk of
+a locale catalog (website/src/i18n/locales/*.json) that removes lines
+and adds none is one such stub, with the key paths those hunks remove
+listed once at the top. `git show __MERGE_BASE__:<path>` prints such a
+file when its removed lines matter. When the file does not exist, run
+the command above.
 The clone is SHALLOW: it holds HEAD, its parents and that merge-base,
 not the history behind them. `git log` and `git blame` show only those
 commits, so never treat them as evidence of when or why a line was

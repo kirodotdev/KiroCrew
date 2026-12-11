@@ -266,9 +266,9 @@ async def test_a_set_lease_url_wins_over_the_region_and_the_profile(
 ) -> None:
     _workload(monkeypatch, ARN.format("eu-central-1"))
     await _renew_then_release(
-        _settings(lease_url="https://lease.example.test", lease_region="us-east-1")
+        _settings(lease_url="https://127.0.0.1:8443", lease_region="us-east-1")
     )
-    assert _urls(recorder) == _both("https://lease.example.test/")
+    assert _urls(recorder) == _both("https://127.0.0.1:8443/")
 
 
 async def test_a_release_alone_goes_to_the_crews_region_host(recorder: _Recorder) -> None:
@@ -423,6 +423,46 @@ async def test_a_refused_start_logs_why_and_reports_it_in_the_status(
         ), logged
         snapshot: Optional[dict] = provider.status_snapshot()
         assert snapshot is not None and REGION_SETTING in snapshot["error"]
+    finally:
+        await provider.stop()
+    assert recorder.calls == []
+
+
+NO_SCHEME = "the lease service URL must start with https://"
+
+
+async def test_a_lease_url_with_no_scheme_is_told_to_start_with_https() -> None:
+    for bare in ("lease.example.com", "lease.example.com/base", "lease.example.com:443"):
+        assert lease_module.lease_url_problem(bare) == NO_SCHEME, bare
+    # Every other answer is as it was: only the words for a missing scheme changed.
+    not_https = "the lease service URL must be https:// (http:// only for a loopback port-forward)"
+    not_base = "the lease service URL must be a base URL with no user info, query or fragment"
+    for url, problem in (
+        ("https://lease.example.com", None),
+        ("https://lease.example.com/", None),
+        ("http://127.0.0.1:8790", None),
+        ("http://lease.example.com", not_https),
+        ("https://user@lease.example.com", not_base),
+        ("https://lease.example.com/?x=1", not_base),
+        ("https://lease.example.com/#x", not_base),
+        ("https://lease.example.com:port", "the lease service URL does not parse"),
+    ):
+        assert lease_module.lease_url_problem(url) == problem, url
+
+
+async def test_a_start_refused_for_a_lease_url_with_no_scheme_says_so(
+    recorder: _Recorder, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = _settings(lease_url="lease.example.com")
+    provider = RelayTunnelProvider(settings, token_source=lease_token_source(settings))
+    with caplog.at_level(logging.ERROR, logger="kiro_crew.relay_client.provider"):
+        await provider.start()
+    try:
+        why = f"tunnel.relay_lease_url: {NO_SCHEME}"
+        logged = [r.getMessage() for r in caplog.records]
+        assert f"Remote Control relay not started: {why}" in logged, logged
+        snapshot: Optional[dict] = provider.status_snapshot()
+        assert snapshot is not None and snapshot["error"] == why
     finally:
         await provider.stop()
     assert recorder.calls == []

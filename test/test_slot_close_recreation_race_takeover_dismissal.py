@@ -436,19 +436,25 @@ async def test_an_unstamp_never_removes_a_newer_close_of_the_created_tab(tmp_pat
     later = ours + 5.0
     record = OwedUnstamp(NAME, key, ours, "our-close")
     # The created tab was legitimately closed AFTER our stamp would have landed.
-    log.update_metadata(key, {"closed": True, "closed_at": later, "closed_id": "their-close"})
+    await asyncio.to_thread(
+        log.update_metadata, key, {"closed": True, "closed_at": later, "closed_id": "their-close"}
+    )
     assert takeover_ordering.unstamp_superseded_marker(state, record) is True
     meta = log.get_metadata(key)
     assert meta.get("closed") is True and meta.get("closed_at") == later, "a newer close must stay"
     assert state._takeover_watches == {}
     # A stamp carrying no identity was not written by this path: kept, fail closed.
-    log.update_metadata(key, {"closed": True, "closed_at": ours})
+    await asyncio.to_thread(log.update_metadata, key, {"closed": True, "closed_at": ours})
     assert takeover_ordering.unstamp_superseded_marker(state, record) is True
     assert log.get_metadata(key).get("closed") is True, "an unidentified stamp is never ours"
-    log.clear_closed(key)
+    await asyncio.to_thread(log.clear_closed, key)
     # Our own stamp, by contrast, comes off -- and a second un-stamp is a no-op.
-    log.update_metadata(key, {"closed": True, "closed_at": ours, "closed_id": "our-close"})
-    assert takeover_ordering.unstamp_superseded_marker(state, record) is True
+    await asyncio.to_thread(
+        log.update_metadata, key, {"closed": True, "closed_at": ours, "closed_id": "our-close"}
+    )
+    assert (
+        await asyncio.to_thread(takeover_ordering.unstamp_superseded_marker, state, record) is True
+    )
     assert "closed" not in log.get_metadata(key)
     assert "closed_id" not in log.get_metadata(key)
     assert takeover_ordering.unstamp_superseded_marker(state, record) is True
@@ -487,7 +493,10 @@ async def test_an_unstamp_keeps_a_newer_close_stamped_on_the_same_clock_tick(tmp
         state, basis, transcript=key, closed_at=frozen, created_at=created_at
     )
     assert owed is not None and owed.closed_id
-    assert takeover_ordering.record_deferred_dismissal(state, owed) == "written"
+    assert (
+        await asyncio.to_thread(takeover_ordering.record_deferred_dismissal, state, owed)
+        == "written"
+    )
     stamped = log.get_metadata(key)
     assert stamped.get("closed") is True and stamped.get("closed_id") == owed.closed_id
     ours = OwedUnstamp(NAME, key, frozen, owed.closed_id)
@@ -508,7 +517,7 @@ async def test_an_unstamp_keeps_a_newer_close_stamped_on_the_same_clock_tick(tmp
     assert theirs.get("closed_id") and theirs.get("closed_id") != ours.closed_id
 
     # The un-stamp of OUR superseded marker leaves the newer close in place.
-    assert takeover_ordering.unstamp_superseded_marker(state, ours) is True
+    assert await asyncio.to_thread(takeover_ordering.unstamp_superseded_marker, state, ours) is True
     after = log.get_metadata(key)
     assert after.get("closed") is True, "the newer close was erased by the un-stamp"
     assert after.get("closed_id") == theirs.get("closed_id")

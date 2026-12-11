@@ -41,12 +41,13 @@ from kiro_crew.apps.interpreter import (
     resolve_app_python,
     venv_provided_command,
 )
-from kiro_crew.apps.manager import app_dir
+from kiro_crew.apps.manager import app_data_dir, app_dir
 from kiro_crew.apps.manifest import AppManifest, has_stdio_mcp_server, is_module_style_entry_point
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.dashboard.urls import is_loopback
 from kiro_crew.env import emit_env
 from kiro_crew.executors import maintenance_executor
+from kiro_crew.mcp_provenance import SOURCE_KEY
 from kiro_crew.platform.governance import strip_ungoverned_auto_approve
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.user_json import loads_mcp_config
@@ -105,6 +106,49 @@ def _pin_host_cli_command(app_name: str, cfg: dict[str, Any]) -> dict[str, Any]:
     cfg["args"] = argv[1:]
     cfg["env"] = env
     return cfg
+
+
+def with_app_mcp_env(
+    app_name: str, declared: dict[str, Any], entry: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """*entry* (a copy of *declared* by default) with the app's own two variables set.
+
+    Every stdio MCP server an app's manifest declares gets ``KIROCREW_APP_NAME``, the
+    app's installed name, and ``KIROCREW_APP_DATA_DIR``, the data folder ``ctx.data_dir``
+    names in its backend (created owner-only, as a backend start creates it), so a
+    server the harness starts finds its app's files. Both replace a value the manifest
+    gave them, so a server never names another app. When the folder cannot be made, the
+    entry gets neither and still registers.
+
+    *declared* is the manifest's own entry, read before any rewrite. Three kinds are
+    returned unchanged: a ``url`` entry, a ``command: "kirocrew"`` entry (the host CLI
+    pin alone sets its environment) and a python entry that runs a ``kiro_crew`` module.
+    The last two run the gateway's own code, where ``KIROCREW_APP_NAME`` would decide
+    which governance profile core's tools run under.
+    """
+    out = dict(declared if entry is None else entry)
+    command = declared.get("command")
+    if (
+        declared.get("url")
+        or not isinstance(command, str)
+        or command == _HOST_CLI_COMMAND
+        or _targets_gateway_module(declared)
+    ):
+        return out
+    # Function-local, like the gateway's other runtime imports from the backend SDK.
+    from kiro_crew.apps.backend_sdk.audit import APP_NAME_ENV, DATA_DIR_ENV
+
+    try:
+        data_dir = app_data_dir(app_name)
+    except (OSError, ValueError) as exc:
+        # The server still registers; without its folder it gets neither variable.
+        logger.warning("app %s: no data folder for its MCP servers: %s", app_name, exc)
+        return out
+    env = dict(out.get("env") or {})
+    env[APP_NAME_ENV] = app_name
+    env[DATA_DIR_ENV] = str(data_dir)
+    out["env"] = env
+    return out
 
 
 def kiro_crew_file() -> str:
@@ -1096,6 +1140,12 @@ def _register_mcp_servers(
                     if isinstance(env, dict):
                         _warn_unresolved_secret_refs(app_name, server_name, env)
                         cfg = {**cfg, "env": emit_env(env)}
+                    # Last, so the host's two values replace any the manifest gave.
+                    cfg = with_app_mcp_env(app_name, server_config, cfg)
+            if isinstance(cfg, dict):
+                # The rebuild stamps the entries it mounts the same way; the stamp
+                # is how the app's ownership of the mounted alias is read back.
+                cfg = {**cfg, SOURCE_KEY: namespaced}
             servers[namespaced] = cfg
             registered.append(namespaced)
         # LAST governance pass before this map hits disk. A verb an entry here

@@ -42,21 +42,27 @@ BUILTINS = REPO / "src" / "kiro_crew" / "apps" / "builtins"
 #: shell example is not mistaken for a catalogue row.
 _ROW_RE = re.compile(r"\*\*(?P<display>[^*]+)\*\* \(`(?P<slug>[a-z0-9-]+)`\)")
 
-#: How the page spells a count in its lead paragraph. Only the range the wheel could
-#: plausibly reach is listed; a count outside it fails loudly rather than silently
-#: passing an unspelled number.
+#: How the page spells a count in its lead paragraph. The wheel only loses apps (Kiro
+#: Crew accepts no new built-in app), so only the counts it can still reach are listed;
+#: a count outside them fails loudly rather than silently passing an unspelled number.
 _COUNT_WORDS = {
+    4: "Four",
+    5: "Five",
+    6: "Six",
+    7: "Seven",
+    8: "Eight",
+    9: "Nine",
+    10: "Ten",
+    11: "Eleven",
+    12: "Twelve",
+    13: "Thirteen",
+    14: "Fourteen",
+    15: "Fifteen",
+    16: "Sixteen",
+    17: "Seventeen",
+    18: "Eighteen",
+    19: "Nineteen",
     20: "Twenty",
-    21: "Twenty-one",
-    22: "Twenty-two",
-    23: "Twenty-three",
-    24: "Twenty-four",
-    25: "Twenty-five",
-    26: "Twenty-six",
-    27: "Twenty-seven",
-    28: "Twenty-eight",
-    29: "Twenty-nine",
-    30: "Thirty",
 }
 
 #: Agent counts are prose, too; this is vocabulary, not a second per-app catalogue.
@@ -206,11 +212,11 @@ def test_the_page_names_the_apps_that_need_the_desktop_app(doc_text: str) -> Non
     desktop = sorted(
         str(m["displayName"]) for m in _manifests().values() if _requires_desktop_app(m)
     )
-    assert desktop == ["Crew Companion", "Mochi"], (
+    assert desktop == [], (
         f"the set of desktop-app-only shipped apps changed to {desktop}; update the "
         "desktop-app sentence in apps.md and this expectation"
     )
-    sentence = [ln for ln in doc_text.splitlines() if "need the Kiro Crew **desktop app**" in ln]
+    sentence = [ln for ln in doc_text.splitlines() if "the Kiro Crew **desktop app**" in ln]
     assert sentence, "apps.md no longer states which shipped apps need the desktop app"
     for name in desktop:
         assert (
@@ -246,7 +252,8 @@ def test_the_agents_bullet_names_every_app_and_its_count(doc_text: str) -> None:
     ("label", "field", "end"),
     [
         ("Skills", "skills", " each add"),
-        ("MCP tools", "mcpServers", " each run"),
+        # "<A> and <B> each run their own", or "<A> runs its own" for one app.
+        ("MCP tools", "mcpServers", r" (?:each run|runs) "),
         ("Scheduled jobs", "crons", " declares crons"),
     ],
     ids=["skills", "mcp", "crons"],
@@ -254,10 +261,20 @@ def test_the_agents_bullet_names_every_app_and_its_count(doc_text: str) -> None:
 def test_resource_bullet_names_exactly_the_contributing_apps(
     doc_text: str, label: str, field: str, end: str
 ) -> None:
-    """Adding or removing an app's resource must reach the bullet that names its owners."""
-    names = _resource_claim(doc_text, label).split(end, 1)[0]
-    stated = set(re.split(r", | and ", names))
+    """Adding or removing an app's resource must reach the bullet that names its owners.
+
+    When no shipped app contributes the resource, the page has no bullet for it.
+    """
+    claim = _resource_claim(doc_text, label)
     expected = {str(m["displayName"]) for m in _manifests().values() if m.get(field)}
+    if not expected:
+        assert not claim, (
+            f"No shipped app.json has a non-empty {field}: drop the {label} bullet under "
+            "'Agents, skills and MCP tools an app brings' in src/kiro_crew/docs/apps.md"
+        )
+        return
+    names = re.split(end, claim, maxsplit=1)[0]
+    stated = set(re.split(r", | and ", names))
     assert stated == expected, (
         f"Update the {label} bullet under 'Agents, skills and MCP tools an app brings' "
         f"in src/kiro_crew/docs/apps.md to name exactly the apps with non-empty {field} "

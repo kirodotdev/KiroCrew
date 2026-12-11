@@ -54,12 +54,15 @@ const RemoteGitPanel = lazyRetry(() => import('./RemoteGitPanel'), {
   askAgent: false,
 })
 import SessionSummaryTab from './SessionSummaryTab'
+import ThinkingBlock from './ThinkingBlock'
+import { followsAfterScroll, tailPosition, type TailPosition } from './tailFollow'
 import { i18nT } from '../../i18n/t'
 import { isNeverStarted, neverStartedKind, queuedWaitText } from './subagentQueuedReason'
 import GitReposPanel from '../../components/GitReposPanel'
 import { fmtDateFields, fmtElapsed } from '../../i18n/format'
-import { isModelDowngrade } from './subagentCompletion'
+import { isModelDowngrade } from '../../lib/subagentCompletion'
 import { normalizeModelKey } from '../../lib/model'
+import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
@@ -212,6 +215,8 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   const bodyRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLDivElement>(null)
   const autoScroll = useRef(true)
+  // Position as of the last scroll event or pin (see followsAfterScroll).
+  const lastPos = useRef<TailPosition | null>(null)
   const isPending = a.status === 'pending'
   const isDone = a.status === 'done' || a.status === 'error' || a.status === 'stopped'
   // Native cards have no SubagentManager record to lazy-load from disk; their
@@ -318,20 +323,23 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
   useEffect(() => {
     if (!livenessOpen || !a.approval_id) return
     const approvalId = a.approval_id
-    const t = setInterval(() => checkLiveness(approvalId), 30_000)
-    return () => clearInterval(t)
+    return pollWhileVisible(() => checkLiveness(approvalId), 30_000)
   }, [livenessOpen, a.approval_id, checkLiveness])
   const shownLivenessError = livenessOpen ? livenessError : null
 
   useEffect(() => {
     const el = bodyRef.current
-    if (el && autoScroll.current) el.scrollTop = el.scrollHeight
+    if (el && autoScroll.current) {
+      el.scrollTop = el.scrollHeight
+      lastPos.current = tailPosition(el)
+    }
   }, [a.streaming, a.lastTool])
 
   const onScroll = useCallback(() => {
     const el = bodyRef.current
     if (!el) return
-    autoScroll.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 20
+    autoScroll.current = followsAfterScroll(el, lastPos.current, autoScroll.current)
+    lastPos.current = tailPosition(el)
   }, [])
 
   const onCancel = useCallback((e: React.MouseEvent) => {
@@ -541,6 +549,8 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
       {/* Output (streaming body) */}
       {!isPending && !retired && !collapsed && (
       <>
+      {/* The agent's reasoning, collapsed like the transcript's; never part of Output. */}
+      {a.thinking && <div className="px-3 pb-1" data-testid="subagent-thinking"><ThinkingBlock content={a.thinking} /></div>}
       <div className="px-3 pb-2">
         <div className="text-[10px] text-muted/40 uppercase tracking-wider mb-1">{i18nT('pages.chat.activityViewer.output')}</div>
         {/* Sub-agent output is usually markdown (fences, lists, tables): render it
@@ -859,8 +869,10 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
   // same panel. It is optional because this tab also renders outside a chat (no
   // panel to open into), where the standalone detail page stays the target.
   const navigate = useNavigate()
+  // Under the ['artifacts'] prefix, so every frame that re-reads the library below
+  // (`artifact_update`, a refresh, a reconnect) re-reads this chat's list with it.
   const { data: artifactData, isFetching: artifactsFetching, isError: artifactsError } = useQuery<{ artifacts: Artifact[] }>({
-    queryKey: ['session-artifact-records', slot],
+    queryKey: ['artifacts', 'session-records', slot],
     queryFn: () => api.artifacts({ touchedBy: slot }),
     enabled: !!slot,
   })
@@ -883,7 +895,6 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
     s => slotRowByKey(s.dashboard.slots, slot)?.folder_id || '',
   )
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['session-artifact-records', slot] })
     qc.invalidateQueries({ queryKey: ['artifacts'] })
   }
   const pinMut = useMutation({
@@ -1149,7 +1160,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
   pins?: ChatPin[]
   pinsLoading?: boolean
   onJumpToPin?: (messageTs: string, mid?: string) => void
-  onPutPinInComposer?: (messageTs: string, mid?: string) => void
+  onPutPinInComposer?: (messageTs: string, mid?: string) => boolean | void
   onUnpin?: (id: string) => void
   slotTitle?: string
   chatMode?: string
@@ -1252,6 +1263,8 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     dispatchRedux(clearTerminalSubagents({ slot }))
   }, [dispatchRedux, slot, terminalIds, subagents])
 
+  // A cron or channel tab's runs carry its linked session key (`runBelongsToSlot`).
+  const linkedSessionKey = useAppSelector(s => slotRowByKey(s.dashboard.slots, slot)?.linked_session_key || '')
   // Dynamic Workflow runs (M6) — dedup + caching + self-managed polling.
   // Through the api client, which REJECTS on a non-OK response (its doc comment
   // states the rule: "never as 'no runs'") and carries the backend body as an
@@ -1263,10 +1276,10 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     enabled: open,
     // Fast only on the Workflows view or while this chat has a running run;
     // a slow heal tick otherwise, and no tick at all on a hidden tab.
-    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot),
+    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot, linkedSessionKey),
     refetchIntervalInBackground: false,
   })
-  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot))
+  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot, linkedSessionKey))
   const wfRunningCount = wfRunsForSlot.filter(r => r.status === 'running').length
 
   // Subagent events are subscribed eagerly at WS connect time — no need to toggle here.

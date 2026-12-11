@@ -38,7 +38,8 @@ core's, and so is the row that binds it to the app. The built-in cannot declare 
 its package leaves the wheel while an adopted host still needs the move. A row goes with
 its move, once no supported upgrade path can still hold that layout.
 ``test_builtin_adoption_pins.py`` fails on a key outside its stated exception list, and
-``test_core_md_notebook_decoupling.py`` lists the Notes key with that reason. Owning
+``test_core_md_notebook_decoupling.py`` and ``test_core_auto_research_decoupling.py`` list
+the Notes and Research Lab keys with that reason. Owning
 spec: app-kit-platform.md § Former built-in adoption, "A legacy state move holds the
 swap".
 """
@@ -51,6 +52,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from kiro_crew import md_notebook_state as _md_notebook_state
+from kiro_crew import research_lab_state as _research_lab_state
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +73,10 @@ LEGACY_STATE_MOVES: Mapping[str, LegacyStateMove] = MappingProxyType(
         "md-notebook": LegacyStateMove(
             seal=lambda: _md_notebook_state.sealed_default_legacy_state(),
             start_refusal=lambda: _md_notebook_state.backend_start_refusal(),
+        ),
+        "auto-research": LegacyStateMove(
+            seal=lambda: _research_lab_state.sealed_legacy_db(),
+            start_refusal=lambda: _research_lab_state.backend_start_refusal(),
         ),
     }
 )

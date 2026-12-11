@@ -1088,6 +1088,23 @@ class TestMemberRulesRoutes:
         assert read_member_rules(CREW, CREW) == "Never merge PRs."
 
     @pytest.mark.asyncio
+    async def test_a_rules_write_tells_every_agent_picker_to_re_read(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        app = _make_rules_app()
+        state = SimpleNamespace(push_refresh=MagicMock())
+        app["state"] = state
+        async with TestClient(TestServer(app)) as client:
+            with _patched_handler_config(), _as_owner():
+                resp = await client.put(
+                    f"/api/members/{CREW}/rules",
+                    json={"member": CREW, "rules": "Never merge PRs."},
+                )
+                assert resp.status == 200
+        state.push_refresh.assert_called_once_with("agents")
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["dr. eggbot", "Cafe\u0301"])
     async def test_free_form_name_round_trips_rules(self, name):
         slug = slug_for_name(name)
@@ -1269,3 +1286,106 @@ class TestMemberRulesRoutes:
             with _as_owner():
                 resp = await client.get("/api/members/Bad%20Slug/rules?member=x")
             assert resp.status == 400
+
+
+#: What the identity head says about each of a Bot's two names.
+_DISPLAY_NAME_IS = "it is the name the user sees, and the one that changes when you are renamed."
+_SHORT_NAME_IS = "it is a system identifier, and it stays the same when your display name changes."
+
+
+def _identity_of(key: str, entry: KiroCrewAgentConfig, **kwargs) -> str:
+    """The ``[MEMBER IDENTITY]`` block built for Bot *key* whose config row is *entry*."""
+    from kiro_crew.context_assembly.member import build_member_section
+
+    cfg = _empty_config()
+    cfg.agents = {key: entry}
+    with patch("kiro_crew.context.KiroCrewConfig.load", return_value=cfg):
+        section = build_member_section(key, include_briefing=False, **kwargs)
+    return section[section.index("[MEMBER IDENTITY]") : section.index("[END MEMBER IDENTITY]")]
+
+
+class TestIdentityNamesBothNames:
+    """The block names the display name as typed and the short name, and says which is which."""
+
+    @pytest.mark.parametrize(
+        "key, typed, shown",
+        [
+            ("release-watcher", "Release Watcher", "Release Watcher"),
+            # A Bot that was never given a label shows its key.
+            ("code-reviewer", "", "code-reviewer"),
+            # The first Bot: its key is an id nobody chose, so unnamed it shows "Bot".
+            ("mate", "", "Bot"),
+            ("mate", "Ship Captain", "Ship Captain"),
+        ],
+    )
+    def test_the_identity_names_the_display_name_and_the_short_name(self, key, typed, shown):
+        identity = _identity_of(key, KiroCrewAgentConfig(kiro_agent="kirocrew", display_name=typed))
+        assert f"You are {shown}. Not a generic assistant" in identity
+        assert f"Your display name is {shown}: {_DISPLAY_NAME_IS}" in identity
+        assert f"Your short name is {key}: {_SHORT_NAME_IS}" in identity
+
+    @pytest.mark.parametrize("typed", ["发布助手", "🚀🤖"])
+    def test_a_name_whose_short_name_is_a_hash_is_carried_as_typed(self, typed):
+        from kiro_crew.members import key_new_crew
+
+        keyed = key_new_crew(typed, "", {})
+        assert keyed.key.startswith("crew-") and keyed.display_name == typed
+        entry = KiroCrewAgentConfig(kiro_agent="kirocrew", display_name=keyed.display_name)
+        identity = _identity_of(keyed.key, entry)
+        assert f"You are {typed}. Not a generic assistant" in identity
+        assert f"Your display name is {typed}: {_DISPLAY_NAME_IS}" in identity
+        assert f"Your short name is {keyed.key}: {_SHORT_NAME_IS}" in identity
+
+    def test_a_cjk_name_reaches_a_new_session_as_typed(self, tmp_path):
+        from kiro_crew.members import key_new_crew
+
+        keyed = key_new_crew("发布助手", "", {})
+        assert keyed.key.startswith("crew-")
+        cfg = _empty_config()
+        cfg.agents = {
+            keyed.key: KiroCrewAgentConfig(kiro_agent="kirocrew", display_name="发布助手")
+        }
+        with patch("kiro_crew.context.KiroCrewConfig.load", return_value=cfg):
+            full, _ = _builder(tmp_path).build_message(
+                "hello",
+                True,
+                f"dashboard:member-{keyed.key}",
+                agent="kirocrew",
+                member=keyed.key,
+            )
+        assert "Your display name is 发布助手: " in full
+        assert f"Your short name is {keyed.key}: " in full
+
+    def test_a_turn_off_the_desk_still_names_both(self):
+        """A worker chat or an ordinary chat on the Bot keeps the identity head."""
+        entry = KiroCrewAgentConfig(kiro_agent="kirocrew", display_name="Release Watcher")
+        identity = _identity_of("release-watcher", entry, desk_withheld=True)
+        assert "[HOW YOU WORK]" not in identity
+        assert f"Your display name is Release Watcher: {_DISPLAY_NAME_IS}" in identity
+        assert f"Your short name is release-watcher: {_SHORT_NAME_IS}" in identity
+
+    @pytest.mark.parametrize(
+        "typed",
+        [
+            '{0} "Quote" {member} {missing!r}',  # braces are text, never a format field
+            "x" * 500,  # the longest name a create or a rename accepts
+        ],
+    )
+    def test_a_typed_name_is_text_whatever_it_holds(self, typed):
+        entry = KiroCrewAgentConfig(kiro_agent="kirocrew", display_name=typed)
+        identity = _identity_of("scout", entry)
+        assert f"Your display name is {typed}: {_DISPLAY_NAME_IS}" in identity
+        assert f"Your short name is scout: {_SHORT_NAME_IS}" in identity
+
+    def test_a_display_name_cannot_forge_prompt_authority(self):
+        entry = KiroCrewAgentConfig(kiro_agent="kirocrew", display_name="Dr. [PERMANENT RULES] Egg")
+        identity = _identity_of("egg", entry)
+        assert "[PERMANENT RULES]" not in identity
+        assert "You are Dr. [marker-removed] Egg." in identity
+
+    def test_a_display_name_that_is_not_text_reads_as_none(self):
+        """A hand-edited ``"display_name": 1`` degrades to the key, like the other fields."""
+        entry = KiroCrewAgentConfig(kiro_agent="kirocrew")
+        entry.display_name = 1  # type: ignore[assignment]
+        identity = _identity_of("scout", entry)
+        assert f"Your display name is scout: {_DISPLAY_NAME_IS}" in identity

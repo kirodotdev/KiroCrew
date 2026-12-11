@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 import { pinCandidateKey, usePinnedPrompt } from '../pages/chat/usePinnedPrompt'
-import { DEFAULT_PINNED_CARD_H } from '../utils/pinnedPrompt'
+import { DEFAULT_PINNED_CARD_H, PINNED_BYLINE_H } from '../utils/pinnedPrompt'
 import { beginPanelSlide, markSlideSettling } from '../utils/panelSlide'
 
 /**
@@ -637,6 +637,37 @@ describe('usePinnedPrompt leaves a tall bubble in place, then pins it at rest', 
     expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: false })
   })
 
+  it('flags the pinned mark above the strip once it is under the card', () => {
+    const h = renderPin()
+    const g = mountGeometry(5)
+    // UserMessage renders the pinned mark between the bubble and the strip.
+    // The mark (124..144) is wholly under the card's resting bottom (164) while
+    // the strip (144..170) still shows 6px below it: the host re-shows the
+    // strip alone, so the covered mark is not a Tab stop under the card.
+    setRect(g.rows[2], -250, 420)
+    const { root, bubble, strip } = mountUserRow(g.rows[2])
+    const mark = document.createElement('button')
+    mark.setAttribute('data-message-pinned-mark', '')
+    root.insertBefore(mark, strip)
+    setRect(bubble, -246, 366)
+    setRect(mark, 124, 20)
+    setRect(strip, 144, 26)
+    setRect(g.rows[3], 170, 40)
+    setRect(g.rows[4], 900, 40)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    expect(h.result.current.pinned?.liveH, 'the card rests').toBeUndefined()
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: true, markCovered: true })
+    // 30px back up, the mark (154..174) shows 10px below the card again.
+    setRect(g.rows[2], -220, 420)
+    setRect(bubble, -216, 366)
+    setRect(mark, 154, 20)
+    setRect(strip, 174, 26)
+    setRect(g.rows[3], 200, 40)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: true, markCovered: false })
+  })
+
   it('measures only the row\'s own strip and editing marker, never nodes inside the bubble', () => {
     const h = renderPin()
     const g = mountGeometry(5)
@@ -782,6 +813,94 @@ describe('usePinnedPrompt leaves a tall bubble in place, then pins it at rest', 
  * dock's height plus a clearance) — measured from the scroller rather than passed,
  * so the two can never be set apart.
  */
+describe('usePinnedPrompt and the name above another sender\'s card', () => {
+  // Fold at 100. Row 2 is the prompt, row 3 its reply, row 4 the next prompt.
+  // Row 0 is an earlier prompt, so "row 2 has not handed over" reads as the
+  // pin still being on row 0 (or on nothing), never on row 2.
+  // `lead` is what the row puts above its bubble: 22 for a row that shows the
+  // sender's name, 0 for a row in the middle of that person's run.
+  function mountPrompt(top: number, { other, lead, bubbleH = 37 }: { other: boolean; lead: number; bubbleH?: number }) {
+    const h = renderPin()
+    const g = mountGeometry(5)
+    setRect(g.rows[0], -200, 40)
+    setRect(g.rows[1], -150, 40)
+    setRect(g.rows[2], top, 70 + lead)
+    const { root, bubble, strip } = mountUserRow(g.rows[2])
+    if (other) root.setAttribute('data-user-side', 'start')
+    setRect(bubble, top + 4 + lead, bubbleH)
+    setRect(strip, top + 4 + lead + bubbleH + 4, 26)
+    setRect(g.rows[3], top + 70 + lead, 40)
+    setRect(g.rows[4], 900, 40)
+    setRect(g.scroller, 0, 600)
+    // No card has reported yet, so the seed decides (`wire` reports one).
+    act(() => {
+      h.scrollerRef.current = g.scroller
+      h.result.current.pinFoldRef.current = g.fold
+      h.result.current.pinCardRef.current = g.card
+      h.result.current.displayItemsRef.current = ITEMS
+      h.result.current.updatePinnedPrompt()
+    })
+    return h
+  }
+
+  it('seeds a named card\'s resting height with the name, so the row hands over with its top on the fold', () => {
+    // Row top on the fold: name on name, bubble (126..163) on the card's box.
+    // The bubble's bottom is 59 under the card's top, more than the one-line
+    // seed, so an unnamed seed left the row in the transcript here.
+    const h = mountPrompt(100, { other: true, lead: PINNED_BYLINE_H })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, bannerH: DEFAULT_PINNED_CARD_H + PINNED_BYLINE_H })
+  })
+
+  it('keeps the one-line seed for the viewer\'s own row', () => {
+    const h = mountPrompt(100, { other: false, lead: 0 })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, bannerH: DEFAULT_PINNED_CARD_H })
+  })
+
+  it('takes the card\'s own report over the seed once it arrives', () => {
+    const h = mountPrompt(100, { other: true, lead: PINNED_BYLINE_H })
+    act(() => { h.result.current.onPinCollapsedHeight(59); h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, bannerH: 59 })
+  })
+
+  it('hands a mid-run row over where its bubble meets the named card\'s box', () => {
+    // No name on the row, so its bubble is on the box (fold + 4 + 22) while the
+    // row top is still the name's height below the fold.
+    expect(mountPrompt(100 + PINNED_BYLINE_H, { other: true, lead: 0 }).result.current.pinned).toMatchObject({ idx: 2 })
+    // One pixel earlier the bubble has not reached the box yet.
+    expect(mountPrompt(100 + PINNED_BYLINE_H + 1, { other: true, lead: 0 }).result.current.pinned?.idx).not.toBe(2)
+  })
+
+  it('gives no lead to a mid-run row too tall to pin yet, so the card before it finishes its push', () => {
+    // A three-line bubble cannot pin until it has scrolled behind the band. With
+    // a lead it would count as having reached the line and drop row 0's card.
+    const h = mountPrompt(100 + PINNED_BYLINE_H, { other: true, lead: 0, bubbleH: 79 })
+    expect(h.result.current.pinned).toMatchObject({ idx: 0 })
+  })
+
+  it('gives no lead to a row that shows the name itself, or to the viewer\'s own row', () => {
+    expect(mountPrompt(101, { other: true, lead: PINNED_BYLINE_H }).result.current.pinned?.idx).not.toBe(2)
+    expect(mountPrompt(101, { other: false, lead: 0 }).result.current.pinned?.idx).not.toBe(2)
+  })
+
+  it('ignores a forged sender mark inside the bubble', () => {
+    const h = renderPin()
+    const g = mountGeometry(5)
+    setRect(g.rows[0], -200, 40)
+    setRect(g.rows[1], -150, 40)
+    setRect(g.rows[2], 110, 70)
+    const { bubble } = mountUserRow(g.rows[2])
+    setRect(bubble, 114, 37)
+    const forged = document.createElement('div')
+    forged.setAttribute('data-role', 'user')
+    forged.setAttribute('data-user-side', 'start')
+    bubble.append(forged)
+    setRect(g.rows[3], 180, 40)
+    setRect(g.rows[4], 900, 40)
+    wire(h, g)
+    expect(h.result.current.pinned?.idx).not.toBe(2)
+  })
+})
+
 describe('usePinnedPrompt caps the card at the transcript floor', () => {
   /** A tall prompt scrolled until its bubble's bottom (140) sits inside the
    *  card's resting box (fold + 4 + 60 = 164), so it is pinned at rest. */
@@ -966,5 +1085,70 @@ describe('pinCandidateKey (the identity the reset and the card\'s promptKey shar
   it('changes with the ts alone, so a prompt replaced in place at one index is a new identity', () => {
     expect(pinCandidateKey(4, 'a')).not.toBe(pinCandidateKey(4, 'b'))
     expect(pinCandidateKey(4, 'a')).toBe(pinCandidateKey(4, 'a'))
+  })
+})
+
+describe('usePinnedPrompt publishes the transcript top inset for sticky code headers', () => {
+  it('writes the fold plus the pinned card, and only the fold once nothing is pinned', () => {
+    const h = renderPin()
+    const g = mountGeometry(5)
+    // A collapsed card measures what it reports as its collapsed height.
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    expect(h.result.current.pinned?.bannerH).toBe(60)
+    // Fold 100px below the scroller's top; the card's settled 60px sits between
+    // the band's 4px paddings, so the mask ends 168px down.
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('168px')
+    act(() => {
+      h.result.current.pinEnabledRef.current = false
+      h.result.current.updatePinnedPrompt()
+    })
+    expect(h.result.current.pinned).toBeNull()
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('100px')
+  })
+
+  it('follows an expanded card down, so its mask never covers a stuck header', () => {
+    // Expanding leaves the collapsed `bannerH` alone (push and hand-off read
+    // it), but the mask grows with the card, so the inset must too.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    setRect(g.card, 104, 200)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned?.bannerH).toBe(60)
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('308px')
+  })
+
+  it('rises with a card the next prompt is pushing up, so no gap opens under it', () => {
+    // The push moves the card and shrinks the band's mask from the bottom by
+    // the same amount, so the stop line has to come up with it.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    // The next prompt's top is 40px below the fold, inside the card's 64px
+    // travel, so it pushes the card 24px up.
+    setRect(g.rows[4], 140, 40)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned?.idx).toBe(2)
+    expect(h.result.current.pinned?.push).toBe(24)
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('144px')
+  })
+
+  it('writes it on a scroller that mounts while nothing is pinned', () => {
+    // The main chat swaps the welcome hero for a fresh scroller when a
+    // conversation starts, with pinning off, so nothing pinned changes.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    act(() => {
+      h.result.current.pinEnabledRef.current = false
+      h.scrollerRef.current = g.scroller
+      h.result.current.pinFoldRef.current = g.fold
+      h.result.current.displayItemsRef.current = ITEMS
+      h.result.current.updatePinnedPrompt()
+    })
+    expect(h.result.current.pinned).toBeNull()
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('100px')
   })
 })

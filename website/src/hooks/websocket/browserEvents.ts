@@ -28,8 +28,9 @@ export function emitResumeAllDone(detail: unknown): void {
 
 /** An app's files changed: an install, update or Sync replaced them, or the
  *  gateway watched a dev-flagged app's ui/ dir change. AppHost listens for this
- *  and reloads the window (see appBundleFreshness.ts). */
-export function emitAppReload(detail: { app: string }): void {
+ *  and reloads the window (see appBundleFreshness.ts). `unattended` marks an
+ *  automatic update: a page of the app already mounted keeps running. */
+export function emitAppReload(detail: { app: string; unattended?: boolean }): void {
   window.dispatchEvent(new CustomEvent('mc:app-reload', { detail }))
 }
 

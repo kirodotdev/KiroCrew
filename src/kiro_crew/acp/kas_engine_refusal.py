@@ -209,10 +209,25 @@ def _identity(binary: str) -> tuple[int, int] | None:
     return st.st_mtime_ns, st.st_size
 
 
-def _read_start_records() -> dict[str, Any]:
+def _read_start_records(*, strict: bool = False) -> dict[str, Any]:
+    """The kept verdicts, ``{}`` when the record is absent, damaged or unreadable.
+
+    *strict* is for :func:`remember_start_verdict`, which rewrites the whole file
+    from this read: a record that is there but cannot be read (on Windows, another
+    program holding it open without read sharing past the retry) raises ``OSError``
+    instead of reading as ``{}``, which would drop every other binary's verdict.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
     try:
-        records = json.loads(_start_record_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        records = json.loads(read_bytes_with_retry(_start_record_path()).decode("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        if strict:
+            raise
+        return {}
+    except ValueError:
         return {}
     return records if isinstance(records, dict) else {}
 
@@ -249,7 +264,7 @@ def remember_start_verdict(binary: str, starts: bool) -> None:
     if identity is None:
         return
     try:
-        records = _read_start_records()
+        records = _read_start_records(strict=True)
         entry = {"mtime_ns": identity[0], "size": identity[1], "starts": starts}
         if records.get(binary) == entry:
             return

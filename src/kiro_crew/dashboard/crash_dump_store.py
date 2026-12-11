@@ -49,7 +49,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from kiro_crew import platform_compat
+from kiro_crew import install_liveness, platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -682,8 +682,12 @@ def open_dump_file(dumps_dir: Path | None = None) -> DumpFile:
     # plain PID liveness).
     start_id = _pid_start_id(os.getpid())
     start_tok = f" start={start_id}" if start_id is not None else ""
+    # The build on the FIRST line, never a line of its own: _is_header_only
+    # counts header lines, so a fifth would read as a dump with stacks.
+    version, install = install_liveness.BUILD_IDENTITY
     head = (
-        f"# KiroCrew loop-stall crash dump — opened {ts} {_CLEAN_EXIT_AWARE_TOKEN}\n"  # brand-ok
+        f"# KiroCrew loop-stall crash dump — opened {ts} {_CLEAN_EXIT_AWARE_TOKEN}"  # brand-ok
+        f" version={version} install={install}\n"
         f"# PID: {os.getpid()} @ {_pid_domain()}{start_tok}\n"
         "# If thread stacks appear below, the event loop wedged and faulthandler fired. "
         f"{_ALARM_DUE_TOKEN}"
@@ -712,13 +716,12 @@ def record_alarm_due(dump: object, due_epoch: float | None) -> None:
 
     ``None`` says no alarm is armed. The value has a fixed width, so the
     header keeps its length and line count (``_is_header_only`` counts lines),
-    and ``os.pwrite`` leaves the file offset faulthandler writes at alone.
+    and the write leaves the file offset faulthandler writes at alone.
     The alarm dump that follows a stall then holds both the time the alarm
     was due and, as the file's modification time, the time it fired.
-    Where ``os.pwrite`` does not exist (Windows, which has no process alarm)
-    nothing is written. Never raises.
+    Never raises.
     """
-    if not isinstance(dump, DumpFile) or not hasattr(os, "pwrite"):
+    if not isinstance(dump, DumpFile):
         return
     offset = dump._due_offset
     if offset is None:
@@ -727,9 +730,29 @@ def record_alarm_due(dump: object, due_epoch: float | None) -> None:
     if len(value) != _ALARM_DUE_WIDTH:
         return
     try:
-        os.pwrite(dump.fileno(), value.encode("ascii"), offset)
+        _write_at(dump, value.encode("ascii"), offset)
     except OSError:
         logger.debug("could not record the stall alarm's due time", exc_info=True)
+
+
+def _write_at(dump: DumpFile, data: bytes, offset: int) -> None:
+    """Write *data* at *offset* of *dump* without moving its fd's file position.
+
+    Windows has no ``os.pwrite``, and faulthandler's timer thread arms there
+    too, so the value goes through a second handle on the same path: it has
+    its own position, and the dump's fd keeps the one faulthandler writes at.
+    No ``O_CREAT``: a dump removed meanwhile is not brought back.
+    """
+    if hasattr(os, "pwrite"):
+        os.pwrite(dump.fileno(), data, offset)
+        return
+    flags = os.O_WRONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    fd = os.open(str(dump.path), flags)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        os.write(fd, data)
+    finally:
+        os.close(fd)
 
 
 def _alarm_due(dump_path: Path) -> int | None:
@@ -769,7 +792,7 @@ def dump_host_pause_secs(dump_path: Path) -> float | None:
     due time and the file's modification time, is that pause.
 
     None for a dump without stacks, a header that records no due time (an
-    older build, Windows, no alarm armed), or an alarm that fired on time.
+    older build, no alarm armed), or an alarm that fired on time.
     """
     try:
         if _is_header_only(dump_path):
@@ -1290,13 +1313,15 @@ def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
     cautious boot would wait forever on a file whose whole purpose is to make
     boots faster, on the boot path, with no recovery.
 
-    ``O_NOFOLLOW`` refuses the link and ``O_NONBLOCK`` refuses the FIFO. Both
-    are POSIX-only, so the ``S_ISREG`` check is what carries the guarantee
-    everywhere: anything that is not a regular file reads as absent, which is
-    the same conservative answer a missing marker gives.
+    The open refuses a symbolic link at the name with ``ELOOP`` on every OS (a
+    Windows junction included; a link in a parent directory is still
+    followed) and is non-blocking on POSIX, so a FIFO's open returns instead
+    of waiting for a writer. Anything else that is not a regular file reads
+    as absent, the same conservative answer a missing marker gives.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(_healthy_marker_path(dumps_dir), flags)
+    fd = platform_compat.open_file_no_reparse(
+        _healthy_marker_path(dumps_dir), nonblocking=True, links_only=True
+    )
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return ""
@@ -1325,8 +1350,8 @@ def record_healthy_boot(dumps_dir: Path | None = None) -> None:
         # the rename. A temp name derived from the PID is fully predictable and
         # this directory is agent-writable, so a symlink planted at that name
         # would be FOLLOWED by a plain write and would truncate whatever it
-        # points at, with no recovery -- the same reasoning as the O_NOFOLLOW
-        # on the read side. newline= keeps the byte on disk the one the reader
+        # points at, with no recovery -- the same reasoning as the read side's
+        # refusal of a link. newline= keeps the byte on disk the one the reader
         # splits on.
         atomic_write(_healthy_marker_path(dumps_dir), line, newline="")
     except Exception:  # noqa: BLE001 - never fail a healthy boot over a hint

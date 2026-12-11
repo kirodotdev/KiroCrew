@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -411,3 +412,42 @@ def test_without_verify_an_add_by_email_is_kept_on_the_list_alone(env: dict) -> 
     assert status == 200 and body["user"]["user_id"] == FRIEND
     assert body["user"]["reason"] == shared_access.REASON_LISTED
     assert _stored(env)["user_ids"] == [FRIEND]
+
+
+def test_a_held_config_answers_a_retryable_refusal_and_changes_nothing(
+    env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program holds config.json past the replace retry (a Windows sharing lock)."""
+    from kiro_crew import atomic_write
+
+    other = "UOTHER0001"
+    baseline = {"enabled": True, "user_ids": [FRIEND], "verify_with_slack": False}
+    env["cfg"].write_text(json.dumps({"slack": {"shared_access": baseline}}), encoding="utf-8")
+    real_replace = os.replace
+    held = {"value": True}
+
+    def _replace(src: Any, dst: Any) -> None:
+        if held["value"] and Path(dst) == env["cfg"]:
+            raise PermissionError(5, "Access is denied", str(dst))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(atomic_write.os, "replace", _replace)
+    writes = (
+        ("slack.shared_access.switch", "PUT", "/api/slack/shared-access", {"enabled": False}),
+        ("slack.shared_access.add", "POST", "/api/slack/shared-access/users", {"user_id": other}),
+        ("slack.shared_access.remove", "DELETE", f"/api/slack/shared-access/users/{FRIEND}", None),
+    )
+    for op, method, path, body in writes:
+        status, answer = _call(env, method, path, body)
+        assert status == 503 and answer["code"] == "config_busy", op
+        assert _stored(env) == baseline, op
+        assert env["sel"].rows[-1]["operation"] == op
+        assert env["sel"].rows[-1]["outcome"] == "denied"
+    assert not list(env["cfg"].parent.glob("*.tmp"))
+
+    # The holder lets go: the same requests now land.
+    held["value"] = False
+    for op, method, path, body in writes:
+        status, _ = _call(env, method, path, body)
+        assert status == 200, op
+    assert _stored(env) == {"enabled": False, "user_ids": [other], "verify_with_slack": False}

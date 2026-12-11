@@ -278,7 +278,7 @@ async def test_a_child_tool_approval_sits_under_the_childs_own_turn(spans, by, e
     try:
         child = turns.start_turn(_source("acp-child", "subagent:sa2"))
         prompt = _ApprovalPrompt(run, info)
-        prompt.closed(prompt.opened(ask), "approved", by)
+        prompt.closed(prompt.opened(ask), "approved", by, "")
         child.finish(None)
     finally:
         turns.release_turn_root(token)
@@ -443,7 +443,15 @@ async def test_a_peer_delivery_carries_its_sender_on_both_arms(spans):
         running = False
 
         def enqueue_or_run_prompt(
-            self, text, run, state, *, extra_meta=None, relay_meta=None, at_head=False
+            self,
+            text,
+            run,
+            state,
+            *,
+            extra_meta=None,
+            relay_meta=None,
+            author=None,
+            at_head=False,
         ):
             calls.append(extra_meta)
             # The run arm: the turn's task copies the delivery's context.
@@ -456,7 +464,13 @@ async def test_a_peer_delivery_carries_its_sender_on_both_arms(spans):
     await await_until(started[0], what="the started turn")
     sender.finish(None)
     # The queue arm's entry names the sender, beside the caller's own meta.
-    assert calls == [{"q": 1, steps.META_SENDER: f"{tool.trace_id:032x}:{tool.span_id:016x}"}]
+    assert calls == [
+        {
+            "q": 1,
+            steps.META_SENDER: f"{tool.trace_id:032x}:{tool.span_id:016x}",
+            session_deliver.SOUND_AUTOMATION_META_KEY: True,
+        }
+    ]
     (link,) = _turn_span(spans, "acp-recv").links
     assert link.context.span_id == tool.span_id
 

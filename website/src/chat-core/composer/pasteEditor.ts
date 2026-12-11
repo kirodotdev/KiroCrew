@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PasteHoverHandle } from '../../components/PasteHoverLayer'
 import { clipboardFiles, hasPlainClipboardText, stripTrailingBlankLines } from '../../components/composerPastePolicy'
+import { onOwnLines } from '../../components/composerCodePaste'
 import { isTouchDevice } from '../../utils/isTouchDevice'
 import {
   type PasteBlock,
@@ -12,6 +13,9 @@ import {
   pruneBlocks,
   nextSeq,
   findTokenRanges,
+  blockExpansion,
+  expandAll,
+  fenceCodePasteInDraft,
 } from '../../utils/pasteTokens'
 
 /* The Paste atom's editor half (chat-core RFC §3 layer 4, P3-c; the block
@@ -75,12 +79,15 @@ export function isKeyboardRepaste({ last, text, keyDown, now, valueBeforeCaret }
   return valueBeforeCaret.endsWith(last.inserted)
 }
 
-export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange }: {
+export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange }: {
   value: string
   onChange: (v: string) => void
   pasteBlocks: PasteBlock[]
   onPasteBlocksChange?: (next: PasteBlock[]) => void
   showFullPastes: boolean
+  /** Settings > Chat > Paste Code as a Code Block: a code paste becomes a
+   *  fenced block. */
+  fencePastedCode: boolean
   onUploadFiles?: (files: File[]) => void
   inputRef: React.RefObject<HTMLTextAreaElement>
   valueRef: React.MutableRefObject<string>
@@ -361,13 +368,23 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
     // Each branch below that inserts something else overwrites `inserted`.
     lastPasteRef.current = { text: pasted, inserted: pasted, at: now }
 
+    // Code becomes a fenced block. Cmd/Ctrl+Shift+V pastes it as it is.
+    const fenced = forceRaw ? null : fenceCodePasteInDraft(
+      cleaned,
+      before,
+      pasteBlocks,
+      e.clipboardData.getData('vscode-editor-data'),
+      fencePastedCode,
+    )
+    const content = fenced ?? cleaned
+
     // Big paste → collapse into a `[ Paste #N ]` chip. Uses the cleaned text so
     // the chip's line count and stored content exclude the stripped blanks.
     // `showFullPastes` opts out for every paste, the same way forceRaw opts out
     // for one; the paste then falls through to the plain-insert path below.
     if (onPasteBlocksChange && !forceRaw && !showFullPastes && shouldCollapsePaste(cleaned)) {
       e.preventDefault()
-      const block: PasteBlock = { id: makePasteId(), seq: nextSeq(pasteBlocks), lines: countLines(cleaned), content: cleaned }
+      const block: PasteBlock = { id: makePasteId(), seq: nextSeq(pasteBlocks), lines: countLines(cleaned), content }
       const token = formatToken(block)
       // Surround the token with newlines so the chip lives on its own line —
       // long-form pasted content rarely flows with typed text around it.
@@ -395,13 +412,15 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       return
     }
 
-    // Small paste. Only intercept when trailing blanks were actually stripped
-    // AND something remains — an all-blank clipboard (cleaned === '') is left to
-    // the browser so the paste is never a silent no-op.
-    if (cleaned !== pasted && cleaned !== '') {
+    // Inline paste. Only intercept when it inserts something other than the
+    // clipboard text (stripped trailing blanks, or a fence) AND something
+    // remains — an all-blank clipboard (insert === '') is left to the browser
+    // so the paste is never a silent no-op. A fence goes on lines of its own.
+    const insert = fenced ? onOwnLines(fenced, before, after) : cleaned
+    if (insert !== pasted && insert !== '') {
       e.preventDefault()
-      lastPasteRef.current = { text: pasted, inserted: cleaned, at: now }
-      const next = before + cleaned + after
+      lastPasteRef.current = { text: pasted, inserted: insert, at: now }
+      const next = before + insert + after
       // When the selection was expanded over a staged mention (`span`), widen
       // the live DOM selection to that whole range BEFORE the native insert, so
       // `execCommand('insertText')` — which replaces only the current DOM
@@ -413,7 +432,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       // execCommand is unavailable (jsdom/tests) or reports failure.
       let inserted = false
       try {
-        inserted = typeof document.execCommand === 'function' && document.execCommand('insertText', false, cleaned)
+        inserted = typeof document.execCommand === 'function' && document.execCommand('insertText', false, insert)
       } catch { inserted = false }
       // That boolean is not evidence on its own. iOS Safari's native paste
       // callout reports success on a <textarea> and can leave the field
@@ -430,23 +449,24 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       if (nativeOk) return // the native insert placed the caret itself
       requestAnimationFrame(() => {
         if (ta && document.activeElement === ta) {
-          const pos = before.length + cleaned.length
+          const pos = before.length + insert.length
           ta.setSelectionRange(pos, pos)
         }
       })
     }
-  }, [onUploadFiles, onPasteBlocksChange, pasteBlocks, value, onChange, showFullPastes, valueFromUserRef, mentionEditRange])
+  }, [onUploadFiles, onPasteBlocksChange, pasteBlocks, value, onChange, showFullPastes, fencePastedCode, valueFromUserRef, mentionEditRange])
 
   /** Replace a collapsed-paste token with its full content in the textarea and
    *  drop the backing block. The caret lands just past the inserted content. */
   const expandTokenRange = useCallback((range: { start: number; end: number; block: PasteBlock }) => {
-    const expanded = value.slice(0, range.start) + range.block.content + value.slice(range.end)
+    const text = blockExpansion(value, range.start, range.end, range.block)
+    const expanded = value.slice(0, range.start) + text + value.slice(range.end)
     onChange(expanded)
     onPasteBlocksChange?.(pasteBlocks.filter(b => b.id !== range.block.id))
     requestAnimationFrame(() => {
       const ta = inputRef.current
       if (ta) {
-        const pos = range.start + range.block.content.length
+        const pos = range.start + text.length
         ta.setSelectionRange(pos, pos)
         ta.focus()
       }
@@ -549,15 +569,7 @@ export function usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChan
       const ranges = findTokenRanges(value, pasteBlocks)
       const covered = ranges.filter(r => r.start >= start && r.end <= end)
       if (!covered.length) return null
-      let out = ''
-      let cursor = start
-      for (const r of covered) {
-        out += value.slice(cursor, r.start)
-        out += r.block.content
-        cursor = r.end
-      }
-      out += value.slice(cursor, end)
-      return out
+      return expandAll(value.slice(start, end), covered.map(r => r.block))
     },
     [value, pasteBlocks],
   )

@@ -202,6 +202,7 @@ async def _caller_backend(state: Any, sk: str) -> str:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, sk) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - unknown is treated as the default harness
         logger.debug("request_server: backend unreadable for %s", sk, exc_info=True)
@@ -417,7 +418,18 @@ async def api_cards_agent_request_server(request: web.Request) -> web.Response:
         )
     except CatalogAdditionError as exc:
         _audit(sk, OP_REQUEST_SERVER, "denied", exc.code)
-        return _deny(400, exc.code, exc.message)
+        message = exc.message
+        if (
+            exc.code == "crew_server"
+            and mount_only
+            and body.get("server") in MANAGED_MOUNT_ONLY_SETS
+        ):
+            # The owner's Settings switch mounts these two on the default agent.
+            message += (
+                ", or ask the user to turn it on for this agent under "
+                "Settings > Developer > Agent MCP servers"
+            )
+        return _deny(400, exc.code, message)
     if ":" in name and not await asyncio.to_thread(_users_own_server, name):
         _audit(sk, OP_REQUEST_SERVER, "denied", "app_server")
         return _deny(
@@ -646,8 +658,8 @@ async def api_template_mcp_addition_add(request: web.Request) -> web.Response:
                 # The same answer ``add_addition`` gives a non-string name on the
                 # unmasked path; the config lookup below needs a string.
                 return _deny(400, "addition_refused", "server_invalid")
-            # The card showed its env and header values masked; the values
-            # recorded are this gateway's own, read now, never the body's.
+            # The card showed the entry masked; the values recorded are
+            # this gateway's own, read now, never the body's.
             entry = await asyncio.to_thread(gateway_entry_behind, body["server"], entry)
             if entry is None:
                 return _deny(

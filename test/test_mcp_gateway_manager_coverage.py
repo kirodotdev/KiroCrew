@@ -268,7 +268,7 @@ async def _spawn_argv(monkeypatch, tmp_path, *, watch=(), **spec):
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     m = _manager(tmp_path, **spec)
     monkeypatch.setattr(m, "_gatewayd_log_path", lambda: tmp_path / "logs" / "mcp-gatewayd.stdout")
-    monkeypatch.setattr(m, "_host_available_mb", lambda: 2048.0)
+    monkeypatch.setattr(m, "_host_memory_mb", lambda: 2048.0)
     monkeypatch.setattr(m, "_credential_watch_paths", lambda: list(watch))
     await m._spawn_once()
     return launched[0], m
@@ -296,7 +296,37 @@ async def test_optional_daemon_flags_appear_only_when_configured(
     assert _flag_values(argv, "--prewarm-count") == ([str(prewarm)] if prewarm else [])
     assert _flag_values(argv, "--keep-alive-server") == list(keep)
     assert _flag_values(argv, "--credential-watch-path") == [str(p) for p in watch]
-    assert _flag_values(argv, "--host-available-mb") == ["2048.0"]
+    assert _flag_values(argv, "--host-memory-mb") == ["2048.0"]
+
+
+@pytest.mark.asyncio
+async def test_the_daemon_env_carries_agent_env_without_credential_names(monkeypatch, tmp_path):
+    """Shared backends inherit the daemon's env, so ``agent.env`` must be in it,
+    as it is in a per-chat server's env; a credential name is still scrubbed."""
+    from kiro_crew.mcp_gateway import rewriter_env
+
+    envs = []
+
+    async def launch(*_argv, **kwargs):
+        envs.append(kwargs["env"])
+        return SimpleNamespace(returncode=None)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    monkeypatch.setattr(
+        rewriter_env,
+        "_configured_agent_env",
+        lambda: {"PROJECT_MODE": "from-agent-env", "AWS_PROFILE": "work", "GNUPGHOME": "/x"},
+    )
+    monkeypatch.setenv("PROJECT_MODE", "inherited")
+    m = _manager(tmp_path)
+    monkeypatch.setattr(m, "_gatewayd_log_path", lambda: tmp_path / "logs" / "mcp-gatewayd.stdout")
+    monkeypatch.setattr(m, "_host_memory_mb", lambda: 2048.0)
+    monkeypatch.setattr(m, "_credential_watch_paths", lambda: [])
+    await m._spawn_once()
+
+    assert envs[0]["PROJECT_MODE"] == "from-agent-env"
+    assert envs[0]["AWS_PROFILE"] == "work"
+    assert "GNUPGHOME" not in envs[0]
 
 
 @pytest.mark.asyncio
@@ -324,20 +354,54 @@ async def test_a_log_that_cannot_be_locked_down_is_warned_about_and_the_spawn_go
     assert "acl refused" in caplog.text
 
 
+_MIB = 1024 * 1024
+
+
 @pytest.mark.parametrize(
-    ("sample", "expected"), [(2.0, 2048.0), (-1.0, -1.0), (None, -1.0), (OSError("no /proc"), -1.0)]
+    ("linux", "total_mib", "cgroup", "expected"),
+    [
+        # A 16 GB host with no container limit: the whole host, not what is free.
+        (False, 16384, None, 16384.0),
+        (True, 16384, (None, -1.0), 16384.0),
+        # A container limit below the host's RAM binds.
+        (True, 65536, (4096 * _MIB, 1.0), 4096.0),
+        # A limit above the host's RAM does not raise it.
+        (True, 16384, (65536 * _MIB, 1.0), 16384.0),
+        # Nothing readable: -1.0, so the daemon uses its floors.
+        (False, 0, None, -1.0),
+        (True, 0, (None, -1.0), -1.0),
+        # Total unknown, but a limit is set: the limit alone.
+        (True, 0, (2048 * _MIB, 0.5), 2048.0),
+        # A failing read never raises and leaves the floors, never the whole
+        # machine: a cgroup that cannot be read may be a limit that binds.
+        (False, OSError("no sysconf"), None, -1.0),
+        (True, 16384, OSError("no /proc"), -1.0),
+    ],
 )
-def test_host_memory_is_reported_in_mib_and_anything_unusable_is_minus_one(
-    monkeypatch, sample, expected
+def test_host_memory_is_total_ram_clamped_to_a_container_limit(
+    monkeypatch, linux, total_mib, cgroup, expected
 ):
-    def probe():
-        if isinstance(sample, Exception):
-            raise sample
-        return SimpleNamespace(available_gb=sample)
+    def host_total_mib():
+        if isinstance(total_mib, Exception):
+            raise total_mib
+        return total_mib
 
-    monkeypatch.setattr("kiro_crew.resource_status.probe", probe)
+    def container_cgroup_reading(**_options):
+        if isinstance(cgroup, Exception):
+            raise cgroup
+        assert cgroup is not None, "the cgroup walk is Linux-only"
+        return cgroup
 
-    assert mgr.GatewayManager._host_available_mb() == expected
+    monkeypatch.setattr(mgr.platform_compat, "IS_LINUX", linux)
+    monkeypatch.setattr(mgr.platform_compat, "host_total_mib", host_total_mib)
+    monkeypatch.setattr("kiro_crew.subagent._container_cgroup_reading", container_cgroup_reading)
+    # Free memory is no input any more: a probe that would answer must not be read.
+    monkeypatch.setattr(
+        "kiro_crew.resource_status.probe",
+        Mock(side_effect=AssertionError("free memory must not size the host budget")),
+    )
+
+    assert mgr.GatewayManager._host_memory_mb() == expected
 
 
 # ── _request_stand_down(): what the frame claims, and what a spent budget decides ──

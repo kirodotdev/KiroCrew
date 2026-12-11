@@ -357,7 +357,7 @@ function CredentialsBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; se
   const rem = useRemember(ask.origin, hasUser ? 'username' : null)
   const [userEmpty, setUserEmpty] = useState(true)
   const vault = useVaultPart(ask)
-  const [save, setSave] = useState(false)
+  const [save, setSave] = useState(true)
   // A vault match offers its rows; typing another account opens behind "Other account".
   const matched = !!vault && vault.items.length > 0
   const [other, setOther] = useState(false)
@@ -369,7 +369,8 @@ function CredentialsBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; se
     const username = hasUser ? take(userRef).trim() : ''
     const password = take(passRef)
     setUserEmpty(true)
-    const ok = await send('fill', { ...(username ? { username } : {}), password }, save ? { save: true } : undefined)
+    // The box is shown only with a vault part; without one the gateway refuses `save`.
+    const ok = await send('fill', { ...(username ? { username } : {}), password }, vault && save ? { save: true } : undefined)
     // With the vault part the Remember box is not shown, so nothing here is
     // kept or forgotten: a username remembered earlier stays as it was.
     if (ok && !vault) rem.commit(username)
@@ -422,7 +423,7 @@ function SignInBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; send: S
   const site = ask.top_origin ? i18nT('pages.chat.quickAsk.origin_inside', { origin: ask.origin, top: ask.top_origin }) : ask.origin
   const userLabel = mode === 'required' ? i18nT('pages.chat.quickAsk.label_email_or_phone') : i18nT('pages.chat.quickAsk.label_email_or_phone_optional')
   const vault = useVaultPart(ask)
-  const [save, setSave] = useState(false)
+  const [save, setSave] = useState(true)
   const matched = !!vault && vault.items.length > 0
   const [other, setOther] = useState(false)
   const typing = !matched || other
@@ -433,7 +434,7 @@ function SignInBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; send: S
     if (!passRef.current?.value) { passRef.current?.focus(); return }
     const username = mode === 'none' ? '' : take(userRef).trim()
     const password = take(passRef)
-    void send('fill', { ...(username ? { username } : {}), password }, save ? { save: true } : undefined)
+    void send('fill', { ...(username ? { username } : {}), password }, vault && save ? { save: true } : undefined)
   }
   return (
     <form onSubmit={submit} className="flex flex-col gap-2" noValidate aria-busy={busy} data-testid="quick-ask-sign-in">
@@ -464,8 +465,8 @@ function SignInBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; send: S
         </Field>
       )}
       {vault && typing && <SaveToVaultBox on={save} setOn={setSave} />}
-      {/* "Never saved" stays true only while the save box is not ticked. */}
-      <SecretHint extra={save ? undefined : i18nT('pages.chat.quickAsk.sign_in_not_saved', { host: originHost(ask.origin) })} />
+      {/* "Never saved" stays true unless the save box is shown and ticked. */}
+      <SecretHint extra={vault && save ? undefined : i18nT('pages.chat.quickAsk.sign_in_not_saved', { host: originHost(ask.origin) })} />
       <Actions primary={!typing ? undefined : busy ? i18nT('pages.chat.quickAsk.signing_in') : i18nT('pages.chat.quickAsk.sign_in')} busy={busy} onDecline={() => { void send('decline') }} />
       <p className="mt-1 text-center text-[12px] text-muted">
         {i18nT('pages.chat.quickAsk.take_over_instead_hint')}{' '}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -93,6 +94,21 @@ def test_get_pending_returns_body_and_scripts(loader):
     assert not (os.stat(sf).st_mode & 0o111)
 
 
+def test_an_unreadable_candidate_file_warns_once_without_its_path(loader, caplog):
+    """An undecodable SKILL.md still reads as no candidate, now with one WARNING per process."""
+    _stage(loader, "undecodable")
+    _stage(loader, "readable")
+    (loader._pending_root() / "undecodable" / "SKILL.md").write_bytes(b"\xff\xfe not utf-8")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+        assert loader.get_pending_skill("undecodable") is None
+        assert loader.get_pending_skill("undecodable") is None
+        assert loader.get_pending_skill("readable") is not None
+    assert [r.getMessage() for r in caplog.records if "unreadable;" in r.getMessage()] == [
+        "pending skill unreadable; step=skill_md error=UnicodeDecodeError"
+    ]
+    assert str(loader._pending_root()) not in caplog.text
+
+
 def test_approve_promotes_and_marks_scripts_executable(loader):
     _stage(loader, "promote-me", scripts=[{"filename": "run.py", "content": "print(1)\n"}])
     name = loader.approve_pending_skill_checked("promote-me")
@@ -154,6 +170,38 @@ def test_prune_ignores_llm_created_at(loader):
     meta.write_text(_json.dumps(d), encoding="utf-8")
     assert loader.prune_pending(ttl_days=30) == 0
     assert [p["slug"] for p in loader.list_pending_skills()] == ["freshly-written"]
+
+
+def test_prune_skips_a_candidate_it_cannot_remove(loader, monkeypatch, caplog):
+    """An expired candidate whose removal raises stays queued with a warning naming it,
+    and the expired candidates sorted after it are still pruned."""
+    from kiro_crew.skill_runtime import auto_skills
+
+    old = 1_000_000_000.0
+    for slug in ("aaa-first", "zzz-second"):
+        _stage(loader, slug)
+        os.utime(loader._pending_root() / slug, (old, old))
+    assert [p["slug"] for p in loader.list_pending_skills()] == ["aaa-first", "zzz-second"]
+    real_rmtree = auto_skills.shutil.rmtree
+
+    def _rmtree(path, *args, **kwargs):
+        # A tree the process may not delete: owned by another user, or a locked Windows file.
+        if Path(path).name == "aaa-first":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(auto_skills.shutil, "rmtree", _rmtree)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+        try:
+            pruned = loader.prune_pending(30, now=old + 31 * 86400)
+        except OSError as exc:  # kept, so the list check below shows what was left
+            pruned = exc
+    assert [p["slug"] for p in loader.list_pending_skills()] == ["aaa-first"]
+    assert pruned == 1
+    assert [r.getMessage() for r in caplog.records if "Could not prune" in r.getMessage()] == [
+        "Could not prune expired pending skill aaa-first: PermissionError"
+    ]
+    assert str(loader._pending_root()) not in caplog.text
 
 
 def test_noncanonical_pending_dir_name_is_hidden(loader):
@@ -252,22 +300,25 @@ def test_redaction_breaking_script_aborts_promotion(loader, monkeypatch):
 
 
 def test_failed_move_restores_meta(loader, monkeypatch):
-    """If the promotion move fails after .meta.json was removed, the metadata is
-    restored so the candidate isn't stranded in pending without it."""
-    import kiro_crew.skills as S
-
+    """A refused promotion rename leaves the candidate whole in pending, with its
+    .meta.json restored, and nothing live: no copy is made in its place."""
     _stage(loader, "movefail")
-    meta = loader._pending_root() / "movefail" / ".meta.json"
+    candidate = loader._pending_root() / "movefail"
+    meta = candidate / ".meta.json"
     orig_bytes = meta.read_bytes()
+    rename = os.rename
 
-    def _boom(*a, **k):
-        raise OSError("dest unwritable")
+    def held(src, dst, *a, **k):
+        if Path(src) == candidate:
+            raise PermissionError(13, "a file in the candidate is held open", str(src))
+        return rename(src, dst, *a, **k)
 
-    monkeypatch.setattr(S.shutil, "move", _boom)
+    monkeypatch.setattr(os, "rename", held)
     with pytest.raises(PendingApprovalRefused) as refused:
         loader.approve_pending_skill_checked("movefail")
     assert refused.value.reason == "promotion_failed"
     assert meta.exists() and meta.read_bytes() == orig_bytes
+    assert (candidate / "SKILL.md").exists()
     assert not (loader._dir / "auto" / "movefail").exists()
 
 

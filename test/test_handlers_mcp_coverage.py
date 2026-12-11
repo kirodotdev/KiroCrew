@@ -19,6 +19,7 @@ MCP server process, no capability-manager subprocess.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -685,6 +686,35 @@ class TestRemove:
         assert sandbox.synced == [("ghost", False, True)]
 
     @pytest.mark.asyncio
+    async def test_a_ghost_only_the_agent_spec_holds_is_removed(
+        self,
+        sandbox: SimpleNamespace,
+        no_capability_manager: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A server that left its source file while ``kirocrew.json`` kept it is
+        dropped from the spec and reported removed. Red before: removed:false."""
+        from kiro_crew.dashboard.handlers import agents, mcp_agent_sync
+
+        spec = tmp_path / "kirocrew.json"
+        ghost = {"mcpServers": {"ghost": {"command": "x"}, "keep": {"command": "y"}}}
+        spec.write_text(json.dumps({**ghost, "tools": ["@ghost", "@keep"]}), encoding="utf-8")
+        monkeypatch.setattr(agents, "_installed_agent_config", lambda: spec)
+        # The sandbox records the sync; this test needs the real one.
+        unlocked = mcp_agent_sync._sync_mcp_to_agent_unlocked
+        monkeypatch.setattr(
+            mcp_mod, "_sync_mcp_to_agent", lambda n, e, remove=False: unlocked(n, e, remove=remove)
+        )
+        _write_global(sandbox, {})
+        resp = await mcp_mod.api_mcp_remove(_request({"name": "ghost"}))
+        assert resp.status == 200
+        assert _payload(resp) == {"ok": True, "name": "ghost", "removed": True}
+        after = json.loads(spec.read_text(encoding="utf-8"))
+        assert list(after["mcpServers"]) == ["keep"]
+        assert after["tools"] == ["@keep"]
+
+    @pytest.mark.asyncio
     async def test_removes_add_custom_store_entry(
         self, sandbox: SimpleNamespace, no_capability_manager: MagicMock
     ) -> None:
@@ -815,6 +845,32 @@ class TestRemove:
         resp = await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
         assert resp.status == 200
         assert _payload(resp)["removed"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("held", [True, False], ids=["present", "absent"])
+    async def test_a_name_with_a_newline_logs_as_one_line(
+        self,
+        sandbox: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        held: bool,
+    ) -> None:
+        """The body's ``name`` is only stripped, so an inner newline reaches the
+        log; each record must stay one line so it cannot forge a second entry."""
+        from kiro_crew.dashboard.handlers import _shared
+
+        mgr = MagicMock()
+        mgr.available.return_value = True
+        mgr.uninstall_mcp = AsyncMock(side_effect=RuntimeError("aim exploded"))
+        monkeypatch.setattr(_shared, "_capability_manager", lambda: mgr)
+        name = "srv\nWARNING forged"
+        _write_global(sandbox, {name: {"command": "x"}} if held else {})
+        with caplog.at_level(logging.INFO, logger=mcp_mod.logger.name):
+            resp = await mcp_mod.api_mcp_remove(_request({"name": name}))
+        assert resp.status == 200
+        lines = [r.getMessage() for r in caplog.records if "srv" in r.getMessage()]
+        assert len(lines) >= 3
+        assert all("\n" not in line for line in lines), lines
 
 
 # ── PUT/DELETE /api/mcp/servers/{name} ──────────────────────────────────
@@ -967,6 +1023,21 @@ class TestServerDetail:
             "env": {"K": "v"},
         }
         assert sandbox.synced == [("srv", True, False)]
+
+    @pytest.mark.asyncio
+    async def test_put_logs_a_multi_line_command_as_one_line(
+        self, sandbox: SimpleNamespace, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """``command`` is the caller's text, kept as sent; its log line is one line."""
+        with caplog.at_level(logging.INFO, logger=mcp_mod.logger.name):
+            resp = await mcp_mod.api_mcp_server_detail(
+                _request(
+                    {"command": "node\nWARNING forged"}, match_info={"name": "srv"}, method="PUT"
+                )
+            )
+        assert resp.status == 200
+        [line] = [r.getMessage() for r in caplog.records if "register via REST" in r.getMessage()]
+        assert "\n" not in line, line
 
     @pytest.mark.asyncio
     async def test_put_expands_a_declared_env_path(

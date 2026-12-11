@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import diagnose_probes as dp
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 #: A credential-shaped value the redactor recognises; it must never reach a finding.
 SECRET = "xoxb-1234567890" + "-0987654321-AbCdEfGh"
@@ -107,15 +108,45 @@ def test_a_healthy_install_reports_no_problem_or_warning(world):
     assert all("fix" not in f for f in findings)
 
 
-def test_probe_ids_are_the_twelve_reported_symptoms():
+def test_probe_ids_are_unique_and_name_their_probes():
     ids = [pid for pid, _ in dp.PROBES]
-    assert len(ids) == len(set(ids)) == 12
+    assert ids and len(ids) == len(set(ids))
+    assert "config_unreadable" in ids
     assert {fn.__name__ for _, fn in dp.PROBES} == {f"probe_{pid}" for pid in ids}
 
 
 # --------------------------------------------------------------------------- #
 # One scenario per probe
 # --------------------------------------------------------------------------- #
+
+
+def test_config_file_that_is_not_a_json_object_is_a_problem(world):
+    world["cfg"]._base_unreadable = True
+    world["cfg"]._overlay_unreadable = True
+    f = _run(world)["config_unreadable"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"] == {"files": ["config.json", "config.local.json"]}
+    assert "not in effect" in f["summary"]
+    # One flag covers a file that cannot be opened, is not UTF-8 or is not a JSON
+    # object, so the steps name each cause rather than only a JSON repair.
+    steps = f["fix"]["steps"]
+    assert "can read" in steps[0]
+    assert "UTF-8" in steps[1]
+    assert "Repair the JSON" in steps[2]
+
+
+def test_an_unreadable_overlay_alone_names_only_that_file(world):
+    world["cfg"]._overlay_unreadable = True
+    f = _run(world)["config_unreadable"]
+    assert f["evidence"] == {"files": ["config.local.json"]}
+    assert "defaults" not in f["summary"]
+
+
+def test_a_repaired_file_is_not_reported_from_the_process_wide_marker(world):
+    # A file that failed earlier in the process keeps its marker in
+    # ``degraded_sections``; this load read it, so it is not unreadable now.
+    world["cfg"]._degraded_sections = frozenset({"*", "*config.json", "dashboard"})
+    assert _run(world)["config_unreadable"]["status"] == dp.OK
 
 
 def test_hidden_model_named_in_the_question_is_a_problem(world):
@@ -211,7 +242,8 @@ def test_config_naming_a_deprecated_agent_spec(world):
 
 
 def _write_crons(home: Path, jobs: list[dict[str, Any]]) -> None:
-    (home / "crons.json").write_text(json.dumps({"jobs": jobs}))
+    (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (home / _CRONS_FILE).write_text(json.dumps({"jobs": jobs}))
 
 
 def test_cron_whose_last_run_errored(world):
@@ -307,7 +339,8 @@ def test_cron_failing_on_its_timezone_gets_a_schedule_card(world):
 
 
 def test_unloadable_cron_store_is_a_problem(world):
-    (world["home"] / "crons.json").write_text("{not json")
+    (world["home"] / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (world["home"] / _CRONS_FILE).write_text("{not json")
     assert _run(world)["cron_failing"]["status"] == dp.PROBLEM
 
 
@@ -327,6 +360,36 @@ def test_agent_spec_mcp_command_that_no_longer_exists(world, tmp_path):
         }
     ]
     assert "Reinstall" in f["fix"]["steps"][0]
+
+
+def test_a_stale_side_chat_spec_is_kiro_crews_not_another_tools(world, tmp_path):
+    from kiro_crew.dashboard.side_readonly_spec import OWNER_MARKER
+
+    gone = str(tmp_path / "previous-install" / "bin" / "kirocrew")
+    spec = {
+        "name": "kirocrew--readonly",
+        "description": f"{OWNER_MARKER} of 'kirocrew'; generated on every side turn, do not edit.",
+        "mcpServers": {"kirocrew-core": {"command": gone}},
+    }
+    (world["agents"] / "kirocrew--readonly.json").write_text(json.dumps(spec))
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["dead"] == [
+        {
+            "spec": "kirocrew--readonly.json",
+            "managed": False,
+            "derived": True,
+            "server": "kirocrew-core",
+            "where": "command",
+            "path": gone,
+        }
+    ]
+    assert f["fix"]["steps"] == [
+        "Run `kirocrew doctor`; it removes a stale read-only side chat spec, "
+        "and the next side chat turn writes it again."
+    ]
+    # A probe only reports: the file is still there for doctor or the sweep.
+    assert (world["agents"] / "kirocrew--readonly.json").exists()
 
 
 def test_a_server_the_default_agent_left_out_for_a_missing_program_is_named(world):

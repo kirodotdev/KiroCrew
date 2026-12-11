@@ -1,20 +1,24 @@
 /**
- * Dev Fleet API client — thin fetch wrapper for the app's two server namespaces.
+ * Dev Fleet API client — thin fetch wrapper for the routes the page calls.
  *
  * Most routes are served by the SPAWNED backend, reverse-proxied at
- * `/apps/dev-fleet/api/...`. Four are served by the gateway process itself under
- * `/api/apps/dev-fleet/...`. `make-live` and `restart-gateway` touch the
- * live-target pointer (or its cutover latch), which is masked from the
- * sandboxed backend and everything it spawns. `pod-token` mints a pod's
- * dashboard token, which the pod refuses to issue to the sandboxed backend.
- * `create-release-worktree` checks out the newest stable tag, which must run at a
- * strict tier with credentials bind-masked — only a gateway-driven spawn gets that.
- * `postGateway` targets that namespace.
+ * `/apps/dev-fleet/api/...`. Two are served by the gateway process itself under
+ * `/api/apps/dev-fleet/...`: `pod-token` mints a pod's dashboard token, which the
+ * pod refuses to issue to the sandboxed backend, and `create-release-worktree`
+ * checks out the newest stable tag, which must run at a strict tier with
+ * credentials bind-masked — only a gateway-driven spawn gets that. `postGateway`
+ * targets that namespace.
+ *
+ * Make live and Restart are the gateway's own routes, which name no app:
+ * `CUTOVER_PATH` (the live-target cutover, owner only) and `RESTART_PATH` (the
+ * dashboard's restart). `postHost` sends them with the page's session; the
+ * manifest declares each by its exact `permissions.api` entry.
  *
  * Failures are raised as the dashboard's own `ApiError` (from `api/client`),
  * which already carries the status and the raw body: this module only needs the
  * error SHAPE, not that client's request pipeline.
  */
+import { apiErrorCode } from '../../api/apiError'
 import { toApiError } from '../../api/client'
 
 const BASE = '/apps/dev-fleet/api'
@@ -63,4 +67,46 @@ export function postGateway<T = any>(path: string, body: unknown): Promise<T> {
     },
     GATEWAY_BASE,
   )
+}
+
+/** The gateway's live-target cutover: Make live, its staged cancel and its undo. */
+export const CUTOVER_PATH = '/api/gateway/live-target/cutover'
+/** The dashboard's own restart, the one Settings → About uses. */
+export const RESTART_PATH = '/api/restart'
+
+/** POST to one of the gateway's own routes (`CUTOVER_PATH`, `RESTART_PATH`). */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function postHost<T = any>(path: typeof CUTOVER_PATH | typeof RESTART_PATH, body: unknown): Promise<T> {
+  return request<T>(
+    '',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    path,
+  )
+}
+
+/**
+ * The live gateway's start identity now: `POST /api/restart` names none, so the page
+ * waits for a different one. Null when the backend reports none or cannot be read.
+ */
+export async function gatewayStartId(): Promise<string | null> {
+  try {
+    const j = await get<{ start_id?: unknown }>('/health')
+    const id = j?.start_id
+    return typeof id === 'string' || typeof id === 'number' ? String(id) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether a refused restart was the gateway waiting out a worktree removal: it
+ * answers `POST /api/restart` with 409 `removal_in_progress` while one runs, since
+ * the restart would cut its `git worktree remove` mid-way.
+ */
+export function restartHeldByRemoval(e: unknown): boolean {
+  return apiErrorCode(e) === 'removal_in_progress'
 }

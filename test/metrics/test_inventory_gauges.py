@@ -23,9 +23,7 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from kiro_crew.metrics import inventory_gauges as ig
 from kiro_crew.metrics.schema import validate_name
 
-# ---------------------------------------------------------------------------
 # helpers
-# ---------------------------------------------------------------------------
 
 
 def _collect(register=ig.register_inventory_gauges):
@@ -92,9 +90,7 @@ def _nudge_service(tmp_path, active_flags):
     return service
 
 
-# ---------------------------------------------------------------------------
 # raw readers — crons
-# ---------------------------------------------------------------------------
 
 
 def test_active_crons_counts_only_unpaused_jobs(tmp_path, monkeypatch):
@@ -164,9 +160,7 @@ def test_unparseable_crons_publishes_the_failure_series_and_no_count(tmp_path, m
         ig.reset_for_testing()
 
 
-# ---------------------------------------------------------------------------
 # raw readers — monitor loops
-# ---------------------------------------------------------------------------
 
 
 def test_monitor_loops_counts_armed_loops_only(tmp_path):
@@ -193,9 +187,7 @@ def test_monitor_loop_probe_reads_the_real_registry_shape(tmp_path):
     assert isinstance(loop.active, bool), "NudgeLoop.active is no longer a bool flag"
 
 
-# ---------------------------------------------------------------------------
 # raw readers — skills
-# ---------------------------------------------------------------------------
 
 
 def test_installed_skills_counts_the_loader_listing(tmp_path):
@@ -294,9 +286,7 @@ def test_ttl_cached_never_propagates_a_probe_exception():
         ig.reset_for_testing()
 
 
-# ---------------------------------------------------------------------------
 # raw readers — memory / config toggles
-# ---------------------------------------------------------------------------
 
 
 def test_memory_migrated_reports_the_config_bit():
@@ -378,9 +368,7 @@ def test_config_toggles_omits_an_unresolvable_key():
             assert "ghost" not in ig.read_config_toggles()
 
 
-# ---------------------------------------------------------------------------
 # raw readers — knowledge / lessons
-# ---------------------------------------------------------------------------
 
 
 def _make_knowledge_db(root, source_count):
@@ -528,9 +516,7 @@ def test_lessons_absent_file_is_a_genuine_zero(tmp_path):
         ig.reset_for_testing()
 
 
-# ---------------------------------------------------------------------------
 # raw readers — MCP classes
-# ---------------------------------------------------------------------------
 
 
 def test_mcp_classes_split_managed_from_user_added():
@@ -564,9 +550,7 @@ def test_mcp_first_party_set_is_the_installer_constant_not_a_local_copy():
         assert name not in inspect.getsource(ig), f"{name!r} is restated in this module"
 
 
-# ---------------------------------------------------------------------------
 # raw readers — registered webhooks
-# ---------------------------------------------------------------------------
 
 
 def _hooks_home(monkeypatch, tmp_path):
@@ -661,7 +645,11 @@ def test_registered_webhooks_corrupt_file_warns_once_across_export_intervals(
         with caplog.at_level(logging.DEBUG):
             for _ in range(3):
                 assert ig.read_registered_webhooks() is None
-        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == ig.logger.name and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1, warnings
         assert repr(ig.PROBE_WEBHOOKS) in warnings[0]
         assert ig.read_probe_failures() == {ig.PROBE_WEBHOOKS: 3}
@@ -731,9 +719,7 @@ def test_no_hook_identifier_or_summary_is_restated_in_this_module():
     assert "context_summary" not in source
 
 
-# ---------------------------------------------------------------------------
 # raw readers -- members (crewmates the person created)
-# ---------------------------------------------------------------------------
 
 
 def _roster_config(agents):
@@ -853,9 +839,7 @@ def test_members_publishes_a_bare_count_with_no_name_attribute():
         ig.reset_for_testing()
 
 
-# ---------------------------------------------------------------------------
 # OTEL registration + collection
-# ---------------------------------------------------------------------------
 
 
 def test_all_names_pass_core_namespace_validation():
@@ -1038,10 +1022,24 @@ def test_first_probe_failure_warns_then_falls_back_to_debug(caplog):
     try:
         with caplog.at_level(logging.WARNING, logger=ig.logger.name):
             ig._note_probe_failure(ig.PROBE_SKILLS)
-            assert sum(1 for r in caplog.records if r.levelno == logging.WARNING) == 1
+            assert (
+                sum(
+                    1
+                    for r in caplog.records
+                    if r.name == ig.logger.name and r.levelno == logging.WARNING
+                )
+                == 1
+            )
             ig._note_probe_failure(ig.PROBE_SKILLS)
             ig._note_probe_failure(ig.PROBE_SKILLS)
-            assert sum(1 for r in caplog.records if r.levelno == logging.WARNING) == 1
+            assert (
+                sum(
+                    1
+                    for r in caplog.records
+                    if r.name == ig.logger.name and r.levelno == logging.WARNING
+                )
+                == 1
+            )
         assert ig.read_probe_failures()[ig.PROBE_SKILLS] == 3
     finally:
         ig.reset_for_testing()
@@ -1115,9 +1113,7 @@ def test_registration_failure_is_swallowed(caplog):
     assert logged == ["inventory gauge registration failed: no instruments for you"]
 
 
-# ---------------------------------------------------------------------------
 # gateway call site
-# ---------------------------------------------------------------------------
 
 
 def test_reporter_claim_is_unconditional():
@@ -1169,9 +1165,7 @@ def test_reporter_claim_is_unconditional():
     )
 
 
-# ---------------------------------------------------------------------------
 # provider wiring
-# ---------------------------------------------------------------------------
 
 
 def _enable_telemetry(monkeypatch):

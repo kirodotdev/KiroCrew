@@ -49,6 +49,7 @@ vi.mock('../composerActions/useComposerActionItems', () => ({ useComposerActionI
 vi.mock('./chat/McpLoadingBar', () => ({ default: () => null }))
 vi.mock('./chat/SubagentProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/TaskProgressBar', () => ({ default: () => null }))
+vi.mock('./chat/TurnClock', () => ({ default: () => null }))
 vi.mock('./chat/WorkflowProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/KnowledgePicker', () => ({ KnowledgePicker: (p: Captured) => { seen.knowledge = p; return null } }))
 vi.mock('../app-sdk/ChatScrollChrome', async (orig) => ({ ...(await orig<typeof import('../app-sdk/ChatScrollChrome')>()), JumpToBottomButton: () => null }))
@@ -60,9 +61,19 @@ vi.mock('../components/sessionEnvironmentHooks', async (orig) => ({
 }))
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+
+const postOptionNote = vi.hoisted(() => vi.fn())
+vi.mock('../api/client', async (orig) => {
+  const real = await orig<typeof import('../api/client')>()
+  return { ...real, api: { ...real.api, postOptionNote } }
+})
+
 import ComposerDockView from './chat/page/ComposerDockView'
 import { dismissFollowupItem } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
+import { OVERLAY_Z_MAX } from '../lib/themeDecorLayer'
+import { pressMouse } from '../test/mousePress'
 
 type DockProps = Parameters<typeof ComposerDockView>[0]
 
@@ -91,6 +102,22 @@ describe('ComposerDockView', () => {
     runsHere.value = here
     render(<ComposerDockView {...dockProps()} />)
     expect(seen.chatInput!.terminalCommands).toBe(target)
+  })
+
+  // The phone mute toggle portals into this slot (#43431). Theme overlays paint
+  // in the shell's decor slot at OVERLAY_Z_MAX, and one with pointer events
+  // would swallow taps on a toggle beneath it, so the slot must outrank it, and
+  // nothing between the slot and the dock root may trap it in a lower context.
+  it('lifts the theme mute slot above every theme overlay (OVERLAY_Z_MAX)', () => {
+    render(<ComposerDockView {...dockProps()} />)
+    const slot = screen.getByTestId('theme-mute-slot')
+    expect(Number(slot.style.zIndex)).toBeGreaterThan(OVERLAY_Z_MAX)
+    const root = screen.getByTestId('composer-dock-root')
+    for (let el = slot.parentElement; el; el = el.parentElement) {
+      expect(el.style.zIndex).toBe('')
+      expect(el.className).not.toMatch(/(^|\s)(z-|transform|filter|isolate|backdrop-)/)
+      if (el === root) break
+    }
   })
 
   it('dismisses the prefill hint from the composer', () => {
@@ -214,7 +241,7 @@ describe('ComposerDockView', () => {
     expect(options.map(o => o.querySelector('.text-\\[11px\\]')?.textContent ?? null)).toEqual(['chat-9-1785440411', 'chat-8-1785440400', null])
 
     // Mouse and keyboard resume still send the key and the old `title || key`.
-    fireEvent.mouseDown(options[0])
+    pressMouse(options[0])
     expect(handleResumeSession).toHaveBeenLastCalledWith('chat-9-1785440411', 'chat-9-1785440411')
     fireEvent.keyDown(options[1], { key: 'Enter' })
     expect(handleResumeSession).toHaveBeenLastCalledWith('chat-8-1785440400', 'chat-8-1785440400')
@@ -226,5 +253,32 @@ describe('ComposerDockView', () => {
     const quote = { role: 'user' as const, text: 'q', ts: 't1' }
     act(() => { (seen.chatInput!.onJumpToQuote as (q: typeof quote) => void)(quote) })
     expect(onJumpToQuote).toHaveBeenCalledWith(quote)
+  })
+
+  it('hands the composer no close chip, so no reply can offer one', () => {
+    render(<ComposerDockView {...dockProps({ followUpOptions: ['Show the log'], followUpNotes: ['Wait for CI'], followUpSourceKey: 'row-1' })} />)
+    for (const prop of ['followUpAction', 'onFollowUpAction', 'followUpActionNeedsSecondClick']) {
+      expect(seen.chatInput!, prop).not.toHaveProperty(prop)
+    }
+    expect(seen.chatInput!.followUpOptions).toEqual(['Show the log'])
+    expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
+  })
+
+  it("posts a note chip to the active slot's note route, then offers nothing from that row", async () => {
+    postOptionNote.mockReset().mockResolvedValue({ ok: true })
+    render(<ComposerDockView {...dockProps({
+      followUpOptions: ['Show the log'], followUpNotes: ['Wait for CI'], followUpSourceKey: 'row-1',
+    })} />)
+    expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
+    await act(async () => { await (seen.chatInput!.onFollowUpNote as (l: string) => Promise<unknown>)('Wait for CI') })
+    expect(postOptionNote).toHaveBeenCalledWith('slot-a', 'Wait for CI')
+    expect(seen.chatInput!.followUpOptions).toEqual([])
+    expect(seen.chatInput!.followUpNotes).toEqual([])
+  })
+
+  it('offers note chips in an embedded panel', () => {
+    render(<ComposerDockView {...dockProps({ embedded: true, followUpNotes: ['Wait for CI'], followUpSourceKey: 'row-1' })} />)
+    expect(seen.chatInput!.followUpNotes).toEqual(['Wait for CI'])
+    expect(seen.chatInput!.onFollowUpNote).toEqual(expect.any(Function))
   })
 })

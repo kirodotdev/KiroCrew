@@ -83,6 +83,9 @@ interface Props {
   fastMode?: boolean
   /** Why that switch cannot be turned on (the `fast_unavailable` field). */
   fastUnavailable?: string
+  /** The same for the slot's Auto mode switch (the `auto_mode` field): it only
+   *  turns off, and reads off, disabled, until the session restarts. */
+  autoMode?: boolean
   onListKeyDown: (e: React.KeyboardEvent) => void
   /** Deep-link to the Settings row that sets the GLOBAL fallback model — the
    *  tier that applies to agents pinning no model of their own. Optional so
@@ -123,7 +126,7 @@ export default function ModelEffortDropdown({
   defaultEffort = '', effortLevelsOverride, onPinToAgent, agentName = '', pinModelName = '',
   pinModelUnavailable = false, pinnedToAgent = false, modelsLoading = false,
   modelsFailed = false, modelsFailedMessage, onRetryModels, retryingModels = false, kiroCliSignIn,
-  writeEffort, onWriteError, ultracode, fastMode, fastUnavailable,
+  writeEffort, onWriteError, ultracode, fastMode, fastUnavailable, autoMode,
 }: Props) {
   const ime = useImeGuard()
   const [attachList, listEdges, remeasureList] = useScrollEdgesY<HTMLDivElement>()
@@ -221,6 +224,7 @@ export default function ModelEffortDropdown({
             {!hasEffort && effortOffOnAuto && <EffortOffOnAutoNote />}
             {typeof ultracode === 'boolean' && slot && <SessionSwitchToggle key={`ultracode:${slot}`} slot={slot} option="ultracode" enabled={ultracode} />}
             {typeof fastMode === 'boolean' && slot && <SessionSwitchToggle key={`fast:${slot}`} slot={slot} option="fast" enabled={fastMode} unavailable={fastUnavailable} />}
+            {typeof autoMode === 'boolean' && slot && <SessionSwitchToggle key={`auto_mode:${slot}`} slot={slot} option="auto_mode" enabled={autoMode} />}
             {onPinToAgent && agentName && (
               <Btn
                 type="button"

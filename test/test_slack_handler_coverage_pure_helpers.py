@@ -23,9 +23,7 @@ from kiro_crew.slack import handler as h
 from kiro_crew.slack.format import extract_options
 
 
-# ──────────────────────────────────────────────────────────────────────
 # small pure helpers
-# ──────────────────────────────────────────────────────────────────────
 class TestPureHelpers:
     def test_build_phase_emojis_collects_unknown_keys(self):
         result, unknown = h._build_phase_emojis({"queued": "tada", "bogus": "x"})

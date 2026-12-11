@@ -33,7 +33,7 @@ import { useRovingTabs } from './Tablist'
 import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 
-type IssueTab = 'description' | 'comments' | 'linked'
+type IssueTab = 'description' | 'comments' | 'linked' | 'fields'
 
 function age(value: string): string {
   const ms = Date.parse(value)
@@ -238,6 +238,22 @@ function IssueBody({
       ? <div className="px-4 py-4 text-[13px]"><MarkdownRenderer content={source.description} /></div>
       : <EmptyTab>{i18nT('components.issuePanel.no_description_was_provided')}</EmptyTab>
   }
+  if (tab === 'fields') {
+    return (
+      <dl className="px-4 py-4 flex flex-col gap-3 text-[13px]">
+        {(source.customFields ?? []).map(field => (
+          <div key={field.id}>
+            <dt className="text-[11px] font-medium text-muted">
+              {field.name}
+              {/* The id is what `dashboard.jira_auth[].custom_fields` takes, so it is shown to copy. */}
+              <span translate="no" className="ml-1.5 font-mono font-normal opacity-70">{field.id}</span>
+            </dt>
+            <dd className="ml-0 mt-1 text-text"><MarkdownRenderer content={field.value} /></dd>
+          </div>
+        ))}
+      </dl>
+    )
+  }
   if (tab === 'comments') {
     return source.comments.length ? (
       <div className="p-3 flex flex-col gap-3">
@@ -403,6 +419,9 @@ export default function IssuePanel({
   })()
   const refreshFailure = i18nT('components.pullRequestPanel.could_not_refresh_showing_cached')
   const sourceUrl = safeExternalUrl(source?.url || '')
+  // A failed read still knows which issue it was asked for, so the failure
+  // card can open it on the provider's own site.
+  const requestedUrl = safeExternalUrl(selected?.url || '')
   const handleRefresh = () => {
     if (query.isFetching) return
     forceRefreshRef.current = true
@@ -417,18 +436,25 @@ export default function IssuePanel({
       .filter(entry => entry.count > 0)
   }, [source?.reactions])
 
-  // 'linked' appears only when the provider actually reported linked changes —
-  // an empty tab that can never fill is noise, not information.
+  // 'fields' and 'linked' appear only when the provider actually reported
+  // them — an empty tab that can never fill is noise, not information.
   const tabs: Array<{ id: IssueTab; label: string; count?: number }> = source ? [
     { id: 'description', label: i18nT('components.issuePanel.description') },
     { id: 'comments', label: i18nT('components.issuePanel.comments'), count: source.comments.length || source.commentCount },
     ...(source.linkedChanges.length
       ? [{ id: 'linked' as const, label: i18nT('components.issuePanel.linked'), count: source.linkedChanges.length }]
       : []),
+    // Last, so the tabs every issue has keep their places.
+    ...(source.customFields?.length
+      ? [{ id: 'fields' as const, label: i18nT('components.issuePanel.fields'), count: source.customFields.length }]
+      : []),
   ] : []
-  // The selected tab can vanish (a refresh that drops linkedChanges), so the
-  // rendered tab always falls back to one that exists.
-  const effectiveTab: IssueTab = tab === 'linked' && !source?.linkedChanges.length ? 'description' : tab
+  // The selected tab can vanish (a refresh that drops linkedChanges or the
+  // custom fields), so the rendered tab always falls back to one that exists.
+  const effectiveTab: IssueTab =
+    (tab === 'linked' && !source?.linkedChanges.length) || (tab === 'fields' && !source?.customFields?.length)
+      ? 'description'
+      : tab
   // Both rails are one tab stop with arrow keys, like the shared Tablist.
   const issueRoving = useRovingTabs(cappedIssues.map(item => ({ key: item.url })), selected?.url, onSelect)
   const sectionRoving = useRovingTabs(tabs.map(item => ({ key: item.id })), effectiveTab, setTab)
@@ -499,13 +525,25 @@ export default function IssuePanel({
                 testId="issue-panel-load-error"
               />
             )}
-            <Btn
-              type="button"
-              onClick={handleRefresh}
-              className="mt-3 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
-            >
-              <RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.issuePanel.retry')}
-            </Btn>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <Btn
+                type="button"
+                onClick={handleRefresh}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-transparent text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+              >
+                <RefreshCw className="lucide-inline" aria-hidden="true" />{i18nT('components.issuePanel.retry')}
+              </Btn>
+              {requestedUrl && (
+                <a
+                  href={requestedUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border text-[12px] text-muted no-underline hover:text-text hover:bg-bg-hover"
+                >
+                  <ExternalLink className="lucide-inline" aria-hidden="true" />{i18nT('components.issuePanel.open_issue')}
+                </a>
+              )}
+            </div>
           </div>
         </div>
       )}

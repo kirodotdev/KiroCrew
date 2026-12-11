@@ -2,8 +2,10 @@
 
 A stop of a legacy autonudge loop removes the row, except on a slot whose app reads
 the stopped row back. Core asks through :mod:`kiro_crew.apps.seams` with the slot's
-persisted app provenance, and Research Lab answers from its own ``seams.py`` with the
-verdict its ``session_keys.is_owned_research_slot`` gives.
+persisted app provenance, and the app that reads the row answers. No wheel copy
+provides it: a former built-in's adopted tree registers its provider from its own
+``backend.seams`` hook (app-kit-platform.md § 30, "An adopted tree whose wheel copy is
+gone"), which ``test_app_seams.py`` covers. These tests plant a provider instead.
 
 The registry is process-global, so every test that changes it does so through
 ``monkeypatch`` on ``seams._providers`` and the change is undone afterwards.
@@ -16,10 +18,6 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew.apps import seams
-from kiro_crew.apps.builtins.auto_research.session_keys import (
-    AUTO_RESEARCH_APP,
-    is_owned_research_slot,
-)
 from kiro_crew.dashboard import session_directive_apply_monitor as monitor
 
 SEAM = seams.SEAM_STOPPED_LOOP_TOMBSTONE
@@ -45,38 +43,19 @@ class _Keeps:
         return self.answer
 
 
-class TestResearchLabHoldsTheSeam:
-    def test_research_lab_is_the_provider(self):
-        provider = seams.stopped_loop_tombstone()
-        assert provider is not None
-        assert seams._providers[SEAM][0] == AUTO_RESEARCH_APP
-
-    def test_the_provider_reads_slot_key_and_provenance(self):
-        provider = seams.stopped_loop_tombstone()
-        assert provider.keeps_stopped_loop("research-a1b2c3d4", AUTO_RESEARCH_APP) is True
-        assert provider.keeps_stopped_loop("research-a1b2c3d4", "") is False
-        assert provider.keeps_stopped_loop("research-notes", AUTO_RESEARCH_APP) is False
+def test_no_shipped_copy_provides_the_seam(registry):
+    """In a home that adopted nothing, the seam has no provider and stops remove rows."""
+    assert SEAM not in registry
+    slot = SimpleNamespace(_app="app-a")
+    assert monitor._keeps_stopped_loop(slot, "research-a1b2c3d4") is False
 
 
 class TestTheStopPathAsksTheSeam:
-    @pytest.mark.parametrize(
-        "slot_key",
-        [
-            "research-a1b2c3d4",
-            "research-deadbeef",
-            "research-notes",
-            "research-a1b2c3d4-extra",
-            "research-A1B2C3D4",
-            "research-",
-            "dashboard-1",
-            "",
-        ],
-    )
-    @pytest.mark.parametrize("app", [AUTO_RESEARCH_APP, "", "issue-radar", "auto_research"])
-    def test_the_verdict_is_the_one_the_core_import_gave(self, slot_key, app):
-        """Every slot key and provenance keeps a tombstone exactly when it did before."""
-        slot = SimpleNamespace(_app=app)
-        assert monitor._keeps_stopped_loop(slot, slot_key) is is_owned_research_slot(slot_key, app)
+    @pytest.mark.parametrize("answer", [True, False])
+    def test_the_verdict_is_the_providers(self, registry, answer):
+        registry[SEAM] = ("app-a", _Keeps(answer))
+        slot = SimpleNamespace(_app="app-a")
+        assert monitor._keeps_stopped_loop(slot, "research-a1b2c3d4") is answer
 
     def test_the_slots_provenance_is_what_the_provider_reads(self, registry):
         spy = _Keeps(True)
@@ -86,9 +65,9 @@ class TestTheStopPathAsksTheSeam:
         assert monitor._keeps_stopped_loop(None, "w-3") is True
         assert spy.asked == [("w-1", "app-a"), ("w-2", ""), ("w-3", "")]
 
-    def test_with_no_provider_research_slots_are_removed(self, registry):
-        del registry[SEAM]
-        slot = SimpleNamespace(_app=AUTO_RESEARCH_APP)
+    def test_with_no_provider_nothing_is_kept(self, registry):
+        registry.pop(SEAM, None)
+        slot = SimpleNamespace(_app="app-a")
         assert monitor._keeps_stopped_loop(slot, "research-a1b2c3d4") is False
 
     def test_a_provider_that_raises_keeps_nothing(self, registry, caplog):

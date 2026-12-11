@@ -1,0 +1,369 @@
+"""Checks that need no gateway: the generated code against the spec, and the wrapper against a fake server."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from kirocrew_client import (
+    AsyncCrew,
+    Crew,
+    CrewApiError,
+    CrewResponseError,
+    aio,
+    api,
+    astream_response,
+    models,
+    stream_events,
+    stream_response,
+)
+
+# The bundled spec and the operation names live beside the TypeScript client.
+SDK = Path(__file__).resolve().parents[2] / "crew-sdk"
+SPEC = json.loads((SDK / "spec" / "crew-api.openapi.json").read_text("utf-8"))
+NAMES = json.loads((SDK / "tools" / "operation_names.json").read_text("utf-8"))
+METHODS = ("get", "post", "put", "patch", "delete")
+SPEC_OPS = {
+    op["operationId"]: (method.upper(), path)
+    for path, item in SPEC["paths"].items()
+    for method, op in item.items()
+    if method in METHODS
+}
+
+
+def _deref(node: dict[str, Any]) -> dict[str, Any]:
+    while "$ref" in node:
+        section, name = node["$ref"].removeprefix("#/components/").split("/", 1)
+        node = SPEC["components"][section][name]
+    return node
+
+
+def _examples() -> list[tuple[str, str, Any]]:
+    """(where, schema name, example) for every JSON example the spec gives with a named schema."""
+    found = []
+    for path, item in SPEC["paths"].items():
+        for method, op in item.items():
+            if method not in METHODS:
+                continue
+            for status, raw in op["responses"].items():
+                media = (_deref(raw).get("content") or {}).get("application/json") or {}
+                name = (media.get("schema") or {}).get("$ref", "").rsplit("/", 1)[-1]
+                values = [media["example"]] if "example" in media else [e["value"] for e in (media.get("examples") or {}).values()]
+                found += [(f"{method.upper()} {path} {status}", name, value) for value in values if name]
+    return found
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower()
+
+
+def test_one_function_per_spec_operation_blocking_and_async() -> None:
+    assert len(SPEC_OPS) == len(NAMES) > 0
+    assert {op.id for op in api.OPERATIONS.values()} == set(SPEC_OPS)
+    for op_id, (method, path) in SPEC_OPS.items():
+        name = _snake(op_id)
+        assert (api.OPERATIONS[name].method, api.OPERATIONS[name].path) == (method, path)
+        assert inspect.isfunction(getattr(api, name))
+        assert inspect.iscoroutinefunction(getattr(aio, name))
+
+
+def test_every_operation_name_is_a_listed_verb_then_a_noun() -> None:
+    assert len(NAMES) == len(set(NAMES.values()))
+    assert {op.spec_id: op.id for op in api.OPERATIONS.values()} == NAMES
+    for new in NAMES.values():
+        assert re.match(r"^(list|get|create|update|delete|decide|revoke|cancel|resume)[A-Z][A-Za-z]+$", new), new
+
+
+@pytest.mark.parametrize(("where", "name", "example"), _examples(), ids=lambda v: v if isinstance(v, str) else "")
+def test_every_spec_example_parses_with_its_generated_model(where: str, name: str, example: Any) -> None:
+    getattr(models, name).model_validate(example)
+
+
+def _crew(handler: Any, **kw: Any) -> Crew:
+    return Crew("http://crew.test", http_client=httpx.Client(transport=httpx.MockTransport(handler)), **kw)
+
+
+@pytest.mark.parametrize("client_type", (Crew, AsyncCrew))
+async def test_default_read_timeout_exceeds_maximum_event_wait(client_type: type[Crew] | type[AsyncCrew]) -> None:
+    parameters = map(_deref, SPEC["paths"]["/v1/crew/events"]["get"]["parameters"])
+    wait = next(p for p in parameters if p["name"] == "wait")
+    crew = client_type()
+    try:
+        read_timeout = crew._http.timeout.read
+        assert read_timeout is not None and read_timeout > wait["schema"]["maximum"]
+    finally:
+        if isinstance(crew, AsyncCrew):
+            await crew.aclose()
+        else:
+            crew.close()
+
+
+def test_a_call_sends_the_credential_the_version_and_the_escaped_path() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"id": "conv_1", "object": "conversation", "created_at": 1, "metadata": {}})
+
+    crew = _crew(handler, token=lambda: "tok-1")
+    api.get_conversation(crew, "conv/1", x_request_id="req_x")
+    request = seen[0]
+    assert request.url.raw_path == b"/v1/conversations/conv%2F1"
+    assert request.headers["authorization"] == "Bearer tok-1"
+    assert request.headers["crew-api-version"] == "1.0"
+    assert request.headers["x-request-id"] == "req_x"
+
+
+def test_a_refusal_raises_the_typed_error() -> None:
+    body = {"error": {"type": "authentication_error", "code": "invalid_token", "message": "no", "param": None, "request_id": "req_1"}}
+    crew = _crew(lambda request: httpx.Response(401, json=body))
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(crew)
+    error = caught.value
+    assert (error.status, error.code, error.type, error.request_id) == (401, "invalid_token", "authentication_error", "req_1")
+    assert isinstance(error.body, models.Error)
+
+
+def test_an_undocumented_status_still_raises_with_the_status() -> None:
+    crew = _crew(lambda request: httpx.Response(418, text="teapot"))
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(crew)
+    assert (caught.value.status, caught.value.code, caught.value.body) == (418, None, None)
+
+
+def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
+    crew = _crew(lambda request: httpx.Response(200, json={"object": "list"}))
+    with pytest.raises(CrewResponseError):
+        api.list_models(crew)
+
+
+def test_stream_response_asks_for_a_stream_and_parses_each_event() -> None:
+    sse = (
+        ": keep-alive\n\n"
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","sequence_number":4,"delta":"hi"}\n\n'
+        'event: response.completed\ndata: {"type":"response.completed","sequence_number":5}\n\n'
+    )
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    events = list(stream_response(_crew(handler, token="tok-1"), {"model": "agent", "input": "hello"}))
+    assert [e.type for e in events] == ["response.output_text.delta", "response.completed"]
+    assert events[0].delta == "hi"
+    assert json.loads(seen[0].content)["stream"] is True
+    assert seen[0].headers["accept"] == "text/event-stream"
+
+
+def test_a_request_model_goes_out_under_the_spec_field_names() -> None:
+    """A field renamed in Python (`schema_`) is sent under its spec name (`schema`)."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, text="", headers={"content-type": "text/event-stream"})
+
+    fmt = {"type": "json_schema", "name": "reply", "schema": {"type": "object"}}
+    body = models.CreateResponseRequest.model_validate({"model": "agent", "input": "hi", "text": {"format": fmt}})
+    with pytest.raises(CrewResponseError):
+        api.create_response(_crew(handler, token="tok-1"), body)
+    list(stream_response(_crew(handler, token="tok-1"), body))
+    assert len(seen) == 2
+    for request in seen:
+        assert json.loads(request.content)["text"]["format"]["schema"] == {"type": "object"}
+
+
+def test_a_refused_stream_raises_before_the_first_event() -> None:
+    body = {"error": {"type": "rate_limit_error", "code": "rate_limited", "message": "slow down", "param": None}}
+    crew = _crew(lambda request: httpx.Response(429, json=body, headers={"retry-after": "7"}))
+    with pytest.raises(CrewApiError) as caught:
+        list(stream_response(crew, {"model": "agent", "input": "hello"}))
+    assert (caught.value.status, caught.value.code, caught.value.retry_after) == (429, "rate_limited", 7.0)
+
+
+def test_openai_options_change_only_the_address_and_the_key() -> None:
+    assert Crew("http://127.0.0.1:5476/", token="tok-1").openai_options() == {
+        "base_url": "http://127.0.0.1:5476/v1",
+        "api_key": "tok-1",
+    }
+
+
+def test_an_enum_value_the_client_has_never_seen_in_a_response_is_kept_not_refused() -> None:
+    body = {"id": "resp_1", "object": "response", "created_at": 1, "status": "paused_for_review", "model": "agent", "output": []}
+    crew = _crew(lambda request: httpx.Response(200, json=body))
+    assert api.get_response(crew, "resp_1").status == "paused_for_review"
+    grant = models.GrantBots.model_validate({"mode": "everything_new", "ids": []})
+    assert grant.mode == "everything_new"
+
+
+def test_a_nullable_enum_and_a_new_field_in_a_response_are_kept_not_refused() -> None:
+    # A speaker the client does not know, and a field the spec does not name.
+    chat = {
+        "id": "chat_" + "0" * 32,
+        "object": "chat",
+        "instance": "local",
+        "title": None,
+        "model": None,
+        "parent_id": None,
+        "conductor": False,
+        "created_at": None,
+        "last_turn_at": None,
+        "last_activity_at": None,
+        "status": "idle",
+        "last_speaker": "tool",
+        "a_field_added_later": 1,
+    }
+    page = {"object": "list", "data": [chat], "has_more": False, "instances": []}
+    crew = _crew(lambda request: httpx.Response(200, json=page))
+    assert api.list_chats(crew).data[0].last_speaker == "tool"
+
+
+def test_an_event_stream_that_ends_in_an_error_frame_raises_resync_required() -> None:
+    error = {"error": {"type": "invalid_request_error", "code": "resync_required", "message": "read again", "param": None, "latest_seq": 9}}
+    sse = (
+        "id: 3\n\n"
+        'id: 4\nevent: turn.started\ndata: {"seq":4,"event_id":"evt_4","type":"turn.started","conversation":"conv_1","created_at":1,"data":{}}\n\n'
+        f"event: error\ndata: {json.dumps(error)}\n\n"
+    )
+    crew = _crew(lambda request: httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"}), token="t")
+    seen: list[int] = []
+    with pytest.raises(CrewApiError) as caught:
+        for event in stream_events(crew, since=3):
+            seen.append(event.seq)
+    assert (caught.value.status, caught.value.code, caught.value.raw["error"]["latest_seq"]) == (410, "resync_required", 9)
+    assert seen == [4]
+
+
+def test_a_responses_stream_error_event_is_yielded_not_raised() -> None:
+    sse = 'event: error\ndata: {"type":"error","sequence_number":2,"code":"internal_error","message":"engine stopped","param":null}\n\n'
+    crew = _crew(lambda request: httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"}), token="t")
+    assert [e.type for e in stream_response(crew, {"model": "agent", "input": "hi"})] == ["error"]
+
+
+def test_an_event_off_the_spec_is_a_crew_response_error() -> None:
+    sse = 'event: response.completed\ndata: {"type":"no_such_event"}\n\n'
+    crew = _crew(lambda request: httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"}), token="t")
+    with pytest.raises(CrewResponseError):
+        list(stream_response(crew, {"model": "agent", "input": "hi"}))
+
+
+def test_a_success_that_is_not_json_is_a_crew_response_error() -> None:
+    crew = _crew(lambda request: httpx.Response(200, text="<html></html>", headers={"content-type": "text/html"}))
+    with pytest.raises(CrewResponseError):
+        api.list_models(crew)
+
+
+def test_an_enum_in_a_request_stays_strict() -> None:
+    with pytest.raises(ValueError):
+        models.OwnerApprovalDecision(decision="maybe")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        models.OwnerApprovalDecision.model_validate({"decision": "allow_always"})
+
+
+def _acrew(handler: Any, **kw: Any) -> AsyncCrew:
+    return AsyncCrew("http://crew.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), **kw)
+
+
+def test_the_async_call_sends_the_same_request_and_raises_the_same_error() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if "authorization" not in request.headers:
+            return httpx.Response(401, json={"error": {"type": "authentication_error", "code": "invalid_token", "message": "no"}})
+        return httpx.Response(200, json={"object": "list", "data": [{"id": "agent", "object": "model", "owned_by": "owner"}]})
+
+    async def token() -> str:
+        return "tok-async"
+
+    async def run() -> None:
+        async with _acrew(handler, token=token) as crew:
+            listed = await aio.list_models(crew)
+            assert [model.id for model in listed.data] == ["agent"]
+        async with _acrew(handler) as crew:
+            with pytest.raises(CrewApiError) as caught:
+                await aio.list_models(crew)
+            assert (caught.value.status, caught.value.code) == (401, "invalid_token")
+
+    asyncio.run(run())
+    assert seen[0].headers["authorization"] == "Bearer tok-async"
+    assert seen[0].headers["crew-api-version"] == "1.0"
+
+
+def test_the_async_stream_yields_each_event_and_sends_once() -> None:
+    sse = (
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","sequence_number":1,"delta":"hi"}\n\n'
+        'event: response.completed\ndata: {"type":"response.completed","sequence_number":2}\n\n'
+    )
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    async def run() -> list[str]:
+        async with _acrew(handler, token="tok-1") as crew:
+            return [event.type async for event in astream_response(crew, {"model": "agent", "input": "hello"})]
+
+    assert asyncio.run(run()) == ["response.output_text.delta", "response.completed"]
+    assert len(seen) == 1
+    assert json.loads(seen[0].content)["stream"] is True
+
+
+def test_the_app_kit_client_still_imports_from_the_same_package() -> None:
+    from kirocrew_client import GATEWAY_CONFIG_KEYS, ErrorCode, KiroCrewClient, KiroCrewError, WsClient, WsEvent
+    from kirocrew_client.client import KiroCrewClient as direct
+
+    assert KiroCrewClient is direct
+    assert all((GATEWAY_CONFIG_KEYS, ErrorCode, KiroCrewError, WsClient, WsEvent))
+
+
+def test_the_crew_api_client_loads_without_aiohttp() -> None:
+    """Only the App Kit client needs aiohttp, and it loads on first use."""
+    code = "import sys, kirocrew_client; kirocrew_client.api.list_models; print('aiohttp' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr[-600:]
+    assert done.stdout.strip() == "False"
+
+
+def test_the_app_kit_client_loads_without_the_crew_api_models() -> None:
+    """Importing the three App Kit modules loads neither pydantic nor httpx nor the generated code."""
+    code = (
+        "import sys\n"
+        "import kirocrew_client.client, kirocrew_client.errors, kirocrew_client.ws_client\n"
+        "from kirocrew_client import KiroCrewClient, KiroCrewError, ErrorCode, WsClient, WsEvent\n"
+        "loaded = [m for m in ('pydantic', 'httpx', 'kirocrew_client._generated') if m in sys.modules]\n"
+        "print(loaded)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr[-600:]
+    assert done.stdout.strip() == "[]"
+
+
+def test_the_app_kit_modules_are_still_attributes_of_the_package() -> None:
+    """`import kirocrew_client` then `kirocrew_client.client` worked when __init__ imported it eagerly."""
+    code = (
+        "import kirocrew_client\n"
+        "print(kirocrew_client.client.KiroCrewClient.__name__, kirocrew_client.errors.KiroCrewError.__name__,"
+        " kirocrew_client.ws_client.WsClient.__name__)\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr[-600:]
+    assert done.stdout.split() == ["KiroCrewClient", "KiroCrewError", "WsClient"]
+
+
+def test_an_unknown_name_is_an_attribute_error() -> None:
+    import kirocrew_client
+
+    with pytest.raises(AttributeError):
+        kirocrew_client.NoSuchName  # noqa: B018

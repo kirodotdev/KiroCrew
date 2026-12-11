@@ -783,8 +783,6 @@ class TestInstall:
         npm = _fake_npm(tmp_path, bin_field="cli.js")
         first = await R.install(home, spec, npm=npm)
         assert first is not None
-        # Same millisecond would collide on the resolution name.
-        time.sleep(0.01)
         second = await R.install(home, spec, npm=npm)
         assert second is not None
         root = R.spec_dir(home, spec)

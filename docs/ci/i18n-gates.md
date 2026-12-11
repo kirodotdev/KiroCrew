@@ -329,13 +329,20 @@ with `data-i18n-opaque` around only the formatted value. Keep surrounding labels
 in the catalog and keep active-locale formatting. Memory record fixture keys,
 like other visible fixture values, use digit-shaped identifiers.
 
-Seven things to know before touching it:
+Eight things to know before touching it:
 
 1. **It builds its own bundle with `NODE_ENV=development`.** `en-XA` is DEV-only in
    three independent places, all keyed on `import.meta.env.DEV`. `vite build --mode
    development` is not enough, because Vite derives DEV from `NODE_ENV`, not from
    `--mode`. Get this wrong and the gate does not fail: it renders English and
-   passes. `assertPseudoActive()` exists so that can never be silent.
+   passes. `assertPseudoActive()` exists so that can never be silent. It checks
+   every surface, because each is a fresh page load and the app renders English
+   when the catalog chunk outlasts `CATALOG_LOAD_TIMEOUT_MS`: such a surface loads
+   once more, and a second English render is exit 2. Before it builds a tree it
+   runs that tree's own `gen-ui-index.mjs` into the `.cache` the build reads, so
+   each bundle carries the auto stamps of the text it compiles. A manifest left by
+   an earlier `npm run build` describes the text as it was then, and the stamp
+   plugin fails a build on any stamped file edited since.
 2. **A crashed surface is exit 2, not findings.** A wrong-shaped fixture makes the
    error boundary replace the panel with its own English message, and a naive scan
    would report that as untranslated copy. Any uncaught page error aborts the run.
@@ -376,12 +383,25 @@ Seven things to know before touching it:
    Newly registered panels whose implementation already existed remain measured
    on the base. This prevents waiting for member-memory content on an older
    overview page that keeps the query URL but cannot render that panel.
+8. **A merged page is measured against the pages it replaced.** A surface may
+   declare `baseUrls` in `website/scripts/lib/i18n-surfaces.mjs`. The base sweep
+   then renders each listed URL instead of the surface's own, and sums the
+   findings under the surface's id, so both the per-surface count and the list of
+   added findings compare the new page with its old pages. HEAD still renders
+   only `url`. Without it the base is measured at the new address, which on the
+   base draws some other page, and debt that only moved reads as added.
+   `expandBaseUrls()` refuses a URL counted for two surfaces, and the run exits 2
+   when a listed URL redirects on the base. Assign each old page to the one
+   surface that took most of its content, and leave a surface unmapped when no
+   old page belongs to it. Unmapped is the stricter choice.
 
 Known limits of the render gate, named rather than papered over:
 
 - **A PR whose base is neither `main` nor a release branch never runs `ci.yml`
-  at all**, because `pull_request: branches: [main, "release/**"]` filters on the
-  base branch. A stacked PR gets no render gate until it is rebased.
+  at all** unless it is in a GitHub-native stack, because `pull_request:
+  branches: [main, "release/**"]` filters on the base branch (on a native stack,
+  the stack's trunk). A hand-made stacked PR (base set to another branch, no
+  native stack) gets no render gate until it is retargeted.
 - **`main` verdicts are sampled, not per-commit, on a push the merge queue did
   not land** (`MERGE_QUEUE_ENABLED` not `'true'`, or a push by anyone but
   `github-merge-queue[bot]`). The concurrency group permits one pending run and

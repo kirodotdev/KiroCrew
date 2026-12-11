@@ -2,15 +2,16 @@
  * ChatPage's facade and its composed owners under pages/chat/page/.
  *
  * ChatPage.tsx stays the page's one public surface (App, PopoutFrame, the app
- * SDK's ChatPanel, Papyrus' co-author panel and the artifact companion chat
- * import it) and calls each owner hook where its inline code used to run.
+ * SDK's ChatPanel and the artifact companion chat import it) and calls each owner hook where its inline code used to run.
  * These pins keep that shape honest:
  *
  *  - the facade still exports what its importers use, and PREFILL_STORAGE_KEY
  *    is the SAME binding navIntent owns, not a copy;
  *  - owners depend on the page's collaborators, never back on the facade, and
  *    only the facade (and tests) import them, so nothing else grows a second
- *    route into the page's internals;
+ *    route into the page's internals. The one named exception is a Split View
+ *    pane's Conductor Mode chip, which runs the main chat's switch hook
+ *    (`crewModeSwitch.ts`) for the pane's own slot;
  *  - no owner switches slots itself: the `switchSlot` call sites stay in the
  *    files the switch-slot classification ratchet counts;
  *  - the owner hooks are called in the order the inline code ran. React runs
@@ -71,7 +72,8 @@ describe('pages/chat/page owners', () => {
     const importsOwner = (file: string) => [...read(file).matchAll(/(?:from|import\()\s*['"](\.[^'"]+)['"]/g)]
       .some(m => resolve(dirname(file), m[1]).startsWith(OWNER_DIR + '/'))
     const importers = walk(SRC).filter(p => !p.startsWith(OWNER_DIR + '/') && importsOwner(p))
-    expect(importers.map(p => relative(SRC, p))).toEqual(['pages/ChatPage.tsx'])
+    // components/ChatPaneCrewModeChip.tsx: a pane's chip shares the main chat's crewModeSwitch hook.
+    expect(importers.map(p => relative(SRC, p)).sort()).toEqual(['components/ChatPaneCrewModeChip.tsx', 'pages/ChatPage.tsx'])
   })
 
   it('never switch slots themselves', () => {

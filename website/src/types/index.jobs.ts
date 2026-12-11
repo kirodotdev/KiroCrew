@@ -40,6 +40,9 @@ export interface CronJob {
    *  says why the next run moved. Compare against the clock: a past value means
    *  the backoff has elapsed. */
   failure_backoff_until?: number | null
+  /** True when the cron expression matches no calendar date (`0 0 31 2 *`), so
+   *  the job never runs. Absent on an older gateway. */
+  never_runs?: boolean
   /** The zone the cron expression's hour/minute fields are read in: an IANA name,
    * or 'local' (the zone of the computer Kiro Crew runs on, wherever it is). Absent
    * / null when the job names none and takes the default zone. */
@@ -55,6 +58,9 @@ export interface CronJob {
   /** Epoch seconds at which `last_result` was produced; absent on an older gateway. */
   last_result_ts?: number | null
   is_running?: boolean; running_since?: number | null
+  /** Epoch seconds at which a claimed run starts executing, while it waits out
+   *  its random start delay; null once it runs. Absent on an older gateway. */
+  waiting_until?: number | null
   /** The installed app that owns this job, or null/absent for a person-owned
    * one. Host-derived from the job's `created_by` stamp, which an app never
    * supplies, so it cannot be used to claim another app's jobs. Absent on an
@@ -77,8 +83,9 @@ export interface CronJob {
   secret_env_pending_ts?: number | null
   folder_id?: string
   /** Sidebar chat folder this job's `cron-{id}` tab is filed into, or ""/absent
-   *  for a job that is not filed. Persistent jobs only: a stateless job has no
-   *  job-wide tab, and the backend refuses the pair at save time. A different
+   *  for a job that is not filed. A `new_chat_per_run` job files each run's new
+   *  tab there instead (later runs only); any other stateless job opens no tab,
+   *  and the backend refuses the pair at save time. A different
    *  tree from `folder_id` directly above, which groups this job's ROW on the
    *  Schedule page — the two are never read off each other. */
   chat_folder_id?: string
@@ -89,6 +96,10 @@ export interface CronJob {
   /** True when each run of this stateless agent job opens its own chat tab on
    *  its own session. Absent on an older gateway. */
   new_chat_per_run?: boolean
+  /** What the job's own tab shows when a run reopens it after the person closed
+   *  it: its history (`resume`) or none of it (`fresh`). Absent on an older
+   *  gateway. */
+  on_tab_close?: 'resume' | 'fresh'
   /** Consecutive failed runs that auto-pause this job (0..10000). 0 never
    *  pauses; a job at 0 or above 5 backs off from its 5th failure instead.
    *  Absent on an older gateway. */

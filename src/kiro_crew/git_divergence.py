@@ -10,9 +10,8 @@ unreadable result means — makes the copies agree by luck rather than by
 structure. This module is the one owner of the
 COUNTING. Every caller keeps its own POLICY about what the counts mean,
 because the surfaces intentionally disagree: the update check offers only a
-fast-forward, the apply precondition refuses only true divergence, the CLI
-refuses to reset even an ahead-only checkout, and the papyrus status panel
-merely displays the distance.
+fast-forward, the apply precondition refuses only true divergence, and the
+CLI refuses to reset even an ahead-only checkout.
 
 The one property no caller may lose: **failure is never (0, 0)**. A count
 that cannot be read returns :class:`DivergenceUnreadable`, a distinct type,
@@ -28,8 +27,8 @@ Three call shapes are deliberate, not redundancy:
   update`` CLI path that runs with no event loop.
 * :func:`divergence_count_args` + :func:`parse_divergence_counts` — the raw
   argv and the parser, for a caller that must spawn through its own hardened
-  runner (papyrus routes every git call through its sandbox chokepoint with
-  config-override pins, and counting through this module's spawns would
+  runner (one that routes every git call through its sandbox chokepoint with
+  config-override pins, where counting through this module's spawns would
   bypass that). The primitives keep the fragile details here even when the
   spawn cannot be.
 """

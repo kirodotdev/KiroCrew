@@ -1,3 +1,7 @@
+import { fmtList } from '../../i18n/format'
+import { i18nT } from '../../i18n/t'
+import { channelBrandLabel } from '../../utils/channelOrigin'
+
 /**
  * Query key for `GET /api/decisions/provider`, shared by the Decisions card and its
  * lazily loaded model picker. It lives outside the picker module so the card can
@@ -5,25 +9,80 @@
  */
 export const DECISIONS_PROVIDER_QUERY_KEY = ['decisionsProvider'] as const
 
+/** The catalog phrase for each `still_sending` surface that is not a messaging channel. */
+const SURFACE_NAME_KEY: Record<string, string> = {
+  cli: 'pages.developer.featurePreviewsTab.decisions_still_sent_cli',
+  cron: 'pages.developer.featurePreviewsTab.decisions_still_sent_cron',
+  subagent: 'pages.developer.featurePreviewsTab.decisions_still_sent_subagent',
+  taskrunner: 'pages.developer.featurePreviewsTab.decisions_still_sent_taskrunner',
+  background: 'pages.developer.featurePreviewsTab.decisions_still_sent_background',
+  heartbeat: 'pages.developer.featurePreviewsTab.decisions_still_sent_heartbeat',
+}
+
+const surfaceName = (id: string): string =>
+  Object.prototype.hasOwnProperty.call(SURFACE_NAME_KEY, id) ? i18nT(SURFACE_NAME_KEY[id]) : channelBrandLabel(id) || id
+
+/**
+ * The sentence naming where messages are still sent from to a model the dashboard
+ * refuses, under the recorded consent (`still_sending`), or `null` when nowhere is.
+ */
+export function stillSendingSentence(data: {
+  still_sending?: { surfaces: string[]; unbound: boolean } | null
+}): string | null {
+  const reading = data.still_sending
+  if (!reading) return null
+  const items = reading.surfaces.map(surfaceName)
+  if (reading.unbound) items.push(i18nT('pages.developer.featurePreviewsTab.decisions_still_sent_unbound'))
+  if (items.length === 0) return null
+  return i18nT('pages.developer.featurePreviewsTab.decisions_still_sent', { surfaces: fmtList(items) })
+}
+
 /** Preset id for "no decision model"; the gateway's `local_models.PRESET_NONE`. */
 export const PRESET_NONE = 'none'
 
 /**
  * Whether the hosted default, or a SageMaker address, is still configured while the
- * ceiling refuses its host. The gateway reports `active: "none"` for it without
- * rewriting the config, so the provider's own `configured_endpoint` is what tells it
- * from a deliberate "No model".
+ * ceiling refuses its host, or an edition's entry is still configured while it is not
+ * available or the policy refuses it. The gateway reports `active: "none"` for it
+ * without rewriting the config, so the provider's own `configured_endpoint` is what
+ * tells it from a deliberate "No model".
  */
 export function isRefusedHostedDefault(data: {
   active: string
   hosted_permitted?: boolean
   configured_refused?: boolean
   configured_endpoint?: string
+  saved_entry?: string
 }): boolean {
   if (data.active !== PRESET_NONE || typeof data.configured_endpoint !== 'string') return false
   const endpoint = data.configured_endpoint.trim()
   if (endpoint === PRESET_NONE) return false
+  if (savedEntryNotAnswering(data) !== null) return true
   return data.hosted_permitted === false || (data.configured_refused === true && endpoint.startsWith('sagemaker://'))
+}
+
+/**
+ * The id of the edition entry the config names while nothing is sent to it (the
+ * gateway reports `active: "none"`), or `null`. Which of the two reasons holds is
+ * `providerPermitted` for that id: refused by policy, else not available now.
+ */
+export function savedEntryNotAnswering(data: { active: string; saved_entry?: string }): string | null {
+  return data.active === PRESET_NONE && typeof data.saved_entry === 'string' && data.saved_entry !== ''
+    ? data.saved_entry
+    : null
+}
+
+/**
+ * The label of the listed edition entry *endpoint* names (`edition://<id>`), or `null`:
+ * the address is another kind, the read has not answered, or no entry with that id is
+ * listed. The id is not a host, so the "Sent to" line names the entry as the list does.
+ */
+export function sentToEntryLabel(
+  data: { entries?: { id: string; label: string }[] } | undefined,
+  endpoint: string | undefined,
+): string | null {
+  const address = (endpoint ?? '').trim()
+  return data?.entries?.find(e => `edition://${e.id}` === address)?.label ?? null
 }
 
 /** Whether the refused option is the configured SageMaker endpoint, not the hosted default. */
@@ -49,12 +108,17 @@ export function configuredModelRefused(data: Parameters<typeof providerPermitted
  * the list does not govern and which may still be sent to.
  */
 export function allModelsRefused(
-  data: Parameters<typeof providerPermitted>[0] & { presets: { id: string }[]; sagemaker_available?: boolean },
+  data: Parameters<typeof providerPermitted>[0] & {
+    presets: { id: string }[]
+    sagemaker_available?: boolean
+    entries?: { id: string }[]
+  },
 ): boolean {
   return (
     !providerPermitted(data, PRESET_HOSTED) &&
     data.presets.every(p => !providerPermitted(data, p.id)) &&
-    (typeof data.sagemaker_available !== 'boolean' || !providerPermitted(data, 'sagemaker'))
+    (typeof data.sagemaker_available !== 'boolean' || !providerPermitted(data, 'sagemaker')) &&
+    (data.entries ?? []).every(e => !providerPermitted(data, e.id))
   )
 }
 

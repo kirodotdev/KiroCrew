@@ -285,8 +285,8 @@ class TestRealFailurePropagation:
         err = capsys.readouterr().err
         # The daemon's own words survive the whole stack.
         assert "access denied" in err
-        # And the remedy this repo's classifier adds is there too.
-        assert "--operator" in err
+        # And the remedy this repo's classifier adds is there too, in this OS's terms.
+        assert ("Administrator terminal" if sys.platform == "win32" else "--operator") in err
         # The command writes no config at all, so the operator's own setting is
         # exactly as they left it — a failed publish cannot corrupt or flip it.
         assert _config(env)["dashboard"]["tailscale"]["enabled"] is True

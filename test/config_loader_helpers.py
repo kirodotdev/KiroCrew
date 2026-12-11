@@ -14,6 +14,7 @@ import logging
 import tempfile
 import unittest.mock
 from pathlib import Path
+from typing import Any
 
 from hypothesis import strategies as st
 
@@ -30,9 +31,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.memory_stores import memory_store_name_defect
 
-# ---------------------------------------------------------------------------
 # Helpers / Strategies
-# ---------------------------------------------------------------------------
 
 
 def _load_from_dict(data: object) -> KiroCrewConfig:
@@ -80,12 +79,12 @@ def _load_from_dict_with_logs(data: object) -> tuple[KiroCrewConfig, list[str]]:
             messages: list[str] = []
             original_warning = logger.warning
 
-            def capture_warning(msg: object, *args: object) -> None:
+            def capture_warning(msg: object, *args: object, **kwargs: Any) -> None:
                 try:
                     messages.append(str(msg) % args)
                 except Exception:
                     messages.append(str(msg))
-                original_warning(msg, *args)
+                original_warning(msg, *args, **kwargs)
 
             with unittest.mock.patch.object(logger, "warning", capture_warning):
                 result = KiroCrewConfig.load()

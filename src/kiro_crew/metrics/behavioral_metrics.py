@@ -10,7 +10,8 @@ inventory gauges that make up almost all of the ``kiro_crew`` scope.
 Every point on that scope carries two closed attributes the collectors in this
 family key on:
 
-* ``Feature`` -- the Crew area, a constant per metric (``tips``, ``milestone``, ``app``).
+* ``Feature`` -- the Crew area, a constant per metric (``tips``, ``feature_video``,
+  ``milestone``, ``app``, ``onboarding``).
 * ``Activity`` -- what happened: the value of one closed attribute the emit site
   already sets (a tip's ``action``), or, when the metric has none, the last
   segment of its name (``reached`` for ``kirocrew.milestone.reached``).
@@ -60,6 +61,7 @@ _SHAPES: "Dict[str, Tuple[str, Optional[str], Optional[str]]]" = {
     "kirocrew.app.present": ("app", None, "app"),
     "kirocrew.app.opened": ("app", None, "app"),
     "kirocrew.app.foreground_time": ("app", None, "app"),
+    "kirocrew.onboarding.step": ("onboarding", "action", "step"),
 }
 
 #: The reviewed behavioral metrics: a subset of ``PRODUCT_METRICS``.

@@ -1039,7 +1039,7 @@ async def _worktree_remove_locked(
                             "merge-base",
                             "--is-ancestor",
                             verdict_oid.strip(),
-                            f"{remote}/{repository.BASE_BRANCH}",
+                            f"refs/remotes/{remote}/{repository.BASE_BRANCH}",
                         ],
                         timeout=10,
                     )

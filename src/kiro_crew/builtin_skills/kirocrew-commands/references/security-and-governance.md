@@ -10,7 +10,7 @@ stacks (open in speedscope / flamegraph.pl). See `docs/architecture/design-notes
 | Command | Description |
 |---------|-------------|
 | `KIROCREW_DEBUG=1 kirocrew perf sample --call mod:fn` | Profile that callable in-process (no extra dependency) |
-| `KIROCREW_DEBUG=1 kirocrew perf sample` | Attach to the running gateway (needs `pip install "kirocrew[perf]"`) |
+| `KIROCREW_DEBUG=1 kirocrew perf sample` | Attach to the running gateway (needs py-spy: `pip install "py-spy>=0.3,<1"`) |
 | `KIROCREW_DEBUG=1 kirocrew perf sample --pid 1234 --seconds 30` | Attach to a specific PID for N seconds (1-300) |
 | `... --interval 0.002` | Seconds between samples (0.001-1.0, default 0.005) |
 | `... --output /tmp/p.folded` | Where to write the profile (default `./kirocrew-profile.folded`) |
@@ -39,7 +39,9 @@ already-running app record -- restart it.
 | `kirocrew security deny-list` | Show active deny patterns |
 | `kirocrew security events` | Show recent security event log entries (last 20) |
 | `kirocrew security events -n 50` | Show N entries |
+| `kirocrew security events --by-type` | Count and stored bytes per event type, most bytes first |
 | `kirocrew security verify` | Verify security event log HMAC integrity |
+| `kirocrew security report --out FILE` | Write one owner-only evidence file of the security facts; changes no security setting |
 | `kirocrew eval` | Run smoke test evaluation (~30s) |
 | `kirocrew eval memory_recall_basic` | Run specific scenario by name |
 | `kirocrew eval --all` | Run all scenarios (slow) |

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew.messaging.dispatch_contract import Asker, RendererSource, TurnOutcome, Verdict
+from kiro_crew.messaging.dispatch import Asker, RendererSource, TurnOutcome, Verdict
 from kiro_crew.messaging.renderer import Renderer
 from kiro_crew.messaging.turn_ceiling import claim_generated_turn
 from kiro_crew.metrics.usage_attrs import TRIGGER_MONITOR, set_current_trigger
@@ -30,6 +30,7 @@ async def run_admitted(
     **kwargs: Any,
 ) -> TurnOutcome:
     """Run one turn of *turns* for *asker* behind the fair-admission gate."""
+    from kiro_crew.shared_crew.admission import ReasonCode
     from kiro_crew.shared_crew.turn_gate import run_channel_turn
 
     monitor = kwargs.get("monitor")
@@ -37,7 +38,9 @@ async def run_admitted(
     async def _refused(reason: Any) -> TurnOutcome:
         if monitor is not None:
             return turns._outcome(Verdict.BUSY, monitor)
-        await note_capacity_refusal(turns.channel, source, kwargs.get("is_muted"), reason)
+        # A message its sender stopped while it waited is not a capacity refusal.
+        if reason is not ReasonCode.CANCELLED_BY_USER:
+            await note_capacity_refusal(turns.channel, source, kwargs.get("is_muted"), reason)
         return turns._outcome(Verdict.BUSY, None)
 
     # A plain nudge carries no monitor but runs inside ``generated_turn``;
@@ -51,7 +54,9 @@ async def run_admitted(
             # Declared for the session release's idle timeout only: admission
             # still charges a plain nudge as it did before.
             set_current_trigger(TRIGGER_MONITOR)
-        return await turns._run(asker, text, source, **kwargs)
+        # The gateway wrote a generated turn's text, so it goes out as context, not
+        # as the person's words.
+        return await turns._run(asker, text, source, text_injected=generated, **kwargs)
 
     return await run_channel_turn(
         session_key=asker.session_key,
@@ -59,6 +64,7 @@ async def run_admitted(
         automation=monitor is not None,
         run=_run,
         refused=_refused,
+        owner=asker.owner,
     )
 
 

@@ -61,6 +61,34 @@ class TestDoctorMcpTools:
         assert "@kirocrew-cron: ✅ 1 tool" in out
         assert issues == []
 
+    def test_a_declared_tool_list_is_not_shown_as_proven(self, tmp_path, capsys):
+        """A list read from the package's own declaration (no handshake ran) is a
+        warning row, not a green one, and is not a doctor issue."""
+        from kiro_crew.cli_doctor import _doctor_mcp_tools
+        from kiro_crew.mcp_discovery import McpServerInfo
+
+        async def fake(target: McpServerInfo) -> McpServerInfo:
+            target.status = "ok"
+            target.tools = ["spawn_run", "learn_add"] if target.name == "kirocrew-core" else []
+            target.error = ""
+            if target.name == "kirocrew-core":
+                target.probe_mode = "declared"
+            return target
+
+        agent_path = tmp_path / "kirocrew.json"
+        _healthy_agent_file(agent_path)
+        issues: list[str] = []
+        with patch("kiro_crew.cli_doctor.probe_server", side_effect=fake):
+            _doctor_mcp_tools(agent_path, issues)
+        out = capsys.readouterr().out
+        assert (
+            "@kirocrew-core: ⚠️  2 tools (declared list; the server was not started to check it)"
+            in out
+        )
+        assert "@kirocrew-core: ✅" not in out
+        assert "@kirocrew-cron: ✅ 0 tools" in out
+        assert issues == []
+
     def test_failure_shows_error_head_and_indented_stderr(self, tmp_path, capsys):
         from kiro_crew.cli_doctor import _doctor_mcp_tools
 

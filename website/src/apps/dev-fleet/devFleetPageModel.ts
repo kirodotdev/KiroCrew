@@ -6,6 +6,7 @@
  * formatters the rows use.
  */
 import { i18nT } from '../../i18n/t'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 const UNDO_DISMISSED_STORAGE_KEY = 'kc-dev-fleet-undo-dismissed'
 
@@ -90,13 +91,16 @@ export function syncFailureTail(out: string[]): string {
 }
 
 /* ─── Restart identity handshake ─── */
-// POST /restart-gateway and /make-live return the unit's start identity
-// captured BEFORE the bounce; GET /apps/dev-fleet/api/health reports the CURRENT
-// one. (It must be the /api/ path: the gateway only proxies /apps/dev-fleet/api/*
+// The cutover (POST /api/gateway/live-target/cutover) returns the unit's start
+// identity captured BEFORE the bounce; the restart (POST /api/restart) names none,
+// so the page reads it first (`gatewayStartId`). GET /apps/dev-fleet/api/health
+// reports the CURRENT one. (It must be the /api/ path: the gateway only proxies /apps/dev-fleet/api/*
 // to the backend -- the bare /health is the gateway's own internal liveness
 // poll and never reaches the browser.) The UI holds "Restarting — reconnecting"
 // until it observes a DIFFERENT identity, so a 200 from the OLD process still
-// winding down never counts as recovered (the re-click trap this prevents).
+// winding down never counts as recovered (the re-click trap this prevents). A
+// restart that re-execs in place keeps the identity; the dashboard reloads the tab
+// itself once the gateway is back, on the `restarting` step that restart pushes.
 const RESTART_TIMEOUT_MS = 60000
 
 // Recovered iff we captured an identity AND the gateway now reports a different
@@ -125,6 +129,14 @@ let _restartAc: AbortController | null = null
 // both see `done` and both fire the restart POST. This registry lets a remount
 // detect the in-flight poll and skip re-starting one. Cleared when the loop ends.
 export const _activeSyncPolls = new Set<string>()
+
+/** Test seam: stop a restart watcher an earlier test left waiting and forget its in-flight sync runs. */
+export function __resetDevFleetModelForTests(): void {
+  _restartAc?.abort()
+  _restartAc = null
+  _activeSyncPolls.clear()
+}
+registerModuleStateReset(__resetDevFleetModelForTests)
 
 
 /**

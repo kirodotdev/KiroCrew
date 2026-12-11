@@ -26,6 +26,8 @@ its own and is a pure, side-effect-light helper library.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import logging
 import os
@@ -38,7 +40,12 @@ from typing import Any, NamedTuple, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.mcp_apps_render import MAX_SPOOL_BYTES, SPOOL_SCHEMA_VERSION
+from kiro_crew.mcp_apps_render import (
+    MAX_SPOOL_BYTES,
+    SPOOL_ORIGIN_GATEWAY,
+    SPOOL_ORIGINS,
+    SPOOL_SCHEMA_VERSION,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +63,11 @@ MARKER_SUFFIX = "]"
 # lives beside the reader (mcp_apps_render enforces it in load_spool); the
 # writer aliases it so the two sides can never drift.
 SCHEMA_VERSION = SPOOL_SCHEMA_VERSION
+
+# The MIME profile of an MCP App's HTML resource (SEP-1865). The gateway's
+# ``backend_mcp_apps.MCP_APPS_MIME_TYPE`` is the same value, defined there because
+# the backend facade exports it; a test pins the two together.
+MCP_APPS_MIME_TYPE = "text/html;profile=mcp-app"
 
 # The ``ui`` extension writes the resource reference under ``_meta.ui`` per
 # SEP-1865; a flat ``_meta["ui/resourceUri"]`` key is also read for
@@ -103,7 +115,16 @@ def write_spool(payload: dict) -> str:
     Each write also opportunistically sweeps expired records (best-effort) so
     a flag-on host that renders apps but never restarts its gateway still
     stays bounded — the startup sweep in gatewayd covers the restart path.
+
+    ``payload["origin"]`` names the producing host (:data:`SPOOL_ORIGINS`) and
+    defaults to the gateway. Any other value raises ``ValueError`` before
+    anything is written.
     """
+    origin = payload.get("origin", SPOOL_ORIGIN_GATEWAY)
+    if not isinstance(origin, str) or origin not in SPOOL_ORIGINS:
+        # The origin decides which host serves the app's callbacks, so a value
+        # no reader routes is refused rather than written.
+        raise ValueError(f"mcp-apps spool record has unknown origin {origin!r}")
     try:
         sweep_spool()
     except Exception:  # pragma: no cover — hygiene must never block a render
@@ -130,6 +151,10 @@ def write_spool(payload: dict) -> str:
     spool_id = uuid.uuid4().hex
     record = {
         "schema": SCHEMA_VERSION,
+        # Which host produced the render and answers its callbacks: gatewayd for
+        # a stubbed server, or the agent engine for a server it connects itself.
+        # Additive v1 field; a record without it is a gateway record.
+        "origin": origin,
         "server": payload.get("server", ""),
         "tool": payload.get("tool", ""),
         "session_key": payload.get("session_key", ""),
@@ -161,6 +186,12 @@ def write_spool(payload: dict) -> str:
         # app so it initializes from real state (SEP-1865 tool-input/result).
         "tool_input": payload.get("tool_input"),
         "result_content": payload.get("result_content"),
+        # A ``kas`` record's route back to its server: the engine session the
+        # card arrived under and the card's own tool call id, which
+        # ``_kiro/mcp/callTool`` takes as ``appToolCallId``. Empty on a gateway
+        # record, whose route is ``pool_digest``.
+        "kas_session_id": str(payload.get("kas_session_id") or ""),
+        "app_tool_call_id": str(payload.get("app_tool_call_id") or ""),
         "created_at": payload.get("created_at") or _now_iso(),
     }
     data = json.dumps(record, separators=(",", ":")).encode("utf-8")
@@ -459,6 +490,38 @@ def append_marker(result: dict, spool_id: str) -> dict:
         content[text_idx] = item
     out["content"] = content
     return out
+
+
+def parse_ui_contents(contents: list[Any]) -> tuple[str, Any, Any]:
+    """Extract ``(html, csp, permissions)`` from a ``resources/read``
+    ``contents`` list. Requires ``contents[0].mimeType`` to equal
+    :data:`MCP_APPS_MIME_TYPE`; reads inline ``text`` or base64 ``blob``;
+    pulls ``csp``/``permissions`` from ``contents[0]._meta.ui``.
+
+    Raises ``RuntimeError`` naming what is wrong. Pure, so every producer of a
+    render applies the same rules to the resource it fetched.
+    """
+    first = contents[0]
+    if not isinstance(first, dict):
+        raise RuntimeError("resources/read contents[0] is not an object")
+    mime = first.get("mimeType")
+    if mime != MCP_APPS_MIME_TYPE:
+        raise RuntimeError(f"unexpected mimeType {mime!r} (want {MCP_APPS_MIME_TYPE!r})")
+    text = first.get("text")
+    if isinstance(text, str):
+        html = text
+    elif isinstance(first.get("blob"), str):
+        try:
+            html = base64.b64decode(first["blob"], validate=True).decode("utf-8")
+        except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
+            raise RuntimeError(f"invalid base64 blob: {exc}") from exc
+    else:
+        raise RuntimeError("resources/read contents[0] has neither text nor blob")
+    meta = first.get("_meta")
+    ui = meta.get("ui") if isinstance(meta, dict) else None
+    if not isinstance(ui, dict):
+        ui = {}
+    return html, ui.get("csp"), ui.get("permissions")
 
 
 def sweep_spool(max_age_hours: float = 24.0) -> int:

@@ -16,6 +16,7 @@ slot-owned fields belong in ``metadata_codec``.
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 import threading
@@ -49,6 +50,8 @@ from kiro_crew.history import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.dashboard.state import _ChatSlot
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.history import ConversationLog
@@ -485,8 +488,12 @@ def merge_empty_window(
     autocompact_override: tuple[float | None] | None = None,
     after_commit_on_transcript: Callable[[], None] | None = None,
     routed_binding: TranscriptBinding,
+    unless_unchanged: bool = False,
 ) -> str | None:
     """Commit a forced or closing save of a message-less slot as a metadata merge.
+
+    ``unless_unchanged`` skips the write when every merged field already holds
+    its value on disk (see ``_save_slot_to_history``).
 
     ``refusal_under_lock`` is evaluated against the line read under the
     cross-process lock, after the existence check. A non-``None`` reason skips
@@ -625,6 +632,11 @@ def merge_empty_window(
             # A merge never deletes a key, so dropping it keeps the on-disk
             # queue, and the witness below then has nothing to credit.
             merged_fields.pop("queued_prompts", None)
+        if unless_unchanged and not slot._dirty:
+            # Compared as written, so a tuple and the list it is stored as match.
+            merged = json.loads(json.dumps(merged_fields))
+            if all(meta.get(k) == v for k, v in merged.items()):
+                return False
         return True
 
     def _after_commit_under_lock() -> None:
@@ -799,6 +811,35 @@ def autocompact_fold(
         return committed
     live = slot._binding  # read before the key, so a rebind between them reads as moved
     return ((live if slot_history_key(slot) == history_key else routed).autocompact_pct,)
+
+
+def consolidated_rows_kept(path: Path, meta: dict, payload: str) -> int | None:
+    """The ``last_consolidated`` a rewrite of *path* to *payload* saves, or None to keep *meta*'s.
+
+    The marker counts the leading message rows a consolidation turn has read. A
+    rewrite that replaces one of them, or leaves fewer, would leave the rows from
+    there on marked as read, so the marker drops to the first message row where
+    *payload* and the file differ. Rows are counted as the consolidator counts
+    them, and the marker is read as it reads it.
+    """
+    try:
+        marker = int(meta.get("last_consolidated") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if marker <= 0:
+        return None
+    # Function scope: an owner imports only what the facade imports.
+    from kiro_crew.history_projection import _split_transcript_bytes
+    from kiro_crew.transcript_count import message_row
+
+    old_lines = _split_transcript_bytes(path.read_bytes())
+    old_rows = (row for line in old_lines if (row := message_row(line)) is not None)
+    new_rows = (row for line in payload.splitlines() if (row := message_row(line)) is not None)
+    for kept in range(marker):
+        old = next(old_rows, None)
+        if old is None or old != next(new_rows, None):
+            return kept
+    return None
 
 
 def build_full_line(

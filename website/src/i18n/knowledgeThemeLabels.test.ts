@@ -65,7 +65,6 @@ describe('knowledge item labels and the theme top bar frame title', () => {
   })
 
   it.each([
-    ['apps/mochi/MochiPage.tsx', 'count: fmtNumber(s.busiestDay.messages)'],
     ['apps/mochi/src/renderer/SettingsPanel.tsx', 'count: fmtNumber(stats.busiestDay.messages)'],
     ['pages/TelemetryPanel.tsx', 'count: fmtNumber(r.count)'],
     ['pages/members/MembersPageRoster.tsx', 'shown: sortedMembers.length,'],

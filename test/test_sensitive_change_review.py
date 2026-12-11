@@ -16,6 +16,8 @@ import pytest
 import yaml
 from skill_script_helpers import load_skill_script
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "sensitive_change_review.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "sensitive-change-review.yml"
@@ -109,7 +111,13 @@ def test_sensitive_globs_match(mod, path):
 def test_sensitive_globs_name_real_files(mod):
     # A glob that matches nothing tracked protects nothing.
     out = subprocess.run(
-        ["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", "ls-files"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     tracked = out.splitlines()
     for glob in mod.SENSITIVE_GLOBS:
@@ -127,7 +135,13 @@ def test_sensitive_globs_cover_denial_differential_paths(mod):
     ]
     assert paths, "no paths parsed from denial-differential.yml"
     out = subprocess.run(
-        ["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", "ls-files"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     tracked = out.splitlines()
     for pattern in paths:

@@ -844,9 +844,10 @@ def test_a_scope_copy_after_the_store_is_damaged_writes_no_operator_client(
 ):
     """The store's ``slack`` entry is lost, then Apply copies the spec back into it.
 
-    ``broken-by-hand``: ``<data home>/mcp.json`` does not parse. ``entry-removed``:
-    the entry was deleted and a rebuild ran. Either way the copy has no operator
-    client to carry, because the spec never held one.
+    ``broken-by-hand``: ``<data home>/mcp.json`` does not parse, so the spec keeps
+    the store's copy. ``entry-removed``: the entry was deleted and a rebuild ran, so
+    the copy left the spec with its source and there is nothing to copy back.
+    Either way no file carries the operator client, because the spec never held one.
     """
     home = _SlackHome(tmp_path, monkeypatch, {"url": SLACK_URL}, app_saved=True)
     home.rebuild()
@@ -854,11 +855,12 @@ def test_a_scope_copy_after_the_store_is_damaged_writes_no_operator_client(
         home.store.write_text('{"mcpServers": {"slack": {"url": ', encoding="utf-8")
     else:
         home.store.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
-        home.rebuild()
+        home._agent.rebuild_agent_config(refresh_forks=False)
+        assert SLUG not in json.loads(home.spec.read_text(encoding="utf-8"))["mcpServers"]
 
     found = home.copy_into_store()
 
-    assert found == {"url": SLACK_URL}
+    assert found == ({"url": SLACK_URL} if damage == "broken-by-hand" else None)
     # Whatever the write did with the damaged file, no file holds the client.
     assert home.files_holding(OP_SECRET) == []
     assert home.files_naming_the_client() == []

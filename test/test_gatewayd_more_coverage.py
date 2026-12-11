@@ -170,6 +170,19 @@ def _fake_backend(pid: int = 4242) -> Backend:
     return backend
 
 
+def _initialize_then_dead(backend: Backend) -> Any:
+    """A forward that answers ``initialize``, then finds its backend dead:
+    the process exited before the next frame, so that frame was never written."""
+
+    async def _forward(_stub: str, msg: dict[str, Any], **_kwargs: Any) -> None:
+        if msg.get("method") == "initialize":
+            backend.process.returncode = -9
+            return
+        raise BackendGone("stdout EOF")
+
+    return _forward
+
+
 async def _handle(
     reader: Any,
     writer: Any,
@@ -310,6 +323,85 @@ class TestControlFrames:
         writer = _FakeWriter()
         await _handle(_ScriptedReader({"type": "stats"}), writer, _fake_pool())
         assert writer.frames() == [{"type": "stats", "backends": 0, "stub_fallbacks": _fb}]
+
+    @pytest.mark.asyncio
+    async def test_stats_skips_the_fallback_log_read_when_the_caller_opts_out(
+        self, peer_ok, monkeypatch
+    ):
+        """A ``fallbacks: false`` stats request leaves the stub-fallback counts out
+        and never reads the log. The adaptive controller samples this frame every
+        few seconds and reads only ``admission``; computing the counts opened and
+        parsed the whole stub fallback log on every sample for a value it
+        drops."""
+        calls = 0
+
+        def _counts() -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            return {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+
+        monkeypatch.setattr(gw, "stub_fallback_counts", _counts)
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats", "fallbacks": False}), writer, _fake_pool())
+
+        frame = writer.frames()[0]
+        assert "stub_fallbacks" not in frame
+        assert calls == 0
+        assert frame == {"type": "stats", "backends": 0}
+
+    @pytest.mark.asyncio
+    async def test_stats_keeps_the_fallback_counts_for_a_default_caller(self, peer_ok, monkeypatch):
+        """Absent the ``fallbacks`` key the reply still carries the counts and reads
+        the log, so every caller but the controller keeps it."""
+        calls = 0
+        _fb = {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+
+        def _counts() -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            return _fb
+
+        monkeypatch.setattr(gw, "stub_fallback_counts", _counts)
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats"}), writer, _fake_pool())
+
+        assert calls == 1
+        assert writer.frames()[0] == {"type": "stats", "backends": 0, "stub_fallbacks": _fb}
+
+    @pytest.mark.asyncio
+    async def test_stats_skips_the_backend_rss_walk_when_the_caller_opts_out(self, peer_ok):
+        """A ``backends: false`` stats request skips the per-backend /proc RSS walk.
+
+        ``metrics_snapshot_async`` walks ``/proc`` for each pooled backend's RSS off
+        the loop. The adaptive controller samples this frame every few seconds and
+        reads only ``admission``, so it opts out of that walk (and the fallback read)."""
+        pool = _fake_pool()
+        writer = _FakeWriter()
+
+        await _handle(
+            _ScriptedReader({"type": "stats", "backends": False, "fallbacks": False}), writer, pool
+        )
+
+        pool.metrics_snapshot_async.assert_not_awaited()
+        assert writer.frames()[0] == {"type": "stats"}
+
+    @pytest.mark.asyncio
+    async def test_stats_keeps_the_backend_snapshot_for_a_default_caller(
+        self, peer_ok, monkeypatch
+    ):
+        """Absent the ``backends`` key the reply still carries the backend snapshot, so
+        every caller but the controller is unchanged."""
+        _fb = {"window_secs": 1, "total": 0, "by_server": {}, "by_reason": {}}
+        monkeypatch.setattr(gw, "stub_fallback_counts", lambda: _fb)
+        pool = _fake_pool()
+        writer = _FakeWriter()
+
+        await _handle(_ScriptedReader({"type": "stats"}), writer, pool)
+
+        pool.metrics_snapshot_async.assert_awaited()
+        assert writer.frames()[0] == {"type": "stats", "backends": 0, "stub_fallbacks": _fb}
 
     @pytest.mark.asyncio
     async def test_abort_frame_cancels_in_flight_work_for_the_named_runtime(self, peer_ok):
@@ -753,6 +845,9 @@ class TestEnsureBackendRejections:
         self, peer_ok, monkeypatch, exc, expected_reason, fallback, audit
     ):
         monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(side_effect=exc))
+        # The session the audit names is the one gatewayd's own peer walk attests.
+        monkeypatch.setattr(gw.socketsec, "get_peer_pid", lambda w: 4242)
+        monkeypatch.setattr(gw, "_resolve_peer_identity", lambda _pid: ("sess-cov", [4242]))
         audited: list[tuple[str, str, str]] = []
         monkeypatch.setattr(
             gw, audit, lambda caller, label, reason: audited.append((caller, label, reason))
@@ -915,16 +1010,86 @@ class TestBackendGoneHandling:
         assert reader.remaining == 1, "a terminal error must close the connection"
 
     @pytest.mark.asyncio
-    async def test_successful_respawn_replays_the_captured_initialize_and_retries(
+    async def test_successful_respawn_sends_the_request_to_the_replacement(
         self, peer_ok, monkeypatch
     ):
+        """The dead backend never got the request, so the replacement runs it.
+        An error reply instead was shown to the model by clients that do not
+        retry (KAS: ``backend restarted mid-call, retry: stdout EOF``)."""
         backend = _fake_backend()
-        backend.forward_from_stub = AsyncMock(  # type: ignore[method-assign]
-            side_effect=[None, BackendGone("pipe died")]
-        )
+        backend.forward_from_stub = _initialize_then_dead(backend)  # type: ignore[method-assign]
         monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
 
         fresh = _fake_backend(pid=5151)
+        fresh.forward_from_stub = AsyncMock()  # type: ignore[method-assign]
+        inbox: asyncio.Queue[bytes] = asyncio.Queue()
+        replacement = asyncio.create_task(asyncio.Event().wait(), name="cov-drain")
+        monkeypatch.setattr(
+            gw, "_respawn_backend_for_stub", AsyncMock(return_value=(fresh, inbox, replacement))
+        )
+        call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call"}
+        writer = _FakeWriter()
+        await _handle(
+            _ScriptedReader(
+                _register_frame(),
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                call,
+            ),
+            writer,
+            _fake_pool(),
+        )
+
+        assert fresh.forward_from_stub.await_args.args[1] == call
+        assert not any(f.get("id") == 2 for f in writer.frames())
+        replacement.cancel()
+
+    @pytest.mark.asyncio
+    async def test_a_request_whose_write_failed_is_not_replayed(self, peer_ok, monkeypatch):
+        """A write that failed on a live backend may have delivered the call,
+        so sending it again could run a mutation twice: it gets the retryable
+        error and the replacement never sees it."""
+        backend = _fake_backend()
+        backend.forward_from_stub = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[None, BackendGone("stdin closed: broken pipe")]
+        )
+        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
+        fresh = _fake_backend(pid=5151)
+        fresh.forward_from_stub = AsyncMock()  # type: ignore[method-assign]
+        replacement = asyncio.create_task(asyncio.Event().wait(), name="cov-drain")
+        monkeypatch.setattr(
+            gw,
+            "_respawn_backend_for_stub",
+            AsyncMock(return_value=(fresh, asyncio.Queue(), replacement)),
+        )
+        writer = _FakeWriter()
+        await _handle(
+            _ScriptedReader(
+                _register_frame(),
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call"},
+            ),
+            writer,
+            _fake_pool(),
+        )
+
+        fresh.forward_from_stub.assert_not_awaited()
+        assert writer.frames()[-1]["error"]["message"] == (
+            "backend restarted mid-call, retry: stdin closed: broken pipe"
+        )
+        replacement.cancel()
+
+    @pytest.mark.asyncio
+    async def test_a_second_death_on_the_replacement_still_fails_the_request(
+        self, peer_ok, monkeypatch
+    ):
+        backend = _fake_backend()
+        backend.forward_from_stub = _initialize_then_dead(backend)  # type: ignore[method-assign]
+        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
+
+        fresh = _fake_backend(pid=5151)
+        fresh.forward_from_stub = AsyncMock(  # type: ignore[method-assign]
+            side_effect=BackendGone("died again")
+        )
         inbox: asyncio.Queue[bytes] = asyncio.Queue()
         replacement = asyncio.create_task(asyncio.Event().wait(), name="cov-drain")
         respawn_args: list[tuple[Any, ...]] = []
@@ -961,10 +1126,273 @@ class TestBackendGoneHandling:
             "id": 2,
             "error": {
                 "code": -32000,
-                "message": "backend restarted mid-call, retry: pipe died",
+                "message": "backend restarted mid-call, retry: died again",
             },
         }
         assert replacement.done(), "the replacement writer task is cancelled on exit"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "in_flight",
+        [
+            False,
+            True,
+            "apps",
+            "_lease_pending_riders",
+            "_lease_release_waiters",
+            "_lease_replacement_subscribes",
+            "settling",
+        ],
+    )
+    async def test_an_unshareable_backend_is_left_between_calls(
+        self, peer_ok, monkeypatch, in_flight
+    ):
+        """A shared backend that sent a request no chat owns is left on the
+        session's next request, and only when nothing of it is in flight
+        there: leaving detaches the stub, which drops the old answer."""
+        backend = _fake_backend()
+        backend.forward_from_stub = AsyncMock()  # type: ignore[method-assign]
+        backend.unshareable_reason = "server-initiated request without relatedRequestId"
+        apps_task = None
+        if in_flight == "apps":
+            # An MCP Apps interception holds a tool result it took off the
+            # pending table; leaving now would drop that result.
+            apps_task = asyncio.create_task(asyncio.Event().wait(), name="cov-apps")
+            backend._apps_tasks.add(apps_task)
+        elif in_flight == "settling":
+            # A response off the pending table, still being settled.
+            backend._settling = 1
+        elif isinstance(in_flight, str):
+            # A subscribe parked on a lease is answered only by this backend.
+            getattr(backend, in_flight)["file:///a"] = [(_STUB, 9)]
+        elif in_flight:
+            backend._pending_requests["gw-1"] = _PendingRequest(
+                stub_uuid=_STUB, original_id=7, method="tools/call"
+            )
+        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
+        fresh = _fake_backend(pid=5151)
+        fresh.forward_from_stub = AsyncMock()  # type: ignore[method-assign]
+        replacement = asyncio.create_task(asyncio.Event().wait(), name="cov-drain")
+        respawn = AsyncMock(return_value=(fresh, asyncio.Queue(), replacement))
+        monkeypatch.setattr(gw, "_respawn_backend_for_stub", respawn)
+        call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call"}
+
+        await _handle(_ScriptedReader(_register_frame(), call), _FakeWriter(), _fake_pool())
+
+        if in_flight:
+            assert respawn.await_count == 0
+            assert backend.forward_from_stub.await_args.args[1] == call
+        else:
+            assert respawn.await_count == 1
+            assert fresh.forward_from_stub.await_args.args[1] == call
+        replacement.cancel()
+        if apps_task is not None:
+            apps_task.cancel()
+
+    async def _run_unsent_call(
+        self,
+        monkeypatch,
+        fresh_side_effect: Any,
+        method: str = "tools/call",
+        held: tuple[dict, ...] = (),
+        last: Any = None,
+    ) -> tuple[Any, Any]:
+        """A request that reaches a dead backend before any byte is written.
+
+        *held* are calls the dead backend kept for this stub (never written).
+        """
+        from kiro_crew.mcp_gateway import backend_caller_scope
+
+        backend = _fake_backend()
+        for frame in held:
+            backend_caller_scope.keep_for_resend(backend, _STUB, frame)
+        backend.forward_from_stub = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[None, backend_caller_scope.gone_before_send("exit rc=-9")]
+        )
+        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
+        fresh = _fake_backend(pid=5151)
+        fresh.forward_from_stub = AsyncMock(  # type: ignore[method-assign]
+            side_effect=fresh_side_effect
+        )
+        replacement = asyncio.create_task(asyncio.Event().wait(), name="cov-drain")
+
+        async def _respawn(*args: Any, **kwargs: Any):
+            if args[8] is not None:
+                args[8].cancel()
+            return fresh, asyncio.Queue(), replacement
+
+        monkeypatch.setattr(gw, "_respawn_backend_for_stub", _respawn)
+        writer = _FakeWriter()
+        await _handle(
+            _ScriptedReader(
+                _register_frame(),
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                last or {"jsonrpc": "2.0", "id": 2, "method": method},
+            ),
+            writer,
+            _fake_pool(),
+        )
+        return fresh, writer
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_never_reached_the_dead_server_runs_on_the_replacement(
+        self, peer_ok, monkeypatch
+    ):
+        fresh, writer = await self._run_unsent_call(monkeypatch, [None])
+
+        fresh.forward_from_stub.assert_awaited_once()
+        assert fresh.forward_from_stub.await_args.args[1] == {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+        }
+        assert not any(f.get("id") == 2 for f in writer.frames()), "no error is owed"
+
+    @pytest.mark.asyncio
+    async def test_calls_the_dead_backend_held_run_after_it_on_the_replacement(
+        self, peer_ok, monkeypatch
+    ):
+        held = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "w"}}
+        fresh, writer = await self._run_unsent_call(monkeypatch, [None, None], held=(held,))
+
+        sent = [c.args[1]["id"] for c in fresh.forward_from_stub.await_args_list]
+        assert sent == [2, 7]
+        assert not any("error" in f for f in writer.frames())
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_that_meets_the_dead_backend_drops_the_call_it_names(
+        self, peer_ok, monkeypatch
+    ):
+        held = (
+            {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "w"}},
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "w"}},
+        )
+        cancel = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}}
+        fresh, writer = await self._run_unsent_call(monkeypatch, [None], held=held, last=cancel)
+
+        sent = [c.args[1].get("id") for c in fresh.forward_from_stub.await_args_list]
+        assert sent == [8], "the cancelled call never runs; the other one does"
+        assert not any("error" in f for f in writer.frames())
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_read_during_the_respawn_drops_the_unsent_calls_it_names(
+        self, peer_ok, monkeypatch
+    ):
+        from kiro_crew.mcp_gateway import backend_caller_scope
+
+        class _HoldingReader(_ScriptedReader):
+            """Blocks once its frames are read, until released, then EOFs."""
+
+            def __init__(self, *items: Any) -> None:
+                super().__init__(*items)
+                self.release = asyncio.Event()
+
+            async def readuntil(self, sep: bytes = b"\n") -> bytes:
+                if not self.remaining:
+                    await self.release.wait()
+                return await super().readuntil(sep)
+
+        backend = _fake_backend()
+        backend.forward_from_stub = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[None, backend_caller_scope.gone_before_send("exit rc=-9")]
+        )
+        held = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "w"}}
+        backend_caller_scope.keep_for_resend(backend, _STUB, held)
+        monkeypatch.setattr(gw, "_acquire_backend", AsyncMock(return_value=(backend, True)))
+        fresh = _fake_backend(pid=5151)
+        fresh.forward_from_stub = AsyncMock()  # type: ignore[method-assign]
+        replacement = asyncio.create_task(asyncio.Event().wait(), name="cov-drain")
+        reader = _HoldingReader(
+            _register_frame(),
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call"},
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}},
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 7}},
+        )
+
+        async def _respawn(*args: Any, **kwargs: Any):
+            # The replacement takes a while: the stub's cancels are read meanwhile.
+            await async_wait_until(lambda: reader.remaining == 0)
+            if args[8] is not None:
+                args[8].cancel()
+            reader.release.set()
+            return fresh, asyncio.Queue(), replacement
+
+        monkeypatch.setattr(gw, "_respawn_backend_for_stub", _respawn)
+        writer = _FakeWriter()
+        await _handle(reader, writer, _fake_pool())
+
+        sent = [c.args[1].get("method") for c in fresh.forward_from_stub.await_args_list]
+        assert "tools/call" not in sent, "neither cancelled call reaches the replacement"
+        assert not any("error" in f for f in writer.frames()), "a cancelled call is owed nothing"
+
+    @pytest.mark.asyncio
+    async def test_the_unsent_call_is_retried_once_and_then_fails_as_before(
+        self, peer_ok, monkeypatch
+    ):
+        fresh, writer = await self._run_unsent_call(monkeypatch, [BackendGone("died again")])
+
+        fresh.forward_from_stub.assert_awaited_once()
+        assert writer.frames()[-1]["error"]["message"] == (
+            "backend restarted mid-call, retry: died again"
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_unsent_ping_still_fails_so_a_holder_sees_the_gap(self, peer_ok, monkeypatch):
+        fresh, writer = await self._run_unsent_call(monkeypatch, [None], method="ping")
+
+        fresh.forward_from_stub.assert_not_awaited()
+        assert writer.frames()[-1]["error"]["message"] == (
+            "backend restarted mid-call, retry: exit rc=-9"
+        )
+
+    @pytest.mark.asyncio
+    async def test_only_a_frame_refused_before_any_write_counts_as_never_sent(self):
+        from kiro_crew.mcp_gateway import backend_caller_scope
+
+        dead = _fake_backend()
+        dead._dead_reason = "exit rc=-9"
+        dead.process.returncode = -9
+        frame = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "t"}}
+        with pytest.raises(BackendGone) as refused:
+            await dead.forward_from_stub(_STUB, frame)
+        assert backend_caller_scope.never_sent(refused.value)
+
+        broken = _fake_backend()
+        broken.stdin.drain = AsyncMock(side_effect=BrokenPipeError("closed"))
+        with pytest.raises(BackendGone) as written:
+            await broken.forward_from_stub(_STUB, frame)
+        assert not backend_caller_scope.never_sent(written.value)
+
+
+class TestInboxDrainCancel:
+    @pytest.mark.asyncio
+    async def test_a_payload_taken_but_not_written_goes_back_first(self) -> None:
+        """A respawn cancels the old drain while it waits for the socket's
+        write lock (a keepalive holds it). The payload it already took off the
+        inbox is written once the lock frees, before the cancel completes, so
+        the answer is not dropped and comes before what the inbox still holds."""
+        from kiro_crew.mcp_gateway.daemon.wire import _drain_inbox_to_stub
+
+        writer = _FakeWriter()
+        lock = asyncio.Lock()
+        writer._mc_write_lock = lock  # type: ignore[attr-defined]
+        inbox: asyncio.Queue[bytes] = asyncio.Queue()
+        await lock.acquire()
+        inbox.put_nowait(b"first\n")
+        drain = asyncio.create_task(_drain_inbox_to_stub(inbox, writer, "s1"))  # type: ignore[arg-type]
+        await async_wait_until(inbox.empty)
+        inbox.put_nowait(b"second\n")
+
+        drain.cancel()
+        await asyncio.sleep(0)
+        assert not drain.done(), "the cancel waits for the unwritten payload"
+        lock.release()
+        with pytest.raises(asyncio.CancelledError):
+            await drain
+
+        assert writer.writes == [b"first\n"]
+        assert inbox.get_nowait() == b"second\n"
 
 
 # --- disconnect-time cancel / recycle ---------------------------------------

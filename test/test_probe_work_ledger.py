@@ -11,6 +11,8 @@ out of the probe: a probe defect cannot look like a policy defect.
 
 from __future__ import annotations
 
+import functools
+
 import pytest
 
 from kiro_crew import ledger_wake as lw
@@ -70,10 +72,14 @@ class TestActionableEvents:
             "retire",
             "destroy",
             "ask",
+            "release",
         }
         assert not lw.is_actionable_event("steer", "done")
         # ``retire`` is written during the conductor's own read, which shows it.
         assert not lw.is_actionable_event("retire", "done")
+        # ``release`` (a deleted worker's item left unbound) arms no new wake: the
+        # conductor reads the unbound item on its next patrol.
+        assert not lw.is_actionable_event("release", "done")
 
     def test_the_waking_set_is_a_subset_of_the_stores_worker_statuses(self):
         """A status the store refuses could never reach the gate."""
@@ -300,8 +306,11 @@ class TestRateLimit:
         assert planted.exists(), "the write consumed the planted temporary path"
         assert planted.read_text(encoding="utf-8") == "do not touch"
         planted.unlink()
-        # No temporary survives a successful write, in a directory nothing sweeps.
-        assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+        # No temporary survives a successful write, in a directory nothing sweeps;
+        # the lock sidecar is the only other entry.
+        assert sorted(p.name for p in path.parent.iterdir()) == sorted(
+            [path.name, f"{path.name}.lock"]
+        )
         if sys.platform != "win32":
             # POSIX only. ``mkstemp`` creates at 0o600 there, which is the second
             # thing it buys us. Windows does not express permissions in ``st_mode``
@@ -339,6 +348,95 @@ class TestRateLimit:
     def test_the_bound_is_derived_from_the_stores_own_item_cap(self):
         """A hardcoded number would drift from the cap it is meant to cover."""
         assert lw._MAX_TRACKED_ITEMS >= work_ledger.MAX_ITEMS_PER_CONDUCTOR
+
+
+class TestTwoWatchesShareOneRateFile:
+    """Two watches on one ledger charge one rate file, and neither charge is lost.
+
+    The overlap is forced in one thread: the first rate-file read runs a second
+    watch's whole call before it returns, which is two ticks that both read before
+    either writes. In one thread the lock's holder is the caller itself, so the
+    nested take uses the helper's single-shot form, which refuses at once.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _single_shot_lock(self, _floor_monkeypatch):
+        from kiro_crew import platform_lock_compat
+
+        single_shot = functools.partial(platform_lock_compat.file_lock, wait=False)
+        _floor_monkeypatch.setattr(lw, "file_lock", single_shot, raising=False)
+
+    @staticmethod
+    def _during_first_read(monkeypatch, other_watch):
+        """Run *other_watch* inside the next rate-file read; its answer lands in the list."""
+        real_read = lw._read_rate
+        armed = [True]
+        answers: list[bool] = []
+
+        def read(conductor_key):
+            snapshot = real_read(conductor_key)
+            if armed:
+                armed.clear()
+                answers.append(other_watch())
+            return snapshot
+
+        monkeypatch.setattr(lw, "_read_rate", read)
+        return answers, real_read
+
+    def test_every_charge_that_reports_landed_is_in_the_stored_budget(self, monkeypatch):
+        answers, real_read = self._during_first_read(
+            monkeypatch,
+            lambda: lw.note_wake(CONDUCTOR, ITEM, token="tok-b", watcher="b", now=1001.0),
+        )
+        first = lw.note_wake(CONDUCTOR, ITEM, token="tok-a", watcher="a", now=1000.0)
+
+        assert first is True
+        assert len(answers) == 1
+        entry = real_read(CONDUCTOR)[ITEM]
+        for landed, moment, watcher, token in (
+            (first, 1000.0, "a", "tok-a"),
+            (answers[0], 1001.0, "b", "tok-b"),
+        ):
+            if landed:
+                assert moment in entry["wakes"], watcher
+                assert entry["seen"][watcher][0] == token, watcher
+        # A charge that did not land left the budget unspent, so the next tick charges it.
+        assert lw.note_wake(CONDUCTOR, ITEM, token="tok-b", watcher="b", now=1001.0) is True
+        entry = real_read(CONDUCTOR)[ITEM]
+        assert sorted(entry["wakes"]) == [1000.0, 1001.0]
+        assert sorted(entry["seen"]) == ["a", "b"]
+
+    def test_closing_an_item_keeps_a_charge_another_watch_made_meanwhile(self, monkeypatch):
+        lw.note_wake(CONDUCTOR, ITEM, token="tok-a", watcher="a", now=1000.0)
+        answers, real_read = self._during_first_read(
+            monkeypatch,
+            lambda: lw.note_wake(CONDUCTOR, OTHER_ITEM, token="tok-b", watcher="b", now=1001.0),
+        )
+
+        assert lw.forget_items(CONDUCTOR, [ITEM]) is True
+
+        assert answers == [True]
+        stored = real_read(CONDUCTOR)
+        assert ITEM not in stored
+        assert stored.get(OTHER_ITEM, {}).get("wakes") == [1001.0]
+
+    def test_a_lock_that_cannot_be_taken_charges_nothing_and_says_so(self, monkeypatch):
+        """The probe refuses a wake it could not charge, so no wake goes out uncounted."""
+        lw.note_wake(CONDUCTOR, ITEM, now=1000.0)
+        path = lw._rate_path(CONDUCTOR)
+        before = path.read_bytes()
+
+        def _held(*_args, **_kwargs):
+            raise BlockingIOError("file lock is held; not waiting for it")
+
+        monkeypatch.setattr(lw, "file_lock", _held, raising=False)
+        assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is False
+        assert lw.forget_items(CONDUCTOR, [ITEM]) is False
+        assert path.read_bytes() == before
+
+    def test_a_quiet_close_takes_no_lock_and_creates_no_directory(self):
+        assert lw.forget_items(CONDUCTOR, [ITEM]) is True
+        assert not lw._rate_path(CONDUCTOR).parent.exists()
 
 
 class TestBriefs:
@@ -1245,6 +1343,31 @@ class TestWorkerLoopHeld:
         assert lw.worker_loop_held(None, "chat-1") is False
 
 
+class TestWorkerLoopWillFire:
+    """``ledger_wake.worker_loop_will_fire``: ``worker_looping`` less the person-wait hold."""
+
+    def test_a_loop_in_its_person_wait_hold_will_not_fire_but_still_loops(self):
+        held = _Loop("chat-1", waiting_on_person=True)
+        assert lw.worker_loop_will_fire(_Service(held), "dashboard_chat-1") is False
+        assert lw.worker_looping(_Service(held), "dashboard_chat-1") is True
+
+    def test_a_held_loop_under_one_spelling_does_not_hide_one_that_fires(self):
+        held = _Loop("dashboard_chat-1", waiting_on_person=True)
+        fires = _Loop("chat-1")
+        assert lw.worker_loop_will_fire(_Service(held, fires), "dashboard_chat-1") is True
+        both_held = _Service(held, _Loop("chat-1", waiting_on_person=True))
+        assert lw.worker_loop_will_fire(both_held, "dashboard_chat-1") is False
+
+    def test_a_loop_that_can_fire_answers_as_worker_looping_does(self):
+        assert lw.worker_loop_will_fire(_Service(_Loop("chat-1")), "chat-1") is True
+        stalled = _Loop("chat-1", approval_stalled=True)
+        assert lw.worker_loop_will_fire(_Service(stalled), "chat-1") is False
+        stopped = _Loop("chat-1", active=False)
+        assert lw.worker_loop_will_fire(_Service(stopped), "chat-1") is False
+        assert lw.worker_loop_will_fire(_Service(), "chat-1") is False
+        assert lw.worker_loop_will_fire(None, "chat-1") is False
+
+
 class _Loop:
     def __init__(self, slot_key: str, **fields) -> None:
         self.slot_key = slot_key
@@ -1254,6 +1377,7 @@ class _Loop:
         self.max_runtime_secs = fields.pop("max_runtime_secs", 0)
         self.created_ts = fields.pop("created_ts", 0.0)
         self.approval_stalled = fields.pop("approval_stalled", False)
+        self.waiting_on_person = fields.pop("waiting_on_person", False)
         assert not fields
 
 
@@ -1367,11 +1491,13 @@ class TestWorkerLooping:
         assert lw.worker_looping(_Broken(), "chat-1") is False
 
 
-def test_every_item_closed_wakes_once_and_is_never_terminal():
-    """Closing every item does not end the goal, so it must not end the watch.
+def test_every_item_closed_ends_the_watch_once_the_conductor_is_idle():
+    """A closed board ends the watch, but never under the conductor's own turn.
 
-    One WAKE says the board is closed; re-reading the same board says nothing; and
-    an empty ledger (a watch armed before the first item) says nothing at all.
+    While the conductor's session owns current or queued work the tick is quiet: the
+    turn that closed the last item may still open the next. Once it is idle the
+    board is one TERMINAL. An empty ledger (a watch armed before the first item)
+    says nothing at all.
     """
     from kiro_crew import irq
     from kiro_crew.probes import work_ledger as probe_module
@@ -1383,11 +1509,11 @@ def test_every_item_closed_wakes_once_and_is_never_terminal():
     work_ledger.apply_conductor_action(
         CONDUCTOR, "close", item_id=item, state="accepted", decision="verified"
     )
+    assert _observe(_probe(running=True), _ctx()).observations == []
     closed = _observe(_probe(), _ctx())
-    assert [o.severity for o in closed.observations] == [irq.Severity.WAKE]
-    assert closed.observations[0].key.startswith(f"{probe_module.ACCEPTED_KEY}:")
+    assert [o.severity for o in closed.observations] == [irq.Severity.TERMINAL]
+    assert closed.observations[0].key == probe_module.ACCEPTED_KEY
     assert "every item is closed and accepted (1 total)" in closed.observations[0].brief
-    assert _observe(_probe(), _ctx()).observations == [], "the same closed board is not news"
 
 
 def test_a_rejected_or_abandoned_board_says_it_did_not_finish_well():
@@ -1402,8 +1528,8 @@ def test_a_rejected_or_abandoned_board_says_it_did_not_finish_well():
             CONDUCTOR, "close", item_id=item, state=state, decision="not met"
         )
         tick = _observe(_probe(), _ctx())
-        assert [o.severity for o in tick.observations] == [irq.Severity.WAKE], state
-        assert tick.observations[0].key.startswith(f"{probe_module.CLOSED_KEY}:"), state
+        assert [o.severity for o in tick.observations] == [irq.Severity.TERMINAL], state
+        assert tick.observations[0].key == probe_module.CLOSED_KEY, state
 
 
 def test_one_unaccepted_item_decides_the_whole_board_did_not_finish_well():
@@ -1419,8 +1545,8 @@ def test_one_unaccepted_item_decides_the_whole_board_did_not_finish_well():
         CONDUCTOR, "close", item_id=bad, state="rejected", decision="not met"
     )
     tick = _observe(_probe(), _ctx())
-    assert [o.key.split(":")[0] for o in tick.observations] == [probe_module.CLOSED_KEY]
-    # The count is in the text, so a wake says which way it ended without a re-read.
+    assert [o.key for o in tick.observations] == [probe_module.CLOSED_KEY]
+    # The count is in the text, so the end says which way it went without a re-read.
     assert "1 accepted of 2" in tick.observations[0].brief
 
 
@@ -1527,15 +1653,16 @@ class TestWorkerRunning:
         assert lw.worker_running(self._Table({"chat-9": object()}), "chat-9") is False
 
 
-def test_only_a_merged_pull_request_is_a_terminal_success():
-    # The driver records success or blocked from the probe's own terminal keys. The
-    # work-ledger probe raises none: every item closed is a wake, so its
-    # "all closed" key prefixes are not success keys either.
+def test_a_merged_pull_request_and_an_all_accepted_board_are_the_terminal_successes():
+    # The driver records success or blocked from the probe's own terminal keys. A
+    # board closed short (rejected or abandoned) ended, but not well. The package
+    # spells the ledger keys as literals, so they are held to the probe's here.
     from kiro_crew import probes
     from kiro_crew.probes import work_ledger as probe_module
 
-    assert probes.terminal_succeeded((probe_module.ACCEPTED_KEY,)) is False
+    assert probes.terminal_succeeded((probe_module.ACCEPTED_KEY,)) is True
     assert probes.terminal_succeeded((probe_module.CLOSED_KEY,)) is False
+    assert probes.LEDGER_FINISHED_KEYS == {probe_module.ACCEPTED_KEY, probe_module.CLOSED_KEY}
     assert probes.terminal_succeeded(("merged",)) is True
     assert probes.terminal_succeeded(("closed",)) is False
     # Empty or unusable keys mean "ended, not necessarily well", which is what
@@ -1666,3 +1793,29 @@ def test_a_bot_conductor_gets_the_same_once_per_reason_filter(monkeypatch, condu
     clock.advance(60)
     work_ledger.apply_worker_report(conductor, item, status="progress", summary="p2")
     assert briefs() == [], "a second progress is neither a repeat wake nor a new stall"
+
+
+def test_last_activity_reads_the_newest_event_on_disk(monkeypatch):
+    """The patrol backstop's measure, read from a real ledger: create, report, close.
+
+    Every item write stamps its event, so each one moves the answer, a closed item's
+    close included. No ledger answers ``None``.
+    """
+    from datetime import datetime
+
+    from kiro_crew.probes import work_ledger as probe
+
+    stamp = {"now": "2029-12-31T00:00:00+00:00"}
+    monkeypatch.setattr(work_ledger, "_now_iso", lambda: stamp["now"])
+    assert probe.last_activity_ts(CONDUCTOR) is None
+    _open_ledger()
+    first = _create()
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()
+
+    stamp["now"] = "2030-01-01T00:00:00+00:00"
+    _report(first, "progress")
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()
+
+    stamp["now"] = "2030-01-02T00:00:00+00:00"
+    work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()

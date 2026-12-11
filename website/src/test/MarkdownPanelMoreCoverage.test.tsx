@@ -34,6 +34,7 @@ import { render, screen, fireEvent, waitFor, act, within } from '@testing-librar
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { PierreEditorHandle } from '../pierre'
+import { pressMouse } from './mousePress'
 
 // ── CSS Custom Highlight API stub (must precede the dynamic import) ──────────
 const highlightRegistry = new Map<string, Range[]>()
@@ -203,7 +204,7 @@ describe('OverflowMenu — keyboard dismissal', () => {
 
   it('closes on an outside mousedown without moving focus', () => {
     openOverflow()
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(screen.queryByRole('menu')).toBeNull()
   })
 })

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import hashlib
 import logging
 import os
+import re
 import stat
 import uuid
+import weakref
 from ctypes import wintypes
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,16 +21,44 @@ except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
 
 from kiro_crew import platform_compat
+from kiro_crew.git_worktree_scope import git_path_output
 from kiro_crew.sandbox import (
     create_subprocess_limited,
     sandboxed_spawn_argv,
     sandboxed_spawn_argv_async,
 )
+from kiro_crew.task_models import TaskStatus
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import Project, Task
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_task_name(task_id: str) -> str:
+    """``task_id`` as one ref- and path-safe component; a rewritten id gets a hash so two never share one."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", task_id).replace("..", "-").strip(".")
+    if safe.endswith(".lock"):
+        safe = safe[: -len(".lock")] + "-lock"
+    # Git for Windows refuses a $GIT_DIR past PATH_MAX - 40 (220) characters, and a linked
+    # worktree's is ``<repo>/.git/worktrees/<name>``, so there any name stays within 41 characters.
+    # shortcut: 41 fits a repo path up to about 160 characters; derive the cap from the repo path
+    # if deeper repos need worktrees on Windows.
+    if safe == task_id and not (platform_compat.IS_WINDOWS and len(safe) > 41):
+        return safe
+    # shortcut: the 200-character cap keeps prefix, hash and git's ``.lock`` under NAME_MAX (255 bytes).
+    cap = 32 if platform_compat.IS_WINDOWS else 200
+    return f"{(safe[:cap] or 'run')}-{hashlib.sha256(task_id.encode()).hexdigest()[:8]}"
+
+
+def _branch_name(task_id: str) -> str:
+    """The run's branch; a task id from a spec name (``My Spec``) is made a valid ref."""
+    return f"kirocrew/task/{_safe_task_name(task_id)}"
+
+
+def _worktree_dir(repo_root: str, task_id: str) -> str:
+    """The run's worktree directory, named from the same safe component as its branch."""
+    return str(Path(repo_root).parent / ".kirocrew-work" / _safe_task_name(task_id))
 
 
 async def init_workspace(run: Project) -> None:
@@ -45,7 +76,7 @@ async def init_workspace(run: Project) -> None:
       the run via ``git_enabled = False``.
     """
     orig_dir = run.work_dir
-    branch = f"kirocrew/task/{run.task_id}"
+    branch = _branch_name(run.task_id)
     # Git stays disabled until this run's own worktree exists. Both callers
     # treat an exception from here as "continue without git coordination", so
     # a failure anywhere below must leave the run unable to run git in the
@@ -57,9 +88,12 @@ async def init_workspace(run: Project) -> None:
         # General coding task on a non-git folder — run directly in it, no git.
         return
 
-    run.base_branch = (await _git(orig_dir, "rev-parse", "--abbrev-ref", "HEAD")).strip()
-    repo_root = (await _git(orig_dir, "rev-parse", "--show-toplevel")).strip()
-    wt_dir = str(Path(repo_root).parent / ".kirocrew-work" / run.task_id)
+    base = (await _git(orig_dir, "rev-parse", "--abbrev-ref", "HEAD")).strip()
+    if base == "HEAD":  # detached: the word "HEAD" would compare the worktree with itself
+        base = (await _git(orig_dir, "rev-parse", "HEAD")).strip()
+    run.base_branch = base
+    repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
+    wt_dir = _worktree_dir(repo_root, run.task_id)
     if await _branch_exists(repo_root, branch):
         # This run's own branch already exists: an earlier start created the
         # worktree and stopped before the run recorded it. A plain re-add with
@@ -120,21 +154,53 @@ def _git_runs_in_own_worktree(run: Project) -> bool:
     return False
 
 
+#: One lock per run's worktree, held for a whole ``commit_step``. Steps of one level run
+#: together in the run's worktree and share its index: a step whose ``git add`` met the
+#: index lock of another step's commit would be marked, and that commit, which never
+#: staged the step's files, would then clear the mark. Weak, so an entry goes once no
+#: commit holds or waits on its lock.
+_COMMIT_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
+def _commit_lock(run: Project) -> asyncio.Lock:
+    """The lock the commits of *run* take in turn (:data:`_COMMIT_LOCKS`)."""
+    lock = _COMMIT_LOCKS.get(run.worktree_path)
+    if lock is None:
+        lock = _COMMIT_LOCKS[run.worktree_path] = asyncio.Lock()
+    return lock
+
+
 async def commit_step(run: Project, step: Task) -> str:
     """Stage all changes and commit. Returns sha or empty string.
 
     No-op (returns "") when the run has no git workspace, or when ``work_dir``
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
+    A commit that raises sets ``step.uncommitted_work`` while the worktree
+    holds changes. ``git add -A`` stages all that git does not ignore, so a
+    commit that succeeds, or finds nothing to commit, clears every mark.
+    One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
         return ""
-    await _git(run.work_dir, "add", "-A")
-    head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
-    idx_tree = (await _git(run.work_dir, "write-tree")).strip()
+    async with _commit_lock(run):
+        return await _commit_in_turn(run, step)
+
+
+async def _commit_in_turn(run: Project, step: Task) -> str:
+    """Stage, commit and settle the marks, with the run's commit lock held."""
+    try:
+        await _git(run.work_dir, "add", "-A")
+        head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
+        idx_tree = (await _git(run.work_dir, "write-tree")).strip()
+        if head_tree != idx_tree:
+            await _git(run.work_dir, "commit", "-m", f"step {step.index}: {step.title}")
+    except Exception:
+        step.uncommitted_work = await _worktree_has_changes(run)
+        raise
+    for task in run.tasks:
+        task.uncommitted_work = False
     if head_tree == idx_tree:
         return ""
-    msg = f"step {step.index}: {step.title}"
-    await _git(run.work_dir, "commit", "-m", msg)
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
     run.commit_hashes.append(sha)
     return sha
@@ -197,7 +263,7 @@ async def revert_step(run: Project) -> None:
         return
     for attempt in range(_REVERT_MAX_ATTEMPTS):
         try:
-            await _git(run.work_dir, "reset", "--hard", "HEAD~1")
+            await _git(run.work_dir, "reset", "--hard", "HEAD~1", "--")
             run.commit_hashes.pop()
             return
         except Exception as exc:
@@ -223,13 +289,74 @@ async def revert_step(run: Project) -> None:
             return
 
 
+async def _changed_names(run: Project, revision: str) -> set[str]:
+    """The paths ``git diff`` lists between ``revision`` and the run's worktree."""
+    # surrogateescape: the names are compared, and "replace" would fold two names that
+    # differ only in bytes that are not UTF-8 into one.
+    out = await _git(
+        run.work_dir, "diff", "--name-only", "-z", revision, "--", errors="surrogateescape"
+    )
+    return {name for name in out.split("\0") if name}
+
+
+async def _files_changed_base(run: Project) -> str:
+    """The revision the Files Changed section is measured from.
+
+    The base branch itself while its tip is part of the run's history. Once the base
+    branch holds commits the run lacks, a diff against its tip lists their files as the
+    run's changes, so the last commit both histories share is used, but only when the
+    base branch still holds the commit the run started from and the shared commit lists
+    strictly fewer files than the tip does. After the user amends or rebases that commit
+    away, the shared commit lies below it: a diff from there adds the replaced commit's
+    files and hides a change the run made to them, so the tip stays.
+    """
+    base = run.base_branch
+    try:
+        await _git(run.work_dir, "merge-base", "--is-ancestor", base, "HEAD")
+        return base
+    except RuntimeError:
+        pass  # the base branch holds commits the run lacks, or the two share nothing
+    # The run started from the parent of its first step commit, or from HEAD before one.
+    start = f"{run.commit_hashes[0]}^" if run.commit_hashes else "HEAD"
+    try:
+        await _git(run.work_dir, "merge-base", "--is-ancestor", start, base)
+        shared = (await _git(run.work_dir, "merge-base", base, "HEAD")).strip()
+    except RuntimeError:
+        return base
+    if shared and await _changed_names(run, shared) < await _changed_names(run, base):
+        return shared
+    return base
+
+
+# The most files the Files Changed section lists. ``git`` ends a longer listing with a
+# `` ...`` line and still prints the totals line, so a run that committed a vendored
+# tree adds a bounded block to every later step prompt, not one line per file.
+_SUMMARY_STAT_FILES = 50
+
+
 async def get_state_summary(run: Project) -> str:
     """Build context from git log + diff stat. Empty when git-disabled."""
     if not _git_runs_in_own_worktree(run):
         return ""
     try:
-        log = await _git(run.work_dir, "log", "--oneline", f"{run.base_branch}..HEAD")
-        stat = await _git(run.work_dir, "diff", "--stat", run.base_branch)
+        log = await _git(
+            run.work_dir,
+            "log",
+            "--no-show-signature",
+            "--oneline",
+            f"{run.base_branch}..HEAD",
+            errors="replace",
+        )
+        since = await _files_changed_base(run)
+        stat = await _git(
+            run.work_dir,
+            "diff",
+            "--stat",
+            since,
+            f"--stat-count={_SUMMARY_STAT_FILES}",
+            "--",
+            errors="replace",
+        )
     except Exception:
         return ""
     parts = []
@@ -245,14 +372,49 @@ async def get_step_diff(run: Project) -> str:
     if not _git_runs_in_own_worktree(run):
         return ""
     try:
-        return await _git(run.work_dir, "diff", "HEAD~1")
+        return await _git(run.work_dir, "diff", "HEAD~1", "--", errors="replace")
     except Exception:
         return ""
 
 
+async def _worktree_has_changes(run: Project) -> bool:
+    """True when ``git status --porcelain`` in the run's worktree lists a change.
+
+    A status that cannot be read counts as a change: keeping the worktree costs
+    a folder, removing it could delete a step's work.
+    """
+    try:
+        # --untracked-files=all: a status.showUntrackedFiles=no config must never hide
+        # new files that ``git worktree remove`` would delete with the folder.
+        status = await _git(
+            run.work_dir, "status", "--porcelain", "--untracked-files=all", errors="replace"
+        )
+    except Exception:
+        logger.warning("could not read the status of %s", run.work_dir, exc_info=True)
+        return True
+    return bool(status.strip())
+
+
+def keeps_worktree(run: Project) -> bool:
+    """True when the run's worktree holds a passed step's work that no commit took.
+
+    :func:`finalize` keeps such a worktree, and the completion notice
+    (``task_reporter.format_completion_summary``) names it as the folder.
+    """
+    return bool(run.worktree_path) and any(
+        task.status is TaskStatus.PASSED and task.uncommitted_work for task in run.tasks
+    )
+
+
 async def finalize(run: Project) -> str:
-    """Clean up worktree if used. Return branch name."""
-    if run.worktree_path:
+    """Clean up worktree if used, unless :func:`keeps_worktree`. Return branch name."""
+    if keeps_worktree(run):
+        logger.warning(
+            "run %s: keeping its worktree %s, which holds a passed step's uncommitted work",
+            run.task_id,
+            run.worktree_path,
+        )
+    elif run.worktree_path:
         try:
             await _git(run.repo_root, "worktree", "remove", run.worktree_path, "--force")
         except Exception:
@@ -304,7 +466,7 @@ async def workspace_is_valid(run: Project) -> bool:
     if not expected:
         return False
     try:
-        toplevel = (await _git(run.work_dir, "rev-parse", "--show-toplevel")).strip()
+        toplevel = git_path_output(await _git(run.work_dir, "rev-parse", "--show-toplevel"))
     except (RuntimeError, OSError):
         # Non-zero exit (not a repo at all) or the directory being gone
         # outright -- both mean there is no worktree here to resume against.
@@ -787,7 +949,7 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
                 run.worktree_path,
                 doomed,
             )
-    wt_dir = run.worktree_path or str(Path(run.repo_root).parent / ".kirocrew-work" / run.task_id)
+    wt_dir = run.worktree_path or _worktree_dir(run.repo_root, run.task_id)
     try:
         await _git(run.repo_root, "worktree", "add", wt_dir, run.branch_name)
     except Exception:
@@ -867,10 +1029,15 @@ async def _is_git_repo(path: str) -> bool:
             Path(cleanup).unlink(missing_ok=True)
 
 
-async def _git(work_dir: str, *args: str) -> str:
+async def _git(work_dir: str, *args: str, errors: str = "strict") -> str:
     # Agent-influenced git invocation: sandbox + scrubbed env.
+    # ``errors`` decodes stdout only. Output that is compared or reused as a path
+    # keeps "strict"; a read that only feeds a prompt passes "replace".
+    # Without core.longpaths Git for Windows refuses a path past 260 characters, so a
+    # run's worktree holding a deep tracked path could be neither added nor removed.
+    long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *args], _prepare=sandboxed_spawn_argv
+        ["git", *long_paths, *args], _prepare=sandboxed_spawn_argv
     )
     try:
         proc = await create_subprocess_limited(
@@ -886,4 +1053,4 @@ async def _git(work_dir: str, *args: str) -> str:
             Path(cleanup).unlink(missing_ok=True)
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {stderr.decode()}")
-    return stdout.decode()
+    return stdout.decode(errors=errors)

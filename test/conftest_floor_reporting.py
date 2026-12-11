@@ -126,16 +126,10 @@ def pytest_collection_modifyitems(config, items):
     translation.
     """
     _refuse_oversized_nodeids(items)
+    _apply_static_scan_mark(items)
     if not _ROOT_HAS_REAL_SYMLINKS:
-        listfile = _REPO_ROOT / "test" / "requires-real-symlinks.txt"
-        try:
-            text = listfile.read_text(encoding="utf-8")
-        except OSError:  # pragma: no cover - list file absent in a partial checkout
-            text = ""
         requires_real_symlink = {
-            _base_nodeid(ln.strip())
-            for ln in text.splitlines()
-            if ln.strip() and not ln.startswith("#")
+            _base_nodeid(e) for e in _list_entries("requires-real-symlinks.txt") or ()
         }
         marker = pytest.mark.skip(
             reason="test requires real symlink creation; host lacks that capability"
@@ -224,12 +218,9 @@ def _apply_tracked_gap_list(items, listname: str, platform_label: str) -> None:
     stripped on both sides either way, because that one is an xdist artifact rather
     than part of the test's identity.
     """
-    listfile = _REPO_ROOT / "test" / listname
-    try:
-        text = listfile.read_text(encoding="utf-8")
-    except OSError:  # pragma: no cover - list file absent in a partial checkout
+    entries = _list_entries(listname)
+    if entries is None:
         return
-    entries = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
     expected_base = {_base_nodeid(e) for e in entries if "[" not in e}
     expected_exact = {_ungrouped_nodeid(e) for e in entries if "[" in e}
     if not expected_base and not expected_exact:
@@ -245,6 +236,38 @@ def _apply_tracked_gap_list(items, listname: str, platform_label: str) -> None:
             or _ungrouped_nodeid(item.nodeid) in expected_exact
         ):
             item.add_marker(marker)
+
+
+def _list_entries(listname: str) -> list[str] | None:
+    """The node ids ``test/<listname>`` names, one a line; ``#`` lines and blanks are skipped.
+
+    None when the file is absent, as in a partial checkout. Every list here goes through
+    this one reader, so a comment line means the same thing in each of them.
+    """
+    try:
+        text = (_REPO_ROOT / "test" / listname).read_text(encoding="utf-8")
+    except OSError:  # pragma: no cover - list file absent in a partial checkout
+        return None
+    return [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+
+
+#: The tests that read the checkout as text or AST and assert nothing about the host.
+STATIC_SCAN_LIST = "static-scan-tests.txt"
+
+
+def _apply_static_scan_mark(items) -> None:
+    """Mark ``static_scan`` every collected test ``test/static-scan-tests.txt`` names.
+
+    An entry names a test without its parameters, so the mark reaches every one of them,
+    and the match goes through :func:`_base_nodeid`, so an xdist group tag changes
+    nothing. The mark only labels: the Windows full-suite shard run in ``ci.yml``
+    deselects it, and every other run, Linux and macOS included, runs the test as
+    before. ``test/test_static_scan_marks.py`` holds each entry to the definition.
+    """
+    listed = {_base_nodeid(e) for e in _list_entries(STATIC_SCAN_LIST) or ()}
+    for item in items:
+        if _base_nodeid(item.nodeid) in listed:
+            item.add_marker(pytest.mark.static_scan)
 
 
 def _ungrouped_nodeid(nodeid: str) -> str:

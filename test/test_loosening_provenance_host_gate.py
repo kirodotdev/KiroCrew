@@ -18,10 +18,12 @@ import inspect
 import json
 import sys
 import textwrap
+import threading
 
 import pytest
 
 import kiro_crew.sandbox as sb
+from kiro_crew.agent_sdk import kas_machine
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config.paths import config_dir
 
@@ -30,6 +32,10 @@ _REAL_ENFORCEMENT_ACTIVE = lp.enforcement_active
 
 _ENDORSED = (json.dumps({"agent": {"bot_name": "Kiro"}}) + "\n").encode()
 _HAND_EDIT = (json.dumps({"agent": {"bot_name": "Hand"}}) + "\n").encode()
+
+#: The probe's lock in these tests, one for all of them: a probe an earlier test left
+#: running still holds it, so the next test that takes it waits for that probe.
+_GATE_LOCK = threading.RLock()
 
 
 class _Probe:
@@ -49,15 +55,29 @@ class _Probe:
 
 @pytest.fixture
 def real_gate(monkeypatch):
-    """The real gate on a Linux host outside any sandbox, with nothing cached yet."""
-    monkeypatch.setattr(lp, "enforcement_active", _REAL_ENFORCEMENT_ACTIVE)
-    monkeypatch.setattr(lp, "_host_verdict", None)
-    monkeypatch.setattr(sys, "platform", "linux")
+    """The real gate on a Linux host outside any sandbox, with nothing cached yet.
+
+    The gate goes live only once the test's stub probe is in place: a thread left over
+    from an earlier test that reads config before then would otherwise run the real probe
+    and cache its answer. Such a thread can still read config off-loop later and cache the
+    stub's answer, so a test that pins the state before any answer holds
+    ``lp._host_verdict_lock`` while it does: that read then waits for the test. The lock is
+    re-entrant here, so a probe on the test's own thread fails by name instead of hanging.
+    """
     monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+    # The file gate's token fence reads config off-loop, which probes by design; these
+    # tests pin the loop-side readers, so it answers as this config does: no machine mode.
+    monkeypatch.setattr(kas_machine, "_fence_from_file", lambda: "")
+    with lp._host_verdict_lock:  # a probe already holding the module's own lock ends first
+        pass
+    monkeypatch.setattr(lp, "_host_verdict_lock", _GATE_LOCK)
 
     def _install(probe: _Probe) -> _Probe:
         # Through the facade, which forwards the patch to every holder of the name.
         monkeypatch.setattr(sb, "_probe_unshare_once", probe)
+        monkeypatch.setattr(lp, "enforcement_active", _REAL_ENFORCEMENT_ACTIVE)
+        monkeypatch.setattr(lp, "_host_verdict", None)
+        monkeypatch.setattr(sys, "platform", "linux")
         return probe
 
     return _install
@@ -84,17 +104,18 @@ def _read_paths() -> None:
 
 @pytest.mark.asyncio
 async def test_a_cold_cache_on_the_event_loop_is_on_and_does_not_probe(real_gate) -> None:
-    probe = real_gate(_Probe(boom=True))
-    assert lp.enforcement_active() is True
-    assert lp.enforcement_active() is True
-    assert probe.calls == 0
-    assert lp._host_verdict is None  # not cached: the boot probe still decides
+    with lp._host_verdict_lock:
+        probe = real_gate(_Probe(boom=True))
+        assert lp.enforcement_active() is True
+        assert lp.enforcement_active() is True
+        assert probe.calls == 0
+        assert lp._host_verdict is None  # not cached: the boot probe still decides
 
 
 def test_inside_a_sandbox_it_is_on_even_over_a_cached_off(real_gate, monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")  # before the gate goes live
     probe = real_gate(_Probe(boom=True))
     monkeypatch.setattr(lp, "_host_verdict", False)
-    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
     assert lp.enforcement_active() is True
     assert probe.calls == 0
 
@@ -128,9 +149,10 @@ async def test_a_load_before_an_off_answer_does_not_outlive_it(real_gate) -> Non
     """A load on the loop before the probe answers reads the copy; OFF drops that cache."""
     from kiro_crew.config.loader import KiroCrewConfig
 
-    real_gate(_Probe(ok=False, transient=False))
-    _seal_and_hand_edit()
-    assert KiroCrewConfig.load().agent.bot_name == "Kiro"  # ON until answered
+    with lp._host_verdict_lock:
+        real_gate(_Probe(ok=False, transient=False))
+        _seal_and_hand_edit()
+        assert KiroCrewConfig.load().agent.bot_name == "Kiro"  # ON until answered
     await asyncio.to_thread(lp.prime_host_verdict)
     assert KiroCrewConfig.load().agent.bot_name == "Hand"
 
@@ -148,11 +170,12 @@ async def test_no_read_path_probes_once_the_answer_is_cached(real_gate) -> None:
 
 @pytest.mark.asyncio
 async def test_no_read_path_probes_on_the_loop_with_a_cold_cache(real_gate) -> None:
-    probe = real_gate(_Probe(boom=True))
-    _seal_and_hand_edit()
-    _read_paths()
-    assert probe.calls == 0
-    assert lp._host_verdict is None
+    with lp._host_verdict_lock:
+        probe = real_gate(_Probe(boom=True))
+        _seal_and_hand_edit()
+        _read_paths()
+        assert probe.calls == 0
+        assert lp._host_verdict is None
 
 
 def test_off_loop_a_cold_cache_probes_once_per_process(real_gate) -> None:

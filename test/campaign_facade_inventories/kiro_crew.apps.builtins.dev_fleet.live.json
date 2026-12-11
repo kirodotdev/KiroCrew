@@ -26,10 +26,9 @@
   "runtime",
   "subprocess_executor"
  ],
- "note": "A kiro_crew._facade_mirror facade over the live_leases, live_service and live_plan owners beside it; it keeps the state the cutover shares and its BASE __all__ (server.py's re-export table).",
+ "note": "A kiro_crew._facade_mirror facade over the core cutover modules (kiro_crew.gateway_cutover) its code moved into; it keeps the state the cutover shares and its BASE __all__ (server.py's re-export table). gateway_service is bound from kiro_crew.service.gateway_backends under its old name, so no module holds it by that name.",
  "rebound": {
   "LoopBoundLock": "kiro_crew.loop_lock",
-  "gateway_service": "kiro_crew.apps.builtins.dev_fleet",
   "live_target": "kiro_crew.service",
   "platform_compat": "kiro_crew",
   "repository": "kiro_crew.apps.builtins.dev_fleet",

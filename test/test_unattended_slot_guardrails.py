@@ -308,7 +308,7 @@ class TestBackgroundTurnCap:
         await t1
 
     def test_config_can_widen_the_cap_but_never_unbound_it(self, tmp_path, monkeypatch) -> None:
-        """Same clamp shape as code_review_sage's MAX_CONCURRENT_CEIL.
+        """A configured cap widens up to its ceiling and never past it.
 
         Patches ``state._raw_config``: ``state`` imports it at module scope, so
         patching ``config.loader._raw_config`` would not be seen.
@@ -698,7 +698,7 @@ class TestIdleCleanupSparesArmedLoops:
         async def _hook(slot_key: str) -> None:
             notified.append(slot_key)
 
-        async def _boom(key: str) -> None:
+        async def _boom(key: str, **_kw: object) -> None:
             raise RuntimeError("ACP session teardown failed")
 
         from kiro_crew.apps import teardown

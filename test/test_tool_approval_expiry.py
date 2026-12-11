@@ -53,7 +53,7 @@ class _Provider:
         self.calls: list[str] = []
         self.steered: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -245,7 +245,7 @@ async def test_a_prompt_nobody_answered_is_a_host_decline_with_the_timeout_notic
         DENY_CAUSE_APPROVAL_TIMEOUT,
     )
     assert log[-5:] == [
-        ("closed", "token", "rejected", "host"),
+        ("closed", "token", "rejected", "host", DENY_CAUSE_APPROVAL_TIMEOUT),
         ("narrate", "refusing", "approval_expired"),
         ("audit", "refused", "approval_expired"),
         ("steer", DENY_CAUSE_APPROVAL_TIMEOUT, "the approval prompt went unanswered"),

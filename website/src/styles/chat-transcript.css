@@ -17,8 +17,14 @@
    the accent colour, sized to the surrounding text. */
 .streaming-caret{display:inline-block;width:2px;height:1.05em;margin-left:1px;vertical-align:text-bottom;border-radius:1px;background:var(--accent);animation:caret-blink 1.1s step-end infinite}
 @keyframes caret-blink{0%,50%{opacity:1}50.01%,100%{opacity:0}}
+/* Reduced motion hides the sweep layer rather than stopping it: the gradient
+   peaks at 50% and the mask is opaque from 40% on, so an untransformed layer
+   (what `animation:none`, or index.css's 0.01ms cut, leaves) is the band's
+   brightest frame parked mid-span. The static `.streaming-glow` highlight
+   stays as the streaming cue. */
 @media (prefers-reduced-motion:reduce){
   .streaming-caret{animation:none;opacity:.9}
+  .streaming-glow::before{animation:none;opacity:0}
 }
 
 /* ── Tool-pill entrance fade ──
@@ -470,6 +476,11 @@ file-tree-container{
 .edit-grow::after{content:attr(data-replicated-value) " ";visibility:hidden}
 .edit-grow>textarea,.edit-grow::after{grid-area:1/1;font:inherit;line-height:inherit;letter-spacing:inherit;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 .edit-grow>textarea{width:100%;min-width:0}
+/* An Edit & resend draft that holds code (`data-message-editing="code"`) fills
+   the content column. Every box between the column and the bubble is
+   shrink-to-fit, and the code editor has no width of its own, so the row would
+   otherwise squeeze it to the width of the prose. */
+.chat-message-body:has(> [data-message-editing="code"]){align-self:stretch}
 
 /* Pinned-prompt stand-in. While a user prompt is pinned, its transcript row is
    `visibility: hidden` (ChatTranscriptView's row wrapper, VirtualTranscript, ChatMessageList)
@@ -506,9 +517,27 @@ file-tree-container{
    The re-show matches the strip only as a direct child of UserMessage's
    `data-role="user"` root, the one place it is rendered: structural scoping, so
    the sanitizer's `data-message-*` reservation (MarkdownRenderer) is not the only
-   guard keeping a marker minted inside a message body off this paint path. */
-[data-pinned-standin="folding"] [data-role="user"] > [data-message-actions]{visibility:visible;opacity:1}
+   guard keeping a marker minted inside a message body off this paint path.
+   The pinned mark (PinnedMark's `data-message-pinned-mark`, in that same
+   reserved namespace) sits between the bubble and the strip, so it is on screen
+   only while the strip is too, and shows with it on `folding`. It goes under the
+   card a strip's height before the strip; for that stretch the host writes
+   `strip`, which re-shows the strip alone and leaves the covered mark hidden,
+   out of the tab order. */
+[data-pinned-standin="folding"] [data-role="user"] > [data-message-actions],
+[data-pinned-standin="strip"] [data-role="user"] > [data-message-actions],
+[data-pinned-standin="folding"] [data-role="user"] > [data-message-pinned-mark]{visibility:visible;opacity:1}
 [data-pinned-standin] [data-message-edit]{display:none}
+
+/* The transcript's top inset (`--mc-transcript-top-inset`, written on the
+   scroller by usePinnedPrompt) is where a code block's sticky header stops, and
+   it only means something against the transcript scroller itself. A scroll
+   container nested in a row (a capped card body, a sideways-scrolling table,
+   a clipping wrapper) becomes the header's own scrollport, so it resets the
+   inset and the header sticks at that box's top instead of being pushed into
+   the code. The attribute forms catch overflow set inline, by value, since an
+   inline `overflow: visible` is no scroll container. */
+.chat-container :is(.overflow-auto,.overflow-scroll,.overflow-hidden,.overflow-x-auto,.overflow-x-scroll,.overflow-x-hidden,.overflow-y-auto,.overflow-y-scroll,.overflow-y-hidden,[style*="overflow: auto"],[style*="overflow: scroll"],[style*="overflow: hidden"],[style*="overflow-x: auto"],[style*="overflow-x: scroll"],[style*="overflow-x: hidden"],[style*="overflow-y: auto"],[style*="overflow-y: scroll"],[style*="overflow-y: hidden"]){--mc-transcript-top-inset:0px}
 
 
 /* A side panel sliding under a trackpad drag (utils/panelSlide.ts): the

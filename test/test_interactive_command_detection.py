@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import platform_compat
+from kiro_crew.acp import session_handle_dispatch
 from kiro_crew.acp.liveness import (
     EVIDENCE_PLATFORM_LIMITED,
     INTERACTIVE_CONFIRM,
@@ -48,6 +49,7 @@ from kiro_crew.acp.types import (
     WAIT_REASON_INPUT,
     JsonRpcMessage,
 )
+from kiro_crew.testing.clock import ManualClock
 
 # ── The classifier table ─────────────────────────────────────────────────────
 
@@ -426,24 +428,55 @@ def test_tool_result_clears_the_classification():
 
 
 class _SilentQueue:
-    def __init__(self, tick: float = 0.02) -> None:
+    """Empty but for the answer to a cancel. With a ``clock`` installed on the
+    dispatch module, each poll advances it by ``tick`` instead of sleeping, so
+    the turn's ceiling counts polls rather than the runner's wall time."""
+
+    def __init__(self, tick: float = 0.02, clock: ManualClock | None = None) -> None:
         self._tick = tick
+        self._clock = clock
+        self._items: list[JsonRpcMessage] = []
 
     async def get(self):
-        await asyncio.sleep(self._tick)
+        if self._items:
+            return self._items.pop(0)
+        if self._clock is None:
+            await asyncio.sleep(self._tick)
+        else:
+            self._clock.advance(self._tick)
+            await asyncio.sleep(0)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item: JsonRpcMessage) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        return 0
+        return len(self._items)
 
 
-def _stalling(wd: WatchdogSettings, command: str, verdict: str, evidence: str) -> AcpSessionHandle:
+#: The engine's answer to the stalled prompt (request 1) once it took the cancel.
+_CANCELLED_ANSWER = JsonRpcMessage(id=1, result={"stopReason": "cancelled"})
+
+
+def _stalling(
+    wd: WatchdogSettings,
+    command: str,
+    verdict: str,
+    evidence: str,
+    clock: ManualClock | None = None,
+) -> AcpSessionHandle:
     handle = _handle(watchdog=wd)
     handle._turn_done.clear()
     handle._stale_eligible = False
     handle._handle_update(_tool_call_msg(command))  # real dispatch path → classification
-    handle._queue = _SilentQueue()  # type: ignore[assignment]
+    handle._queue = _SilentQueue(clock=clock)  # type: ignore[assignment]
     handle._oracle.check_tool = lambda pid, tool: (verdict, evidence)  # type: ignore[method-assign]
+
+    async def _answer(method: str, *args: object, **kwargs: object) -> None:
+        if method == "session/cancel":
+            handle._queue.put_nowait(_CANCELLED_ANSWER)
+
+    handle._runtime.send_notification.side_effect = _answer
     return handle
 
 
@@ -564,17 +597,20 @@ async def test_pager_risk_does_not_narrow_the_platform_limited_window():
 
 
 @pytest.mark.asyncio
-async def test_wait_policy_holds_the_turn_open_and_emits_the_status_once():
+async def test_wait_policy_holds_the_turn_open_and_emits_the_status_once(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """``interactive_command_policy="wait"``: the status is yielded once, the
     call is NOT cancelled, nothing is answered, and the turn's own ceiling is
     the bound."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     wd = WatchdogSettings(
         tool_stall_suspect_secs=999.0,
         stale_window_secs=999.0,
         interactive_command_policy=INTERACTIVE_POLICY_WAIT,
         **_FAST,
     )
-    handle = _stalling(wd, "ssh build-host uptime", VERDICT_STUCK_INPUT, _STUCK)
+    handle = _stalling(wd, "ssh build-host uptime", VERDICT_STUCK_INPUT, _STUCK, clock=manual_clock)
     handle.cancel = AsyncMock()  # type: ignore[method-assign]
 
     collected = await _drain(handle, timeout=0.4)
@@ -594,7 +630,9 @@ async def test_no_auto_answer_on_the_cancel_policy_either():
     """The only backend traffic on a classified stall is the session/cancel."""
     wd = WatchdogSettings(tool_stall_suspect_secs=999.0, stale_window_secs=999.0, **_FAST)
     handle = _stalling(wd, "apt-get install jq", VERDICT_STUCK_INPUT, _STUCK)
-    handle.cancel = AsyncMock()  # type: ignore[method-assign]
+    handle.cancel = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda: handle._queue.put_nowait(_CANCELLED_ANSWER)
+    )
     await _drain(handle, timeout=5.0)
     handle.cancel.assert_awaited_once()
     handle._runtime.send_notification.assert_not_called()

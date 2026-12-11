@@ -4,6 +4,8 @@ The one exception is a shared user in the code channel they opened
 (:func:`opener_admitted`): it admits them like the owner, except for the controls
 that stay the owner's (Trust this channel, the approval-mode and agent pickers,
 ``!`` commands, the helper-agent Turn-on, the channel's slash commands, Archive).
+A Conductor thread admits every shared user under those same limits; a Channel
+Conductor admits none.
 
 Split out of :mod:`kiro_crew.slack.code_channels.routing`, which re-exports the names
 its callers import from it, so that module stays their import path; the OPTIONS-answer
@@ -92,18 +94,24 @@ async def tell_owner_only(
 
 
 def opener_admitted(binding: Any, sender: str) -> bool:
-    """Whether *sender* is the shared user who opened *binding*'s channel, and still
-    one: the one person besides the owner a code channel admits.
+    """Whether *sender* is a shared user *binding* admits besides the owner, and still
+    one: the shared user who opened a code channel, and every shared user in a
+    Conductor thread (a thread binding that is not a Channel Conductor's).
 
     Asked of the person now (``shared_access.still_confirmed``: on the live list, and
     Slack's last answer confirmed them), never of an earlier admission, so removing
     them from ``slack.shared_access`` cuts them off at once. It does not expire with
     the confirmation's cache: the channel's session is judged mid-turn too, where
-    nothing asks Slack again. A binding with no opener (the owner's channel, one
-    Slack's UI opened, or a row written before openers were recorded) admits nobody.
+    nothing asks Slack again. A code channel with no opener (the owner's channel, one
+    Slack's UI opened, or a row written before openers were recorded) admits nobody,
+    and so does a Channel Conductor, which has none.
     """
     opener = getattr(binding, "opener", "")
-    if not (sender and isinstance(opener, str) and opener == sender):
+    any_shared = (
+        getattr(binding, "thread", False) is True
+        and getattr(binding, "channel_wide", False) is False
+    )
+    if not sender or not (any_shared or (isinstance(opener, str) and opener == sender)):
         return False
     from kiro_crew.slack import handler, shared_access
 
@@ -228,9 +236,11 @@ def shared_user_refused_in(channel: str, thread_ts: str = "", *, sender: str = "
 
     With *thread_ts*, also True in that thread when it is a Conductor thread --
     live, ended, pruned into ``revoked`` or quarantined -- in any channel or DM,
-    whatever the switch says, and when the store cannot be read.
+    whatever the switch says, and when the store cannot be read. The exception is a
+    shared *sender* in a Conductor thread whose row reads back whole and is not a
+    Channel Conductor's (:func:`opener_admitted`).
     """
-    if thread_ts and _conductor_thread_refused(channel, thread_ts):
+    if thread_ts and _conductor_thread_refused(channel, thread_ts, sender):
         return True
     if not _r().recognition.could_be_code_channel(channel):
         return False
@@ -250,12 +260,22 @@ def shared_user_refused_in(channel: str, thread_ts: str = "", *, sender: str = "
         return True
 
 
-def _conductor_thread_refused(channel: str, thread_ts: str) -> bool:
-    """Whether *thread_ts* in *channel* is (or was) a Conductor thread; fails closed."""
+def _conductor_thread_refused(channel: str, thread_ts: str, sender: str = "") -> bool:
+    """Whether *thread_ts* in *channel* is (or was) a Conductor thread that does not
+    admit *sender* (a shared user still confirmed, :func:`opener_admitted`); fails closed."""
     try:
         current = _r().store()
+        binding = current.get_thread_binding(channel, thread_ts)
+        if (
+            binding is not None
+            and not current.unreadable
+            and not current.is_thread_quarantined(channel, thread_ts)
+            and not current.revoked_anchor(thread_ts)
+            and opener_admitted(binding, sender)
+        ):
+            return False
         return (
-            current.get_thread_binding(channel, thread_ts) is not None
+            binding is not None
             or current.is_thread_quarantined(channel, thread_ts)
             or current.revoked_anchor(thread_ts)
             or current.unreadable
@@ -438,7 +458,8 @@ def shared_user_refused_for_slot(
     cannot be read. Reads the store, so async callers run it in a thread.
 
     The one exception is *sender* acting in *channel*, the code channel they opened
-    (:func:`opener_admitted`), reaching that channel's own session or anchor. It is
+    or a Conductor thread's channel (:func:`opener_admitted`), reaching that
+    channel's or thread's own session or anchor. It is
     tied to the channel the act happens in, so a thread elsewhere linked or relinked
     to that session, a helper agent it started, or any other channel's session
     stays refused.
@@ -460,8 +481,8 @@ def shared_user_refused_for_slot(
     try:
         bindings = _r().store()
         admitted = ""  # the opener's own channel's session, when that is what matched
-        # Code channels and Conductor threads alike (loads the store first). A
-        # Conductor thread records no opener, so it admits no shared user.
+        # Code channels and Conductor threads alike (loads the store first). A code
+        # channel admits its own opener, a Conductor thread every shared user.
         for binding in (*bindings.bindings(), *bindings.thread_bindings()):
             if (
                 (bare and binding.session_key in (bare, slot_key))

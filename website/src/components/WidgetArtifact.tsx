@@ -32,14 +32,11 @@ export interface WidgetArtifactState {
  * reflects a star/unstar immediately. No-op without a slot (embedded/detached
  * renders have no session to attribute to).
  *
- * `session-artifact-records` is the query that actually feeds widget rows, and
- * React Query prefix-matching does NOT reach it from `['artifacts']` -- omitting
- * it left the in-session tab showing a stale star. Keep all three in sync with
- * `useSessionArtifacts` / `useSessionArtifactRecords`. */
+ * The in-session tab's widget rows come from `['artifacts', 'session-records', slot]`,
+ * which the `['artifacts']` prefix reaches. */
 function invalidateSessionArtifacts(queryClient: QueryClient, slotKey: string | undefined): void {
   if (!slotKey) return
   queryClient.invalidateQueries({ queryKey: ['session-artifacts', slotKey] })
-  queryClient.invalidateQueries({ queryKey: ['session-artifact-records', slotKey] })
   queryClient.invalidateQueries({ queryKey: ['artifacts'] })
 }
 
@@ -71,6 +68,9 @@ export interface WidgetArtifact {
   probeError: string | null
   /** Star when unstarred, unstar when starred. */
   toggleArtifact: () => Promise<void>
+  /** Probe again past the cached answer: the slug when the artifact exists now,
+   *  else null. A probe that ran before the message was finalized cached a 404. */
+  recheckExisting: () => Promise<string | null>
 }
 
 export function useWidgetArtifact({ body, title = 'Widget', slug, messageTs, slotKey }: WidgetArtifactInputs): WidgetArtifact {
@@ -111,6 +111,12 @@ export function useWidgetArtifact({ body, title = 'Widget', slug, messageTs, slo
     ? (savedProbe.error instanceof Error ? savedProbe.error.message : String(savedProbe.error))
     : null
   const existingSlug = savedProbe.data?.exists ? effectiveSlug : null
+  const { refetch } = savedProbe
+  const recheckExisting = useCallback(async () => {
+    if (!effectiveSlug) return null
+    const { data } = await refetch({ cancelRefetch: false })
+    return data?.exists ? effectiveSlug : null
+  }, [effectiveSlug, refetch])
   const savedSlug = savedProbe.data?.pinned ? effectiveSlug : null
 
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -198,6 +204,7 @@ export function useWidgetArtifact({ body, title = 'Widget', slug, messageTs, slo
     saveError,
     probeError,
     toggleArtifact: savedSlug ? removeArtifact : saveAsArtifact,
+    recheckExisting,
   }
 }
 

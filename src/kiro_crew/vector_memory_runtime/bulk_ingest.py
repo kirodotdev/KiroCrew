@@ -20,13 +20,15 @@ import json
 import logging
 import math
 import struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import memory_schema
 from kiro_crew.vector_memory_runtime import migration as _migration
 from kiro_crew.vector_memory_runtime.embedding import _EmbeddingVector
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.vector_memory import VectorMemoryStore
 
 # The store's own logger: callers and tests filter on it by name.
@@ -162,6 +164,38 @@ def _import_confidence(raw: object, replacement: float, *, writer: str = "memory
     return float(clamped)
 
 
+# The importance an imported episodic row with no usable ``importance`` is stored at.
+IMPORT_IMPORTANCE_DEFAULT = 0.5
+
+
+def _import_importance(raw: Any) -> float:
+    """The importance an imported episodic row with *raw* is written at.
+
+    An import file is the user's own data, so an unreadable importance never skips its
+    row: a value ``float()`` reads is passed on (the write clamps it to ``0..1``), and
+    ``null``, text that is not a number, a list, a mapping or an integer too large for a
+    float take :data:`IMPORT_IMPORTANCE_DEFAULT`. A replaced value logs a warning that
+    never echoes it.
+    """
+    try:
+        return float(raw)
+    except (TypeError, ValueError, OverflowError):
+        logger.warning(
+            "memory import: importance is not a number; using %s", IMPORT_IMPORTANCE_DEFAULT
+        )
+        return IMPORT_IMPORTANCE_DEFAULT
+
+
+def _skip_undecodable(path: Path, counts: dict[str, int]) -> None:
+    """Count legacy *path*, which is not UTF-8 text, as one skipped item and name it."""
+    counts["skipped"] += 1
+    logger.warning(
+        "Legacy memory file %s is not UTF-8 text and was not migrated; "
+        "re-save it as UTF-8 and run `kirocrew memory migrate`",
+        path,
+    )
+
+
 def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     """Migrate Global V1 Markdown and JSONL learning into its vector store."""
 
@@ -225,7 +259,13 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     # ── Preferences ──
     prefs_path = base / "preferences.md"
     if files.exists(prefs_path):
-        for text in _migration.preference_bullets(files, prefs_path):
+        # Read whole before any write: a file that does not decode costs only itself.
+        try:
+            bullets = list(_migration.preference_bullets(files, prefs_path))
+        except UnicodeDecodeError:
+            _skip_undecodable(prefs_path, counts)
+            bullets = []
+        for text in bullets:
             # Try smart key-value extraction
             parsed = self._parse_preference(text)
             if parsed:
@@ -248,7 +288,12 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     # ── Projects ──
     proj_path = base / "projects.md"
     if files.exists(proj_path):
-        for kind, text, project in _migration.project_entries(files, proj_path):
+        try:
+            entries = list(_migration.project_entries(files, proj_path))
+        except UnicodeDecodeError:
+            _skip_undecodable(proj_path, counts)
+            entries = []
+        for kind, text, project in entries:
             if kind == "project":
                 if self.set_semantic("project.name", text, 0.85, "migration") is None:
                     counts["semantic"] += 1
@@ -353,7 +398,7 @@ def import_memory(self: VectorMemoryStore, data: dict) -> dict[str, int]:
             if self.write_episodic(
                 entry["text"],
                 embedding=self._try_embed(entry["text"]),
-                importance=float(entry.get("importance", 0.5)),
+                importance=_import_importance(entry.get("importance", IMPORT_IMPORTANCE_DEFAULT)),
                 source=entry.get("source", "import"),
                 tags=(
                     json.loads(entry["tags"])

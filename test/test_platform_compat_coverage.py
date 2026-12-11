@@ -26,9 +26,11 @@ failure returns. The fakes they share live in ``platform_compat_coverage_helpers
 from __future__ import annotations
 
 import ctypes
+import errno
 import io
 import logging
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -72,9 +74,7 @@ pytestmark = [
     pytest.mark.usefixtures("fresh_darwin_libc_handles"),
 ]
 
-# ---------------------------------------------------------------------------
 # Windows / macOS fakes
-# ---------------------------------------------------------------------------
 
 
 def _fake_clock(monkeypatch: pytest.MonkeyPatch, ticks: list[float]) -> list[float]:
@@ -102,9 +102,7 @@ def _fake_clock(monkeypatch: pytest.MonkeyPatch, ticks: list[float]) -> list[flo
     return slept
 
 
-# ---------------------------------------------------------------------------
 # macOS TCC walk pruning
-# ---------------------------------------------------------------------------
 
 
 class TestTccWalkPruning:
@@ -166,9 +164,7 @@ class TestTccWalkPruning:
         assert pc.tcc_prune_walk_dirs(root, root, names) == names
 
 
-# ---------------------------------------------------------------------------
 # Windows console encoding
-# ---------------------------------------------------------------------------
 
 
 class _ReconfigurableStream:
@@ -279,9 +275,7 @@ class TestEnsureUtf8Console:
         assert pc.sys.stdout is None and pc.sys.stderr is None
 
 
-# ---------------------------------------------------------------------------
 # Windows locking
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsLocking:
@@ -318,6 +312,40 @@ class TestWindowsLocking:
         lock.write_text("")
         with open(lock, "r+") as handle:
             assert pc._win_acquire_blocking(handle.fileno(), timeout=1.0) is False
+
+    @pytest.mark.parametrize(
+        ("code", "held"),
+        [
+            (errno.EACCES, True),
+            (getattr(errno, "EDEADLOCK", errno.EDEADLK), True),
+            (errno.EBADF, False),
+            (errno.EINVAL, False),
+        ],
+    )
+    def test_only_a_held_byte_is_waited_on(self, monkeypatch, tmp_path, code, held):
+        # A descriptor error polled to the ceiling reads as a stuck holder that
+        # does not exist, and the refusal carries no errno to diagnose it by.
+        class _Refusing(_FakeMsvcrt):
+            def locking(self, _fd: int, mode: int, _nbytes: int) -> None:
+                self.calls.append(mode)
+                raise OSError(code, os.strerror(code))
+
+        fake = _Refusing([])
+        _fake_windows(monkeypatch)
+        monkeypatch.setattr(pc, "msvcrt", fake, raising=False)
+        slept = _fake_clock(monkeypatch, [0.0, 0.0, 0.0, 999.0])
+        lock = tmp_path / "k.lock"
+        lock.write_text("")
+        with open(lock, "r+") as handle:
+            with pytest.raises(OSError) as excinfo:
+                with pc.file_lock(handle.fileno()):
+                    pytest.fail("body must not run without the lock")
+        if held:
+            assert "still held" in str(excinfo.value)
+            assert slept == [pc._WIN_LOCK_POLL_SECS]
+        else:
+            assert excinfo.value.errno == code
+            assert slept == [] and fake.calls == [_FakeMsvcrt.LK_NBLCK]
 
     @pytest.mark.asyncio
     async def test_acquire_is_single_shot_on_the_event_loop(self, monkeypatch, tmp_path):
@@ -441,9 +469,7 @@ class TestWindowsLocking:
             assert pc.try_acquire_lock(handle.fileno()) is False
 
 
-# ---------------------------------------------------------------------------
 # get_ppid / get_process_start_id — macOS libproc and Windows Toolhelp
-# ---------------------------------------------------------------------------
 
 
 def _bsdinfo(ppid: int = 0, sec: int = 0, usec: int = 0) -> bytes:
@@ -634,9 +660,7 @@ def test_windows_tcp_peer_table_refuses_uncertain_identity(monkeypatch, scenario
     assert result == (2468 if scenario == "unique" else None)
 
 
-# ---------------------------------------------------------------------------
 # Trusted system-binary resolution
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsSystemDirs:
@@ -656,6 +680,42 @@ class TestWindowsSystemDirs:
         # the API answer and must be deduped case-insensitively, not probed twice.
         assert r"C:\Windows\System32" not in dirs
         assert any(d.endswith(os.path.join("WindowsPowerShell", "v1.0")) for d in dirs)
+
+    def test_inbox_openssh_is_searched_under_the_api_directory_only(self, monkeypatch):
+        """``ssh.exe`` ships in ``<System32>\\OpenSSH``, derived from the API answer.
+
+        A ``SystemRoot`` pointed elsewhere contributes no OpenSSH directory: the
+        subdirectory hangs off the same root as the rest, never the environment.
+        """
+
+        def _get_system_directory(buf: Any, _size: Any) -> int:
+            buf.value = r"C:\Windows\system32"
+            return len(buf.value)
+
+        kernel32 = types.SimpleNamespace(GetSystemDirectoryW=_get_system_directory)
+        _fake_windows(monkeypatch, kernel32=kernel32)
+        monkeypatch.setitem(os.environ, "SystemRoot", r"D:\planted")
+
+        dirs = pc._windows_system_dirs()
+
+        assert os.path.join(r"C:\Windows\system32", "OpenSSH") in dirs
+        assert [d for d in dirs if d.endswith("OpenSSH")] == [
+            os.path.join(r"C:\Windows\system32", "OpenSSH")
+        ]
+        assert not any("planted" in d for d in dirs)
+
+    def test_inbox_openssh_is_appended_per_fallback_root(self, monkeypatch):
+        def _boom(_buf: Any, _size: Any) -> int:
+            raise OSError("no such entry point")
+
+        kernel32 = types.SimpleNamespace(GetSystemDirectoryW=_boom)
+        _fake_windows(monkeypatch, kernel32=kernel32)
+        monkeypatch.setitem(os.environ, "SystemRoot", r"D:\Win")
+
+        dirs = pc._windows_system_dirs()
+
+        assert os.path.join(r"D:\Win", "System32", "OpenSSH") in dirs
+        assert os.path.join(r"C:\Windows\System32", "OpenSSH") in dirs
 
     def test_falls_back_when_the_api_call_fails(self, monkeypatch):
         def _boom(_buf: Any, _size: Any) -> int:
@@ -685,7 +745,7 @@ class TestUnpinnedToolDiagnostic:
         monkeypatch.setattr(pc.shutil, "which", lambda _n: None)
         with caplog.at_level(logging.WARNING, logger=pc.logger.name):
             pc._log_tool_outside_trusted_dirs("lsof", ("/usr/bin",))
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == pc.logger.name] == []
 
     def test_warns_once_when_the_pin_is_what_hid_a_present_tool(self, monkeypatch, caplog):
         monkeypatch.setattr(pc, "_UNPINNED_TOOL_PROBED", set())
@@ -693,8 +753,9 @@ class TestUnpinnedToolDiagnostic:
         with caplog.at_level(logging.WARNING, logger=pc.logger.name):
             pc._log_tool_outside_trusted_dirs("lsof", ("/usr/bin",))
             pc._log_tool_outside_trusted_dirs("lsof", ("/usr/bin",))
-        assert len(caplog.records) == 1
-        assert "/run/current-system/sw/bin/lsof" in caplog.records[0].getMessage()
+        records = [r for r in caplog.records if r.name == pc.logger.name]
+        assert len(records) == 1
+        assert "/run/current-system/sw/bin/lsof" in records[0].getMessage()
 
     def test_an_unresolvable_tool_is_none_and_diagnosed(self, monkeypatch):
         # The pin decides; the miss is reported so the answer can be explained.
@@ -712,9 +773,7 @@ class TestUnpinnedToolDiagnostic:
         assert pc.tool_outside_trusted_dirs("lsof") == "/opt/brew/bin/lsof"
 
 
-# ---------------------------------------------------------------------------
 # Windows process handles
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsHandleAcquisition:
@@ -1055,9 +1114,7 @@ class TestWindowsImageNameMatching:
         assert pc.process_matches(5, ("kiro-cli",)) is False
 
 
-# ---------------------------------------------------------------------------
 # Command line / owner / liveness
-# ---------------------------------------------------------------------------
 
 
 class TestProcessCommandLine:
@@ -1112,6 +1169,98 @@ class TestProcessCommandLine:
         assert pc.process_command_line(5) == ""
 
 
+class TestWindowsCommandLineUnreadLog:
+    """A Windows read that answers ``""`` says why, once per pid and reason."""
+
+    @pytest.fixture(autouse=True)
+    def _windows(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        _floor_monkeypatch.setattr(pc.sys, "platform", "win32")
+        _floor_monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: r"C:\ps.exe")
+
+    @staticmethod
+    def _unread(caplog) -> list[logging.LogRecord]:
+        return [r for r in caplog.records if "command line unread" in r.getMessage()]
+
+    def _read_raising(self, monkeypatch, exc: BaseException) -> str:
+        def _raise(*_a: Any, **_k: Any) -> Any:
+            raise exc
+
+        monkeypatch.setattr(pc.subprocess, "check_output", _raise)
+        return pc.process_command_line(4120)
+
+    @pytest.mark.parametrize(
+        ("exc", "reason", "error"),
+        [
+            (subprocess.TimeoutExpired(["ps"], 10), "timeout", "TimeoutExpired"),
+            (subprocess.CalledProcessError(1, ["ps"]), "exit_nonzero", "CalledProcessError"),
+            (FileNotFoundError("ps"), "spawn_error", "FileNotFoundError"),
+            (
+                UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"),
+                "decode_error",
+                "UnicodeDecodeError",
+            ),
+        ],
+    )
+    def test_a_failed_read_warns_with_its_reason(self, monkeypatch, caplog, exc, reason, error):
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        assert self._read_raising(monkeypatch, exc) == ""
+        assert self._read_raising(monkeypatch, exc) == ""
+        (record,) = self._unread(caplog)
+        assert record.levelno == logging.WARNING
+        assert re.fullmatch(
+            rf"process command line unread: pid=4120 reason={reason} elapsed_ms=\d+ error={error}",
+            record.getMessage(),
+        )
+
+    def test_no_powershell_warns(self, monkeypatch, caplog):
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        monkeypatch.setattr(pc, "trusted_system_bin", lambda _n: None)
+        assert pc.process_command_line(4120) == ""
+        (record,) = self._unread(caplog)
+        assert record.levelno == logging.WARNING
+        assert "pid=4120 reason=no_powershell elapsed_ms=" in record.getMessage()
+
+    def test_a_gone_process_logs_one_debug_line(self, monkeypatch, caplog):
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        monkeypatch.setattr(pc.subprocess, "check_output", lambda *_a, **_k: "\r\n")
+        assert pc.process_command_line(4120) == ""
+        assert pc.process_command_line(4120) == ""
+        (record,) = self._unread(caplog)
+        assert record.levelno == logging.DEBUG
+        assert "reason=empty_output" in record.getMessage()
+
+    def test_a_successful_read_logs_nothing(self, monkeypatch, caplog):
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        monkeypatch.setattr(
+            pc.subprocess, "check_output", lambda *_a, **_k: "python.exe -m kiro_crew\n"
+        )
+        assert pc.process_command_line(4120) == "python.exe -m kiro_crew"
+        assert self._unread(caplog) == []
+
+    def test_each_reason_is_capped_on_its_own_and_reports_past_its_cap(self, monkeypatch, caplog):
+        from kiro_crew import process_command_line_log
+
+        caplog.set_level(logging.DEBUG, logger="kiro_crew.platform_compat")
+        monkeypatch.setattr(process_command_line_log, "_LOGGED_MAX", 1)
+        monkeypatch.setattr(pc.subprocess, "check_output", lambda *_a, **_k: "")
+        for pid in (1, 2, 3, 4, 5, 1):  # gone processes fill empty_output's cap
+            pc.process_command_line(pid)
+        assert self._read_raising(monkeypatch, subprocess.TimeoutExpired(["ps"], 10)) == ""
+        messages = [r.getMessage() for r in self._unread(caplog)]
+        assert [m.split(" elapsed_ms=")[0] for m in messages] == [
+            "process command line unread: pid=1 reason=empty_output",
+            "process command line unread: pid=2 reason=empty_output",
+            "process command line unread: pid=3 reason=empty_output",
+            "process command line unread: pid=5 reason=empty_output",
+            "process command line unread: pid=4120 reason=timeout",
+        ]
+        assert messages[1].endswith(" unlogged_past_cap=1")
+        assert messages[2].endswith(" unlogged_past_cap=2")
+        assert messages[3].endswith(" unlogged_past_cap=4")
+        assert caplog.records[-1].levelno == logging.WARNING
+
+
 class TestProcessOwnerUid:
     def test_macos_parses_the_uid_from_ps(self, monkeypatch):
         monkeypatch.setattr(pc.sys, "platform", "darwin")
@@ -1151,6 +1300,7 @@ class TestPidExistsWindows:
     def test_still_active_exists(self, monkeypatch):
         _fake_windows(monkeypatch, kernel32=self._kernel32(42, 259))
         assert pc.pid_exists(7) is True
+        assert pc.pid_liveness(7) == pc.PID_ALIVE
 
     def test_a_defunct_handle_to_a_dead_pid_does_not_exist(self, monkeypatch):
         # OpenProcess succeeds while asyncio's Proactor transport still holds a
@@ -1158,30 +1308,44 @@ class TestPidExistsWindows:
         # logged a false "PID survived kill".
         _fake_windows(monkeypatch, kernel32=self._kernel32(42, 0))
         assert pc.pid_exists(7) is False
+        assert pc.pid_liveness(7) == pc.PID_DEAD
 
     def test_an_unreadable_exit_code_is_treated_as_alive(self, monkeypatch):
         _fake_windows(monkeypatch, kernel32=self._kernel32(42, 0, got=False))
         assert pc.pid_exists(7) is True
+        assert pc.pid_liveness(7) == pc.PID_ALIVE
 
-    def test_a_failed_open_reports_absent_on_linux_ctypes(self, monkeypatch):
-        # ctypes.get_last_error is Windows-only, so the ERROR_ACCESS_DENIED
-        # probe degrades to "absent" rather than raising.
+    @pytest.mark.parametrize(
+        ("last_error", "liveness"),
+        [
+            pytest.param(87, pc.PID_DEAD, id="ERROR_INVALID_PARAMETER"),
+            pytest.param(5, pc.PID_ALIVE, id="ERROR_ACCESS_DENIED"),
+            pytest.param(8, pc.PID_UNSIGNALABLE, id="ERROR_NOT_ENOUGH_MEMORY"),
+            pytest.param(1450, pc.PID_UNSIGNALABLE, id="ERROR_NO_SYSTEM_RESOURCES"),
+        ],
+    )
+    def test_a_failed_open_reads_gone_only_when_no_process_has_the_pid(
+        self, monkeypatch, last_error, liveness
+    ):
+        _fake_windows(monkeypatch, kernel32=self._kernel32(0, 0))
+        monkeypatch.setattr(pc.ctypes, "get_last_error", lambda: last_error, raising=False)
+        assert pc.pid_liveness(7) == liveness
+        assert pc.pid_exists(7) is (liveness != pc.PID_DEAD)
+
+    def test_a_failed_open_without_an_error_code_is_unknown(self, monkeypatch):
+        # ctypes.get_last_error is Windows-only, so on Linux ctypes the failed
+        # open carries no error code, and no code says nothing about the PID.
         _fake_windows(monkeypatch, kernel32=self._kernel32(0, 0))
         monkeypatch.delattr(pc.ctypes, "get_last_error", raising=False)
-        assert pc.pid_exists(7) is False
+        assert pc.pid_exists(7) is True
+        assert pc.pid_liveness(7) == pc.PID_UNSIGNALABLE
 
-    def test_a_loader_failure_reports_absent(self, monkeypatch):
+    def test_a_loader_failure_is_unknown(self, monkeypatch):
         monkeypatch.setattr(pc, "IS_POSIX", False)
         monkeypatch.setattr(pc, "IS_WINDOWS", True)
         monkeypatch.delattr(pc.ctypes, "WinDLL", raising=False)
-        assert pc.pid_exists(7) is False
-
-    def test_liveness_maps_windows_onto_two_states(self, monkeypatch):
-        monkeypatch.setattr(pc, "IS_POSIX", False)
-        monkeypatch.setattr(pc, "pid_exists", lambda _pid: True)
-        assert pc.pid_liveness(7) == pc.PID_ALIVE
-        monkeypatch.setattr(pc, "pid_exists", lambda _pid: False)
-        assert pc.pid_liveness(7) == pc.PID_DEAD
+        assert pc.pid_exists(7) is True
+        assert pc.pid_liveness(7) == pc.PID_UNSIGNALABLE
 
     def test_liveness_treats_an_unknown_errno_as_unsignalable(self, monkeypatch):
         # Conservative by design: never prune or kill a PID we merely failed to
@@ -1194,9 +1358,7 @@ class TestPidExistsWindows:
         assert pc.pid_liveness(7) == pc.PID_UNSIGNALABLE
 
 
-# ---------------------------------------------------------------------------
 # /proc readers
-# ---------------------------------------------------------------------------
 
 
 class TestProcReaders:

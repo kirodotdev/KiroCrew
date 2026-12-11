@@ -34,12 +34,12 @@
  * Both are pure functions over the transcript so they can be unit-tested and
  * reused by a reply-thread footer without dragging the pane along.
  */
-import { isSystemNoticeRow } from '../../pages/chat/CompactionCard'
-import { isWorkflowCompletionMessage } from '../../pages/chat/WorkflowCompletionCard'
-import { isSubagentCompletionMessage } from '../../pages/chat/subagentCompletion'
+import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
+import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
 import { REASONING_ROLES } from '../../pages/chat/groupDisplayItems'
 import { isPendingTransientNotice } from '../../pages/chat/gatewayNotice'
 import type { ChatMessage } from '../../types'
+import { isStatusRow } from '../../app-sdk/protocol'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 
 /** Where a message sits in a run of consecutive crewmate messages. */
@@ -91,22 +91,19 @@ function isRunTransparent(m: ChatMessage): boolean {
 
 /** The crewmate speaking: an assistant row with visible words, or the live
  *  streaming row. A say-nothing assistant row (the bare U+200B a quiet patrol
- *  ends on), a gateway system notice written under the assistant role
- *  (compaction, session reload), an injected workflow completion and a
- *  sub-agent completion envelope written under the assistant role are status,
- *  not speech. Together with the user's own rows this is the twin of the
+ *  ends on) is not speech, and neither is a row the gateway wrote under the
+ *  assistant role (`isStatusRow`: a system notice, an injected workflow
+ *  completion, a sub-agent completion envelope). Together with the user's own rows this is the twin of the
  *  backend's `is_speech_row` (`dashboard/system_notices.py`), which decides
  *  what the Crew Members roster quotes; the two are pinned to one verdict per
  *  row by `test/fixtures/crewmate_speech_rows.json`, read by both test suites. */
 export function isCrewmateSpeech(m: ChatMessage): boolean {
   if (m.role === 'streaming') return true
   if (m.role !== 'assistant') return false
-  // A sub-agent completion envelope also reaches the transcript under the
-  // assistant role (the Slack gateway's delivery-timeout and orphan variants).
   // This chat draws neither file chips nor the Steered chip, so a row whose
   // only content is one of those (a quiet turn that only wrote files, a reply
   // that is only a steering note) says nothing here.
-  return !isHiddenInvisibleAssistantRow(m, { fileChips: false, steerChip: false }) && !isSystemNoticeRow(m) && !isWorkflowCompletionMessage(m) && !isSubagentCompletionMessage(m)
+  return !isHiddenInvisibleAssistantRow(m, { fileChips: false, steerChip: false }) && !isStatusRow(m)
 }
 
 /** Whether a row is drawn in a crewmate's chat at all. */
@@ -116,8 +113,9 @@ export function isCrewmateChatRow(m: ChatMessage): boolean {
   // A stop card records the person's own Stop press, so it stays drawn.
   if (m.role === 'system') return isStopCard(m)
   // Runtime notices belong to Sessions, not the conversation with a person
-  // (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md).
-  if (m.role === 'notice') return false
+  // (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md). A
+  // pinned-memory notice is one too, though it is written as a card.
+  if (m.role === 'notice' || isPinnedMemoryNotice(m)) return false
   // The transient-5xx ladder writes its progress under the `error` role
   // (`meta.notice = transient_retrying | transient_resuming`). A pending link
   // is a runtime notice in all but role — the gateway has already re-queued
@@ -204,7 +202,7 @@ export function awaitingCrewmateReply(all: ChatMessage[], sendId: string | undef
   if (i < 0 || all[i].meta?.deliveryUnconfirmed) return false
   for (let j = i + 1; j < all.length; j += 1) {
     const m = all[j]
-    if (isPendingTransientNotice(m)) continue
+    if (isPendingTransientNotice(m) || isPinnedMemoryNotice(m)) continue
     if (m.role === 'assistant' || m.role === 'error' || m.role === CARD_ROW_ROLE || isStopCard(m)) return false
     if (m.role === 'permission' && !m.meta?.resolved) return false
   }
@@ -253,9 +251,21 @@ function chained(
  *  the card store's imports). */
 const CARD_ROW_ROLE = 'card'
 
+/** The pinned-memory changes the crewmate made on purpose. Drawn here like a
+ *  saved lesson: the person asked for the pin and needs to see it landed. */
+const PINNED_BY_CREWMATE: ReadonlySet<unknown> = new Set(['pinned', 'unpinned'])
+
+/** A pinned-memory notice (`chat_cards.pinned_memory_card` with a status other
+ *  than a pin or an unpin: a memory deleted, replaced or expired). It is the
+ *  runtime talking, so this chat treats it as a notice. */
+function isPinnedMemoryNotice(m: ChatMessage): boolean {
+  const card = m.meta?.card as { surface?: unknown; status?: unknown } | undefined
+  return m.role === CARD_ROW_ROLE && card?.surface === 'pinned' && !PINNED_BY_CREWMATE.has(card.status)
+}
+
 /** A row that belongs to the crewmate's run: its speech, or its own proposal. */
 function isRunMember(m: ChatMessage): boolean {
-  return isCrewmateSpeech(m) || m.role === CARD_ROW_ROLE
+  return isCrewmateSpeech(m) || (m.role === CARD_ROW_ROLE && !isPinnedMemoryNotice(m))
 }
 
 /** A completion envelope is a turn boundary WHATEVER role carries it: a
@@ -306,7 +316,7 @@ const CORNERS: Record<CrewmateRunPosition, string> = {
   end: 'rounded-2xl rounded-tl-md',
 }
 
-/** Surface + padding + measure, every bubble alike. A FILLED neutral gray, no
+/** Surface + padding + width, every bubble alike. A FILLED neutral gray, no
  *  border: the iMessage pairing #17839 chose — the user's own bubble on the
  *  right is the filled accent one, the crewmate's on the left the gray one, so
  *  colour tells the two speakers apart before alignment does. The fill and its
@@ -322,9 +332,40 @@ const CORNERS: Record<CrewmateRunPosition, string> = {
  *  theme already keeps readable on `--bg-hover`. In forced-colors mode the fill
  *  is taken away, so a border is drawn there and only there. The markdown's
  *  outermost first/last block margins are zeroed so the bubble's own padding is
- *  the whole inset. */
+ *  the whole inset. The width follows the user's bubble: `w-fit max-w-full`, so
+ *  a short reply hugs its text and a long one, a wide table or a long code
+ *  block grows to the content column the transcript row clamps to
+ *  --mc-content-width and wraps or scrolls there, and Settings → Chat →
+ *  Content Width caps it as it caps the user's bubble. Some blocks size
+ *  themselves to the box around them and have no width of their own to fit
+ *  to: a `<mcwidget>` frame and its streaming placeholder, a mermaid diagram
+ *  (drawn `width="100%"`) and its streaming placeholder, an outermost raw
+ *  `<svg>` with a percentage width, or with a viewBox, no width and no height
+ *  or a percentage one (marked by `rehypeMarkSvgWithoutWidth`, which first
+ *  removes any `data-fills-bubble` the message's own HTML carries; a nested
+ *  `<svg>` and KaTeX's own are never marked), and the `[GRILL:]` card, whose
+ *  fields grow with what is typed. Inside `w-fit` they collapse or widen as
+ *  they fill, so each carries `data-fills-bubble` and a bubble that holds one
+ *  spans the column (`has-[[data-fills-bubble]]:w-full`). The markdown widget
+ *  carries it too: every widget streams in as the placeholder, so without it
+ *  a markdown widget's bubble would shrink when the widget completes. So do
+ *  an excalidraw diagram, its failure box and its streaming placeholder: the
+ *  block is empty until its lazy renderer draws the scene, so without it the
+ *  bubble would collapse to a sliver, then jump to the diagram. So do a
+ *  PlantUML block, whose source gives way to the picture when the host's
+ *  render answers, and a link preview card with the paragraph it replaces
+ *  while the preview loads: without the mark the bubble would jump from the
+ *  source or the address to the picture or the card. So does a
+ *  warm brief's waiting cards block: inside `w-fit` its row of cards shrinks
+ *  toward the cards' 140px bases, so a short ask wraps that fits on one line
+ *  across the column. A finished brief has no waiting cards and fits its
+ *  text. A view the reader switches (the raw markdown, a card's Raw view) or
+ *  a card they open in place may change the width, as content that needs more
+ *  room does. A change card is its own row, never inside a bubble, and spans
+ *  the column on its own. No `ch` cap: it would stop every reply short of the
+ *  column whatever the setting says. */
 const BUBBLE_BASE =
-  'crewmate-bubble forced-colors:border px-3.5 py-1.5 max-w-[72ch] [&>.group>:first-child]:mt-0 [&>.group>:last-child]:mb-0'
+  'crewmate-bubble forced-colors:border px-3.5 py-1.5 w-fit max-w-full has-[[data-fills-bubble]]:w-full [&>.group>:first-child]:mt-0 [&>.group>:last-child]:mb-0'
 
 /** Classes for the crewmate's message bubble at `pos`. */
 export function crewmateBubbleClass(pos: CrewmateRunPosition): string {

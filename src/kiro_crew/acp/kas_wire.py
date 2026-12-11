@@ -446,18 +446,26 @@ def normalize_script_hook(hook: Any) -> NormalizedHook | None:
     )
 
 
-def crew_hooks() -> list[NormalizedHook]:
-    """Every Crew hook this surface can serve, normalized.
+def crew_hooks(session_key: str = "") -> list[NormalizedHook]:
+    """Every Crew hook this surface can serve to *session_key*, normalized.
 
     The store is the one the dashboard's hook UI writes. When it has not been
     initialized there are no hooks to serve, which answers as an empty list
     rather than an error: an unanswered request would park the agent's turn.
+    A hook scoped to a bot or a folder (:mod:`kiro_crew.hook_scope`)
+    is served only to a session in its scope.
     """
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+
     store = hooks_mod.get_global_hook_store()
     if store is None:
         return []
+    hooks = store.list_all()
+    scope = scope_of(session_key) if any(is_scoped(h) for h in hooks) else ("", "")
     out: list[NormalizedHook] = []
-    for hook in store.list_all():
+    for hook in hooks:
+        if is_scoped(hook) and not in_scope(hook, scope, session_key):
+            continue
         normalized = normalize_script_hook(hook)
         if normalized is not None:
             out.append(normalized)
@@ -645,7 +653,7 @@ def hooks_list_response(
     tool_id = _str_param(params, "toolId")
     include_disabled = params.get("includeDisabled") is True
     selected = select_hooks(
-        crew_hooks(),
+        crew_hooks(session_key),
         trigger=trigger,
         tool_id=tool_id,
         include_disabled=include_disabled,
@@ -755,6 +763,11 @@ def _resolve_listed_hook(session_key: str, hook_id: str, listed: ListedHookStore
         raise HookExecuteRefused("hook not found")
     if not normalized.enabled:
         raise HookExecuteRefused("hook is disabled")
+    from kiro_crew.hook_scope import hook_in_scope, is_scoped
+
+    # Scope is read again here: a scope narrowed since the list answer stops the run.
+    if is_scoped(hook) and not hook_in_scope(hook, session_key=session_key):
+        raise HookExecuteRefused("hook is not scoped to this session")
     return hook
 
 
@@ -921,7 +934,8 @@ async def hooks_execute(
             raise HookExecuteRefused("no owning Kiro Crew session for this ACP session")
         if not hook_id:
             raise HookExecuteRefused("hookId is missing")
-        hook = _resolve_listed_hook(session_key, hook_id, listed)
+        # Off the loop: a scoped hook names the caller's bot from the config.
+        hook = await asyncio.to_thread(_resolve_listed_hook, session_key, hook_id, listed)
         label = f"kas_execute_hook:{hook.name or hook.id}"
         refusal = await asyncio.to_thread(
             _gate_hook_command, hook.command, session_key=session_key, agent=agent

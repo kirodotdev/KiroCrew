@@ -57,8 +57,9 @@ class TestLessonsCap:
         # (the window-independent authored-tier allowance passed as the startup
         # renderers' ``directive_budget``), not the ordinary ``_LESSONS_CAP``, so
         # the fixture is sized to overflow that one.
-        rule = "x" * 1000
-        for i in range(_LESSONS_STARTUP_CAP // 1000 + 5):
+        # Each rule stays under the lesson length cap (MAX_SHORT_STRING).
+        rule = "x" * 480
+        for i in range(_LESSONS_STARTUP_CAP // 480 + 5):
             lessons.save(Lesson(ts=str(i), rule=f"{i}-{rule}", category="knowledge"))
 
         builder = ContextBuilder(
@@ -74,7 +75,7 @@ class TestLessonsCap:
         # a partial rule: trimming is by whole entry, so every rule that appears
         # appears in full, and the ones that did not fit are reported with exact
         # counts instead of vanishing.
-        total = _LESSONS_STARTUP_CAP // 1000 + 5
+        total = _LESSONS_STARTUP_CAP // 480 + 5
         # Match the whole rendered entry, not the rule text: these fixture rules
         # are prefix-ambiguous ("0-xxx…" is a substring of "10-xxx…"), so a bare
         # ``in`` reports a rule as present that was never emitted. Anchoring on the
@@ -274,7 +275,7 @@ class TestMemoryGetContextQueryWiring:
         store = builder.get_memory_for(None)
         store._vector_store = SimpleNamespace(
             get_episodic_context=lambda query_text, cap: "",
-            get_semantic_context=lambda query_text, cap, facts_only=False: "",
+            get_semantic_context=lambda query_text, cap, facts_only=False, **_stage_modes: "",
             get_preferences_context=lambda query_text="", cap=0: "",
             get_lessons_context=lambda query_text, cap, project_dir=None, recall_query=None, background=False, hard_cap=0, directive_budget=0, experience_budget=0, **_stage_modes: "",
             startup_lesson_query=lambda query_text: None,
@@ -296,7 +297,7 @@ class TestMemoryGetContextQueryWiring:
         store = builder.get_memory_for(None)
         store._vector_store = SimpleNamespace(
             get_episodic_context=lambda query_text, cap: "",
-            get_semantic_context=lambda query_text, cap, facts_only=False: "",
+            get_semantic_context=lambda query_text, cap, facts_only=False, **_stage_modes: "",
             get_preferences_context=lambda query_text="", cap=0: "",
             get_lessons_context=lambda query_text, cap, project_dir=None, recall_query=None, background=False, hard_cap=0, directive_budget=0, experience_budget=0, **_stage_modes: "",
             startup_lesson_query=lambda query_text: None,
@@ -342,7 +343,7 @@ class TestMemoryGetContextQueryWiring:
         store = builder.get_memory_for(None)
         store._vector_store = SimpleNamespace(
             get_episodic_context=lambda query_text, cap: "[EPISODIC-SENTINEL]",
-            get_semantic_context=lambda query_text, cap, facts_only=False: "",
+            get_semantic_context=lambda query_text, cap, facts_only=False, **_stage_modes: "",
             get_preferences_context=lambda query_text="", cap=0: "",
             get_lessons_context=lambda query_text, cap, project_dir=None, recall_query=None, background=False, hard_cap=0, directive_budget=0, experience_budget=0, **_stage_modes: "",
             startup_lesson_query=lambda query_text: None,
@@ -368,7 +369,7 @@ class TestMemoryGetContextQueryWiring:
 
         store._vector_store = SimpleNamespace(
             get_episodic_context=_episodic,
-            get_semantic_context=lambda query_text, cap, facts_only=False: "",
+            get_semantic_context=lambda query_text, cap, facts_only=False, **_stage_modes: "",
             get_preferences_context=lambda query_text="", cap=0: "",
             get_lessons_context=lambda query_text, cap, project_dir=None, recall_query=None, background=False, hard_cap=0, directive_budget=0, experience_budget=0, **_stage_modes: "",
             startup_lesson_query=lambda query_text: None,
@@ -388,7 +389,7 @@ class TestMemoryGetContextQueryWiring:
         store = builder.get_memory_for(None)
         store._vector_store = SimpleNamespace(
             get_episodic_context=lambda query_text, cap: "",
-            get_semantic_context=lambda query_text, cap, facts_only=False: "",
+            get_semantic_context=lambda query_text, cap, facts_only=False, **_stage_modes: "",
             get_preferences_context=lambda query_text="", cap=0: "",
             get_lessons_context=lambda query_text, cap, project_dir=None, recall_query=None, background=False, hard_cap=0, directive_budget=0, experience_budget=0, **_stage_modes: "",
             startup_lesson_query=lambda query_text: None,
@@ -553,7 +554,7 @@ class TestDurableModelVersionLessonContext:
         memory = builder.get_memory_for(None)
         memory._vector_store = SimpleNamespace(
             get_episodic_context=lambda query_text, cap: "",
-            get_semantic_context=lambda query_text, cap, facts_only=False: "",
+            get_semantic_context=lambda query_text, cap, facts_only=False, **_stage_modes: "",
             get_preferences_context=lambda query_text="", cap=0: "",
             get_lessons_context=lambda query_text, cap, project_dir=None, recall_query=None, background=False, hard_cap=0, directive_budget=0, experience_budget=0, **_stage_modes: "",
             startup_lesson_query=lambda query_text: None,

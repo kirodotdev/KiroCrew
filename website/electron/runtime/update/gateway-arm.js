@@ -125,6 +125,18 @@ function createGatewayArm({
       const res = await request("POST", "/api/update", body);
       return res.reached && res.status === 200;
     },
+    /**
+     * The gateway's `overnight_update` switch and the zone its cycle uses:
+     * `{enabled, zone}`, `enabled` null when the gateway does not send the key
+     * (an older gateway), or null when it cannot be asked.
+     */
+    async overnightSetting() {
+      const res = await request("GET", "/api/update/auto");
+      if (!res.reached || res.status !== 200 || !res.json || typeof res.json !== "object") return null;
+      const v = res.json.overnight_update;
+      const tz = res.json.overnight_update_tz;
+      return { enabled: typeof v === "boolean" ? v : null, zone: typeof tz === "string" ? tz : "" };
+    },
     armedVersion,
     /** `{version, armedAt}` (seconds, null when the gateway sends none), or null as armedVersion. */
     armedRecord,

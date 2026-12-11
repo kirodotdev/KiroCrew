@@ -63,6 +63,13 @@ export default [
       // the module may contain ONLY paint data, so the filename IS the
       // boundary and its consumer (FolderGlyph.tsx) stays fully covered.
       'src/components/folderColorPaint.ts',
+      // The memory graph's topic-name glow: one CSS `text-shadow` template of
+      // lengths, `rgba()` and `var(--bg-elevated)`, never read as words. Same
+      // named-boundary idiom as `folderColorPaint.ts` above. Stated as a
+      // false-negative class: copy added here would not be reported. Verified
+      // copy-free -- no imports, no render path; its consumer `graphColors.ts`
+      // stays fully covered.
+      'src/utils/graphLabelGlowPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives
@@ -136,6 +143,13 @@ export default [
       // Stated as a false-negative class, per this file's convention: any copy
       // added to this module will not be reported. Keep it effect-only.
       'src/components/ui/liquid-glass.tsx',
+      // The opaque-origin stand-ins of a relayed remote pane: every string is a
+      // Web API name it installs (`'Worker'`, `'BroadcastChannel'`), a worker
+      // loader's JavaScript source, or a DOMException message a caller's own
+      // error path handles, never copy put on screen. Stated as a false-negative
+      // class, per this file's convention: copy added here will not be reported,
+      // so keep the module effect-only.
+      'src/lib/opaqueOriginShim.ts',
       // Synthesizes the `diff --git` / `---` / `+++` headers Pierre needs to
       // identify a file in a bare patch body: git wire format handed to Pierre's
       // parser, never read as words. Extracted from `PullRequestPanel.tsx` so that
@@ -188,35 +202,8 @@ export default [
       'src/apps/*/companionPrompt.ts',
       'src/prompts/**',
       'src/apps/*/prompts.ts',
-      // The Meetings sketch-frame srcdoc builder. Same rationale as the prompt
-      // modules above, one step further from the user: every literal in it is
-      // handed to a PARSER, never to a person — CSP directives, a DOCTYPE, the
-      // frame's own CSS, and a fixed JS bootstrap. Translating any of them would
-      // not change a word anyone reads, it would break the policy or the diagram.
-      // The file carries no user-visible copy at all (its only strings shown to
-      // anyone are the i18nT keys in AgentPanel.tsx, which stays fully gated).
-      //
-      // Deliberately ONE exact path rather than a `*Srcdoc.ts` glob or a
-      // CSP-shaped content regex. A content regex was measured and rejected: a
-      // `^(default|script|img|…)-src\b` exclusion retroactively drops
-      // lib/mcpAppSrcdoc.ts 16 -> 8 and lib/widgetSrcdoc.ts 21 -> 17, and a
-      // ratchet that silently hands back other files' debt is worse than the
-      // false positive it fixes. A path this narrow cannot exempt a future file
-      // that does hold copy.
-      'src/apps/meetings/lib/sketchSrcdoc.ts',
-      // The Meetings "export all outputs" bundle builder (#32982). Same
-      // parser-only category as `sketchSrcdoc.ts` directly above and listed the
-      // same way, by exact path: every literal in it is HTML/CSS handed to a
-      // parser — a DOCTYPE, `<section>`/`<pre>`/`<iframe>` markup, the bundle's
-      // own CSS. It imports no `i18nT`/`useTranslation` and renders no text node;
-      // its ONE user-facing string, the "no output" marker, is passed in already
-      // translated from the gated call site in `ExportMenuItems.tsx`, so the
-      // module itself holds no copy. Stated as this file's false-negative class:
-      // any user-visible copy ever added here will not be reported — keep it
-      // parser-facing and resolve copy at the call site.
-      'src/apps/meetings/lib/meetingBundle.ts',
-      // The widget and MCP-app srcdoc builders — the same category as
-      // `sketchSrcdoc.ts` directly above, and listed by the same exact-path rule
+      // The widget and MCP-app srcdoc builders. Same rationale as the prompt
+      // modules above, one step further from the user, and listed by exact path
       // rather than a shared `*Srcdoc.ts` glob. Every literal in both is handed to
       // a PARSER: CSP directives, a DOCTYPE, `<meta>`/`<style>`/`<script>` markup,
       // the frame's own reset CSS, and two fixed JS bootstraps (the height reporter
@@ -228,11 +215,10 @@ export default [
       // builders. The consumers that DO show copy (`WidgetFrame.tsx`, the MCP app
       // host) stay fully gated.
       //
-      // Two exact paths, not a content regex. The `^(default|script|img|…)-src\b`
-      // exclusion that the `sketchSrcdoc.ts` note above records as tried-and-rejected
-      // is exactly what would cover these, and it leaked into unrelated files; a
-      // measured `^rgba?\(` variant leaked into `apps/issue-radar/lib/format.ts`.
-      // A path this narrow cannot leak.
+      // Two exact paths, not a content regex. A `^(default|script|img|…)-src\b`
+      // exclusion would cover these, and was measured and rejected because it
+      // leaked into unrelated files; a measured `^rgba?\(` variant leaked into
+      // `apps/issue-radar/lib/format.ts`. A path this narrow cannot leak.
       //
       // Stated as a false-negative class, per this file's convention: any
       // user-visible copy ever added to these two paths will not be reported —
@@ -255,47 +241,6 @@ export default [
       // False-negative class: copy added here would not be checked. Keep this
       // exact module parser-only, with all host text in its translated consumer.
       'src/pages/chat/command-center/dashboardDocument.ts',
-      // Per-app scoped CSS, injected as `<style>{APP_CSS}</style>`. Each module is
-      // ONE template literal of stylesheet text handed to the CSS parser -- selectors,
-      // lengths and `var(--…)` references. None of it is read as words, and the
-      // diff-scoped `added-lines` check reports the whole template against whoever
-      // touches a rule inside it, so any narrow-viewport or theming edit to an app's
-      // stylesheet trips a zero-tolerance gate it can never satisfy.
-      //
-      // Stated as a false-negative class, per this file's convention: user-visible
-      // copy added to one of these modules will not be reported -- keep them
-      // stylesheet-only, and put anything a person reads in the component with
-      // `i18nT`. Verified copy-free rather than assumed: none of these four
-      // imports `i18nT` or `useTranslation`.
-      //
-      // Listed as EXACT PATHS, not a `src/apps/*/styles.ts` glob, for the reason
-      // stated above for the srcdoc pair: the false-negative note is only true of
-      // files that exist today. A glob would put every future app's stylesheet
-      // outside this gate sight-unseen, including one where someone later writes
-      // `content: "…"` copy or misfiles a string. One config line per new app is
-      // the cost of keeping the ratchet's shape.
-      'src/apps/crew-companion/styles.ts',
-      'src/apps/design-critique/styles.ts',
-      'src/apps/file-explorer/styles.ts',
-      'src/apps/md-notebook/styles.ts',
-      // The PPTX Maker board-preview builder — the same category as
-      // `sketchSrcdoc.ts` directly above, and listed by the same exact-path rule
-      // rather than a shared glob. Every literal in it is handed to a PARSER: the
-      // preview iframe's egress-denying CSP directives, the `<style>` reset that
-      // neutralizes the engine's own page zoom, and two `class="slide"` match
-      // patterns. Translating any of them would silently WEAKEN the policy or
-      // blank the preview, not change a word anyone reads.
-      //
-      // Verified copy-free rather than assumed: the module imports no `i18nT` /
-      // `useTranslation` and every remaining literal is a CSS length, a union-type
-      // tag or a regex. Its user-visible siblings (`BoardFrame.tsx`,
-      // `LibraryPanel.tsx`, `DeckViewer.tsx`) stay fully gated, so copy added to
-      // the app still has to go through the catalog.
-      //
-      // Stated as a false-negative class, per this file's own convention: any
-      // user-visible copy ever added to THIS path will not be reported — keep the
-      // module parser-facing only.
-      'src/apps/pptx-maker/lib.ts',
       // Emits runnable shell text, not copy: the output is pasted into a terminal
       // and executed, so translating a `curl` invocation, an `openssl` flag or a
       // header name would produce a snippet that fails. Exempted by exact path;
@@ -328,8 +273,6 @@ export default [
       // or render path), so the filename IS the boundary and its consumer
       // `LexicalComposerInput.tsx` stays fully covered.
       'src/components/domDeleteKeys.ts',
-      // CSS text injected through <style>; a stylesheet is not translatable copy.
-      'src/apps/spec-builder/inlineStyles.ts',
       // Inline `style.cssText` declarations for the fixed auth banners in
       // `api/client.ts`. The module imports nothing and touches no DOM; the
       // banners' words stay in `client.ts`, still gated. False-negative class:
@@ -646,13 +589,12 @@ export default [
               // residue the general class shape already accepts, caught by the
               // en-XA render gate instead.
               String.raw`^(?!.*(?:^|\s)[a-z]+\s+[a-z]+(?:\s|$))(?=(?:^|.*\s)\[&[^\]\s]*\]:)(?:[\s\-a-z0-9:/().%#\[\]]|\[(?:&|@(?:media|supports)\()[^\]\s]*\])+$`,
-              // Tailwind IMPORTANT-MODIFIER clusters, e.g. the server-detail line
-              // under a failure notice in apps/issue-radar/views/GraphView.tsx:
-              // `block text-left font-mono !text-[10px] leading-snug !text-muted …`.
-              // `!text-…` is how a caller's class wins over a same-property class the
-              // shared component sets on the same element (ErrorNotice's
-              // `messagePlacement="below"` span sets `text-[12px] text-danger-text`
-              // itself; which of two same-property utilities applies is decided by
+              // Tailwind IMPORTANT-MODIFIER clusters, e.g. `QUOTED_BTN_CLS` in
+              // pages/chat/QuotedMark.tsx: `!w-auto !px-1.5`.
+              // `!…` is how a caller's class wins over a same-property class
+              // already on the same element (the message action row pins every
+              // button to a square icon cell; which of two same-property
+              // utilities applies is decided by
               // stylesheet order, not class order). The general class shape forbids
               // `!`, and such constants live at module level under ALL-CAPS names,
               // so `i18n-strict` looks inside them.
@@ -814,6 +756,15 @@ export default [
               // when the gateway has no boto3: typed into a terminal, so the
               // same wire-string class, and enumerated for the same reason.
               '^pip install "boto3>=1\\.34,<2"$',
+              // The restart command the Remote Control card shows, with a copy
+              // button, when only a restart connects it: the same wire-string
+              // class, enumerated for the same reason.
+              '^kirocrew restart$',
+              // The startup-approval command AppHost names when the gateway
+              // refuses an app's page for a changed startup approval: the
+              // person types it with the app's name (and `--revoke`), so the
+              // same wire-string class, and enumerated for the same reason.
+              '^kirocrew app startup$',
               // A `mc:`-NAMESPACED BROWSER-STORAGE KEY, e.g.
               // `mc:notif:activeKinds:v2`, `mc:notif:seenChannels`. The dashboard
               // namespaces every localStorage key it owns under `mc:`, and such
@@ -875,23 +826,6 @@ export default [
               // slash-prefixed string (`'/Delete'`) is exempt.
               '^https?://\\S*$',
               '^[.~]?/\\S*$',
-              // URL-GRAMMAR FRAGMENTS of the Issue Radar provider table
-              // (`apps/issue-radar/lib/links.ts`): the repository-path templates, the
-              // two placeholders `String.replace` substitutes into them, and Azure
-              // DevOps' `_`-prefixed route segment. Same category as the path and
-              // query entries above — a forge's route is that forge's contract, and a
-              // translated `_workitems` is a 404, not a localized page.
-              //
-              // The slash-bearing entry above cannot cover these: `{owner}/{repo}`
-              // carries braces, which its `[\w./-]` class excludes, and `_workitems`
-              // has no slash at all — the very requirement that stops that entry from
-              // exempting single prose words. So this is ENUMERATED rather than a
-              // shape: the literals the table actually holds, whole-value anchored,
-              // which no sentence of copy can match. A general "token with braces or a
-              // leading underscore" shape was rejected for the reason stated for `mc:`
-              // above — it would start releasing real copy the moment a label
-              // interpolated a placeholder.
-              String.raw`^(?:\{owner\}(?:/_git)?/\{repo\}|\{owner\}|\{repo\}|_workitems)$`,
               // The autolink href template's substitution placeholder, consumed by
               // `expand()`; a translated token would stop every match expanding.
               String.raw`^\{match\}$`,
@@ -1072,15 +1006,6 @@ export default [
               // (utils/remoteEditorUrl.ts `REMOTE_EDITORS`): a product name, the same in
               // every language. Whole-value-anchored like the entries above.
               '^(VS Code|Kiro)$',
-              // The PPTX Maker chat-token KEYWORDS (`[Style: name]`,
-              // `[Template: name]`). Enumerated and whole-value-anchored, exactly like
-              // the modifier-key caps below: the agent prompts parse this literal
-              // spelling, so translating either word would render a token the agent
-              // does not recognise — the do-not-translate case `website/AGENTS.md`
-              // states ("a literal token the user must type must never be a catalog
-              // value"). Two exact words cannot match ordinary copy, and no other file
-              // changes count (measured).
-              '^(Style|Template)$',
               // Physical modifier key caps, chosen by platform (`isMac ? '⌘' : 'Ctrl'`).
               // The glyph half is already exempt for having no letters; this exempts the
               // spelled half on the same do-not-translate grounds `en.context.json`
@@ -1167,10 +1092,11 @@ export default [
               // A CALLEE exemption, not a whole-file one, for the reason the ones
               // above give -- and the name is deliberately long and specific rather
               // than a generic `warnSkip`, so a future helper elsewhere cannot
-              // inherit this by accident. TWO definitions exist today:
+              // inherit this by accident. THREE definitions exist today:
               // `src/components/commandBar/contributedCommands.ts`, which renders nothing,
-              // and `src/apps/fileMenuContributions.tsx`, the same shim for a refused
-              // `contributes.fileMenuItems` row. The second REUSES this name rather
+              // `src/apps/fileMenuContributions.tsx`, the same shim for a refused
+              // `contributes.fileMenuItems` row, and `src/apps/sessionCreateContributions.tsx`
+              // for a refused `contributes.sessionCreateItems` row. The later ones REUSE this name rather
               // than adding a second global exemption for a differently-named shim:
               // one entry covering both keeps the released surface the same size,
               // where two would widen it for no gain. Note the file-scope caveat
@@ -1239,11 +1165,6 @@ export default [
               '^RegExp$',
               // HTTP and serialisation: header names, endpoints, content types.
               'fetch', '\\w*[Hh]eaders?\\.\\w+', 'JSON\\.\\w+', 'encodeURI(Component)?',
-              // Notes app HTTP wrappers around `fetch`: their string args are the
-              // method verb and the endpoint path (`/note?path=…`), never copy —
-              // same class as `fetch` directly above. Uniquely named so the
-              // exclusion cannot mask a `call(...)`/`vq(...)` callee elsewhere.
-              '^mdnbCall$', '^mdnbVaultQuery$',
               // App-local request helpers. Their first argument is an endpoint path
               // (often a template literal carrying a query string), which is the
               // same machine value `fetch` above is excluded for.
@@ -1325,6 +1246,8 @@ export default [
               // `title` is deliberately NOT here: it renders as a tooltip, so it is
               // user-visible copy, not a machine value.
               'className', 'class', 'id', 'key', 'href', 'src', 'to', 'type',
+              // A class list for a component's popup (SimpleSelect), same as `className`.
+              'contentClassName',
               'name', 'role', 'rel', 'target', 'method', 'action', 'style',
               // A dotted config path (`path="session.pool_agent"`) addressing a key in
               // `config.json`, not copy. Already exempt as an object property below; a
@@ -1473,28 +1396,6 @@ export default [
     },
   },
 
-  // A pure-CSS module: one template literal of scoped style rules (hover/focus
-  // states inline styles cannot express) injected via a <style> tag. It contains
-  // selectors and declarations, never user-visible copy. The Tailwind/CSS shape
-  // exemption cannot cover it — full CSS rules carry `{`/`}`/`;`, and widening
-  // that character class would also exempt comma-joined prose like
-  // `'no results, try again'`. Scoped to this one file for the same reason as
-  // `commitProfiler.tsx` above: a shape rule cannot express "CSS, but only in
-  // this module", and any copy later added to this file belongs in the catalog,
-  // not here — keep this module CSS-only.
-  {
-    files: [
-      'src/apps/md-notebook/styles.ts',
-      // Same class as Notes: a CSS-in-TS string injected via <style>, never copy.
-      // Editing a selector inside CC_CSS otherwise fails [added-lines] because the
-      // whole template sits under an ALL-CAPS declarator.
-      'src/apps/crew-companion/styles.ts',
-    ],
-    rules: {
-      'i18next/no-literal-string': 'off',
-    },
-  },
-
   // The chat scroll inspector: a DEVELOPER OVERLAY, and every string it draws is a
   // diagnostic whose FORMAT is the interface. Its readout is compared against the
   // same readout in an earlier frame -- `to-end 24600px  rows=39  msgs=200/7417`,
@@ -1576,27 +1477,7 @@ export default [
     },
   },
 
-  // PROTOCOL VALUES ONLY: the server's own action names, provider merge-state enums,
-  // and the literals a user must TYPE to arm an irreversible action. Every string in
-  // that module is compared by value against something outside the dashboard, so
-  // translating one breaks the comparison — and for a confirmation token it makes the
-  // action impossible to complete in nine languages.
-  //
-  // Scoped to this one file for exactly the reason `commitProfiler.tsx` and
-  // `styles.ts` are: a shape rule cannot express "machine values, but only in this
-  // module". Admitting them by shape instead (a snake_case / lowercase-prose
-  // exclusion) was measured and rejected — it dropped 35 strings across 5 unrelated
-  // files (`api/client.ts` 33 -> 29, `ChatInput.tsx` 23 -> 20, `TrustDropdown.tsx`
-  // 2 -> 0, ...), the same "hands back unrelated files' debt" failure the
-  // `object-properties: next` exclusion above refuses. See the module's own header.
-  {
-    files: ['src/apps/issue-radar/lib/wireValues.ts'],
-    rules: {
-      'i18next/no-literal-string': 'off',
-    },
-  },
-
-  // DURABLE SERVER-MATCHED VALUE ONLY, same category as `wireValues.ts` above: the
+  // DURABLE SERVER-MATCHED VALUE ONLY, a protocol value in all but form: the
   // one string in this module is a folder NAME the server stores and this code then
   // finds again by that name on a later run. Translating it forks a second folder the
   // moment the reader switches language and strands every session already filed under
@@ -1616,7 +1497,7 @@ export default [
     },
   },
 
-  // PROTOCOL KEY NAMES ONLY, same category as `wireValues.ts` above: this module's
+  // PROTOCOL KEY NAMES ONLY: this module's
   // entire contents are the two spellings of kiro-cli's reserved tool-purpose
   // ARGUMENT NAME (`__tool_use_purpose` and the camelCased echo) plus the regex that
   // recognizes paraphrases of it. Each is compared by value against a key that
@@ -1629,7 +1510,7 @@ export default [
   // not interface copy, and is guarded at RENDER time against the active UI language
   // by `utils/toolLabel.ts` instead.
   //
-  // Scoped to this one file for the reason the three exemptions above are: a shape
+  // Scoped to this one file for the reason the exemptions above are: a shape
   // rule cannot express "reserved argument names, but only in this module". The
   // dunder prefix looks like a self-anchoring shape, but admitting literals by it
   // would also release every `__proto__` / `__dirname` guard string elsewhere in the
@@ -1641,7 +1522,7 @@ export default [
     },
   },
 
-  // PROTOCOL VALUES ONLY, same category as `wireValues.ts` above: the two
+  // PROTOCOL VALUES ONLY, same category as `toolPurpose.ts` above: the two
   // Aperture-registered literals for the session-pulse survey (a radio
   // question's response values, and the question text itself). Both are
   // compared/sent by value against Aperture's registered form template

@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.discord.client import EDIT_FAILED, EDIT_OK
@@ -182,6 +183,8 @@ class FakeDiscordClient:
             btn.get("label", "")
             for row in (rows[-1] if rows else [])
             for btn in row.get("components", [])
+            # Buttons only: two or more choices also get a select menu row.
+            if btn.get("type") == 2
         ]
 
 
@@ -447,8 +450,8 @@ class TestPerTargetPolicies:
         from kiro_crew.slack.format import to_slack_mrkdwn
 
         assert to_slack_mrkdwn(WIDE_TABLE) == (
-            "• *Provider:* GitHub | *Auth:* OAuth app | *Status:* Gated "
-            "| *Notes:* needs an installed app first"
+            "*Provider | Auth | Status | Notes*\n"
+            "• *GitHub:* OAuth app | Gated | needs an installed app first"
         )
 
 
@@ -1133,14 +1136,15 @@ class TestTableCardNeverBuriesAnUpload:
         )
         table = (
             "| Provider | Auth | Status | Notes |\n| --- | --- | --- | --- |\n"
-            f"| ![c]({image}) | OAuth app | Gated | needs an installed app first |\n" + rows
+            f"| ![c]({md_image_dest(image)}) | OAuth app | Gated | needs an installed app first |\n"
+            + rows
         )
 
         await renderer.on_text_chunk(table)
         await renderer.on_done()
 
         assert client.uploaded(), "the overlong card's in-cell image must still be uploaded"
-        assert str(image) not in "".join(client.delivered())
+        assert md_image_dest(image, angle_wrapped=True) not in "".join(client.delivered())
 
     @pytest.mark.asyncio
     async def test_a_ref_beside_a_table_keeps_the_card(self) -> None:

@@ -90,6 +90,15 @@ describe('NotificationsPanel channels section', () => {
     expect(screen.queryByText('relay')).toBeNull()
   })
 
+  it('names the update channel for the product, so it reads apart from App updates', async () => {
+    mockChannels.mockResolvedValue({ channels: [
+      { channel: 'system.update', source: 'system', registered: true, default_priority: 'default', protected: false, settings: {} },
+    ] })
+    renderPanel()
+    expect(await screen.findByText('Kiro Crew updates')).toBeTruthy()
+    expect(screen.queryByText('update')).toBeNull()
+  })
+
   it('keeps only the mute consequence under the Sources heading; what the section is sits in its tip', async () => {
     renderPanel()
     await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
@@ -110,8 +119,8 @@ describe('NotificationsPanel channels section', () => {
     await waitFor(() => expect(screen.getByText('cron')).toBeTruthy())
     const tips = screen.getAllByRole('button', { name: 'More information' })
     // Six system rows in the fixture, each with a tip, plus the Sources section's
-    // own hint (#31472); the two app rows get none.
-    expect(tips).toHaveLength(7)
+    // own hint (#31472) and the App sessions section's hint; the two app rows get none.
+    expect(tips).toHaveLength(8)
     const cronRow = screen.getByText('cron').closest('div') as HTMLElement
     const cronTip = within(cronRow).getByRole('button', { name: 'More information' })
     expect(cronTip.getAttribute('title')).toBe(

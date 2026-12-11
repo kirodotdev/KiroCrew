@@ -15,6 +15,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
+import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import { i18nT } from '../../i18n/t'
 import { fmtRelative, joinSentences } from '../../i18n/format'
 import {
@@ -192,6 +193,8 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
     setResults(prev => ({ ...prev, ...Object.fromEntries(batch.map(k => [k, 'sending' as const])) }))
     const outcome: Record<string, RowResult> = {}
     await runPool(batch, SEND_CONCURRENCY, async (slot) => {
+      // Spoken at the send in each transcript showing that chat, as the composer's own send is.
+      announceSentIn(slot, text)
       const receipt = await sendTurn({ message: text, slot, ...(steers.get(slot) ? { steer: true } : {}) })
       // Only an explicit refusal is safe to retry. A late, unreadable or
       // dropped-connection receipt may have reached the server, which

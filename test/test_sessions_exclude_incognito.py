@@ -13,6 +13,7 @@ dashboard's own reads (no parameter) are unchanged.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -66,7 +67,7 @@ class TestListExcludesIncognito:
         """``limit=1`` with the newest session restricted still yields the eligible
         one, so a restricted session at the head cannot hide an eligible one."""
         log = ConversationLog(base_dir=tmp_path)
-        _three_sessions(log)
+        await asyncio.to_thread(_three_sessions, log)
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions?limit=1&preview=1&exclude_incognito=1")
             assert resp.status == 200
@@ -83,7 +84,7 @@ class TestListExcludesIncognito:
         log = ConversationLog(base_dir=tmp_path)
         log.append("shown", "user", "hello")
         log.append("hidden", "user", "hello")
-        log.update_metadata("hidden", {"memory_mode": "Incognito"})
+        await asyncio.to_thread(log.update_metadata, "hidden", {"memory_mode": "Incognito"})
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions?exclude_incognito=1")
             assert [s["key"] for s in (await resp.json())["sessions"]] == ["shown"]
@@ -110,7 +111,7 @@ class TestListExcludesIncognito:
         """Without the parameter the History browser still lists a restricted
         session (keeping it is the point) and the reply carries no header."""
         log = ConversationLog(base_dir=tmp_path)
-        _three_sessions(log)
+        await asyncio.to_thread(_three_sessions, log)
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions?preview=1")
             assert INCOGNITO_EXCLUDED_HEADER not in resp.headers
@@ -121,7 +122,7 @@ class TestSearchExcludesIncognito:
     @pytest.mark.asyncio
     async def test_restricted_matches_are_dropped_before_the_limit(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
-        _three_sessions(log)
+        await asyncio.to_thread(_three_sessions, log)
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions/search?q=needle&limit=1&exclude_incognito=1")
             assert resp.status == 200
@@ -141,7 +142,7 @@ class TestSearchExcludesIncognito:
             key = f"hidden{i:02d}"
             # More repetitions rank these above ``shown`` on term frequency.
             log.append(key, "user", " ".join(["needle"] * 5))
-            log.update_metadata(key, {"memory_mode": "incognito"})
+            await asyncio.to_thread(log.update_metadata, key, {"memory_mode": "incognito"})
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions/search?q=needle&limit=1&exclude_incognito=1")
             assert resp.status == 200
@@ -166,7 +167,7 @@ class TestSearchExcludesIncognito:
     @pytest.mark.asyncio
     async def test_the_dashboard_search_is_unchanged(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
-        _three_sessions(log)
+        await asyncio.to_thread(_three_sessions, log)
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions/search?q=needle")
             assert INCOGNITO_EXCLUDED_HEADER not in resp.headers
@@ -179,7 +180,7 @@ class TestSearchExcludesIncognito:
         log = ConversationLog(base_dir=tmp_path)
         log.append("s", "user", "The budget is unchanged. " + "filler words here. " * 40)
         log.append("s", "assistant", "The timeout is now 30 seconds.")
-        log.set_title("s", "Retry budget discussion")
+        await asyncio.to_thread(log.set_title, "s", "Retry budget discussion")
         q = 'title:"Retry budget discussion" timeout'
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get(
@@ -199,7 +200,7 @@ class TestDetailHeader:
     @pytest.mark.asyncio
     async def test_guarded_read_confirms_and_withholds_restricted(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
-        _three_sessions(log)
+        await asyncio.to_thread(_three_sessions, log)
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions/shown?exclude_incognito=1")
             assert resp.headers.get(INCOGNITO_EXCLUDED_HEADER) == "1"
@@ -256,7 +257,7 @@ class TestDetailCountedRead:
     @pytest.mark.asyncio
     async def test_a_counted_read_of_a_restricted_transcript_is_withheld(self, tmp_path):
         log = ConversationLog(base_dir=tmp_path)
-        _three_sessions(log)
+        await asyncio.to_thread(_three_sessions, log)
         async with TestClient(TestServer(_make_app(log))) as client:
             resp = await client.get("/api/sessions/hidden?exclude_incognito=1&max_messages=5")
             assert resp.headers.get(INCOGNITO_EXCLUDED_HEADER) == "1"

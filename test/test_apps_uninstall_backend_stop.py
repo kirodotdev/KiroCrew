@@ -470,9 +470,7 @@ class TestTheDisablePathKeepsItsExistingDisposition:
             assert await deregister_app_crons_reporting_failures("demo", MagicMock()) == 0
 
 
-# ---------------------------------------------------------------------------
 # bot_chat_stop_failed in uninstall response
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

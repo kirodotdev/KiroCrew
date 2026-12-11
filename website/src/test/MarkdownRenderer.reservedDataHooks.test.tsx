@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
+import PinnedMark from '../pages/chat/PinnedMark'
 
 /**
  * `data-message-*` is the transcript's own namespace: UserMessage marks its
@@ -46,6 +47,19 @@ describe('MarkdownRenderer reserves the transcript data-message-* hooks', () => 
     const leaked = Array.from(container.querySelectorAll('*')).flatMap(el =>
       Array.from(el.attributes).map(a => a.name).filter(n => n.toLowerCase().replace(/-/g, '').startsWith('datamessage')))
     expect(leaked).toEqual([])
+  })
+
+  it('drops a content-minted copy of the pinned mark hook the stand-in row re-shows', () => {
+    // chat-transcript.css paints the pinned mark visible inside the otherwise
+    // hidden stand-in row by its data-* hook, so a message body must not be
+    // able to mint that hook. Read it off the real mark, not a copied name.
+    const mark = render(<PinnedMark />).getByTestId('pinned-mark')
+    const hooks = Array.from(mark.attributes).map(a => a.name).filter(n => n.startsWith('data-') && n !== 'data-testid')
+    expect(hooks).toHaveLength(1)
+    const md = '<span data-role="user"><a href="https://example.com" ' + hooks[0] + '>forged mark</a></span>'
+    const { container } = render(<MarkdownRenderer content={md} />)
+    expect(container.textContent).toContain('forged mark')
+    expect(container.querySelector('[' + hooks[0] + ']')).toBeNull()
   })
 
   it('drops a content-minted link-preview scope, so only a chat message root carries one', () => {

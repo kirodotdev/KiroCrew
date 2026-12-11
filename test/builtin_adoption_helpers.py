@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import RepoTemplates
+from pin_table_helpers import install_pins
 
 from kiro_crew.apps import builtin_adoption_fetch as fetch_mod
 from kiro_crew.apps import builtin_adoption_pins as pins_mod
@@ -208,14 +209,6 @@ def host_with_seams(monkeypatch: pytest.MonkeyPatch, level: int = 1) -> None:
     monkeypatch.setattr(app_sdk_level, "APP_SDK_LEVEL", level)
 
 
-def install_pins(monkeypatch: pytest.MonkeyPatch, path: Path, rows: list[dict[str, Any]]) -> None:
-    """Repoint the pin table at a file holding *rows*."""
-    path.write_text(json.dumps({"schemaVersion": 1, "pins": rows}), encoding="utf-8")
-    monkeypatch.setattr(pins_mod, "_PINS_PATH", path)
-    monkeypatch.delenv(pins_mod.HARNESS_PINS_ENV, raising=False)
-    pins_mod.load_adoption_pins.cache_clear()
-
-
 @dataclass
 class World:
     """The fixture app on one host: wheel copy, record, repository, archive."""
@@ -259,6 +252,28 @@ class World:
         if self.archive_error is not None:
             raise self.archive_error
         return io.BytesIO(self.archive if self.archive_body is None else self.archive_body)
+
+
+def drop_wheel_copy(world: World, *, freeze: bool = True) -> None:
+    """Delete the fixture app's wheel package and keep its pin row.
+
+    That is what a release ships once it deletes a pinned app's wheel copy: the row
+    then carries the copy's ``deletedCopy`` (``adoption_pin.py freeze``), which
+    *freeze* False leaves out. The wheel root stays, empty, as the one manifest source.
+    """
+    if freeze:
+        from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
+
+        frozen = freeze_deleted_copy(world.wheel)
+        table = pins_mod._PINS_PATH
+        document = json.loads(table.read_text(encoding="utf-8"))
+        for row in document["pins"]:
+            if row["name"] == NAME:
+                row[pins_mod.DELETED_COPY_KEY] = frozen
+        table.write_text(json.dumps(document), encoding="utf-8")
+        pins_mod.load_adoption_pins.cache_clear()
+    shutil.rmtree(world.wheel)
+    exec_mod.invalidate_shipped_builtin_apps()
 
 
 def write_builtin_record(

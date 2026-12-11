@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +44,8 @@ from pathlib import Path
 import pytest
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "add-contributor.yml"
 
@@ -239,7 +242,13 @@ def test_merge_commit_merge_credits_the_merged_branch_commits(tmp_path):
 
     def git(*args: str) -> str:
         return subprocess.run(
-            ["git", *args], cwd=repo, env=env, capture_output=True, encoding="utf-8", check=True
+            ["git", *args],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     repo.mkdir()
@@ -259,7 +268,7 @@ def test_merge_commit_merge_credits_the_merged_branch_commits(tmp_path):
     work = tmp_path / "tmp"
     work.mkdir()
     (work / "merge_oids.txt").write_text(merge + "\n", encoding="utf-8")
-    script = "set -euo pipefail\n" + block.group(1).replace("/tmp/", f"{work}/")
+    script = "set -euo pipefail\n" + block.group(1).replace("/tmp/", f"{shlex.quote(str(work))}/")
     subprocess.run(["bash", "-c", script], cwd=repo, env=env, check=True)
     landed = set((work / "pr_commit_oids.txt").read_text(encoding="utf-8").split())
     assert landed == {merge, topic1, topic2}
@@ -298,8 +307,8 @@ def test_commits_outside_the_oid_set_get_the_exact_pr_lookup(tmp_path):
     queries = work / "queries.txt"
     fake_gh = (
         "gh() { local filter=''; while [ $# -gt 0 ]; do "
-        f'case "$1" in --jq) filter="$2"; shift 2;; -f) printf "%s\\n" "$2" >>{queries}; shift 2;; *) shift;; esac; done; '
-        f'jq -r "$filter" {work}/response.json; }}\n'
+        f'case "$1" in --jq) filter="$2"; shift 2;; -f) printf "%s\\n" "$2" >>{shlex.quote(str(queries))}; shift 2;; *) shift;; esac; done; '
+        f'jq -r "$filter" {shlex.quote(str(work))}/response.json; }}\n'
     )
     sweep_fn = re.search(r"(sweep\(\) \{.*?\n\s*\})\n", SCRIPT, re.DOTALL).group(1)
     script = (
@@ -307,7 +316,7 @@ def test_commits_outside_the_oid_set_get_the_exact_pr_lookup(tmp_path):
         + fake_gh
         + sweep_fn
         + "\n"
-        + m.group(1).replace("/tmp/", f"{work}/")
+        + m.group(1).replace("/tmp/", f"{shlex.quote(str(work))}/")
     )
     subprocess.run(["bash", "-c", script], check=True, capture_output=True)
     landed = set((work / "pr_commit_oids.txt").read_text(encoding="utf-8").split())
@@ -324,11 +333,15 @@ def test_sweep_retries_and_truncates_a_partial_attempt(tmp_path):
     assert fn, "sweep() not found in the collect step"
     counter = tmp_path / "n"
     out = tmp_path / "out.jsonl"
+    counted = shlex.quote(str(counter))
     flaky = (
-        f"n=$(cat {counter} 2>/dev/null || echo 0); n=$((n+1)); echo $n >{counter}; "
+        f"n=$(cat {counted} 2>/dev/null || echo 0); n=$((n+1)); echo $n >{counted}; "
         'echo "partial-$n"; [ "$n" -ge 2 ]'
     )
-    script = fn.group(1) + f"\nsleep() {{ :; }}\nsweep {out} bash -c '{flaky}'\n"
+    script = (
+        fn.group(1)
+        + f"\nsleep() {{ :; }}\nsweep {shlex.quote(str(out))} bash -c {shlex.quote(flaky)}\n"
+    )
     subprocess.run(["bash", "-c", "set -euo pipefail\n" + script], check=True, capture_output=True)
     assert out.read_text(encoding="utf-8") == "partial-2\n"
 
@@ -421,7 +434,9 @@ def test_a_failed_name_lookup_credits_the_login_alone(tmp_path):
         "users/named) echo 'Display Name';; "
         "esac; }\n"
     )
-    script = "set -euo pipefail\n" + fake_gh + m.group(1).replace("/tmp/", f"{work}/")
+    script = (
+        "set -euo pipefail\n" + fake_gh + m.group(1).replace("/tmp/", f"{shlex.quote(str(work))}/")
+    )
     subprocess.run(["bash", "-c", script], check=True, capture_output=True)
     records = (work / "records.jsonl").read_text(encoding="utf-8").splitlines()
     assert [json.loads(r) for r in records] == [

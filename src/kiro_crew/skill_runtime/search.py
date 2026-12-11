@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.skills")
 
+#: Wall-clock seconds one search may spend indexing changed bodies, and again on
+#: direct reads; bodies left over are reported as an incomplete answer.
+_BODY_WORK_BUDGET_SECS = 0.25
+
 
 class SkillSearchReport(NamedTuple):
     """One search's answer, and whether that answer may be missing matches.
@@ -81,6 +85,7 @@ def _body_matches(
     Returns the hits and whether this call left bodies unread.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
+    from kiro_crew.skills_body_reads import reads_are_not_loads
 
     terms = tuple(terms)
     hits: dict[str, set[str]] = {}
@@ -102,7 +107,7 @@ def _body_matches(
         # A scoped query cannot evict the other agents' persistent entries.
         outcome = loader._search_index.sync(
             rows,
-            budget_seconds=0.25,
+            budget_seconds=_BODY_WORK_BUDGET_SECS,
             canonical_roots={
                 str(s.get("path", "")): str(s["mapping_root"])
                 for s in unconfined
@@ -128,7 +133,7 @@ def _body_matches(
         fallback += unconfined
     else:
         hits.update(indexed)
-    deadline = time.monotonic() + 0.25
+    deadline = time.monotonic() + _BODY_WORK_BUDGET_SECS
     for skill in fallback:
         if time.monotonic() >= deadline:
             incomplete = True
@@ -136,12 +141,14 @@ def _body_matches(
         cap = sk.PROJECT_SKILL_BODY_CAP if skill.get("confine_root") else None
         if cap is not None and int(skill.get("size_bytes", 0)) > cap:
             continue
-        if skill.get("mapping_root") is not None:
-            body = loader._read_global_skill_text(
-                Path(skill["path"]), cap, canonical_root=skill.get("mapping_root")
-            )
-        else:
-            body = loader.load_skill(str(skill["key"]), project_dir, max_bytes=cap)
+        # Read to match the terms; no skill is loaded for anyone.
+        with reads_are_not_loads():
+            if skill.get("mapping_root") is not None:
+                body = loader._read_global_skill_text(
+                    Path(skill["path"]), cap, canonical_root=skill.get("mapping_root")
+                )
+            else:
+                body = loader.load_skill(str(skill["key"]), project_dir, max_bytes=cap)
         content = (body or "").lower()
         matched = {term for term in terms if _body_term_hits(content, [term])}
         if matched:

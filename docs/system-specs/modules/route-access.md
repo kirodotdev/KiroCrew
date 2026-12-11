@@ -96,6 +96,65 @@ no mark, a mark on an operation no route serves, or an `x-crew-available-to` tha
 not the callers the lists name. A change that opens a served route to apps changes
 `x-crew-available-to` in the same change.
 
+An available operation whose spec describes more than the gateway serves also carries
+`x-crew-not-served-yet`. Today twenty-five operations carry it: `POST /v1/responses`, which the
+test below checks in full, and `GET /v1/models`, for its response headers, which the
+same test file checks; `GET /v1/responses/{response_id}` and its `input_items`, for
+their response headers, which `test/test_crew_api_response_reads.py` checks;
+`POST /v1/responses/{response_id}/cancel`, for its headers, which
+`test/test_crew_api_response_cancel.py` checks;
+`POST /v1/conversations` and `GET /v1/conversations/{conversation_id}`, for their
+headers, which `test/test_crew_api_conversations.py` checks; the other four
+conversation operations (the list, the history, the update and the delete), for
+their headers, which `test/test_crew_api_conversation_routes.py` checks;
+`GET /v1/crew/events`, for its headers, which `test/test_crew_api_events.py`
+checks; `GET /v1/crew/approvals` and `GET /v1/crew/approvals/{approval_id}`,
+for their headers, which `test/test_crew_api_public_approvals.py` checks; and
+`GET /v1/crew/bots/{bot_id}/goals` and `GET /v1/crew/bots/{bot_id}/reports`, for
+their headers, which `test/test_crew_api_bot_goals.py` checks. Each check
+sends the request as the owner; none sends one with an app credential. Nine more
+carry the mark for their response headers and no test checks it: `GET /v1/crew/chats`,
+the three artifact operations (`POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
+`GET /v1/crew/artifacts/{artifact_id}`), `PATCH` and `DELETE` of one artifact and its
+`/versions`, and `GET` and `POST` of its `/comments`. No test
+compares the other available operations with their handlers field by field.
+
+```yaml
+      x-crew-not-served-yet:
+        request-body:
+        - background
+        - tool_choice=none
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+```
+
+- `request-body` names the request fields the route answers
+  `422 capability_unavailable`, each by its path in the request body: a field
+  (`background`), one value of a field (`tool_choice=none`), or a field of an array
+  item (`input[].content[].type=input_image`). A name covers every path under it.
+- `request-headers` names the request headers the route does not act on.
+- `response-headers` names the response headers the route does not send.
+- Each list is sorted.
+
+`test/test_crew_api_not_served_yet.py` builds one request per field and variant from
+the request schema in the spec, sends each to the route, and fails when a field the
+mark names is served or a field it does not name is refused
+`422 capability_unavailable`. A change that makes `POST /v1/responses` serve a field
+takes its name out of `x-crew-not-served-yet` in the same change; a change that makes
+it refuse one adds the name. The test's failure names the path to add or remove.
+
+The reference pages under `docs/reference/crew-api/` are generated from the spec. A
+change to either spec file regenerates them in the same change:
+
+```bash
+python scripts/generate_crew_api_reference.py
+```
+
+`test/test_crew_api_reference.py` fails while a committed page differs from what the
+spec renders.
+
 ## The baseline
 
 `.github/route-access-baseline.txt` lists the routes that had no entry when the

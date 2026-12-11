@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback, type RefObject } from 'react'
 import { ScrollText, Pencil, Trash2, MessageSquare } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -38,7 +38,10 @@ interface Prompt {
  *  rather than `dvh`. Kept identical so the two tabs cannot drift apart. */
 const PANE_SHELL_CLASS = 'flex gap-3 -mx-2 md:mx-0 h-[calc(100vh-260px)] supports-[height:100svh]:h-[calc(100svh-260px)] min-h-[420px]'
 
-function SlotPicker({ prompt, onClose }: { prompt: Prompt; onClose: () => void }) {
+/** `host` is the element a press must be outside of to close the menu. It holds
+ *  the button that opens the menu, so a press on that button is not an outside
+ *  press and the button's own toggle closes the menu. */
+function SlotPicker({ prompt, onClose, host }: { prompt: Prompt; onClose: () => void; host?: RefObject<HTMLElement | null> }) {
   const slots = useAppSelector(s => s.dashboard.slots)
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
@@ -47,10 +50,13 @@ function SlotPicker({ prompt, onClose }: { prompt: Prompt; onClose: () => void }
   onCloseRef.current = onClose
 
   useEffect(() => {
-    const handler = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onCloseRef.current() }
+    const handler = (e: MouseEvent) => {
+      const inside = host?.current ?? ref.current
+      if (inside && !inside.contains(e.target as Node)) onCloseRef.current()
+    }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
-  }, [])
+  }, [host])
 
   const send = (slotKey?: string) => {
     dispatch(setPendingInput(`@${prompt.fullName}`))
@@ -95,6 +101,7 @@ export default function PromptsTab() {
   const [content, setContent] = useState('')
   const [filter, setFilter] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
+  const pickerHostRef = useRef<HTMLDivElement>(null)
 
   const promptsQuery = useQuery<Prompt[]>({
     queryKey: ['prompts'],
@@ -381,8 +388,7 @@ export default function PromptsTab() {
   // alongside it — the browser's own Back/Forward button. A reload, a tab close,
   // or navigating the browser off the dashboard entirely destroys the same
   // draft, and `beforeunload` is the only thing the platform offers there — the
-  // same idiom, for the same reason, as ArtifactDetailPage, PapyrusPage,
-  // MdNotebook and ChatPage.
+  // same idiom, for the same reason, as ArtifactDetailPage and ChatPage.
   //
   // Still NOT covered, and deliberately named rather than implied: an in-app
   // `navigate()` caller that neither asks nor runs inside `useGuardedLeave`.
@@ -453,6 +459,10 @@ export default function PromptsTab() {
     const best = bestFilterMatch(allFiltered, filter, p => [p.name, p.fullName])
     if (best && promptKey(best) !== selectedKey) {
       userPickedRef.current = false
+      // Same reset `select` does: the error and the open menu belong to the
+      // prompt that was on screen, not to the one picked here.
+      setMutationError('')
+      setPickerOpen(false)
       setSelectedKey(promptKey(best))
       void load(best)
     }
@@ -501,9 +511,9 @@ export default function PromptsTab() {
     }
   }
   const useInChatBtn = selected ? (
-    <div className="relative">
+    <div ref={pickerHostRef} className="relative">
       <Btn aria-expanded={pickerOpen} onClick={() => setPickerOpen(!pickerOpen)}><MessageSquare className="lucide-inline" /> {i18nT('pages.overview.promptsTab.use_in_chat')}</Btn>
-      {pickerOpen && <SlotPicker prompt={selected} onClose={() => setPickerOpen(false)} />}
+      {pickerOpen && <SlotPicker prompt={selected} onClose={() => setPickerOpen(false)} host={pickerHostRef} />}
     </div>
   ) : null
   const editBtn = (
@@ -584,7 +594,7 @@ export default function PromptsTab() {
                   {items.map(renderRow)}
                 </div>
               ))}
-              {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.promptsTab.no_prompts_match_query', { query: filter })}</div>}
+              {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.promptsTab.no_prompts_match_query', { query: filter })}</div>}
             </div>
           </div>}
 

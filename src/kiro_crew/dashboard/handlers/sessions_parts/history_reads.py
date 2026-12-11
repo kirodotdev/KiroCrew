@@ -22,6 +22,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.search_folder_scope import FolderScope
 
 # circular import: handlers/__init__.py imports this family through the facade while
 # the package is still initialising, so a `from ... import` of individual names would
@@ -56,7 +57,12 @@ from kiro_crew.history import (
     transcript_stems,
     transcript_withholds_derivation,
 )
-from kiro_crew.history_search import SearchRows, search_candidate_cap, search_coverage
+from kiro_crew.history_search import (
+    SearchRows,
+    search_candidate_cap,
+    search_coverage,
+    semantic_incomplete,
+)
 from kiro_crew.messaging.link import _in_namespace
 from kiro_crew.security import redact
 from kiro_crew.validation import sanitize_string
@@ -245,6 +251,18 @@ _SHORT_SLOT_NAME_RE = re.compile(r"chat-\d+")
 _DASHBOARD_SLOT_STEM_RE = re.compile(r"dashboard_(chat-\d+)-(\d+)")
 
 
+def _filed_in_folder(sessions: list[dict], folder_id: str) -> list[dict]:
+    """The rows filed in exactly *folder_id*, newest close first.
+
+    A sub-folder's rows are not its parent's. The sort key is the row's
+    ``closed_at`` while it is closed, else its ``modified``: a close can leave the
+    file's mtime where it was, so the mtime alone misorders closes.
+    """
+    filed = [s for s in sessions if s.get("folder_id") == folder_id]
+    filed.sort(key=lambda s: float(s.get("closed_at", s.get("modified")) or 0), reverse=True)
+    return filed
+
+
 def _sessions_named(
     canonical_key: Callable[[str], str], sessions: list[dict], name: str
 ) -> list[dict]:
@@ -278,15 +296,17 @@ async def api_sessions(request: web.Request) -> web.Response:
         open. Opt-in, not the default: the full inventory is what the memory
         "Consolidate all" action and the command palette's recents read, and
         both would silently skip the user's active conversations if this
-        endpoint decided on their behalf. Only the caller rendering the
-        complement of the open tabs asks for it.
+        endpoint decided on their behalf. Only the callers listing what the
+        open tabs do not hold ask for it: the sidebar's Older-sessions pane and
+        a folder menu's Recently closed submenu.
       - ``user_only``: when truthy, drop sessions whose key is in a machine-only
         namespace (see :data:`_MACHINE_NAMESPACES`). Opt-in for the same reason as
         ``exclude_open``: a subagent or workflow transcript is still a session the
         memory-consolidation and recents callers must see. Only the sidebar's
-        Older-sessions pane asks, because it is the surface that presents these
-        rows as a LIST OF CONVERSATIONS — and a machine transcript carries no
-        title, so it renders its own storage key as the row label there.
+        Older-sessions pane and a folder menu's Recently closed submenu ask,
+        because they present these rows as a LIST OF CONVERSATIONS — and a
+        machine transcript carries no title, so it renders its own storage key
+        as the row label there.
         The same flag drops a NEVER-USED session: no title and no row besides
         its metadata line. That is a tab opened and closed without a message
         (for example the blank tab the chat page opens when no tab is left).
@@ -306,6 +326,13 @@ async def api_sessions(request: web.Request) -> web.Response:
         the crew-scoped reads on a hub require it. Opt-in, like the others:
         the dashboard's own History browser must still list a restricted
         session, since keeping it is the point.
+      - ``folder_id``: a sidebar folder's id. Keeps only the sessions filed in
+        exactly that folder (not its sub-folders), judged first, and orders them
+        by one key, newest first: a closed row's ``closed_at`` (epoch seconds, on
+        a row only while its transcript says ``closed``), else its ``modified``.
+        A folder menu's **Recently closed** submenu reads it with ``limit=5``,
+        ``exclude_open`` and ``user_only``. Opt-in: without it the rows and their
+        order are what they are for every other caller.
 
     Returns ``{sessions, total, has_more}`` for pagination.
     """
@@ -340,6 +367,9 @@ async def api_sessions(request: web.Request) -> web.Response:
     log = state.conversation_log
     lister = log.list_sessions if request_app else log.list_sessions_indexed
     all_sessions = await asyncio.to_thread(lister)
+    if "folder_id" in request.query:
+        # First, so the per-row work below reads only this folder's rows.
+        all_sessions = _filed_in_folder(all_sessions, request.query["folder_id"])
     if exclude_incognito:
         # BEFORE paging, so ``limit`` counts eligible rows and a restricted
         # session at the head of the list cannot hide an eligible one behind it.
@@ -507,9 +537,15 @@ class _AppOwnedKeys:
         return isinstance(key, str) and _app_owns_transcript(self._log, self._request_app, key)
 
 
-def _app_search(log: ConversationLog, request_app: str, q: str, limit: int) -> list[dict]:
+def _app_search(
+    log: ConversationLog,
+    request_app: str,
+    q: str,
+    limit: int,
+    folders: FolderScope | None = None,
+) -> list[dict]:
     """*q* ranked over only the transcripts *request_app* owns. Blocking; off the loop."""
-    return log.search_sessions(q, limit, keys=_AppOwnedKeys(log, request_app))
+    return log.search_sessions(q, limit, keys=_AppOwnedKeys(log, request_app), folders=folders)
 
 
 async def api_sessions_search(request: web.Request) -> web.Response:
@@ -524,6 +560,11 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         (:func:`_search_excluding_incognito`); the reply carries
         ``INCOGNITO_EXCLUDED_HEADER``. Opt-in: the dashboard's own search is
         unchanged.
+      - ``folder_id``: a sidebar folder's id. Keeps only the sessions filed in that
+        folder or in a folder nested under it, open and closed, judged before the
+        scan window is taken (:meth:`~kiro_crew.history.ConversationLog.search_sessions`).
+        A session with no folder never matches, and an unknown or empty id
+        matches nothing. Opt-in: without it the search is unscoped.
 
     Returns ``{sessions}`` — same metadata shape as:func:`api_sessions`.
     Session titles may be LLM-generated and are redacted before return.
@@ -540,19 +581,32 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         limit = 50
     request_app = str(request.get("app") or "")
     exclude_incognito = not request_app and _wants_incognito_excluded(request)
+    folders: FolderScope | None = None
+    if "folder_id" in request.query:
+        folder_id = sanitize_string(request.query["folder_id"]).strip()[:256]
+        # circular import: chat_folders imports the handlers package at load time.
+        from kiro_crew.dashboard.chat_folders_records import folder_search_scope
+
+        folders = folder_search_scope(
+            state, folder_id, lambda slot: _open_slot_transcript_keys(state, [slot])
+        )
+        if not folders.folder_ids:
+            # An empty scope matches nothing on every arm, so each arm still audits
+            # and sets its headers.
+            logger.debug("session search scoped to unknown folder %r", folder_id)
     if request_app:
         # The ownership filter runs inside the ranking, before the limit cap, so
         # other sessions' matches cannot crowd the app's off the page.
         log = state.conversation_log
-        sessions = await asyncio.to_thread(_app_search, log, request_app, q, limit)
+        sessions = await asyncio.to_thread(_app_search, log, request_app, q, limit, folders)
         _audit_app_allow(request_app, "session_search", f"sessions={len(sessions)}")
     elif exclude_incognito:
         sessions = await asyncio.to_thread(
-            _search_excluding_incognito, state.conversation_log, q, limit
+            _search_excluding_incognito, state.conversation_log, q, limit, folders
         )
     else:
-        sessions = await asyncio.get_running_loop().run_in_executor(
-            None, state.conversation_log.search_sessions, q, limit
+        sessions = await asyncio.to_thread(
+            state.conversation_log.search_sessions, q, limit, folders=folders
         )
         # The dashboard's own search ranks open tabs first. Only this arm marks
         # them: an app caller and a remote crew read get the rows unchanged.
@@ -562,6 +616,13 @@ async def api_sessions_search(request: web.Request) -> web.Response:
             value = s.get(field)
             if value:
                 s[field] = redact(value)
+    if not request_app:
+        # The spans of each excerpt the query matched, found by the gate's own needles, so
+        # the page marks what matched and not the typed words. Imported here: a module-level
+        # name of this owner is a line in the sessions facade, which is at its line cap.
+        from kiro_crew.search_marks import mark_rows
+
+        mark_rows(sessions, q)
     headers = {INCOGNITO_EXCLUDED_HEADER: "1"} if exclude_incognito else None
     body: dict[str, object] = {"sessions": sessions}
     coverage = search_coverage(sessions)
@@ -569,6 +630,10 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         # Present only when the scan window left sessions out, so the list can
         # say its results come from the newest sessions alone.
         body["scan"] = {"searched": coverage[0], "total": coverage[1]}
+    if semantic_incomplete(sessions):
+        # Present only while the meaning index is still being built, so the list
+        # can say a missing hit may still arrive (RFC 8.3). No count: see SearchRows.
+        body["semantic"] = {"complete": False}
     return web.json_response(body, headers=headers)
 
 
@@ -603,7 +668,9 @@ def _guarded_tail_wanted(request: web.Request) -> int:
     return min(wanted, _GUARDED_TAIL_MAX_MESSAGES) if wanted > 0 else 0
 
 
-def _search_excluding_incognito(log: ConversationLog, q: str, limit: int) -> SearchRows:
+def _search_excluding_incognito(
+    log: ConversationLog, q: str, limit: int, folders: FolderScope | None = None
+) -> SearchRows:
     """Ranked search rows with every restricted session excluded, judged under lock.
 
     The ranking's own snippet is read OUTSIDE the transcript lock, so a line
@@ -620,10 +687,15 @@ def _search_excluding_incognito(log: ConversationLog, q: str, limit: int) -> Sea
     above which an eligible one goes silently missing. The ranking slices to that
     window before any row here is seen, so the exclusion cannot be pushed into it
     without a mode filter inside the ranking. Blocking file IO; call it off the loop.
+
+    A row the meaning leg found (``match == "meaning"``) keeps its chunk snippet:
+    the ranking already read it under the transcript lock through the derivation
+    guard, and the keyword extractor would centre it on a word the chunk need not
+    hold. The row is still re-judged here like any other.
     """
     from kiro_crew.history_search import split_title_scope
 
-    candidates = log.search_sessions(q, search_candidate_cap(q))
+    candidates = log.search_sessions(q, search_candidate_cap(q), folders=folders)
     # The snippet looks for what the ranking searched: a leading ``title:`` term
     # only narrows the window (``search_sessions``), so it is not a content needle.
     scope = split_title_scope(q)
@@ -632,6 +704,7 @@ def _search_excluding_incognito(log: ConversationLog, q: str, limit: int) -> Sea
     out = SearchRows(
         searched=getattr(candidates, "searched", 0),
         eligible=getattr(candidates, "eligible", 0),
+        semantic=getattr(candidates, "semantic", None),
     )
     for row in candidates:
         if len(out) >= limit:
@@ -643,7 +716,10 @@ def _search_excluding_incognito(log: ConversationLog, q: str, limit: int) -> Sea
             with log._locked(key):
                 if transcript_withholds_derivation(log, key):
                     continue
-                snippet = log._content_snippet(key, snippet_q) if row.get("snippet") else ""
+                if row.get("match") == "meaning":
+                    snippet = row.get("snippet") or ""
+                else:
+                    snippet = log._content_snippet(key, snippet_q) if row.get("snippet") else ""
         except HistoryLockTimeout:
             continue
         if snippet:
@@ -750,7 +826,12 @@ def _session_meta_row(log: ConversationLog, request_app: str, key: str) -> dict 
 
     *key* may be a transcript stem (``dashboard_chat-7-<ts>``) or the slot key a
     chat link carries (``chat-7-<ts>``), whose transcript lives under its
-    ``dashboard:`` key. Each spelling is checked directly, with no directory
+    ``dashboard:`` key. A cron tab's name maps to the session it shows: the
+    job's ``cron-<job>`` to ``cron:<job>`` and a run's own ``cron-<job>-<run>``
+    (:func:`~kiro_crew.session_surface.cron_tab_name`) to ``cron:<job>:<run>``,
+    both through :func:`slot_transcript_key`, which matches a minted job id, so a
+    tab merely named ``cron-foo-bar`` keeps its own transcript. Each spelling is
+    checked directly, with no directory
     scan: a stat and the cached first line, plus, for a transcript with no
     title on that line, the bounded title fallback ``list_sessions`` reads (its
     first 20 lines). The rest of the transcript is never read. An app caller sees

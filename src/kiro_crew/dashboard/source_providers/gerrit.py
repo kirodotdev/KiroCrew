@@ -59,7 +59,7 @@ from urllib.parse import quote
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     contract,
@@ -74,6 +74,7 @@ from kiro_crew.dashboard.source_providers.contract import (
     SourceProviderNotConfigured,
     SourceRef,
 )
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -290,7 +291,10 @@ class _Client:
         # its REST documentation describes.
         headers = {"Accept": "text/plain"} if raw else None
         try:
-            async with self.session.get(url, allow_redirects=False, headers=headers) as resp:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
+            async with self.session.get(
+                url, allow_redirects=False, headers=headers, proxy=proxy
+            ) as resp:
                 if resp.status in {401, 403}:
                     if not self.has_credential:
                         raise SourceProviderNotConfigured(_setup_guidance(host))
@@ -315,7 +319,7 @@ class _Client:
                     raise SourceProviderError(
                         f"Gerrit at {host} returned HTTP {resp.status}. Try again later."
                     )
-                body = await _shared.read_capped_response(resp, cap)
+                body = await upstream_read.read_capped_response(resp, cap)
         except SourceProviderError:
             raise
         except (ClientError, asyncio.TimeoutError) as exc:
@@ -724,22 +728,62 @@ def _diff_header_destination(header: "re.Match[str]", metadata: str) -> str:
     return _unquote_git_path(quoted) if quoted is not None else plain
 
 
-def _patches(text: str) -> dict[str, str]:
-    """Per-destination-path hunks (from the first ``@@``) out of a format-patch body."""
-    out: dict[str, str] = {}
+def _sections(text: str) -> list[tuple[str, str, str]]:
+    """``(destination path, metadata, hunks)`` per ``diff --git`` section of a format-patch body.
+
+    The metadata is the extended-header block between ``diff --git`` and the
+    first ``@@``; the hunks start at that ``@@`` and are ``""`` for a binary or
+    mode-only section, which has none.
+    """
+    out: list[tuple[str, str, str]] = []
     headers = list(_DIFF_HEADER_RE.finditer(text))
     for index, header in enumerate(headers):
         end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
         section = text[header.end() : end]
         hunk_start = section.find("\n@@")
         if hunk_start < 0:
-            # A binary or mode-only entry has no hunks; the row still renders.
-            continue
-        body = section[hunk_start + 1 :].rstrip("\n")
-        if index + 1 == len(headers):
-            body = _strip_signature(body)
-        out[_diff_header_destination(header, section[:hunk_start])] = body
+            metadata, body = section, ""
+        else:
+            metadata = section[:hunk_start]
+            body = section[hunk_start + 1 :].rstrip("\n")
+            if index + 1 == len(headers):
+                body = _strip_signature(body)
+        out.append((_diff_header_destination(header, metadata), metadata, body))
     return out
+
+
+def _patches(text: str) -> dict[str, str]:
+    """Per-destination-path hunks (from the first ``@@``) out of a format-patch body."""
+    return _patches_from_sections(_sections(text))
+
+
+def _patches_from_sections(sections: list[tuple[str, str, str]]) -> dict[str, str]:
+    # A binary or mode-only entry has no hunks; the row still renders.
+    return {path: body for path, _metadata, body in sections if body}
+
+
+# Git's mode for a symbolic link. The mode of the file as the change leaves it is
+# on ``new file mode`` / ``new mode``; an unchanged mode is on the ``index`` line;
+# a deleted file carries only ``deleted file mode``.
+_SYMLINK_MODE_RE = re.compile(
+    r"^(?:new file mode|new mode|deleted file mode|index [0-9a-f]+\.\.[0-9a-f]+) 120000$",
+    re.MULTILINE,
+)
+
+
+def _symlink_paths(text: str) -> set[str]:
+    """Destination paths whose section the format-patch marks as a symbolic link.
+
+    A type change is two sections for one path (``deleted file mode`` of the old
+    type, then ``new file mode`` of the new), so the last section for a path
+    decides, as it does for the hunks.
+    """
+    return _symlink_paths_from_sections(_sections(text))
+
+
+def _symlink_paths_from_sections(sections: list[tuple[str, str, str]]) -> set[str]:
+    by_path = {path: bool(_SYMLINK_MODE_RE.search(metadata)) for path, metadata, _body in sections}
+    return {path for path, is_link in by_path.items() if is_link}
 
 
 def _strip_signature(body: str) -> str:
@@ -761,7 +805,9 @@ def _strip_signature(body: str) -> str:
 
 
 def _file_rows(files: dict[str, Any], patch_text: str) -> list[dict[str, Any]]:
-    patches = _patches(patch_text)
+    sections = _sections(patch_text)
+    patches = _patches_from_sections(sections)
+    symlinks = _symlink_paths_from_sections(sections)
     rows = []
     for path, info in files.items():
         # ``/COMMIT_MSG``, ``/MERGE_LIST`` and ``/PATCHSET_LEVEL`` are Gerrit's
@@ -776,6 +822,8 @@ def _file_rows(files: dict[str, Any], patch_text: str) -> list[dict[str, Any]]:
                 "additions": projection._int_or_zero(entry.get("lines_inserted")),
                 "deletions": projection._int_or_zero(entry.get("lines_deleted")),
                 "patch": patches.get(path, ""),
+                # Gerrit's files response carries no mode; the format-patch does.
+                "symlink": path in symlinks,
             }
         )
     return rows

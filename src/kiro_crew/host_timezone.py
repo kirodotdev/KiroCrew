@@ -13,7 +13,9 @@ on a worker thread) refreshes on read once the published value is older than
 :data:`HOST_ZONE_TTL_SECS`.
 
 ``TZ`` in the process environment wins over the system setting, as it does for
-every other program: a gateway started with ``TZ=UTC`` stays on UTC.
+every other program: a gateway started with ``TZ=UTC`` stays on UTC. A ``TZ`` that
+does not load as an IANA zone (a POSIX rule such as ``CET-1CEST``) is skipped with
+a warning, and the system setting is read as if ``TZ`` were unset.
 """
 
 from __future__ import annotations
@@ -60,6 +62,8 @@ _LOCALTIME = Path("/etc/localtime")
 # is a copied file rather than a link (container images, a bind mount).
 _ETC_TIMEZONE = Path("/etc/timezone")
 _UNDETECTED_WARNED = [False]
+# The last unloadable TZ value warned about, so an unchanged TZ is not warned about again.
+_UNLOADABLE_TZ_WARNED = [""]
 # A zone every refresh publishes instead of reading the host; None reads the host.
 _FROZEN: list[str | None] = [None]
 # Whether a refresh an event-loop reader started is still running on a worker thread.
@@ -85,9 +89,26 @@ def detect_host_timezone() -> str:
     zone it read, so it is reloaded first: a running gateway must see the zone
     the laptop switched to.
     """
-    tz_env = os.environ.get("TZ", "").lstrip(":")
-    if tz_env and not tz_env.startswith("/"):
+    raw_tz = os.environ.get("TZ", "")
+    tz_env = raw_tz.lstrip(":")
+    if not tz_env or tz_env.startswith("/"):
+        return _detect_system_zone()
+    if _loadable(tz_env):
         return tz_env
+    # A POSIX rule such as CET-1CEST: skipped like an empty TZ, so the system zone still counts.
+    system = _detect_system_zone()
+    if system and _UNLOADABLE_TZ_WARNED[0] != raw_tz:
+        _UNLOADABLE_TZ_WARNED[0] = raw_tz
+        logger.warning(
+            "TZ=%r is not an IANA time zone name; using the system time zone %s instead",
+            raw_tz,
+            system,
+        )
+    return system
+
+
+def _detect_system_zone() -> str:
+    """The zone the system itself is set to, ignoring ``TZ``, or ``""``."""
     try:
         if _LOCALTIME.is_symlink():
             target = str(_LOCALTIME.resolve())
@@ -294,6 +315,7 @@ def reset_host_timezone() -> None:
     with _STATE_LOCK:
         _STATE = None
     _UNDETECTED_WARNED[0] = False
+    _UNLOADABLE_TZ_WARNED[0] = ""
     _REFRESH_PENDING[0] = False
 
 

@@ -70,10 +70,13 @@ def child(monkeypatch: pytest.MonkeyPatch) -> _RunsUntilKilled:
 
 @pytest.fixture(autouse=True)
 def _no_tree_kill(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fake child has no tree to signal; its pid-scoped ``kill()`` is what counts."""
+    """The fake child has no tree to signal; its pid-scoped ``kill()`` is what counts.
+
+    The tree kill is refused, so ``kill_and_reap`` takes its pid-scoped fallback.
+    """
 
     async def _skip(pid: int, sig: int) -> bool:
-        return True
+        raise ProcessLookupError(pid)
 
     _floor_monkeypatch.setattr(platform_compat, "kill_process_tree_async", _skip)
 

@@ -281,8 +281,10 @@ def _doctor_effective_model(cfg: KiroCrewConfig, project_dir: str, issues: list[
         managed = None
     if managed is None:
         tracking = "not recorded"
+    elif managed:
+        tracking = "shipped default"
     else:
-        tracking = "shipped default" if managed else "frozen (explicit pick)"
+        tracking = "frozen (explicit pick)"
     print(f"  tracking:    {tracking} ({render._safe_display(pinned_agent)})")
 
     # kiro-cli resolves --agent against <project>/.kiro/agents FIRST, with no

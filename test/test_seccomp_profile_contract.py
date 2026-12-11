@@ -2,11 +2,13 @@
 
 Containers run WITHOUT ``CAP_SYS_ADMIN``, so a rule gated on
 ``includes.caps`` never fires there: the call falls through to the profile's
-``SCMP_ACT_ERRNO`` default and the launcher refuses fail-closed. A syscall the
+``SCMP_ACT_ERRNO`` default. A syscall the
 launcher's private-window path needs that is allowed only inside the
-CAP_SYS_ADMIN group therefore turns every sandboxed spawn carrying a private
-window into "could not retire the staging mount", while the startup probe
-(which opens no private window) stays green. This pins the invariant: each
+CAP_SYS_ADMIN group therefore degrades every sandboxed spawn carrying a private
+window -- a refused ``umount2`` leaves each staging mount covered rather than
+detached, with a warning on every such spawn, and a refused ``mount`` refuses
+the spawn -- while the startup probe (which opens no private window) stays
+green. This pins the invariant: each
 syscall that path needs is reachable by an UNCONDITIONAL allow rule in the
 shipped profile, and the profile grants nothing unconditional beyond them.
 """

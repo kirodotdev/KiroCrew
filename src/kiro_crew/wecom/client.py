@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 import uuid
 from collections import OrderedDict
@@ -33,7 +32,7 @@ from typing import Any, Awaitable, Callable
 
 import aiohttp
 
-from kiro_crew.http_proxy import proxy_for_url
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 from kiro_crew.messaging.split import truncate_utf8
 from kiro_crew.wecom.attachments import to_attachments
 from kiro_crew.wecom.media import WECOM_MAX_PLAINTEXT_BYTES, mixed_text
@@ -190,7 +189,8 @@ class WeComClient:
         self._secret = secret
         self._ws_url = ws_url
         self._on_message: Callable[[WeComInbound], Awaitable[None]] | None = on_message
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._ws: aiohttp.ClientWebSocketResponse[Any] | None = None
         # Serializes all WS sends: aiohttp's WebSocketResponse is not safe for
         # concurrent send_json from multiple tasks (per-turn dispatch tasks + the
@@ -240,7 +240,8 @@ class WeComClient:
         # reconnect loop on state TRANSITIONS only (deduped via _last_status):
         # True once a connection is up + subscribed, False with a reason when a
         # connect attempt fails, the server closes immediately (bad creds /
-        # anti-kick), or the server kicks the bot.
+        # anti-kick), the server kicks the bot, or a healthy connection closes
+        # cleanly (that report also resets the dedupe, see _run_loop).
         self.on_status: Callable[[bool, str], None] | None = None
         self._last_status: bool | None = None
 
@@ -598,6 +599,10 @@ class WeComClient:
                 raise WeComUploadError("upload command was not acknowledged in time") from exc
         finally:
             self._pending_responses.pop(req_id, None)
+            if waiter.done() and not waiter.cancelled():
+                # close() fails every waiter, even one whose frame is still being sent;
+                # read that failure, or asyncio logs it as never retrieved.
+                waiter.exception()
         errcode = data.get("errcode")
         if errcode not in (0, None):
             # errcode/errmsg are externally-derived; log the classification only,
@@ -819,11 +824,20 @@ class WeComClient:
                 # off, otherwise it hot-loops with zero delay.
                 if time.monotonic() - started >= _MIN_HEALTHY_CONN_SECS:
                     attempt = 0
+                    # Report the drop even here, or an observer never sees this
+                    # connection go away. The dedupe state is then cleared, so
+                    # the next report goes through as it would after a healthy
+                    # run: the healthy reconnect, or a failed one's real error.
+                    self._notify_status(False, "server closed the connection; reconnecting")
+                    self._last_status = None
                     continue
                 reason = "server closed connection immediately (check bot ID / secret)"
 
             attempt += 1
-            delay = min(1.0 * (2 ** (attempt - 1)), 30.0)
+            # The exponent is capped before the power is taken: past 1,024 failures
+            # ``2 ** (attempt - 1)`` does not fit a float, and the OverflowError
+            # would end this loop.
+            delay = min(1.0 * (2 ** min(attempt - 1, 16)), 30.0)
             # Keep the settings badge truthful: surface the failure reason
             # (deduped — only the transition and the first reason report).
             self._notify_status(False, f"{reason}"[:120])
@@ -1205,9 +1219,5 @@ def new_stream_id() -> str:
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve an outbound proxy from the environment, if set."""
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve an outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()

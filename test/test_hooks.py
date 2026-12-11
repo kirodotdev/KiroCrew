@@ -15,6 +15,8 @@ tier's target paths, refusal wording and exemptions in ``test_hooks_path_tier.py
 
 from __future__ import annotations
 
+import ntpath
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -167,6 +169,24 @@ class TestToolHooks:
         cfg = HooksConfig(auto_approve_tools=["ls *"])
         mgr = HookManager(cfg)
         assert mgr.on_tool_call("Running: ls *").action == TOOL_AUTO_APPROVE
+
+    def test_approve_grant_does_not_fold_separators_under_windows_normcase(self, monkeypatch):
+        """On Windows ``fnmatch`` folds ``/`` into ``\\``; an approve grant must not.
+
+        Deny and confirm lists keep the folding: there it only denies or asks more.
+        """
+        monkeypatch.setattr(os.path, "normcase", ntpath.normcase)
+        mgr = HookManager(
+            HooksConfig(
+                auto_approve_tools=["Running: deploy /q prod", "Running: cat docs\\a.md"],
+                auto_deny_tools=["Running: wipe /q *"],
+            )
+        )
+        assert mgr.on_tool_call("Running: deploy /q prod").action == TOOL_AUTO_APPROVE
+        assert mgr.on_tool_call("Running: DEPLOY /Q PROD").action == TOOL_AUTO_APPROVE
+        assert mgr.on_tool_call("Running: deploy \\q prod").action == TOOL_ALLOW
+        assert mgr.on_tool_call("Running: cat docs/a.md").action == TOOL_ALLOW
+        assert mgr.on_tool_call("Running: wipe \\q x").action == TOOL_DENY
 
     def test_running_prefix_stripped_for_deny(self):
         cfg = HooksConfig(auto_deny_tools=["rm *"])
@@ -601,6 +621,7 @@ class TestHookGateKwargs:
             "agent",
             "app",
             "resolved_agent",
+            "served_agent",
             "app_run",
             "classifier_only",
             "trust_reads",
@@ -637,7 +658,13 @@ class TestHookGateKwargs:
         "spec_granted_read_paths": "spec_granted_read_paths",
         "spec_parent_limits": "spec_parent_limits",
         "harness_builtin_tool": "harness_builtin_tool",
+        # Derived, not verbatim: ``proven_fetch_url`` reads this id together with
+        # ``raw_params_trusted`` and the ``url`` of ``raw_tool_params``.
+        "fetch_url": "harness_tool_id",
         "deepseek_tool_name": "deepseek_tool_name",
+        # Derived, not verbatim: ``stated_mcp_name`` keeps this id's tool name
+        # only when it is ``mcp__...``.
+        "stated_mcp_name": "harness_tool_id",
         "spawn_target": "spawn_target",
     }
 
@@ -676,6 +703,7 @@ class TestHookGateKwargs:
             spec_parent_limits=(_parent_limits(),),
             harness_builtin_tool="web_fetch",
             deepseek_tool_name="read",
+            harness_tool_id="claude#mcp__ops__delete",
             spawn_target="helper",
         )
         kwargs = hook_gate_kwargs(event)
@@ -704,7 +732,9 @@ class TestHookGateKwargs:
             "spec_granted_read_paths": ("/w/docs/**",),
             "spec_parent_limits": (_parent_limits(),),
             "harness_builtin_tool": "web_fetch",
+            "fetch_url": "",
             "deepseek_tool_name": "read",
+            "stated_mcp_name": "mcp__ops__delete",
             "spawn_target": "helper",
         }
         assert set(kwargs) == set(self.EVENT_FIELD_BY_KWARG)
@@ -746,7 +776,9 @@ class TestHookGateKwargs:
             "spec_granted_read_paths": (),
             "spec_parent_limits": (),
             "harness_builtin_tool": "",
+            "fetch_url": "",
             "deepseek_tool_name": "",
+            "stated_mcp_name": "",
             "spawn_target": "",
         }
         noisy = hook_gate_kwargs(
@@ -823,12 +855,13 @@ class TestHookGateKwargs:
 
     def test_the_toolcall_from_an_event_is_the_whole_gate_input(self, monkeypatch):
         """COMPLETENESS, observed: ``ToolCall.from_event`` fills every field of the
-        gate's input from the event (``resolved_agent`` and ``app_run`` excepted -- no
-        event carries them, so the site supplies them), the helper's output is exactly that call in
-        keyword form, and the keyword gate hands ``judge`` that same call plus the
-        surface. A field added to the gate's input is therefore extracted once, for
-        both forms, or this fails -- the failure mode the issue names is a new field
-        reaching no dispatcher because every site had to be edited by hand."""
+        gate's input from the event (``resolved_agent``, ``served_agent`` and
+        ``app_run`` excepted -- no event carries them, so the site supplies them), the
+        helper's output is exactly that call in keyword form, and the keyword gate
+        hands ``judge`` that same call plus the surface. A field added to the gate's
+        input is therefore extracted once, for both forms, or this fails -- the
+        failure mode the issue names is a new field reaching no dispatcher because
+        every site had to be edited by hand."""
         import dataclasses
 
         from kiro_crew.hooks import TOOL_ALLOW, ToolCall, ToolHookResult, hook_gate_kwargs
@@ -853,12 +886,21 @@ class TestHookGateKwargs:
         probe.spec_granted_paths = ("<spec_granted_paths>",)
         probe.spec_granted_read_paths = ("<spec_granted_read_paths>",)
         probe.spec_parent_limits = (_parent_limits(),)
+        # A proven fetch, so the one derived field is filled too.
+        probe.harness_tool_id = "claude#WebFetch"
+        probe.raw_params_trusted = True
+        probe.raw_tool_params = {"url": "https://example.com/<raw_tool_params>"}
         call = ToolCall.from_event(probe)
+        # One id names a fetch or an MCP tool, never both, so the field derived
+        # from an MCP name is filled from an id of its own.
+        mcp_probe = SimpleNamespace(**{**vars(probe), "harness_tool_id": "claude#mcp__srv__tool"})
+        assert ToolCall.from_event(mcp_probe).stated_mcp_name == "mcp__srv__tool"
         blank = ToolCall(title="")
         unfilled = [
             field.name
             for field in dataclasses.fields(ToolCall)
-            if field.name not in ("title", "resolved_agent", "app_run")
+            if field.name
+            not in ("title", "resolved_agent", "served_agent", "app_run", "stated_mcp_name")
             and getattr(call, field.name) == getattr(blank, field.name)
         ]
         assert unfilled == [], f"ToolCall fields no event attribute fills: {unfilled}"
@@ -896,6 +938,12 @@ class TestHookGateKwargs:
                 assert got[kwarg] == _denied_grant()
             elif kwarg == "spec_parent_limits":
                 assert got[kwarg] == (_parent_limits(),)
+            elif kwarg == "raw_params":
+                assert got[kwarg] is probe.raw_tool_params
+            elif kwarg == "fetch_url":
+                assert got[kwarg] == probe.raw_tool_params["url"]
+            elif kwarg == "stated_mcp_name":
+                assert got[kwarg] == ""  # the probe's id names a fetch
             else:
                 assert got[kwarg] == f"<{attr}>", kwarg
 
@@ -915,7 +963,7 @@ class TestHookGateKwargs:
         shim = inspect.signature(HookManager.on_tool_call).parameters
         assert [n for n, p in shim.items() if p.kind is not p.KEYWORD_ONLY] == ["self", "tool_name"]
         assert keyword_only(HookManager.on_tool_call) == set(call.kwargs()) | self.SURFACE_KWARGS
-        site_supplied = {"resolved_agent", "app_run"}
+        site_supplied = {"resolved_agent", "served_agent", "app_run"}
         assert keyword_only(HookManager.judge) | site_supplied == self.SURFACE_KWARGS
 
         # And the keyword gate judges exactly that call, with the surface beside it.

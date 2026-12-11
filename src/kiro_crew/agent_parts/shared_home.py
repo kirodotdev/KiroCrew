@@ -564,3 +564,31 @@ def _worktree_declined_spec_hint() -> str:
         f"agent definitions into the shared agent home {kiro_agents_dir_path()}. "
         "Run it from a main clone or a regular install."
     )
+
+
+def _damaged_spec_declined_hint() -> str:
+    """How a person gets ``kirocrew.json`` rebuilt when this guard refuses the rebuild.
+
+    A refused session start on an unreadable or damaged main spec would tell the
+    person to delete it and restart, but the rebuild asks this guard first, so on an
+    agents home this instance must not own nothing writes a new file. The remedy is
+    the one the guard's own warning gives; a linked git worktree is refused even an
+    empty home, so there deleting the specs would not help at all. Empty when the
+    guard admits the write. Read-only: ``audit=False`` emits no audit event and no
+    warning.
+    """
+    if _decline_shared_agent_home(audit=False) is None:
+        return ""
+    agents = kiro_agents_dir_path()
+    if _in_linked_git_worktree(Path(__file__).resolve()):
+        return (
+            f"This gateway runs from a linked git worktree, which may not write the shared "
+            f"agent home {agents}, so it cannot rebuild the file. Run Kiro Crew from a "
+            "main clone or a regular install, which rebuilds it."
+        )
+    return (
+        f"This instance does not own the shared agent home {agents}, so it does not "
+        "rebuild the file. If no other Kiro Crew install uses that folder, remove the "
+        f"kirocrew*.json files under {agents} and restart Kiro Crew, and it will write "
+        "its own."
+    )

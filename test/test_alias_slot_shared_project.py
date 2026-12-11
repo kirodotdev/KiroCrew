@@ -25,6 +25,28 @@ from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
 # collects against the code before the change and its assertions are what fail there.
 KEY = "dashboard:shared"
 _SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
+#: The binding fields a shallow copy of a slot must never write (see the guard below).
+SHALLOW_COPY_GUARDED = frozenset(
+    {
+        "project",
+        "autocompact_pct",
+        "_binding",
+        "agent",
+        "agent_kind",
+        "crew_mode_agent",
+        "workspace",
+        "memory_store",
+        "model",
+        "jev_route",
+        "reasoning_effort",
+        "_effort_overlay_clear",
+        "_model_pick_gen",
+        "_effort_pick_gen",
+        "_deferred_model_switch_key",
+        "_turn_pick_gen",
+        "_model_runtime_pick_gen",
+    }
+)
 
 
 def _state(tmp_path, monkeypatch):
@@ -214,7 +236,7 @@ def test_a_fresh_slot_holds_a_private_binding():
     assert one.project == ""
 
 
-def test_the_shallow_copy_paths_never_write_project():
+def test_the_shallow_copy_paths_never_write_a_binding_field():
     """Edit-resend and rewind ``copy.copy`` the slot; the copy shares the binding.
 
     That is right, since the copy writes the same transcript, but it means a write of a
@@ -228,8 +250,7 @@ def test_the_shallow_copy_paths_never_write_project():
             for node in ast.walk(tree)
             if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign))
             for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-            if isinstance(target, ast.Attribute)
-            and target.attr in {"project", "autocompact_pct", "_binding"}
+            if isinstance(target, ast.Attribute) and target.attr in SHALLOW_COPY_GUARDED
         ]
         assert writes == [], f"{rel} writes a binding field at lines {writes}"
 

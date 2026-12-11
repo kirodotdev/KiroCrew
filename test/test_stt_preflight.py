@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew.stt import capabilities as caps_mod
 from kiro_crew.stt import engine as engine_mod
 from kiro_crew.stt import models, preflight
@@ -656,7 +657,7 @@ class TestLoadMarker:
         marker.write_text(padded, encoding="utf-8")
         assert preflight.previous_load_crashed(tmp_path).code == preflight.CODE_LOAD_CRASHED
 
-    @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="no O_NOFOLLOW here")
+    @requires_symlinks
     def test_a_symlinked_marker_is_not_followed(self, tmp_path: Path, ident) -> None:
         target = tmp_path / "elsewhere.json"
         target.write_text(

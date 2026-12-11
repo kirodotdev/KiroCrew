@@ -1,4 +1,5 @@
-"""``RealLaunchEngine.provision(on_progress=...)``: the provision sub-step poller.
+"""``RealLaunchEngine.provision(on_progress=...)``: the provision sub-step poller,
+and the cancel that ends a blocked deploy.
 
 The real ``provision`` runs with ``ec2.deploy`` and ``ec2.list_stack_events``
 replaced: deploy blocks on an event the test controls and the stack events are
@@ -13,6 +14,7 @@ from typing import Any, Callable
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.cloud import launch_engine as le
 from kiro_crew.testing.wait import wait_until
 
@@ -190,3 +192,55 @@ def test_without_on_progress_nothing_polls(engine, tag, monkeypatch):
         "i-0abc"
     )
     assert _poller(tag) is None
+
+
+class _DeployProc:
+    """Stands in for the deploy's ``Popen``: running until it is killed."""
+
+    pid = 40001
+
+    def __init__(self, events: list) -> None:
+        self.killed = threading.Event()
+        self._events = events
+
+    def poll(self) -> int | None:
+        return -9 if self.killed.is_set() else None
+
+    def kill(self) -> None:
+        self._events.append("kill the deploy")
+        self.killed.set()
+
+
+def test_a_cancel_ends_the_blocked_deploy_and_the_cli_under_it(engine, tag, monkeypatch):
+    # raising=False: without the watch this test fails by assertion, not AttributeError.
+    monkeypatch.setattr(le, "_CANCEL_POLL_S", 0.001, raising=False)  # flake-ok: poll interval
+    events: list = []
+    proc, cli, cancel = _DeployProc(events), 40002, threading.Event()
+
+    def descendants(pid: int) -> list:
+        events.append("list the tree")
+        return [cli] if pid == proc.pid else []
+
+    def terminate(targets: list, **_kw: Any) -> int:
+        events.append(("end", targets))
+        return len(targets)
+
+    monkeypatch.setattr(platform_compat, "process_descendants", descendants)
+    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"start-{pid}")
+    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", terminate)
+
+    def deploy(*, proc_sink: Any = None, **_kw: Any) -> SimpleNamespace:
+        if proc_sink is not None:
+            proc_sink(proc)
+        cancel.set()  # the owner cancels while the deploy waits on the stack
+        wait_until(proc.killed.is_set, describe=lambda: events)
+        raise RuntimeError("aws cloudformation deploy was killed")
+
+    monkeypatch.setattr(le.ec2, "deploy", deploy)
+    with pytest.raises(RuntimeError, match="was killed"):
+        engine.provision(
+            tag=tag, size_key="balanced", profile="", region="us-east-1", cancelled=cancel.is_set
+        )
+    # The CLI the sandbox launcher forked holds the deploy's pipes: it is listed while
+    # the launcher lives, ended by its start identity, and then the launcher is killed.
+    assert events == ["list the tree", ("end", [(cli, f"start-{cli}")]), "kill the deploy"]

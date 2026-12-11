@@ -96,14 +96,14 @@ describe('user bubble stays inside a phone viewport', () => {
     // own cap — the column (`max-w-full`), which is what keeps a phone viewport
     // capped and what keeps a long steered bubble on the shared end edge in a
     // wide column: wrapper and bubble resolve to the same width.
-    const wrapper = container.querySelector('[data-role="user"] .relative')!
+    const wrapper = container.querySelector('[data-role="user"] .relative.w-fit')!
     expect(wrapper.className).toContain('max-w-full')
     expect(wrapper.className).not.toMatch(PIXEL_CAP)
   })
 
   it.each(HOSTS)('%s caps the transcript row wrapper it shares with the bubble', (_label, read) => {
     const text = read()
-    const wrappers = text.match(/flex flex-col gap-0\.5 min-w-0 overflow-hidden[^`'"]*/g) ?? []
+    const wrappers = text.match(/flex flex-col gap-0\.5 min-w-0 overflow-clip[^`'"]*/g) ?? []
     expect(wrappers.length).toBeGreaterThan(0)
     for (const w of wrappers) expect(w).toContain('max-w-full')
   })

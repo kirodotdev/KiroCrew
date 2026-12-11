@@ -10,9 +10,16 @@ its own ``kirocrew`` into a crew-home directory that holds nothing else, and
 
 from __future__ import annotations
 
+import functools
+import json
 import os
 import shutil
 import stat
+import subprocess
+import sys
+import zipfile
+from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -23,9 +30,13 @@ import kiro_crew.env_own_kirocrew as own_mod
 from kiro_crew import sandbox_leaves, sandbox_precreate, security
 from kiro_crew.env import augmented_path
 from kiro_crew.env_own_kirocrew import OWN_KIROCREW_DIR
+from kiro_crew.testing.wait import default_timeout
+
+# The launcher tests start real interpreters; one worker runs them one at a time.
+pytestmark = pytest.mark.xdist_group(name="own_kirocrew_link_children")
 
 _POSIX_ONLY = pytest.mark.skipif(
-    os.name == "nt", reason="the POSIX entry is a symlink; Windows writes a .cmd forwarder"
+    os.name == "nt", reason="the POSIX entry is a symlink; Windows writes a .exe or .cmd"
 )
 
 
@@ -296,6 +307,71 @@ def forwarder_dir(tmp_path: Path) -> Path:
     return tmp_path / "crew" / OWN_KIROCREW_DIR
 
 
+@pytest.fixture
+def no_exe_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``.cmd`` fallback: no console launcher stub in this interpreter's prefix."""
+    monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: None)
+
+
+# Bound at import, before the suite's per-test guard turns the stub off.
+_REAL_WINDOWS_EXE_STUB = own_mod.windows_exe_stub
+
+
+@pytest.fixture
+def real_exe_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This interpreter's own launcher stub, for the tests that run the real ``.exe``."""
+    monkeypatch.setattr(own_mod, "windows_exe_stub", _REAL_WINDOWS_EXE_STUB)
+
+
+class _Jobs:
+    """A stand-in ``subprocess_executor()`` that records each job; *inline* runs it at once."""
+
+    def __init__(self, inline: bool) -> None:
+        self.inline = inline
+        self.jobs: list[Callable[[], object]] = []
+
+    def submit(self, fn, *args, **kwargs) -> Future:
+        job = functools.partial(fn, *args, **kwargs)
+        self.jobs.append(job)
+        future: Future = Future()
+        if self.inline:
+            future.set_result(job())
+        return future
+
+
+def _use_jobs(monkeypatch: pytest.MonkeyPatch, inline: bool) -> _Jobs:
+    jobs = _Jobs(inline)
+    monkeypatch.setattr("kiro_crew.executors.subprocess_executor", lambda: jobs)
+    return jobs
+
+
+@pytest.fixture
+def inline_jobs(monkeypatch: pytest.MonkeyPatch) -> _Jobs:
+    """The background ``.exe`` job runs to completion inside the refresh."""
+    return _use_jobs(monkeypatch, inline=True)
+
+
+class TestTheSuiteNeverRunsTheLauncherInTheBackground:
+    """A test that reaches the refresh queues no ``kirocrew.exe`` check unless it asks to."""
+
+    def test_a_prefix_with_the_launcher_stub_queues_no_job(
+        self, forwarder_dir, monkeypatch, tmp_path
+    ) -> None:
+        # The layout every Windows interpreter has: pip's console launcher stub.
+        distlib = tmp_path / "prefix" / "Lib" / "site-packages" / "pip" / "_vendor" / "distlib"
+        distlib.mkdir(parents=True)
+        for name in ("t64.exe", "t64-arm.exe"):
+            (distlib / name).write_bytes(b"STUB")
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "prefix"))
+        jobs = _use_jobs(monkeypatch, inline=False)
+
+        agent_mod._refresh_windows_forwarder(forwarder_dir, r"C:\install\Scripts\kirocrew.cmd")
+
+        assert jobs.jobs == []
+        assert own_mod.windows_exe_stub() is None
+
+
+@pytest.mark.usefixtures("no_exe_stub")
 class TestTheGatewayWritesTheWindowsForwarder:
     """``_refresh_windows_forwarder``, driven directly so it runs on every OS."""
 
@@ -377,6 +453,248 @@ class TestTheGatewayWritesTheWindowsForwarder:
         assert not (directory / "kirocrew").exists()
 
 
+class TestTheWindowsExeEntry:
+    """``kirocrew.exe``: the entry whose arguments no cmd.exe parses."""
+
+    def test_the_bytes_are_stub_shebang_and_a_fixed_zip(self, tmp_path) -> None:
+        interpreter = "C:\\Program Files\\Jos\u00e9\\python.exe"
+        payload = own_mod.windows_exe(b"STUB", interpreter, [interpreter, "-m", "kiro_crew"])
+        exe = tmp_path / "kirocrew.exe"
+        exe.write_bytes(payload)
+
+        assert payload.startswith(b'STUB#!"' + interpreter.encode() + b'" -I -S\n')
+        assert own_mod.windows_exe(b"STUB", interpreter, [interpreter, "-m", "kiro_crew"]) == (
+            payload
+        )
+        with zipfile.ZipFile(exe) as archive:
+            assert [i.date_time for i in archive.infolist()] == [(2020, 1, 1, 0, 0, 0)]
+        assert own_mod.exe_interpreter(str(exe)) == interpreter
+
+    def test_the_bootstrap_passes_argv_and_env_and_returns_the_exit_code(self, tmp_path) -> None:
+        """The packaged launcher's rule: only PYTHONPATH/PYTHONHOME are dropped."""
+        report = (
+            "import json, os, sys; print(json.dumps([sys.argv[1:], os.environ.get('PYTHONPATH'),"
+            " os.environ.get('PYTHONHOME'), os.environ.get('PYTHONUTF8')])); sys.exit(int(sys.argv[1]))"
+        )
+        exe = tmp_path / "kirocrew.exe"
+        exe.write_bytes(
+            own_mod.windows_exe(b"STUB", sys.executable, [sys.executable, "-c", report])
+        )
+        env = dict(os.environ, PYTHONPATH=str(tmp_path), PYTHONHOME=str(tmp_path), PYTHONUTF8="1")
+
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", str(exe), "3", "a&ver", "x^y", '"%OS%"', "a b"],
+            env=env,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+            check=False,
+        )
+
+        assert result.returncode == 3, result.stderr
+        assert json.loads(result.stdout) == [
+            ["3", "a&ver", "x^y", '"%OS%"', "a b"],
+            None,
+            None,
+            "1",
+        ]
+
+    def test_a_cmd_beside_the_launcher_runs_in_its_place(self, tmp_path) -> None:
+        """An install that knows only the ``.cmd`` wrote it later, so it names that install."""
+        exe = tmp_path / "kirocrew.exe"
+        own_child = [sys.executable, "-c", "raise SystemExit(99)"]
+        exe.write_bytes(own_mod.windows_exe(b"STUB", sys.executable, own_child))
+        beside = tmp_path / "kirocrew.cmd"
+        if os.name == "nt":
+            beside.write_bytes(b"@echo off\r\necho %*\r\nexit /b 7\r\n")
+        else:
+            beside.write_bytes(b'#!/bin/sh\necho "$@"\nexit 7\n')
+            beside.chmod(0o755)
+
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", str(exe), "one", "two"],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+            check=False,
+        )
+
+        assert result.returncode == 7, result.stderr
+        assert result.stdout == "one two\n"
+
+    def test_the_exe_and_the_cmd_never_coexist(
+        self, forwarder_dir, monkeypatch, inline_jobs
+    ) -> None:
+        """PATHEXT puts ``.exe`` first, so a stale one would beat a new ``.cmd``."""
+        target = r"C:\install\Scripts\kirocrew.cmd"
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: None)
+        agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"STUB")
+        monkeypatch.setattr(own_mod, "_prints_this_version", lambda _p: True)
+
+        # The .cmd is already today's, so nothing is rewritten now.
+        assert agent_mod._refresh_windows_forwarder(forwarder_dir, target) is None
+
+        exe = str(forwarder_dir / "kirocrew.exe")
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.exe"]
+        assert own_mod.exe_interpreter(exe) == sys.executable
+        assert len(inline_jobs.jobs) == 1
+        assert agent_mod._refresh_windows_forwarder(forwarder_dir, target) is None
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.exe"]
+        assert len(inline_jobs.jobs) == 1
+
+        # A new launcher that fails its --version run: today's .cmd, alone.
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"OTHER")
+        monkeypatch.setattr(own_mod, "_prints_this_version", lambda _p: False)
+
+        written = agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+
+        assert written == str(forwarder_dir / "kirocrew.cmd")
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
+        assert (forwarder_dir / "kirocrew.cmd").read_bytes() == own_mod.windows_forwarder(target)
+
+    @pytest.mark.parametrize(
+        "unquotable",
+        ["C:\\Users\\Jos\u00e9\\kirocrew.exe", "C:\\Kiro!Crew\\kirocrew.exe"],
+        ids=["non-ascii-without-short-name", "delayed-expansion"],
+    )
+    def test_a_target_the_cmd_cannot_carry_still_gets_the_exe(
+        self, forwarder_dir, monkeypatch, inline_jobs, unquotable: str
+    ) -> None:
+        """The ``.exe`` runs this interpreter, not *target*, so it needs no ``.cmd``."""
+        monkeypatch.setattr(agent_mod.platform_compat, "short_path_name", lambda _p: "")
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"STUB")
+        monkeypatch.setattr(own_mod, "_prints_this_version", lambda _p: True)
+
+        assert agent_mod._refresh_windows_forwarder(forwarder_dir, unquotable) is None
+
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.exe"]
+        assert own_mod.exe_interpreter(str(forwarder_dir / "kirocrew.exe")) == sys.executable
+        assert len(inline_jobs.jobs) == 1
+
+    def test_the_probe_runs_off_the_boot_path(self, forwarder_dir, monkeypatch) -> None:
+        """The ``--version`` run is a subprocess; the gateway's start must not wait on it."""
+        target = r"C:\install\Scripts\kirocrew.cmd"
+        held = _use_jobs(monkeypatch, inline=False)
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"STUB")
+
+        def _not_on_the_boot_path(_launcher: Path) -> bool:
+            pytest.fail("the refresh ran the --version probe itself")
+
+        monkeypatch.setattr(own_mod, "_prints_this_version", _not_on_the_boot_path)
+
+        written = agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+
+        assert written == str(forwarder_dir / "kirocrew.cmd")
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
+        assert len(held.jobs) == 1
+
+        monkeypatch.setattr(own_mod, "_prints_this_version", lambda _p: True)
+        held.jobs[0]()
+
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.exe"]
+
+    def test_a_pool_that_cannot_start_leaves_the_cmd(self, forwarder_dir, monkeypatch) -> None:
+        """The refresh never raises: with no worker for the check, the ``.cmd`` serves."""
+        target = r"C:\install\Scripts\kirocrew.cmd"
+        monkeypatch.setattr(own_mod, "windows_exe_stub", lambda: b"STUB")
+
+        def _refused() -> object:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr("kiro_crew.executors.subprocess_executor", _refused)
+
+        written = agent_mod._refresh_windows_forwarder(forwarder_dir, target)
+
+        assert written == str(forwarder_dir / "kirocrew.cmd")
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
+
+    def test_a_launcher_that_cannot_start_leaves_the_cmd(self, forwarder_dir) -> None:
+        """Its ``--version`` run fails to start (blocked, say), so the ``.cmd`` stays alone."""
+        forwarder_dir.mkdir(parents=True)
+        (forwarder_dir / "kirocrew.cmd").write_bytes(b"@echo today\r\n")
+
+        own_mod.replace_windows_exe(forwarder_dir / "kirocrew.exe", b"not a launcher")
+
+        assert sorted(os.listdir(forwarder_dir)) == ["kirocrew.cmd"]
+
+    def test_the_stub_is_read_from_this_prefix_never_from_sys_path(
+        self, tmp_path, monkeypatch, real_exe_stub
+    ) -> None:
+        planted = tmp_path / "pip" / "_vendor" / "distlib"
+        planted.mkdir(parents=True)
+        (planted / "t64.exe").write_bytes(b"PLANTED")
+        (planted / "t64-arm.exe").write_bytes(b"PLANTED")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.chdir(tmp_path)
+
+        assert own_mod.windows_exe_stub() != b"PLANTED"
+
+
+@pytest.mark.usefixtures("real_exe_stub")
+@pytest.mark.skipif(os.name != "nt", reason="needs pip's Windows launcher stub")
+class TestOnWindowsTheExePassesArgumentsUnparsed:
+    @pytest.fixture
+    def exe_dir(self, tmp_path: Path) -> Path:
+        distlib = Path(sys.prefix, "Lib", "site-packages", "pip", "_vendor", "distlib")
+        if not any((distlib / name).is_file() for name in ("t64.exe", "t64-arm.exe")):
+            pytest.skip("this interpreter has no pip launcher stub")
+        return tmp_path / "crew" / OWN_KIROCREW_DIR
+
+    def test_cmd_metacharacters_reach_the_cli_intact(self, exe_dir, inline_jobs) -> None:
+        written = agent_mod._refresh_windows_forwarder(exe_dir, agent_mod._resolve_kirocrew_bin())
+        assert written == str(exe_dir / "kirocrew.cmd")
+        assert sorted(os.listdir(exe_dir)) == ["kirocrew.exe"]
+        entry = str(exe_dir / "kirocrew.exe")
+
+        result = subprocess.run(
+            [entry, "a&ver"],
+            capture_output=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+            check=False,
+        )
+
+        assert "invalid choice: 'a&ver'" in result.stderr
+        assert "Microsoft Windows" not in result.stdout
+        assert result.returncode == 2
+
+    def test_a_running_exe_is_set_aside_and_removed_on_a_later_start(
+        self, exe_dir, inline_jobs
+    ) -> None:
+        exe_dir.mkdir(parents=True)
+        busy = exe_dir / "kirocrew.exe"
+        stub = own_mod.windows_exe_stub()
+        assert stub is not None
+        reader = [sys.executable, "-c", "import sys; sys.stdin.read()"]
+        busy.write_bytes(own_mod.windows_exe(stub, sys.executable, reader))
+        running = subprocess.Popen([str(busy)], stdin=subprocess.PIPE)
+        try:
+            assert agent_mod._refresh_windows_forwarder(exe_dir, r"C:\x\kirocrew.cmd")
+
+            names = sorted(os.listdir(exe_dir))
+            assert names[-1] == "kirocrew.exe" and len(names) == 2
+            assert names[0].endswith(".deleteme")
+        finally:
+            running.communicate(b"", timeout=default_timeout())
+
+        assert agent_mod._refresh_windows_forwarder(exe_dir, r"C:\x\kirocrew.cmd") is None
+        assert sorted(os.listdir(exe_dir)) == ["kirocrew.exe"]
+
+    def test_the_exit_code_of_a_ctrl_c_passes_through(self, tmp_path) -> None:
+        stub = own_mod.windows_exe_stub()
+        assert stub is not None
+        exe = tmp_path / "kirocrew.exe"
+        child = [sys.executable, "-c", "import sys; sys.exit(-1073741510)"]
+        exe.write_bytes(own_mod.windows_exe(stub, sys.executable, child))
+
+        assert (
+            subprocess.run([str(exe)], timeout=default_timeout(), check=False).returncode
+            == 0xC000013A
+        )
+
+
+@pytest.mark.usefixtures("no_exe_stub")
 @pytest.mark.skipif(os.name != "nt", reason="needs cmd.exe and PATHEXT lookup")
 class TestOnWindowsTheForwarderWinsTheLookup:
     @pytest.fixture

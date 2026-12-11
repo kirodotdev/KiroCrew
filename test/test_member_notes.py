@@ -137,3 +137,122 @@ def test_the_handler_writes_only_the_resolved_crewmates_notes(monkeypatch):
     response = asyncio.run(handler.api_member_self_notes(request))
     assert response.status == 200
     assert members.read_member_briefing("ada") == "From the tool."
+
+
+@_requires_nofollow
+def test_a_notes_write_tells_every_agent_picker_to_re_read(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard.handlers import member_goals as handler
+    from kiro_crew.dashboard.state import DashboardState
+
+    async def caller(_request, _operation):
+        return "dashboard_chat-1", "ada", "Ada"
+
+    async def body(_request):
+        return {"text": "From the tool."}
+
+    monkeypatch.setattr(handler, "_agent_member", caller)
+    monkeypatch.setattr(handler, "_agent_body", body)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.guide._audit", lambda *a, **k: None)
+    app = web.Application()
+    state = DashboardState.__new__(DashboardState)
+    state.push_refresh = MagicMock()  # type: ignore[method-assign]
+    app["state"] = state
+    request = make_mocked_request("POST", "/api/member/self/notes", app=app)
+    assert asyncio.run(handler.api_member_self_notes(request)).status == 200
+    state.push_refresh.assert_called_once_with("agents")
+
+
+def _bot_turns(monkeypatch, tmp_path):
+    """Ada's thread open on a dashboard: its ``save_notes`` route and the turn end.
+
+    ``save_notes(text)`` drives the real route handler as the Bot's own thread calls
+    it and returns the status; ``turn_end()`` runs the end-of-turn folder check. The
+    first turn end has already seen the folders, and ``pushed`` records every refresh.
+    """
+    from types import SimpleNamespace
+
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew import agent_discovery
+    from kiro_crew.config import paths as paths_mod
+    from kiro_crew.dashboard import agent_folders
+    from kiro_crew.dashboard.handlers import member_goals as handler
+    from kiro_crew.dashboard.state import DashboardState
+
+    user, mate = tmp_path / "agents", tmp_path / "mates"
+    for folder in (user, mate):
+        folder.mkdir()
+    monkeypatch.setattr(agent_discovery, "_kiro_agents_dir", lambda: user)
+    monkeypatch.setattr(paths_mod, "mate_agents_dir", lambda: mate)
+    texts: list[str] = []
+
+    async def caller(_request, _operation):
+        return "dashboard_member-ada", "ada", "Ada"
+
+    async def body(_request):
+        return {"text": texts.pop(0)}
+
+    monkeypatch.setattr(handler, "_agent_member", caller)
+    monkeypatch.setattr(handler, "_agent_body", body)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.guide._audit", lambda *a, **k: None)
+    state = DashboardState.__new__(DashboardState)
+    state._slots = {"member-ada": SimpleNamespace(project=None)}
+    pushed: list[tuple[str, ...]] = []
+    state.push_refresh = lambda *kinds: pushed.append(kinds)  # type: ignore[method-assign]
+    app = web.Application()
+    app["state"] = state
+
+    def save_notes(text: str) -> int:
+        texts.append(text)
+        request = make_mocked_request("POST", "/api/member/self/notes", app=app)
+        return asyncio.run(handler.api_member_self_notes(request)).status
+
+    def turn_end() -> None:
+        asyncio.run(agent_folders.announce_moved(state))
+
+    turn_end()
+    pushed.clear()
+    return pushed, save_notes, turn_end
+
+
+@_requires_nofollow
+@pytest.mark.parametrize(
+    "notes",
+    [["Patrol notes."], ["Patrol notes.", "Patrol notes, revised."], [""]],
+    ids=["one-write", "two-writes", "cleared"],
+)
+def test_a_save_notes_turn_announces_each_write_once(monkeypatch, tmp_path, notes):
+    pushed, save_notes, turn_end = _bot_turns(monkeypatch, tmp_path)
+    for text in notes:
+        assert save_notes(text) == 200
+    turn_end()
+    assert pushed == [("agents",)] * len(notes), (
+        f"{len(notes)} save_notes call(s) and the turn end pushed {len(pushed)} agents "
+        "refreshes: the turn end announced a write its route had already announced"
+    )
+
+
+@_requires_nofollow
+def test_a_refused_notes_write_announces_nothing(monkeypatch, tmp_path):
+    pushed, save_notes, turn_end = _bot_turns(monkeypatch, tmp_path)
+    assert save_notes("x" * (members.MEMBER_BRIEFING_MAX_CHARS + 1)) == 400
+    turn_end()
+    assert pushed == []
+
+
+@_requires_nofollow
+def test_a_file_tool_edit_after_save_notes_is_announced_at_turn_end(monkeypatch, tmp_path):
+    pushed, save_notes, turn_end = _bot_turns(monkeypatch, tmp_path)
+    assert save_notes("From the tool.") == 200
+    # A different length, so the change shows in the signature whatever the clock.
+    members.member_briefing_path("ada").write_text("Rewritten by a file tool.\n", encoding="utf-8")
+    turn_end()
+    assert pushed == [("agents",), ("agents",)], "the file tool's edit went unannounced"
+    turn_end()
+    assert pushed == [("agents",), ("agents",)]

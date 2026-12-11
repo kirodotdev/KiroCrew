@@ -51,7 +51,7 @@ describe('SnipOverlay', () => {
 
   it('cancels on Escape', () => {
     const { onCancel } = setup()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(onCancel).toHaveBeenCalledTimes(1)
   })
 
@@ -118,5 +118,6 @@ describe('SnipOverlay', () => {
     fireEvent.mouseMove(surface, { clientX: 30, clientY: 25 })
     fireEvent.mouseMove(surface, { clientX: 60, clientY: 40 })
     expect(toDataURL).toHaveBeenCalledTimes(1)
+    fireEvent.mouseUp(surface, { clientX: 60, clientY: 40 })
   })
 })

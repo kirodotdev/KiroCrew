@@ -7,6 +7,7 @@ import { SettingsLink } from '../../components/SettingsLink'
 import { reportForError } from '../../utils/errorReport'
 import { Badge, Card, CardTitle } from '../../components/ui'
 import { useKasLoginStatus } from '../../hooks/useKasLogin'
+import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { i18nT } from '../../i18n/t'
 import { AGENT_HARNESS_SETTINGS_TAB } from './kiroSignInLink'
 import { signInLapsed } from './kiroSignInState'
@@ -72,6 +73,7 @@ export function KiroAccountUnlocksCard() {
   const { data: status } = useKasLoginStatus()
   const cfgQuery = useQuery<AcpBackendConfig>({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })
   const cfg = cfgQuery.data
+  const { notOwner } = useViewerIsNotOwner()
   if (!status?.authenticated) return null
   const lapsed = signInLapsed(status)
   if (cfg === undefined) {
@@ -122,12 +124,15 @@ export function KiroAccountUnlocksCard() {
             <span className="min-w-0 flex-[1_1_14rem]">
               <span className="block text-[13px] font-medium text-text-strong">{i18nT(row.name)}</span>
               <span className="block text-[12px] leading-relaxed text-muted">
-                {/* Sign in again only where a fresh sign-in alone turns the row on;
-                    otherwise the harness is still missing, so say that. */}
+                {/* Sign in again only where a fresh sign-in alone turns the row on,
+                    or for a teammate, ask the owner to; otherwise the harness is
+                    still missing, so say that. */}
                 {on
                   ? onLine(row)
                   : lapsed && wouldBeOn(row.id)
-                    ? i18nT('pages.developer.kiroAccountUnlocks.sign_in_again')
+                    ? notOwner
+                      ? i18nT('components.kasLogin.crew_ask_owner')
+                      : i18nT('pages.developer.kiroAccountUnlocks.sign_in_again')
                     : i18nT(row.missing, { harness })}
               </span>
             </span>

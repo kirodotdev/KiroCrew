@@ -20,17 +20,13 @@ const PORTABILITY_SRC = src('../pages/overview/PortabilityTab.tsx')
 type Expect = { labelKey: string; aliasKeys?: string[]; source: string; en: string; zh: string; tab: string; route: string }
 
 const EXPECTED: Record<string, Expect> = {
-  'overview.memory-details': {
-    labelKey: 'pages.overviewPage.view_details', aliasKeys: ['pages.overviewPage.memory'], source: OVERVIEW_SRC,
-    en: 'View details', zh: '查看详情', tab: 'settings.tab.overview', route: '/settings/overview',
-  },
   'backup.export': {
     labelKey: 'pages.overview.portabilityTab.download_export_zip', source: PORTABILITY_SRC,
-    en: 'Download Export (.zip)', zh: '下载导出文件（.zip）', tab: 'settings.tab.imports', route: '/settings/imports',
+    en: 'Download Export (.zip)', zh: '下载导出文件（.zip）', tab: 'settings.tab.general', route: '/settings/general',
   },
   'backup.import-file': {
     labelKey: 'pages.overview.portabilityTab.choose_file', source: PORTABILITY_SRC,
-    en: 'Choose file', zh: '选择文件', tab: 'settings.tab.imports', route: '/settings/imports',
+    en: 'Choose file', zh: '选择文件', tab: 'settings.tab.general', route: '/settings/general',
   },
 }
 
@@ -62,11 +58,32 @@ describe('settings area locations', () => {
     })
   }
 
-  it('marks the Memory card\'s View details, not the Usage or WakaTime twins', () => {
-    const card = OVERVIEW_SRC.indexOf('function MemorySummaryCard')
-    const marker = OVERVIEW_SRC.indexOf("uiLocation('overview.memory-details')")
-    expect(card).toBeGreaterThan(-1)
-    expect(marker).toBeGreaterThan(card)
-    expect(OVERVIEW_SRC.slice(card + 1, marker)).not.toContain('function ')
+  it('takes the Summarize now guide to the global store, even from a bot store', async () => {
+    const { GUIDE_PLANS } = await import('./guidePlans.gen')
+    const { alreadyAt } = await import('../guide/guideActions')
+    for (const id of ['memory.summarize-now', 'memory.settings-tab']) {
+      const placements = GUIDE_PLANS[id].placements
+      expect(placements.length, id).toBeGreaterThan(0)
+      for (const { route } of placements) {
+        // A bot store (`?store=<bot>`) draws a page without the button: the guide navigates away from it.
+        expect(alreadyAt(route!, { pathname: '/settings/memory', search: '?store=helper' }), id).toBe(false)
+        expect(alreadyAt(route!, { pathname: '/settings/memory', search: '' }), id).toBe(false)
+        // Already on the global store: it stays.
+        expect(alreadyAt(route!, { pathname: '/settings/memory', search: '?store=default' }), id).toBe(true)
+      }
+    }
+    // ...and `store=default` is the global store, the one that draws the button.
+    const memoryTab = src('../pages/overview/MemoryTab.tsx')
+    expect(memoryTab).toContain("selectedStore === 'default' ? '' : selectedStore")
+    expect(memoryTab).toContain("uiLocation('memory.summarize-now')")
+  })
+
+  it('finds the memory page as its own Settings entry, not an Overview card', () => {
+    const tab = byId.get('settings.tab.memory')
+    expect(tab?.placements.map(p => p.route)).toEqual(['/settings/memory'])
+    expect(tab?.terms?.en).toContain('manage memory')
+    expect(tab?.terms?.['zh-CN']).toContain('管理记忆')
+    expect(byId.has('overview.memory-details')).toBe(false)
+    expect(OVERVIEW_SRC).not.toContain('MemorySummaryCard')
   })
 })

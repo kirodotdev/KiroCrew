@@ -225,6 +225,29 @@ async def test_handle_tool_result_broadcasts_and_strips(spool):
 
 
 @pytest.mark.asyncio
+async def test_handle_tool_result_renders_a_named_record_without_a_marker(spool):
+    # A producer that writes no marker names its record; the render, the claim
+    # and the text it returns are those of a marker-found record.
+    sid = _hex()
+    _write_spool(spool, sid, {"server": "drawio", "tool": "create", "html": "<p>d</p>"})
+    st = _FakeState()
+    out, claimed = await mcp_apps_render.handle_tool_result(
+        st, slot_key="dashboard:7", tool_call_id="tc1", text="plain result", spool_id=sid
+    )
+    assert out == "plain result"
+    assert claimed is True
+    assert [(t, d["spool_id"], d["html"]) for t, d in st.calls] == [
+        ("mcp_app_render", sid, "<p>d</p>")
+    ]
+    # The record's one render is spent: naming it again renders nothing.
+    again, _ = await mcp_apps_render.handle_tool_result(
+        st, slot_key="dashboard:7", tool_call_id="tc2", text="plain result", spool_id=sid
+    )
+    assert again == "plain result"
+    assert len(st.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_handle_tool_result_marker_but_missing_spool_still_strips(spool):
     sid = _hex()  # no file written
     st = _FakeState()

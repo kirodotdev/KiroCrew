@@ -37,12 +37,15 @@ from kiro_crew.embeddings_model import (
 )
 from kiro_crew.embeddings_native import _load_llama_class
 from kiro_crew.embeddings_preempt import PreemptFlag, install_preempt_flag
+from kiro_crew.embeddings_prefix import install_query_prefix_cache
+from kiro_crew.embeddings_rest import populate_weight_pages, rest_if_idle, wake_embedder
 from kiro_crew.embeddings_settings import (
     _COLD_LOAD_WAIT_SECS,
     _DEFAULT_DIM,
     _EMBED_WAIT_LOG_MS,
     _ENCODER_ARCHITECTURES,
     _EVICT_POLL_MAX_SECS,
+    _IDLE_REST_SECS,
     _INFER_STOP_TIMEOUT_SECS,
     _INTERACTIVE_QUEUE_RESERVE,
     _LLM_LOAD_RETRY_SECS,
@@ -54,9 +57,13 @@ from kiro_crew.embeddings_settings import (
     _N_CTX,
     _POOLING_TYPE_LAST,
     _PRIORITY_SENTINEL,
+    _REJECTED_MODEL_SENTINEL,
+    EMBED_ROLE_DOCUMENT,
+    EMBED_ROLE_QUERY,
     PRIORITY_BULK,
     PRIORITY_INTERACTIVE,
     PRIORITY_NORMAL,
+    SESSION_QUERY_INSTRUCTION,
     EmbeddingWork,
     _embed_threads,
     _work_for_priority,
@@ -361,6 +368,14 @@ class EmbeddingBackend(abc.ABC):
         """
         self.prefetch()
 
+    def wake(self) -> None:
+        """Vectors are about to be needed: undo an idle rest now. Never blocks.
+
+        The default does nothing; a backend that rests an idle model starts
+        bringing back what the rest gave up. Called by
+        ``embeddings_shared.warm_embedder_for_person``.
+        """
+
     @abc.abstractmethod
     def embed(self, text: str, *, priority: int = PRIORITY_NORMAL) -> "list[float] | None":
         """Embed one text, or None when unavailable.
@@ -547,6 +562,10 @@ class LlamaCppEmbedder(EmbeddingBackend):
         self._last_used = time.monotonic()
         self._evict_thread: threading.Thread | None = None
         self._evict_wake = threading.Event()
+        # Idle rest (see _IDLE_REST_SECS and kiro_crew.embeddings_rest): the loaded
+        # model's weight pages were given back, and the next wake maps them in.
+        self._rested = False
+        self._rest_unsupported = False
         # The background text inside the model right now, while a person's embed
         # may stop it (kiro_crew.embeddings_preempt). Read and written under
         # _dispatch_lock only.
@@ -619,6 +638,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
             return
         if self._llm is not None:
             self._last_used = time.monotonic()
+            self.wake()
             if self._llm is not None:
                 return
             # The evictor retired it between the two reads: load it again.
@@ -647,6 +667,10 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._load_failed_at
                 and time.monotonic() - self._load_failed_at < _LLM_LOAD_RETRY_SECS
             ):
+                return
+            if self._model_path.name == _REJECTED_MODEL_SENTINEL:
+                # A rejected or policy-refused source never loads, even if a file
+                # was placed at the sentinel path.
                 return
             if not model_file_present(self._model_path):
                 # Not a failure — the background download may still be in flight.
@@ -766,6 +790,10 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 # a second oversubscribed pool on this thread.
                 n_threads=threads,
                 n_threads_batch=threads,
+                # The most texts one call carries (_embed_batch chunks to it).
+                # llama.cpp reserves its output buffer for this many sequences when
+                # the context is created (the vendored `n_seq_max` divergence).
+                n_seq_max=_MAX_EMBED_BATCH_TEXTS,
                 verbose=False,
             )
             if not embedding_weight_repack():
@@ -776,6 +804,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
             llm = _construct_llama(llama_cls, llama_kwargs, stamp)
             _install_metadata_kv_clear(llm)
             _install_bounded_decode(llm)
+            install_query_prefix_cache(llm)
             install_preempt_flag(llm)
             try:
                 unchanged = _model_file_stamp(self._model_path) == stamp
@@ -842,6 +871,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._load_failed_at = time.monotonic()
                 self._llm = None
                 return
+            populate_weight_pages(self._model_path)
             logger.info(
                 "Loaded embedding model %s in %.1fs",
                 self._model_path.name,
@@ -863,6 +893,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
             # worker; both are single plain-attribute accesses (GIL-atomic), and
             # the only cost of racing is one redundant set_n_threads call.
             self._applied_threads = None
+            self._rested = False
             self._last_used = time.monotonic()
             if self._published_stamp is None:
                 self._published_stamp = stamp
@@ -1297,13 +1328,19 @@ class LlamaCppEmbedder(EmbeddingBackend):
             raise job.error
         return job.result
 
-    def embed(self, text: str, *, priority: int = PRIORITY_NORMAL) -> list[float] | None:
+    def embed(
+        self, text: str, *, priority: int = PRIORITY_NORMAL, role: str = EMBED_ROLE_DOCUMENT
+    ) -> list[float] | None:
         """Embed a single text. Returns None on any failure."""
-        result = self.embed_batch([text], priority=priority)
+        result = self.embed_batch([text], priority=priority, role=role)
         return result[0] if result else None
 
     def embed_batch(
-        self, texts: list[str], *, priority: int = PRIORITY_NORMAL
+        self,
+        texts: list[str],
+        *,
+        priority: int = PRIORITY_NORMAL,
+        role: str = EMBED_ROLE_DOCUMENT,
     ) -> list[list[float]] | None:
         """Embed multiple texts. Returns None on any failure (incl. model not loaded yet).
 
@@ -1314,7 +1351,17 @@ class LlamaCppEmbedder(EmbeddingBackend):
         still gets vectors. Inference is serialized onto one owned thread;
         *priority* decides the order that single model serves competing callers
         (see ``PRIORITY_*``). The idle evictor never unloads while a call is in here.
+
+        *role* ``EMBED_ROLE_QUERY`` prefixes each text with
+        ``SESSION_QUERY_INSTRUCTION``, the asymmetric query form the model was
+        trained with; the default sends every text as given. Stored text is
+        always embedded bare, so a query and the text it should find share one
+        vector space under one signature.
         """
+        if role == EMBED_ROLE_QUERY:
+            texts = [SESSION_QUERY_INSTRUCTION + text for text in texts]
+        elif role != EMBED_ROLE_DOCUMENT:
+            raise ValueError(f"unknown embed role {role!r}")
         with self._inflight_lock:
             self._inflight += 1
         try:
@@ -1344,6 +1391,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
             # whose vectors would be in a space the store has not reconciled to.
             return None
         self._last_used = time.monotonic()
+        self.wake()
         llm = self._llm
         if llm is None:
             self._kick_background_load()
@@ -1472,15 +1520,21 @@ class LlamaCppEmbedder(EmbeddingBackend):
         """
         while True:
             secs = embedding_idle_evict_secs()
-            self._evict_wake.wait(
+            wait = (
                 min(_EVICT_POLL_MAX_SECS, max(1.0, secs / 4)) if secs > 0 else _EVICT_POLL_MAX_SECS
             )
+            if not self._rested and not self._rest_unsupported:
+                rest_due = self._last_used + _IDLE_REST_SECS
+                wait = min(wait, max(1.0, rest_due - time.monotonic()))
+            self._evict_wake.wait(wait)
             if self._closed or self._llm is None or self._evict_wake.is_set():
                 return
-            if secs <= 0 or time.monotonic() - self._last_used < secs:
-                continue
-            if self.evict_if_idle(secs):
+            if secs > 0 and time.monotonic() - self._last_used >= secs and self.evict_if_idle(secs):
                 return
+            rest_if_idle(self, _IDLE_REST_SECS)
+
+    def wake(self) -> None:
+        wake_embedder(self)
 
     def evict_if_idle(self, idle_secs: float) -> bool:
         """Unload the model when nothing used it for ``idle_secs``. Returns True if unloaded.

@@ -13,9 +13,15 @@ from kiro_crew import resource_status
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.agent_sdk.tool_search import resume_takes_tool_search_replay
 from kiro_crew.config.loader import normalize_agent_model
+from kiro_crew.dashboard.effort_overlay_mark import (
+    effort_overlay_clear_kwargs,
+    settle_effort_overlay_clear,
+)
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
+from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
+from kiro_crew.session_idle_clock import releasing_without_a_turn
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -86,6 +92,9 @@ _EAGER_SPAWN_DEBOUNCE_SECS = 1.5
 # A start Windows policy refused (``AcpSpawnBlocked``, read by its
 # ``windows_spawn_blocked`` tag) goes to the cap at once, with no stop row of its
 # own: every retry meets the same policy, and the next send shows the policy card.
+# A start refused because an update removed this gateway's install
+# (``AcpInstallRemoved``, read by its ``install_removed`` tag) does the same: every
+# retry meets the same missing interpreter.
 _EAGER_SPAWN_FAILURE_CAP = 3
 
 
@@ -243,12 +252,16 @@ _RESUME_PREFETCH_TTL_SECS = 600.0
 # on an ample host, one session when memory is tight, none when it is
 # critical — so a host that cannot afford idle agent processes stops
 # pre-warming them instead of stacking one per slot and then evicting. The
-# allowance is applied twice: as ADMISSION before the spawn (room is made by
-# evicting the oldest unclaimed session first, or the spawn is skipped when
-# the allowance is zero or making room fails) and, PROBED AFRESH, as
+# allowance is applied at four points: as ADMISSION before the spawn, sized on
+# the smaller of the allowance now, the allowance once this start is up
+# (``_prewarm_start_allowance``) and the hold (``dashboard.prewarm_pressure``)
+# -- room is made by evicting the oldest unclaimed session first, or the spawn
+# is skipped when that is zero or making room fails; PROBED AFRESH, as
 # EVICTION after registration, for an allowance that shrank while the
-# handshake ran. A claimed session is never touched by either — it just
-# falls out of the accounting.
+# handshake ran; and on every resource-pressure sample, which ends idle
+# pre-warms beyond the posture's allowance between chat signals. A claimed
+# session is never touched by any of them — it just falls out of the
+# accounting.
 _RESUME_PREFETCH_MAX_LIVE = resource_status.PREWARM_MAX_LIVE
 
 
@@ -280,6 +293,36 @@ def _prewarm_allowance() -> int:
     return resource_status.prewarm_allowance()
 
 
+def _prewarm_start_allowance() -> int:
+    """The allowance the host would have once one more pre-warm is up.
+
+    The same reading as :func:`_prewarm_allowance` less
+    ``resource_status.PREWARM_START_COST_GB``. Admission spawns only when this is
+    at least one: the re-probe after registration reads memory with the new
+    runtime in it, and a start that takes the host into the critical band is
+    ended by that re-probe moments after it began. Off the loop, like the other.
+    """
+    return resource_status.prewarm_allowance(start_cost_gb=resource_status.PREWARM_START_COST_GB)
+
+
+def prewarms_beyond(allowance: int) -> bool:
+    """Whether more registered pre-warms are live than *allowance* admits."""
+    return len([v for v in _armed_prefetches.values() if v is not _RESERVED]) > allowance
+
+
+async def trim_prefetches_for_pressure(sessions: Any, allowance: int) -> int:
+    """End unclaimed pre-warms beyond *allowance*, oldest first; return how many ended.
+
+    Called on the resource-pressure sample (``dashboard.prewarm_pressure``), so an
+    idle pre-warm does not outlive a host that tightened until the next chat
+    signal. Only ``remove_if_unclaimed`` ends a session, so a claimed one, a
+    running turn or one with children stays.
+    """
+    ended: list[str] = []
+    await _evict_prefetches_beyond(sessions, max(0, allowance), ended=ended)
+    return len(ended)
+
+
 def _pressure_hold_blocks_prewarm(state: "DashboardState") -> bool:
     """Whether the subagent gate's macOS kernel memory-pressure hold applies now.
 
@@ -306,8 +349,11 @@ async def _evict_prefetches_beyond(
     *,
     keep: str | None = None,
     up_to_generation: float | None = None,
+    ended: list[str] | None = None,
 ) -> bool:
     """Evict oldest unclaimed prefetches until at most *limit* remain.
+
+    *ended*, when given, collects each key whose session this call removed.
 
     *keep* is a key exempt from eviction AND from the count — the session being
     (re-)armed, whose own registration is accounted for by the caller.
@@ -357,6 +403,8 @@ async def _evict_prefetches_beyond(
                     oldest,
                     limit,
                 )
+                if ended is not None:
+                    ended.append(oldest)
             # False = claimed or already gone — either way it does not count
             # against the cap; dropping the registry entry suffices.
         except asyncio.CancelledError:
@@ -484,9 +532,10 @@ def schedule_eager_spawn(
     ``allow_resume`` opts this spawn into resume prefetch (the slot-focused
     intent signal): a resumable key performs the speculative ``session/load``
     instead of skipping, with the ``resumed=True`` observation armed for the
-    first real turn and a TTL teardown if no turn ever claims it. The other
-    intent signals keep the refusal — slot create has no mapping, and the
-    agent/project switch handlers reset the session themselves.
+    first real turn and a TTL teardown if no turn ever claims it. The agent
+    switch passes it too, since its reset keeps the resume sid of a chat with
+    history. The other intent signals keep the refusal — slot create has no
+    mapping, and the project switch handler resets the session itself.
 
     ``start_priority`` is FOREGROUND only from a handler serving the dashboard
     owner's own slot action (create, agent or project switch, the tab menu's
@@ -571,13 +620,21 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
     either side is not a copy of this contract, it is a silent inversion of it —
     a field present here and missing there makes the comparison unequal on every
     call, so the guard removes the session it is supposed to keep.
+
+    The store is compared by the store it names, not by its spelling: the agent
+    switch commits the global store as ``"default"`` and the first turn's
+    admission rewrites it as ``""`` (``MemoryStoreRef.legacy_name``). Both name
+    the same store, so a send landing during the handshake of a switched chat
+    must not read as a binding change and discard the session it is about to use.
     """
+    from kiro_crew.memory_stores import named_store_or_empty
+
     return (
         slot.agent,
         slot.model,
         slot.project,
         slot.reasoning_effort,
-        slot.memory_store,
+        named_store_or_empty(slot.memory_store),
         # The namespace the name is read in: a kind change is a binding change.
         slot.agent_kind,
     )
@@ -661,6 +718,13 @@ async def _eager_spawn(
             return  # a real turn owns session creation (and the pending reset)
         if app_agent_binding_applies(slot):
             return  # bound after the debounce: the per-turn check owns resolution
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        # A Bot worker's close cleanup may be removing the folder its project names.
+        if not await settle_worker_project(state, slot):
+            return
+        if state.get_slot(slot.key) is not slot or slot.running:
+            return
         if _eager_spawn_sem.locked():
             logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
             return
@@ -867,6 +931,7 @@ async def _eager_spawn(
                     cfg.agent.acp_backend,
                     backend_override=pick,
                     crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+                    required_pick=None,
                 ),
                 channel_id=None,
                 session_key=session_key,
@@ -908,6 +973,24 @@ async def _eager_spawn(
             # is made first (oldest unclaimed evicted) so the population never
             # overshoots during the handshake. Off the loop: it reads procfs.
             allowance = await asyncio.to_thread(_prewarm_allowance)
+            if allowance > 0:
+                fit = await asyncio.to_thread(_prewarm_start_allowance)
+                hold = getattr(state, "prewarm_hold", None)
+                held_cap = hold.cap() if hold is not None else None
+                if fit <= 0 or held_cap == 0:
+                    # The start itself would take the host critical, or a
+                    # pre-warm was just ended at the critical band and memory has
+                    # not stayed ample since. No new runtime; the idle ones live
+                    # are left to the bands and the pressure sample.
+                    logger.info(
+                        "Eager spawn: no room for another pre-warmed session "
+                        "(after-start allowance %d, held cap %s); leaving slot %s to first turn",
+                        fit,
+                        held_cap,
+                        slot.key,
+                    )
+                    return
+                allowance = min(allowance, fit, allowance if held_cap is None else held_cap)
             if allowance > 0 and _pressure_hold_blocks_prewarm(state):
                 # No new speculative runtime, but the idle ones already live are
                 # not evicted: they hold no more memory than they did, and the
@@ -1032,11 +1115,12 @@ async def _spawn_admitted_prefetch(
         _requested_model = slot.model or agent_model or ""
         from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
+        _overlay_mark = effort_overlay_clear_kwargs(slot)
         try:
             # The tab's own next turn is its person's, so the start it prefetches is
             # marked as that turn's (``kas_project_hooks.PERSON_TURN``).
             with person_turn_claim(True):
-                _, is_new, resumed = await sessions.get_or_create(
+                _provider, is_new, resumed = await sessions.get_or_create(
                     session_key,
                     agent=kiro_agent or slot.agent or None,
                     # Canonical crew identity — the resolver's alias, which
@@ -1054,8 +1138,10 @@ async def _spawn_admitted_prefetch(
                     reasoning_effort_override=slot.reasoning_effort or None,
                     start_priority=start_priority,
                     focus_resume=focus_resume,
+                    **_overlay_mark,
                     **_app_allocation_kwargs(slot),
                     **_slot_backend_allocation_kwargs(slot),
+                    **_context_scope_allocation_kwargs(slot),
                 )
         except (SpeculativeResumeRefused, SessionClosingError, SessionEndingError):
             # A refusal, a gateway shutdown, or a key being ended: no agent
@@ -1072,6 +1158,14 @@ async def _spawn_admitted_prefetch(
                 logger.error(
                     "Eager spawn: Windows policy blocked the agent for slot %s; "
                     "background starts stay off until a start succeeds or the gateway restarts",
+                    slot.key,
+                )
+            elif getattr(exc, "install_removed", False) is True:
+                slot._eager_spawn_failures = _EAGER_SPAWN_FAILURE_CAP
+                logger.error(
+                    "Eager spawn: an update removed the install this gateway runs from, "
+                    "slot %s; background starts stay off until a start succeeds or the "
+                    "gateway restarts",
                     slot.key,
                 )
             elif not _is_pre_spawn_refusal(exc):
@@ -1124,7 +1218,10 @@ async def _spawn_admitted_prefetch(
     # winner registered with its own current bindings, so the stale-
     # bindings hazard these guards exist for does not apply to it.
     if not is_new:
-        sessions.release(session_key)
+        # No turn ran here, so the idle-timeout mark stays as the winner's last
+        # turn set it (``session.automated_idle_timeout_secs``).
+        with releasing_without_a_turn():
+            sessions.release(session_key)
         logger.info("Eager spawn: another creator won %s, leaving session alone", session_key)
         return
     # The slot can be deleted while the handshake ran; the delete
@@ -1136,7 +1233,7 @@ async def _spawn_admitted_prefetch(
         logger.info("Eager spawn: slot %s vanished mid-handshake, removing session", slot.key)
         # Shielded as in _prefetch_ttl: a later slot signal cancels this task, and
         # a cancel after the pop would leak the process holding the session lock.
-        await asyncio.shield(sessions.remove(session_key))
+        await asyncio.shield(sessions.remove(session_key, forget_unused_start=True))
         return
     # Same shape for a binding change: a switch handler's reset ran
     # before registration and found nothing, so the session we just
@@ -1149,9 +1246,10 @@ async def _spawn_admitted_prefetch(
             slot.key,
         )
         # Shielded for the same reason as the vanished-slot removal above.
-        await asyncio.shield(sessions.remove(session_key))
+        await asyncio.shield(sessions.remove(session_key, forget_unused_start=True))
         return
     sessions.release(session_key)
+    settle_effort_overlay_clear(slot, _overlay_mark, is_new=is_new, provider=_provider)
     if not resumed:
         # Stamp first, matching the turn site. This call IS the allocation, so the
         # two agree whenever a tier resolved one, and the stamp additionally carries
@@ -1182,6 +1280,13 @@ async def _spawn_admitted_prefetch(
     # before the spawn cannot see that.
     allowance = await asyncio.to_thread(_prewarm_allowance)
     await _cap_armed_prefetches(sessions, session_key, cap=allowance)
+    if allowance <= 0:
+        # The start cost was more than the admission allowed for, and this
+        # session was ended moments after it began: hold new pre-warms until
+        # memory stays ample, so the next chat open does not repeat it.
+        hold = getattr(state, "prewarm_hold", None)
+        if hold is not None:
+            hold.note_trim(0)
     # allow_resume and not resumed cannot happen: a speculative
     # resume whose load fell back is rejected BEFORE registration
     # (SpeculativeResumeRefused, caught above) precisely so no

@@ -43,6 +43,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_listing_gateway import session_listing_body
 from kiro_crew.mcp_listing_relay import CODE_PARAM, LISTING_PARAM, PLACE_PARAM
+from kiro_crew.mcp_shared_policy import ID_PATTERN_STARTS
 from kiro_crew.platform import redact_log_via_context
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -292,6 +293,12 @@ def _policy_answer(
     ``include`` entry, overriding any per-tool entry for it: that server lists
     nothing and refuses every call. The key itself is not answered.
 
+    Each spec ``excludedTools`` entry that starts with ``@``, ``*`` or ``?`` joins
+    ``exclude`` as written, and every managed server refuses each of its own tools
+    whose ``@<server>/<tool>`` id it matches (``ToolPolicy.excludes``), on every
+    harness, including those that mount a server whole. A written ``exclude`` that
+    is not a list of names is left as written: the servers refuse calls on it.
+
     Raises :class:`ManagedToolPolicyUnreadable` for an opt-in that is present
     but not a bool, or an ``excludeServers`` that is present but not a list of
     server names: the operator wrote something there and whether it narrows
@@ -331,6 +338,15 @@ def _policy_answer(
         include[server] = []
     if include:
         answer[POLICY_INCLUDE_KEY] = include
+    excluded = config.get("excludedTools")
+    patterns = [
+        entry
+        for entry in (excluded if isinstance(excluded, list) else ())
+        if isinstance(entry, str) and entry.startswith(ID_PATTERN_STARTS)
+    ]
+    written = answer.get("exclude", [])
+    if patterns and isinstance(written, list) and all(isinstance(t, str) for t in written):
+        answer["exclude"] = list(dict.fromkeys([*written, *patterns]))
     return answer
 
 
@@ -572,7 +588,7 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
     (``kiro_crew.mcp_listing_gateway``). Only for a caller this route
     authenticated as the session; every refusal below is unchanged.
     """
-    member_store, refusal = await internal_memory_scope(
+    _member_store, refusal = await internal_memory_scope(
         request, "api_session_tool_policy", claimed_session=request.headers.get("X-Session-Key", "")
     )
     if refusal is not None:
@@ -588,6 +604,43 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
             resources="missing X-Session-Key",
         )
         return web.json_response({"error": "X-Session-Key required"}, status=400)
+
+    # A step of a workflow run an app started gets none of Kiro Crew's own servers: each
+    # acts as the step's session, whose key names a run and no app, so what such a tool
+    # started would run outside the app's governance. Withheld whole, the shape
+    # ``managedToolPolicy.excludeServers`` gives, and fail closed when the run's owner
+    # cannot be read. Answered before the agent is resolved: the agent's own policy
+    # cannot widen a server withheld whole, and a step that names no agent records none
+    # to resolve, where the "agent not resolved" answer would leave every tool listed.
+    from kiro_crew.apps.app_workflows import step_session_app, withhold_crew_servers
+
+    step_app = await asyncio.to_thread(
+        step_session_app, getattr(state, "workflow_service", None), session_key
+    )
+    if step_app != "":
+        withheld = withhold_crew_servers()
+        _sel().log_api_access(
+            caller=session_key,
+            operation="session_tool_policy",
+            outcome="ok",
+            source="dashboard",
+            resources=f"app workflow step: managed servers withheld (app={step_app or '?'})",
+        )
+        step_listing = (
+            request.query.get(LISTING_PARAM, "") if request.get("internal_auth") is True else ""
+        )
+        if step_listing:
+            body = await asyncio.to_thread(
+                session_listing_body,
+                withheld,
+                step_listing,
+                session_key,
+                "",
+                code=request.query.get(CODE_PARAM, ""),
+                place=request.query.get(PLACE_PARAM, ""),
+            )
+            return web.Response(text=body, content_type="application/json")
+        return web.json_response(withheld)
 
     # Resolve agent name from session
     agent_name = ""
@@ -720,7 +773,6 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
             agent_name,
             code=request.query.get(CODE_PARAM, ""),
             place=request.query.get(PLACE_PARAM, ""),
-            private_member=bool(member_store),
             unregistered=unregistered,
         )
     if unregistered:

@@ -35,6 +35,9 @@ function ThumbShape({ s, box }: { s: Shape; box: { x: number; y: number; w: numb
       borderRadius: 3, background: 'var(--muted)', opacity: 0.5,
     }} />
   }
+  if (s.kind === 'image') {
+    return <span data-testid="canvas-thumb-shape" style={{ ...place, borderRadius: 3, background: 'var(--muted)', opacity: 0.35, border: '1px solid var(--border)' }} />
+  }
   if (s.kind === 'section') {
     return <span data-testid="canvas-thumb-shape" style={{ ...place, borderRadius: 6, background: look.fill, opacity: 0.5, border: '1px solid var(--border)' }} />
   }
@@ -63,7 +66,8 @@ export default function CanvasThumb({ content, mini = false }: { content: string
   if (!box) {
     return (
       <div data-testid="canvas-thumb" data-empty="" className="flex items-center justify-center text-[11px] text-muted" style={{ height, ...ground }}>
-        {parsed.ok ? t('components.canvas.thumb_empty') : null}
+        {/* A canvas of free lines alone is not empty, though the thumbnail draws shapes only. */}
+        {parsed.ok && !parsed.canvas.connectors.length ? t('components.canvas.thumb_empty') : null}
       </div>
     )
   }

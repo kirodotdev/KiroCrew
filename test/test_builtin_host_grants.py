@@ -40,7 +40,7 @@ def fresh_cache():
 def test_empty_when_no_builtin_ships_grants(monkeypatch, fresh_cache) -> None:
     from kiro_crew.apps import builtins
 
-    monkeypatch.setattr(builtins, "BUILTIN_NAMES", ["auto_research", "meetings"])
+    monkeypatch.setattr(builtins, "BUILTIN_NAMES", ["auto_improvement", "ops_mission_control"])
     assert seam.builtin_host_grants() == ()
     assert seam.build_rlimit_apps() == frozenset()
     assert seam.backend_env_names() == ()
@@ -67,14 +67,15 @@ def test_dev_fleet_grants_are_what_the_gateway_applies(fresh_cache) -> None:
 
 
 def test_the_core_tables_carry_the_grants() -> None:
-    """The three core tables a grant feeds hold it, read at their own import."""
+    """The core tables a grant feeds hold it: two read at their own import, the relay's
+    refusal on each call."""
     from kiro_crew.config import validation
     from kiro_crew.dashboard import server
     from kiro_crew.dashboard.kiro_relay import limits
 
     assert _DEV_FLEET_STRICT <= server._STRICT_INTERNAL_API_PATHS
     assert "/api/apps/dev-fleet/pod" not in server._STRICT_INTERNAL_API_PATHS
-    assert _DEV_FLEET_RELAY <= limits._LOCAL_CREDENTIAL_EXACT
+    assert all(limits.is_local_credential_path(path) for path in _DEV_FLEET_RELAY)
     assert "dev_fleet" in validation._APP_OWNED_TOP_KEYS
 
 

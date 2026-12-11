@@ -7,7 +7,8 @@ writers, and the delegations into
 Each function takes the manager as ``self`` and is bound as the ``SubagentManager``
 attribute of the same name in :mod:`kiro_crew.subagent_parts.manager`.
 
-Manager fields read: ``_agents``, ``_published_depths``, ``_run_events``.
+Manager fields read: ``_agents``, ``_published_depths``, ``_run_events``,
+``_shared_tenants``.
 
 Manager fields written: none.
 """
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
         Any,
         Callable,
         ClaudeCodeProvider,
+        Iterable,
         LLMProvider,
         ResolvedAwsProfile,
         SubagentInfo,
@@ -55,6 +57,32 @@ def has_live_shared_session(self: SubagentManager, session_key: str) -> bool:
         if runtime.is_alive() and runtime._session_queues.get(handle.session_id) is handle._queue:
             return True
     return False
+
+
+def shared_session_keys_on_pid(self: SubagentManager, pid: int) -> tuple[str, ...]:
+    """The keys of the shared sessions that may still be resident on process *pid*.
+
+    These sessions are never in the session manager's registry, so its
+    process snapshot cannot list them; the pid mapping's tenant set reads
+    them here instead. Read from ``_shared_tenants``, which binding fills, and
+    not from run records: a run is marked done, dismissed or evicted while its
+    session can still be on the process. A session stays until the runtime no
+    longer holds it (its handle unregistered and its close confirmed) or the
+    process has exited.
+    """
+    keys: list[str] = []
+    for sid, (runtime, key) in list(self._shared_tenants.items()):
+        process = getattr(runtime, "_process", None)
+        exited = process is None or getattr(process, "returncode", None) is not None
+        resident = sid in getattr(runtime, "_session_queues", {}) or sid in getattr(
+            runtime, "_unconfirmed_teardowns", ()
+        )
+        if exited or not resident:
+            self._shared_tenants.pop(sid, None)
+            continue
+        if getattr(runtime, "pid", None) == pid and key not in keys:
+            keys.append(key)
+    return tuple(keys)
 
 
 def get(self: SubagentManager, agent_id: str) -> SubagentInfo | None:
@@ -197,12 +225,45 @@ def _hold_for_detached_writer(
     self._run_events._hold_for_detached_writer_impl(info, what, writer)
 
 
+async def _write_tombstone_off_loop(
+    self: SubagentManager, info: SubagentInfo, cause: str, *, leaked_process: bool = False
+) -> None:
+    await self._run_events._write_tombstone_off_loop_impl(
+        info, cause, leaked_process=leaked_process
+    )
+
+
+async def _tombstone_landed(self: SubagentManager, info: SubagentInfo, writer: Any) -> None:
+    await self._run_events._tombstone_landed_impl(info, writer)
+
+
+async def _write_record_in_order(
+    self: SubagentManager,
+    infos: "Iterable[SubagentInfo]",
+    write: "Callable[..., Any]",
+    /,
+    *args: Any,
+    **fields: Any,
+) -> Any:
+    return await self._run_events._write_record_in_order_impl(infos, write, *args, **fields)
+
+
+async def _await_record_writer(self: SubagentManager, info: SubagentInfo) -> None:
+    await self._run_events._await_record_writer_impl(info)
+
+
+async def _await_spawn_record(self: SubagentManager, info: SubagentInfo) -> None:
+    await self._run_events._await_spawn_record_impl(info)
+
+
 async def _cap_unclaimed_result(self: SubagentManager, info: SubagentInfo) -> None:
     await self._run_events._cap_unclaimed_result_impl(info)
 
 
-def _record_reap_ending(self: SubagentManager, info: SubagentInfo, unfinished: str) -> None:
-    self._run_events._record_reap_ending_impl(info, unfinished)
+def _record_reap_ending(
+    self: SubagentManager, info: SubagentInfo, unfinished: str
+) -> "asyncio.Future[Any] | None":
+    return self._run_events._record_reap_ending_impl(info, unfinished)
 
 
 def _leave_for_next_start(
@@ -215,6 +276,10 @@ async def _run_inner(self: SubagentManager, info: SubagentInfo, session_key: str
     usage = _RunCreditAccounting(info)
     info._credit_accounting = usage
     try:
+        # The spawn's folder write runs off the event loop (``_log_spawned``). The
+        # run starts nothing, and reads neither ``info.error`` nor the folder,
+        # before that write has landed and its outcome is on the record.
+        await self._run_events._await_spawn_record_impl(info)
         return await self._run_events._run_inner_impl(info, session_key, usage)
     finally:
         # Cancellation may land in the event consumer, outside the stream

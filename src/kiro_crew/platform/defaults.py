@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform.interfaces import (
         BrowserCredentialTarget,
         CredentialFreshness,
+        DecisionModelEntry,
         ImportSource,
         InboundToken,
         McpScope,
@@ -45,6 +46,8 @@ from kiro_crew.platform.interfaces import (
     MobileConnectMethod,
     OtlpDestination,
     RemoteProvisioner,
+    SessionMasks,
+    SpawnIdentity,
 )
 
 # ``agent``, ``sandbox``, ``embeddings``, ``apps.registry`` and ``slack.enterprise``
@@ -139,6 +142,15 @@ class DefaultGatewayLifecycleProvider:
     def restart_launcher(self) -> str | None:
         return None
 
+    def overnight_target(self) -> str:
+        return ""
+
+    def overnight_supported(self) -> bool:
+        return False
+
+    def overnight_busy(self) -> str:
+        return ""
+
 
 class DefaultAgentRuntime:
     """Today's managed MCP servers + first-run setup; no repository is worked in place."""
@@ -169,6 +181,18 @@ class DefaultAgentRuntime:
         # WIRED: ``crewmate_worktree.ensure``. Every repository gets a Bot worktree.
         return False
 
+    def worker_worktree_subpath(self, repo: str) -> "tuple[str, ...] | None":
+        # WIRED: ``crewmate_worktree.ensure``. A Bot's workers share its one worktree.
+        return None
+
+    def prepare_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree.ensure``, after ``git worktree add``.
+        return None
+
+    def release_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree``, after each ``git worktree remove``.
+        return None
+
 
 class DefaultAgentExecutableResolver:
     """Use the executable selected by the public installation unchanged."""
@@ -189,6 +213,10 @@ class DefaultSandboxPolicy:
         from kiro_crew import sandbox  # circular import: sandbox imports platform
 
         return list(sandbox._CC_DIRS)
+
+    def session_masks(self, identity: SpawnIdentity) -> SessionMasks:
+        # Nothing per session: every spawn keeps exactly the harness's own mask.
+        return SessionMasks()
 
 
 class DefaultCredentialPolicy:
@@ -368,6 +396,12 @@ class DefaultMcpToolingProvider:
 
     def custom_agent_servers(self) -> Tuple[str, ...]:
         return ()
+
+    def launch_token_normalizer(self, token: str) -> str:
+        return token
+
+    def folder_free_mcp_servers(self) -> FrozenSet[str]:
+        return frozenset()
 
 
 class DefaultAgentCatalogProvider:
@@ -846,6 +880,13 @@ class DefaultSpeechProviderRegistry:
 
     def default_tts(self) -> Optional[str]:
         return None
+
+
+class DefaultDecisionModelRegistry:
+    """No edition decision models: the Decision model list holds the built-in ones."""
+
+    def entries(self) -> "Tuple[DecisionModelEntry, ...]":
+        return ()
 
 
 class DefaultCloudInstancePolicyProvider:

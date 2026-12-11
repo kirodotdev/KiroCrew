@@ -14,6 +14,7 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by impo
     _doctor_reads_the_warm_probe_cache,
 )
 
+from kiro_crew import cli_models
 from kiro_crew.cli_commands import _cron
 from kiro_crew.cron import CronService
 
@@ -341,6 +342,10 @@ class TestCronCli:
             assert exc.value.code == 1
             out, err = capsys.readouterr()
             assert "invalid channel ID format" in err
+            # Plain words and where to find one, never the raw regex.
+            assert "starts with C, D, G or W" in err
+            assert "Channel ID" in err
+            assert "[CDGW]" not in err
             assert out == ""
             mock_svc.update_job.assert_not_called()
 
@@ -838,6 +843,8 @@ class TestCronUpdateJobSettings:
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
         config_dir().mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr(cli_commands, "sel", MagicMock())
+        # No gateway in these tests: a --model is not judged against a model list.
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (None, "no gateway in this test"))
         return CronService(base_dir=config_dir())
 
     @staticmethod
@@ -934,3 +941,98 @@ class TestCronUpdateJobSettings:
         assert exc.value.code == 1
         assert capsys.readouterr().err.startswith(expected)
         assert self._stored() == before
+
+    def test_an_unoffered_model_on_an_agent_job_exits_1_and_writes_nothing(
+        self, svc, capsys, monkeypatch
+    ):
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (_OFFERED, ""))
+        job_id = svc.add_job("standup", "post it", cron_expr="0 9 * * *").id
+        before = self._stored()
+        with pytest.raises(SystemExit) as exc:
+            self._update(job_id, "--model", "no-such-model")
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert err.startswith("Error: no-such-model is not a model this backend offers")
+        assert self._stored() == before
+
+    def test_an_offered_model_is_stored(self, svc, monkeypatch):
+        monkeypatch.setattr(cli_models, "_fetch", lambda port: (_OFFERED, ""))
+        job_id = svc.add_job("standup", "post it", cron_expr="0 9 * * *").id
+        self._update(job_id, "--model", "fake-model-fast")
+        assert self._stored().model == "fake-model-fast"
+
+    def test_a_member_job_model_is_not_judged(self, svc, monkeypatch):
+        from kiro_crew import cli_commands
+        from kiro_crew.cli_parser_agent import register_cron_parser
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+        from kiro_crew.memory_stores import provision_member_memory
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["Mira"] = KiroCrewAgentConfig(kiro_agent="mira-template", triggers="mira")
+        provision_member_memory(cfg, "Mira")
+        cfg.save()
+        root = argparse.ArgumentParser(prog="kirocrew")
+        register_cron_parser(root.add_subparsers(dest="command"))
+        cli_commands._cron_dispatch(
+            root.parse_args(
+                ["cron", "add", "standup", "post it", "--every", "300", "--agent", "Mira"]
+            )
+        )
+        assert self._stored().member_id
+        fetch = MagicMock(return_value=(_OFFERED, ""))
+        monkeypatch.setattr(cli_models, "_fetch", fetch)
+        self._update(self._stored().id, "--model", "no-such-model")
+        assert self._stored().model == "no-such-model"
+        fetch.assert_not_called()
+
+    def test_with_no_readable_list_the_model_is_stored_as_before(self, svc):
+        job_id = svc.add_job("standup", "post it", cron_expr="0 9 * * *").id
+        self._update(job_id, "--model", "no-such-model")
+        assert self._stored().model == "no-such-model"
+
+
+class TestCronOnTabClose:
+    """``--on-tab-close`` on ``cron add`` and ``cron update`` sets the job's ``on_tab_close``."""
+
+    @pytest.fixture()
+    def store(self, tmp_path, monkeypatch):
+        from kiro_crew import cli_commands
+        from kiro_crew.config.loader import config_dir
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        config_dir().mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(cli_commands, "sel", MagicMock())
+        return lambda: CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+
+    @staticmethod
+    def _cron(*argv: str) -> None:
+        """``kirocrew cron ARGV`` through the real cron parser, as ``_update`` above runs it."""
+        from kiro_crew import cli_commands
+        from kiro_crew.cli_parser_agent import register_cron_parser
+
+        root = argparse.ArgumentParser(prog="kirocrew")
+        register_cron_parser(root.add_subparsers(dest="command"))
+        cli_commands._cron_dispatch(root.parse_args(["cron", *argv]))
+
+    def test_add_and_update_store_the_value(self, store):
+        self._cron(
+            "add", "queue", "summarize the queue", "--every", "3600", "--on-tab-close", "fresh"
+        )
+        (job,) = store()
+        assert job.on_tab_close == "fresh"
+        self._cron("update", job.id, "--on-tab-close", "resume")
+        (job,) = store()
+        assert job.on_tab_close == "resume"
+
+    def test_another_value_is_refused_and_nothing_is_stored(self, store, capsys):
+        with pytest.raises(SystemExit) as exc:
+            self._cron(
+                "add", "queue", "summarize the queue", "--every", "3600", "--on-tab-close", "never"
+            )
+        assert exc.value.code == 2
+        assert "invalid choice: 'never'" in capsys.readouterr().err
+        assert store() == []
+
+
+_OFFERED = [{"model_name": "auto"}, {"model_name": "fake-model-fast"}]

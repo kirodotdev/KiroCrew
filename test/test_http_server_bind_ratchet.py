@@ -41,9 +41,7 @@ _SKIP = frozenset(
 #: Bare constructions by file. Exact per file, one line per file rather than one
 #: total, so two changes to different files stay green merged
 #: (testing-conventions.md § Merge-safe ratchets and counts).
-_BASELINE_SITES: dict[str, int] = {
-    "src/kiro_crew/apps/builtins/design_tweak/backend/preview_files.py": 1,
-}
+_BASELINE_SITES: dict[str, int] = {}
 
 
 def _lines_with_construction(text: str) -> list[int]:

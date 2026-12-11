@@ -119,6 +119,9 @@ class FieldSpec:
     # ``normalize_tag`` NFC-normalizes and refuses hidden characters itself, so
     # that work lives in the one shared rule rather than in this field pass.
     item_no_sanitize: bool = False
+    # False for a field kept only so an old caller is not refused: the tool list
+    # does not serve it, so an unknown-field refusal does not list it either.
+    advertised: bool = True
 
 
 @dataclass
@@ -128,6 +131,10 @@ class ToolSchema:
     tool_name: str
     fields: list[FieldSpec] = field(default_factory=list)
     custom_validator: Any = None  # Optional callable(cleaned_args) -> None; raises ValidationError
+    # Optional callable(raw_args) -> None, run after the field pass: for a rule
+    # that must judge the spelling the caller sent, before ``sanitize_string``
+    # trimmed its edges, because the handler acts on that raw value.
+    raw_validator: Any = None
 
 
 def clamp_to_max_len(value: str, max_len: int) -> str:
@@ -382,6 +389,35 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
     return value
 
 
+#: Most characters the field list of an unknown-field refusal takes, so a refusal
+#: stays one short line however many fields a tool grows. A longer list is cut
+#: at a name boundary and ends with how many names it left out.
+_ACCEPTED_FIELDS_MAX_CHARS = 400
+
+
+def _accepted_fields_hint(schema: ToolSchema) -> str:
+    """The ``accepted fields: ...`` tail of an unknown-field refusal.
+
+    Lists the advertised fields in declaration order; a field kept only so an old
+    caller is not refused (``advertised=False``) is left out.
+    """
+    names = [s.name for s in schema.fields if s.advertised]
+    if not names:
+        return "it accepts no fields"
+    listed = ", ".join(names)
+    if len(listed) <= _ACCEPTED_FIELDS_MAX_CHARS:
+        return f"accepted fields: {listed}"
+    # The longest "and N more" tail, so the cut list plus its tail fits the cap.
+    budget = _ACCEPTED_FIELDS_MAX_CHARS - len(f", and {len(names)} more")
+    shown: list[str] = []
+    for name in names:
+        if len(", ".join([*shown, name])) > budget:
+            break
+        shown.append(name)
+    tail = f"and {len(names) - len(shown)} more"
+    return f"accepted fields: {', '.join([*shown, tail])}"
+
+
 def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
     """Validate all tool arguments against a schema. Returns cleaned args dict."""
     if not isinstance(args, dict):
@@ -390,10 +426,13 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
     cleaned: dict[str, Any] = {}
     known_fields = {s.name for s in schema.fields}
 
-    # Reject unknown fields
+    # Reject unknown fields, naming the ones the tool takes.
     for key in args:
         if key not in known_fields:
-            raise ValidationError(key, f"unknown field for tool '{schema.tool_name}'")
+            raise ValidationError(
+                key,
+                f"unknown field for tool '{schema.tool_name}'; {_accepted_fields_hint(schema)}",
+            )
 
     for spec in schema.fields:
         # Only process fields that are explicitly in args OR are required
@@ -407,6 +446,8 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
             # Field not in args, but has a default - include it
             cleaned[spec.name] = spec.default
 
+    if schema.raw_validator:
+        schema.raw_validator(args)
     if schema.custom_validator:
         schema.custom_validator(cleaned)
 

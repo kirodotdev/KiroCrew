@@ -210,8 +210,9 @@ def register_stop_parser(sub: _Commands) -> None:
 
 def register_restart_parser(sub: _Commands) -> None:
     # restart — service-aware: restarts the systemd/launchd service if active,
-    # otherwise SIGTERMs the foreground gateway and respawns it detached so the
-    # shell returns immediately. Mirrors `stop`.
+    # otherwise asks the foreground gateway to restart itself in place (POSIX),
+    # falling back to a stop and a detached spawn, so the shell returns
+    # immediately. Mirrors `stop`.
     restart_parser = cli_help.add_command(sub, "restart")
     restart_parser.add_argument(
         "--port",
@@ -243,6 +244,30 @@ def register_restart_parser(sub: _Commands) -> None:
             "With --when-idle: how long to wait for the gateway to go idle "
             "before giving up without restarting (default 600; 0 checks once)."
         ),
+    )
+
+
+def register_resume_parser(sub: _Commands) -> None:
+    resume_parser = cli_help.add_command(sub, "resume")
+    resume_parser.add_argument(
+        "sessions",
+        nargs="*",
+        metavar="SESSION",
+        help=(
+            "Session ids to resume (the ?sid= value), as each tab's Resume button. "
+            "Without any, resume the chats the last gateway stop cut."
+        ),
+    )
+    resume_parser.add_argument(
+        "--all",
+        action="store_true",
+        help='Resume every interrupted session, as the sidebar\'s "Resume N sessions".',
+    )
+    resume_parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config).",
     )
 
 
@@ -359,7 +384,7 @@ def register_kas_parser(sub: _Commands) -> None:
         epilog="""
 Examples:
   kirocrew kas install                   # latest pinned engine + Node, from agent.kas_bundle_url
-  kirocrew kas install --version 0.66.117
+  kirocrew kas install --version 0.66.157-node22.23.4
   kirocrew kas install --from ./bundle   # offline: manifest.json + artifacts in a directory
   kirocrew kas status
   kirocrew kas remove
@@ -437,6 +462,17 @@ def register_logout_parser(sub: _Commands) -> None:
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
     )
+    # ``None`` is "no --link was given", which is a different ask from a given
+    # value: omitting it revokes every session, so an empty default would make
+    # ``--link ""`` indistinguishable from omitting it and sign everyone out.
+    logout_parser.add_argument(
+        "--link",
+        default=None,
+        help=(
+            "Revoke only this dashboard link (the URL or its token): the link, every "
+            "session it opened and their refresh chains. Other sessions stay signed in."
+        ),
+    )
 
 
 def register_open_parser(sub: _Commands) -> None:
@@ -492,6 +528,7 @@ Reads this install's usage store directly; no running gateway is needed.
 Examples:
   kirocrew usage                     # spend per day, last 7 days
   kirocrew usage --by model          # the same window, one row per model
+  kirocrew usage --by effort         # one row per reasoning effort the turns asked for
   kirocrew usage --since 2026-11-01  # from that local day through today
   kirocrew usage --days 1 --json     # today, as one JSON document
 """,
@@ -512,7 +549,7 @@ Examples:
     )
     usage_parser.add_argument(
         "--by",
-        choices=("model", "agent", "channel", "session"),
+        choices=("model", "agent", "channel", "session", "effort"),
         default=None,
         help="Group the window's totals by this field instead of by day",
     )

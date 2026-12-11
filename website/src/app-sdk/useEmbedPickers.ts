@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useComposerPickers } from '../chat-core/composer/pickers'
-import type { ComposerControl } from '../components/composerControl'
+import { nextFrameCaret, type ComposerControl } from '../components/composerControl'
 import type { FileKind } from '../components/FilePickerMenu'
 import { stripPickedToken } from '../chat-core/composer/mention'
 import { normalizeWindowsPath } from '../utils/fileTokens'
@@ -60,6 +60,7 @@ export function useEmbedPickers({ api, appName, slotKey, agent, draft, setDraft,
     },
   }), [textareaRef])
   const composerControl = useCallback(() => control, [control])
+  const placeCaret = useMemo(() => nextFrameCaret(composerControl), [composerControl])
   // The `@token` each picked file wrote, so removing its chip also takes the
   // token out of the text: otherwise the path the user just removed would
   // still be sent as written.
@@ -83,7 +84,7 @@ export function useEmbedPickers({ api, appName, slotKey, agent, draft, setDraft,
     if (next !== draftRef.current) setDraft(next)
   }, [removeStaged, setDraft])
   const pickers = useComposerPickers({
-    source, value: draft, onChange: setDraft, composerControl, queryClient,
+    source, value: draft, onChange: setDraft, composerControl, placeCaret, queryClient,
     onFileSelect, typedCommandMenus: true, slotId: slotKey, agentName: agent,
   })
   // The menus anchor to the textarea itself.

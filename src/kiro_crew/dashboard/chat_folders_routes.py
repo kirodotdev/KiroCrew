@@ -6,6 +6,7 @@ New folder-tree routes go here.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -49,6 +50,7 @@ from kiro_crew.dashboard.chat_folders_records import (
     _validate_folder_tags,
     agent_creator_key,
     caller_home_slot,
+    clean_folder_chat_expiry_hours,
     clean_folder_default_prompt,
     create_folder_record,
     refuse_channel_reachable_agent,
@@ -62,7 +64,10 @@ from kiro_crew.dashboard.folder_ownership import (
     _is_descendant,
     _subtree_holds_foreign_folder,
 )
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.mate_folders import (
     MateFolderError,
     home_create_target,
@@ -110,6 +115,13 @@ async def api_chat_folders(request: web.Request) -> web.Response:
     organisation.
     """
     state: DashboardState = request.app["state"]
+    if not getattr(state, "_folders_authoritative", True):
+        # A failed boot load left the tree empty: re-read the file under the
+        # writers' lock, as they do. A file that still cannot be read is served
+        # as the tree stands.
+        async with state._folders_lock:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(state._reload_folders_if_unknown)
     # _folders_with_history_counts walks the on-disk session list (a synchronous
     # filesystem scan) that is user-triggered (every GET) and scales with the
     # archived-session count. Offload it to keep the event loop responsive, on
@@ -183,6 +195,21 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
         )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=False):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
+        )
     # Explicit emoji icon. An absent key and an explicit "" both mean the
     # default glyph — create never generates an icon, so there is no
     # behavioral difference between omission and opt-out. A value is stored
@@ -235,6 +262,13 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
     )
     if refused is not None:
         return refused
+    # A dashboard session that is not the owner's (a channel allowlist link)
+    # carries the same empty principal as the person, so the check above admits
+    # it. Steering is a host-file read: only the owner or a teammate declares it.
+    if steering_dirs:
+        refused = await require_owner_for_dashboard_caller(request, "chat.folder_create")
+        if refused is not None:
+            return refused
     parent_id = str(body.get("parent_id") or "")
     project_dir = str(body.get("project_dir") or "")
     if refuses_write_into(state._folders, parent_id, request_app):
@@ -261,6 +295,7 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
             default_agent=str(body.get("default_agent") or "").strip(),
             default_destination_crew=clean_crew_ref(body.get("default_destination_crew")),
             default_prompt=body.get("default_prompt"),
+            chat_expiry_hours=body.get("chat_expiry_hours"),
             color=str(body.get("color") or ""),
             icon=icon_val,
             request_app=request_app,
@@ -349,6 +384,21 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "request body must be a JSON object", "code": "invalid_json"},
             status=400,
+        )
+    # A relayed pane organizes folders but sets none of the fields that decide
+    # what the remote runs (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        FOLDER_FIELD_REFUSED,
+        refused_folder_fields,
+    )
+
+    if refused_fields := refused_folder_fields(request, body, update=True):
+        return web.json_response(
+            {
+                "error": f"a relayed pane cannot change {', '.join(refused_fields)}",
+                "code": FOLDER_FIELD_REFUSED,
+            },
+            status=403,
         )
     # A mate's home folder is managed by the gateway: it can be collapsed and
     # reordered, never renamed, moved or reconfigured. Nothing outside the
@@ -439,6 +489,11 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
     if "default_prompt" in body:
         try:
             changes["default_prompt"] = clean_folder_default_prompt(body["default_prompt"])
+        except FolderCreateError as exc:
+            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+    if "chat_expiry_hours" in body:
+        try:
+            changes["chat_expiry_hours"] = clean_folder_chat_expiry_hours(body["chat_expiry_hours"])
         except FolderCreateError as exc:
             return web.json_response({"error": str(exc), "code": exc.code}, status=400)
     reparenting = "parent_id" in body
@@ -558,6 +613,11 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             folder_id=fid,
             agent=request.get("internal_auth") is True,
         )
+        if refused is not None:
+            return refused
+        # Clearing included: the folder is the owner's, so a non-owner
+        # dashboard session (see the create route) changes no part of the list.
+        refused = await require_owner_for_dashboard_caller(request, "chat.folder_steering_dirs")
         if refused is not None:
             return refused
         resolved_steering, steering_err = await asyncio.to_thread(
@@ -695,6 +755,8 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             target.pop("icon", None)
         if not target.get("default_prompt"):
             target.pop("default_prompt", None)
+        if not target.get("chat_expiry_hours"):
+            target.pop("chat_expiry_hours", None)
         if not target.get("steering_dirs"):
             # Empty list clears the key entirely, so "absent means none" stays
             # the single on-disk representation (mirrors color/tags). PATCH with

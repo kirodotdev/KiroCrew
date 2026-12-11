@@ -275,9 +275,12 @@ async def _record_explicit_agent_selection(
         raise cancelled
     # The backend and model selection read the worker set in memory: a worker
     # switched to an ordinary template leaves it at the commit, not at its next turn.
+    # So does a counted session's Bot seat, once the new record carries no member id.
+    from kiro_crew.dashboard.state import refresh_bot_session
     from kiro_crew.mate_worker import note_worker_session
 
     note_worker_session(session_key, bindings.execution_context)
+    refresh_bot_session(session_key, bindings.execution_context)
     return change
 
 
@@ -358,7 +361,7 @@ def _switch_target_busy(
 
     Every switch handler that resets the live session (agent, model, bulk
     model, reasoning effort, workspace) refuses BEFORE it commits so nothing
-    needs rolling back. The refusal reads three signals, and each one sees a
+    needs rolling back. The refusal reads four signals, and each one sees a
     window the others miss:
 
     * ``slot.running`` -- set at dispatch, BEFORE the multi-second
@@ -373,6 +376,13 @@ def _switch_target_busy(
       caller-side guards defend against test doubles that are not
       ``LLMProvider`` instances, and the base default is False so no real
       provider is missed.
+    * a replay gap on *session_key* (``SessionManager.has_open_replay_gap``):
+      a cron or channel turn that re-projects its KAS batch, or a channel
+      replay, pops the session and starts its successor while it keeps the
+      key. No provider is registered and no slot runs it, so the two signals
+      above read idle. A switch let through there commits, resets a session
+      that is not there, and tells the tab the next reply runs the new value,
+      while the successor starts on the turn's own bindings.
     * every OTHER running slot's turn key -- ``_cancel_target`` of each
       slot whose ``task`` is live: the identity its in-flight turn published
       (``_active_turn_session_key``), falling back to its routing when the
@@ -409,6 +419,10 @@ def _switch_target_busy(
         return True
     if isinstance(provider, LLMProvider) and provider.has_active_turn():
         return True
+    # ``is True``: a session-manager double answers a truthy mock.
+    gap_probe = getattr(getattr(state, "sessions", None), "has_open_replay_gap", None)
+    if callable(gap_probe) and gap_probe(session_key) is True:
+        return True
     # list(): the scan is read-only and message dispatch may register a slot
     # while it runs (the same snapshot every other slot-table scan takes).
     # Compared in CANONICAL spelling: a slot restored from an old transcript
@@ -422,6 +436,45 @@ def _switch_target_busy(
         and canonical_key(_cancel_target(other)) == target
         for other in list(state._slots.values())
     )
+
+
+async def _take_turn_lease(state: DashboardState, session_key: str) -> str | None:
+    """Take *session_key*'s turn lease without waiting, to hold across a live config call.
+
+    A turn another surface drives (a Slack, Discord, Telegram or Teams message, a
+    cron run) holds the lease before its prompt is in flight, which
+    :func:`_switch_target_busy` cannot see,
+    and that prompt would read the stdout the config call's reply wait reads. A
+    held lease is therefore a turn in flight: this returns None and the caller
+    defers or refuses. Otherwise it returns the folded key the caller releases
+    with ``state.sessions.release(key, wake_queue=True)`` once the reply is in:
+    ``wake_queue`` because a channel message that queued behind this hold has no
+    turn end to drain it.
+
+    A channel member holds its lease for its whole listening life, so no live push
+    reaches its session while it listens, the same answer the session switches
+    written through ``_write_session_switch`` give it.
+
+    An open replay gap refuses too (:func:`_replay_gap_open`): a cron or channel
+    turn reset the key to re-claim it and every other claim waits for that turn,
+    so a free permit under the gap is not this caller's to take.
+    """
+    if _replay_gap_open(state, session_key):
+        return None
+    lease_key = state.sessions._fold_key(session_key)
+    return lease_key if await state.sessions.try_acquire(lease_key) else None
+
+
+def _replay_gap_open(state: DashboardState, session_key: str) -> bool:
+    """Whether a turn holds *session_key* in a reset-to-reacquire window.
+
+    ``SessionManager.open_replay_gap``: the session is popped or freshly
+    re-claimed, and the tab reads the turn as running
+    (``dashboard_services.linked_session_busy``). Probed the way that read
+    probes it, so a stand-in manager without the method answers False.
+    """
+    probe = getattr(state.sessions, "has_open_replay_gap", None)
+    return callable(probe) and probe(session_key) is True
 
 
 def _send_writes_persona(body: dict) -> bool:

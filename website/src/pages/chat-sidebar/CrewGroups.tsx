@@ -4,7 +4,8 @@
  *  of this. Collapsing a group hides its rows and never changes the selection.
  *  Inside a group the crew's own folders (its spaces) nest its rows, unfiled
  *  rows last: a read-only mirror of the crew's tree, edited on the crew. */
-import { Loader, MessageCircleQuestionMark, Server, ShieldCheck } from 'lucide-react'
+import { Loader, Server } from 'lucide-react'
+import { attentionGlyph } from '../../lib/attentionIcon'
 import { createContext, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { FolderBody } from '../../components/FolderBody'
 import FolderGlyph from '../../components/FolderGlyph'
@@ -22,6 +23,7 @@ import { Btn } from '../../components/ui'
 import { CREW_COLLAPSED_LS_KEY, CREW_SPACE_COLLAPSED_LS_KEY, readCollapsedCrews } from './persistence'
 import { opensElsewhereOf } from './rows'
 import type { Slot } from './types'
+import { onlyWaitsForAdmission } from '../chat/sessionLane'
 
 const HEADER_BOX_CLS = 'flex items-center gap-1.5 pl-2 pr-3 pt-3 pb-1 text-[11px] font-semibold text-muted select-none bg-transparent border-none text-left'
 const HEADER_CLS = `w-full ${HEADER_BOX_CLS}`
@@ -158,7 +160,8 @@ const NO_UNREAD: readonly string[] = []
  *  turn. A blocking card keeps the turn running, so the order is what stops one
  *  row from counting twice. */
 function crewAttentionOf(row: Slot, isRunning: (row: Slot) => boolean): CrewAttentionKind | null {
-  const status = tabStatus({ pending_approval: row.pending_approval, needs_input: row.needs_input, running: isRunning(row) }, NO_UNREAD, row.key)
+  const running = isRunning(row) && !onlyWaitsForAdmission(row)
+  const status = tabStatus({ pending_approval: row.pending_approval, needs_input: row.needs_input, running }, NO_UNREAD, row.key)
   return status === 'permission' ? 'approval' : status === 'question' ? 'question' : status === 'running' ? 'working' : null
 }
 
@@ -199,10 +202,14 @@ interface CrewAttentionWiring {
   }
 }
 
-const ATTENTION_GLYPH = {
-  approval: <ShieldCheck size={10} className="shrink-0 text-warn" aria-hidden="true" />,
-  question: <MessageCircleQuestionMark size={10} className="shrink-0 text-info" aria-hidden="true" />,
-  // Static: the button names a state, it does not animate one.
+export const ATTENTION_GLYPH = {
+  // approval and question are drawn from the one shared attention mapping, so
+  // this header button can never drift from the session rows and tabs that draw
+  // the same two states.
+  approval: attentionGlyph('approval', 10),
+  question: attentionGlyph('question', 10),
+  // Static: the button names a state, it does not animate one. Working is not an
+  // owed-action state, so it stays outside the shared attention mapping.
   working: <Loader size={10} className="shrink-0 text-accent" aria-hidden="true" />,
 } satisfies Record<CrewAttentionKind, ReactNode>
 

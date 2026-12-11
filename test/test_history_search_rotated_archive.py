@@ -143,10 +143,65 @@ def test_an_archive_record_past_the_cap_is_skipped_and_the_rest_still_ranks(tmp_
     seg.write_text(lines[0] + huge + "".join(lines[1:]), encoding="utf-8")
     monkeypatch.setattr(history_archive_text, "_SEGMENT_RECORD_CAP", 1024)
 
-    texts = list(history_archive_text.iter_rotated_texts(tmp_path, "alpha"))
+    texts = [text for _row, text in history_archive_text.iter_rotated_texts(tmp_path, "alpha")]
 
     assert not any("durian" in t for t in texts)
     assert any("tamarind" in t for t in texts)
+
+
+def test_a_row_an_interrupted_rotation_left_in_two_files_is_searched_once(
+    tmp_path, _floor_monkeypatch
+):
+    # A crash between a rotation's archive write and its live rewrite leaves the
+    # archived rows in the live file too, and the next rotation archives them
+    # again. Search reads each row once, as the paging corpus serves it.
+    _floor_monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1 << 20)
+    log = ConversationLog(base_dir=tmp_path)
+    for i in range(6):
+        # Rows with a delivery id match on it; rows without one match on their bytes.
+        log.append("alpha", "user", f"guava row {i}", mid=f"m{i}" if i % 2 else None)
+    rows = log._path("alpha").read_text(encoding="utf-8").splitlines(keepends=True)[1:]
+    history_files._archive_lines("alpha", rows[:3], "rotate", base=tmp_path)
+
+    def search_texts():
+        return list(log._iter_message_texts("alpha"))
+
+    def paging_texts():
+        return [m["content"] for m in log.read_messages_chained_full("alpha")]
+
+    guava = [f"guava row {i}" for i in range(6)]
+    assert search_texts() == paging_texts() == guava
+
+    _floor_monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 400)
+    filler = "a filler message long enough to rotate the transcript again"
+    log.append("alpha", "user", filler)
+    assert len(list((tmp_path / "archive").glob("alpha__*.jsonl"))) == 2, "fixture must re-archive"
+    assert search_texts() == paging_texts() == [*guava, filler]
+
+
+def test_a_role_filter_drops_the_archives_tool_rows_too(tmp_path):
+    """The meaning leg's chunks come from user and assistant rows only, the live
+    file's and the archive's alike."""
+    from kiro_crew import history_archive_text
+
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "tool", "guava tool output that rotates out first")
+    for i in range(20):
+        log.append("alpha", "user", f"filler message number {i:02d} with enough text to rotate")
+    assert list((tmp_path / "archive").glob("alpha__*.jsonl")), "fixture must rotate"
+
+    every = [text for _row, text in history_archive_text.iter_rotated_texts(tmp_path, "alpha")]
+    dialogue = [
+        text
+        for _row, text in history_archive_text.iter_rotated_texts(
+            tmp_path, "alpha", roles=history_vectors_index.CHUNK_ROLES
+        )
+    ]
+    meaning = list(log._iter_message_texts("alpha", roles=history_vectors_index.CHUNK_ROLES))
+
+    assert any("guava" in t for t in every)
+    assert not any("guava" in t for t in dialogue + meaning)
+    assert any("filler" in t for t in dialogue)
 
 
 def test_semantic_chunks_stored_before_the_archive_was_read_are_rebuilt(tmp_path):
@@ -226,8 +281,8 @@ def test_an_index_pass_that_read_an_expired_segment_cannot_restore_it_after_the_
     read_done, go, progress = threading.Event(), threading.Event(), threading.Event()
     real_iter = history_search.iter_rotated_texts
 
-    def paused_iter(base_dir, key):
-        texts = list(real_iter(base_dir, key))
+    def paused_iter(base_dir, key, **kwargs):
+        texts = list(real_iter(base_dir, key, **kwargs))
         if key == "alpha" and threading.current_thread() is worker:
             read_done.set()
             assert go.wait(FALLBACK_TIMEOUT_SECS)

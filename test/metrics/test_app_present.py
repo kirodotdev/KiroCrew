@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import http.server
+import threading
 from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
+from loopback_servers import LoopbackHTTPServer
 
 from kiro_crew import beacon
 from kiro_crew.metrics import app_present
@@ -144,3 +147,142 @@ def test_a_failed_listing_writes_no_stamp_and_retries(day, rec, monkeypatch):
     assert app_present.record_today() == 0
     monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda: [dict(a) for a in _APPS])
     assert app_present.record_today() == 3
+
+
+# -- the day is stamped only once an export carried the rows -----------------------
+
+
+class _Collector(LoopbackHTTPServer):
+    """A loopback OTLP receiver that answers each POST with the next status in ``statuses``."""
+
+    def __init__(self, statuses: list[int]) -> None:
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.statuses = statuses
+        self.posts = 0
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):  # noqa: N802 - the handler's required spelling
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        server = self.server
+        status = server.statuses.pop(0) if server.statuses else 200
+        server.posts += 1
+        self.send_response(status)
+        self.end_headers()
+
+    def log_message(self, *args):
+        return
+
+
+@pytest.fixture
+def wire(day, monkeypatch):
+    """A real OTLP reader on the production builder, a counter feeding it, and a collector.
+
+    Yields ``(collector, flush, emit_other)``: ``flush()`` collects and exports once,
+    ``emit_other()`` adds one point of an unrelated counter to the next export.
+    """
+    pytest.importorskip("opentelemetry.exporter.otlp.proto.http.metric_exporter")
+    from opentelemetry.sdk.metrics import MeterProvider
+
+    from kiro_crew.metrics import provider as pm
+    from kiro_crew.platform.interfaces import OtlpDestination
+
+    class _Cfg:
+        export_interval_seconds = 3600  # only flush() exports
+
+    collector = _Collector([])
+    thread = threading.Thread(target=collector.serve_forever, daemon=True)
+    thread.start()
+    host, port = collector.server_address[:2]
+    dest = OtlpDestination("test", f"http://{host}:{port}/v1/metrics", frozenset({"metrics"}))
+    reader = pm._build_otlp_reader(dest, _Cfg())
+    assert reader is not None
+    meter = MeterProvider(metric_readers=[reader]).get_meter("test")
+    counters = {}
+
+    class _Wire(_Rec):
+        def counter(self, name, value=1, *, attrs=None, **kwargs):
+            super().counter(name, value, attrs=attrs)
+            if name not in counters:
+                counters[name] = meter.create_counter(name)
+            counters[name].add(value, dict(attrs or {}))
+
+    recorder = _Wire()
+    monkeypatch.setattr("kiro_crew.metrics.provider.live_recorder_state", lambda: (True, True))
+    with patch("kiro_crew.metrics.provider.get_recorder", return_value=recorder):
+        yield collector, reader.force_flush, lambda: recorder.counter("kirocrew.other")
+    reader.shutdown()
+    collector.shutdown()
+    collector.server_close()
+    thread.join(timeout=10)
+
+
+def _stamp():
+    path = beacon.config_dir() / beacon.APP_PRESENT_STAMP_FILE
+    return path.read_text() if path.exists() else None
+
+
+def test_a_lost_export_is_recorded_again_the_same_day(wire):
+    """Export 1 is refused (no token): the day stays open, and the next pass sends the rows."""
+    collector, flush, _ = wire
+    collector.statuses[:] = [401, 200]
+    assert app_present.record_today() == 3
+    assert _stamp() is None  # nothing has left the machine yet
+    flush()
+    assert collector.posts == 1
+    assert _stamp() is None  # the export was refused: the rows are lost
+    assert app_present.record_today() == 3  # so the same day records them again
+    flush()
+    assert collector.posts == 2
+    assert _stamp() == "2026-11-20"
+    assert app_present.record_today() == 0
+
+
+def test_a_restart_after_a_delivered_export_records_nothing(wire):
+    collector, flush, _ = wire
+    assert app_present.record_today() == 3
+    flush()
+    assert _stamp() == "2026-11-20"
+    app_present._pending = None  # a new process starts with no memory of the pass
+    assert app_present.record_today() == 0
+    flush()
+    assert collector.posts == 1
+
+
+def test_a_successful_export_without_the_rows_does_not_stamp(wire):
+    """The refused export took the rows with it; a later export of other metrics must not stamp."""
+    collector, flush, emit_other = wire
+    collector.statuses[:] = [401, 200]
+    app_present.record_today()
+    flush()
+    emit_other()
+    flush()
+    assert collector.posts == 2
+    assert _stamp() is None
+
+
+def test_an_export_collected_before_the_pass_does_not_stamp_it(wire):
+    """A success that left before the pass recorded its rows cannot have carried them."""
+    collector, flush, _ = wire
+    app_present.record_today()
+    day_, recorded_ns = app_present._pending
+    app_present._pending = (day_, recorded_ns + 60_000_000_000)  # the pass is after the flush
+    flush()
+    assert collector.posts == 1
+    assert _stamp() is None
+
+
+def test_no_destination_stamps_at_once(day, rec, monkeypatch):
+    """Without a network destination there is nothing to wait for: the old behavior."""
+    monkeypatch.setattr("kiro_crew.metrics.provider.live_recorder_state", lambda: (True, False))
+    assert app_present.record_today() == 3
+    assert _stamp() == "2026-11-20"
+
+
+def test_an_export_that_never_carries_the_rows_stops_the_retries(wire):
+    """A destination that cannot carry app.present (an allowlist without it) costs a bounded number of rows."""
+    collector, flush, _ = wire
+    for _ in range(app_present.MAX_PASSES_PER_DAY):
+        assert app_present.record_today() == 3
+    assert _stamp() == "2026-11-20"
+    assert app_present.record_today() == 0

@@ -10,6 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this module's own
+    listed,
+    with_crew_list,
+)
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import Tool, ToolContext
 from kiro_crew.platform import redact_via_context as redact
@@ -34,7 +38,7 @@ def _number(value: object, unit: str) -> str:
 def _line(row: dict[str, Any]) -> str:
     name, cid = row.get("name") or "", row.get("id") or ""
     head = f"- `{name}` (crew=`{cid}`): {row.get('crew_state') or 'unknown'}"
-    # The verdict comes from the version gate, the text from a separate read:
+    # The verdict comes from the version read, the text from a separate one:
     # either can be missing without the other.
     flag = row.get("version_match")
     if flag is not None or row.get("version"):
@@ -107,34 +111,8 @@ def run_crew_list(args: dict[str, Any], ctx: ToolContext) -> str:
 def crew_list_tool() -> Tool:
     """The ``crew_list`` row, a session-control read on the strict gate."""
     return Tool(
-        name=NAME,
-        description=(
-            "Preview. List the remote crews registered on this hub: id, name, connection "
-            "state, version match, a headroom snapshot (free memory and disk, load, "
-            "open hub workers), its tags, and the crew's agent and model names. "
-            "Read-only. Before your first crew or work_item call, read "
-            "references/remote-dispatch.md in the goal-conductor skill's directory "
-            "and follow it."
-        ),
-        schema={
-            "type": "object",
-            "properties": {
-                "logins": {
-                    "type": "boolean",
-                    "description": (
-                        "Also show each crew's login states (gh, glab, az: valid, "
-                        "expired or unknown), as requires.logins reads them. Slower: "
-                        "each crew checks its logins first."
-                    ),
-                }
-            },
-        },
+        **listed(NAME),
         run=run_crew_list,
         identity="strict",
         routes=(f"GET {ROUTE}",),
     )
-
-
-def with_crew_list(tools: list[dict[str, Any]], enabled: bool) -> list[dict[str, Any]]:
-    """*tools* without ``crew_list`` while remote dispatch is off."""
-    return tools if enabled else [t for t in tools if t.get("name") != NAME]

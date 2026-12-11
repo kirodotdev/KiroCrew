@@ -391,11 +391,14 @@ def _payload(state: dict, *, denied: bool, judge_denied: bool | None = None) -> 
     (``no-blocking-call-on-event-loop``). One hop covers every read in here rather
     than one hop per read.
     """
+    from kiro_crew import decision_models
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
 
     configured = _gate.configured_endpoint()
-    permits = consent.permits(configured, state) and not denied
+    # An edition's entry the gate does not send to is not sent to here either.
+    blocked = decision_models.blocks(configured)
+    permits = consent.permits(configured, state) and not denied and not blocked
     return {
         "enabled": consent.is_enabled(state),
         "endpoint": consent.consented_endpoint(state),
@@ -410,8 +413,9 @@ def _payload(state: dict, *, denied: bool, judge_denied: bool | None = None) -> 
         # Whether that denial is why: the administrator's policy refuses the model the
         # config names. The card reads it so a refusal is not mistaken for consent
         # given to another address, whose advice (switch off and on again) the 403
-        # on an enabling write would defeat.
-        "withdrawn": denied,
+        # on an enabling write would defeat. An edition's entry that is stopped
+        # reads the same way: the address did not move, and that advice would fail.
+        "withdrawn": denied or blocked,
         # The prior-conversation CEILING the owner reviewed. Reported so the card can
         # say what was consented to rather than what config.json currently asks for
         # -- those differ exactly when an agent has raised the config value, which is
@@ -871,11 +875,15 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     # on has to echo the reviewed address -- a scope-only write is not consenting to an
     # address, it is leaving the recorded one exactly as it is.
     if enabled is True:
+        from kiro_crew import decision_models
         from kiro_crew.decisions.local_models import ENDPOINT_NONE
 
         # Nothing would be sent with no model chosen, so turning consent on would
-        # record a yes for an address that is not one.
-        if endpoint == ENDPOINT_NONE:
+        # record a yes for an address that is not one. The same holds for an address
+        # ``decision_models.blocks`` stops that is not a registered entry's; a
+        # registered entry is asked through its own check below, after the policy.
+        entry = decision_models.for_endpoint(endpoint)
+        if endpoint == ENDPOINT_NONE or (entry is None and decision_models.blocks(endpoint)):
             await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="no_model")
             return web.json_response(
                 {"error": "choose a decision model first", "code": _CODE_NO_MODEL},
@@ -919,6 +927,16 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if entry is not None:
+            from kiro_crew.dashboard.handlers.decisions_entries import unavailable_reason
+
+            # An edition's entry is asked NOW, last of all (the policy allowed it and
+            # the body is valid): a yes is recorded only for an entry whose check says
+            # it is offered, never from an answer left in memory or from none.
+            reason = await unavailable_reason(endpoint)
+            if reason is not None:
+                await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="entry")
+                return web.json_response({"error": reason, "code": _CODE_NO_MODEL}, status=409)
     try:
         state = await asyncio.to_thread(
             consent.save_enabled,
@@ -1153,7 +1171,8 @@ def _provider_payload() -> dict:
     """The presets and the preset the config names now. Filesystem IO."""
     from kiro_crew.config import live
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.dashboard.handlers.decisions_offers import provider_offers
+    from kiro_crew.dashboard.handlers.decisions_entries import entries_payload
+    from kiro_crew.dashboard.handlers.decisions_offers import provider_offers, still_sending
     from kiro_crew.dashboard.handlers.decisions_sagemaker import (
         PRESET_SAGEMAKER,
         configured_sagemaker,
@@ -1204,7 +1223,7 @@ def _provider_payload() -> dict:
     ):
         active = local_models.PRESET_NONE
         configured_refused = True
-    return {
+    payload = {
         "presets": [
             {**local_models.as_payload(m), "installed": m.id in installed}
             for m in local_models.LOCAL_MODELS
@@ -1238,7 +1257,10 @@ def _provider_payload() -> dict:
         # part that governs it ANDed (``decisions_offers``). The picker draws a refused
         # model greyed with the administrator's wording; the PUT refuses it.
         "provider_permitted": offers["provider_permitted"],
+        "still_sending": still_sending(cfg),
     }
+    # The entries an edition registered, when there are any; else ``payload`` as it is.
+    return entries_payload(payload, endpoint, offers, hosted_denied)
 
 
 async def api_decisions_provider_get(request: web.Request) -> web.Response:
@@ -1246,6 +1268,11 @@ async def api_decisions_provider_get(request: web.Request) -> web.Response:
     denied = await _deny_non_owner(request, OP_PROVIDER_GET)
     if denied is not None:
         return denied
+    from kiro_crew.dashboard.handlers.decisions_entries import refresh_offers
+
+    # Whether each entry an edition registered is offered now: asked where the owner
+    # opens the list, never for a decision, and only of entries the policy allows.
+    await refresh_offers()
     payload = await asyncio.to_thread(_provider_payload)
     await _audit(
         request,
@@ -1254,49 +1281,6 @@ async def api_decisions_provider_get(request: web.Request) -> web.Response:
         resources=f"decisions.provider active={payload['active']}",
     )
     return web.json_response(payload)
-
-
-def _provider_target(body: object) -> tuple[str, str, int] | None:
-    """``(endpoint, model, timeout_ms)`` for a valid body, else ``None``.
-
-    A SageMaker body raises ``decisions_sagemaker.ProviderRefused`` naming what is
-    wrong with it. A local preset's port is the gateway's to choose: the one already in use when
-    the preset is running, else the preset's default, else any free port. It is
-    never taken from the body. Filesystem and socket IO.
-    """
-    from kiro_crew.config.sections import (
-        DECISION_PROVIDER_ENDPOINT_DEFAULT,
-        DECISION_PROVIDER_MODEL_DEFAULT,
-    )
-    from kiro_crew.dashboard.handlers.decisions_sagemaker import (
-        PRESET_SAGEMAKER,
-        sagemaker_target,
-    )
-    from kiro_crew.decisions import local_models
-    from kiro_crew.decisions.local_runtime import free_port, get_runtime
-
-    if isinstance(body, dict) and body.get("preset") == PRESET_SAGEMAKER:
-        return sagemaker_target(body)
-    if not isinstance(body, dict) or set(body) != {"preset"}:
-        return None
-    preset = body.get("preset")
-    if preset == local_models.PRESET_JEV:
-        return DECISION_PROVIDER_ENDPOINT_DEFAULT, DECISION_PROVIDER_MODEL_DEFAULT, 1000
-    if preset == local_models.PRESET_NONE:
-        return local_models.ENDPOINT_NONE, DECISION_PROVIDER_MODEL_DEFAULT, 1000
-    model = local_models.get(preset)
-    if model is None:
-        return None
-    from kiro_crew.decisions.local_runtime import STATE_RUNNING
-
-    status = get_runtime().status()
-    # Only a RUNNING server holds its port for itself. After an error -- a port
-    # another program took, among others -- a retry probes again.
-    if status["preset"] == model.id and status["state"] == STATE_RUNNING and status["port"]:
-        port = int(status["port"])
-    else:
-        port = free_port(model.default_port)
-    return local_models.endpoint_for(port), model.model, model.timeout_ms
 
 
 def _write_provider(endpoint: str, model: str, timeout_ms: int) -> None:
@@ -1372,10 +1356,11 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
             resources="decisions.provider",
         )
         return web.json_response({"error": "invalid JSON", "code": _CODE_INVALID_JSON}, status=400)
+    from kiro_crew.dashboard.handlers.decisions_provider_target import provider_target
     from kiro_crew.dashboard.handlers.decisions_sagemaker import ProviderRefused
 
     try:
-        target = await asyncio.to_thread(_provider_target, body)
+        target = await asyncio.to_thread(provider_target, body)
     except ProviderRefused as refused:
         await _audit(
             request,
@@ -1430,6 +1415,22 @@ async def api_decisions_provider_put(request: web.Request) -> web.Response:
             },
             status=403,
         )
+    from kiro_crew.dashboard.handlers.decisions_entries import require_offered
+
+    # An entry an edition registered is picked only while its own check says it is
+    # offered, asked now: a pick that is refused writes nothing, so the model in
+    # use stays. Asked after the ceiling, so a refused model's check is never run.
+    try:
+        await require_offered(endpoint)
+    except ProviderRefused as refused:
+        await _audit(
+            request,
+            operation=OP_PROVIDER_PUT,
+            outcome="denied",
+            error=refused.code,
+            resources=f"decisions.provider endpoint={endpoint}",
+        )
+        return refused.response()
     from kiro_crew.config.loader import PendingEditBlocksSave
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
     from kiro_crew.dashboard.handlers.core import _hot_apply_after_write

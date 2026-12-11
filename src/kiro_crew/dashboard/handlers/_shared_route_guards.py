@@ -127,7 +127,7 @@ async def cron_creator_admission(
 
     A script cron opens a slot with ``POST /api/chat/slots``, seeds it with
     ``POST /api/chat`` and sets its approval mode with ``POST /api/chat/mode``.
-    The first two mint a fresh slot under any key that is not live, and all three
+    The first two mint a fresh slot under a key that is not live, and all three
     act on whatever live slot a key names. This mirrors
     session-control's ``_created_by_other`` fence, so a cron reaches only slots
     it created: a live slot is judged on its ``_created_by``, and a key with no
@@ -137,6 +137,11 @@ async def cron_creator_admission(
     to mint, as it is for any caller, and the new slot carries the cron as its
     creator. A transcript that cannot be read refuses. Like the switch check,
     this keys on the session key the caller presents.
+
+    A key with no live slot is never minted under the names the gateway gives
+    its own tabs (``cron-`` for a job, ``workflow-`` for a run): the binder of
+    that job or run would find the cron's slot by name, and every reader that
+    tells a scheduled run's tab by its key would take it for one.
 
     The persisted read runs off the loop. The live slot is judged again after
     that read, so a slot opened while it ran is judged as live. The caller
@@ -152,12 +157,14 @@ async def cron_creator_admission(
     key = _normalize_slot_key(str(slot_name))
     if not key:
         return None, False, {}
-    from kiro_crew.dashboard.session_control import _created_by_other
+    from kiro_crew.dashboard.session_control import UNATTENDED_SLOT_PREFIXES, _created_by_other
 
     persisted = False
     persisted_meta: dict[str, Any] = {}
     slot = state._slots.get(key)
-    if slot is None:
+    # Judged on the folded key, as the app rule is (``app_reserved_key_reason``).
+    reserved = key.casefold().startswith(UNATTENDED_SLOT_PREFIXES)
+    if slot is None and not reserved:
         log = getattr(state, "conversation_log", None)
         if log is None:
             return None, False, {}
@@ -484,7 +491,7 @@ async def _member_admitted_to_chat_folder_tag_route(request: web.Request, scope:
     return True
 
 
-async def member_scope_denied_refusal(operation: str) -> web.Response:
+async def member_scope_denied_refusal(operation: str, resources: str = "") -> web.Response:
     """The ``member_scope_denied`` 403, audited under *operation*.
 
     Extracted so a caller that has ALREADY resolved a private scope (the
@@ -494,7 +501,7 @@ async def member_scope_denied_refusal(operation: str) -> web.Response:
     implementation, so the two paths cannot drift on the wording or the audit.
     """
     await _audit_private_memory_denial(
-        operation, "Agent tools cannot use the owner's aggregate controls."
+        operation, "Agent tools cannot use the owner's aggregate controls.", resources
     )
     return web.json_response(
         {

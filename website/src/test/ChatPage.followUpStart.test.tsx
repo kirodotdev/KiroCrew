@@ -129,7 +129,6 @@ vi.mock('../components/ModelDropdownList', () => ({ default: () => null }))
 vi.mock('../components/InfoTip', () => ({ default: () => null }))
 vi.mock('../components/SegmentedControl', () => ({ default: () => null }))
 vi.mock('../components/WelcomeView', () => ({ default: () => null }))
-vi.mock('../components/SearchResultsList', () => ({ default: () => null }))
 vi.mock('../pages/ChatSidebar', () => ({ default: () => null, SIDEBAR_MIN: 200, SIDEBAR_MAX: 500 }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../pages/chat/SessionColorPicker', () => ({ default: () => null }))
@@ -470,6 +469,20 @@ describe('ChatPage — follow-up "start in worktree"', () => {
     expect(apiSpy('sendChat')).not.toHaveBeenCalled()
   })
 
+  it('names and logs the gateway\'s reason when the worktree\'s session is refused', async () => {
+    apiSpy('createWorktree').mockResolvedValue({ path: '/repo/wt-retry' })
+    apiSpy('createChatSlot').mockResolvedValue({ key: 'chat-2' })
+    apiSpy('chatSlotProject').mockRejectedValue(new ApiError(403, 'That folder is off limits'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await renderWithFollowup()
+    await act(async () => {
+      await expect(followupProps!.onStartInWorktree(ITEM, 0, 'send')).rejects.toThrow(
+        /^That folder is off limits\. The copy is ready at \/repo\/wt-retry, but its session could not be opened\./,
+      )
+    })
+    expect(warn).toHaveBeenCalledWith('[followup] start: session not created', expect.objectContaining({ message: 'That folder is off limits' }))
+  })
+
   it('fails closed rather than sending anywhere when no key came back', async () => {
     apiSpy('createWorktree').mockResolvedValue({ path: '/repo/wt-retry' })
     // A fulfilled thunk with no key would otherwise leave an empty send target.
@@ -795,6 +808,37 @@ describe('ChatPage — follow-up "start in worktree"', () => {
       expect(store.getState().chat.followups?.['chat-1']).toBeDefined()
     })
 
+    it('names and logs the gateway\'s reason when the chat create is refused', async () => {
+      const refusal = new ApiError(403, 'Only the owner can start a chat here')
+      apiSpy('createChatSlot').mockRejectedValue(refusal)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await renderWithFollowup()
+      await act(async () => {
+        await expect(followupProps!.onStartInNewChat(ITEM, 0, 'send')).rejects.toThrow(
+          'Only the owner can start a chat here. The new chat could not be opened. Press the button again to retry.',
+        )
+      })
+      expect(warn).toHaveBeenCalledWith('[followup] start: session not created', expect.objectContaining({ message: refusal.message }))
+    })
+
+    it('names and logs the gateway\'s reason when the chat\'s project is refused', async () => {
+      apiSpy('createChatSlot').mockResolvedValue({ key: 'chat-2' })
+      apiSpy('chatSlotProject').mockRejectedValue(new ApiError(400, 'Not a directory: /repo/main'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const { store } = await renderWithFollowup()
+      await act(async () => {
+        await expect(followupProps!.onStartInNewChat(ITEM, 0, 'prefill')).rejects.toThrow(
+          'Not a directory: /repo/main. The new chat could not be opened. Press the button again to retry.',
+        )
+      })
+      // The unscoped chat is still deleted, and nothing is pre-filled or sent.
+      expect(apiSpy('deleteChatSlot')).toHaveBeenCalledWith('chat-2', undefined)
+      expect(sessionStorage.getItem(PREFILL_STORAGE_KEY)).toBeNull()
+      expect(sends()).toEqual([])
+      expect(store.getState().chat.followups?.['chat-1']).toBeDefined()
+      expect(warn).toHaveBeenCalledWith('[followup] start: session not created', expect.objectContaining({ message: 'Not a directory: /repo/main' }))
+    })
+
     it('fails closed rather than sending anywhere when no key came back', async () => {
       apiSpy('createChatSlot').mockResolvedValue({})
       await renderWithFollowup()
@@ -912,6 +956,19 @@ describe('ChatPage — follow-up "start in worktree"', () => {
       detailFailsFor('chat-2')
       await expect(followupProps!.onStartInNewChat(ITEM, 0, 'prefill')).rejects.toThrow(/Switch to it in the sidebar/)
       expect(store.getState().chat.followups?.['chat-1']).toBeDefined()
+    })
+
+    it('names and logs why the created chat could not be switched to', async () => {
+      apiSpy('createChatSlot').mockResolvedValue({ key: 'chat-2' })
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      await renderWithFollowup()
+      detailFailsFor('chat-2')
+      await act(async () => {
+        await expect(followupProps!.onStartInNewChat(ITEM, 0, 'prefill')).rejects.toThrow(
+          /^detail unavailable\. The new chat was created, but it could not be brought into focus\./,
+        )
+      })
+      expect(warn).toHaveBeenCalledWith('[followup] start: session not opened', expect.objectContaining({ message: 'detail unavailable' }))
     })
   })
 

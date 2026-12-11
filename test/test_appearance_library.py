@@ -197,34 +197,11 @@ class TestTheCrewLibraryIsItsOwn:
         assert "crew_companion.backend" not in source
         assert "app_dir(" not in source and "app_data_dir(" not in source
 
-    def test_the_companion_app_does_not_import_the_dashboard_store(self):
-        """And the other direction: the app stays independent of the dashboard.
-
-        One import statement is allowed, once, and only in the routes module:
-        the shared owner gate, which every owner-gated app route uses. Any other
-        dashboard reference, this store included, fails.
-        """
-        from kiro_crew.apps.builtins.crew_companion import hooks
-        from kiro_crew.apps.builtins.crew_companion.backend import routes
-
-        owner_gate = (
-            "from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request\n"
-        )
-        for mod in (hooks, routes):
-            source = Path(mod.__file__).read_text(encoding="utf-8")
-            if mod is routes:
-                source = source.replace(owner_gate, "", 1)
-            assert "kiro_crew.dashboard" not in source, mod.__name__
-
 
 class TestRoutesDoNotDependOnTheApp:
     @pytest.mark.asyncio
-    async def test_the_library_lists_while_the_companion_is_disabled(self, monkeypatch):
-        """A crew's face must render while the Companion app is off."""
-        monkeypatch.setattr(
-            "kiro_crew.apps.builtins.crew_companion.backend.routes.is_app_enabled",
-            lambda _name: False,
-        )
+    async def test_the_library_lists_with_no_companion_app_installed(self):
+        """A crew's face must render on a host where the Companion app is not installed."""
         _seed_pack(shared.library_dir(), "aurora")
         async with TestClient(TestServer(_app())) as client:
             resp = await client.get("/api/appearances")
@@ -886,10 +863,9 @@ class TestImport:
         assert len(calls) == 1
 
     def test_filenames_that_are_one_file_once_normalized_are_refused(self):
-        """``save_pack`` dedupes carried names on casefold only; macOS also folds
-        NFC/NFD, so two spellings of one accented name are one file there and
-        the second write silently replaced the first. Refused up front, on the
-        same key the wearer guard uses for pack ids."""
+        """macOS folds NFC/NFD as well as case, so two spellings of one accented
+        name are one file there and the second write would replace the first.
+        Refused up front, on the same key the wearer guard uses for pack ids."""
         import unicodedata
 
         nfc = unicodedata.normalize("NFC", "caf\u00e9.svg")
@@ -1670,12 +1646,11 @@ class TestAnAuditNeverDecidesTheOperation:
 
 
 class TestLibraryMutationsAreSerialized:
-    """Two same-id imports cannot interleave inside one staging directory.
+    """Two same-id imports cannot both succeed.
 
-    `import_bundle` checks `pack_exists` and then writes through `.tmp-<id>-<pid>`
-    -- the same name for two requests in one process. Unserialized, both passed
-    the collision check and interleaved in that one directory, so a "successful"
-    response could install one request's manifest over the other's art.
+    `import_bundle` checks `pack_exists` and only then writes. Unserialized, both
+    could pass the collision check, and the later write would overwrite the pack
+    the earlier one installed while both requests answered success.
     """
 
     @staticmethod

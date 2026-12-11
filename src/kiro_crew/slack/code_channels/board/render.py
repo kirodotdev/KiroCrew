@@ -26,6 +26,8 @@ CI_WORDS = _wrapup._CI_WORDS
 
 FALLBACK_PREFIX = "Work board"
 
+#: A Conductor thread's board links its channel's canvas under these words.
+CANVAS_LINK_TEXT = "All Conductor work in this channel"
 #: The built-in Code tab's static ``tab_id`` (it has no persisted view id).
 CODE_TAB_ID = "code"
 #: A Slack id we put into a ``channel`` element, a channel id or a view id: 1 to
@@ -55,6 +57,9 @@ class Tabs:
     code: bool = False
     #: ``(PR number, view id)`` of each native pull-request tab.
     prs: tuple[tuple[int, str], ...] = ()
+    #: The permalink of the canvas that holds the channel's Conductor work (a
+    #: Conductor thread's board links it; ``""`` while the channel has none).
+    canvas: str = ""
 
     def pr(self, number: int) -> str:
         for n, view_id in self.prs:
@@ -64,7 +69,9 @@ class Tabs:
 
     @property
     def any(self) -> bool:
-        return bool(self.channel_id) and bool(self.plan or self.workers or self.code or self.prs)
+        return bool(self.channel_id) and bool(
+            self.plan or self.workers or self.code or self.prs or self.canvas
+        )
 
 
 def tab_element(channel_id: str, tab_id: str) -> dict | None:
@@ -230,18 +237,26 @@ def board_blocks(
     edit, as Slack requires of a plan; ``""`` leaves ids out (the digest's render).
     *tabs* deep-links the channel's own tabs: a ``Workers · Code`` line under the
     header and each task's ``PR #n`` to its pull-request tab. The mrkdwn rows
-    carry no tab links (mrkdwn has no way to name a tab).
+    carry no tab links (mrkdwn has no way to name a tab). A canvas of the
+    channel's Conductor work (``tabs.canvas``) is linked from the header in
+    either look.
 
     *brief* is a Conductor thread's board: the same message, one status row per
     worker (title, state, PR and CI), with no step, summary or branch, and the
     row's link to the worker's dashboard chat as the way to read more. It is
     posted INTO a thread other people read, so it shows only that.
+
+    Either look lists the rows most urgent first (what needs the owner, what is
+    stuck, what runs, what waits, what is finished) and puts each row's state
+    word where it shows without opening the row (:func:`state_word`).
     """
     when = now or datetime.now(timezone.utc)
     stamp = f"Work board · updated {updated}" if updated else "Work board"
     context = stamp
     if conductor_link:
         context += " · " + _link(conductor_link, "Open the lead session in the dashboard")
+    if tabs is not None and _linkable(tabs.canvas):
+        context += " · " + _link(tabs.canvas, CANVAS_LINK_TEXT)
     blocks: list[dict] = [{"type": "context", "elements": [{"type": "mrkdwn", "text": context}]}]
     links = tab_links(tabs) if look == "plan" else []
     if links:
@@ -284,9 +299,9 @@ def board_blocks(
 
 
 MAX_TASKS = model.MAX_TASKS
-#: The words that set a waiting row apart: its plan title leads with them, and the
-#: plain rows and the threaded reply say the same.
-WAITING_LEAD = "Waiting on you"
+#: The words that set a row that needs the owner apart: its plan title leads with
+#: them, and the plain rows say the same.
+WAITING_LEAD = "Needs you"
 _TASK_STATUS = {
     # Only a worker that is running shows Slack's spinner.
     model.WORKING: "in_progress",
@@ -356,29 +371,48 @@ def _rich(elements: list[dict]) -> dict:
 
 #: Under a Conductor thread's board: where the details are.
 BRIEF_FOOTER = "Worker details stay in the dashboard: open a worker to read them."
-_BRIEF_WORDS = {
+_STATE_WORDS = {
     model.WORKING: "Working",
     model.IDLE: "Idle",
-    model.WAITING_ON_YOU: "Waiting on you",
+    model.WAITING_ON_YOU: WAITING_LEAD,
     model.BLOCKED: "Stuck",
     model.DONE: "Done",
     model.LOST: "Lost",
 }
+#: What a row that needs the owner needs, in fixed words (a Conductor thread's
+#: board shows nothing the worker or the conductor wrote): by ``waiting_on``.
+_BRIEF_NEEDS = {"approval": "approve its tool call"}
+_BRIEF_NEEDS_ANSWER = "answer its question"
+
+
+def state_word(row: model.WorkerRow) -> str:
+    """A row's state in fixed words, the lead of its plan title: nothing the worker
+    said, ran or reported. An idle row whose own pull request says what it waits
+    on names it (:func:`~.model.idle_wait`): ``Idle, waiting on CI``."""
+    if row.stopped:
+        return "Stopped"
+    if row.state == model.CLOSED:
+        return (row.closed_as or "closed").capitalize()
+    word = _STATE_WORDS.get(row.state, "Working")
+    wait = model.idle_wait(row)
+    return f"{word}, waiting on {wait}" if wait else word
 
 
 def _brief_details(row: model.WorkerRow) -> list[dict]:
-    """A row's state as ONE word (a Conductor thread's board): nothing the worker
-    said, ran or reported, however safe :mod:`.source` made it."""
-    if row.stopped:
-        word = "Stopped"
-    elif row.state == model.CLOSED:
-        word = (row.closed_as or "closed").capitalize()
-    else:
-        word = _BRIEF_WORDS.get(row.state, "Working")
-    element: dict = {"type": "text", "text": word}
+    """A row's state as fixed words (a Conductor thread's plain rows): nothing the
+    worker said, ran or reported, however safe :mod:`.source` made it. A row that
+    needs the owner says what for (:func:`_brief_needs`)."""
+    element: dict = {"type": "text", "text": state_word(row)}
     if row.state == model.WAITING_ON_YOU:
         element["style"] = {"bold": True}
-    return [element]
+    return [element, *({**e, "text": f": {e['text']}"} for e in _brief_needs(row))]
+
+
+def _brief_needs(row: model.WorkerRow) -> list[dict]:
+    """What a row that needs the owner needs from them, in fixed words; else nothing."""
+    if row.state != model.WAITING_ON_YOU:
+        return []
+    return [{"type": "text", "text": _BRIEF_NEEDS.get(row.waiting_on, _BRIEF_NEEDS_ANSWER)}]
 
 
 def brief_snapshot(snapshot: model.BoardSnapshot) -> model.BoardSnapshot:
@@ -419,6 +453,10 @@ def _details(row: model.WorkerRow, now: datetime, elapsed: bool = True) -> list[
                 out.append({"type": "text", "text": asked, "style": {"code": True}})
             else:
                 out.append({"type": "text", "text": row.approval_tool or "a tool"})
+        elif row.waiting_on == "ask":
+            # The conductor's question, relayed in its own reply: the worker's last
+            # report is about something else, so it is not shown as the reason.
+            out.append({"type": "text", "text": f" {_BRIEF_NEEDS_ANSWER}"})
         elif row.summary:
             out.append({"type": "text", "text": " " + row.summary})
         return out
@@ -430,7 +468,7 @@ def _details(row: model.WorkerRow, now: datetime, elapsed: bool = True) -> list[
         return out
     if row.state == model.IDLE:
         idle_for = _elapsed(row.report_stamp, now) if elapsed else ""
-        text = f"Idle · {idle_for}" if idle_for else "Idle"
+        text = f"{state_word(row)} · {idle_for}" if idle_for else state_word(row)
         note = row.step or row.summary
         return [{"type": "text", "text": f"{text} · {note}" if note else text}]
     label = model.row_label(row)
@@ -491,8 +529,11 @@ def plan_block(
 ) -> dict:
     """One ``plan`` with one task per worker (Slack's own status marks, no emoji).
 
-    *brief*: each task's details are its state word and a link to the worker's
-    dashboard chat (see :func:`board_blocks`).
+    Slack shows a task's mark and title, and its details only once the task is
+    opened, so every title leads with the row's state word (:func:`state_word`).
+
+    *brief*: each task's details are what a row that needs the owner needs, in
+    fixed words, and a link to the worker's dashboard chat (see :func:`board_blocks`).
     """
     shown = list(snapshot.plan_rows)
     more = snapshot.total - len(shown)  # settled items not kept as rows count too
@@ -504,11 +545,9 @@ def plan_block(
         else:
             status = _TASK_STATUS.get(row.state, "in_progress")
         title = (row.title[len(prefix) :] if prefix else row.title) or row.title
-        details = _brief_details(row) if brief else _details(row, now)
+        title = f"{state_word(row)}: {title}"
+        details = _brief_needs(row) if brief else _details(row, now)
         if brief:
-            if row.state == model.WAITING_ON_YOU:
-                title = f"{WAITING_LEAD}: {title}"
-                details = details[1:]  # the title says it
             link = link_for(row.session_key) if row.session_key else ""
             if _linkable(link):
                 if details:
@@ -517,7 +556,6 @@ def plan_block(
         elif row.state == model.WAITING_ON_YOU:
             # The title carries the words that set the row apart (it shares the
             # empty circle with idle rows), so the details don't repeat them.
-            title = f"{WAITING_LEAD}: {title}"
             if details and details[0].get("text") == f"{WAITING_LEAD}:":
                 details = details[1:]
                 if details and details[0].get("type") == "text":
@@ -623,7 +661,7 @@ _BUTTON_TEXT = 75
 
 
 def _status_elements(row: model.WorkerRow, now: datetime, elapsed: bool = True) -> list[dict]:
-    """``Working · Running `pytest -q` · 4m`` / ``Waiting on you: approve `git push```."""
+    """``Working · Running `pytest -q` · 4m`` / ``Needs you: approve `git push```."""
     if row.stopped:
         return _details(row, now, elapsed)
     if row.state == model.WORKING:
@@ -740,7 +778,7 @@ def workers_view_blocks(
         {"type": "section", "text": {"type": "mrkdwn", "text": f"*{_escape(snapshot.aggregate)}*"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": header}]},
     ]
-    open_rows = [r for r in snapshot.rows if not r.settled]
+    open_rows = model.by_urgency(r for r in snapshot.rows if not r.settled)
     settled = [r for r in snapshot.rows if r.settled]
     for row in open_rows[:WORKERS_TAB_ROWS]:
         lines: list[dict] = [{"type": "text", "text": row.title, "style": {"bold": True}}]

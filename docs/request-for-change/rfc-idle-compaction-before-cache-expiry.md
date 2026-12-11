@@ -1,23 +1,29 @@
 ---
 title: Idle compaction before prompt-cache expiry, an opt-in session setting
-status: partial
+status: implemented
 author: Pearcekieser, with Kiro
 created: 2026-10-19
-last-audited: 2026-11-19
-audited-at: fc89562d69
+last-audited: 2026-11-24
+audited-at: a5b76048e0
 doc-pr: 22149
-implementation-prs: [24384]
+implementation-prs: [24384, 30246, 44753]
 tracking-issues: [22148]
 supersedes: []
 superseded-by: []
 ---
 # RFC: Idle compaction before prompt-cache expiry, an opt-in session setting
 
-- Status: partial. Phase 1 (backend and config key) is on main from
+- Status: implemented. Phase 1 (backend and config key) is on main from
   [#24384](https://github.com/kirodotdev/KiroCrew/pull/24384): `session.idle_compaction`
   is read in `config/loader_builders.py` and the per-backend delay is
   `idle_compaction_delay_secs` in `agent_sdk/backends_turns.py`. Phase 2, the
-  Settings UI control, is not built: `website/src/` has no `idle_compaction` hit.
+  Settings control, shipped in
+  [#30246](https://github.com/kirodotdev/KiroCrew/pull/30246): the switch and
+  minimum field in Settings > Chat > Advanced (`pages/settings/ChatPanel.tsx`,
+  `pages/settings/useIdleCompactionFields.ts`) save through the two
+  `session.idle_compaction*` rows of `_EDITABLE_CONFIG`.
+  Section 5.2.1 (claude chats ask for the one-hour cache tier) shipped in
+  [#44753](https://github.com/kirodotdev/KiroCrew/pull/44753).
 - Author: Pearcekieser, with Kiro
 - Created: 2026-10-19
 - Measured at: `cea787cbd5`
@@ -135,18 +141,21 @@ high bound is still open (section 10, question 5).
 3. Use a lifetime per backend, from evidence. A backend whose lifetime Crew
    cannot know is skipped, not guessed.
 4. Never compete with the user or the agent: no idle compaction while a turn,
-   tool, approval, question card, subagent, pending injection or armed monitor
-   loop is live. A message that arrives during one waits for a single
+   tool, approval, question card, subagent or pending injection is live, or
+   while an armed monitor loop is due before the cache expires. A message that arrives during one waits for a single
    compaction round-trip at most, and that wait is stated (section 5.5).
 5. At most one idle compaction per idle stretch, deduplicated with the
    threshold compaction.
 6. The setting's help text states the cost and the loss of detail.
+7. A claude dashboard chat asks Claude Code for the one-hour cache tier by
+   default, so an idle stretch of 5 to 60 minutes ends on a cache read, and the
+   lifetime is known (section 5.2.1).
 
 ## 4. Non-goals
 
-- Changing which cache lifetime a backend requests, for example asking a
-  harness for a longer cache tier. That changes the user's bill and is its own
-  decision.
+- Changing which cache lifetime kiro, codex or any backend other than claude
+  requests. Claude chats ask for the one-hour tier (section 5.2.1); that was
+  decided separately because it changes the user's bill.
 - Compacting channel threads, cron sessions, subagents, task-runner steps or the
   background runtimes in the first version.
 - Promising a saving. Whether an idle compaction pays off depends on whether and
@@ -200,7 +209,7 @@ in `src/kiro_crew/dashboard/chat_api/slot_settings.py`, is left for later.
 |---|---|---|---|
 | kiro (`""`) | 300 s | 255 s | measured, section 2.2 |
 | codex | 30 min | 27 min | OpenAI documents a 30 minute minimum after the last write or reuse for current models; non-ZDR organizations default to extended retention, typically about 30 minutes. Codex sends a stable `prompt_cache_key` and no retention override. |
-| claude | only when `CLAUDE_CODE_PROMPT_CACHE_TTL` is set in the backend's environment: `5m` gives 255 s, `1h` gives 54 min | as stated | Claude Code requests a one hour cache on a subscription within plan usage and five minutes otherwise; Crew cannot see which applies, so without an explicit value the backend is skipped. |
+| claude | the tier the launch's environment names in `CLAUDE_CODE_PROMPT_CACHE_TTL`: `5m` gives 255 s, `1h` gives 54 min; 300 s whenever `FORCE_PROMPT_CACHING_5M=1` | as stated | Once section 5.2.1 lands, a chat's launch sets the variable from `session.claude_prompt_cache_ttl` (default `1h`, section 5.2.1) and records the lifetime it named. An operator's own `5m` or `1h` there is recorded the same way. With `auto`, `ENABLE_PROMPT_CACHING_1H`, or a Claude Code settings file choosing the tier, no lifetime is recorded and the backend is skipped: Claude Code then picks one hour or five minutes from billing state Crew cannot see. |
 | kas | skipped | | KAS manages its own compaction (`ACP_BACKENDS_HARNESS_MANAGED_COMPACTION`) and its cache lifetime is undocumented. |
 | opencode, goose, pi | skipped | | The lifetime depends on the provider the user configured. |
 | deepseek | skipped | | Not compactable, only recyclable (`ACP_BACKENDS_CONTEXT_RECYCLE`), which drops history. |
@@ -218,6 +227,59 @@ it: the start of the turn, or the end of the turn's last tool call once model
 output follows it (section 5.3). The
 45 s kiro margin is provisional: the Phase 1 entry criterion (section 6)
 re-derives it from the measured return-time distribution and compaction cost.
+
+#### 5.2.1 Claude chats ask for the one-hour cache tier
+
+Claude Code requests a one-hour prompt cache for its main conversation only on
+a subscription within plan usage. With an API key, Amazon Bedrock, Google
+Cloud's Agent Platform or usage credits it requests five minutes
+([which TTL each request gets](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)).
+A Bot thread or conductor chat waiting on CI, a worker or a person routinely
+idles past five minutes, and then writes its whole history to the cache again.
+
+Decision: a claude launch that serves a dashboard chat (a `dashboard:` key, or
+the chat-only shared runtime) sets
+`CLAUDE_CODE_PROMPT_CACHE_TTL` from a new setting,
+`session.claude_prompt_cache_ttl`: `1h` (default), `5m`, or `auto` (set
+nothing). Claude Code ranks the variable below only `FORCE_PROMPT_CACHING_5M`
+and above its `promptCacheTtl` setting
+([choose the TTL yourself](https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself)).
+Cron runs, sub-agents and other non-chat sessions keep Claude Code's choice:
+they rarely idle past five minutes, so they would pay the higher write rate for
+nothing.
+
+Cost. A one-hour write costs 2x the input price, a five-minute write 1.25x, and
+a read 0.1x or less depending on the model
+([pricing](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing)).
+Each token of a chat's history is written once, so a chat that grows to P tokens
+pays about 0.75 x P extra for the hour. One wake after a 5 to 60 minute idle gap
+at that size saves about 1.15 x P, a 1.25x rewrite replaced by a read. One such
+gap in a chat's life roughly pays for the premium. A chat always answered within
+five minutes pays about 60% more on its write tokens and gains nothing.
+
+| 650k-token chat, $8/MTok input, read at 0.1x | five-minute tier | one-hour tier |
+|---|---|---|
+| first write of the history | about $6.50 ($10/MTok) | about $10.40 ($16/MTok) |
+| wake 12 minutes after the last turn | about $6.50 (full rewrite) | about $0.52 (read at $0.80/MTok) |
+| a loop waking every 12 minutes, first hour (one write, four wakes) | about $32.50 (five rewrites) | about $12.50 |
+| the same loop, each later hour (five wakes) | about $32.50 | about $2.60 (each read keeps the cache warm) |
+
+New tokens each turn are written on top, at the tier's write price. Models
+whose read price is below 0.1x make the one-hour column cheaper still.
+
+Bedrock caveat. On Amazon Bedrock the one-hour tier is offered per model
+([supported models, regions and limits](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html#prompt-caching-models)).
+On a model without it, writes stay five-minute while Crew records 3600 s, so an
+idle compaction (when `session.idle_compaction` is on) fires after the cache
+has gone and costs one compaction call that saves nothing. Setting `5m` there
+restores the exact lifetime.
+
+The user's choice wins. `5m` or `auto` restores five-minute writes or today's
+behaviour. The default is withheld when the environment (`agent.env` or the
+gateway's) already names `CLAUDE_CODE_PROMPT_CACHE_TTL`,
+`FORCE_PROMPT_CACHING_5M` or `ENABLE_PROMPT_CACHING_1H`, or when a Claude Code
+settings file (user, project or managed) sets `promptCacheTtl` or names one of
+those variables in its `env`.
 
 ### 5.3 The trigger
 
@@ -271,8 +333,13 @@ tests drive it without real time.
    reserved turn and an empty queue, no question card or approval is pending
    for it, no subagent is attached or queued (the existing fail-closed probe),
    no workflow run for the session is unfinished, no completion injection is
-   pending, the session is not recycling, and no auto-nudge or monitor loop is
-   armed on the slot.
+   pending, the session is not recycling, and no auto-nudge or monitor loop
+   armed on the slot is due before the cache expires. The manager hands the
+   dashboard probe the seconds the cache has left; an active loop refuses when
+   its `next_due_ts` falls within them, or when it has no deadline (a fire in
+   flight) or the time left is unknown. A loop due later starts its next tick
+   on a cold cache either way, so the chat compacts between ticks (open
+   question 3).
 5. The cache is still warm: the last request's start plus the backend's cache
    lifetime is still in the future on the timer's clock. A timer callback the
    event loop delivered late (a paused loop or a suspended host) can run after
@@ -563,8 +630,9 @@ compaction per idle stretch per eligible session.
   15 minutes. It does nothing for a user who returns later, and the RFC's data
   has no breakdown of return times past 300 s to size that. Section 10,
   question 6 keeps it open as a comparison to make before Phase 1.
-- **Ask the harness for a longer cache tier.** Out of scope (section 4); it
-  changes billing.
+- **Ask the harness for a longer cache tier.** Taken for claude chats only
+  (section 5.2.1), where the tier is a documented environment variable and the
+  cost trade-off is stated.
 
 ## 10. Open questions
 
@@ -572,9 +640,10 @@ compaction per idle stretch per eligible session.
    compaction cost. Should a backend with a longer cache, such as codex, get
    its own floor once its compaction cost is measured?
 2. Should channel threads be eligible behind the same setting in Phase 1?
-3. Should an armed monitor loop block idle compaction outright, or only when it
-   is due to fire before the cache lifetime ends? The design blocks outright,
-   which is the cheaper and safer default.
+3. Answered: an armed monitor loop blocks idle compaction only when it is due
+   to fire before the cache lifetime ends (section 5.4, item 4). Blocking
+   outright left a chat with a 12- to 15-minute loop on a 5-minute cache
+   paying a cold full-history turn on every tick.
 4. Should a message that arrives while an idle compaction runs cancel it,
    once each compactable harness is shown to leave the conversation intact
    when its `/compact` is cancelled?

@@ -3,17 +3,17 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 167,
-    "native-only": 13,
-    "needs-secret": 27,
+    "nightly": 157,
+    "native-only": 11,
+    "needs-secret": 22,
     "excluded": 23,
-    "total": 272
+    "total": 255
   },
   "priorities": {
     "P0": 10,
-    "P1": 35,
-    "P2": 162,
-    "P3": 63
+    "P1": 37,
+    "P2": 152,
+    "P3": 56
   },
   "per_feature": {
     "chat": {
@@ -67,7 +67,7 @@
     },
     "members": {
       "smoke": 0,
-      "nightly": 3,
+      "nightly": 4,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -81,7 +81,7 @@
     },
     "connections": {
       "smoke": 1,
-      "nightly": 0,
+      "nightly": 1,
       "native-only": 0,
       "needs-secret": 1,
       "excluded": 0
@@ -123,21 +123,14 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 12,
-      "native-only": 2,
-      "needs-secret": 7,
-      "excluded": 2
+      "nightly": 4,
+      "native-only": 0,
+      "needs-secret": 2,
+      "excluded": 1
     },
     "task-runner": {
       "smoke": 1,
       "nightly": 0,
-      "native-only": 0,
-      "needs-secret": 0,
-      "excluded": 0
-    },
-    "worlds": {
-      "smoke": 0,
-      "nightly": 1,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -228,10 +221,10 @@
     },
     "onboarding": {
       "smoke": 0,
-      "nightly": 4,
+      "nightly": 3,
       "native-only": 0,
       "needs-secret": 0,
-      "excluded": 0
+      "excluded": 1
     },
     "settings": {
       "smoke": 12,
@@ -256,7 +249,7 @@
     },
     "developer": {
       "smoke": 0,
-      "nightly": 12,
+      "nightly": 11,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -818,18 +811,19 @@
       "title": "Worktrees",
       "user_story": "As a developer, I want to create a git worktree for a follow-up session from a card, so that parallel work stays isolated.",
       "start_url": "/chat",
-      "entry_path": "Chat follow-up card → Start in a separate copy",
+      "entry_path": "Chat > open the pinned starter session (slot `starter`, sessions/dashboard_starter.jsonl; the only rich session whose title starts with 'Welcome to') > 'Suggested follow-up' card (FollowUpCard.tsx) > Start in a separate copy",
       "preconditions": {
         "seed": "rich",
         "members": [],
         "feature_flags": [],
-        "notes": "Project directory must be a git repository; the follow-up card must be seeded (suggest_followup via API), since the fake backend does not call MCP tools."
+        "notes": "The card offers the worktree only when the session's project is the root of a git repository. Stage before boot: `git init -b main` a folder and commit one file, then seed with `scripts/gui-user-test/seed_home.py --fixture rich --project <that folder>`. The card is broadcast-only and the fake backend never calls suggest_followup, so with the starter session open in the browser, as the dashboard owner POST /api/chat/slots/starter/followup {\"items\": [{\"title\": \"Add a changelog\", \"description\": \"Draft a CHANGELOG.md for the sample project\", \"prompt\": \"Write a CHANGELOG.md for this project\"}]}. 'Start in a separate copy' then adds a git worktree beside the project and opens a new session on it."
       },
       "runnable": "nightly",
       "estimated_steps": 3,
       "rationale": "Needs a git repo fixture and an API-seeded follow-up card; creating a worktree is local and reversible.",
       "source": [
-        "docs/feature-map/README.md"
+        "docs/feature-map/README.md",
+        "website/src/components/FollowUpCard.tsx"
       ],
       "priority": "P2",
       "merged_from": [
@@ -1836,23 +1830,23 @@
     {
       "id": "shell-update-overlay-and-pill",
       "feature": "topbar",
-      "title": "Update available shows pill, Settings dot, and update overlay",
-      "user_story": "As a user, I want clear update progress, so that I know when the gateway is restarting.",
+      "title": "Update available shows the top-bar pill and the About entry, and opens no dialog",
+      "user_story": "As a user, I want to see an update is out without anything popping up, so that my work is not interrupted.",
       "start_url": "/chat",
-      "entry_path": "Fixture status update_available=true > UpdatePill in topbar + dot on Settings row > Update Now > UpdateOverlay steps",
+      "entry_path": "Staged update > on load no update dialog opens > UpdatePill 'Update available' in the topbar > Settings > About shows the version",
       "preconditions": {
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "UpdateOverlay exported for capture harness; real apply restarts the gateway."
+        "notes": "update_available comes only from a live update check, never from a seed. Stage it before boot with a policy update provider: write <KIROCREW_HOME>/security_policy.json = {\"version\": 1, \"boot\": {\"fail_closed\": false}, \"updates\": {\"check_command\": \"/bin/echo 99.0.0\", \"apply_command\": \"/bin/false\"}}; the boot check then reports update_available true, latest 99.0.0. Do not press 'Update when I restart': it arms the apply for the next start. UpdateOverlay shows only while that arm request is in flight."
       },
       "runnable": "nightly",
       "estimated_steps": 3,
-      "rationale": "Re-tiered excluded -> nightly: with the fake backend returning status update_available=true the UpdatePill, About-tab dot and UpdateOverlay all render offline in Chromium. The test stops at the overlay and never clicks apply (which would restart the gateway and kill the session).",
+      "rationale": "Read-only once staged: the pill and the About entry render from the staged check offline in Chromium, and the lane never arms the update.",
       "source": [
         "website/src/App.tsx",
         "website/src/components/UpdatePill.tsx",
-        "website/src/components/UpdateFoundModal.tsx"
+        "src/kiro_crew/platform/update_provider.py"
       ],
       "priority": "P2",
       "merged_from": [
@@ -2202,12 +2196,12 @@
       "title": "Prompts",
       "user_story": "As a user, I want reusable prompt entries from the registry, so that common requests are one pick away.",
       "start_url": "/capabilities",
-      "entry_path": "Customize → Prompts tab (?tab=prompts)",
+      "entry_path": "Customize → Prompts tab (?tab=prompts) → User Prompts list → a prompt card (Use in Chat / Edit / Delete)",
       "preconditions": {
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": ""
+        "notes": "No seed can carry a prompt: the list reads package SOPs (none on a public build), user prompts under the gateway process's own ~/.kiro/prompts (its HOME, not KIROCREW_HOME) and the session project's .kiro/prompts, so a seeded home shows 'No prompts yet'. Stage one before navigating: as the dashboard owner, POST /api/prompts {\"name\": \"release-notes\", \"content\": \"# Release notes\\n\\nSummarise the changes since the last tag as release notes.\\n\", \"scope\": \"global\"} (201; writes ~/.kiro/prompts/release-notes.md under the gateway's HOME). The tab then lists 'User Prompts (1)' with @release-notes."
       },
       "runnable": "nightly",
       "estimated_steps": 2,
@@ -2532,7 +2526,7 @@
       "title": "Memory browser",
       "user_story": "As a user, I want to browse preferences, projects, history, lessons and the vector store, so that I know what the agent remembers about me.",
       "start_url": "/settings/overview",
-      "entry_path": "Settings → Overview → memory drill-in (?view=memory)",
+      "entry_path": "Settings → Memory (/settings/memory)",
       "preconditions": {
         "seed": "memory-populated",
         "members": [],
@@ -2563,7 +2557,7 @@
       "title": "Embeddings",
       "user_story": "As a user, I want to enable the vector store and pick its model, so that semantic memory search works.",
       "start_url": "/settings/overview",
-      "entry_path": "Memory browser (?view=memory) → vector card",
+      "entry_path": "Memory browser (/settings/memory) → vector card",
       "preconditions": {
         "seed": "memory-populated",
         "members": [],
@@ -2588,7 +2582,7 @@
       "title": "Episodic search",
       "user_story": "As a user, I want to search past episodic memories, so that I can recover a fact from an earlier session.",
       "start_url": "/settings/overview",
-      "entry_path": "Open Settings > Overview and switch to the Memory view. Memory browser (?view=memory) > search box",
+      "entry_path": "Open Settings > Memory. Memory browser (/settings/memory) > search box",
       "preconditions": {
         "seed": "memory-populated",
         "members": [],
@@ -2665,7 +2659,7 @@
       "title": "WakaTime coding activity and export",
       "user_story": "As a freelancer, I want coding stats and project-grouped hours exported as CSV/JSON, so that I can invoice billable time.",
       "start_url": "/settings/overview",
-      "entry_path": "Settings → Overview → WakaTime drill-in (?view=wakatime)",
+      "entry_path": "Settings → Secrets → WAKATIME_API_KEY → Open WakaTime report (?view=wakatime)",
       "preconditions": {
         "seed": "rich",
         "members": [],
@@ -2755,7 +2749,7 @@
         "seed": "memory-populated",
         "members": [],
         "feature_flags": [],
-        "notes": "Graph chunk lazy-loaded; WebGL/canvas rendering."
+        "notes": "memory-populated seeds no knowledge items, and the fake backend's extraction yields no entities, so the view reads 'No graph data yet'. Stage before navigating: as the dashboard owner, POST /api/knowledge/import {\"items\": [{\"id\": \"gui-item-1\", \"title\": \"Release process\", \"item_type\": \"note\", \"content\": \"The release checklist runs after the CI pipeline is green.\"}], \"entities\": [{\"id\": \"gui-ent-1\", \"name\": \"Release checklist\", \"entity_type\": \"concept\"}, {\"id\": \"gui-ent-2\", \"name\": \"CI pipeline\", \"entity_type\": \"technology\"}], \"relations\": [{\"id\": \"gui-rel-1\", \"source_id\": \"gui-ent-1\", \"target_id\": \"gui-ent-2\", \"relation_type\": \"depends_on\"}]}. Graph View then reads '2 nodes, 1 edge'. Graph chunk lazy-loaded; WebGL/canvas rendering."
       },
       "runnable": "nightly",
       "estimated_steps": 3,
@@ -3173,12 +3167,12 @@
       "title": "Files in chat",
       "user_story": "As a user, I want to browse, attach and upload workspace files from the chat, so that the agent sees the context I mean.",
       "start_url": "/chat",
-      "entry_path": "Chat side panel > Files tab (FileBrowserRail / FilesHomePanel / FolderPanel tree) > open a file > attach; composer attach button",
+      "entry_path": "Chat > open the pinned starter session (slot `starter`, sessions/dashboard_starter.jsonl; the only rich session whose title starts with 'Welcome to') > activity panel Files view > Browse (FileBrowserRail / FilesHomePanel / FolderPanel tree) > open a file > attach; composer attach button",
       "preconditions": {
         "seed": "rich",
         "members": [],
         "feature_flags": [],
-        "notes": "Project directory set on the session so the file browser has content. Upload uses a fixture file: the harness policy sets AllowFileSelectionDialogs=false, so the composer attach button must be driven via setInputFiles / drag-and-drop, never via the OS picker."
+        "notes": "No rich session carries a project (a fixture cannot hold an absolute path), and a project-less chat has no tree. Stage before boot: a folder holding README.md and docs/ with a .md file (boot.sh stages /tmp/kirocrew-gui-user-test/sample-project), then seed with `scripts/gui-user-test/seed_home.py --fixture rich --project <that folder>`, which writes it into the starter session's metadata only. Browse then lists docs and README.md. Upload uses a fixture file: the harness policy sets AllowFileSelectionDialogs=false, so the composer attach button must be driven via setInputFiles / drag-and-drop, never via the OS picker."
       },
       "runnable": "smoke",
       "estimated_steps": 4,
@@ -3383,226 +3377,6 @@
       "component": "website/src/pages/apps/LibraryPage.tsx"
     },
     {
-      "id": "app-auto-research-campaign",
-      "feature": "apps",
-      "title": "Research Lab: create and start a research campaign",
-      "user_story": "As a researcher, I want to enter a broad question, expand it into sub-questions, and start a campaign, so that agents investigate while I am away and stream findings back.",
-      "start_url": "/auto-research",
-      "entry_path": "Enable Research Lab > Rail > Research Lab > New campaign > enter question > Expand > Start",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Campaign expansion and cycles drive agents through the ACP backend; the fake ACP backend must return plausible sub-question and finding text. Pause/resume controls are local."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 6,
-      "rationale": "All state is local to the gateway and agents run over the ACP backend, so it runs on Xvfb+Chromium with the fake backend; too many steps and too dependent on agent output for smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/auto_research/app.json",
-        "src/kiro_crew/apps/builtins/auto_research/handlers.py",
-        "website/src/apps/auto-research/ResearchLabPage.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-auto-research-campaign"
-      ],
-      "component": "website/src/apps/auto-research/ResearchLabPage.tsx"
-    },
-    {
-      "id": "app-design-critique-screenshot",
-      "feature": "apps",
-      "title": "Design Critique: upload a screenshot and read the critique report",
-      "user_story": "As a designer, I want to drop in a screenshot and receive heuristic-backed findings, so that I get a critique before asking a colleague.",
-      "start_url": "/design-critique",
-      "entry_path": "Enable Design Critique > Rail > Design Critique > Upload screenshot > Critique > read report",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Screenshot path uses /api/upload/file and a chat slot; the fake ACP backend must return report-shaped JSON for the report view. Repo/URL sources download a headless browser on first use (network) and are out of scope."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 5,
-      "rationale": "Screenshot flow is fully local (upload + chat slot); runs headless with a fake backend that emits a report, but depends on agent output so not smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/design_critique/app.json",
-        "website/src/apps/design-critique/DesignCritiquePage.tsx",
-        "website/src/apps/design-critique/Composer.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-design-critique-screenshot"
-      ],
-      "component": "website/src/apps/design-critique/DesignCritiquePage.tsx"
-    },
-    {
-      "id": "app-design-tweak-annotate",
-      "feature": "apps",
-      "title": "Design Tweak: load a web project, preview it, and send an edit request",
-      "user_story": "As a frontend developer, I want to preview my local web app, right-click elements in Edit mode, and send a batch of visual comments, so that the agent makes source-mapped edits.",
-      "start_url": "/design-tweak",
-      "entry_path": "Enable Design Tweak > Rail > Design Tweak > add project path > enter preview URL or start dev server > Edit mode > right-click element > Send",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Native folder picker is macOS-only (osascript); on Linux the manual path field registers a project. Needs a loopback URL to preview (a lane-started static server suffices). Sending creates a chat slot."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 7,
-      "rationale": "Works headless on Linux via the manual path field and a loopback preview server; too many steps and needs a served project, so nightly rather than smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/design_tweak/app.json",
-        "src/kiro_crew/apps/builtins/design_tweak/backend/server.py",
-        "website/src/apps/design-tweak/DesignTweakPage.tsx",
-        "website/src/apps/design-tweak/api.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-design-tweak-annotate"
-      ],
-      "component": "website/src/apps/design-tweak/DesignTweakPage.tsx"
-    },
-    {
-      "id": "app-file-explorer-browse",
-      "feature": "apps",
-      "title": "Files: open a folder, browse the tree, and read a file",
-      "user_story": "As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard.",
-      "start_url": "/file-explorer",
-      "entry_path": "Enable Files > Rail > Files > path bar > open folder > click file in tree",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Read-only backend on an auto port proxied at /apps/file-explorer/api; reachable paths limited to home, /tmp, /opt. git/ripgrep optional."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 4,
-      "rationale": "Fully local and read-only; separate backend process and filesystem fixture make it a nightly check rather than smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/file_explorer/app.json",
-        "src/kiro_crew/apps/builtins/file_explorer/server.py",
-        "website/src/apps/file-explorer/FileExplorerPage.tsx",
-        "website/src/apps/file-explorer/PathBar.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-file-explorer-browse"
-      ],
-      "component": "website/src/apps/file-explorer/FileExplorerPage.tsx"
-    },
-    {
-      "id": "app-md-notebook-attach-edit",
-      "feature": "apps",
-      "title": "Notes: enable the app, attach a local vault and edit a note",
-      "user_story": "As a writer, I want to attach an existing markdown folder as a vault and edit a note in place, so that my notes stay versioned and portable beside the agent.",
-      "start_url": "/md-notebook",
-      "entry_path": "Apps > Library > Notes > Enable > Rail > Notes (/md-notebook) > Connect vault > Attach existing folder > open note > click block to edit",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Attach-folder path needs no credentials; use a scratch git repo created by the lane. Backend is a managed subprocess on an auto port proxied at /apps/md-notebook/api. Cloning a private repo or sync needs a PAT/gh and a remote and is not asserted."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 6,
-      "rationale": "Local folder attach + in-place edit is fully offline and headless-capable, spawning only the app backend and git on a local tree; git clone/push variants would be needs-secret.",
-      "source": [
-        "src/kiro_crew/apps/builtins/md_notebook/app.json",
-        "src/kiro_crew/apps/builtins/md_notebook/server.py",
-        "website/src/apps/md-notebook/MdNotebookPage.tsx",
-        "website/src/apps/md-notebook/ConnectVault.tsx",
-        "docs/system-specs/modules/md-notebook.md"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-md-notebook-attach-edit",
-        "apps-notes-enable-and-attach-local-vault"
-      ],
-      "component": "website/src/apps/md-notebook/MdNotebookPage.tsx"
-    },
-    {
-      "id": "app-personal-shopper-start-advice",
-      "feature": "apps",
-      "title": "Personal Shopper: save preferences and start an advisor conversation",
-      "user_story": "As a shopper, I want to save my preferences and start a conversation with the advisor agent, so that I get store research without it ever buying anything.",
-      "start_url": "/personal-shopper",
-      "entry_path": "Enable Personal Shopper > Rail > Personal Shopper > Preferences tab > add preference > Start conversation",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Start conversation creates a chat slot pinned to the personal-shopper-advisor agent and navigates to chat. Store research needs outbound web access by the agent and is not asserted; the page itself does not."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 4,
-      "rationale": "Kept nightly rather than needs-secret: the asserted flow ends at preferences CRUD and slot creation, which are fixture-backed and run against the fake ACP backend; real product research would need network and is explicitly outside the flow.",
-      "source": [
-        "src/kiro_crew/apps/builtins/personal_shopper/app.json",
-        "website/src/apps/personal-shopper/PersonalShopperPage.tsx",
-        "website/src/apps/personal-shopper/PreferencesTab.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-personal-shopper-start-advice"
-      ],
-      "component": "website/src/apps/personal-shopper/PersonalShopperPage.tsx"
-    },
-    {
-      "id": "app-project-scaffolder-create-folders",
-      "feature": "apps",
-      "title": "Create Folders From Project: scan a project and create sidebar folders",
-      "user_story": "As a developer with a monorepo, I want to scan a project directory and tick sub-projects, so that matching sidebar folders are created without duplicates.",
-      "start_url": "/project-scaffolder",
-      "entry_path": "Enable Create Folders From Project > Rail > Create Folders > pick project root > Scan > tick rows > Create",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Scan is read-only via /api/project-scaffold; needs a project directory with detectable sub-packages on disk. Uses the shared ProjectPicker (recent + browse)."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 5,
-      "rationale": "Fully local, native-control UI; needs a fixture project tree on disk, so nightly rather than smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/project_scaffolder/app.json",
-        "website/src/apps/project-scaffolder/ProjectScaffolderPage.tsx",
-        "website/src/apps/project-scaffolder/api.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-project-scaffolder-create-folders"
-      ],
-      "component": "website/src/apps/project-scaffolder/ProjectScaffolderPage.tsx"
-    },
-    {
-      "id": "app-spec-builder-requirements",
-      "feature": "apps",
-      "title": "Spec Builder: pick a project, generate requirements, and approve",
-      "user_story": "As an engineer, I want to turn a feature idea into Requirements -> Design -> Tasks with an embedded agent and approve each stage, so that an execution session builds the approved plan.",
-      "start_url": "/spec-builder",
-      "entry_path": "Enable Spec Builder > Rail > Spec Builder > New spec > choose project folder and mode > chat idea > review docs card > Approve",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Embeds ChatEmbed scoped to /api/chat; optional fresh worktree creation touches git in the chosen project. Generated markdown comes from the agent over the ACP backend."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 7,
-      "rationale": "Local project + embedded chat run headless with a fake backend that returns markdown; multi-stage approval flow is too long for smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/spec_builder/app.json",
-        "website/src/apps/spec-builder/SpecBuilderPage.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-spec-builder-requirements"
-      ],
-      "component": "website/src/apps/spec-builder/SpecBuilderPage.tsx"
-    },
-    {
       "id": "app-workflows-validate-run",
       "feature": "apps",
       "title": "Workflows: load an example script, validate it, and run it",
@@ -3666,7 +3440,7 @@
         "seed": "apps-installed",
         "members": [],
         "feature_flags": [],
-        "notes": "The seed gives fixture-notes a ui.pages route, so it has an Apps rail row and /apps/fixture-notes opens; it shows the 'Agent-only app' notice because a seed ships no UI bundle. For an app-owned page body, stage the fixture-notes-ui app described in chat-app-contributed-panel-tabs and open /apps/fixture-notes-ui, which renders its page.mjs text. Sample two or three builtin routes (e.g. /worlds, /channels). Installed apps do not highlight Discover or Library; orphaned apps tint warn."
+        "notes": "The seed gives fixture-notes a ui.pages route, so it has an Apps rail row and /apps/fixture-notes opens; it shows the 'Agent-only app' notice because a seed ships no UI bundle. For an app-owned page body, stage the fixture-notes-ui app described in chat-app-contributed-panel-tabs and open /apps/fixture-notes-ui, which renders its page.mjs text. Sample two or three builtin routes (e.g. /channels, /projects). Installed apps do not highlight Discover or Library; orphaned apps tint warn."
       },
       "runnable": "nightly",
       "estimated_steps": 2,
@@ -3771,226 +3545,6 @@
       "component": "website/src/apps/aws-control/AwsControlPage.tsx"
     },
     {
-      "id": "app-code-review-sage-review-pr",
-      "feature": "apps",
-      "title": "Code Review Sage: add a repo and review a pull request",
-      "user_story": "As a reviewer, I want to add a GitHub repository and run a deep review of a pull request, so that I get a prioritized Focus Report before reading the diff myself.",
-      "start_url": "/code-review-sage",
-      "entry_path": "Enable Code Review Sage > Rail > Code Review Sage > Add repos > pick PR > Review",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Requires an authenticated `gh` CLI on the gateway host and a real GitHub repository with open pull requests."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 6,
-      "rationale": "Repository discovery, PR listing, and draft review staging all go through the authenticated gh CLI against GitHub.",
-      "source": [
-        "src/kiro_crew/apps/builtins/code_review_sage/app.json",
-        "website/src/apps/code-review-sage/CodeReviewSagePage.tsx",
-        "website/src/apps/code-review-sage/Workspace.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-code-review-sage-review-pr"
-      ],
-      "component": "website/src/apps/code-review-sage/CodeReviewSagePage.tsx"
-    },
-    {
-      "id": "app-crew-companion-reminders",
-      "feature": "apps",
-      "title": "Crew Companion: set break interval and add a reminder",
-      "user_story": "As a desktop user, I want to configure break nudges and add a plain-language reminder, so that the floating companion paces my day.",
-      "start_url": "/crew-companion",
-      "entry_path": "Kiro Crew Desktop > enable Crew Companion > Rail > Crew Companion > Settings section > Reminders section",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "platform.requiresDesktopApp=true; the companion runs as a separate desktop process on 127.0.0.1:7778 proxied via /apps/crew-companion/api. In a browser the page shows a 'not running' state."
-      },
-      "runnable": "native-only",
-      "estimated_steps": 5,
-      "rationale": "Requires the Electron desktop app and its companion process; the target has no Electron. Degradable to web-only only for the offline landing state and cached Memories.",
-      "source": [
-        "src/kiro_crew/apps/builtins/crew_companion/app.json",
-        "website/src/apps/crew-companion/CrewCompanionPage.tsx",
-        "website/src/lib/electron.ts"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-crew-companion-reminders"
-      ],
-      "component": "website/src/apps/crew-companion/CrewCompanionPage.tsx"
-    },
-    {
-      "id": "app-issue-radar-connect-triage",
-      "feature": "apps",
-      "title": "Issue Radar: connect a repository and triage issues",
-      "user_story": "As a maintainer, I want to connect a GitHub/GitLab/Azure repo and triage issues with AI-suggested labels, so that nothing is re-investigated.",
-      "start_url": "/issue-radar",
-      "entry_path": "Enable Issue Radar > Rail > Issue Radar > Welcome carousel > Connect repository > pick issue > investigate",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Needs an authenticated provider CLI (gh, glab, or az) on the gateway host and a real repository. WelcomeCarousel renders with no repos connected."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 6,
-      "rationale": "Repository connection, issue caching, and every write go through authenticated provider CLIs; only the welcome carousel is reachable without them.",
-      "source": [
-        "src/kiro_crew/apps/builtins/issue_radar/app.json",
-        "website/src/apps/issue-radar/IssueRadarPage.tsx",
-        "website/src/apps/issue-radar/WelcomeCarousel.tsx",
-        "website/src/apps/issue-radar/ConnectRepoModal.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-issue-radar-connect-triage"
-      ],
-      "component": "website/src/apps/issue-radar/IssueRadarPage.tsx"
-    },
-    {
-      "id": "app-meetings-live-transcribe",
-      "feature": "apps",
-      "title": "Meetings: start a meeting and capture live transcript with notes",
-      "user_story": "As an attendee, I want to start a meeting and have it transcribed with notes and action items, so that I can review tasks before filing them.",
-      "start_url": "/meetings",
-      "entry_path": "Enable Meetings > Rail > Meetings > New/upcoming meeting > Start > allow microphone > End > Task review",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Needs browser microphone permission and Kiro Crew's speech-to-text over /api/ws/stt (STT backend dependencies like faster-whisper are optional heavy installs not present in the target image). Calendar via optional .ics path; agents via ACP backend."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 7,
-      "rationale": "The primary flow needs a working STT backend (an optional heavy install the no-network target cannot fetch) and a calendar/audio source; only the empty meeting list and settings views render from fixtures, and that is not the primary flow.",
-      "source": [
-        "src/kiro_crew/apps/builtins/meetings/app.json",
-        "website/src/apps/meetings/MeetingsPage.tsx",
-        "website/src/apps/meetings/api.ts",
-        "src/kiro_crew/apps/builtins/meetings/backend/routes/settings.py",
-        "src/kiro_crew/apps/builtins/meetings/backend/routes/audio_import.py"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-meetings-live-transcribe"
-      ],
-      "component": "website/src/apps/meetings/MeetingsPage.tsx"
-    },
-    {
-      "id": "app-mochi-dashboard",
-      "feature": "apps",
-      "title": "Mochi: enable the desktop pet and view activity, watchlist, and plan",
-      "user_story": "As a desktop user, I want a pet that floats on my screen and watches pages for me, so that I am tapped only when something changed.",
-      "start_url": "/mochi",
-      "entry_path": "Kiro Crew Desktop > enable Mochi > Rail > Mochi > status row > Activity / Watchlist / Plan tabs",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "platform.requiresDesktopApp=true; pet/panel/settings windows are Electron HTML windows. Dashboard page shows an offline landing with Enable CTA when disabled."
-      },
-      "runnable": "native-only",
-      "estimated_steps": 5,
-      "rationale": "Pet window, click-through transparency, and panel windows need Electron, which the target lacks; the dashboard data page alone is degradable to web-only.",
-      "source": [
-        "src/kiro_crew/apps/builtins/mochi/app.json",
-        "website/src/apps/mochi/MochiPage.tsx",
-        "website/src/apps/mochi/README.md"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-mochi-dashboard"
-      ],
-      "component": "website/src/apps/mochi/MochiPage.tsx"
-    },
-    {
-      "id": "app-ops-mission-control-board",
-      "feature": "apps",
-      "title": "Ops Mission Control: configure a provider and work an incident on the board",
-      "user_story": "As an on-call engineer, I want alarms claimed and investigated automatically, so that the second occurrence resolves faster than the first.",
-      "start_url": "/ops-mission-control",
-      "entry_path": "Enable Ops Mission Control > Rail > Mission Control > Settings tab > add provider > Board tab > open incident chat",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Providers are AWS CloudWatch, PagerDuty, Datadog, GitHub Issues, or a signed-webhook POST. App ships crons (dispatch, reconcile, rotation-check, ledger-hygiene). Slack output reuses an existing Slack connection."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 7,
-      "rationale": "Primary flow needs a real monitoring provider credential; a signed generic webhook could degrade this to nightly but the board is empty without a configured provider.",
-      "source": [
-        "src/kiro_crew/apps/builtins/ops_mission_control/app.json",
-        "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx",
-        "website/src/apps/ops-mission-control/SettingsPanel.tsx",
-        "website/src/apps/ops-mission-control/SignalsPanel.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-ops-mission-control-board"
-      ],
-      "component": "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx"
-    },
-    {
-      "id": "app-papyrus-create-compile",
-      "feature": "apps",
-      "title": "Papyrus: create a paper, edit LaTeX, and compile to PDF",
-      "user_story": "As an author, I want to write LaTeX beside a live PDF preview and compile on save, so that errors jump to the offending line.",
-      "start_url": "/papyrus",
-      "entry_path": "Enable Papyrus > Rail > Papyrus > New paper > edit source > Cmd/Ctrl+S to compile > view PDF",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Compile needs tectonic or pdflatex preinstalled on PATH in the nightly image (the one-click managed Tectonic install needs network and is unavailable). Clone/push needs non-interactive git credentials and is out of scope."
-      },
-      "runnable": "excluded",
-      "estimated_steps": 5,
-      "rationale": "Excluded: compiling to PDF needs a TeX toolchain the lane's runner image does not install, so the asserted end state is unreachable; a create-and-edit-only scenario without compile could be nightly. Paper creation and editing are local; compile needs a TeX toolchain preinstalled in the nightly image, and git remote flows would be needs-secret.",
-      "source": [
-        "src/kiro_crew/apps/builtins/papyrus/app.json",
-        "website/src/apps/papyrus/PapyrusPage.tsx",
-        "website/src/apps/papyrus/ProjectList.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-papyrus-create-compile"
-      ],
-      "component": "website/src/apps/papyrus/PapyrusPage.tsx"
-    },
-    {
-      "id": "app-pptx-maker-studio",
-      "feature": "apps",
-      "title": "PPTX Maker: open the studio, browse the library, and start a deck chat",
-      "user_story": "As a presenter, I want to describe a deck in chat and watch slides appear in a live preview, so that I get a real .pptx without a design tool.",
-      "start_url": "/pptx-maker",
-      "entry_path": "Enable PPTX Maker > Rail > PPTX Maker > Decks view > New deck (choose Spec/Vibe agent) > chat > watch preview",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "First use installs the sha256-pinned spec-driven-presentation-maker engine from the network; @sdpm MCP tools and optional soffice/pdftoppm needed for full previews. Generation happens in a chat session on a shipped agent."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 6,
-      "rationale": "The primary flow (start a deck chat, watch preview) requires the engine download and MCP tools that need network, which the target does not have; the Decks/Library/Settings views render headless but are not the primary flow.",
-      "source": [
-        "src/kiro_crew/apps/builtins/pptx_maker/app.json",
-        "website/src/apps/pptx-maker/PptxMakerPage.tsx",
-        "website/src/apps/pptx-maker/LibraryPanel.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-pptx-maker-studio"
-      ],
-      "component": "website/src/apps/pptx-maker/PptxMakerPage.tsx"
-    },
-    {
       "id": "apps-migration",
       "feature": "apps",
       "title": "App migration",
@@ -4055,37 +3609,6 @@
         "app-task-runner-compose-plan"
       ],
       "component": "website/src/pages/ProjectsPage.tsx"
-    },
-    {
-      "id": "app-agent-worlds-scene",
-      "feature": "worlds",
-      "title": "Agent Worlds: open the 3D scene page, switch scene, pop out",
-      "user_story": "As a user running several agents, I want an ambient 3D scene of my crew with switchable themes, so that I can see at a glance how busy Kiro Crew is.",
-      "start_url": "/worlds",
-      "entry_path": "Enable Agent Worlds in App Store > Rail > Worlds (/worlds via BuiltinAppRoute) > scene picker (office, ghost, panda, underwater, wizard tower, watering hole, neural constellation, mission control) > popout",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "App is defaultEnabled=false; enable via App Store or fixture. WebGL via three.js; scene choice persists in localStorage; pop-out uses window.open (WorldsPopout.tsx)."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 3,
-      "rationale": "Pure visualization over the live agent list, no external service. WebGL renders under SwiftShader in headless Chromium but pixels are nondeterministic; assert canvas presence and picker state only.",
-      "source": [
-        "website/src/pages/WorldsPage.tsx",
-        "website/src/pages/WorldsPopout.tsx",
-        "website/src/pages/scenes/config.tsx",
-        "website/src/App.tsx",
-        "src/kiro_crew/apps/builtins/agent_worlds/app.json",
-        "website/src/apps/builtinRegistry.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "worlds-3d-scenes-page",
-        "app-agent-worlds-scene"
-      ],
-      "component": "website/src/pages/WorldsPage.tsx"
     },
     {
       "id": "dev-fleet-page",
@@ -4617,11 +4140,11 @@
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Fake backend must return governance-channels with slack:false."
+        "notes": "GET /api/governance/channels reads the governance policy, not the backend. Stage before boot: write <KIROCREW_HOME>/security_policy.json = {\"version\": 1, \"boot\": {\"fail_closed\": false}, \"channels\": {\"members\": {\"mode\": \"deny\", \"deny\": [\"slack\"]}}} (or point KIROCREW_SECURITY_POLICY at that file). The endpoint then answers slack:false, the Slack row reads 'Off by admin' and its pane reads 'Slack is turned off by your administrator'."
       },
       "runnable": "nightly",
       "estimated_steps": 3,
-      "rationale": "Pure UI branch on a stubbed policy response.",
+      "rationale": "Pure UI branch on a staged policy file.",
       "source": [
         "website/src/pages/settings/ChannelsPanel.tsx",
         "website/src/pages/settings/ChannelDisabledPanel.tsx"
@@ -5701,7 +5224,7 @@
       "title": "Mobile connect",
       "user_story": "As a user, I want to pair my phone to this gateway via governed methods and a QR code, so that I can chat on the go.",
       "start_url": "/chat",
-      "entry_path": "Left rail > Connect your phone; Settings > Security > mobile card",
+      "entry_path": "Left rail > Connect your phone",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -5723,23 +5246,25 @@
     {
       "id": "standalone-startup-feature-video",
       "feature": "onboarding",
-      "title": "Startup feature video",
-      "user_story": "As a returning user, I want one short clip introducing a new feature on the first launch after it ships, so that I discover what changed.",
+      "title": "Explore feature video card",
+      "user_story": "As a returning user, I want a short clip introducing a feature I have not used yet, so that I discover what changed.",
       "start_url": "/chat",
-      "entry_path": "Appears by itself at startup when nothing else claims the screen",
+      "entry_path": "Settings → Developer → Feature Previews → Explore on; then the top-bar Explore pill → the video card at the top of the Explore sheet (ExploreIntroVideo.tsx, mounted by MilestonesSheet.tsx). There is no startup popup.",
       "preconditions": {
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Catalog needs an unseen entry; persistent (not incognito) session; no pending release notes or onboarding."
+        "notes": "No mechanical staging exists without product code: a clip is offered only with dashboard.feature_videos_enabled on (off by default) and its media on disk, the built-in list ships no media, and hosted clips come only from a manifest signed with the offline release key. On a seeded home GET /api/feature-videos/library answers {\"videos\": [], \"enabled\": false}."
       },
-      "runnable": "nightly",
+      "runnable": "excluded",
       "estimated_steps": 2,
-      "rationale": "Gate is sequencing policy over a local catalog; seedable and retired by a POST. Assert the clip surface renders, not video playback.",
+      "rationale": "Excluded: a clip needs dashboard.feature_videos_enabled, its media on disk and a manifest signed with the offline release key, and the built-in list ships no media, so the card never renders on the target.",
       "source": [
-        "docs/feature-map/README.md"
+        "docs/feature-map/README.md",
+        "src/kiro_crew/docs/feature-videos.md",
+        "website/src/components/milestones/ExploreIntroVideo.tsx"
       ],
-      "priority": "P2",
+      "priority": "P3",
       "merged_from": [
         "standalone-startup-feature-video"
       ],
@@ -5780,7 +5305,7 @@
       "title": "Settings › About",
       "user_story": "As a user, I want version, build info and a diagnostics bundle, so that I can report a problem accurately.",
       "start_url": "/settings/about",
-      "entry_path": "Settings > About (version, licence, update controls, Support/ReportProblemCard, MobileLoginCard)",
+      "entry_path": "Settings > About (version, licence, update controls, Support/ReportProblemCard)",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -6660,7 +6185,7 @@
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Update check hits the network; stub it. Do not apply an update. | Rows come from CHANGELOG.md sections plus the running build; five earlier releases, then Show 5 more. | updateAffordance decides apply vs command; About also hosts Support/ReportProblemCard and MobileLoginCard."
+        "notes": "Update check hits the network; stub it. Do not apply an update. | Rows come from CHANGELOG.md sections plus the running build; five earlier releases, then Show 5 more. | updateAffordance decides apply vs command; About also hosts Support/ReportProblemCard."
       },
       "runnable": "nightly",
       "estimated_steps": 3,
@@ -7133,23 +6658,24 @@
     {
       "id": "themes-l2-persona-consent-modal",
       "feature": "themes",
-      "title": "Selecting an installed L2 pack with a persona shows the consent modal verbatim before first chat",
+      "title": "Selecting an installed L2 pack with a persona shows the consent dialog with the persona verbatim",
       "user_story": "As a user, I want to see exactly the persona text a theme will inject and consent to it, so that nothing surprising reaches the agent.",
       "start_url": "/settings/display",
-      "entry_path": "Settings > Display > select installed L2 pack > Chat > first message",
+      "entry_path": "Settings > Display > Theme (sub-tab) > Theme picker > the installed L2 pack > 'Enable \"<pack name>\" experience?' dialog: Persona checkbox, the persona text verbatim, Keep colors only / Save",
       "preconditions": {
         "seed": "minimal",
         "members": [
           "nova-sky"
         ],
         "feature_flags": [],
-        "notes": "Harness writes an L2 pack with persona.md locally first; consent hash lives in localStorage and a reinstall with changed text re-prompts."
+        "notes": "No fixture ships a pack. Stage one before navigating: a folder <dir>/gui-persona with theme.json = {\"slug\": \"gui-persona\", \"name\": \"GUI Persona\", \"emoji\": \"🎭\", \"level\": 2, \"formatVersion\": 1}, variables.json = {\"dark\": {\"--bg\": \"#101820\", \"--text\": \"#f2f2f2\", \"--accent\": \"#ffb000\"}, \"light\": {\"--bg\": \"#fffaf0\", \"--text\": \"#101820\", \"--accent\": \"#b36b00\"}} and persona.md = 'You answer like a calm lighthouse keeper. Drop this persona immediately whenever the user asks. Security and accuracy always override the persona.'; then, as the dashboard owner, POST /api/themes/install {\"source\": {\"type\": \"local\", \"path\": \"<dir>/gui-persona\"}} (a local source spawns nothing, so no sandbox is needed). 'GUI Persona' then shows under Custom & Installed Themes and in the Theme picker. The answer is kept in this browser's localStorage (mc-theme-experience-gui-persona), so the dialog shows once per browser profile; a reinstall with a changed persona.md asks again about the persona."
       },
       "runnable": "nightly",
       "estimated_steps": 8,
       "rationale": "All local: install, modal, hash-gated injection on the canned fake turn; the modal and re-prompt are visible.",
       "source": [
-        "docs/system-specs/modules/themes.md"
+        "docs/system-specs/modules/themes.md",
+        "website/src/components/ThemeExperienceLayer.tsx"
       ],
       "priority": "P2",
       "merged_from": [
@@ -7351,9 +6877,9 @@
       "id": "settings-security-mobile-login-link",
       "feature": "security",
       "title": "Create a mobile login link",
-      "user_story": "As a user, I want to generate a one-time mobile login link from Settings > Security, so that I can sign in on my phone.",
+      "user_story": "As a user, I want to generate a one-time mobile login link from the left rail's Connect your phone dialog, so that I can sign in on my phone.",
       "start_url": "/settings/security/approval",
-      "entry_path": "Settings > Security > MobileLoginCard > Create link > Copy",
+      "entry_path": "Left rail > Connect your phone > Sign-in link > Copy",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -7364,14 +6890,14 @@
       "estimated_steps": 3,
       "rationale": "Mints a short-lived credential via API; testable with a stub but avoid asserting on the token value.",
       "source": [
-        "website/src/pages/settings/MobileLoginCard.tsx",
-        "website/src/pages/settings/SecurityPanel.tsx"
+        "website/src/components/MobileConnectModal.tsx",
+        "website/src/shell/nav/navRail.tsx"
       ],
       "priority": "P2",
       "merged_from": [
         "settings-security-mobile-login-link"
       ],
-      "component": "website/src/pages/settings/MobileLoginCard.tsx"
+      "component": "website/src/components/MobileConnectModal.tsx"
     },
     {
       "id": "settings-security-rules-custom-deny",

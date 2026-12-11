@@ -75,7 +75,7 @@ def test_spec_has_mate_tools_needs_the_server_and_a_tools_ref() -> None:
 def test_the_identity_sentence_names_the_tools_only_when_they_are_there() -> None:
     assert all(t in member_ctx._MATE_TOOLS_IDENTITY for t in MATE_TOOLS)
     assert not any(t in member_ctx._NO_MATE_TOOLS_IDENTITY for t in MATE_TOOLS)
-    assert "Goals tab" in member_ctx._NO_MATE_TOOLS_IDENTITY
+    assert "Proactive on your Schedules tab" in member_ctx._NO_MATE_TOOLS_IDENTITY
 
 
 @pytest.mark.parametrize(
@@ -137,7 +137,7 @@ def test_the_goal_nudges_follow_the_tools() -> None:
     krs = {**rec, "key_results": [{"id": "k1", "text": "notes out", "goal_ids": ["g1"]}]}
     assert "set_check_ins" in goal_setup.milestones_prompt(krs)
     off = goal_setup.milestones_prompt(krs, has_mate_tools=False)
-    assert off is not None and "set_check_ins" not in off and "Goals tab" in off
+    assert off is not None and "set_check_ins" not in off and "Schedules tab" in off
     removed = {
         "goals": [],
         "key_results": [{"id": "k1", "text": "notes out", "goal_ids": []}],

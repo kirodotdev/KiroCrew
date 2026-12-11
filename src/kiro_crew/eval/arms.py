@@ -64,6 +64,9 @@ class ArmOutcome:
     #: Tool calls the harness refused on the spot (Claude Code ``dontAsk``): nobody
     #: was asked, so they are not asks; kept apart so a run record still shows them.
     denials: list[dict[str, Any]] = field(default_factory=list)
+    #: Every model the harness reported serving, sorted: what ``auto`` (or a pin)
+    #: resolved to, as opposed to the ``--model`` the run asked for.
+    models: list[str] = field(default_factory=list)
 
 
 class Arm:
@@ -78,6 +81,9 @@ class Arm:
     #: ``HOME`` and existing sign-ins, instead of inside the eval-user fence.
     operator_credentials = False
     cost_unit = ""
+    #: Whether a continued run reports its session's running total (not the round's
+    #: own spend) as its cost, so a multi-round run's cost is its last round's.
+    cumulative_cost = False
 
     def unavailable(self) -> str:
         """Why this arm cannot run on this host at all, or "" when it can."""
@@ -91,8 +97,38 @@ class Arm:
         """With ``--use-operator-credentials``: why the operator's own sign-in fails, or ""."""
         return ""
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The command line of a run's first round.
+
+        *keep_open*: another round follows, so the run must leave what it needs to
+        be continued (a Crew chat stays open).
+        """
         raise NotImplementedError
+
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The command line that sends *seed* as the next turn of the run.
+
+        *previous* is what the round before printed; *caps* are what is left of
+        the run's own. Raises ValueError when *previous* names nothing to continue.
+        """
+        raise ValueError(f"{self.name} cannot continue a run")
 
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         raise NotImplementedError
@@ -118,27 +154,67 @@ class CrewChatArm(Arm):
         with tempfile.TemporaryDirectory() as kiro_home:
             return _probe([found], ["whoami"], {**env, "KIRO_HOME": kiro_home})
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
         from kiro_crew.platform_compat import isolated_python_argv
 
         cmd = isolated_python_argv("-P", "-m", "kiro_crew", "chat", "--headless", "-m", seed)
         cmd += [*self.mode_flags, "--approval-mode", "trust", "--cwd", repo]
-        cmd += ["--timeout", f"{caps.timeout_s:g}", "--budget", f"{caps.credits:g}", "--json"]
+        cmd += self._caps_flags(caps, keep_open)
         if model:
             cmd += ["--model", model]
         return cmd
+
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The next turn on the chat the round before left open (``--continue-slot``).
+
+        The chat keeps the project, model and Trust the first round gave it.
+        """
+        from kiro_crew.platform_compat import isolated_python_argv
+
+        slot = str((_last_json_object(previous) or {}).get("slot") or "")
+        if not slot:
+            raise ValueError("the round before named no chat to continue")
+        cmd = isolated_python_argv("-P", "-m", "kiro_crew", "chat", "--headless", "-m", seed)
+        cmd += [*self.mode_flags, "--continue-slot", slot]
+        return cmd + self._caps_flags(caps, keep_open)
+
+    @staticmethod
+    def _caps_flags(caps: Caps, keep_open: bool) -> list[str]:
+        cmd = ["--timeout", f"{caps.timeout_s:g}", "--budget", f"{caps.credits:g}", "--json"]
+        return cmd + (["--keep-open"] if keep_open else [])
 
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         payload = _last_json_object(stdout)
         if payload is None:
             return ArmOutcome("error", note=f"no --json result (exit {returncode})")
         status = str(payload.get("status") or "error")
+        # An error before the agent ever answered (the chat was refused, the
+        # agent was missing) means the harness did not start: the run says
+        # nothing about the task. A CLI too old to report ``started`` stays scored.
+        not_started = status == "error" and payload.get("started") is False
         events = payload.get("ask_events")
         # A chat the CLI could not close never saved its last turn's usage, so the
         # credits it counted are a floor, not the run's spend: unknown, not a number.
         unclosed = payload.get("unclosed")
         outcome = ArmOutcome(
-            "void" if status in _CREW_VOID_STATUSES else status,
+            "void" if status in _CREW_VOID_STATUSES or not_started else status,
             asks=int(payload.get("asks") or 0),
             ask_events=list(events) if isinstance(events, list) else [],
             cost=None if unclosed else _number(payload.get("credits")),
@@ -164,6 +240,8 @@ class ClaudeCodeArm(Arm):
         "AWS_REGION",
     )
     cost_unit = "usd"
+    # `total_cost_usd` carries the session's earlier cost across `--resume`.
+    cumulative_cost = True
 
     def binary(self) -> str:
         """``claude`` by its real path: a PATH shim may not work under the run's HOME.
@@ -193,7 +271,15 @@ class ClaudeCodeArm(Arm):
             "AWS_BEARER_TOKEN_BEDROCK is set (an eval-only key, §4.3)"
         )
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
         cmd = [self.binary() or "claude", "-p", seed, "--output-format", "stream-json", "--verbose"]
         cmd += ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
         cmd += ["--allowedTools", ",".join(tools), "--strict-mcp-config"]
@@ -202,29 +288,58 @@ class ClaudeCodeArm(Arm):
             cmd += ["--model", model]
         return cmd
 
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The next turn of the session the round before ran (``--resume <session_id>``)."""
+        session = ""
+        for line in reversed(previous.splitlines()):
+            obj = _json_line(line)
+            if obj is not None and isinstance(obj.get("session_id"), str) and obj["session_id"]:
+                session = obj["session_id"]
+                break
+        if not session:
+            raise ValueError("the round before named no Claude Code session to resume")
+        return [*self.argv(seed, repo, caps, model, tools), "--resume", session]
+
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         events: list[dict[str, Any]] = []
         result: dict[str, Any] | None = None
+        models: set[str] = set()
         for line in stdout.splitlines():
             obj = _json_line(line)
             if obj is None:
                 continue
             if obj.get("type") == "result":
                 result = obj
+            elif obj.get("type") == "system":
+                models.add(str(obj.get("model") or ""))
             elif obj.get("type") == "assistant":
-                for block in (obj.get("message") or {}).get("content") or []:
+                message = obj.get("message") or {}
+                models.add(str(message.get("model") or ""))
+                for block in message.get("content") or []:
                     if (
                         isinstance(block, dict)
                         and block.get("type") == "tool_use"
                         and block.get("name") in _CLAUDE_ASK_TOOLS
                     ):
                         events.append({"kind": "question", "text": str(block.get("name"))})
+        # "<synthetic>" marks a message Claude Code wrote itself (an error notice).
+        served = sorted(models - {"", "<synthetic>"})
         if result is None:
             return ArmOutcome(
                 "error",
                 ask_events=events,
                 asks=len(events),
                 note=f"no result line (exit {returncode})",
+                models=served,
             )
         # In dontAsk mode a tool outside the allowed set is refused at once and the
         # agent carries on; no person is waited on, so a denial is not an ask.
@@ -248,6 +363,7 @@ class ClaudeCodeArm(Arm):
             cost_unit=self.cost_unit,
             note="" if status == "done" else subtype,
             denials=refused,
+            models=served,
         )
 
 

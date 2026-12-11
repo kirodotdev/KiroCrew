@@ -5,7 +5,7 @@
  * for, must never draw it, not even for one frame.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
@@ -111,6 +111,10 @@ function renderPane(slot: string, historyKnown: boolean | undefined, qc = new Qu
   return { ...view, qc, rerenderPane: (known: boolean | undefined) => view.rerender(pane(known)) }
 }
 
+/** React Query hands a landed page to the pane on a zero-delay timer, which an
+ *  async act() does not wait for, so the skeleton leaves on a later tick. */
+const skeletonGone = () => waitFor(() => expect(screen.queryByTestId(SKELETON)).toBeNull())
+
 const reply = { role: 'assistant', content: 'hello again', cls: '', ts: '2026-11-20T10:00:00Z' }
 
 describe('ChatPane first-load skeleton', () => {
@@ -120,7 +124,7 @@ describe('ChatPane first-load skeleton', () => {
     expect(screen.getByTestId(SKELETON)).toBeInTheDocument()
     expect(view.container.querySelector('[data-chat-pane]')).toHaveAttribute('aria-busy', 'true')
     await land([reply])
-    expect(screen.queryByTestId(SKELETON)).toBeNull()
+    await skeletonGone()
     expect(view.container.querySelector('[data-chat-pane]')).not.toHaveAttribute('aria-busy')
   })
 
@@ -129,7 +133,7 @@ describe('ChatPane first-load skeleton', () => {
     renderPane('member-loads-empty', true)
     expect(screen.getByTestId(SKELETON)).toBeInTheDocument()
     await land([])
-    expect(screen.queryByTestId(SKELETON)).toBeNull()
+    await skeletonGone()
   })
 
   it('never shows on a later visit whose page is already cached', async () => {
@@ -174,6 +178,6 @@ describe('ChatPane first-load skeleton', () => {
     view.rerenderPane(true)
     expect(screen.getByTestId(SKELETON)).toBeInTheDocument()
     await land([reply])
-    expect(screen.queryByTestId(SKELETON)).toBeNull()
+    await skeletonGone()
   })
 })

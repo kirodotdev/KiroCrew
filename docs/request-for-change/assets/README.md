@@ -12,3 +12,8 @@ being duplicated here.
   superseded by [rfc-retire-chat-autopilot.md](../rfc-retire-chat-autopilot.md),
   so the reproduction targets the removed Go All stage loop and applies only to
   the code baseline the appendix records.
+- [Windows harness mask probes](windows-harness-mask-probes.md): what was
+  measured on one Windows Server 2025 host before
+  [rfc-windows-harness-mask.md](../rfc-windows-harness-mask.md) was written: the
+  token a de-elevated child needs, the restricted-SID route and why it breaks
+  Schannel, and the Low-integrity route.

@@ -15,7 +15,7 @@ environment carries it (``test_browser_harness_env``).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 
 #: Harness's three telemetry switches (``telemetry.DISABLE_ENVS``). All three are
 #: set because the package reads any one of them.
@@ -100,6 +100,19 @@ def _with_loopback_bypass(value: str) -> str:
     return ",".join(entries)
 
 
+def add_loopback_bypass(env: MutableMapping[str, str]) -> None:
+    """Add the loopback names to both ``NO_PROXY`` spellings of *env*, in place.
+
+    One merged value for both spellings: a bypass present under one and not the
+    other would still leave one of the two libraries proxying the loopback hop.
+    Also what a KAS engine is started with where the gateway serves the MCP
+    registry loopback site, so the site's TCP peer is the engine and not a proxy.
+    """
+    bypass = _with_loopback_bypass(",".join(env.get(k, "") for k in NO_PROXY_KEYS))
+    for key in NO_PROXY_KEYS:
+        env[key] = bypass
+
+
 def daemon_env(base: Mapping[str, str], relay_url: str) -> dict[str, str]:
     """The environment the Harness daemon is started with.
 
@@ -113,10 +126,5 @@ def daemon_env(base: Mapping[str, str], relay_url: str) -> dict[str, str]:
     env = {k: v for k, v in base.items() if k not in REMOVED_ENV}
     env.update(FORCED_ENV)
     env[CDP_URL_ENV] = relay_url
-    # One merged value for both spellings: a bypass present under one and not the
-    # other would still leave one of the two libraries proxying the loopback hop.
-    merged = ",".join(env.get(k, "") for k in NO_PROXY_KEYS)
-    bypass = _with_loopback_bypass(merged)
-    for key in NO_PROXY_KEYS:
-        env[key] = bypass
+    add_loopback_bypass(env)
     return env

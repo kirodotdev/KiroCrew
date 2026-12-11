@@ -10,7 +10,7 @@ import json
 import threading
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
@@ -329,7 +329,13 @@ def test_a_grant_record_does_not_grow_with_rotations(store, clock, tmp_path):
     assert grant["refresh_n"] == 200
     # Only the counter's own digits grow: "1" became "200".
     assert _grant_bytes(path, tokens["grant_id"]) == after_one + 2
-    assert not any(isinstance(value, list) and value != grant["scopes"] for value in grant.values())
+    # The only lists are the ones the owner gave, which no rotation changes.
+    assert grant["entitlements"] == []
+    assert not any(
+        isinstance(value, list) and value != grant["scopes"]
+        for key, value in grant.items()
+        if key != "entitlements"
+    )
 
 
 def test_a_revoked_grant_keeps_only_what_refuses_it(store, clock, tmp_path):
@@ -513,7 +519,11 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
         "client_name": listed[1]["client_name"],
         "scopes": ["conversations:read"],
         "bots": {"mode": "selected", "ids": []},
+        "entitlements": [],
+        "memory": None,
+        "chat_titles": None,
         "status": "active",
+        "pause": None,
         "created_at": listed[0]["created_at"],
         "expires_at": listed[0]["created_at"] + la.REFRESH_MAX_SECS,
     }
@@ -521,8 +531,12 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
 
     store.revoke_grant(first["grant_id"], caller=SUBJECT)
     assert [g["grant_id"] for g in store.grants()] == [second["grant_id"]]
-    clock.now += la.REFRESH_MAX_SECS
-    assert store.grants() == []
+    # Unused for the idle time, its refresh has run out: it can mint no token again,
+    # so it is not listed, well before the grant's own end.
+    clock.now += la.REFRESH_IDLE_SECS - 1
+    assert [g["grant_id"] for g in store.grants()] == [second["grant_id"]]
+    clock.now += 1
+    assert store.grants() == [] and la.REFRESH_IDLE_SECS < la.REFRESH_MAX_SECS
 
 
 def test_a_restart_keeps_grants_and_pending_requests(store, clock, tmp_path):
@@ -554,6 +568,93 @@ def test_an_unreadable_record_grants_nothing(store, clock, tmp_path):
     assert store.verify(tokens["access_token"]) is None
     with pytest.raises(ValueError):
         store.authorize(ASK)
+
+
+def _reclaimed(store: la.LocalAuthorization, token: str, **claims: Any) -> str:
+    """*token* with *claims* changed, signed with *store*'s own key."""
+    head, body, _ = token.split(".")
+    merged = {**json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))), **claims}
+    body = base64.urlsafe_b64encode(json.dumps(merged).encode()).rstrip(b"=").decode()
+    return f"{head}.{body}.{store._sign(f'{head}.{body}')}"
+
+
+def test_refused_as_names_a_reason_only_for_a_token_this_gateway_signed(store, clock, tmp_path):
+    tokens = _tokens(store, clock)
+    token, grant_id = tokens["access_token"], tokens["grant_id"]
+    assert store.refused_as(token) == ("", "")  # it verifies: there is nothing to explain
+    assert store.revoke_grant(grant_id, caller=SUBJECT) is True
+    assert store.verify(token) is None
+    assert store.refused_as(token) == (la.REVOKED, grant_id)
+
+    other = la.LocalAuthorization(tmp_path / "other" / "state.json", b"z" * 32, clock)
+    head, body, signature = token.split(".")
+    not_ours = [
+        "",
+        "a.b.c",
+        "é.é.é",
+        f"{head}.{body}",
+        f"{head}.{body}.",
+        f"{head}.{body}.{signature[:-2]}{'AA' if signature[-2:] != 'AA' else 'BB'}",
+        _reclaimed(other, token),
+        _reclaimed(other, token, exp=int(clock.now) - 10),
+    ]
+    for candidate in not_ours:
+        assert store.verify(candidate) is None, candidate
+        assert store.refused_as(candidate) == ("", ""), candidate
+
+
+def test_refused_as_reads_the_record_only_after_the_signature_and_the_expiry(
+    store, clock, tmp_path, monkeypatch
+):
+    tokens = _tokens(store, clock)
+    token = tokens["access_token"]
+    assert store.revoke_grant(tokens["grant_id"], caller=SUBJECT) is True
+    reads: list[int] = []
+    real_load = store._load
+    monkeypatch.setattr(store, "_load", lambda: reads.append(1) or real_load())
+    other = la.LocalAuthorization(tmp_path / "other" / "state.json", b"z" * 32, clock)
+    assert store.refused_as(_reclaimed(other, token)) == ("", "")
+    assert store.refused_as(token[:-2] + ("AA" if token[-2:] != "AA" else "BB")) == ("", "")
+    assert store.refused_as(_reclaimed(store, token, exp="soon")) == ("", "")
+    assert reads == []
+    assert store.refused_as(token) == (la.REVOKED, tokens["grant_id"])
+    assert reads == [1]
+    clock.now += la.ACCESS_TTL_SECS
+    assert store.refused_as(token) == (la.EXPIRED, tokens["grant_id"])
+    assert reads == [1]  # past its expiry: the grant is not looked at
+
+
+def test_refused_as_says_expired_before_revoked_and_nothing_once_the_record_is_gone(
+    store, clock, tmp_path
+):
+    tokens = _tokens(store, clock)
+    token, grant_id = tokens["access_token"], tokens["grant_id"]
+    # In date, and its grant has no record: no reason.
+    assert store.refused_as(_reclaimed(store, token, grant_id="grt_0000000000000000")) == ("", "")
+    clock.now += la.ACCESS_TTL_SECS - 1
+    assert store.refused_as(token) == ("", "")
+    clock.now += 1
+    assert store.refused_as(token) == (la.EXPIRED, grant_id)
+    assert store.revoke_grant(grant_id, caller=SUBJECT) is True
+    assert store.refused_as(token) == (la.EXPIRED, grant_id)
+
+    # In date, and its grant's record is revoked: revoked until the record's own end.
+    record = json.loads((tmp_path / "local-grants" / "state.json").read_text(encoding="utf-8"))
+    late = _reclaimed(
+        store, token, exp=int(record["grants"][grant_id]["expires_at"]) + la.ACCESS_TTL_SECS
+    )
+    assert store.refused_as(late) == (la.REVOKED, grant_id)
+    clock.now = record["grants"][grant_id]["expires_at"]
+    assert store.refused_as(late) == ("", "")
+    assert store.verify(late) is None
+
+
+def test_refused_as_gives_no_reason_when_the_record_cannot_be_read(store, clock, tmp_path):
+    tokens = _tokens(store, clock)
+    assert store.revoke_grant(tokens["grant_id"], caller=SUBJECT) is True
+    (tmp_path / "local-grants" / "state.json").write_text("{not json", encoding="utf-8")
+    assert store.refused_as(tokens["access_token"]) == ("", "")
+    assert store.verify(tokens["access_token"]) is None
 
 
 @pytest.mark.parametrize(
@@ -894,7 +995,7 @@ async def test_an_app_goes_from_request_to_token_over_http(client, store, clock)
     metadata = await (await client.get("/.well-known/oauth-authorization-server")).json()
     assert metadata["code_challenge_methods_supported"] == ["S256"]
     assert metadata["token_endpoint"].endswith("/oauth/token")
-    assert metadata["scopes_supported"] == list(la.SCOPES)
+    assert metadata["scopes_supported"] == [*la.SCOPES, *la.ENTITLED_SCOPES]
 
     json_only = {"Accept": "application/json"}
     asked = await client.get("/oauth/authorize", params=ASK, headers=json_only)
@@ -1265,3 +1366,57 @@ def test_the_bot_count_bound_accepts_the_cap_and_refuses_one_more():
     la.validate_bots(bots)
     with pytest.raises(la.AuthError, match="bots is malformed"):
         la.validate_bots([*bots, str(la.MAX_REQUESTED_BOTS)])
+
+
+@pytest.fixture
+def sweep(monkeypatch) -> AsyncMock:
+    """What stops the running turns of a grant that ended (``crew_api_response_cancel``)."""
+    sweep = AsyncMock(return_value=0)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.crew_api_response_cancel.stop_turns_of_ended_grants", sweep
+    )
+    return sweep
+
+
+@pytest.mark.asyncio
+async def test_a_grant_the_app_gives_up_has_its_running_turns_stopped(client, store, clock, sweep):
+    tokens = _tokens(store, clock)
+
+    assert (await client.post("/oauth/revoke", data={"token": "lr_unknown"})).status == 200
+    sweep.assert_not_awaited()
+    assert (
+        await client.post("/oauth/revoke", data={"token": tokens["refresh_token"]})
+    ).status == 200
+    sweep.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_token_call_that_is_refused_has_the_turns_of_an_ended_grant_stopped(
+    client, store, clock, sweep
+):
+    """A refresh token that was rotated out and came back revokes its grant."""
+    tokens = _tokens(store, clock)
+    form = {"grant_type": "refresh_token", "client_id": "notely-desktop"}
+    fresh = await client.post(
+        "/oauth/token", data={**form, "refresh_token": tokens["refresh_token"]}
+    )
+    assert fresh.status == 200
+    sweep.assert_not_awaited()
+
+    replayed = await client.post(
+        "/oauth/token", data={**form, "refresh_token": tokens["refresh_token"]}
+    )
+
+    assert replayed.status == 400
+    assert store.verify(tokens["access_token"]) is None
+    sweep.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_that_raises_does_not_change_the_revokes_answer(client, store, clock, sweep):
+    sweep.side_effect = RuntimeError("the stop failed")
+    tokens = _tokens(store, clock)
+
+    assert (
+        await client.post("/oauth/revoke", data={"token": tokens["refresh_token"]})
+    ).status == 200

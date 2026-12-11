@@ -185,14 +185,38 @@ describe('MarkdownPanel: a partial buffer is never saved', () => {
     expect(editButton()).toBeNull()
   })
 
-  it('still lets an editor whose read turned partial go back to its viewer', () => {
+  it('says the preview is of a cut file while a rich viewer shows it', () => {
+    renderPanel({ filePath: '/home/user/deck.html', content: '<html><head><style>', partial: 'truncated' })
+    expect(screen.getByTestId('rich-viewer')).toBeInTheDocument()
+    const notice = screen.getByTestId('markdown-panel-partial-notice').textContent
+    expect(notice).toBe(i18nT('components.markdownPanel.partial_copy_preview', { reason: i18nT('components.markdownPanel.partial_reason_truncated') }))
+    expect(notice).toMatch(/cut short at the gateway's size limit/)
+  })
+
+  it('shows no partial notice over a capped svg its image viewer fetches whole', () => {
+    renderPanel({ filePath: '/home/user/chart.svg', content: '<svg><g>', partial: 'truncated' })
+    expect(screen.queryByTestId('markdown-panel-partial-notice')).toBeNull()
+  })
+
+  it('shows no partial notice over a whole rich file', () => {
+    renderPanel({ filePath: '/home/user/deck.html', content: '<p>whole</p>' })
+    expect(screen.getByTestId('rich-viewer')).toBeInTheDocument()
+    expect(screen.queryByTestId('markdown-panel-partial-notice')).toBeNull()
+  })
+
+  // A cut json prefix does not parse, so it goes back to its source view instead.
+  it.each([
+    ['redacted', 'rich-viewer'],
+    ['truncated', 'pierre-code'],
+  ] as const)('still lets an editor whose read turned partial (%s) leave the editor', (partial, shown) => {
     const { rerenderPanel } = renderPanel({ filePath: '/home/user/sources.json', content: '{}' })
     fireEvent.click(editButton()!)
     fireEvent.change(screen.getByTestId('code-editor'), { target: { value: '{"b":1}' } })
-    rerenderPanel({ filePath: '/home/user/sources.json', content: '{}', partial: 'truncated' })
+    rerenderPanel({ filePath: '/home/user/sources.json', content: '{}', partial })
     expect(saveButton()).toBeDisabled()
     fireEvent.click(previewButton()!)
-    expect(screen.getByTestId('rich-viewer')).toBeInTheDocument()
+    expect(screen.queryByTestId('code-editor')).toBeNull()
+    expect(screen.getByTestId(shown)).toBeInTheDocument()
     expect(editButton()).toBeNull()
   })
 })

@@ -2,7 +2,8 @@
 provenance, consume veto, allowances and clocks), the Stop signal it reads live, the session's
 Stop count, the directive provenance a channel steer can narrow and the start priority of its
 cold start (``_turn_start_priority``); and the hand-back of what the turn held on its slot
-when it ends (``_turn_release_handles``: the live handles and the batch latch;
+when it ends (``_turn_release_handles``: the live handles, the batch latch and the state
+of a retry cycle that ends with the turn;
 ``_turn_flush_file_changes``: the file changes)."""
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
+from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
+from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
@@ -40,6 +43,7 @@ if TYPE_CHECKING:
         _retain_terminal_native,
     )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
+    from kiro_crew.dashboard.chat_turn.queue_drain import _RECOVERY_TURN_META_KEY
     from kiro_crew.dashboard.chat_turn.recovery import (
         _rearm_turn_episode,
         _refresh_genuine_turn_allowances,
@@ -74,6 +78,20 @@ def _directive_producer_is_channel(turn) -> bool:
     _directive_channel_origin = turn._directive_channel_origin
     slot = turn.slot
     return _directive_channel_origin or getattr(slot, "_turn_channel_narrowed", False) is True
+
+
+def _directive_reply_optional(turn) -> bool:
+    """Nobody is owed this turn's reply, so ``nothing_to_do`` may end it.
+
+    A turn that mirrors only its reply was opened by a Heartbeat wake or by a Slack
+    thread reply that names the bot nowhere (``route_linked_thread``). A message a
+    person steered into it since is one they may be waiting on, so it owes a reply:
+    a channel message from its admission, a dashboard one once the session took it in.
+    """
+    steered = (
+        getattr(turn.slot, "_turn_channel_narrowed", False) is True or turn._person_steered_turn
+    )
+    return bool(turn._mirror_reply_only) and not steered
 
 
 def _stop_pressed(turn) -> bool:
@@ -129,6 +147,41 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     state = turn.state
     turn_exit = turn.turn_exit
     turn_exit.depth = _prompt_depth
+    turn_exit.monitor_wake = turn.monitor_completion is not None
+    # Who caused this turn, for the session ledger. Bound COMPLETELY here, before
+    # anything that can fail: ``_queue_recovery`` stamps this value, and the
+    # handlers that call it also serve failures raised during pre-turn setup --
+    # an ACP cold start that dies, for one. A value refined later would have those
+    # recoveries record whatever it held at the time, so an autonudge whose
+    # backend died would be retried as a user turn.
+    #
+    # Structural sources only. ``_directive_self_wake`` is set by
+    # ``_fire_dashboard_nudge`` alone, and ``_turn_actor`` comes from a consumed
+    # queue entry's enqueue-time kind or from an injector that dispatched this turn
+    # itself; a dispatch that named an actor outranks the self-wake flag, since the
+    # flag says how the turn was woken and the argument says who it belongs to. A
+    # turn no dispatch claimed is a user turn -- never a guess read off the
+    # message, which the user writes.
+    _crew_log_actor = _turn_actor or ("autonudge" if _directive_self_wake else "user")
+    turn._crew_log_actor = _crew_log_actor
+    # Sound provenance is deliberately narrower than authority. Every turn must
+    # be positively known automation, either by its structural actor or the
+    # queue/peer/hidden-turn sound mark. A queue's explicit False beats its
+    # first-entry actor. Applied here, before the turn's first exit, so a turn
+    # that ends early (a local command, a refusal at admission or at the
+    # dispatch gates) counts too. One unknown or person turn makes the whole run
+    # chime, at any prompt depth or retry, and later automation cannot undo it.
+    # Read guarded, like the other optional slot state here: a slot built without
+    # the ladder defaults starts the run at the True ``init_ladder_fields`` sets.
+    _turn_is_automation = (
+        turn._sound_automation
+        if turn._sound_automation is not None
+        else _crew_log_actor in TURN_SOUND_AUTOMATION_ACTORS
+    )
+    turn._turn_is_automation = _turn_is_automation
+    slot._run_automation_started = (
+        getattr(slot, "_run_automation_started", True) and _turn_is_automation
+    )
     from kiro_crew.dashboard import responsive_chat, steer_retract
 
     if _prompt_depth == 0:
@@ -192,6 +245,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     turn.slot_ctx_omitted = slot_ctx_omitted
     slot_ctx_receipts: dict[str, dict[str, Any]] = {}
     turn.slot_ctx_receipts = slot_ctx_receipts
+    turn.slot_ctx_uses = {}
     # The per-turn billing stats observed BEFORE this turn's cancellable work, so
     # the abnormal seam can tell a turn that installed fresh stats from one that
     # died before doing so and still carries the PREVIOUS turn's object. Snapshot
@@ -265,8 +319,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_channel_narrowed = False
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
-        # A retry or continuation the runner queued, and a script cron's
-        # `ctx.send_to_session`, carry user origin but are not a new message.
+        # A retry or continuation the runner queued carries user origin but is
+        # not a new message; a cron's turn is never counted, whatever it carries.
         if slot._turn_user_sent and not _synthetic_recovery_turn and _turn_actor != "cron":
             Stats().inc_message_admitted()
         # The owner mark comes from THIS turn's own call (`_directive_owner_origin`,
@@ -310,6 +364,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         ):
             _current_replay_message = None
             turn._current_replay_message = _current_replay_message
+    if _prompt_depth == 0:
+        # Who started this turn, for the approvals, questions and lesson writes
+        # it raises (``decisions.running_turn_initiator``).
+        slot._turn_row = _current_replay_message
 
     session_key = effective_session_key(slot)
     turn.session_key = session_key
@@ -319,22 +377,6 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     _session_stop_gen_at_entry = _session_stop_generation(turn)
     turn._session_stop_gen_at_entry = _session_stop_gen_at_entry
 
-    # Who caused this turn, for the session ledger. Bound COMPLETELY here, before
-    # anything that can fail: ``_queue_recovery`` stamps this value, and the
-    # handlers that call it also serve failures raised during pre-turn setup --
-    # an ACP cold start that dies, for one. A value refined later would have those
-    # recoveries record whatever it held at the time, so an autonudge whose
-    # backend died would be retried as a user turn.
-    #
-    # Structural sources only. ``_directive_self_wake`` is set by
-    # ``_fire_dashboard_nudge`` alone, and ``_turn_actor`` comes from a consumed
-    # queue entry's enqueue-time kind or from an injector that dispatched this turn
-    # itself; a dispatch that named an actor outranks the self-wake flag, since the
-    # flag says how the turn was woken and the argument says who it belongs to. A
-    # turn no dispatch claimed is a user turn -- never a guess read off the
-    # message, which the user writes.
-    _crew_log_actor = _turn_actor or ("autonudge" if _directive_self_wake else "user")
-    turn._crew_log_actor = _crew_log_actor
     # Who started this turn, for a backend session the turn opens: the session
     # start reads it (metrics.sessions.record_session_started). Same mapping the
     # turn's own completion sample uses, so the two cannot disagree.
@@ -485,10 +527,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # construct was open (see open_construct_at_end). While `assistant_text`
     # still starts with it, the pending segment holds text a cut was held back
     # over, even if the construct has closed since, so a compaction reset must
-    # finalize it rather than clear it. Any reset of the accumulator breaks the
-    # prefix, which retires the marker without each reset site clearing it.
-    _deferred_cut_text = ""
-    turn._deferred_cut_text = _deferred_cut_text
+    # finalize it rather than clear it. The tool-call and approval cut that
+    # saves the pending segment (_cut_segment) clears it: left set, it would
+    # make a compaction reset the text streamed after that cut, which does not
+    # start with it.
+    turn._deferred_cut_text = ""
     # Initialized HERE (not with the other turn-state flags below) because
     # _steer_segment_cut writes it from the steer handler's task, and the turn
     # object must hold it before the cut is published on the slot. Nothing touches it
@@ -531,6 +574,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # (thinking is broadcast-only / ephemeral, but still real-time on the WS).
     _thinkred = StreamRedactor()
     turn._thinkred = _thinkred
+    clear_live_thinking(slot)
 
     # Partial-output guard for transient-5xx retry: flipped True once ANY
     # assistant token streams or a tool call fires this turn. A transient
@@ -737,6 +781,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # call time.
     _seen_tool_identity: dict[str, tuple[str, str]] = {}
     turn._seen_tool_identity = _seen_tool_identity
+    turn._grant_approved_calls = set()
     # Identified call key -> digests of the (title, kind) the SEL last recorded
     # for it, so a tool_call_update that changes neither writes no `refined` row.
     # Keyed like `_failed_write_calls`, so the first-source map bounds the count,
@@ -764,6 +809,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # signal is the applier's structured ``DirectiveOutcome.ends_turn``, never a
     # match on the outcome prose.
     turn._terminal_directive_applied = False
+    # A terminal directive the applier REFUSED this turn (a quiet end a person's
+    # turn may not take). The empty-response continuation then names the
+    # refusal, so the model replies in text instead of repeating the call.
+    turn._terminal_directive_refused = False
     turn._terminal_directive_kind = ""
     # The applied quiet end's outcome line (``Nothing new to report.`` plus the
     # model's note). A linked Slack thread has no tool card to read it from, so
@@ -966,6 +1015,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Same un-landed semantics as _recovering_promise.
     _recovering_infra = False
     turn._recovering_infra = _recovering_infra
+    # Set by _queue_recovery: this turn queued its own retry or continuation, whose
+    # reply still belongs to the item a held section marker closes.
+    turn._queued_own_recovery = False
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn
     # un-landed and so suppresses turn settlement, budget resets and
@@ -988,7 +1040,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     _needs_reinjection = False
     turn._needs_reinjection = _needs_reinjection
     # Set ONLY where the turn is recorded as successful. _turn_settle_debts restores
-    # the re-injection flag when this is still False, which covers every
+    # the re-injection flag when this is still False (and when the copy did not
+    # land on a landed turn, _copy_landed), which covers every
     # non-landing exit — the early `return`s (stale-recover, tool-stall, error
     # re-queue), every `except` arm, and a hard CancelledError — not just the
     # graceful-cancel and empty-re-queue paths that reach the success check.
@@ -1049,6 +1102,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # FALLBACK continuation carries when that could not be delivered.
     _refusal_reasons: list[tuple[str, str]] = []
     turn._refusal_reasons = _refusal_reasons
+    turn._refusal_causes = {}
+    turn._unowed_refusals = []
     # In-band policy notices steered into THIS turn (see _steer_policy_notice).
     # The list holds only those still unconfirmed: the `steering_consumed` echo
     # settles entries out of it and counts them here instead, so the total ever
@@ -1062,7 +1117,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
 
 
 async def _turn_release_handles(turn: _ChatTurn) -> None:
-    """Hand back the turn's hold on its slot: the live handles and the batch latch."""
+    """Hand back the turn's hold on its slot: the live handles, the batch latch and
+    the state of a retry cycle that ends with the turn."""
     _native_card_output = turn._native_card_output
     _native_tracker = turn._native_tracker
     slot = turn.slot
@@ -1105,6 +1161,27 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         slot._native_subagent_output = {}
     slot._batch_rejected = False
     slot._batch_rejected_cause = ""
+    # A top-level turn ends its retry cycle unless a retry still waits to continue it
+    # (an entry ``_queue_recovery`` queued with a kind, on the queue or among the
+    # reports a Stop holds; a kindless one is a person's message put back), or it is a
+    # turn that did not land and queued nothing (a tool call written as text, a
+    # promise-only notice), whose counters the landed reset keeps too. A cancel reaches
+    # none of the exits that reset the cycle's state, so it is reset here.
+    if (
+        turn._prompt_depth == 0
+        and not (turn._noticed_leak or turn._recovering_promise)
+        and not any(
+            item.get("kind")
+            and isinstance(item.get("meta"), dict)
+            and _RECOVERY_TURN_META_KEY in item["meta"]
+            for item in (*slot._queue, *slot._held_reports)
+        )
+    ):
+        slot._transient_5xx_retries = 0
+        slot._infra_retries = 0
+        slot._turn_retries = {}
+        slot._fallback_candidate_idx = 0
+        slot._fallback_walked = []
     # Stash the hang-attribution snapshot BEFORE dropping the client ref:
     # if this turn was cut by the dashboard ceiling (_bounded_turn), the
     # done-callback (finish_turn_task) runs AFTER _run_chat's finally, when

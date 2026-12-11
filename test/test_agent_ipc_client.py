@@ -93,6 +93,7 @@ def test_an_enforced_harness_gets_a_pickup_on_kirocrew_core_only(bound, backend)
         ("kirocrew-cron", "mcp-cron"),
         ("kirocrew-dashboard", "mcp-dashboard"),
         ("kirocrew-panel", "mcp-panel"),
+        ("kirocrew-work", "mcp-work"),
     ],
 )
 def test_an_enforced_harness_gets_a_pickup_on_every_other_crew_server_it_starts(
@@ -107,16 +108,36 @@ def test_an_enforced_harness_gets_a_pickup_on_every_other_crew_server_it_starts(
 
 
 def test_every_crew_server_an_enforced_array_starts_is_a_pickup_server():
-    """The control plane every session mounts, and the two a member session appends.
+    """The control plane every session mounts, the two a member session appends, and the
+    work ledger codex starts from its managed launch.
 
     A server left out answers ``internal_secret_missing`` to every call under the mask,
     while the servers beside it in the same session work.
     """
+    from kiro_crew import mcp_work
     from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
     from kiro_crew.members import MEMBER_DISPATCH_SERVER, MEMBER_PANEL_SERVER
 
-    started = {*CONTROL_PLANE_SERVERS, MEMBER_DISPATCH_SERVER, MEMBER_PANEL_SERVER}
+    started = {
+        *CONTROL_PLANE_SERVERS,
+        MEMBER_DISPATCH_SERVER,
+        MEMBER_PANEL_SERVER,
+        mcp_work.SERVER_NAME,
+    }
     assert ipc_pickup.PICKUP_SERVERS == started
+
+
+def test_a_session_bound_work_ledger_stub_gets_no_pickup(bound):
+    """The single-binary harnesses mount the work ledger as this stub, which never takes one."""
+    stub = {
+        "name": "kirocrew-work",
+        "command": sys.executable,
+        "args": ["-m", STUB_MODULE, "--server", "kirocrew-work"],
+        "env": [{"name": "KIROCREW_STUB_SESSION_TOKEN", "value": "tok"}],
+    }
+    (out,) = _issue([stub], backend="opencode")
+    assert PICKUP_ENV not in _env(out) and GATEWAY_PID_ENV not in _env(out)
+    assert not bound._pickups
 
 
 def test_a_broker_stub_for_the_dashboard_gets_no_pickup(bound):

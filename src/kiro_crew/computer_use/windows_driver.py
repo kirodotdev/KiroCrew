@@ -14,29 +14,41 @@ and no way to give it a keystroke without taking the operator's focus. That sing
 fact produces every asymmetry below:
 
 * **Element-addressed actions are the SAFE form, and the only one ``auto``
-  resolves to.** A UIA pattern method needs neither the pointer nor focus — the
-  provider performs the action inside the target application — so a press, toggle,
-  select, expand or ``SetValue`` has no effect outside the control it names.
+  resolves to.** A UIA pattern method needs neither the pointer nor focus: the
+  provider performs the action inside the target application, so a press, toggle,
+  select, expand or ``SetValue`` moves no pointer, sends no keystroke and writes no
+  focus. The app can still act on its own: an ``Invoke`` on a background Edge window
+  brought it to the front with keyboard focus. No foreground is read after the call,
+  so the result reports only a focus take this driver makes.
+  A control whose live ``IsEnabled`` is False is refused before the call, with
+  nothing sent, and a provider that answers the call with "disabled" gets a text that
+  says the call was sent (:mod:`disabled_windows`).
   :meth:`~WindowsBackend._press_element` walks a ladder by SPECIFICITY: ``Invoke``,
   then ``Toggle`` / ``Select``, then ``LegacyIAccessiblePattern.DoDefaultAction``
   last, because that one performs whatever the provider nominated. A rung is tried
   only when the previous pattern is ABSENT, never when it was present and FAILED —
   falling onward from a failure would perform a different gesture than the one
-  requested.
-* **The pointer path is opt-in by name.** ``click_method: "auto"`` with
-  coordinates is REFUSED rather than served, because the only coordinate route here
-  moves the real cursor and ``auto`` must never resolve onto a pointer-moving
-  method. ``app_post`` and ``sky_click`` are refused BY NAME for the same reason:
-  they are macOS routes, the only Windows approximation is the global pointer, and
-  substituting it would hand the model the operator's cursor for a call that never
-  asked for it.
+  requested. A right or middle click by element is not a rung, and is refused.
+* **The pointer path is opt-in by name.** The only coordinate route here moves the
+  real cursor, and ``auto`` must never resolve onto a pointer-moving method. So a
+  left single or double ``auto`` click at a point is resolved by the dispatcher to
+  the indexed control UI Automation's own hit test finds on top there
+  (``point_click``, with :mod:`point_hit_windows` and this driver's
+  :data:`~point_click_windows.POINT_CLICK_ROLES`) and pressed by element, after
+  ``hwnd_owns_point`` confirms the point is still this window's and the hit test,
+  run again, still names that control; any other ``auto`` click with coordinates is
+  REFUSED. ``app_post`` and ``sky_click`` are refused BY
+  NAME for the same reason: they are macOS routes, the only Windows approximation is
+  the global pointer, and substituting it would hand the model the operator's cursor
+  for a call that never asked for it.
 * **Every pointer gesture is confined to the authorized window, and the check
   compares HANDLES.** A global mouse event lands on whatever owns the pixel, so
   naming an allowed app while passing coordinates over a denied one would pass
   ``policy.check_app`` on app A and click app B. A pid cannot serve as the key:
   ``ApplicationFrameHost.exe`` was measured fronting two unrelated applications at
   once. A drag confines BOTH endpoints, since the release is where a drop lands.
-* **The keyboard verbs take focus and SAY SO.** A model told only "typed 12
+* **The keyboard verbs take focus and REPORT it** (``DriverResult.took_focus``), and
+  the service adds the one sentence that says so. A model told only "typed 12
   characters" would not know the operator's caret moved; the operator is the one who
   finds out. And a focus failure REFUSES rather than typing anyway — the policy
   check cleared the element the model ADDRESSED, so keystrokes delivered to a focus
@@ -71,18 +83,28 @@ confinement is in :mod:`apps_windows`, and the blank-frame gate is in
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any, Callable
 
 from kiro_crew.computer_use import (
     apps_windows,
     capture_windows,
     cursor_motion,
+    disabled_windows,
     keymap,
     launch_windows,
+    point_click_windows,
+    point_hit_windows,
+    scroll_windows,
     snapshot_windows,
+    windows_desktop,
     windows_ffi,
+    windows_program_identity,
 )
-from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
+from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.backend import run_guarded as _guarded
+from kiro_crew.computer_use.backend import run_launch
+from kiro_crew.computer_use.point_click import PointHit, holds
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -96,10 +118,12 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_DEPTH_LIMIT,
     MAX_TREE_NODES_LIMIT,
     MOUSE_BUTTON_LEFT,
+    MOUSE_BUTTON_RIGHT,
     PERMISSION_GRANTED,
     PERMISSION_UNSUPPORTED,
     PLATFORM_WINDOWS,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
+    REFUSAL_UNSUPPORTED,
     WINDOWS_ACTION_COLLAPSE,
     WINDOWS_ACTION_EXPAND,
     WINDOWS_ACTION_PRESS,
@@ -109,7 +133,6 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
-    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
@@ -139,12 +162,15 @@ _REFUSE_SKY_CLICK = (
     "click_method 'sky_click' is macOS-only (a private window-server path with no "
     "Windows equivalent). Use an element_index, or name click_method 'global'"
 )
+#: What still reaches the driver as ``auto`` with coordinates: a non-left button or
+#: a click count above 2, which ``point_click`` leaves alone because no pattern call
+#: reproduces either. The only route for those is the real cursor.
 _REFUSE_AUTO_POINT = (
-    "click_method 'auto' with coordinates cannot be served on Windows: the only "
-    "coordinate route here moves the operator's real cursor, and 'auto' never "
-    "resolves onto a pointer-moving method. Pass an element_index instead (no "
-    "pointer is moved), or name click_method 'global' explicitly to accept the "
-    "cursor move"
+    "click_method 'auto' with coordinates presses the control under the point only "
+    "for a left single or double click on Windows. Any other button or click count "
+    "needs the coordinate route, which moves the operator's real cursor, and 'auto' "
+    "never resolves onto a pointer-moving method. Name click_method 'global' "
+    "explicitly to accept the cursor move"
 )
 #: A drag whose method is not ``global``. Windows has only the real-cursor route, and
 #: ``DragRequest.method`` defaults to the macOS ``app_post`` — for which
@@ -156,44 +182,88 @@ _REFUSE_DRAG_METHOD = (
     "explicitly: pass click_method 'global'. The default '{method}' is the macOS "
     "app-scoped route, which has no Windows equivalent"
 )
-#: A non-LEFT button on the element path. UIA has no pattern that opens a context
-#: menu — there is no ``AXShowMenu`` equivalent and no ShowMenu pattern at all — so
-#: the only route is the real cursor, which the caller must name.
+#: A non-LEFT button on the element path: the pattern ladder can only activate, so the
+#: only route is the real cursor, which the caller must name.
+#: ``IUIAutomationElement3::ShowContextMenu`` (Windows 8.1 and later) opens an
+#: element's context menu and leaves the pointer alone, but it is not used: on each
+#: framework a Windows host saw it open a menu on (Win32, DirectUI, Chrome), a key-up
+#: no code here sends reached the window in front, and WinForms and WPF opened none.
 _REFUSE_ELEMENT_BUTTON = (
-    "a {button}-button click cannot be delivered to element {index} in {app}: UIA "
-    "exposes no pattern that opens a context menu, so there is no route that leaves "
-    "the operator's pointer alone. Name click_method 'global' with coordinates to "
-    "accept the cursor move, or address the command you want directly if the menu it "
-    "would open is itself in computer_get_state"
+    "a {button}-button click (click_count {count}) cannot be delivered to element "
+    "{index} in {app} without the operator's pointer: by element, Windows serves only "
+    "a left click. Name click_method 'global' with coordinates to accept the cursor "
+    "move{menu}"
+)
+#: Ends the refusal for a single right click only, the one click whose purpose is to
+#: open a context menu. A middle click or a repeated right click is not a request for
+#: a menu, so its text names no menu command.
+_ELEMENT_BUTTON_MENU = (
+    ", or address the command you want directly if computer_get_state already lists it"
 )
 _ERR_NO_PATTERN = (
     "element {index} in {app} advertises no action this platform can perform "
     "(tried invoke, toggle, select and the legacy default action). Try a parent or "
     "child element from computer_get_state"
 )
+#: A single-pattern ``perform_action`` whose pattern is absent: no other rung was
+#: tried, so naming the press ladder would send the model after a press it did not ask
+#: for. Its ``{index}`` and ``{app}`` are left for ``_element_action`` to fill.
+_ERR_NO_ACTION_PATTERN = (
+    "element {{index}} in {{app}} does not offer {action}: it has no {pattern} pattern, "
+    "so nothing was sent. Use an action computer_get_state lists in brackets for it, or "
+    "try a parent or child element"
+)
+#: The UI Automation pattern each single-pattern action calls.
+_ACTION_PATTERN = {
+    WINDOWS_ACTION_TOGGLE: "Toggle",
+    WINDOWS_ACTION_SELECT: "SelectionItem",
+    WINDOWS_ACTION_EXPAND: "ExpandCollapse",
+    WINDOWS_ACTION_COLLAPSE: "ExpandCollapse",
+}
 _ERR_ACTION_FAILED = "{verb} on element {index} in {app} failed (0x{hr:08X})"
+#: What a disabled refusal before the press ladder names: no rung was chosen yet.
+_ACTION_PRESS = "a press"
 #: Names an ELEMENT as the next move rather than a re-read. "Re-read the bounds"
 #: could not terminate: the check compares the window that OWNS the pixel, so a point
 #: inside the rect but under another window (or belonging to an off-screen window)
 #: refuses while ``computer_get_state`` keeps returning the same bounds — the model
 #: retries the identical call forever. An element-addressed action needs no
-#: coordinate at all, so it is the move that can actually succeed.
+#: coordinate at all, so it is the move that can actually succeed. Shared by the
+#: ``global`` click and drag and a point resolved to a control, so it names the
+#: gesture, not a cursor.
 _ERR_POINT_NOT_OWNED = (
-    "the point ({x}, {y}) is not owned by {app}'s own window — another window is on "
-    "top of it, or the window is not on screen — so a real-cursor click there would "
-    "land on a different application. Address the control by element_index from "
+    "the point ({x}, {y}) is not owned by {app}'s own window (another window is on "
+    "top of it, or the window is not on screen), so a click or drag there would land "
+    "on a different application. Address the control by element_index from "
     "computer_get_state instead (no pointer is moved), or bring the window to the "
     "front first; the same coordinates will keep being refused while another window "
     "owns them"
+)
+#: A point inside the window refused as not the window's while Windows takes no input
+#: for this session: locked, disconnected or behind a secure prompt, such a point can
+#: read as not the window's, where bringing the window to the front cannot help. One
+#: was measured doing so, and another read as the window's, and its press returned
+#: success, locked, disconnected and behind the prompt. A point off both the window's
+#: frame and the screen got the ownership text in each state measured, locked
+#: included, so only a point the window could own gets this one. An element click was
+#: measured still pressing a control there.
+_REFUSE_POINT_NO_INPUT = (
+    "nothing was sent to the point ({x}, {y}) in {app}: {reason}. Until then, a control "
+    "addressed by element_index can still be pressed, because that sends no pointer "
+    "input"
 )
 _ERR_NO_VALUE_PATTERN = (
     "element {index} in {app} has no settable value. Use computer_type_text to "
     "send keystrokes to it instead"
 )
 _ERR_READ_ONLY = "element {index} in {app} is read-only"
+#: Neither the addressed element nor any container on its path scrolls on that axis,
+#: so there is nothing to retry: the next move is another element or the keyboard.
 _ERR_NO_SCROLL = (
-    "element {index} in {app} does not scroll on that axis. Scroll a parent "
-    "container, or check the element list for one with a scrollbar"
+    "neither element {index} in {app} nor any container around it can scroll "
+    "{direction}: none of them scrolls on that axis, so nothing was sent. Address an "
+    "element inside the part of the window that scrolls, or use computer_press_key "
+    "with pagedown or pageup, which takes keyboard focus"
 )
 #: Focus was REQUESTED successfully but the element does not hold it. Distinct from
 #: the request failing: the provider accepted and redirected, so retrying the same
@@ -223,14 +293,31 @@ _SCROLL_AXES: "dict[str, tuple[int, int]]" = {
     "left": (windows_ffi.ScrollAmount_LargeDecrement, windows_ffi.ScrollAmount_NoAmount),
     "right": (windows_ffi.ScrollAmount_LargeIncrement, windows_ffi.ScrollAmount_NoAmount),
 }
+#: Some of the text's records went out, so the field may hold a partial value. That
+#: includes a count of 0 whole characters: the first key-down alone may still type its
+#: character. A batch none of whose records went out is ``windows_ffi.send_text``'s own
+#: refusal, decided on the record count.
 _ERR_TEXT_SHORT = (
     "only {sent} of {total} characters were accepted by the system input queue; the "
     "field may hold a partial value"
 )
-
-#: The focus warning every keyboard verb carries. The operator's caret really did
-#: move, and a model told only "typed 5 characters" would not know that.
-_FOCUS_NOTE = " (keyboard focus moved to it — Windows has no per-process key route)"
+#: The element routes of ``type_text`` and ``press_key``, refused before their focus
+#: write while Windows takes no input for this session. Measured locked, disconnected
+#: and behind a secure prompt without this check: ``SetFocus`` was accepted or failed,
+#: and after about 2 s the call was refused as the element not taking keyboard focus,
+#: which names the wrong cause. ``{instead}`` is the verb's own alternative, or empty.
+_REFUSE_NO_INPUT_DESKTOP = (
+    "no keystrokes were sent and keyboard focus was not moved: {reason}{instead}"
+)
+#: ``type_text``'s alternative: ``computer_set_value`` was measured still writing a field
+#: while the session was locked.
+_SET_VALUE_STILL_WRITES = (
+    ". Until then, computer_set_value can still write the field, because it sends no " "keystrokes"
+)
+#: A focus refusal past the check, once Windows has stopped taking input for this
+#: session: the session is the cause, not the element. Whether focus moved is the
+#: refusal's ``took_focus``, which the service reports.
+_REFUSE_INPUT_DESKTOP_LOST = "no keystrokes were sent: {reason}"
 
 #: Named actions ``computer_perform_action`` accepts, mapped to the pattern each uses.
 #: Defined in :mod:`types` because ``snapshot_windows`` publishes the same names in
@@ -244,34 +331,93 @@ ACTION_COLLAPSE = WINDOWS_ACTION_COLLAPSE
 SUPPORTED_ACTIONS: tuple[str, ...] = WINDOWS_SUPPORTED_ACTIONS
 
 
-def _guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
-    """Run *run*, converting every failure into ``DriverResult(ok=False, ...)``.
+def _no_pattern(action: str) -> str:
+    """The *absent* template for the single-pattern *action*, still keyed on index and app."""
+    return _ERR_NO_ACTION_PATTERN.format(action=action, pattern=_ACTION_PATTERN[action])
 
-    The ABC's contract is that no exception crosses the seam: the gateway
-    dispatches driver calls on a pooled worker thread, and an exception escaping
-    into it takes the tool call down rather than returning a result the model can
-    reason about.
 
-    A ``ComputerUseError`` message is written for a model, so it passes through
-    verbatim (WITHOUT the ``Error: `` prefix — the dispatch layer adds that exactly
-    once). Anything else is logged with a traceback and reported generically: an
-    unexpected exception's ``str`` can carry internal paths.
+def _element_button_refusal(app: AppRef, rec: ElementRec, req: ClickRequest) -> str:
+    """The refusal for a non-left click by element, naming the menu command only for a
+    single right click."""
+    menu = req.button == MOUSE_BUTTON_RIGHT and req.count == 1
+    return _REFUSE_ELEMENT_BUTTON.format(
+        button=req.button,
+        count=req.count,
+        index=rec.index,
+        app=app.bundle_id or app.name,
+        menu=_ELEMENT_BUTTON_MENU if menu else "",
+    )
 
-    A ctypes access violation is of course NOT catchable here. That is what
-    :mod:`windows_ffi`'s single vtable table and its ``argtypes`` discipline exist
-    to prevent; this function handles the failures that are representable.
+
+def _point_refusal(app: AppRef, x: float, y: float) -> str:
+    """The refusal for a point ``hwnd_owns_point`` refused: the session's cause, or the window's.
+
+    Asked only once the point was refused, so no point the window owns waits on it. The
+    session is named only while Windows takes no input for this session
+    (``windows_desktop.input_desktop_reachable`` reads False) AND the point is one the
+    window could own (:func:`_could_own`): another window on top is not what stands in
+    the way then, and bringing the window to the front cannot help. A point off the
+    window's frame or off the screen keeps the ownership text: points off both were
+    refused as not owned in each session state measured, so the session text would have
+    promised a recovery that never came. A point inside the frame but off the screen was
+    not measured. Otherwise the point belongs to another window, or to none on screen.
+    Never raises.
+
+    A point inside the frame but under another window still gets the session text while
+    locked, and the ownership text once the session takes input again: one extra turn.
+    A point inside the frame and the virtual screen's bounding rectangle that no monitor
+    covers, where monitors differ in size or are offset, gets the session text while
+    locked too, and then whatever the ownership check answers once input is back.
+    """
+    label = app.bundle_id or app.name
+    if windows_desktop.input_desktop_reachable() is False and _could_own(app, x, y):
+        return _REFUSE_POINT_NO_INPUT.format(
+            x=int(x), y=int(y), app=label, reason=windows_desktop.INPUT_DESKTOP_REASON
+        )
+    return _ERR_POINT_NOT_OWNED.format(app=label, x=int(x), y=int(y))
+
+
+def _could_own(app: AppRef, x: float, y: float) -> bool:
+    """Whether (*x*, *y*) is inside *app*'s window frame and on the virtual screen.
+
+    Both are read live: the frame through ``apps_windows.window_bounds``, which opens its
+    own DPI scope, and the screen in a scope opened here, because a caller may ask after
+    leaving its own. Both, because a maximized window's frame runs past the screen edge.
+    Any failed read is False, so the answer falls to the ownership text.
     """
     try:
-        return run()
-    except ComputerUseError as exc:
-        return DriverResult(ok=False, text=str(exc))
-    except Exception as exc:
-        logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
-        return DriverResult(ok=False, text=f"{label} failed unexpectedly ({type(exc).__name__})")
+        frame = apps_windows.window_bounds(app)
+        if frame is None:
+            return False
+        with windows_ffi.dpi_awareness_scope():
+            screen = windows_ffi.virtual_screen()
+    except Exception:
+        logger.debug("reading the window frame or the screen failed", exc_info=True)
+        return False
+    return holds(frame, (x, y)) and holds(screen, (x, y))
+
+
+def _unless_input_lost(refusal: str) -> str:
+    """*refusal*, a focus write refused, or the session's cause when it is the cause.
+
+    Asked only after the write was refused, past the check before it: a session that
+    stopped taking input meanwhile (``windows_desktop.input_desktop_reachable`` reads
+    False) is why focus did not land, not the element.
+    """
+    if windows_desktop.input_desktop_reachable() is False:
+        return _REFUSE_INPUT_DESKTOP_LOST.format(reason=windows_desktop.INPUT_DESKTOP_REASON)
+    return refusal
 
 
 class WindowsBackend(ComputerUseBackend):
     """UI Automation driver for Windows: observation implemented, input refused."""
+
+    #: Coordinate gestures are refused by ``apps_windows.hwnd_owns_point``.
+    confines_points_natively = True
+    #: A left single or double ``auto`` click at a point presses the indexed control of
+    #: one of these roles that :meth:`point_target` finds on top there; :meth:`click`
+    #: re-checks the point is this window's and the control there is still that one.
+    point_click_roles = point_click_windows.POINT_CLICK_ROLES
 
     def __init__(self) -> None:
         # Cached because ``status()`` is called for every dashboard render, and a
@@ -283,14 +429,45 @@ class WindowsBackend(ComputerUseBackend):
         return PLATFORM_WINDOWS
 
     def status(self) -> BackendStatus:
-        """Whether UI Automation can be reached here."""
+        """Whether UI Automation can be reached here, and why no call runs if none can.
+
+        Supported whenever the client loads. A session with no desktop is a setup
+        state, as on the upstream driver, so it stays supported and ``reason`` names
+        what :meth:`session_refusal` refuses every call with.
+        """
         if self._available is None:
             self._available = windows_ffi.available()
         if self._available:
-            return BackendStatus(supported=True, platform_id=PLATFORM_WINDOWS, reason="")
+            reason = self._session_reason() or ""
+            return BackendStatus(supported=True, platform_id=PLATFORM_WINDOWS, reason=reason)
         return BackendStatus(
             supported=False, platform_id=PLATFORM_WINDOWS, reason=UNAVAILABLE_REASON
         )
+
+    def session_refusal(self) -> "str | None":
+        """Refuse every desktop tool outside a signed-in desktop session.
+
+        Session 0 (a service, or a process started over SSH) has no desktop, and an
+        id that cannot be read is treated the same way, so neither reaches a UIA,
+        capture or ``SendInput`` call.
+        """
+        reason = self._session_reason()
+        if reason is None:
+            return None
+        return REFUSAL_UNSUPPORTED.format(platform=PLATFORM_WINDOWS, reason=reason)
+
+    @staticmethod
+    def _session_reason() -> "str | None":
+        """This process's ``windows_desktop.refusal_reason``, guarded.
+
+        Neither half is expected to raise. If one ever does, the answer is the
+        unreadable-id reason, so a fault refuses the call instead of letting it in.
+        """
+        try:
+            return windows_desktop.refusal_reason(windows_desktop.session_id())
+        except Exception:
+            logger.debug("reading the Windows session failed", exc_info=True)
+            return windows_desktop.UNREADABLE_REASON
 
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY only, and structurally different from macOS.
@@ -314,6 +491,63 @@ class WindowsBackend(ComputerUseBackend):
             screen_recording=PERMISSION_UNSUPPORTED,
             responsible_hint="",
         )
+
+    def verify_anchor(self, app: AppRef) -> "str | None":
+        """Whether *app* may satisfy an ``allowed_apps`` entry it matched by name.
+
+        The gateway facts come first (:func:`windows_program_identity.gateway_refusal`):
+        an elevated or 32-bit gateway refuses before any file is examined. Then the
+        ref's own anchor (:func:`windows_program_identity.anchor_refusal`): an image-path
+        ref is judged on the program file the kernel reports and a hosted ref on its
+        host's, folders included, and a launch target was bounded by the launch resolver.
+        A ref this driver did not anchor is refused there too, because every window it
+        lists is anchored.
+        """
+        gateway = windows_program_identity.gateway_refusal()
+        if gateway is not None:
+            return gateway
+        return windows_program_identity.anchor_refusal(app)
+
+    def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
+        """*app*'s window rect, read live in the DPI scope the snapshot read its own in.
+
+        ``point_click`` compares it with ``Snapshot.window_bounds`` and refuses a point
+        on a window that moved. The service's bounds floor never reads it, because this
+        driver confines points natively. ``None`` when the window is gone or the read
+        fails (:func:`apps_windows.window_bounds`).
+        """
+        return apps_windows.window_bounds(app)
+
+    def point_target(
+        self,
+        app: AppRef,
+        point: "tuple[float, float]",
+        *,
+        origin: "tuple[float, float, float, float]",
+        text_limit: int,
+    ) -> "PointHit | str":
+        """The control UI Automation's hit test finds on top at *point*, or the refusal.
+
+        The point must be this window's first (``hwnd_owns_point``, in the DPI scope the
+        hit test reads it in): another window on top refuses, with the text
+        :func:`_point_refusal` picks. Then :func:`point_hit_windows.hit` climbs to the
+        nearest point-click control. Guarded, so a native fault is a refusal.
+        """
+        found: list[PointHit] = []
+
+        def run() -> DriverResult:
+            x, y = point
+            with windows_ffi.dpi_awareness_scope():
+                if not apps_windows.hwnd_owns_point(app, x, y):
+                    return DriverResult(ok=False, text=_point_refusal(app, x, y))
+                answer = point_hit_windows.hit(app, point, origin=origin, text_limit=text_limit)
+            if isinstance(answer, str):
+                return DriverResult(ok=False, text=answer)
+            found.append(answer)
+            return DriverResult(ok=True)
+
+        result = _guarded("click", run)
+        return found[0] if found else result.text
 
     # ── observation ──
 
@@ -377,34 +611,54 @@ class WindowsBackend(ComputerUseBackend):
 
     # ── input ──
 
-    def _addressed(self, app: AppRef, rec: ElementRec, *, for_write: bool = False) -> Any:
+    def _addressed(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        budget: "SnapshotRequest | None",
+        *,
+        for_write: bool = False,
+    ) -> Any:
         """The element-resolution context manager, with this driver's walk budget.
 
         Wrapped so every verb resolves an index the SAME way — the numbering only
         means something relative to the walk that produced it, so a verb using a
-        different budget would address a different control.
+        different budget would address a different control. *budget* is the walk the
+        model's snapshot used (see :meth:`_action_budget` for what is taken from it).
 
         ``for_write`` asks for the LIVE secure re-read (see
         ``snapshot_windows.addressed``). Every verb that writes text or moves
-        keyboard focus passes it; a press, toggle, select or scroll does not, because
+        keyboard focus passes it. A press, toggle or select does not, because
         those neither read nor set a value and refusing them on a masked field would
-        block ordinary interaction with a login form.
+        block ordinary interaction with a login form. A scroll resolves through
+        ``snapshot_windows.addressed_chain`` at the same budget (see :meth:`scroll`).
         """
-        return snapshot_windows.addressed(app, rec, self._action_budget(), for_write=for_write)
+        return snapshot_windows.addressed(
+            app, rec, self._action_budget(budget), for_write=for_write
+        )
 
     @staticmethod
-    def _action_budget() -> SnapshotRequest:
-        """The walk budget an action's element lookup uses.
+    def _action_budget(budget: "SnapshotRequest | None" = None) -> SnapshotRequest:
+        """The walk budget an action's element lookup uses, given the model's *budget*.
 
-        The ceiling rather than a small default, because a model may legitimately
-        address an element the full tree exposes: a narrower budget here would
-        renumber the tree and refuse index 900 as "not present" while the model was
-        looking right at it. ``want_image`` is off — a lookup never captures pixels.
+        The node and depth caps are the ceiling rather than the model's, because a
+        model may legitimately address an element the full tree exposes: a narrower
+        budget here would renumber the tree and refuse index 900 as "not present"
+        while the model was looking right at it. This walk is breadth-first, so a
+        wider budget only appends nodes after every index a narrower one assigns, and
+        the ceiling numbers index N as the model saw it. ``want_image`` is off, since
+        a lookup never captures pixels.
+
+        The text limit is the model's. The lookup compares the name it reads with
+        ``rec.title``, which the model's walk clipped at that limit, so a name clipped
+        at any other length differs from the title of every control whose name is
+        longer than the shorter of the two, and the press is refused as "element
+        gone". With no *budget* the default limit is used.
         """
         return SnapshotRequest(
             max_nodes=MAX_TREE_NODES_LIMIT,
             max_depth=MAX_TREE_DEPTH_LIMIT,
-            text_limit=DEFAULT_TEXT_LIMIT,
+            text_limit=DEFAULT_TEXT_LIMIT if budget is None else budget.text_limit,
             want_image=False,
         )
 
@@ -415,24 +669,55 @@ class WindowsBackend(ComputerUseBackend):
         verb: str,
         run: "Callable[[Any], int | None]",
         *,
+        budget: "SnapshotRequest | None",
         won: "list[str] | None" = None,
+        action: str = "",
+        absent: str,
+        confirm: "Callable[[Any], str | None] | None" = None,
+        for_write: bool = False,
+        failure: "Callable[[int], str | None] | None" = None,
+        done: "DriverResult | None" = None,
     ) -> DriverResult:
         """Resolve *rec*, apply *run* to the live element, and report the HRESULT.
 
-        One place where "the element is gone", "the pattern is unsupported" and "the
-        call failed" become three DIFFERENT refusals. Collapsing them would tell a
-        model to retry a call that can never work, or to give up on one that would
-        have worked from a sibling element.
+        One place where "the element is gone", "the pattern is unsupported", "the
+        control answered that it is disabled" and "the call failed" become DIFFERENT
+        refusals. Collapsing them would tell a model to retry a call that can never
+        work, or to give up on one that would have worked from a sibling element.
 
-        *won* lets a multi-rung *run* record WHICH pattern succeeded, so the result
+        A disabled control is refused BEFORE *run* (:func:`disabled_windows.before`, the
+        live ``IsEnabled`` read after *confirm*), in the shared text that says nothing
+        was sent. The provider's own disabled answer
+        after *run* is read by :func:`disabled_windows.refusal`, before *failure*, in a
+        text that says the call was sent. Both name the call: the rung *won* recorded,
+        else *action*, the method a single-pattern *run* calls (``Toggle``,
+        ``Value.SetValue``), or the gesture a ladder stands for (``a press``) before a
+        rung was chosen.
+
+        *won* lets a multi-rung *run* record WHICH pattern answered, so the result
         names it. A model that learns this element answers ``DoDefaultAction`` does
         not have to re-derive that next turn, and the same information tells it a
         ``press`` landed as a toggle — which the bare word "pressed" hides. It stays
-        optional because a single-pattern verb has nothing to disambiguate.
+        optional because a single-pattern verb has nothing to disambiguate; one that
+        still wants its pattern named passes it in already.
+
+        *absent* is the refusal when *run* finds no pattern, formatted with the index
+        and the app. It has no default, because what was tried differs: the press
+        ladder names every rung (``_ERR_NO_PATTERN``), a single pattern names itself
+        (:func:`_no_pattern`).
+
+        *confirm*, when given, is asked about the live element before *run*, and a
+        refusal it returns is the result, with no pattern called.
+
+        *for_write* asks the lookup for the live secure re-read (see
+        :meth:`_addressed`), so a masked field refuses before *confirm* or *run*.
+        *failure*, when given, names a failed HRESULT: the text it returns is the
+        refusal, and ``None`` keeps the generic one. *done*, when given, is the result
+        on ``S_OK``, in place of the one naming *verb*.
         """
 
         def guarded() -> DriverResult:
-            with self._addressed(app, rec) as element:
+            with self._addressed(app, rec, budget, for_write=for_write) as element:
                 if element is None:
                     return DriverResult(
                         ok=False,
@@ -440,13 +725,25 @@ class WindowsBackend(ComputerUseBackend):
                             index=rec.index, app=app.bundle_id or app.name
                         ),
                     )
+                refusal = None if confirm is None else confirm(element)
+                if refusal is not None:
+                    return DriverResult(ok=False, text=refusal)
+                disabled = disabled_windows.before(app, rec, element, won[0] if won else action)
+                if disabled is not None:
+                    return disabled
                 hr = run(element)
             if hr is None:
                 return DriverResult(
                     ok=False,
-                    text=_ERR_NO_PATTERN.format(index=rec.index, app=app.bundle_id or app.name),
+                    text=absent.format(index=rec.index, app=app.bundle_id or app.name),
                 )
             if hr != windows_ffi.S_OK:
+                answered = disabled_windows.refusal(app, rec, won[0] if won else action, hr)
+                if answered is not None:
+                    return answered
+                failed = None if failure is None else failure(hr)
+                if failed is not None:
+                    return DriverResult(ok=False, text=failed)
                 return DriverResult(
                     ok=False,
                     text=_ERR_ACTION_FAILED.format(
@@ -456,6 +753,8 @@ class WindowsBackend(ComputerUseBackend):
                         hr=hr & 0xFFFFFFFF,
                     ),
                 )
+            if done is not None:
+                return done
             if won:
                 return DriverResult(
                     ok=True, text=f"{verb} element {rec.index} via {won[0]}", app=app
@@ -469,6 +768,8 @@ class WindowsBackend(ComputerUseBackend):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         """Press an element through UIA, or move the real cursor for ``global``.
 
@@ -480,16 +781,19 @@ class WindowsBackend(ComputerUseBackend):
         ``sky_click`` are macOS routes with no Windows equivalent, and the only
         approximation available for either is the global pointer — substituting it
         would hand the model the operator's cursor for a call that never asked for
-        it. ``auto`` + coordinates is refused for the same reason: ``auto`` must
-        never resolve onto a pointer-moving method, and on Windows that is the only
-        coordinate route there is.
+        it. ``auto`` + coordinates arrives here as an ``accessibility`` click with
+        ``resolved_from`` set when the dispatcher matched the control the hit test
+        found on top at the point (:meth:`point_target`) to a record, and is pressed
+        by :meth:`_press_point`; it is refused otherwise for the same reason: ``auto``
+        must never resolve onto a pointer-moving method, and on Windows that is the
+        only coordinate route there is.
 
-        A non-LEFT button on the ELEMENT path is refused on the same principle. UIA
-        has no pattern that opens a context menu, so the pattern ladder would
-        activate the control instead — performing a different action than the model
-        asked for, which is exactly what macOS's ``AXShowMenu``-only right-button
-        ladder exists to avoid. The button is honoured on the coordinate path, where
-        a real right-click is what ``global`` means.
+        A non-LEFT button on the ELEMENT path is refused on the same principle. The
+        pattern ladder would activate the control instead, a different action than
+        the model asked for, which is exactly what macOS's ``AXShowMenu``-only
+        right-button ladder exists to avoid; why ``ShowContextMenu`` does not serve it
+        is at :data:`_REFUSE_ELEMENT_BUTTON`. Every button is honoured on the
+        coordinate path, where a real click with it is what ``global`` means.
         """
 
         def run() -> DriverResult:
@@ -497,23 +801,24 @@ class WindowsBackend(ComputerUseBackend):
                 if rec is None:
                     return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
                 if req.button != MOUSE_BUTTON_LEFT:
-                    return DriverResult(
-                        ok=False,
-                        text=_REFUSE_ELEMENT_BUTTON.format(
-                            button=req.button,
-                            index=rec.index,
-                            app=app.bundle_id or app.name,
-                        ),
-                    )
-                return self._press_element(app, rec)
+                    return DriverResult(ok=False, text=_element_button_refusal(app, rec, req))
+                if req.resolved_from is not None:
+                    return self._press_point(app, rec, req, budget)
+                return self._press_element(app, rec, budget)
+            if req.method == CLICK_METHOD_AUTO or (
+                req.requested_method == CLICK_METHOD_AUTO and req.method == CLICK_METHOD_APP_POST
+            ):
+                # Only reachable with coordinates the dispatcher did not resolve to a
+                # control (a non-left button or more than 2 clicks): ``auto`` +
+                # element_index and a resolved point are ``accessibility``, served
+                # above. Tested before ``app_post`` because that is what the
+                # dispatcher resolves ``auto`` + coordinates onto, and the model never
+                # named it.
+                return DriverResult(ok=False, text=_REFUSE_AUTO_POINT)
             if req.method == CLICK_METHOD_APP_POST:
                 return DriverResult(ok=False, text=_REFUSE_APP_POST)
             if req.method == CLICK_METHOD_SKY_CLICK:
                 return DriverResult(ok=False, text=_REFUSE_SKY_CLICK)
-            if req.method == CLICK_METHOD_AUTO:
-                # Only reachable with coordinates: ``resolve_click_method`` turns
-                # ``auto`` + element_index into ``accessibility`` upstream.
-                return DriverResult(ok=False, text=_REFUSE_AUTO_POINT)
             if req.method == CLICK_METHOD_GLOBAL:
                 if req.point is None:
                     return DriverResult(ok=False, text=ERR_POINT_REQUIRED.format(method=req.method))
@@ -522,18 +827,28 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("click", run)
 
-    def _press_element(self, app: AppRef, rec: ElementRec) -> DriverResult:
+    def _press_element(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        budget: "SnapshotRequest | None",
+        *,
+        confirm: "Callable[[Any], str | None] | None" = None,
+    ) -> DriverResult:
         """The pattern ladder: Invoke, then Toggle / Select, then the legacy default.
 
-        No pointer and no focus at any rung — the provider performs the action inside
-        the target application, so the operator's cursor and caret are untouched.
-        This is why an element-addressed click is the SAFE form on Windows and the
-        one ``auto`` resolves to.
+        No rung moves the pointer, sends a keystroke or writes focus: the provider
+        performs the action inside the target application. This is why an
+        element-addressed click is the SAFE form on Windows and the one ``auto``
+        resolves to. The app may still bring itself forward with focus in response
+        (an ``Invoke`` on a background Edge window did), which no rung can prevent.
+        A control that reads disabled live is refused before any rung, as ``a press``,
+        and a rung the provider answers with "disabled" is named in the text that says
+        the call was sent (:mod:`disabled_windows`).
 
         Every rung here is a LEFT-button activation; :meth:`click` refuses any other
-        button before reaching this method, because UIA offers no pattern that opens
-        a context menu and activating the control instead would be a different
-        gesture than the one requested.
+        button before reaching this method, because activating the control instead
+        would be a different gesture than the one requested.
 
         The order is by SPECIFICITY, not by likelihood. ``Invoke`` means "activate
         this control" and is unambiguous; ``DoDefaultAction`` performs whatever the
@@ -553,7 +868,7 @@ class WindowsBackend(ComputerUseBackend):
             for name, attempt in (
                 ("Invoke", windows_ffi.invoke_element),
                 ("Toggle", windows_ffi.toggle_element),
-                ("SelectionItem.Select", windows_ffi.select_element),
+                (point_click_windows.RUNG_SELECT, windows_ffi.select_element),
                 ("LegacyIAccessible.DoDefaultAction", windows_ffi.do_default_action),
             ):
                 hr = attempt(element)
@@ -565,7 +880,62 @@ class WindowsBackend(ComputerUseBackend):
                     return hr
             return None
 
-        return self._element_action(app, rec, "pressed", ladder, won=won)
+        return self._element_action(
+            app,
+            rec,
+            "pressed",
+            ladder,
+            budget=budget,
+            won=won,
+            action=_ACTION_PRESS,
+            absent=_ERR_NO_PATTERN,
+            confirm=confirm,
+        )
+
+    def _press_point(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        req: ClickRequest,
+        budget: "SnapshotRequest | None",
+    ) -> DriverResult:
+        """Press *rec*, the control the dispatcher found under ``req.resolved_from``.
+
+        The point is checked FIRST, and nothing is sent when it fails: another window
+        may have come on top of it since it was resolved, so a press now would act on a
+        control the operator cannot see. ``hwnd_owns_point`` runs in the DPI scope the
+        coordinate was taken in. Then, on the live element resolved for *rec*,
+        :func:`point_hit_windows.confirm` runs the hit test again and refuses unless
+        ``CompareElements`` says the control on top is that element, so no pattern
+        runs on a control other than the one under the point. Then
+        :mod:`point_click_windows` picks the rung (a single click on a list or tree
+        item selects it, everything else runs :meth:`_press_element`'s ladder), and
+        the result names the control and the point. No pointer moves on any branch.
+        """
+        assert req.resolved_from is not None  # checked by the caller
+        x, y = req.resolved_from
+        with windows_ffi.dpi_awareness_scope():
+            owned = apps_windows.hwnd_owns_point(app, x, y)
+        if not owned:
+            return DriverResult(ok=False, text=_point_refusal(app, x, y))
+
+        def confirm(element: Any) -> "str | None":
+            return point_hit_windows.confirm(app, (x, y), element, rec)
+
+        if point_click_windows.selects(rec, req.count):
+            result = self._element_action(
+                app,
+                rec,
+                "pressed",
+                windows_ffi.select_element,
+                budget=budget,
+                won=[point_click_windows.RUNG_SELECT],
+                absent=point_click_windows.ERR_NO_SELECT,
+                confirm=confirm,
+            )
+        else:
+            result = self._press_element(app, rec, budget, confirm=confirm)
+        return point_click_windows.named(result, rec, x, y)
 
     def _click_global(self, app: AppRef, req: ClickRequest) -> DriverResult:
         """THE pointer-moving path: warp the operator's real cursor and click.
@@ -590,18 +960,13 @@ class WindowsBackend(ComputerUseBackend):
         def run() -> DriverResult:
             with windows_ffi.dpi_awareness_scope():
                 if not apps_windows.hwnd_owns_point(app, x, y):
-                    return DriverResult(
-                        ok=False,
-                        text=_ERR_POINT_NOT_OWNED.format(
-                            app=app.bundle_id or app.name, x=int(x), y=int(y)
-                        ),
-                    )
+                    return DriverResult(ok=False, text=_point_refusal(app, x, y))
                 windows_ffi.post_mouse_click(x, y, button=req.button, count=req.count)
             return DriverResult(
                 ok=True,
                 text=(
                     f"{req.button}-clicked ({int(x)}, {int(y)}) in "
-                    f"{app.bundle_id or app.name} {req.count}x — the real cursor moved"
+                    f"{app.bundle_id or app.name} {req.count}x"
                 ),
                 app=app,
             )
@@ -643,14 +1008,7 @@ class WindowsBackend(ComputerUseBackend):
             with windows_ffi.dpi_awareness_scope():
                 for point in points:
                     if not apps_windows.hwnd_owns_point(app, point[0], point[1]):
-                        return DriverResult(
-                            ok=False,
-                            text=_ERR_POINT_NOT_OWNED.format(
-                                app=app.bundle_id or app.name,
-                                x=int(point[0]),
-                                y=int(point[1]),
-                            ),
-                        )
+                        return DriverResult(ok=False, text=_point_refusal(app, *point))
                 windows_ffi.post_mouse_drag(req.start, req.end, button=req.button, points=points)
             shape = (
                 "" if len(points) <= 2 else DRAG_SHAPE_NOTE.format(count=len(points), path=req.path)
@@ -659,16 +1017,36 @@ class WindowsBackend(ComputerUseBackend):
                 ok=True,
                 text=(
                     f"dragged from ({int(req.start[0])}, {int(req.start[1])}) to "
-                    f"({int(req.end[0])}, {int(req.end[1])}){shape} — the real cursor "
-                    "moved"
+                    f"({int(req.end[0])}, {int(req.end[1])}){shape}"
                 ),
                 app=app,
             )
 
         return _guarded("drag", run)
 
-    def _focus(self, app: AppRef, rec: ElementRec) -> "str | None":
-        """Move keyboard focus to *rec*. Returns a refusal string, or ``None``.
+    def _focus(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        budget: "SnapshotRequest | None",
+        *,
+        instead: str = "",
+    ) -> "tuple[str | None, bool | None]":
+        """Move keyboard focus to *rec*. Returns a refusal string or ``None``, and the
+        ``took_focus`` that outcome reports.
+
+        **Windows is asked first whether it takes input for this session**
+        (``windows_desktop.input_desktop_reachable``), because the keystrokes that follow
+        this write cannot be sent while the screen is locked, the session is
+        disconnected or a secure prompt is showing. Measured there without the check,
+        the write took about 2 s and the call was then refused as the element not taking
+        focus, which names the wrong cause. A False answer refuses at once with focus
+        untouched (``took_focus`` False), followed by *instead*, the verb's own
+        alternative; True or an unreadable answer writes focus as before. A focus
+        refusal past the check asks again, so a session that stopped taking input
+        meanwhile is named instead of the element. Only the two focus-first routes come
+        here (``type_text`` and ``press_key`` by element): no other route asks before
+        sending.
 
         **Refusing on a focus failure is a security requirement, not robustness.**
         ``policy.check_input_target`` cleared the element the model ADDRESSED — that
@@ -677,17 +1055,28 @@ class WindowsBackend(ComputerUseBackend):
         can be the password field the check just refused to write into. Typing blind
         past a failed aim is the one case where "best effort" defeats the
         secure-field floor.
+
+        The flag is ``True`` once focus is held, ``False`` for a refusal before the
+        request or one the provider failed, and ``None`` for a request it accepted on
+        an element that does not hold focus afterwards. That focus may have gone to a
+        child or a dialog of the app, and Windows keyboard focus is the operator's, so
+        the refusal says it may have moved rather than nothing.
         """
+        if windows_desktop.input_desktop_reachable() is False:
+            reason = windows_desktop.INPUT_DESKTOP_REASON
+            return _REFUSE_NO_INPUT_DESKTOP.format(reason=reason, instead=instead), False
         # for_write: focus is what makes the following keystrokes land here, so a
         # field that masks its value must refuse the focus rather than the typing.
-        with self._addressed(app, rec, for_write=True) as element:
+        with self._addressed(app, rec, budget, for_write=True) as element:
             if element is None:
-                return _ERR_ELEMENT_GONE.format(index=rec.index, app=app.bundle_id or app.name)
+                gone = _ERR_ELEMENT_GONE.format(index=rec.index, app=app.bundle_id or app.name)
+                return gone, False
             hr = windows_ffi.set_element_focus(element)
             if hr != windows_ffi.S_OK:
-                return _ERR_FOCUS_FAILED.format(
+                failed = _ERR_FOCUS_FAILED.format(
                     index=rec.index, app=app.bundle_id or app.name, hr=hr & 0xFFFFFFFF
                 )
+                return _unless_input_lost(failed), False
             # ``S_OK`` means the REQUEST was accepted, not that focus moved. A provider
             # may redirect it (a container handing focus to a child, a dialog pulling it
             # back) and still answer success — measured on a real window whose focus
@@ -698,172 +1087,195 @@ class WindowsBackend(ComputerUseBackend):
             # focus, so an unverified aim delivers the keystrokes to a control the
             # policy check never saw — which can be the password field it just refused.
             if not windows_ffi.element_has_focus(element):
-                return _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
-        return None
+                unheld = _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
+                return _unless_input_lost(unheld), None
+        return None, True
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Type *text* as Unicode key events, taking keyboard focus.
 
-        The result SAYS the focus moved. A model told only "typed 12 characters"
-        would not know the operator's caret is now somewhere else, and the operator
-        is the one who finds out.
+        The result REPORTS the focus take (``took_focus``). A model told only "typed
+        12 characters" would not know the operator's caret is now somewhere else,
+        and the operator is the one who finds out.
 
         Unicode events rather than a per-character VK lookup: layout-independent, and
         able to emit characters no single US keystroke reaches. A VK table would type
         the wrong character on a non-US layout, silently.
+
+        **The element route asks Windows first whether it takes input at all**, because
+        it writes focus before it sends (:meth:`_focus`). A False answer refuses at once
+        with focus untouched, and names ``computer_set_value``, which was measured still
+        writing a field while the screen was locked.
         """
+        focused: "bool | None" = False
 
         def run() -> DriverResult:
-            note = ""
+            nonlocal focused
             if rec is not None:
-                refusal = self._focus(app, rec)
+                refusal, focused = self._focus(app, rec, budget, instead=_SET_VALUE_STILL_WRITES)
                 if refusal:
                     return DriverResult(ok=False, text=refusal)
-                note = _FOCUS_NOTE
             with windows_ffi.dpi_awareness_scope():
+                # Raises when Windows accepted none of the records: nothing was typed.
                 sent = windows_ffi.send_text(text)
             target = "the focused element" if rec is None else f"element {rec.index}"
             if sent < len(text):
                 # A short accept means the system input queue rejected the tail, so
-                # the field holds a PARTIAL value. Reporting success would leave the
-                # model believing it typed something it did not.
+                # the field may hold a PARTIAL value, even at 0 whole characters.
+                # Reporting success would leave the model believing it typed something
+                # it did not.
                 return DriverResult(
                     ok=False, text=_ERR_TEXT_SHORT.format(sent=sent, total=len(text))
                 )
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}{note}", app=app
+                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
             )
 
-        return _guarded("type_text", run)
+        result = _guarded("type_text", run)
+        # Reported on a refusal too: one that came after the focus write (a short
+        # accept, a failed send) left the operator's caret there as surely as a
+        # success, and the service says so on both. A focus request accepted on an
+        # element that does not hold focus reports ``None`` (see ``_focus``).
+        return replace(result, took_focus=focused)
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Send one key chord, taking keyboard focus.
 
         The spec is re-parsed through ``keymap.parse_spec`` rather than trusted: the
         dispatch chokepoint already validated it, but this driver is reachable from
         the CLI harness and from tests, and a keystroke is the one thing that must
         never be synthesized from an unvalidated string.
+
+        The element route asks Windows first whether it takes input at all, as
+        ``type_text``'s does (:meth:`_focus`): measured while the screen was locked, the
+        session disconnected and a secure prompt showing, it otherwise waited about 2 s
+        and then blamed the element for not taking focus.
         """
+        focused: "bool | None" = False
 
         def run() -> DriverResult:
+            nonlocal focused
             spec = keymap.parse_spec(key)
-            note = ""
             if rec is not None:
-                refusal = self._focus(app, rec)
+                refusal, focused = self._focus(app, rec, budget)
                 if refusal:
                     return DriverResult(ok=False, text=refusal)
-                note = _FOCUS_NOTE
             with windows_ffi.dpi_awareness_scope():
                 windows_ffi.send_key_chord(spec.key, sorted(spec.modifiers))
-            return DriverResult(ok=True, text=f"sent {key}{note}", app=app)
+            return DriverResult(ok=True, text=f"sent {key}", app=app)
 
-        return _guarded("press_key", run)
+        result = _guarded("press_key", run)
+        # On a refusal too, as in ``type_text``: a chord refused after the focus write
+        # (one holding ``fn``, which has no virtual-key code) still moved the caret.
+        return replace(result, took_focus=focused)
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
-        """Write a field through ``ValuePattern`` — no focus, no pointer.
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
+        """Write a field through ``ValuePattern``: no focus write, no pointer.
 
         THE preferred way to enter text on Windows, and the reason it is preferred is
-        structural rather than stylistic: it neither takes the operator's caret nor
-        moves their cursor, so it is the only text route with no side effect outside
-        the target control.
+        structural rather than stylistic: it neither writes the operator's focus nor
+        moves their cursor, and it sends no keystroke, so it is the text route with the
+        least reach outside the target control.
+
+        It runs through :meth:`_element_action`, so the element-gone, disabled and
+        generic refusals are the other pattern verbs'. ``for_write`` asks for the live
+        secure re-read, because this is the verb that writes a value and the field may
+        have started masking since the model saw it. ``E_ACCESSDENIED`` is the field
+        saying it is read-only, its own refusal because the next move differs.
         """
 
-        def run() -> DriverResult:
-            # for_write: a live secure re-read, because this is the verb that writes
-            # a value and the field may have started masking since the model saw it.
-            with self._addressed(app, rec, for_write=True) as element:
-                if element is None:
-                    return DriverResult(
-                        ok=False,
-                        text=_ERR_ELEMENT_GONE.format(
-                            index=rec.index, app=app.bundle_id or app.name
-                        ),
-                    )
-                hr = windows_ffi.set_element_value(element, value)
-            if hr is None:
-                return DriverResult(
-                    ok=False,
-                    text=_ERR_NO_VALUE_PATTERN.format(
-                        index=rec.index, app=app.bundle_id or app.name
-                    ),
-                )
-            if hr == windows_ffi.E_ACCESSDENIED:
-                return DriverResult(
-                    ok=False,
-                    text=_ERR_READ_ONLY.format(index=rec.index, app=app.bundle_id or app.name),
-                )
-            if hr != windows_ffi.S_OK:
-                return DriverResult(
-                    ok=False,
-                    text=_ERR_ACTION_FAILED.format(
-                        verb="set value",
-                        index=rec.index,
-                        app=app.bundle_id or app.name,
-                        hr=hr & 0xFFFFFFFF,
-                    ),
-                )
-            return DriverResult(ok=True, text=f"set element {rec.index}", app=app)
+        def read_only(hr: int) -> "str | None":
+            if hr != windows_ffi.E_ACCESSDENIED:
+                return None
+            return _ERR_READ_ONLY.format(index=rec.index, app=app.bundle_id or app.name)
 
-        return _guarded("set_value", run)
+        return self._element_action(
+            app,
+            rec,
+            "set value",
+            lambda element: windows_ffi.set_element_value(element, value),
+            budget=budget,
+            action="Value.SetValue",
+            absent=_ERR_NO_VALUE_PATTERN,
+            for_write=True,
+            failure=read_only,
+            done=DriverResult(ok=True, text=f"set element {rec.index}", app=app),
+        )
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
-        """Scroll an element through ``ScrollPattern`` — no pointer.
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
+        """Scroll through ``ScrollPattern``: no pointer move, no keystroke, no focus write.
 
-        A page per unit, via ``LargeIncrement``/``LargeDecrement``, because that is
-        what the pattern offers and what "pages" means to the caller. The axis the
-        caller is NOT moving must be passed ``NoAmount``: a zero there is
-        ``LargeDecrement`` and would scroll the other axis backwards.
+        *rec* itself scrolls when it can on the requested axis, otherwise its nearest
+        container that does: :mod:`scroll_windows` holds that rule, the one
+        ``LargeIncrement`` or ``LargeDecrement`` page it sends per whole unit of
+        *pages*, and the wording. The lookup walks at :meth:`_action_budget`, as every
+        verb's does, and returns the element's containers from the same walk.
         """
 
         def run() -> DriverResult:
             wanted = direction.strip().lower()
-            axis = _SCROLL_AXES.get(wanted)
-            if axis is None:
+            amounts = _SCROLL_AXES.get(wanted)
+            if amounts is None:
                 return DriverResult(
                     ok=False,
                     text=_ERR_UNKNOWN_DIRECTION.format(
                         direction=direction, supported=", ".join(sorted(_SCROLL_AXES))
                     ),
                 )
-            horizontal, vertical = axis
-            steps = max(1, int(abs(pages)))
-            with self._addressed(app, rec) as element:
-                if element is None:
+            name = app.bundle_id or app.name
+            lookup = self._action_budget(budget)
+            with snapshot_windows.addressed_chain(app, rec, lookup) as chain:
+                if not chain:
                     return DriverResult(
-                        ok=False,
-                        text=_ERR_ELEMENT_GONE.format(
-                            index=rec.index, app=app.bundle_id or app.name
-                        ),
+                        ok=False, text=_ERR_ELEMENT_GONE.format(index=rec.index, app=name)
                     )
-                hr: "int | None" = None
-                for _ in range(steps):
-                    hr = windows_ffi.scroll_element(
-                        element, horizontal=horizontal, vertical=vertical
-                    )
-                    if hr is None or hr != windows_ffi.S_OK:
-                        break
-            if hr is None or hr == windows_ffi.E_ACCESSDENIED:
+                result = scroll_windows.scroll(app, rec, chain, wanted, amounts, pages)
+            if result is None:
                 return DriverResult(
                     ok=False,
-                    text=_ERR_NO_SCROLL.format(index=rec.index, app=app.bundle_id or app.name),
+                    text=_ERR_NO_SCROLL.format(index=rec.index, app=name, direction=wanted),
                 )
-            if hr != windows_ffi.S_OK:
-                return DriverResult(
-                    ok=False,
-                    text=_ERR_ACTION_FAILED.format(
-                        verb="scroll",
-                        index=rec.index,
-                        app=app.bundle_id or app.name,
-                        hr=hr & 0xFFFFFFFF,
-                    ),
-                )
-            return DriverResult(
-                ok=True, text=f"scrolled element {rec.index} {wanted} {steps} page(s)", app=app
-            )
+            return result
 
         return _guarded("scroll", run)
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Perform one NAMED action from :data:`SUPPORTED_ACTIONS`.
 
         A closed vocabulary, deliberately. The obvious implementation — pass the
@@ -887,17 +1299,36 @@ class WindowsBackend(ComputerUseBackend):
                     ),
                 )
             if wanted == ACTION_PRESS:
-                return self._press_element(app, rec)
+                return self._press_element(app, rec, budget)
             if wanted == ACTION_TOGGLE:
-                return self._element_action(app, rec, "toggled", windows_ffi.toggle_element)
+                return self._element_action(
+                    app,
+                    rec,
+                    "toggled",
+                    windows_ffi.toggle_element,
+                    budget=budget,
+                    action="Toggle",
+                    absent=_no_pattern(wanted),
+                )
             if wanted == ACTION_SELECT:
-                return self._element_action(app, rec, "selected", windows_ffi.select_element)
+                return self._element_action(
+                    app,
+                    rec,
+                    "selected",
+                    windows_ffi.select_element,
+                    budget=budget,
+                    action=point_click_windows.RUNG_SELECT,
+                    absent=_no_pattern(wanted),
+                )
             expand = wanted == ACTION_EXPAND
             return self._element_action(
                 app,
                 rec,
                 "expanded" if expand else "collapsed",
                 lambda element: windows_ffi.expand_element(element, expand=expand),
+                budget=budget,
+                action="ExpandCollapse.Expand" if expand else "ExpandCollapse.Collapse",
+                absent=_no_pattern(wanted),
             )
 
         return _guarded("perform_action", run)

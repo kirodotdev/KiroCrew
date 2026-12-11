@@ -75,7 +75,8 @@ class ScriptHookTurn:
         Takes the session's Stop generation at once, so call it after the session
         is acquired and before anything awaits.
         """
-        from kiro_crew.messaging.dispatch_recovery import session_stop_generation
+        # circular import: messaging.dispatch imports this module
+        from kiro_crew.messaging.dispatch import session_stop_generation
 
         at_entry = session_stop_generation(sessions, session_key)
         return cls(
@@ -173,8 +174,6 @@ def _hook_context(results: list[ScriptHookResult]) -> list[str]:
             injected.append(
                 f"BLOCKED:{r.hook_name}:{r.stderr[:HOOK_DENY_REASON_MAX_CHARS] if r.stderr else 'hook denied'}"
             )
-        elif r.exit_code != 0:
-            logger.warning("Hook %s (%s) failed: %s", r.hook_name, r.event, r.failure_detail)
     return injected
 
 

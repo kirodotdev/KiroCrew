@@ -24,8 +24,9 @@ from apps_registry_helpers import _identity_harness
 from kiro_crew import platform_compat
 from kiro_crew.apps import registry
 
-
 # Identity-refusal cleanup + provenance-signer freshness
+
+
 @pytest.mark.asyncio
 async def test_identity_refusal_preserves_preexisting_checkout(monkeypatch, tmp_path):
     """UPDATE path: a pull that brings a self-renaming manifest is refused
@@ -120,10 +121,11 @@ async def test_install_persists_credential_free_source_provenance(monkeypatch, t
     installed: dict[str, object] = {}
     provenance: dict[str, object] = {}
 
-    def _install(path):
-        # The manager callable contract remains one positional argument; the
-        # safe server-resolved coordinate crosses the to_thread boundary in a
-        # task-local context rather than in app-controlled manifest data.
+    def _install(path, agent_tools_consent=()):
+        # The manager callable takes the path plus the card's agent-tool
+        # consent; the safe server-resolved coordinate crosses the to_thread
+        # boundary in a task-local context rather than in app-controlled
+        # manifest data.
         from kiro_crew.apps.manager import _effective_source_repository
 
         installed["source_repository"] = _effective_source_repository("")
@@ -529,10 +531,11 @@ async def test_cloned_manifest_admission_is_revalidated_before_build(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path):
+async def test_reused_checkout_update_reclones_without_repointing_origin(monkeypatch, tmp_path):
     """The reuse path only runs after the origin-mismatch gate has verified the
     checkout's origin is byte-identical to the catalog URL (a mismatch is moved
-    aside and re-cloned). It must therefore pull directly — never rewrite the
+    aside and re-cloned). The update then clones the checked URL into a fresh
+    directory — it never pulls or fetches into the old tree and never rewrites the
     origin remote — so the fetched code and the persisted provenance URL name
     the same repository by construction, not by mutation."""
     dest = tmp_path / "demoapp"
@@ -552,8 +555,11 @@ async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path)
         returncode = 0
         pid = 4242
 
+        def __init__(self, out=b""):
+            self._out = out
+
         async def communicate(self):
-            return b"", b""
+            return self._out, b""
 
     async def _fake_spawn(*argv, **kwargs):
         spawned.append(list(argv))
@@ -575,21 +581,20 @@ async def test_reused_checkout_pull_never_repoints_origin(monkeypatch, tmp_path)
             i += 2
         return argv[i] if i < len(argv) else ""
 
-    # ``git`` is argv[0]; the hooks/fsmonitor neutralizer ``-c`` pairs follow it,
-    # then the ``pull --ff-only`` the reuse path has always run.
-    git_subs = [_subcommand(cmd) for cmd in spawned if cmd and cmd[0] == "git"]
-    assert git_subs == ["pull"], spawned
-    assert spawned[0][0] == "git" and spawned[0][-4:] == [
-        "pull",
-        "--ff-only",
-        "https://example.com/new-home.git",
-        "main",
-    ], spawned
+    def _is_git(cmd):
+        return bool(cmd) and os.path.basename(cmd[0]).lower() in ("git", "git.exe")
+
+    git_subs = [_subcommand(cmd) for cmd in spawned if _is_git(cmd)]
+    # The reuse path moves the checkout aside and clones the checked URL afresh: no
+    # `pull`, no local `fetch`/`merge`/`update-ref` import, and no `remote`
+    # subcommand, so origin is never repointed.
+    for banned in ("pull", "fetch", "merge", "update-ref", "repack"):
+        assert banned not in git_subs, spawned
+    assert "clone" in git_subs, spawned
+    assert not any(_subcommand(cmd) == "remote" for cmd in spawned), spawned
     for cmd in spawned:
-        if cmd and cmd[0] == "git":
+        if _is_git(cmd):
             assert f"core.hooksPath={os.devnull}" in cmd, cmd
-    # Never repoints the origin remote.
-    assert not any(cmd[:3] == ["git", "remote", "set-url"] for cmd in spawned)
 
 
 @pytest.mark.asyncio
@@ -649,10 +654,10 @@ async def test_a_bom_manifest_passes_the_post_build_and_post_script_passes(monke
 
 
 @pytest.mark.asyncio
-async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, tmp_path):
-    """A failed fast-forward pull must abort the operation: installing the
-    checkout's stale contents while recording the catalog URL as provenance
-    would persist a source the code was never fetched from."""
+async def test_failed_reclone_aborts_and_restores_the_old_checkout(monkeypatch, tmp_path):
+    """A failed re-clone must abort the operation: installing the old checkout's
+    contents while recording the catalog URL as provenance would persist a source
+    the code was never fetched from. The old checkout is put back for the owner."""
     dest = tmp_path / "demoapp"
     (dest / ".git").mkdir(parents=True)
     monkeypatch.setattr(registry, "is_clone_host_trusted", lambda url: True)
@@ -673,10 +678,9 @@ async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, 
         async def communicate(self):
             return b"", b""
 
-    rcs = iter([1])  # the pull (first and only spawn) fails
-
     async def _fake_spawn(*argv, **kwargs):
-        return _Proc(next(rcs))
+        # Every git step of the re-clone fails; the update must abort.
+        return _Proc(1)
 
     monkeypatch.setattr(registry, "create_subprocess_limited", _fake_spawn)
     monkeypatch.setattr(registry, "wrap_argv", lambda cmd, mode="", **_kwargs: (cmd, None))
@@ -685,7 +689,8 @@ async def test_failed_pull_aborts_instead_of_installing_stale_code(monkeypatch, 
     err = await registry._git_clone_or_pull("https://example.com/demo.git", "main", dest, [])
 
     assert err is not None and err["ok"] is False
-    assert "stale" in err["error"]
+    assert "clone failed" in err["error"]
+    assert (dest / ".git").is_dir()  # the moved-aside checkout was restored
 
 
 @pytest.mark.asyncio

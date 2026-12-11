@@ -8,7 +8,8 @@ APPLY, per pin in name order, under the app's lifecycle lock:
    (``legacy_state_moves``), else the swap waits for the next boot;
 2. the staged artifact copied into a private temp dir and ``treeSha256`` verified
    on that copy; the tree checks (E7, E8, E10), host (E3, E5), admission (E4) and
-   permission parity (E9);
+   permission parity (E9), against the pin row's frozen copy once the wheel copy is
+   gone (``builtin_adoption_baseline``);
 3. the trust plan (E6) and ONE trust-writer transaction: grant plus ``granting``
    marker;
 4. the swap (``manager.adopt_builtin_record``); on failure exactly what step 3 wrote
@@ -33,6 +34,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.apps.builtin_adoption_baseline import (
+    GrantBaseline,
+    no_copy_baseline,
+    no_copy_limit_input,
+)
 from kiro_crew.apps.builtin_adoption_checks import (
     NEVER_RETRIED_CODES,
     RECHECKED_CODES,
@@ -160,6 +166,7 @@ def _tree_checks(pin: AdoptionPin, tree: Path) -> str | None:
         tree,
         shipped_manifest=_shipped_manifest(pin.name),
         record_version=record.version if record is not None else "",
+        frozen_servers=no_copy_limit_input(pin, "mcpServers"),
     )
 
 
@@ -265,7 +272,7 @@ def _recheck_refusal(pin: AdoptionPin, tree: Path, manifest: Any) -> str | None:
     """The checks APPLY runs before its trust write, without writing. Blocking."""
     from kiro_crew.dashboard.handlers.security_trusted_apps import _overlay_owned_trust_settings
 
-    refusal = _tree_checks(pin, tree) or _config_refusals(pin, manifest)
+    refusal = _tree_checks(pin, tree) or _config_refusals(pin, manifest, no_copy_baseline(pin))
     if refusal is not None:
         return refusal
     plan = plan_grant(pin.name, pin)
@@ -344,7 +351,7 @@ async def staging_loop(
 
 
 def _record_eligible(name: str) -> bool:
-    """E2: a safe builtin-owned record whose directory the swap may move."""
+    """E2: a safe builtin-owned record whose files the update may replace in place."""
     from kiro_crew.apps.manager import (
         _builtin_owns_install,
         _check_path_safety,
@@ -369,7 +376,7 @@ def _record_eligible(name: str) -> bool:
     tmp_data = path.parent / f".{name}-data-tmp"
     if _owned_data_dir(tmp_data) and _owned_data_dir(path / "data"):
         # Data in two places: ``update_app`` refuses it, since the moved-aside
-        # copy may be the only one a killed swap preserved.
+        # copy may be the only one a killed install or uninstall preserved.
         logger.warning("Adoption of %s skipped: its data is in two places", name)
         return False
     return not _temp_data_name_obstruction(tmp_data)
@@ -451,12 +458,16 @@ def _prepare_tree(pin: AdoptionPin, staged: StagedArtifact) -> tuple[Path, Path,
     return tmp, tree, _load_manifest(tree)
 
 
-def _config_refusals(pin: AdoptionPin, manifest: Any) -> str | None:
-    """E3, E5, E4 and E9, in that order, re-run every boot. Blocking."""
+def _config_refusals(pin: AdoptionPin, manifest: Any, baseline: GrantBaseline | None) -> str | None:
+    """E3, E5, E4 and E9, in that order, re-run every boot. Blocking.
+
+    E9 compares with *baseline*, the pin row's frozen copy once the wheel copy is gone
+    (``no_copy_baseline``), which :func:`_apply_verified` then hands the swap.
+    """
     return (
         host_refusal(pin, manifest)
         or admission_refusal(pin.name, manifest)
-        or permission_refusal(pin.name, manifest)
+        or permission_refusal(pin.name, manifest, baseline)
     )
 
 
@@ -559,8 +570,10 @@ async def _apply_verified(
     from kiro_crew.apps.manager import adopt_builtin_record, invalidate_orphan_cache
 
     name = pin.name
+    # Read once, so E9 and the swap compare with one baseline and one stored set.
+    baseline = await asyncio.to_thread(no_copy_baseline, pin)
     refusal = await asyncio.to_thread(_tree_checks, pin, tree) or await asyncio.to_thread(
-        _config_refusals, pin, manifest
+        _config_refusals, pin, manifest, baseline
     )
     plan: GrantPlan | str | None = None
     if refusal is None and reused is None:
@@ -585,7 +598,12 @@ async def _apply_verified(
                 raise
             return await _block(ledger, pin, code, kind)
     result = await asyncio.to_thread(
-        adopt_builtin_record, name, tree, repository=pin.repository, commit=pin.commit
+        adopt_builtin_record,
+        name,
+        tree,
+        repository=pin.repository,
+        commit=pin.commit,
+        baseline=baseline,
     )
     if not result.ok:
         await _rollback(name, pin, written)

@@ -183,7 +183,7 @@ class _Provider:
     async def reject_tool(self, request_id):
         self._log.add("provider.reject_tool", request_id=request_id)
 
-    async def steer(self, notice):
+    async def steer(self, notice, *, origin: str = "user"):
         self._log.add("provider.steer", notice=notice)
         return True
 
@@ -262,7 +262,7 @@ class _Sessions:
     def get_session_for_thread(self, thread_ts):
         return self.thread_owner
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         self._log.add("sessions.remove", key=key)
 
     async def discard_conversation(self, key):
@@ -377,6 +377,9 @@ class _Config:
 
     def channel_config(self, channel: str) -> Any:
         return SimpleNamespace(activation="mention", agent="")
+
+    def slack_show_thinking(self, channel: str) -> bool:
+        return self.slack.show_thinking
 
 
 class _StepClock:

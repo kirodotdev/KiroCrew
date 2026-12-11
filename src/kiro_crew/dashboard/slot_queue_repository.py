@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
+from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.tracing import steps as trace_steps
 
 if TYPE_CHECKING:
@@ -94,6 +95,19 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 #: :data:`DURABLE_SOURCE_CHANNELS_KEY`) and a restored entry is still judged by
 #: the channel its words came from. A hand edit that adds one only narrows.
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
+#: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
+RECOVERY_SENDER_KEY = "_recovery_sender"
+#: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
+PUT_BACK_KEY = "_signout_put_back"
+#: How many put-back entries share one row: it is theirs only when they drain together.
+SHARED_ROW_KEY = "_signout_shared_row"
+#: The durable spelling of a put-back entry's group and the ``meta.mid`` of the row
+#: it went back under, kept only for an entry with that row to itself: a restored
+#: card is sent on its own, so a merged group's cards could never reuse their row.
+#: It only names a row the transcript already holds, so a restored entry reuses that
+#: row instead of writing its words twice; it grants nothing, and the restored entry
+#: still waits for a person.
+DURABLE_PUT_BACK_KEY = "put_back"
 
 #: The durable spelling of :data:`SOURCE_CHANNELS_KEY` on a persisted entry.
 DURABLE_SOURCE_CHANNELS_KEY = "source_channels"
@@ -104,10 +118,15 @@ DURABLE_SOURCE_CHANNELS_KEY = "source_channels"
 UNREADABLE_SOURCE_CHANNEL = "<unreadable>"
 
 
+def _named_channels(channels: tuple[str, ...]) -> tuple[str, ...]:
+    """The channel ids in *channels* that name a channel."""
+    return tuple(ch for ch in channels if isinstance(ch, str) and ch)
+
+
 def stamp_source_channels(owner: Any, queue_id: str, channels: tuple[str, ...]) -> None:
     """Record *channels* on the queued entry *queue_id*. Called right after the
     append that returned the id, with nothing suspending between the two."""
-    clean = tuple(ch for ch in channels if isinstance(ch, str) and ch)
+    clean = _named_channels(channels)
     if not clean:
         return
     for item in getattr(owner, "_queue", None) or ():
@@ -291,6 +310,9 @@ def durable_queue_entries(queue: list[dict[str, Any]]) -> list[dict[str, Any]]:
         channels = source_channels_of(item)
         if channels:
             entry[DURABLE_SOURCE_CHANNELS_KEY] = list(channels)
+        put_back = _durable_put_back(item)
+        if put_back:
+            entry[DURABLE_PUT_BACK_KEY] = put_back
         cost = len(json.dumps(entry))
         if cost > budget:
             continue
@@ -424,6 +446,32 @@ def _restored_source_channels(item: dict[str, Any]) -> tuple[str, ...]:
     return tuple(raw)
 
 
+def _durable_put_back(item: dict[str, Any]) -> dict[str, Any] | None:
+    """The :data:`DURABLE_PUT_BACK_KEY` value of a put-back entry with a row to itself."""
+    if isinstance(pending := item.get(DURABLE_PUT_BACK_KEY), dict):
+        # Restored and not yet put back under its row: the window has not loaded.
+        return dict(pending)
+    row = item.get("_responsive_row")
+    mid = (row.get("meta") or {}).get("mid") if isinstance(row, dict) else None
+    group = item.get(PUT_BACK_KEY)
+    if item.get(SHARED_ROW_KEY, 1) != 1:
+        return None
+    if not (isinstance(group, str) and group and isinstance(mid, str) and mid):
+        return None
+    return {"group": group, "row": mid}
+
+
+def _restored_put_back(item: dict[str, Any]) -> dict[str, Any] | None:
+    """A persisted entry's :data:`DURABLE_PUT_BACK_KEY` value, when well formed."""
+    raw = item.get(DURABLE_PUT_BACK_KEY)
+    if not isinstance(raw, dict):
+        return None
+    group, row = raw.get("group"), raw.get("row")
+    if not all(isinstance(v, str) and 0 < len(v) <= 64 for v in (group, row)):
+        return None
+    return {"group": group, "row": row}
+
+
 def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     """Validate a persisted ``queued_prompts`` value back into queue entries.
 
@@ -435,9 +483,10 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
 
     Provenance is dropped for the same reason and matters most:
     ``_directive_user_origin``, ``_directive_channel_origin``,
-    ``_directive_owner_origin`` and the entry's
-    ``meta`` turn actor are never restored, so a restored entry is non-directive
-    and actor-less by construction. The drain
+    ``_directive_owner_origin`` and the entry's ``meta`` turn actor are never
+    restored. The server-only sound mark is restored only when False, because
+    False can add a chime while True could silence a person's words. A restored
+    entry is non-directive and actor-less by construction. The drain
     reduces the consumed entries' flags into the authenticated-human authority a
     directive is admitted under, and this line is an ordinary writable file — a
     carried flag would be authority granted to whoever edited it. The writer does
@@ -477,7 +526,10 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         return []
     # Local import: session_control reaches this module through state, so taking
     # the key at module level would close an import cycle.
-    from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
+    from kiro_crew.dashboard.chat_delivery import (
+        SOUND_AUTOMATION_META_KEY,
+        TURN_ACTOR_META_KEY,
+    )
     from kiro_crew.dashboard.chat_utils_injected_rows import COMPOSER_SEND_META
     from kiro_crew.dashboard.session_control import (
         CHANNEL_RECIPIENT_META_KEY,
@@ -528,6 +580,10 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
         restriction = _restored_source_channels(item)
         if restriction:
             entry[SOURCE_CHANNELS_KEY] = restriction
+        # Put back under its row once the window loads (:func:`relink_restored_put_backs`).
+        put_back = _restored_put_back(item)
+        if put_back:
+            entry[DURABLE_PUT_BACK_KEY] = put_back
         meta = item.get("meta")
         if isinstance(meta, dict):
             # The admission-time containment snapshot is stripped for the same
@@ -578,18 +634,24 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
             # sub-agent hold (``releases_past_subagent_hold``), a path that never
             # runs the drain's containment sweep. Restored, a composer send is
             # an ordinary card that waits for the user like every other one.
-            entry["meta"] = {
+            restored_meta = {
                 k: v
                 for k, v in meta.items()
                 if k
                 not in (
                     QUEUED_CONTAINMENT_META_KEY,
                     TURN_ACTOR_META_KEY,
+                    SOUND_AUTOMATION_META_KEY,
                     SEND_ORIGIN_META_KEY,
                     CHANNEL_RECIPIENT_META_KEY,
                     COMPOSER_SEND_META,
                 )
             }
+            # False can only add a chime, so a person's persisted edit keeps it.
+            # True could silence a person's restored words and is never trusted.
+            if meta.get(SOUND_AUTOMATION_META_KEY) is False:
+                restored_meta[SOUND_AUTOMATION_META_KEY] = False
+            entry["meta"] = restored_meta
         try:
             # Costed against the same key projection the WRITER admits
             # (:data:`_DURABLE_QUEUE_KEYS`, which has no ``kind``), not against
@@ -616,6 +678,29 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
             len(entries),
         )
     return entries
+
+
+def relink_restored_put_backs(slot: Any) -> None:
+    """Put each restored put-back entry back under the row it persisted, once the
+    window is loaded. An entry whose row the window does not hold stays a plain
+    restored card."""
+    pending = [item for item in slot._queue if DURABLE_PUT_BACK_KEY in item]
+    if not pending:
+        return
+    # circular import: responsive_chat imports this module.
+    from kiro_crew.dashboard.responsive_chat import remember_row
+
+    rows = {
+        (row.get("meta") or {}).get("mid"): row
+        for row in slot.messages
+        if isinstance(row, dict) and row.get("role") == "user"
+    }
+    for item in pending:
+        link = item.pop(DURABLE_PUT_BACK_KEY)
+        row = rows.get(link["row"])
+        if row is not None:
+            item[PUT_BACK_KEY] = link["group"]
+            remember_row(slot, item, row)
 
 
 async def drain_restored_parked_sends(state: Any) -> None:
@@ -735,6 +820,15 @@ def _delivery_key(content: str) -> str:
 #: own module, because every dashboard module that reads them sits downstream.
 ATTACHMENT_META_KEYS: tuple[str, ...] = ("files", "dirs")
 _ATTACHMENT_MARKERS: dict[str, str] = {"files": "attached_file", "dirs": "attached_dir"}
+
+#: Queue-entry meta key: an earlier attempt of this queued prompt already ran its
+#: ``UserPromptSubmit`` fire, so the next attempt's prompt hooks are told it is a
+#: replay (``"replay": true``). ``_queue_recovery`` writes it, and Resume's
+#: re-send (``turn_failures._unsent_resend``) carries it; the drain unions it
+#: into the row's meta, where the next attempt reads it, and an edit
+#: that changes the words drops it. Defined here for the same reason as the
+#: lists above.
+PROMPT_HOOKS_RAN_META = "promptHooksRan"
 
 
 def _marker_spans(content: str, marker: str, index: int, path: str) -> list[tuple[int, int]]:
@@ -892,8 +986,13 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        source_channels: tuple[str, ...] = (),
     ) -> str:
-        """Append an entry and return its process-local queue ID."""
+        """Append an entry and return its process-local queue ID.
+
+        *source_channels* are on the entry before it joins the queue, so no write
+        of the queue can carry the entry without them.
+        """
         queue_id = self._id_provider()
         item: dict[str, Any] = {
             "id": queue_id,
@@ -910,6 +1009,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if _named_channels(source_channels):
+            item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.append(item)
         owner._note_enqueue()
         # Its queue wait starts now, timed beside the entry for the reason note_enqueue gives.
@@ -935,8 +1036,13 @@ class SlotQueueRepository:
         directive_user_origin: bool = False,
         directive_channel_origin: bool = False,
         directive_owner_origin: bool = False,
+        source_channels: tuple[str, ...] = (),
     ) -> str:
-        """Insert one entry while preserving retry callbacks and provenance."""
+        """Insert one entry while preserving retry callbacks and provenance.
+
+        *source_channels* are on the entry before it joins the queue, as for
+        :meth:`queue_append`.
+        """
         queue_id = self._id_provider()
         item: dict[str, Any] = {
             "id": queue_id,
@@ -958,6 +1064,8 @@ class SlotQueueRepository:
             item["_directive_channel_origin"] = True
         if directive_owner_origin:
             item["_directive_owner_origin"] = True
+        if _named_channels(source_channels):
+            item[SOURCE_CHANNELS_KEY] = _named_channels(source_channels)
         owner._queue.insert(index, item)
         owner._note_enqueue()
         return queue_id
@@ -965,6 +1073,18 @@ class SlotQueueRepository:
     def queue_pop(self, owner: Any, index: int = 0) -> dict[str, Any]:
         """Remove and return the exact entry at *index*."""
         return owner._queue.pop(index)
+
+    def queue_restore(self, owner: Any, items: list[dict[str, Any]]) -> int:
+        """Put popped entries back at the head, in order, as the same dicts.
+
+        Not an enqueue: the entries keep their ids, callbacks and row pointers,
+        so the drain treats them as the sends they were. An id already queued is
+        skipped. Returns how many went back.
+        """
+        queued = {item.get("id") for item in owner._queue}
+        restored = [item for item in items if item.get("id") not in queued]
+        owner._queue[0:0] = restored
+        return len(restored)
 
     def note_pending_subagent_delivery(
         self,
@@ -1044,11 +1164,18 @@ class SlotQueueRepository:
             # the same set: the server-written cards' pencil
             # (`isServerWrittenQueued`), a gateway prompt's whole card
             # (`isNonInteractiveQueued`).
+            from kiro_crew.dashboard.chat_delivery import (
+                EXPANSIONS_OFF_META_KEY,
+                MIRROR_REPLY_ONLY_META_KEY,
+                SOUND_AUTOMATION_META_KEY,
+            )
             from kiro_crew.dashboard.chat_utils import MCP_APP_MESSAGE_KIND
             from kiro_crew.dashboard.chat_utils_injected_rows import (
                 AUTOMATION_STEER_META,
                 GATEWAY_PROMPT_INJECT_KINDS,
+                MENTION_TYPED_WORDS_META_KEY,
                 RESOURCE_WAKE_KIND,
+                TEXT_INJECTED_META_KEY,
             )
 
             kind = item.get("kind")
@@ -1080,19 +1207,40 @@ class SlotQueueRepository:
             # Replacement words belong to the editor, not the automation that
             # queued them, nor the peer session whose ``session_send`` did (its
             # ``relay`` would draw the editor's words as that session's message).
+            # Keep actor and authority provenance unchanged; False is a sound-only
+            # override that can add a chime but cannot silence one.
             meta = item.get("meta")
+            if directive_user_origin and not isinstance(meta, dict):
+                meta = {}
+                item["meta"] = meta
             if isinstance(meta, dict):
                 meta.pop(AUTOMATION_STEER_META, None)
                 meta.pop("relay", None)
+                if directive_user_origin:
+                    meta[SOUND_AUTOMATION_META_KEY] = False
                 # The label summarized the old text; an edited row shows its own.
                 if previous != item["content"]:
                     meta.pop("banner", None)
+            if item["content"] != previous:
+                # The sender line a retry's first attempt stamped names whose words
+                # those were; replacement text is the editor's, so the line goes.
+                item.pop(RECOVERY_SENDER_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
                 item["meta"].pop("slack_sender", None)
+                item["meta"].pop(SENDER_META_KEY, None)
+                # Nor are they a thread reply that may go unanswered: the editor is owed a reply.
+                item["meta"].pop(MIRROR_REPLY_ONLY_META_KEY, None)
                 # Nor are the editor's words in the linked thread, so they echo.
                 item["meta"].pop(PROMPT_ON_CHANNEL_META_KEY, None)
+                # Nor did any prompt hook see them: the edited entry is a new prompt.
+                item["meta"].pop(PROMPT_HOOKS_RAN_META, None)
+                # They are typed, too, so their mentions expand.
+                item["meta"].pop(EXPANSIONS_OFF_META_KEY, None)
+                # And they are the editor's own, so a picture they name attaches.
+                item["meta"].pop(TEXT_INJECTED_META_KEY, None)
+                item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

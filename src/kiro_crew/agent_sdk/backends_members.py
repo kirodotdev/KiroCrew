@@ -34,10 +34,10 @@ from kiro_crew.agent_sdk.backends import (
 # AcpRuntime path) confirm the consumed projection against the saved intent
 # (``agent_capabilities_consumed.consumed_spec_matches``) after session creation.
 # Each requires a live dedicated runtime before reporting a saved template.
-# Claude's consumed projection is captured live on claude-agent-acp 0.94.0
+# Claude's consumed projection is captured live on claude-agent-acp 0.113.0
 # (``test/fixtures/acp_frames/claude/saved-spec-projection-live.jsonl``): the
 # server the mirror projected out of a saved spec ran in the session. Codex's is
-# captured live on codex-acp 2.3.0, the lane's pin
+# captured live on codex-acp 2.12.1, the lane's pin
 # (``test/fixtures/acp_frames/codex/saved-spec-projection-live.jsonl``): the
 # element codex's mirror projected out of a saved spec, on a session armed
 # read-only, answered the model's call with the server's own result after one
@@ -70,7 +70,7 @@ from kiro_crew.agent_sdk.backends import (
 #     pi's native tools too, and is not run wider than saved.
 #
 # ``test/fixtures/acp_frames/pi/saved-spec-projection-live.jsonl`` is a member session on
-# pi-acp 0.0.34 over pi 1.4.0 whose saved spec the client confirmed after
+# pi-acp 0.0.35 over pi 1.7.0 whose saved spec the client confirmed after
 # ``session/new``; the same drive with the spec edited after its save was refused.
 #
 # strands is NOT a member, although its mirror records the consumed spec and the
@@ -108,7 +108,7 @@ ACP_BACKENDS_MEMBER_CAPABILITIES = frozenset(
 # ``permissions.deny`` rule in the settings Crew governs (``session_mcp_deny_rules``,
 # spelled the way Claude Code names the tool, ``claude_mcp_names``), and a session
 # whose settings Crew does not govern gets no MCP array at all, so the limit never
-# rides on an ungoverned surface. Captured live on claude-agent-acp 0.94.0:
+# rides on an ungoverned surface. Captured live on claude-agent-acp 0.113.0:
 # ``test/fixtures/acp_frames/claude/member-tool-limits-live.jsonl`` (the authored
 # seed) and ``member-tool-limits-inline-live.jsonl`` (the rules carried inline beside
 # a project-owned file). Each switched-off tool, a dotted server and tool name
@@ -147,7 +147,7 @@ ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS = frozenset({ACP_BACKEND_KAS})
 # derived from the worker's own per-session spec, keyed by the session
 # (``session_mcp_crewmate.crewmate_worker_deny_rules``), in the settings Crew
 # governs; a session whose settings Crew does not govern gets no MCP array at all.
-# claude is captured live on claude-agent-acp 0.94.0:
+# claude is captured live on claude-agent-acp 0.113.0:
 # ``test/fixtures/acp_frames/claude/worker-tool-limits-live.jsonl``. A worker whose
 # crewmate file switched off one tool by ``disabledTools``, excluded one by
 # ``@server/tool`` and excluded a third server whole by ``@server``: none of those
@@ -165,8 +165,8 @@ ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS = ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS 
 # as an allow-list: the worker's session gets only the built-ins of the native
 # tools it keeps as its ``tools`` option, so a built-in the table does not list is
 # withheld too. Any other native entry (``use_aws``, a bare ``@builtin``, a glob)
-# is still refused before spawn. claude is captured live on claude-agent-acp 0.94.0
-# with Claude Code 2.1.319:
+# is still refused before spawn. claude is captured live on claude-agent-acp 0.113.0
+# with Claude Code 2.1.331:
 # ``test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl``. A worker
 # excluding ``shell`` and ``fs_write`` was offered no command-running or
 # file-writing built-in while ``Read`` and ``Grep`` ran, its deferred MCP tool
@@ -195,16 +195,16 @@ ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS = ACP_BACKENDS_MATE_WORKER_TOOL_LIMI
 # ``test/fixtures/acp_frames/kas/worker-kit-live.jsonl``. A worker base with
 # tools ``read`` and ``shell``, merged with a crewmate file that adds a prompt and
 # excludes ``shell``, ran with only the ``read`` tools and followed the added prompt.
-# claude is captured live on claude-agent-acp 0.94.0:
+# claude is captured live on claude-agent-acp 0.113.0:
 # ``test/fixtures/acp_frames/claude/saved-spec-projection-live.jsonl``. The server a
 # spec declares, projected into the ``session/new`` array, ran in the session; the
 # worker's spec reaches claude through that same array.
-# codex is captured live on codex-acp 2.3.0:
+# codex is captured live on codex-acp 2.12.1:
 # ``test/fixtures/acp_frames/codex/worker-kit-live.jsonl``. A worker session's array,
 # built by ``codex_projection`` with the worker's session key, carried the server its
 # crewmate's file adds (the bare base carries none), and the worker called it and
 # answered as the crewmate's prompt, carried in its context block, told it to.
-# pi is captured live on pi-acp 0.0.34 spawning pi 1.4.0:
+# pi is captured live on pi-acp 0.0.35 spawning pi 1.7.0:
 # ``test/fixtures/acp_frames/pi/worker-kit-live.jsonl``. A worker session's
 # per-session MCP handoff, composed by ``AcpClient(acp_backend="pi")`` for the
 # worker's session key, carried the server its crewmate's file adds (the same
@@ -252,7 +252,7 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 #     structurally stronger than claude's ``settings.local.json`` ownership check,
 #     which covers a routing this core declares and does not enforce.
 #
-# Captured live on codex-acp 2.3.0, the lane's pin:
+# Captured live on codex-acp 2.12.1, the lane's pin:
 # ``test/fixtures/acp_frames/codex/member-dispatch-live.jsonl``. With the member
 # entry as the session's one ``session/new`` element and ``mode`` set to
 # ``read-only``, the model's ``session_status`` call raised one permission request
@@ -291,7 +291,7 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 # the decision above is codex's alone and this membership carries its own: a member
 # DM thread on opencode holds the session-control tools.
 #
-# Captured through ``AcpClient`` on opencode 1.19.1, the lane's pin:
+# Captured through ``AcpClient`` on opencode 1.19.6, the lane's pin:
 # ``test/fixtures/acp_frames/opencode/member-dispatch-live.jsonl``. On a member key
 # the client appended the entry, the model's ``session_status`` call raised a
 # permission request, and once approved the server answered it.
@@ -329,7 +329,7 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 #
 #   * the per-session mount exists, on a RECORDED ROUND TRIP rather than on an
 #     advertisement -- ``test/fixtures/acp_frames/goose/mcp-stdio-mount-live.jsonl``
-#     (measured on goose 1.50.1) carries one ``session/new`` element shaped as
+#     (measured on goose 1.61.1) carries one ``session/new`` element shaped as
 #     ``acp.session_mcp`` emits, and the named child is asked ``initialize``,
 #     ``notifications/initialized``, ``tools/list`` and ``tools/call`` with the tool's
 #     own result coming back. So the element is MOUNTED and its tools are REACHABLE,
@@ -513,7 +513,7 @@ ACP_BACKENDS_MEMBER_DISPATCH = frozenset(
 #
 # The mount is driven, not inferred:
 # ``test/fixtures/acp_frames/pi/member-panel-mount-live.jsonl`` is a member DM session
-# key on pi-acp 0.0.34 over pi 1.4.0, in which the client's own resolver composed the
+# key on pi-acp 0.0.35 over pi 1.7.0, in which the client's own resolver composed the
 # panel element, pi registered ``kirocrew-panel`` from the handoff and listed its
 # tools, the model's ``panel_publish`` call asked ``session/request_permission``
 # through the gate first, and the panel server's own answer reached the turn: the

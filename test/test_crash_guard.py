@@ -10,6 +10,7 @@ to the config dir that was active when the handler was installed.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import atexit
 import builtins
@@ -17,10 +18,11 @@ import faulthandler
 import gc
 import logging
 import sys
+from pathlib import Path
 
 import pytest
 
-from kiro_crew import crash_guard
+from kiro_crew import crash_guard, platform_compat
 from kiro_crew.testing.wait import finished
 
 
@@ -94,9 +96,7 @@ class TestUnclosedConnectionDowngrade:
         import logging
 
         with caplog.at_level(logging.WARNING, logger="kiro_crew.crash_guard"):
-            crash_guard._asyncio_exception_handler(
-                loop, {"message": "Unclosed connection"}
-            )
+            crash_guard._asyncio_exception_handler(loop, {"message": "Unclosed connection"})
 
         assert any("noise" in r.message for r in caplog.records)
         assert all(r.levelno <= logging.WARNING for r in caplog.records)
@@ -116,9 +116,7 @@ class TestUnclosedConnectionDowngrade:
         import logging
 
         with caplog.at_level(logging.WARNING, logger="kiro_crew.crash_guard"):
-            crash_guard._asyncio_exception_handler(
-                loop, {"message": "Unclosed client session"}
-            )
+            crash_guard._asyncio_exception_handler(loop, {"message": "Unclosed client session"})
 
         assert any("noise" in r.message for r in caplog.records)
         assert all(r.levelno <= logging.WARNING for r in caplog.records)
@@ -136,9 +134,7 @@ class TestUnclosedConnectionDowngrade:
         import logging
 
         with caplog.at_level(logging.ERROR, logger="kiro_crew.crash_guard"):
-            crash_guard._asyncio_exception_handler(
-                loop, {"message": "Some other problem"}
-            )
+            crash_guard._asyncio_exception_handler(loop, {"message": "Some other problem"})
 
         assert any(r.levelno == logging.ERROR for r in caplog.records)
         crash_log = tmp_path / "home" / "logs" / "crash.log"
@@ -349,9 +345,7 @@ class TestInstallIdempotent:
     def _neutralize_globals(monkeypatch) -> list[object]:
         """Spy ``atexit.register`` and no-op ``faulthandler.enable``."""
         registrations: list[object] = []
-        monkeypatch.setattr(
-            atexit, "register", lambda fn, *a, **kw: registrations.append(fn)
-        )
+        monkeypatch.setattr(atexit, "register", lambda fn, *a, **kw: registrations.append(fn))
         monkeypatch.setattr(faulthandler, "enable", lambda *a, **kw: None)
         return registrations
 
@@ -386,6 +380,93 @@ class TestInstallIdempotent:
         assert sys.excepthook is crash_guard._excepthook
         assert registrations == [crash_guard._atexit_handler]
         assert crash_guard._CRASH_LOG is crash_log_after_first
+
+
+class TestFaulthandlerThreadScope:
+    """On Windows the fatal-error dump covers the calling thread only.
+
+    faulthandler's Windows handler also runs for an exception that the OS raises
+    and handles inside a call: a UI Automation hit test on a WinForms window
+    raises one on every call. An all-thread dump then reads frames that other
+    threads can be changing and can fault inside the call. The tests spy
+    ``faulthandler.enable`` and never call the real one, for the reason
+    ``TestInstallIdempotent`` gives, and choose the platform through
+    ``platform_compat.IS_WINDOWS``, the flag ``crash_guard`` reads when it runs.
+    """
+
+    @staticmethod
+    def _install(monkeypatch, tmp_path, *, windows: bool) -> list:
+        """Run a first ``install()`` with ``IS_WINDOWS`` set; the ``enable`` calls it made."""
+        calls: list[tuple[tuple, dict]] = []
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(crash_guard, "_INSTALLED", False)
+        monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+        monkeypatch.setattr(atexit, "register", lambda fn, *a, **kw: None)
+        monkeypatch.setattr(faulthandler, "enable", lambda *a, **kw: calls.append((a, kw)))
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        crash_guard.install()
+        return calls
+
+    def test_windows_dumps_the_current_thread_only(self, monkeypatch, tmp_path):
+        calls = self._install(monkeypatch, tmp_path, windows=True)
+
+        assert calls == [((), {"all_threads": False})]
+
+    def test_linux_and_macos_keep_the_all_thread_dump(self, monkeypatch, tmp_path):
+        """Off Windows the call takes no arguments, so ``all_threads`` keeps its default."""
+        calls = self._install(monkeypatch, tmp_path, windows=False)
+
+        assert calls == [((), {})]
+
+    def test_enable_faulthandler_is_the_only_place_that_turns_it_on(self):
+        """No other module turns faulthandler on, for itself or for a child.
+
+        The last ``faulthandler.enable`` call sets the thread scope for the
+        process, so a second call site, or a child started with
+        ``PYTHONFAULTHANDLER``, would choose the all-thread dump on Windows again.
+        """
+        own_file = Path(crash_guard.__file__)
+        package = own_file.parent
+        helper = next(
+            (
+                node
+                for node in ast.walk(ast.parse(own_file.read_text(encoding="utf-8")))
+                if isinstance(node, ast.FunctionDef) and node.name == "enable_faulthandler"
+            ),
+            None,
+        )
+        helper_lines = (
+            range(helper.lineno, (helper.end_lineno or helper.lineno) + 1) if helper else range(0)
+        )
+        outside: list[str] = []
+        inside = 0
+        for path in sorted(package.rglob("*.py")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "faulthandler" not in text and "FAULTHANDLER" not in text:
+                continue
+            for node in ast.walk(ast.parse(text)):
+                called = (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "enable"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "faulthandler"
+                )
+                imported = (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module == "faulthandler"
+                    and any(alias.name == "enable" for alias in node.names)
+                )
+                env = isinstance(node, ast.Constant) and node.value == "PYTHONFAULTHANDLER"
+                if not (called or imported or env):
+                    continue
+                if path == own_file and node.lineno in helper_lines:
+                    inside += 1
+                else:
+                    outside.append(f"{path.relative_to(package)}:{node.lineno}")
+
+        assert outside == []
+        assert inside == 2
 
 
 class TestNonAsciiCrashRecord:
@@ -427,9 +508,7 @@ class TestNonAsciiCrashRecord:
         monkeypatch.setattr(builtins, "open", _open)
 
     @pytest.mark.parametrize("positional", [False, True])
-    def test_fixture_really_forces_an_ascii_default(
-        self, tmp_path, ascii_default_open, positional
-    ):
+    def test_fixture_really_forces_an_ascii_default(self, tmp_path, ascii_default_open, positional):
         """Pin the fixture itself: unless a call names utf-8, ASCII is enforced.
 
         The two tests below only prove anything while this holds, and it is the
@@ -494,3 +573,48 @@ class TestNonAsciiCrashRecord:
         assert "bad path" in text
         assert "tail" in text
         assert text.rstrip().endswith("=" * 72)
+
+
+class TestRecordNamesItsBuild:
+    """A record names the version and install folder that wrote it."""
+
+    def test_record_carries_version_and_install_after_pid(self, tmp_path):
+        from pathlib import Path
+
+        import kiro_crew
+
+        crash_log = tmp_path / "crash.log"
+        crash_guard._CRASH_LOG = crash_log
+
+        crash_guard._write_crash("UNHANDLED EXCEPTION: probe")
+
+        lines = crash_log.read_text(encoding="utf-8").splitlines()
+        assert lines[1:3] == ["=" * 72, "UNHANDLED EXCEPTION: probe"]
+        assert lines[3].startswith("Time: ")
+        assert lines[4].startswith("PID:  ")
+        install = str(Path(kiro_crew.__file__).resolve().parent)
+        version_line = f"Version: {kiro_crew.__version__}"
+        assert lines[5:8] == [version_line, f"Install: {install}", "-" * 72]
+
+    def test_unreadable_version_writes_unknown(self, tmp_path, monkeypatch):
+        import kiro_crew
+        from kiro_crew import install_liveness
+
+        monkeypatch.delattr(kiro_crew, "__version__")
+        identity = install_liveness._read_build_identity()
+        assert identity[0] == "unknown"
+        monkeypatch.setattr(install_liveness, "BUILD_IDENTITY", identity)
+        crash_log = tmp_path / "crash.log"
+        crash_guard._CRASH_LOG = crash_log
+
+        crash_guard._write_crash("UNHANDLED EXCEPTION: probe")
+
+        text = crash_log.read_text(encoding="utf-8")
+        assert "Version: unknown\n" in text
+        assert text.rstrip().endswith("=" * 72)
+
+    def test_line_break_in_a_value_stays_on_one_line(self):
+        from kiro_crew import install_liveness
+
+        assert install_liveness._one_line("/a\nb\r\nc") == "/a b c"
+        assert install_liveness._one_line("") == "unknown"

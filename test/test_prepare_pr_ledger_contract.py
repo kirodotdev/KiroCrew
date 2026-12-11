@@ -77,14 +77,12 @@ def test_skill_states_the_dependency_and_the_three_line_shapes():
     assert "argue *not a defect*, not *disproportional*" in skill
 
 
-# ---------------------------------------------------------------------------
 # The whole-design extractor (_review_contract.extract_design_items) parses the
 # lanes' OUTPUT TEMPLATES: the machine-parsed `<Lane>-Verdict:` line and the
 # `### <section>` headings. Those templates live in the workflows and prompt
 # files, so a rename there makes the extractor silently yield nothing -- which
 # looks exactly like a lane that raised no items. Pin the anchors, not the
 # whole template: a lane may gain a section without breaking anything.
-# ---------------------------------------------------------------------------
 
 CONTRACT = (
     REPO_ROOT

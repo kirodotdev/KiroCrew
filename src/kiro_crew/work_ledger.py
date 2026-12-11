@@ -21,14 +21,22 @@ WRITER OWNERSHIP is the whole design, and it is expressed as two entry points ra
 than one update function with a field allowlist:
 
   * :func:`apply_conductor_action` writes ``title``, ``acceptance``, ``state``,
-    ``verdict``, ``decision``, ``worker_session_key``, ``round`` and ``fails``.
+    ``verdict``, ``decision``, ``worker_session_key``, ``round``, ``fails`` and
+    ``pending_wake_at``.
   * :func:`apply_worker_report` writes ``status``, ``reason``, ``wake_at``,
     ``summary``, ``artifacts``, ``pr``, ``discussion`` and ``last_report_at``.
 
 The two field sets are disjoint. Phase 2 mounts one tool on each, so a worker cannot
 reach a conductor field because the function it can call takes no parameter that
 names one — an absent parameter outlives an allowlist that must be kept correct as
-fields are added. Phase 1 performs NO identity resolution; that is Phase 2's job at
+fields are added.
+
+The GATEWAY writes conductor fields in two places no tool reaches, each recorded as
+its own conductor-board event: the hub's ``retire`` / ``destroy`` of a REMOTE binding
+(:func:`apply_remote_retire`), and the history delete's ``release`` of a LOCAL open
+item whose worker chat is being permanently deleted (:func:`apply_local_release`),
+which clears ``worker_session_key`` and nothing else, before the transcript is
+unlinked. Phase 1 performs NO identity resolution; that is Phase 2's job at
 the tool layer, and the split shape here is what lets it be done by construction.
 
 LOCK ORDER, for the two paths that hold more than one lock. ``create`` enforces the
@@ -549,6 +557,9 @@ def _rebuild_locked(
             record = dataclasses.replace(record, goal_id=existing.goal_id)
         if not record.round_started_at and existing.round_started_at:
             record = dataclasses.replace(record, round_started_at=existing.round_started_at)
+        if existing.worker_guidance and not record.worker_guidance:
+            # The owner's choice rides no entry, so the cache's is kept.
+            record = dataclasses.replace(record, worker_guidance=dict(existing.worker_guidance))
         if existing.recorded_at:
             record = dataclasses.replace(record, recorded_at=existing.recorded_at)
         # The goal's concurrency cap and where its count starts ride no crew-log
@@ -588,6 +599,9 @@ def _rebuild_locked(
             item.recorded_at = cached_item.recorded_at
         else:
             item.recorded_at = _now_iso()
+        if cached_item is not None and cached_item.guidance and not item.guidance:
+            # No entry carries it, so the cache's record is kept (WorkItem.guidance).
+            item.guidance = dict(cached_item.guidance)
         parsed = (WorkEvent.from_dict(entry) for entry in raw.get("events") or ())
         events = [event for event in parsed if event is not None][-MAX_EVENTS_PER_ITEM:]
         # Every lock these writes need is held by the caller for the whole rebuild
@@ -1065,11 +1079,16 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     _parse_iso,
     _settle_goal_base,
     _stored_concurrency_cap,
+    coerce_guidance,
     logger,
     parse_stamp,
 )
 from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _EVENT_ID_SHAPE,
+    _PENDING_CLOSE_MEMO,
+    _PENDING_CLOSE_MEMO_LOCK,
+    _PENDING_CLOSE_MEMO_MAX,
+    _PENDING_CLOSE_SETTLED_NS,
     CLOSE_RETIRE_REASONS,
     CODE_RETIRED_HISTORY_FULL,
     CREW_STATES,
@@ -1084,9 +1103,11 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _board_dirs,
     _crew_seen_recently,
     _has_pending_close,
+    _items_stamp,
     _open_remote_items,
     _require_peer_text,
     _trim_history,
+    _walk_pending_close,
     apply_remote_bind,
     apply_remote_destroy,
     apply_remote_report,
@@ -1108,7 +1129,9 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
 from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _WARNED_DEPTH_FALLBACKS,
     _decided_after_report,
+    _file_pins_concrete,
     _is_placeholder,
+    _is_zoned_instant,
     _report_clock,
     _require_acceptance,
     _require_artifacts,
@@ -1118,6 +1141,7 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     _require_pr,
     _require_text,
     _require_wake_at,
+    _require_wake_time,
     _warn_depth_fallback,
     _worker_owns_next_move,
     child_depth,
@@ -1125,6 +1149,7 @@ from kiro_crew.work_ledger_rules import (  # noqa: E402, F401
     is_acceptance_concrete,
     is_orphaned,
     is_pending_overdue,
+    is_recheck_due,
     is_stale,
     max_depth,
     may_conduct,
@@ -1134,6 +1159,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     _BINDINGS_DIR,
     _CONDUCTOR_FILE,
     _DIRTY_FILE,
+    _GUIDANCE_DIR,
     _ITEM_ID_RE,
     _ITEMS_DIR,
     _KEY_FILE,
@@ -1173,8 +1199,12 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     _leaf_identity,
     _Listing,
     _mark_changed,
+    _memo_read,
     _memo_read_bytes,
     _open_lock,
+    _parse_event_bytes,
+    _parse_event_text,
+    _Parsed,
     _read_events_unlocked,
     _read_json_record,
     _read_text_or_none,
@@ -1197,6 +1227,7 @@ from kiro_crew.work_ledger_store import (  # noqa: E402, F401
     conductor_lock,
     event_id,
     forget_undelivered_for_item,
+    guidance_dir,
     item_events_path,
     item_lock,
     item_path,
@@ -1224,6 +1255,7 @@ from kiro_crew.work_ledger_undelivered import (  # noqa: E402, F401
     undelivered_seen,
 )
 from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
+    RELEASE_WORKER_DELETED,
     _admit_create_locked,
     _create_item,
     _header_under_lock,
@@ -1240,12 +1272,14 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     apply_ask_record,
     apply_conductor_action,
     apply_guard_report,
+    apply_local_release,
     apply_person_steer,
     apply_worker_report,
     create_bound_item,
     ensure_conductor,
     read_binding,
     read_work_brief,
+    set_worker_guidance,
 )
 
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
@@ -1310,6 +1344,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
         coerce_discussion,
         coerce_retired_bindings,
         discussion_problem,
+        verdict_after_report,
         work_event_id,
         worker_statuses,
     )

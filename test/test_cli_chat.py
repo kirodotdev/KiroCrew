@@ -466,3 +466,60 @@ def test_run_chat_prints_a_runtime_start_refusal_as_one_message(
     assert "Traceback" not in err
     send.assert_not_awaited()
     provider.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "refused"),
+    [("no-such-model", "no-such-model"), ("fake-model-fast", "agent-pinned-model")],
+    ids=["the-named-model", "an-agent-pin-that-outranks-it"],
+)
+async def test_a_chat_model_the_backend_refused_exits_before_any_turn(
+    model, refused, monkeypatch, tmp_path, capsys
+) -> None:
+    """A pin the session refused at start under ``--model`` exits 1 naming the
+    refused id; no turn is sent."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    provider = _patch_provider(monkeypatch)
+
+    async def _start() -> None:
+        provider.model_pin_refused = refused
+
+    provider.start = AsyncMock(side_effect=_start)
+    monkeypatch.setattr(cli_chat, "_build_tool_gate", lambda agent, kiro_agent="": MagicMock())
+    send = AsyncMock()
+    monkeypatch.setattr(cli_chat, "_send_and_print", send)
+
+    with pytest.raises(SystemExit) as excinfo:
+        await cli_chat._chat("say ok", model)
+
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert f"{refused} is not a model this backend offers" in err
+    assert "kirocrew models" in err
+    send.assert_not_awaited()
+    provider.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "refused"),
+    [("fake-model-fast", ""), ("auto", "auto")],
+    ids=["no-refusal", "auto-pins-nothing"],
+)
+async def test_a_chat_model_the_backend_kept_sends_the_message(
+    model, refused, monkeypatch, tmp_path
+) -> None:
+    """No refusal at start, or ``--model auto``, which names no model to refuse:
+    the ``-m`` message is sent as before."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    provider = _patch_provider(monkeypatch)
+    provider.model_pin_refused = refused
+    monkeypatch.setattr(cli_chat, "_build_tool_gate", lambda agent, kiro_agent="": MagicMock())
+    send = AsyncMock()
+    monkeypatch.setattr(cli_chat, "_send_and_print", send)
+
+    await cli_chat._chat("say ok", model)
+
+    send.assert_awaited_once()
+    provider.shutdown.assert_awaited_once()

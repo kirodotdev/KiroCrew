@@ -19,7 +19,7 @@ if TYPE_CHECKING:
         _sel,
         app_owns_slot_session,
         config_dir,
-        is_sensitive_path,
+        is_sensitive_canonical_path,
         platform_compat,
         redact,
         safe_read_prefix,
@@ -36,9 +36,11 @@ def _read_git_meta_prefix(path: str) -> str | None:
     ``hooks.safe_read_prefix`` canonicalises via realpath, refuses sensitive
     resolved targets, and opens with ``O_NOFOLLOW`` as TOCTOU defence against a
     final-component swap. A refused or unreadable path returns ``None`` and the
-    caller degrades to "no branch".
+    caller degrades to "no branch". Its canonical gate judges the realpath it
+    computes, inline off the event loop, so a resolver stall cooldown (the home
+    directory's own key included) cannot drop a healthy repository's label.
     """
-    data = safe_read_prefix(path, _HEAD_READ_LIMIT)
+    data = safe_read_prefix(path, _HEAD_READ_LIMIT, canonical_gate=True)
     if data is None:
         return None
     return data.decode("utf-8", errors="replace").strip()
@@ -297,7 +299,7 @@ def _resolve_project_git(project: str) -> tuple[str, str, dict]:
     """Vet *project* and read its branch. Runs entirely in a worker thread.
 
     Every filesystem touch for the request lives here: ``realpath``,
-    the directory check, and ``is_sensitive_path`` all stat, so a project on a
+    the directory check, and the sensitive-path check all stat, so a project on a
     stalled network mount would block the event loop for the whole probe if any
     of them ran inline.
 
@@ -307,7 +309,7 @@ def _resolve_project_git(project: str) -> tuple[str, str, dict]:
     base = os.path.realpath(os.path.expanduser(project))
     if not os.path.isdir(base):
         return "not_a_dir", base, {}
-    if is_sensitive_path(base):
+    if is_sensitive_canonical_path(base):
         return "sensitive", base, {}
     return "ok", base, _project_git_branch(base)
 
@@ -322,7 +324,7 @@ async def api_project_git(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required"}, status=400)
     project = await asyncio.to_thread(_match_known_project_for, _slot_project_snapshot(state), raw)

@@ -1,10 +1,8 @@
 """Registration seams a core feature asks and an app fills, so core never imports an app.
 
-Some core features need something only an app ships. The MicroVM remote-crew lane
-builds its image from the crew container runtime the aws-control app carries. The
-paid-service consent cards and the composer's project pill resolve an AWS profile
-through that app's account policy. The MicroVM control calls stage a secret under
-the app's sandbox-masked transfer root. A stop of a legacy autonudge loop asks whether
+Some core features need something only an app ships. The paid-service consent cards
+and the composer's project pill resolve an AWS profile through the aws-control app's
+account policy. A stop of a legacy autonudge loop asks whether
 an app reads the stopped row back. The chat create paths accept the slot mode an app's
 throwaway worker slots are born with. Core names each such need as a SEAM here and asks
 for its provider when it runs. The app registers the provider, and core never imports
@@ -29,10 +27,29 @@ How a provider gets here:
   unloaded (a disable, an update, an uninstall), :func:`release_app` hands each seam
   back to the builtin's provider, which answers as it did before the copy was
   installed.
+* A pin row whose builtin's wheel copy a release deleted carries the worker slot mode
+  that copy registered, and the same one-time load registers it from the row. No
+  provider is carried that way: a provider is code, and the row holds only data.
+* The provider code of such a deleted copy comes from its ADOPTED tree instead. For
+  each pin row with no wheel copy whose record is adopted under pin trust
+  (``builtin_adoption_gate.adopted_under_pin_trust``), the same one-time load imports
+  the tree's :data:`ADOPTED_SEAMS_HOOK` under a namespace of its own and calls it with
+  a registry that accepts the record's own id alone (:mod:`kiro_crew.apps.adopted_seams`).
+  A third-party record is never loaded this way, and neither is a record that fails
+  pin trust. Its providers are then the ones :func:`release_app` hands a seam back to.
+* An app's own context fills one of :data:`DECLARED_SEAMS` with
+  ``ctx.seams.register(seam, provider)`` (:mod:`kiro_crew.apps.seams_sdk`, seam level
+  66), which calls :func:`register_from_context` under the context's own app id. That
+  path is for a provider that needs the app's context, such as ``ctx.aws_cli``, which
+  the one-time load cannot hand a tree. It never replaces a holder, and
+  :func:`release_app` removes what it registered.
 
-A provider answers whether or not its app is ENABLED. Every core feature above
-worked with its app switched off, which is the default, and a seam must not change
-what they do.
+A provider the one-time load or a builtin's seams module registered answers whether or
+not its app is ENABLED. Every core feature above worked with its app switched off,
+which is the default, and a seam must not change what they do. A provider an app's
+context registered answers only while that app's code is loaded, since the context it
+runs through is the loaded app's; when the app is off, the core caller answers as with
+no provider.
 
 One provider per seam. A second app that registers a seam another app already holds
 is refused, because otherwise the answer would depend on import order. Worker slot
@@ -44,42 +61,44 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
+import sys
 import threading
-from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Callable, Protocol, cast
 
 logger = logging.getLogger(__name__)
 
-#: The crew container runtime the remote-crew image is built from. Provider:
-#: :class:`CrewRuntime`.
+#: The crew container runtime the remote-crew image is built from. No core caller asks
+#: it: the runtime ships with core (:mod:`kiro_crew.crew_image`). The name stays so a
+#: provider module that still registers it is not refused.
 SEAM_CREW_RUNTIME = "crew_runtime"
 #: Which AWS profile an account-level paid service runs under, and what kind of
 #: sign-in a profile uses. Provider: :class:`AwsAccountPolicy`.
 SEAM_AWS_ACCOUNT_POLICY = "aws_account_policy"
-#: A private directory under a root every agent sandbox masks, for a file the AWS
-#: CLI must read by name. Provider: :class:`TransferStaging`.
+#: A private directory for a file the AWS CLI must read by name. No core caller asks it:
+#: core cuts its own (:mod:`kiro_crew.deploy.transfer_staging`). The name stays so a
+#: provider module that still registers it is not refused.
 SEAM_TRANSFER_STAGING = "transfer_staging"
 
 #: Whether a stopped legacy autonudge loop is kept as a tombstone row instead of being
 #: removed. Provider: :class:`StoppedLoopTombstone`.
 SEAM_STOPPED_LOOP_TOMBSTONE = "stopped_loop_tombstone"
 
+#: The seams an app's context may fill (:func:`register_from_context`): each one core
+#: declares a provider protocol for, a core caller asks, and a provider needs the app's
+#: context to answer. :data:`SEAM_TRANSFER_STAGING` is not one, since nothing asks it,
+#: and neither are :data:`SEAM_CREW_RUNTIME` and :data:`SEAM_STOPPED_LOOP_TOMBSTONE`:
+#: their providers need no context, so the one-time load's adopted-tree hook fills them,
+#: and declaring either would leave it claimable by any in-process app wherever that
+#: hook did not run.
+DECLARED_SEAMS = frozenset({SEAM_AWS_ACCOUNT_POLICY})
+
 #: The module a builtin app ships at its package root to register its providers.
 BUILTIN_SEAMS_MODULE = "seams"
-
-
-class CrewRuntime(Protocol):
-    """The crew container runtime: its directory on disk, and its bundle digest."""
-
-    @property
-    def runtime_dir(self) -> Path:
-        """The directory that holds ``Dockerfile``, ``Dockerfile.crew`` and ``container/``."""
-        ...
-
-    def bundle_digest(self, bundle_dir: Path) -> str:
-        """The digest the image cache keys a crew bundle on. Refusals propagate."""
-        ...
+#: The ``module:function`` in an adopted former built-in's tree that registers its
+#: providers, called with a registry that takes the record's own id alone.
+ADOPTED_SEAMS_HOOK = "backend.seams:register"
 
 
 class AwsAccountPolicy(Protocol):
@@ -98,14 +117,6 @@ class AwsAccountPolicy(Protocol):
         ...
 
 
-class TransferStaging(Protocol):
-    """A sandbox-masked staging directory for one AWS CLI call."""
-
-    def pinned_staging(self, prefix: str) -> AbstractContextManager[tuple[Path, int]]:
-        """A private directory and its pinned descriptor, removed on exit."""
-        ...
-
-
 class StoppedLoopTombstone(Protocol):
     """Which chat slots keep a stopped legacy loop for the app that drives them."""
 
@@ -118,6 +129,14 @@ class StoppedLoopTombstone(Protocol):
         finish. ``False`` removes it, as for every other legacy loop.
         """
         ...
+
+
+class _ContextEntry(tuple[str, object]):
+    """A :data:`_providers` entry an app's context registered (:func:`register_from_context`).
+
+    The same ``(app id, provider)`` pair as every entry, marked by its type so
+    :func:`register` refuses to replace it and :func:`release_app` removes it.
+    """
 
 
 #: Guards :data:`_providers`. Never held across an import: a seams module being
@@ -144,9 +163,10 @@ def register(seam: str, app_id: str, provider: object) -> None:
     """Make *provider* the answer to *seam*, on behalf of the app *app_id*.
 
     The same app registering again replaces its own provider, so a module that is
-    imported twice does not fail. A different app is refused. The builtin load never
-    replaces a provider already registered under its id: it only keeps its own for
-    :func:`release_app`.
+    imported twice does not fail. A different app is refused, and so is anyone while
+    an app's context holds the seam (:func:`register_from_context`), the same app
+    included. The builtin load never replaces a provider already registered under its
+    id: it only keeps its own for :func:`release_app`.
     """
     from_builtin_load = _loading_thread == threading.get_ident()
     with _lock:
@@ -156,12 +176,56 @@ def register(seam: str, app_id: str, provider: object) -> None:
                 f"seam {seam!r} is already provided by app {held[0]!r}; "
                 f"app {app_id!r} cannot provide it too"
             )
+        if isinstance(held, _ContextEntry):
+            raise ValueError(
+                f"seam {seam!r} is held by app {held[0]!r}'s context; "
+                "it cannot be replaced while that app is loaded"
+            )
         entry = (app_id, provider)
         if from_builtin_load:
             _builtin_providers[seam] = entry
             if held is not None:
                 return
         _providers[seam] = entry
+
+
+def register_from_context(
+    seam: str, app_id: str, provider: object, *, current: Callable[[], bool]
+) -> None:
+    """Make *provider* the answer to *seam* for *app_id*, from that app's own context.
+
+    ``ctx.seams.register`` (:mod:`kiro_crew.apps.seams_sdk`) is the only caller, and it
+    passes the context's own app id, so an app fills a seam under its own id alone.
+    Stricter than :func:`register`:
+
+    * *seam* must be one of :data:`DECLARED_SEAMS` (``ValueError`` otherwise, and for a
+      ``None`` provider);
+    * a seam another holder has is refused with ``PermissionError``, never replaced:
+      another app, and the same app's provider that the one-time load or its wheel
+      copy's seams module registered. The one-time load runs first, so a provider it
+      registers is always found here, whatever order the process ran in. The same
+      app's own earlier context registration is replaced, so a retried ``on_startup``
+      does not fail;
+    * *current* is asked under the registry's lock, so it only reads, and must answer
+      ``True``: the context's load has not been unloaded since it was built. The
+      unload moves that answer before it calls :func:`release_app`, so a registration
+      never outlives the load it was made for (``PermissionError`` otherwise);
+    * it is never kept for a hand-back: :func:`release_app` removes it.
+    """
+    if not isinstance(seam, str) or seam not in DECLARED_SEAMS:
+        raise ValueError(
+            f"not a seam core declares; an app's context fills one of {sorted(DECLARED_SEAMS)}"
+        )
+    if provider is None:
+        raise ValueError("a seam provider cannot be None")
+    _load_builtin_seams()
+    with _lock:
+        if not current():
+            raise PermissionError(f"app {app_id!r} was unloaded since this context was built")
+        held = _providers.get(seam)
+        if held is not None and not (isinstance(held, _ContextEntry) and held[0] == app_id):
+            raise PermissionError(f"seam {seam!r} is already provided by app {held[0]!r}")
+        _providers[seam] = _ContextEntry((app_id, provider))
 
 
 def release_app(app_id: str) -> None:
@@ -174,10 +238,19 @@ def release_app(app_id: str) -> None:
     the app is enabled, so it is restored. A seam no builtin provides is left as it
     is, and so is a builtin's own provider. The builtin load runs first, so a copy
     unloaded before any lookup still has a provider to hand back to.
+
+    A provider *app_id*'s context registered (:func:`register_from_context`) is removed
+    outright, since it runs through the context of the load being unloaded, and its
+    seam answers ``None``: such a registration is only ever made on a seam nothing
+    held, so there is no provider to hand back to.
     """
     _load_builtin_seams()
     with _lock:
         for seam, held in list(_providers.items()):
+            if isinstance(held, _ContextEntry):
+                if held[0] == app_id:
+                    del _providers[seam]
+                continue
             builtin = _builtin_providers.get(seam)
             if held[0] == app_id and builtin is not None and held is not builtin:
                 _providers[seam] = builtin
@@ -191,19 +264,9 @@ def provider(seam: str) -> object | None:
     return held[1] if held is not None else None
 
 
-def crew_runtime() -> CrewRuntime | None:
-    """The :data:`SEAM_CREW_RUNTIME` provider, or ``None``."""
-    return cast("CrewRuntime | None", provider(SEAM_CREW_RUNTIME))
-
-
 def aws_account_policy() -> AwsAccountPolicy | None:
     """The :data:`SEAM_AWS_ACCOUNT_POLICY` provider, or ``None``."""
     return cast("AwsAccountPolicy | None", provider(SEAM_AWS_ACCOUNT_POLICY))
-
-
-def transfer_staging() -> TransferStaging | None:
-    """The :data:`SEAM_TRANSFER_STAGING` provider, or ``None``."""
-    return cast("TransferStaging | None", provider(SEAM_TRANSFER_STAGING))
 
 
 def stopped_loop_tombstone() -> StoppedLoopTombstone | None:
@@ -228,9 +291,11 @@ def register_worker_slot_mode(app_id: str) -> None:
 def worker_slot_modes() -> tuple[str, ...]:
     """Every registered worker slot mode, builtins in ``BUILTIN_NAMES`` order.
 
-    ``dashboard.chat_handlers`` reads it once, at import, so only a builtin's seams
-    module reaches the create paths: it is loaded by the first lookup, before any
-    installed app runs. Empty when no app registered one.
+    Then the modes pin rows froze for builtins whose wheel copy is gone
+    (:func:`_register_frozen_worker_slot_modes`), by name. ``dashboard.chat_handlers``
+    reads it once, at import, so only a builtin's seams module or a pin row reaches the
+    create paths: both are loaded by the first lookup, before any installed app runs.
+    Empty when no app registered one.
     """
     _load_builtin_seams()
     with _lock:
@@ -246,7 +311,10 @@ def _load_builtin_seams() -> None:
 
     A lookup on another thread waits on :data:`_load_lock` until the import ends, so
     it never sees a half-loaded registry. A lookup from a seams module mid-import, on
-    the loading thread itself, returns at once with what is registered so far.
+    the loading thread itself, returns at once with what is registered so far. The
+    adopted trees of deleted copies load after the wheel copies
+    (:func:`_load_adopted_seams`), and the worker slot modes pin rows froze for
+    deleted copies are registered last.
     """
     global _builtins_loaded, _loading_thread
     if _builtins_loaded or _loading_thread == threading.get_ident():
@@ -267,6 +335,65 @@ def _load_builtin_seams() -> None:
                     importlib.import_module(module)
                 except Exception:
                     logger.warning("could not load the seam providers in %s", module, exc_info=True)
+            _load_adopted_seams(root)
+            _register_frozen_worker_slot_modes(root)
         finally:
             _loading_thread = None
             _builtins_loaded = True
+
+
+def _load_adopted_seams(root: Path) -> None:
+    """Register the providers of each deleted copy's tree adopted under pin trust.
+
+    app-kit-platform.md § 33 row 5: a copy whose ``seams.py`` registered providers
+    takes them away with it, so its adopted tree registers them here, in every
+    process and whether or not the app is enabled, as the wheel copy's did. Only a
+    pin row whose package is absent from *root* is asked (a shipped copy
+    registers its own), and :mod:`kiro_crew.apps.adopted_seams` loads only the
+    pinned record's own hook, from its own tree, after the trust check. Never
+    raises: a failure is logged and registers nothing, so the core callers answer as
+    with no provider.
+    """
+    try:
+        from kiro_crew.apps.adopted_seams import register_adopted_seams
+        from kiro_crew.apps.builtin_adoption_pins import load_adoption_pins
+
+        names = sorted(load_adoption_pins())
+    except Exception:
+        logger.warning("could not read the adoption pins for seam providers", exc_info=True)
+        return
+    for name in names:
+        if os.path.lexists(root / name.replace("-", "_") / "app.json"):
+            continue
+        try:
+            register_adopted_seams(name, sys.modules[__name__])
+        except Exception:
+            logger.warning("could not load the seam providers of %s", name, exc_info=True)
+
+
+def _register_frozen_worker_slot_modes(root: Path) -> None:
+    """Register the worker slot mode each pin row froze for a builtin whose copy is gone.
+
+    app-kit-platform.md § 33 row 5: a host adopted at a pin whose page creates its worker
+    slots under the app's own mode keeps creating them once the release that deleted the
+    copy took its seams module away (``builtin_adoption_pins.WORKER_SLOT_MODES_KEY``,
+    always the row's own name). A package whose ``app.json`` is still under *root*
+    registers its own mode from its seams module, so a frozen value beside it is never
+    read. Never raises: a failure is logged and registers nothing, so the create paths
+    refuse the mode, as with no frozen value.
+    """
+    try:
+        from kiro_crew.apps.builtin_adoption_pins import (
+            WORKER_SLOT_MODES_KEY,
+            frozen_limit_input,
+            load_adoption_pins,
+        )
+
+        for name, pin in sorted(load_adoption_pins().items()):
+            modes = frozen_limit_input(pin, WORKER_SLOT_MODES_KEY)
+            if not modes or os.path.lexists(root / name.replace("-", "_") / "app.json"):
+                continue
+            for mode in modes:
+                register_worker_slot_mode(mode)
+    except Exception:
+        logger.warning("could not read the frozen worker slot modes", exc_info=True)

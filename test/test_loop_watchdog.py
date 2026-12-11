@@ -263,10 +263,8 @@ def test_start_stop_thread_lifecycle() -> None:
     assert wd.is_running() is False
 
 
-# ---------------------------------------------------------------------------
 # Stall enrichment stage (journal-only capture; dump file is a crash sentinel
 # that only faulthandler may write into — see crash_dump_store._is_header_only)
-# ---------------------------------------------------------------------------
 
 
 # ── A paging loop thread defers the exit ─────────────────────────────────────
@@ -925,10 +923,8 @@ def test_enrichment_names_the_native_callback_the_loop_is_stuck_in() -> None:
     assert dump_file.written == []
 
 
-# ---------------------------------------------------------------------------
 # A suspend is not a stall: the daemon thread reads the monotonic clock beside
 # a suspend-inclusive one and reports a resume; the alarm is the one decider
-# ---------------------------------------------------------------------------
 
 
 class _SuspendFixture:

@@ -8,6 +8,7 @@ Storage: ``<config_dir>/lessons.jsonl`` (append-only JSONL).
 
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import stat
@@ -25,6 +26,7 @@ from kiro_crew.lesson_validation import (
     any_request_overlap,
     contains_volatile_lesson_fact,
     order_by_request_relevance,
+    oversized_lesson_reason,
     render_lesson_tier,
     render_withheld_tier,
     tighter_lesson_budget,
@@ -193,16 +195,23 @@ def _lesson_lines(path: Path) -> list[str | None]:
     the store writes are ASCII, so they read the same either way. Only when the
     whole-file decode fails is the file split into lines, each tried as UTF-8 and
     then with the platform's default codec, so a row saved in that code page
-    still reads and one bad byte costs its own line instead of every lesson.
+    still reads and one bad byte costs its own line instead of every lesson. A
+    leading UTF-8 byte-order mark (a Windows editor's "UTF-8 with BOM") is not
+    content and is dropped first: left on, it makes row 1 unreadable, and the next
+    save deletes that lesson. Rows end at a line feed or a carriage return only.
+    ``str.splitlines`` also cuts at U+2028, U+2029 and U+0085, characters a JSON
+    string may hold unescaped, so a hand-edited row holding one would split into two
+    unreadable halves and the next save would delete the lesson.
     """
+    data = path.read_bytes().removeprefix(codecs.BOM_UTF8)
     try:
-        return list(path.read_text(encoding="utf-8").splitlines())
+        return [raw.decode("utf-8") for raw in data.splitlines()]
     except UnicodeDecodeError:
         import locale  # in-function: only reached for a file that is not all UTF-8
 
         encodings = ("utf-8", locale.getpreferredencoding(False))
     lines: list[str | None] = []
-    for raw in path.read_bytes().splitlines():
+    for raw in data.splitlines():
         for encoding in encodings:
             try:
                 lines.append(raw.decode(encoding))
@@ -464,7 +473,7 @@ class LessonStore:
         return self.load_all()
 
     @named_store_operation
-    def save(self, lesson: Lesson) -> str:
+    def save(self, lesson: Lesson, *, new_lesson: bool = True) -> str:
         """Insert *lesson*, skipping a rule that is already stored.
 
         Deliberately does NOT enrich. Most callers here are automatic --
@@ -476,8 +485,13 @@ class LessonStore:
         Returns the same outcome string as the shared body. Automatic callers use
         ``refused`` to avoid counting, notifying, or ledgering a lesson that did not
         persist; callers that ignore the return remain unaffected.
+
+        *new_lesson* applies the length cap every new lesson meets
+        (``oversized_lesson_reason``). A copy of a lesson already stored elsewhere
+        (a provider move or restore) passes False, as the vector store keeps one,
+        and so does the onboarding import, which keeps its own paragraph limit.
         """
-        return self._insert_or_enrich(lesson, enrich=False)
+        return self._insert_or_enrich(lesson, enrich=False, new_lesson=new_lesson)
 
     @named_store_operation
     def save_or_enrich(self, lesson: Lesson, *, superseded_out: list[str] | None = None) -> str:
@@ -559,7 +573,12 @@ class LessonStore:
         return "replaced"
 
     def _insert_or_enrich(
-        self, lesson: Lesson, *, enrich: bool, superseded_out: list[str] | None = None
+        self,
+        lesson: Lesson,
+        *,
+        enrich: bool,
+        superseded_out: list[str] | None = None,
+        new_lesson: bool = True,
     ) -> str:
         """Shared body for :meth:`save` and :meth:`save_or_enrich`.
 
@@ -587,6 +606,10 @@ class LessonStore:
         it reports ``unchanged``, matching the vector store for the same case.
         """
         if contains_volatile_lesson_fact(lesson.rule, lesson.negative):
+            return "refused"
+        # Measured as stored: the rule raw, the clause stripped (``wanted_negative``).
+        stored_negative = lesson.negative.strip() if isinstance(lesson.negative, str) else None
+        if new_lesson and oversized_lesson_reason(lesson.rule, stored_negative) is not None:
             return "refused"
         # The same blocked-content screen the vector store runs in validate_semantic,
         # so text that store refuses is not stored here instead when it is absent.

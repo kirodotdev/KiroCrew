@@ -110,6 +110,37 @@ async def test_a_partly_registered_handoff_names_the_extensions_cause(client, ca
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cause, reason",
+    [
+        (
+            "mcp_json",
+            "pi's own mcp.json declares a server of the same name, which outranks the one "
+            "Kiro Crew placed. Rename or remove that entry",
+        ),
+        (
+            "mcp_json_unreadable",
+            "a pi mcp.json file exists but cannot be read, so Kiro Crew cannot rule out a "
+            "same-named entry there. Fix or remove that file",
+        ),
+    ],
+)
+async def test_shadowed_servers_are_named_in_a_warning_without_a_ui(client, caplog, cause, reason):
+    write_receipt(client, ["kirocrew-core"], {"calendar": cause})
+    await verify_registration(client)
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "kiro_crew.acp.pi_mcp_registration"
+        and record.levelname == "WARNING"
+        and ": MCP server " in record.getMessage()
+    ]
+    assert warnings == [
+        f"pi session {client._session_id}: MCP server calendar not registered: {reason}"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_confirmed_zero_registration_marks_every_server_failed(client):
     write_receipt(client, [], dict.fromkeys(HANDED_OFF, "mcp_json"))
     await verify_registration(client)

@@ -28,6 +28,7 @@ kirocrew pod install              # lay down the systemd --user template unit (L
 kirocrew pod provision <wt> [--venv-only]  # build the venv and, unless opted out, the SPA dist
 kirocrew pod up   <wt> [--json]   # bring up an isolated pod → {base_url, token, port}
 kirocrew pod up   <wt> --provision# provision (if needed) then bring it up
+kirocrew pod up   <wt> --checkout PATH  # boot PATH's real path instead of the resolved worktree
 kirocrew pod up   <wt> --approval reads  # boot its gateway in an approval mode
 kirocrew pod up   <wt> --crons          # boot its gateway with the cron scheduler on
 kirocrew pod up   <wt> --no-embeddings  # boot without the embedding model (keyword-search fallback)
@@ -36,20 +37,25 @@ kirocrew pod up   <wt> --seed minimal  # pre-populate its HOME from a named scen
 kirocrew pod scenarios [--json]        # list named scenarios and their descriptions
 kirocrew pod api  <wt> GET sessions    # authenticated request → fixed-key JSON
 kirocrew pod exec <wt> -- status        # run a kirocrew command in the pod environment
-kirocrew pod ls [--json]          # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
+kirocrew pod ls [--json [--orphans] [--usage]]  # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
 kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclaim orphaned HOMEs
-kirocrew pod status <wt> [--json] # up/down + health
+kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin, build state and backend_present
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
-kirocrew pod url    <wt>          # print its base_url
-kirocrew pod logs   <wt> [-n N]   # tail its log (the user journal on Linux, log files on macOS and Windows)
-kirocrew pod down   <wt>          # evict → delete its HOME, verified (zero residue)
+kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
+kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows)
+kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH (and PATH is gone)
 ```
 
 `<wt>` is a friendly worktree name. It is resolved to a checkout **git-natively**:
 `kirocrew pod up <name>` matches a linked worktree by its directory basename, its
 branch (`<name>` or `feat/<name>`), or an exact path — run it from inside any
 Kiro Crew checkout (or set `KIROCREW_POD_REPO`). The resolved path is pinned so the
-pod's gateway boots without re-consulting git.
+pod's gateway boots without re-consulting git. `pod up <wt> --checkout PATH` names the
+checkout instead: PATH is resolved once to its real path, every link followed, and that
+path is the one provisioned, pinned under the pod's lock and booted. A PATH that does not
+resolve to a directory refuses, and so does a pod already pinned to another checkout or
+whose pin cannot be read, before anything is built and again under the lock; `pod down`
+clears the pin first.
 
 ## The on-ramp (provisioning)
 
@@ -297,6 +303,31 @@ file under it. A lock that cannot be probed counts as in use. A `systemctl stop`
 that fails on a unit systemd was not running (it answers `Unit … not loaded` when
 there is no template to load the instance from) then just means there is nothing
 to stop. A HOME still in use is not listed, and `pod down` refuses and names why.
+`pod ls --json --orphans` prints `{pods, orphans}` for a program: `pods` is the bare
+`--json` array, unchanged, and `orphans` lists every HOME left behind, the in-use ones
+too, each with its `age` in seconds (`null` when it cannot be statted) and `unused`,
+`true` for the ones `pod ls` lists and `pod prune` reclaims. Every `pod ls --json` row
+names `provisioned`, `{venv, dist}` for the checkout the pod's env file pins (the
+`has_venv` / `has_dist` checks `pod up` makes) or `null` when no readable pin names a
+directory, and `--usage` adds `usage` to each row: on Linux the unit's
+`memory_current`, `memory_max`, `cpu_usage_nsec`, `tasks_current` and `invocation_id`
+from one `systemctl --user show`, and `null` on macOS and Windows, for a pod the query
+printed nothing for, or when the query fails. Without `--usage` nothing is asked.
+
+`pod down --json` prints one `{name, outcome, pin, checkout, was_up, had_home, refused,
+error}` object for a program that acts after the stop, and nothing else on stdout (the
+teardown's own diagnostics go to stderr). `outcome` is `stopped` (it ran;
+now stopped, its HOME verified gone, its pin cleared), `reclaimed` (nothing ran; the HOME
+it left, if any, verified gone and the pin cleared), `handed_over` (a new pod claimed the
+name mid-teardown, so its state was left alone) or `failed` (a guard refused, `refused`
+naming `expect_checkout` or `expect_missing`, or the stop did not complete; the env file
+is kept). Exit 0 means `stopped` or `reclaimed` and nothing else: `failed` and
+`handed_over` exit 1 with the object on stdout, a refusal before the pod is judged exits 1
+with no object, and a usage error exits 2. On Linux a failed stop of a name that was not
+running and left no HOME is `failed` in JSON, while the text form still prints "nothing
+to stop" and exits 0. `--expect-missing` (with `--expect-checkout PATH` only) also
+refuses while anything, a link included, is at PATH, judged under the same lock after
+the pin compare and before anything is stopped.
 
 ### Port derivation and allocation
 
@@ -415,6 +446,11 @@ the boot prints its error and serves anyway.
   and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*` and non-AWS
   `*_TOKEN`, so a pod can never grab a live messaging identity — not even a
   seeded one, which is the point: `--seed ~/.kiro/crew` clones the real config.
+  It also drops every inherited temp or scratch variable (`TMPDIR`, `TMP`, `TEMP`,
+  `KIROCREW_SCRATCH`, `KIRO_CHAT_LOG_FILE`) that points under the caller's scratch
+  root: in an agent session those name its scratch, which the sandbox masks, so a
+  `pod exec` child (`eval` builds its workspace there) would hand its agent a
+  directory that does not exist. A temp dir outside that root is kept.
   Pod HOME is `0700`; `config.json` is `0600`. Where the config content check
   applies, the seed and restart step endorses the floored config in the pod's own
   data home, so a restart is not shown as an outside edit; a raw edit made in the
@@ -493,7 +529,13 @@ Task Scheduler, and `kiro_crew.pod.windows` states the five consequences:
   identity in `<prefix>.<name>.winpid`, and waits. That restores the invariant
   `port_owner` rests on: the recorded pid IS the process that bound the port.
   It stays an independent fact from the gateway's own PID sidecar (different
-  file, different directory, different writer).
+  file, different directory, different writer). A record that cannot be read
+  (another program holds it without read sharing), is empty (a rewrite in
+  progress) or names no live gateway reads as no process, but it may still be a
+  running pod's, so `pod up` refuses while any record is present, before it
+  chooses a port; `start` would refuse that pod anyway. The refusal names the
+  record and the port: retry while the pod still answers there, retire it when
+  nothing does.
 - **Restart adoption and reclamation use different evidence.** The supervisor
   keeps the gateway PID sidecar and handoff marker for restart visibility. Stop
   does not use their absence, expiry or polling history as proof of writer death.
@@ -570,7 +612,11 @@ Policy, a disabled `Schedule` service and a principal without `TASK_CREATE` all
 refuse invisibly from the client side, and without the probe each surfaces as a
 failed `pod up` blaming the worktree build. The probe result is cached per
 process, since the gate sits on the chokepoint every `schtasks` call funnels
-through.
+through. At a verb's gate, `runtime.require_backend()` turns a probe call Task
+Scheduler does not answer within its budget into a `PodError`, never
+`PodBackendAbsent`, because no answer is no proof of none; a refused delete of
+the throwaway task does not fail the gate but logs a warning naming the task
+left behind.
 
 Teardown is `stop`'s job here as on the other two. A separate mandatory lifetime
 Job supplies the whole-run proof, independent of the optional resource-ceiling

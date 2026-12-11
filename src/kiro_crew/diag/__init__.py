@@ -19,7 +19,8 @@ This package closes that gap from inside the process that owns the truth:
 * :mod:`kiro_crew.diag.threads` — GIL and thread-state introspection. CPython
   exposes no "who holds the GIL" API, so this offers three corroborating
   signals plus one exact on-demand measurement, and labels which is which.
-* ``kiro_crew.diag.procs`` — the process family tree (added separately).
+* :mod:`kiro_crew.diag.procs` — a read-only view of the process family tree:
+  what runs under this install, who owns it, and which of it is orphaned.
 
 Everything here is non-controlling diagnostics: it observes and records, but
 never steers the gateway. Nothing kills a process, and nothing widens a

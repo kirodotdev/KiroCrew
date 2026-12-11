@@ -6,9 +6,8 @@ bot as the owner does in DMs, mentions and threads, under the owner's identity:
 the owner's files, git and cloud credentials and connected tools. The owner-only
 controls stay with :func:`kiro_crew.slack.handler.is_owner`.
 
-``slack.allowed_users``, ``!allowlist`` and ``/kirocrew @user`` stay inert: this
-list is the only one that admits anybody, so turning the switch on never admits a
-stale allowlist entry.
+``slack.allowed_users`` stays inert: this list is the only one that admits anybody,
+so turning the switch on never admits a stale allowlist entry.
 
 A listed id counts once :func:`check` passes it. By default
 (``slack.shared_access.verify_with_slack`` off) that needs only a well-formed id
@@ -299,11 +298,23 @@ async def check(client: Any, user_id: str, *, owner_id: str, verify: bool) -> Ve
     return Verdict(user_id, True, REASON_OK, name, now)
 
 
+#: What anyone the bot does not answer reads, privately. ``{owner}`` is
+#: ``code_channels.surface.owner_name()``.
+NOT_AUTHORIZED_TEXT = (
+    "⛔ Only {owner} and the people they share Slack access with can use this bot. "
+    "The owner adds people in the dashboard: Settings → Messaging Channels → Slack → "
+    "Share Slack access."
+)
+#: What the owner reads for ``/<command> users`` and in the config modal.
+ADD_PEOPLE_TEXT = (
+    "Add or remove people in the dashboard: Settings → Messaging Channels → Slack → "
+    "Share Slack access."
+)
 #: The reply a shared user gets for an owner-only command or button.
 SHARED_OWNER_ONLY_TEXT = "Blocked: Only the bot owner can do that."
 
 #: The buttons a shared user may press: tool approvals (the handler admits only
-#: the requester's own prompt and never their Trust), the review-mode draft of
+#: the requester's own prompt, Trust on it included), the review-mode draft of
 #: their own turn (the handler admits only the requester or the owner), question
 #: cards (an answer is a new message, as if typed; refused in a code channel but the
 #: one they opened), Approve / Reject on a helper agent's card in a code channel (the
@@ -373,8 +384,8 @@ def shared_command_refused(user_id: str, text: str, *, modifiers: bool = True) -
 def shared_action_permitted(action_id: str) -> bool:
     """Whether a shared user may press the button *action_id* at all.
 
-    Trust is let through to its handler only so the refusal is answered there,
-    where the pending prompt is known; a shared user never grants Trust.
+    A tool-approval press (Trust included) is let through to its handler, which
+    knows the pending prompt and admits only the person whose turn posted it.
     """
     return action_id in _SHARED_ACTIONS or action_id.startswith(_SHARED_ACTION_PREFIXES)
 

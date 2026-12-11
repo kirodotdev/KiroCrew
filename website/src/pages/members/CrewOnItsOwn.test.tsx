@@ -4,7 +4,7 @@ import { i18next } from '../../i18n/all'
 import type { LegacyGoalLoop, StructuredMonitor } from '../../monitoring/automation'
 import CrewOnItsOwn, { patrolLoopOf } from './CrewOnItsOwn'
 
-/* The Schedules tab's "On its own" row: the patrol a crewmate runs over the
+/* The Schedules tab's patrol row, in its "Proactive" section: the patrol a crewmate runs over the
  * tasks it handed out, in the schedule row's grammar, with Pause / Resume as its
  * one control. What is pinned:
  *

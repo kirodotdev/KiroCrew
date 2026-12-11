@@ -10,6 +10,7 @@ import DiagramLightbox from '../DiagramLightbox'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { i18nT } from '../../i18n/t'
 import { MERMAID_DOMPURIFY_CONFIG } from './mermaidSanitize'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 function isDarkTheme(): boolean {
   return (document.documentElement.getAttribute('data-theme') || '').includes('dark')
@@ -30,6 +31,11 @@ function isDarkTheme(): boolean {
 type MermaidApi = typeof import('mermaid')['default']
 
 let mermaidLoad: Promise<MermaidApi> | null = null
+/** Test seam: mermaid is not loaded yet, as at load. */
+function __resetMermaidLoadForTests(): void {
+  mermaidLoad = null
+}
+registerModuleStateReset(__resetMermaidLoadForTests)
 
 function loadMermaid(): Promise<MermaidApi> {
   if (!mermaidLoad) mermaidLoad = import('mermaid').then(m => m.default)
@@ -426,7 +432,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
   }, [code, id])
 
   return (
-    <div className="relative group my-3">
+    <div data-fills-bubble="" className="relative group my-3">
       {/* No hand-off: this renderer is embedded in hosts that hold unsaved
           drafts and cannot tell which — the file panel's editor buffer and the
           composer's markdown preview among them — so the navigation could

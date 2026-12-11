@@ -26,8 +26,9 @@ vector, the caps) and returns the rendered text. These stay in the gateway:
 
 * the query embedding: the child asks over its pipe and the gateway answers from
   its own embedder, so no second copy of the model loads;
-* the ``last_accessed_at`` touch an episodic hit makes: the child reports the row
-  ids and the gateway writes them, through the same debounce, at most every few
+* the use a hit records (V1: the episodic ``last_accessed_at`` touch; V2: the
+  ``memory_usage`` reading of every fact, lesson and episode the read returned): the
+  child reports the row ids and the gateway writes them at most every few
   minutes (``_TOUCH_FLUSH_SECS``). A read in a child never commits, and the
   gateway's commit for the accesses moves SQLite's ``data_version`` for every child
   once per flush instead of once per read;
@@ -82,9 +83,11 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
+from kiro_crew import memory_usage
 from kiro_crew.consolidation_write_child import (
     ChildUnavailable,
     _ChildState,
@@ -125,6 +128,8 @@ _CHILD_ENV = "KIROCREW_RECALL_POOL_CHILD"
 
 #: The reads a child answers, keyed by the ``kind`` of the job.
 KINDS = ("semantic", "episodic", "lessons")
+#: A V2 store's whole ``memory_recall`` and its warm-up (:mod:`kiro_crew.recall_pool_v2`).
+V2_KINDS = ("recall_v2", "warm_v2")
 
 
 def in_child() -> bool:
@@ -188,37 +193,13 @@ class RecallPool:
     # lifecycle
 
     def _spawn(self) -> _Conn:
-        from kiro_crew import platform_compat
-
-        free_mb = self._free_memory_mb()
-        if 0 < free_mb < self.max_rss_mb:
-            raise ChildUnavailable(
-                f"only {free_mb:.0f} MB free, a recall child may need {self.max_rss_mb} MB"
-            )
-        # -P: never put the working directory on the child's sys.path, so a
-        # kiro_crew/ directory in the gateway's cwd cannot shadow the package.
-        argv = self._argv or platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
-        env = {
-            **(os.environ if self._env is None else self._env),
-            _CHILD_ENV: "1",
-            "KIROCREW_RECALL_POOL_MAX_RSS_MB": str(self.max_rss_mb),
-        }
-        proc = subprocess.Popen(  # noqa: S603 - fixed argv, this interpreter
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            close_fds=True,
-            env=env,
-            creationflags=_child_creationflags(),
+        conn = spawn_child(
+            self.max_rss_mb,
+            argv=self._argv,
+            env=self._env,
+            ready_timeout=self._ready_timeout,
+            free_memory_mb=self._free_memory_mb,
         )
-        conn = _Conn(proc)
-        try:
-            ready = conn.inbox.get(timeout=self._ready_timeout)
-        except queue.Empty:
-            ready = None
-        if not ready or ready.get("op") != "ready":
-            conn.close()
-            raise ChildUnavailable("recall child did not report ready")
         self.spawns += 1
         return conn
 
@@ -329,8 +310,6 @@ class RecallPool:
                 conn = self._spawn()
             except ChildUnavailable as exc:
                 raise self._fail(slot, str(exc)) from exc
-            except OSError as exc:
-                raise self._fail(slot, f"could not start: {exc}") from exc
             with self._state_lock:
                 closed = self._closed
                 if not closed:
@@ -341,38 +320,119 @@ class RecallPool:
         with self._state_lock:
             self._next_id += 1
             job_id = self._next_id
-        conn.send({**job, "op": "job", "id": job_id})
-        deadline = time.monotonic() + self._job_timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise self._fail(slot, f"job exceeded {self._job_timeout:.0f} s")
-            try:
-                frame = conn.inbox.get(timeout=min(remaining, 5.0))
-            except queue.Empty:
-                if conn.proc.poll() is not None:
-                    raise self._fail(slot, f"exited with code {conn.proc.returncode}")
-                continue
-            if frame is None:
-                raise self._fail(slot, f"exited with code {conn.proc.poll()}")
-            op = frame.get("op")
-            if op == "embed":
-                try:
-                    reply = serve_embed(frame)
-                except Exception:  # noqa: BLE001 - an embed that raised is an embed that failed
-                    logger.debug("Embedding for the recall child failed", exc_info=True)
-                    reply = {"vector": None}
-                conn.send({"op": "embed_result", **reply})
-            elif op == "result" and frame.get("id") == job_id:
-                with self._state_lock:
-                    self._failures = 0
-                    self._down_until = 0.0
-                if frame.get("recycle"):
-                    # The child passed its memory limit and is exiting on its own:
-                    # not a failure, the next job starts a fresh one.
-                    slot.conn = None
-                    conn.close()
-                return frame
+        try:
+            frame = exchange(
+                conn, job, job_id, timeout=self._job_timeout, serve={"embed": serve_embed}
+            )
+        except JobLost as exc:
+            raise self._fail(slot, str(exc)) from exc
+        with self._state_lock:
+            self._failures = 0
+            self._down_until = 0.0
+        if frame.get("recycle"):
+            # The child passed its memory limit and is exiting on its own:
+            # not a failure, the next job starts a fresh one.
+            slot.conn = None
+            conn.close()
+        return frame
+
+
+class JobLost(ChildUnavailable):
+    """The child died, hung past its deadline, or closed its pipe during a job."""
+
+
+def spawn_child(
+    max_rss_mb: int,
+    *,
+    argv: list[str] | None = None,
+    env: dict[str, str] | None = None,
+    ready_timeout: float = _READY_TIMEOUT_SECS,
+    free_memory_mb: Callable[[], float] | None = None,
+) -> _Conn:
+    """Start one recall child and wait for its ``ready``. Raises :class:`ChildUnavailable`.
+
+    No child starts while the host has less than *max_rss_mb* free; the child exits
+    after a job that leaves it above that size.
+    """
+    from kiro_crew import platform_compat
+
+    free_mb = (free_memory_mb or _free_memory_mb)()
+    if 0 < free_mb < max_rss_mb:
+        raise ChildUnavailable(
+            f"only {free_mb:.0f} MB free, a recall child may need {max_rss_mb} MB"
+        )
+    # -P: never put the working directory on the child's sys.path, so a
+    # kiro_crew/ directory in the gateway's cwd cannot shadow the package.
+    argv = argv or platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
+    child_env = {
+        **(os.environ if env is None else env),
+        _CHILD_ENV: "1",
+        "KIROCREW_RECALL_POOL_MAX_RSS_MB": str(max_rss_mb),
+    }
+    try:
+        proc = subprocess.Popen(  # noqa: S603 - fixed argv, this interpreter
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            close_fds=True,
+            env=child_env,
+            creationflags=_child_creationflags(),
+        )
+    except OSError as exc:
+        raise ChildUnavailable(f"could not start: {exc}") from exc
+    conn = _Conn(proc)
+    try:
+        ready = conn.inbox.get(timeout=ready_timeout)
+    except queue.Empty:
+        ready = None
+    if not ready or ready.get("op") != "ready":
+        conn.close()
+        raise ChildUnavailable("recall child did not report ready")
+    return conn
+
+
+def exchange(
+    conn: _Conn,
+    job: dict[str, Any],
+    job_id: int,
+    *,
+    timeout: float,
+    serve: dict[str, Callable[[dict[str, Any]], dict[str, Any]]],
+) -> dict[str, Any]:
+    """Send *job* to the child on *conn* and return its ``result`` frame.
+
+    While the job runs the child may ask the gateway questions (``embed``, and a V2
+    recall's ``keep``): each is answered by ``serve[op]`` as an ``<op>_result``
+    frame. A handler that raises answers ``{}``, which every asker reads as "no
+    answer" (no vector, keep every row). Raises :class:`JobLost` when the child
+    exits, closes its pipe or runs past *timeout*.
+    """
+    conn.send({**job, "op": "job", "id": job_id})
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise JobLost(f"job exceeded {timeout:.0f} s")
+        try:
+            frame = conn.inbox.get(timeout=min(remaining, 5.0))
+        except queue.Empty:
+            if conn.proc.poll() is not None:
+                raise JobLost(f"exited with code {conn.proc.returncode}") from None
+            continue
+        if frame is None:
+            raise JobLost(f"exited with code {conn.proc.poll()}")
+        op = frame.get("op")
+        if op == "result" and frame.get("id") == job_id:
+            return frame
+        handler = serve.get(op) if isinstance(op, str) else None
+        if handler is None:
+            continue
+        try:
+            reply = handler(frame)
+        except Exception:  # noqa: BLE001 - a question that raised is one with no answer
+            logger.debug("Answering the recall child's %s failed", op, exc_info=True)
+            reply = {}
+        conn.send({"op": f"{op}_result", **reply})
 
 
 def _free_memory_mb() -> float:
@@ -466,17 +526,20 @@ def shutdown_pool() -> None:
 #: a commit, which moves SQLite's ``data_version`` for every child and makes each rebuild its
 #: resident sets (several seconds on a large store); ``last_accessed_at`` only feeds recency
 #: reporting, so a few minutes of delay costs nothing and a rebuild per read would cost a lot.
+#: A V2 store's own in-process reads wait here too (``memory_usage``).
+#: shortcut: a gateway that exits with no recall pool started drops up to one window of V2
+#: readings; register an exit flush here if those readings start to feed anything.
 _TOUCH_FLUSH_SECS = 300.0
 _touch_lock = threading.Lock()
-_pending_touches: dict[int, tuple[Any, set[str]]] = {}
+_pending_touches: dict[int, tuple[Any, Counter[str]]] = {}
 _touch_timer: threading.Timer | None = None
 
 
-def _queue_touches(store: Any, ids: list[str]) -> None:
-    """Hold *ids* (episodic rows a child's read returned) until the next flush."""
+def _queue_touches(store: Any, ids: Iterable[str]) -> None:
+    """Hold *ids* (rows a read returned, with repeats) until the next flush."""
     global _touch_timer
     with _touch_lock:
-        _pending_touches.setdefault(id(store), (store, set()))[1].update(ids)
+        _pending_touches.setdefault(id(store), (store, Counter()))[1].update(ids)
         if _touch_timer is None:
             _touch_timer = threading.Timer(_TOUCH_FLUSH_SECS, flush_touches)
             _touch_timer.daemon = True
@@ -484,7 +547,8 @@ def _queue_touches(store: Any, ids: list[str]) -> None:
 
 
 def flush_touches() -> None:
-    """Write the buffered accesses through each store's own debounce, in this process."""
+    """Write the buffered accesses, in this process: a V2 store's to ``memory_usage``,
+    a V1 store's through its own ``last_accessed_at`` debounce."""
     global _touch_timer
     with _touch_lock:
         pending = list(_pending_touches.values())
@@ -494,7 +558,10 @@ def flush_touches() -> None:
         timer.cancel()
     for store, ids in pending:
         try:
-            store._touch_last_accessed(sorted(ids))
+            if store.algorithm_version == "v2":
+                memory_usage.record(store, ids)
+            else:
+                store._touch_last_accessed(sorted(ids))
         except Exception:  # noqa: BLE001 - recency reporting never fails a recall
             logger.debug("Could not record episodic access", exc_info=True)
 
@@ -618,6 +685,8 @@ def lessons_args(
     authority_order: str = "off",
     lesson_fold: str = "off",
     relevance_rule: str = "off",
+    lesson_topic_index: str = "off",
+    exclude_keys: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Job arguments for a lessons read.
 
@@ -653,6 +722,8 @@ def lessons_args(
         "authority_order": authority_order,
         "lesson_fold": lesson_fold,
         "relevance_rule": relevance_rule,
+        "lesson_topic_index": lesson_topic_index,
+        "exclude_keys": sorted(exclude_keys),
     }
 
 
@@ -665,6 +736,19 @@ def _rss_mb() -> float | None:
 
     rss = platform_compat.proc_rss_bytes()
     return rss / (1024.0 * 1024.0) if rss > 0 else None
+
+
+def _return_freed_heap() -> None:
+    """Give the heap a job freed back to the OS, after its answer is sent.
+
+    A recall's first read allocates ~160 MB of scratch it frees again, and glibc keeps
+    those pages: a warm child sat at ~265 MB PSS, ~165 MB after a trim, with no change
+    in p95 (synthetic two-store bench, x20). The trim runs off the caller's path and
+    took 2.6 ms p50, 13.5 ms max. No-op off glibc.
+    """
+    from kiro_crew import platform_compat
+
+    platform_compat._malloc_trim()
 
 
 class _RecallState(_ChildState):
@@ -726,9 +810,27 @@ def _run_job(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
     return reply
 
 
+def _query_vector(values: Any, instructed: Any) -> Any:
+    """A query vector off the wire, with the instruction flag the gate reads put back."""
+    from kiro_crew.vector_memory_runtime.embedding import _EmbeddingVector
+
+    if values is None or instructed is not True:
+        return values
+    return _EmbeddingVector(values, (None, ""), instructed=True)
+
+
 def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
     from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
 
+    if job.get("kind") in V2_KINDS:
+        from kiro_crew import recall_pool_v2
+
+        run = recall_pool_v2.child_warm if job["kind"] == "warm_v2" else recall_pool_v2.child_recall
+        try:
+            return run(state, job)
+        except Exception as exc:  # noqa: BLE001 - relayed; the gateway answers itself
+            logger.warning("V2 recall job failed", exc_info=True)
+            return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
     store, touched = _prepare(state, job)
     args = job.get("args") or {}
     kind = job.get("kind")
@@ -742,7 +844,9 @@ def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
             )
         elif kind == "episodic":
             text = store.get_episodic_context(
-                args.get("query_embedding"), args.get("query_text", ""), args.get("cap", 3000)
+                _query_vector(args.get("query_embedding"), args.get("query_instructed")),
+                args.get("query_text", ""),
+                args.get("cap", 3000),
             )
         elif kind == "lessons":
             raw = args.get("recall_query")
@@ -763,6 +867,8 @@ def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
                 authority_order=args.get("authority_order", "off"),
                 lesson_fold=args.get("lesson_fold", "off"),
                 relevance_rule=args.get("relevance_rule", "off"),
+                lesson_topic_index=args.get("lesson_topic_index", "off"),
+                exclude_keys=frozenset(args.get("exclude_keys") or ()),
             )
         else:
             return {"ok": False, "message": f"unknown job kind {kind!r}"}
@@ -829,6 +935,7 @@ def _serve(stdin: Any, out: Any) -> int:
         if recycle:
             logger.info("resident set %.0f MB passed the %.0f MB limit; exiting", rss, limit)
             break
+        _return_freed_heap()
     for store in state.stores.values():
         try:
             store.close()

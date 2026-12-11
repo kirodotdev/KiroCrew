@@ -1555,6 +1555,21 @@ class TestStartBackground:
         assert "old11" in runner._runs
         assert len(runner._runs) == 11
 
+    @pytest.mark.asyncio
+    async def test_a_given_task_id_survives_pruning(self, tmp_path: Path) -> None:
+        spec = tmp_path / "spec.md"
+        spec.write_text("# do it\n", encoding="utf-8", newline="\n")
+        runner = _runner(tmp_path)
+        cron = _seed_run(runner, tmp_path, task_id="cron_done", name="c", status="completed")
+        cron.source = "cron"
+        for i in range(12):
+            _seed_run(runner, tmp_path, task_id=f"old{i:02d}", name=f"o{i}", status="completed")
+        with patch.object(TaskRunner, "run", AsyncMock()):
+            task_id = await runner.start_background(str(spec), task_id="mine")
+            await runner._tasks[task_id]
+        assert task_id == "mine"
+        assert runner._runs["mine"].task_id == "mine"
+
 
 # ── Lessons ──
 
@@ -1603,6 +1618,33 @@ class TestLessonExtraction:
         assert 'Error: "' + "E" * 500 + '"' in call.await_args.args[0]
         assert run.lessons_learned == ["R"]
         notify.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_lesson_is_logged_with_its_reason(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from kiro_crew.constants import MAX_SHORT_STRING
+        from kiro_crew.vector_memory_runtime.write_outcomes import (
+            LessonWriteOutcome,
+            LessonWriteResult,
+        )
+
+        consolidator = MagicMock()
+        runner = _runner(tmp_path, lesson_store=MagicMock(), consolidator=consolidator)
+        run = _seed_run(runner, tmp_path)
+        refused = LessonWriteResult(LessonWriteOutcome.REFUSED, "rule_too_long")
+        monkeypatch.setattr(tr, "run_in_embed_pool", AsyncMock(return_value=refused))
+        with (
+            patch.object(
+                TaskRunner, "_call_llm_for_lesson", AsyncMock(return_value={"rule": "R"})
+            ) as call,
+            caplog.at_level(logging.INFO),
+        ):
+            await runner._extract_lesson(Task(index=4, title="t", description="d"), run=run)
+        assert run.lessons_learned == []
+        assert "Lesson from task 4 refused: rule_too_long" in caplog.text
+        # The prompt states the cap the stores enforce.
+        assert f"at most {MAX_SHORT_STRING} characters" in call.await_args.args[0]
 
     @pytest.mark.asyncio
     async def test_vector_store_path_uses_embed_pool(
@@ -1711,11 +1753,14 @@ class TestLogTask:
         runner._log_task("hist", run, Task(index=1, title="T", description="d"))
         # The worker thread can be scheduled late on a loaded runner, so wait
         # for its second append under the lost-run bound, not a sleep count.
+        # Read off the loop: on it the transcript read retries without a pause,
+        # so on Windows the worker's open handle fails all three tries at once.
         await async_wait_until(
             lambda: len(_transcript(log, "hist")) >= 2,
             describe=lambda: _transcript(log, "hist"),
+            off_loop=True,
         )
-        assert _transcript(log, "hist") == [
+        assert await asyncio.to_thread(_transcript, log, "hist") == [
             ("user", "[Task: spec.md] Task 1: T"),
             ("assistant", "Task completed."),
         ]

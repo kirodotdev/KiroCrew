@@ -9,6 +9,7 @@ import { changeLanguage, registerCatalogs } from '../i18n'
 import zhCN from '../i18n/locales/zh-CN.json'
 import { i18nT } from '../i18n/t'
 import { attachReport, sendErrorToChat } from '../utils/errorReport'
+import { pressMouse } from '../test/mousePress'
 
 registerCatalogs({ 'zh-CN': { translation: zhCN } })
 
@@ -104,7 +105,7 @@ describe('WelcomeView', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'zzq alpha' }))
     expect(setInput).toHaveBeenCalledWith('zzq alpha')
     // mousedown is suppressed so the pill never takes focus
-    expect(fireEvent.mouseDown(screen.getByRole('button', { name: 'zzq beta' }))).toBe(false)
+    expect(pressMouse(screen.getByRole('button', { name: 'zzq beta' }))).toBe(false)
   })
 
   it('renders {text, kind} items with their kind and legacy strings as general', async () => {
@@ -219,7 +220,7 @@ describe('MemoryModeChip', () => {
     fireEvent.mouseDown(screen.getByText(i18nT('components.welcomeView.incognito')))
     expect(screen.getByText(i18nT('components.welcomeView.incognito'))).toBeInTheDocument()
 
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     expect(
       screen.queryByText(i18nT('components.welcomeView.incognito')),
     ).not.toBeInTheDocument()

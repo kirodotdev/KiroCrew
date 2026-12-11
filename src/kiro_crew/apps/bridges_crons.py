@@ -34,6 +34,7 @@ from kiro_crew.cron import (
     lookup_cron_folder_id,
 )
 from kiro_crew.cron_script import resolve_script_path
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
@@ -81,6 +82,7 @@ def _cron_defs_from_manifest(
                 "timeout": cron.timeout,
                 "timeout_secs": cron.timeout_secs,
                 "strict_schedule": cron.strict_schedule,
+                "auto_pause_after_failures": cron.auto_pause_after_failures,
             }
         )
         registered.append(namespaced)
@@ -232,6 +234,7 @@ _MANIFEST_OWNED_CRON_KEYS: tuple[str, ...] = (
     "timeout",
     "timeout_secs",
     "strict_schedule",
+    "auto_pause_after_failures",
 )
 
 
@@ -241,7 +244,10 @@ _MANIFEST_OWNED_CRON_KEYS: tuple[str, ...] = (
 #: holds for it is a person's choice; only a manifest value other than this
 #: default is the author's change. Without it, the first pass after an upgrade
 #: would reset a hand-set value on every app job to the default.
-_LATE_KEY_DEFAULTS: dict[str, Any] = {"strict_schedule": False}
+_LATE_KEY_DEFAULTS: dict[str, Any] = {
+    "strict_schedule": False,
+    "auto_pause_after_failures": None,
+}
 
 
 #: Hex characters kept of each per-key sha256. 12 (48 bits) tells "the author
@@ -345,6 +351,8 @@ def _manifest_job_fields(
         timeout=cron_def.get("timeout") or 0,
         timeout_secs=cron_def.get("timeout_secs") or 0,
         strict_schedule=bool(cron_def.get("strict_schedule", False)),
+        # None (or a def written before the key existed) = the scheduler default.
+        auto_pause_after_failures=cron_def.get("auto_pause_after_failures"),
         folder_id=folder_id,
         app_manifest_digest=digest,
     )
@@ -375,6 +383,7 @@ _UPDATE_KWARGS_FOR_KEY: dict[str, tuple[str, ...]] = {
     "timeout": ("timeout",),
     "timeout_secs": ("timeout_secs",),
     "strict_schedule": ("strict_schedule",),
+    "auto_pause_after_failures": ("auto_pause_after_failures",),
 }
 
 
@@ -511,6 +520,10 @@ async def _resync_app_cron(
         update_kwargs["timeout_secs"] = int(
             update_kwargs["timeout_secs"] or cron_seams._JOB_TIMEOUT_SECS
         )
+    if update_kwargs.get("auto_pause_after_failures", 0) is None:
+        # The update gate reads None as "leave it", so an entry that dropped the
+        # key sends the default the create path would have stored.
+        update_kwargs["auto_pause_after_failures"] = cron_seams._AUTO_PAUSE_THRESHOLD
     if "cron_expr" in update_kwargs:
         if update_kwargs["cron_expr"]:
             update_kwargs["every_secs"] = None
@@ -596,6 +609,7 @@ def _overwritten_fields(job: Any, update_kwargs: dict[str, Any]) -> list[tuple[s
         "timeout": int(job.timeout or 0),
         "timeout_secs": int(job.timeout_secs),
         "strict_schedule": bool(job.strict_schedule),
+        "auto_pause_after_failures": job.auto_pause_after_failures,
         "folder_id": job.folder_id or "",
     }
     changed: list[tuple[str, Any, Any]] = []
@@ -679,7 +693,15 @@ def _admitted_app_cron_defs(app_name: str) -> tuple[list[dict[str, Any]], Path]:
     return load_app_cron_defs(app_name), app_root
 
 
-async def register_app_crons_with_service(app_name: str, cron_service: Any) -> list[str]:
+def _left_out_line(name: str, existing: Any, reason: str) -> str:
+    """The line enable and Sync show for a cron entry registration did not apply."""
+    what = "was not updated" if existing is not None else "was not scheduled"
+    return f"cron {name!r} {what}: {reason}"
+
+
+async def register_app_crons_with_service(
+    app_name: str, cron_service: Any, refused: list[str] | None = None
+) -> list[str]:
     """Promote admitted app cron definitions into the running CronService.
 
     Third-party definitions come from the installed ``app-crons.json`` only
@@ -709,6 +731,10 @@ async def register_app_crons_with_service(app_name: str, cron_service: Any) -> l
 
     Returns the names of the jobs CREATED by this pass. A re-synced job is not
     new and is reported in the log and the SEL trail instead.
+
+    *refused*, when given, receives one line per entry this pass refused or failed
+    to write (:func:`_left_out_line`: the entry's name and the reason the log
+    gives), so enable and Sync can show the person what to fix.
     """
     if cron_service is None:
         return []
@@ -739,6 +765,7 @@ async def register_app_crons_with_service(app_name: str, cron_service: Any) -> l
 
     newly_registered: list[str] = []
     resynced: list[str] = []
+    left_out = refused if refused is not None else []
     for d in defs:
         name = d.get("name", "")
         if not name:
@@ -758,6 +785,7 @@ async def register_app_crons_with_service(app_name: str, cron_service: Any) -> l
             err = _vet_shell_command(command) or _command_cron_platform_refusal()
             if err:
                 logger.warning("App %s: cron %r command rejected: %s", app_name, name, err)
+                left_out.append(_left_out_line(name, existing, err))
                 sel().log_api_access(
                     caller="app_bridge",
                     operation="app_cron_command_vetted",
@@ -794,6 +822,7 @@ async def register_app_crons_with_service(app_name: str, cron_service: Any) -> l
                 )
                 if err:
                     logger.warning("App %s: cron %r script rejected: %s", app_name, name, err)
+                    left_out.append(_left_out_line(name, existing, err))
                     sel().log_api_access(
                         caller="app_bridge",
                         operation="app_cron_script_vetted",
@@ -817,6 +846,7 @@ async def register_app_crons_with_service(app_name: str, cron_service: Any) -> l
                 )
             except (PermissionError, FileNotFoundError, ValueError) as exc:
                 logger.warning("App %s: cron %r script path rejected: %s", app_name, name, exc)
+                left_out.append(_left_out_line(name, existing, str(exc)))
                 sel().log_api_access(
                     caller="app_bridge",
                     operation="app_cron_script_vetted",
@@ -902,6 +932,7 @@ async def register_app_crons_with_service(app_name: str, cron_service: Any) -> l
                 type(exc).__name__,
                 exc,
             )
+            left_out.append(_left_out_line(name, existing, str(exc) or type(exc).__name__))
             sel().log_api_access(
                 caller="app_bridge",
                 operation="app_cron_add_job",
@@ -1096,6 +1127,7 @@ async def retire_app_crons_for_reload(app_name: str, cron_service: Any) -> int:
             error=str(exc),
         )
         raise
+    await end_removed_runs(cron_service, removed)
     sel().log_api_access(
         caller="app_bridge",
         operation="app_crons_reload_retire",
@@ -1113,6 +1145,7 @@ async def disarm_app_crons_for_execution(
     if cron_service is None:
         return 0
     removed = await cron_service.remove_jobs_by_owner(f"app:{app_name}")
+    await end_removed_runs(cron_service, removed)
     try:
         sel().log_api_access(
             caller="app_bridge",

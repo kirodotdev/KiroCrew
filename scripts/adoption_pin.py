@@ -3,13 +3,33 @@
 
     adoption_pin.py compute <repository-url> <commit> [--min-sdk-level N]
                                                         print the pin row for that commit
+    adoption_pin.py freeze <name>                       print <name>'s row with its copy frozen
     adoption_pin.py verify                              re-check every row of the shipped file
 
 ``compute`` clones the repository at the commit AND downloads its codeload archive,
 computes ``treeSha256`` on both (they must match) and ``archiveSha256``, and runs
-the adoption tree checks against the shipped built-in of the same name. The
-``legacyNav`` route and icon are read from the shipped built-in's first page.
-``verify`` does the same for every row and fails on any difference.
+the adoption tree checks and permission parity (E9) against the shipped built-in of
+the same name. The ``legacyNav`` route and icon are read from the shipped built-in's
+first page. ``verify`` does the same for every row and fails on any difference. Each
+row's failure, a refusal included, is reported and the run goes on to the next row, so
+one failing row hides none after it; the exit status is 1 when any row failed.
+
+A pin row can outlive its wheel copy: the copy is deleted and the row kept. For such
+a name the tree checks run with no shipped built-in, as the gateway runs them, and
+``legacyNav`` is carried from the name's current row. A name that is neither shipped
+nor pinned is refused. Such a row must carry ``deletedCopy``, the copy's E9 input, the
+input of each limit only a wheel copy supplies and the host spellings of any agent
+placeholders the copy added, and a row whose copy still ships must not
+(``builtin_adoption_baseline``). ``freeze`` prints the row with it, read from
+the wheel copy a deletion PR is about to remove, or, once it is gone, from the parent
+of the commit that deleted it, written out whole so the copy is read as the gateway's
+readers read a shipped one. ``verify`` checks both rules, re-derives every
+``deletedCopy`` from that parent commit, and runs E9 and E10 against it, so it reads
+this checkout's git history: run it after committing the deletion, in a clone that is
+not shallow. A row with a ``deletedCopy`` has no copy to fall back on, so ``verify``
+also refuses one whose pinned ``minKiroCrewVersion`` is newer than this checkout's
+``kiro_crew.__version__``, compared as E3 compares it (``check_min_version``): a
+release cut from this tree would refuse the pin ``host_too_old`` and lose the app.
 
 ``minAppSdkLevel`` is ``--min-sdk-level`` (default 1); the tool never raises it on
 its own. The tree is scanned for the App Kit seams above level 1 it uses
@@ -27,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import gzip
 import hashlib
 import json
 import os
@@ -41,22 +62,40 @@ from typing import Any
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "src"))
 
-from kiro_crew.apps import backend_sdk  # noqa: E402
+import kiro_crew  # noqa: E402
+from kiro_crew.apps import agent_mcp_policy_entry, audit_sdk, backend_sdk  # noqa: E402
 from kiro_crew.apps import builtin_adoption_fetch as fetch  # noqa: E402
 from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL  # noqa: E402
-from kiro_crew.apps.builtin_adoption_checks import pinned_tree_refusal  # noqa: E402
+from kiro_crew.apps.builtin_adoption_baseline import (  # noqa: E402
+    deleted_copy_baseline,
+    freeze_deleted_copy,
+    freeze_grant_inputs,
+)
+from kiro_crew.apps.builtin_adoption_checks import (  # noqa: E402
+    pinned_tree_refusal,
+    widening_refusal,
+)
 from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     _COMMIT_RE,
     _PINS_PATH,
     _REPOSITORY_RE,
+    DELETED_COPY_KEY,
+    LEGACY_LOG_ENTRY_TYPES_KEY,
+    LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
+    _row_error,
     parse_adoption_pins,
 )
+from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
+from kiro_crew.apps.host_data_grants import EXPORT_SESSIONS_ATTACHMENTS  # noqa: E402
+from kiro_crew.apps.version import check_min_version  # noqa: E402
+from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36). An app reads them as ``ctx.<seam>`` or
-#: feature-detects them with ``getattr(<context>, "<seam>", None)``.
+#: (app-kit-platform.md §30, §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54,
+#: §55). An app reads them as ``ctx.<seam>`` or feature-detects them with
+#: ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
     "untrusted": 2,
@@ -66,6 +105,56 @@ _CONTEXT_SEAMS = {
     "gateway_origin": 5,
     "chat_slots": 7,
     "webhook_source": 7,
+    "verified_download": 20,
+    "appearance_packs": 21,
+    "skills_dir": 22,
+    "is_restricted_session": 22,
+    "refresh_agents": 22,
+    "mcp_inventory": 25,
+    "data_home": 26,
+    "model_list": 26,
+    "agent_roster": 26,
+    "entry_point_admission": 26,
+    "start_sandboxed_child": 29,
+    "is_local_internal_caller": 31,
+    "github_cli": 32,
+    "aws_cli": 33,
+    "workflows": 35,
+    "members": 36,
+    "aws_profiles": 39,
+    "artifact_library": 39,
+    "chat_launch": 40,
+    "host_exports": 41,
+    "slack": 50,
+    "sealed_record": 54,
+    "checkout_start_reservation": 57,
+    "seams": 66,
+    "pods": 79,
+}
+
+#: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
+#: entry must start in to name them and the level that serves them (app-kit-platform.md
+#: §52). An entry in that namespace that admits one is a use of its level; a broad entry
+#: (``/api``, ``*``) names no such route and is not.
+_HOST_ROUTE_NAMESPACE = "/api/gateway"
+_HOST_ROUTE_LEVELS = {
+    gateway_cutover.POINTER_PATH: 34,
+    gateway_cutover.CUTOVER_PATH: 34,
+    gateway_cutover.LEASE_PATH: 34,
+}
+
+#: Methods of a context seam published after the seam, with the level that publishes
+#: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a),
+#: ``ctx.aws_cli.harden_bucket`` (§51), ``ctx.slack.link_thread`` (§57),
+#: ``ctx.spawn.can_require`` (level 64) and ``ctx.lifecycle.request_host_exec_grant``
+#: (§40). They count
+#: where the method is read off that seam of a context (``ctx.turns.pool(...)``).
+_CONTEXT_SEAM_METHODS = {
+    "turns.pool": 38,
+    "aws_cli.harden_bucket": 51,
+    "slack.link_thread": 58,
+    "spawn.can_require": 64,
+    "lifecycle.request_host_exec_grant": 74,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -74,7 +163,15 @@ _CONTEXT_SEAMS = {
 _CONTEXT_NAME = re.compile(r"ctx|context", re.IGNORECASE)
 
 #: The text form, for a source file this interpreter cannot parse.
-_SEAM_TEXT = re.compile(r"[.\"'](%s)\b" % "|".join(_CONTEXT_SEAMS))
+#: Longest name first, so ``turns.pool`` is matched whole before ``turns`` can stop at its
+#: dot.
+_SEAM_TEXT = re.compile(
+    r"[.\"'](%s)\b"
+    % "|".join(
+        re.escape(name)
+        for name in sorted((*_CONTEXT_SEAMS, *_CONTEXT_SEAM_METHODS), key=len, reverse=True)
+    )
+)
 
 #: The public backend SDK package and the level that publishes it (app-kit-platform.md
 #: §40). An app reaches it by a dotted import, a ``from kiro_crew.apps import
@@ -83,6 +180,40 @@ _SEAM_TEXT = re.compile(r"[.\"'](%s)\b" % "|".join(_CONTEXT_SEAMS))
 _BACKEND_SDK_MODULE = backend_sdk.__name__
 _BACKEND_SDK_ROOT = _BACKEND_SDK_MODULE.split(".", 1)[0]
 _BACKEND_SDK_LEAF = re.compile(r"\b%s\b" % re.escape(_BACKEND_SDK_MODULE.rsplit(".", 1)[1]))
+
+#: The backend SDK names published above the package's own level, with each one's
+#: level (``backend_sdk._EXPORT_LEVELS``), and the keywords added to a name after it
+#: (``backend_sdk._KEYWORD_LEVELS``). A tree imports the package in one file and calls
+#: its names in others, so a name counts in any scanned file once some scanned file
+#: names the package.
+_BACKEND_SDK_LATER_NAMES = {**backend_sdk._EXPORT_LEVELS, **backend_sdk._KEYWORD_LEVELS}
+#: Those names as whole words; ``None`` while there are none, since an empty
+#: alternation would match at every word boundary.
+_BACKEND_SDK_LATER_NAME = (
+    re.compile(r"\b(%s)\b" % "|".join(re.escape(name) for name in sorted(_BACKEND_SDK_LATER_NAMES)))
+    if _BACKEND_SDK_LATER_NAMES
+    else None
+)
+
+#: The audit writer's methods published after ``record`` (``audit_sdk.METHOD_LEVELS``).
+#: An in-process app reaches the writer as ``ctx.audit`` without naming any package,
+#: so a method counts wherever a scanned file holds it as a word.
+_AUDIT_METHOD_LEVELS = dict(audit_sdk.METHOD_LEVELS)
+_AUDIT_METHOD = (
+    re.compile(r"\b(%s)\b" % "|".join(re.escape(name) for name in sorted(_AUDIT_METHOD_LEVELS)))
+    if _AUDIT_METHOD_LEVELS
+    else None
+)
+
+#: The ``agent_mcp_policy.json`` entry keys published after the file itself
+#: (``agent_mcp_policy_entry.POLICY_KEY_LEVELS``). The app's code writes the file at run
+#: time, so a key counts wherever a scanned file holds it as a word.
+_POLICY_KEY_LEVELS = dict(agent_mcp_policy_entry.POLICY_KEY_LEVELS)
+_POLICY_KEY = (
+    re.compile(r"\b(%s)\b" % "|".join(re.escape(name) for name in sorted(_POLICY_KEY_LEVELS)))
+    if _POLICY_KEY_LEVELS
+    else None
+)
 
 #: Directories a backend never imports from, so a test fake's ``ctx.turns`` is no use.
 _UNSCANNED_DIRS = frozenset({"tests", "test", "node_modules", ".git"})
@@ -109,6 +240,13 @@ def _source_seams(source: str) -> set[str]:
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Attribute)
+            and f"{node.value.attr}.{node.attr}" in _CONTEXT_SEAM_METHODS
+            and _CONTEXT_NAME.search(_receiver_name(node.value.value))
+        ):
+            found.add(f"{node.value.attr}.{node.attr}")
+        if (
+            isinstance(node, ast.Attribute)
             and node.attr in _CONTEXT_SEAMS
             and _CONTEXT_NAME.search(_receiver_name(node.value))
         ):
@@ -122,6 +260,16 @@ def _source_seams(source: str) -> set[str]:
             and node.args[1].value in _CONTEXT_SEAMS
         ):
             found.add(node.args[1].value)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"getattr", "hasattr"}
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Attribute)
+            and isinstance(node.args[1], ast.Constant)
+            and f"{node.args[0].attr}.{node.args[1].value}" in _CONTEXT_SEAM_METHODS
+        ):
+            found.add(f"{node.args[0].attr}.{node.args[1].value}")
     return found
 
 
@@ -136,10 +284,25 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``credentialMasks``, a shortcut's ``platformAccelerators`` and
     ``contributes.memoryProviders`` at level 8, and at level 10
     ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
-    gate fences an installed app's masks as it fences the built-ins'), the context
-    seams any non-test ``.py`` file reaches, and the backend SDK package (level 7) any
-    of them names. A miss lets a pin adopt on a host without the seam, so the scan errs
-    wide: a false hit only asks for a higher ``--min-sdk-level``.
+    gate fences an installed app's masks as it fences the built-ins', a page's
+    ``opensPathParam`` at level 21, ``permissions.mcpInventory`` at level 25,
+    ``permissions.sandboxedChildren`` at level 29, ``permissions.githubCli`` at level
+    32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
+    host route a later level serves, at that level, ``permissions.workflows`` at
+    level 35, ``permissions.members`` at level 36, ``permissions.hostData`` at level
+    39, 41 with an ``export.*`` entry and 67 with ``export.sessions.attachments``,
+    ``permissions.unattended`` at level 44,
+    ``permissions.slack`` at level 50, ``ownerCeilings`` at level 59 and
+    ``permissions.pods`` at level 79), the context
+    seams any non-test
+    ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
+    once one of them names the package,
+    each backend SDK name or keyword published above level 7 that any of them
+    mentions, at that name's level,
+    and each audit writer method published after ``record`` that any of them
+    mentions, at its level, and each ``agent_mcp_policy.json`` entry key published
+    after the file that any of them mentions, at its level. A miss lets a pin adopt on a host without the seam, so the
+    scan errs wide: a false hit only asks for a higher ``--min-sdk-level``.
     """
     raw = json.loads((tree / "app.json").read_text(encoding="utf-8"))
     permissions = raw.get("permissions")
@@ -160,12 +323,27 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         isinstance(entry, str) and entry.strip().startswith(EXACT_API_ENTRY_MARK) for entry in api
     ):
         uses["app.json permissions.api exact entry"] = 7
+    if isinstance(api, list) and any(
+        isinstance(entry, str)
+        and not entry.strip().startswith(EXACT_API_ENTRY_MARK)
+        and "*" in entry.strip().split("/")[:-1]
+        for entry in api
+    ):
+        uses["app.json permissions.api one-segment wildcard"] = 23
+    for route, route_level in _HOST_ROUTE_LEVELS.items():
+        if isinstance(api, list) and any(
+            isinstance(entry, str) and entry_grants_route(entry, route, _HOST_ROUTE_NAMESPACE)
+            for entry in api
+        ):
+            uses[f"app.json permissions.api {route}"] = route_level
     if permissions.get("chatSlots") is True:
         uses["app.json permissions.chatSlots"] = 7
     if permissions.get("desktopCapabilities"):
         uses["app.json permissions.desktopCapabilities"] = 7
     if permissions.get("webhookSource") is True:
         uses["app.json permissions.webhookSource"] = 7
+    if permissions.get("mcpInventory") is True:
+        uses["app.json permissions.mcpInventory"] = 25
     if isinstance(masks, list) and any(isinstance(m, str) and m.endswith("/") for m in masks):
         uses["app.json credentialMasks directory"] = 8
     desktop = raw.get("desktop")
@@ -184,6 +362,37 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json credentialMasks tool gate"] = 10
     if "chatLaunch" in permissions:
         uses["app.json permissions.chatLaunch"] = 10
+    ui = raw.get("ui")
+    pages = ui.get("pages") if isinstance(ui, dict) else None
+    if isinstance(pages, list) and any(
+        isinstance(p, dict) and "opensPathParam" in p for p in pages
+    ):
+        uses["app.json ui.pages opensPathParam"] = 21
+    if permissions.get("sandboxedChildren") is True:
+        uses["app.json permissions.sandboxedChildren"] = 29
+    if isinstance(permissions.get("githubCli"), list) and permissions["githubCli"]:
+        uses["app.json permissions.githubCli"] = 32
+    if isinstance(permissions.get("awsCli"), list) and permissions.get("awsCli"):
+        uses["app.json permissions.awsCli"] = 33
+    if isinstance(permissions.get("workflows"), list) and permissions["workflows"]:
+        uses["app.json permissions.workflows"] = 35
+    if permissions.get("members") is True:
+        uses["app.json permissions.members"] = 36
+    if permissions.get("unattended") is True:
+        uses["app.json permissions.unattended"] = 44
+    if permissions.get("slack") is True:
+        uses["app.json permissions.slack"] = 50
+    if raw.get("ownerCeilings"):
+        uses["app.json ownerCeilings"] = 59
+    if permissions.get("pods") is True:
+        uses["app.json permissions.pods"] = 79
+    if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
+        entries = {str(e) for e in permissions["hostData"]}
+        exports = any(e.startswith("export.") for e in entries)
+        uses["app.json permissions.hostData"] = (
+            67 if EXPORT_SESSIONS_ATTACHMENTS in entries else 41 if exports else 39
+        )
+    later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)
         for filename in sorted(filenames):
@@ -194,9 +403,21 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
                 continue
             source = path.read_text(encoding="utf-8", errors="replace")
             for seam in _source_seams(source):
-                uses.setdefault(f"ctx.{seam}", _CONTEXT_SEAMS[seam])
+                uses.setdefault(f"ctx.{seam}", {**_CONTEXT_SEAMS, **_CONTEXT_SEAM_METHODS}[seam])
             if _BACKEND_SDK_ROOT in source and _BACKEND_SDK_LEAF.search(source):
                 uses.setdefault(_BACKEND_SDK_MODULE, backend_sdk.BACKEND_SDK_LEVEL)
+            if _BACKEND_SDK_LATER_NAME is not None:
+                later_sdk_names.update(m.group(1) for m in _BACKEND_SDK_LATER_NAME.finditer(source))
+            if _AUDIT_METHOD is not None:
+                for match in _AUDIT_METHOD.finditer(source):
+                    uses[f"ctx.audit.{match.group(1)}"] = _AUDIT_METHOD_LEVELS[match.group(1)]
+            if _POLICY_KEY is not None:
+                for match in _POLICY_KEY.finditer(source):
+                    key = match.group(1)
+                    uses[f"agent_mcp_policy.json {key}"] = _POLICY_KEY_LEVELS[key]
+    if _BACKEND_SDK_MODULE in uses:
+        for name in sorted(later_sdk_names):
+            uses[f"{_BACKEND_SDK_MODULE}.{name}"] = _BACKEND_SDK_LATER_NAMES[name]
     return uses
 
 
@@ -212,6 +433,21 @@ def _sdk_level_refusal(name: str, level: int, uses: dict[str, int]) -> str | Non
     )
 
 
+def _host_version_refusal(name: str, min_version: str) -> str | None:
+    """Why a release cut from this tree would refuse *name*'s pinned tree (E3).
+
+    The gateway's own comparison against this tree's ``kiro_crew.__version__``, so a
+    prerelease or build suffix counts as its release: ``0.15.0-rc.2`` adopts a
+    ``0.15.0`` minimum and refuses ``0.16.0``.
+    """
+    if check_min_version(min_version) is None:
+        return None
+    return (
+        f"{name}: minKiroCrewVersion {min_version} is newer than this tree's version "
+        f"{kiro_crew.__version__}; this release would refuse to adopt it (host_too_old)"
+    )
+
+
 def _shipped(name: str) -> tuple[Path, dict[str, Any]] | None:
     from kiro_crew.apps.execution import _shipped_builtin_apps
 
@@ -219,6 +455,95 @@ def _shipped(name: str) -> tuple[Path, dict[str, Any]] | None:
         if manifest_name == name:
             return root, json.loads((root / "app.json").read_text(encoding="utf-8"))
     return None
+
+
+def _current_row(name: str) -> dict[str, Any]:
+    """*name*'s row in the shipped table, the only record of the app once its wheel copy is gone.
+
+    The row of that name that validates: the table may also hold rows that do not,
+    which ``verify`` reports and goes past.
+    """
+    document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
+    if name not in parse_adoption_pins(document):
+        raise SystemExit(f"{name}: no shipped built-in and no pin row of that name")
+    return next(row for row in document["pins"] if not _row_error(row) and row["name"] == name)
+
+
+#: Where the wheel copies live, relative to the checkout root.
+_BUILTINS_REL = "src/kiro_crew/apps/builtins"
+
+
+def _git(*args: str) -> str:
+    """Run git on this checkout and return its output."""
+    return subprocess.run(
+        ["git", *args],
+        cwd=_ROOT,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+    ).stdout
+
+
+def _deleted_copy(name: str) -> tuple[str, str]:
+    """``(revision, package directory)`` of *name*'s wheel copy before the commit that deleted it.
+
+    The revision is that commit's parent; the most recent deletion wins. The copy is
+    found by its manifest ``name``, so no package directory is spelled here.
+    """
+    pathspec = f"{_BUILTINS_REL}/*/app.json"
+    log = _git("log", "--diff-filter=D", "--name-only", "--format=commit %H", "--", pathspec)
+    depth = _BUILTINS_REL.count("/") + 2
+    commit = ""
+    for line in log.splitlines():
+        if line.startswith("commit "):
+            commit = line.split()[1]
+        elif commit and line.endswith("/app.json") and line.count("/") == depth:
+            raw = json.loads(_git("show", f"{commit}^:{line}"))
+            if isinstance(raw, dict) and raw.get("name") == name:
+                return f"{commit}^", line.rsplit("/", 1)[0]
+    raise SystemExit(
+        f"{name}: this checkout has no commit that deletes a wheel copy of that name"
+        " (a shallow clone has no history; fetch it, or commit the deletion first)"
+    )
+
+
+def _deleted_copy_root(name: str, dest: Path) -> Path:
+    """*name*'s deleted wheel copy, its whole package directory, written under *dest*.
+
+    Read from the revision :func:`_deleted_copy` finds and extracted by the gateway's own
+    archive reader, which refuses a link or a path outside the package. The directory
+    keeps the package's name, which the credential masks' built-in leg reads the app's
+    name from.
+    """
+    revision, package = _deleted_copy(name)
+    leaf = package.rsplit("/", 1)[1]
+    tar = subprocess.run(
+        ["git", "archive", "--format=tar", f"--prefix={leaf}/", f"{revision}:{package}"],
+        cwd=_ROOT,
+        check=True,
+        capture_output=True,
+        timeout=120,
+    ).stdout
+    dest.mkdir(parents=True, exist_ok=True)
+    archive = dest / f"{leaf}.tar.gz"
+    archive.write_bytes(gzip.compress(tar))
+    root = dest / leaf
+    root.mkdir()
+    fetch._extract_archive(archive, root, root=leaf)
+    return root
+
+
+def _frozen_deleted_copy(name: str) -> dict[str, Any]:
+    """The ``deletedCopy`` of *name*'s wheel copy as the commit that deleted it found it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        return freeze_deleted_copy(_deleted_copy_root(name, Path(tmp)))
+
+
+def _frozen_copy(name: str) -> dict[str, Any]:
+    """The ``deletedCopy`` *name*'s row freezes: from the shipped copy, else the deleted one."""
+    shipped = _shipped(name)
+    return freeze_deleted_copy(shipped[0]) if shipped is not None else _frozen_deleted_copy(name)
 
 
 def _clone(repository: str, commit: str, dest: Path) -> None:
@@ -262,6 +587,10 @@ def _download(url: str, dest: Path) -> str:
     return digest.hexdigest()
 
 
+#: Where :func:`_measure` extracts the pinned archive under its work directory.
+_PINNED_TREE_DIR = "extracted"
+
+
 def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     """Fetch *pin* both ways under *work* and return the row it should be."""
     from kiro_crew.apps.manifest import AppManifest
@@ -272,7 +601,7 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     archive_sha = _download(pin.archive_url, archive)
     pin = AdoptionPin(**{**pin.__dict__, "archive_sha256": archive_sha})
     git_tree = fetch.adoption_tree_digest(checkout)
-    extracted = work / "extracted"
+    extracted = work / _PINNED_TREE_DIR
     extracted.mkdir()
     fetch._extract_archive(archive, extracted, root=pin.archive_root)
     archive_tree = fetch.adoption_tree_digest(extracted)
@@ -280,22 +609,43 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
         raise SystemExit(f"{pin.name}: git and archive trees differ ({git_tree} != {archive_tree})")
     manifest = AppManifest.from_json_file(extracted / "app.json")
     shipped = _shipped(pin.name)
+    deleted_copy: dict[str, Any] | None = None
+    frozen_servers: Any = None
     if shipped is None:
-        raise SystemExit(f"{pin.name}: no shipped built-in of that name")
-    shipped_root, shipped_raw = shipped
+        current = _current_row(pin.name)
+        page = current["legacyNav"]
+        shipped_manifest = None
+        deleted_copy = current.get(DELETED_COPY_KEY)
+        if deleted_copy is None:
+            raise SystemExit(
+                f"{pin.name}: no shipped built-in and the row carries no {DELETED_COPY_KEY};"
+                " print it with `adoption_pin.py freeze` and add it to the row"
+            )
+        baseline = deleted_copy
+        frozen_servers = deleted_copy.get("mcpServers")
+    else:
+        page = (shipped[1].get("ui", {}).get("pages") or [{}])[0]
+        shipped_manifest = AppManifest.from_json_file(shipped[0] / "app.json")
+        baseline = freeze_grant_inputs(shipped[1])
     refusal = pinned_tree_refusal(
         pin,
         manifest,
         extracted,
-        shipped_manifest=AppManifest.from_json_file(shipped_root / "app.json"),
+        shipped_manifest=shipped_manifest,
+        frozen_servers=frozen_servers,
     )
     if refusal:
         raise SystemExit(f"{pin.name}: the pinned tree is refused: {refusal}")
     sdk_refusal = _sdk_level_refusal(pin.name, pin.min_app_sdk_level, _seam_level_uses(extracted))
     if sdk_refusal:
         raise SystemExit(sdk_refusal)
-    page = (shipped_raw.get("ui", {}).get("pages") or [{}])[0]
-    return {
+    widening = widening_refusal(manifest, deleted_copy_baseline(baseline))
+    if widening:
+        copy = "shipped" if shipped is not None else "deleted"
+        raise SystemExit(
+            f"{pin.name}: the pinned tree declares more than the {copy} copy ({widening})"
+        )
+    row = {
         "name": pin.name,
         "repository": pin.repository,
         "commit": pin.commit,
@@ -305,6 +655,34 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
         "minAppSdkLevel": pin.min_app_sdk_level,
         "legacyNav": {"route": page.get("route", ""), "icon": page.get("icon", "")},
     }
+    if deleted_copy is not None:
+        row[DELETED_COPY_KEY] = deleted_copy
+    current = _current_pin(pin.name)
+    prefixes = pin.legacy_slot_key_prefixes or (
+        current.legacy_slot_key_prefixes if current is not None else ()
+    )
+    if prefixes:
+        row[LEGACY_SLOT_KEY_PREFIXES_KEY] = list(prefixes)
+    entry_types = pin.legacy_log_entry_types or (
+        current.legacy_log_entry_types if current is not None else ()
+    )
+    if entry_types:
+        row[LEGACY_LOG_ENTRY_TYPES_KEY] = list(entry_types)
+    return row
+
+
+def _current_pin(name: str) -> AdoptionPin | None:
+    """*name*'s current row, for the keys written by hand that a recompute carries.
+
+    The legacy slot-key prefixes and log entry types are never measured, so a recompute
+    at a new commit carries them from the row it replaces. A name with no row, or no
+    readable table, has none.
+    """
+    try:
+        document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return parse_adoption_pins(document).get(name)
 
 
 def _draft_pin(
@@ -350,29 +728,81 @@ def _compute(repository: str, commit: str, min_sdk_level: int = 1) -> int:
     return 0
 
 
-def _verify() -> int:
-    document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
-    pins = parse_adoption_pins(document)
-    if len(pins) != len(document.get("pins", [])):
-        print("a row of the shipped pin file does not validate", file=sys.stderr)
-        return 1
-    failed = 0
-    for name, pin in sorted(pins.items()):
+def _freeze(name: str) -> int:
+    """Print *name*'s current row with the ``deletedCopy`` its wheel copy freezes."""
+    row = {**_current_row(name), DELETED_COPY_KEY: _frozen_copy(name)}
+    print(json.dumps(row, indent=2))
+    return 0
+
+
+#: What ends one row's check without ending the run, beside the ``SystemExit`` each of
+#: the tool's own refusals raises: a clone or download that failed, a pinned tree the
+#: gateway's archive reader refuses, and a pinned ``app.json`` that does not parse.
+_ROW_FAILURES = (subprocess.SubprocessError, OSError, ValueError, fetch.AdoptionRefused)
+
+
+def _row_failures(name: str, pin: AdoptionPin) -> list[str]:
+    """Why *name*'s row fails ``verify``, one message each; ``[]`` when it passes.
+
+    A refusal ends the row's check with the message ``compute`` would end on, so the
+    caller goes on to the next row.
+    """
+    from kiro_crew.apps.manifest import AppManifest
+
+    try:
         with tempfile.TemporaryDirectory() as tmp:
             row = _measure(pin, Path(tmp))
+            pinned = AppManifest.from_json_file(Path(tmp) / _PINNED_TREE_DIR / "app.json")
         expected = {
             "version": pin.version,
             "treeSha256": pin.tree_sha256,
             "archiveSha256": pin.archive_sha256,
             "legacyNav": {"route": pin.legacy_route, "icon": pin.legacy_icon},
+            # Carried from the row only while no wheel copy ships, so a row whose copy
+            # ships and that carries one differs here.
+            DELETED_COPY_KEY: json.loads(pin.deleted_copy) if pin.deleted_copy else None,
         }
-        actual = {key: row[key] for key in expected}
-        if actual != expected:
-            print(f"{name}: shipped {expected} but measured {actual}", file=sys.stderr)
-            failed += 1
+        actual = {key: row.get(key) for key in expected}
+        if actual == expected and row.get(DELETED_COPY_KEY) is not None:
+            # What the row froze must be the copy the deletion removed, no wider.
+            actual[DELETED_COPY_KEY] = _frozen_deleted_copy(name)
+    except SystemExit as exc:
+        return [str(exc.code)]
+    except _ROW_FAILURES as exc:
+        return [f"{name}: {type(exc).__name__}: {exc}"]
+    failures = []
+    if actual != expected:
+        failures.append(f"{name}: shipped {expected} but measured {actual}")
+    # Only a row whose copy is gone: a shipped copy still serves a release that
+    # refuses the pin.
+    too_new = (
+        _host_version_refusal(name, pinned.minKiroCrewVersion or "") if pin.deleted_copy else None
+    )
+    if too_new:
+        failures.append(too_new)
+    return failures
+
+
+def _verify() -> int:
+    """Check every row, report each one that fails, and return 1 if any did."""
+    document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
+    pins = parse_adoption_pins(document)
+    table_valid = len(pins) == len(document.get("pins", []))
+    if not table_valid:
+        # The rows that do validate are still checked below.
+        print("a row of the shipped pin file does not validate", file=sys.stderr)
+    failed = []
+    for name, pin in sorted(pins.items()):
+        failures = _row_failures(name, pin)
+        for message in failures:
+            print(message, file=sys.stderr)
+        if failures:
+            failed.append(name)
         else:
             print(f"{name}: ok")
-    return 1 if failed else 0
+    if failed:
+        print(f"{len(failed)} of {len(pins)} rows failed: {', '.join(failed)}", file=sys.stderr)
+    return 0 if table_valid and not failed else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -388,10 +818,14 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N",
         help="the row's minAppSdkLevel; required at or above the highest seam level the tree uses",
     )
+    freeze = sub.add_parser("freeze")
+    freeze.add_argument("name")
     sub.add_parser("verify")
     args = parser.parse_args(argv)
     if args.command == "compute":
         return _compute(args.repository, args.commit, args.min_sdk_level)
+    if args.command == "freeze":
+        return _freeze(args.name)
     return _verify()
 
 

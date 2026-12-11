@@ -13,8 +13,8 @@ Instance fields written: ``_abandoned_steering``, ``_awaited_responses``,
 ``_steering_answers``.
 
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
-``_runtime``, ``_session_id``, ``_steering_settled``, ``delete_delay_secs``,
-``keep_transcript``, ``memory_mode``.
+``_runtime``, ``_session_id``, ``_steering_settled``, ``defer_record_delete``,
+``delete_delay_secs``, ``keep_transcript``, ``memory_mode``, ``stub_session_token``.
 """
 
 from __future__ import annotations
@@ -28,15 +28,14 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mediated_request_capability, released_sessions, sandbox_launch_mark
 from kiro_crew.acp.client import (
-    AcpError,
     AcpProcessDied,
     AcpTimeoutError,
-    _jsonrpc_error_code,
     parse_slash_command,
     registration_rate_limited_error,
     registration_throttle_line,
 )
 from kiro_crew.acp.command_refused import AcpCommandRefused
+from kiro_crew.acp.session_handle_model_selection import raise_answer_error
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.types import (
     METHOD_CANCEL,
@@ -233,6 +232,12 @@ def bind_session_key(self: AcpSessionHandle, session_key: str) -> None:
     claim are unreachable from the new key, and its next list answer replaces
     them.
     """
+    from kiro_crew.aws_vend import state as aws_state
+
+    # A process handed from one chat to another loses its AWS hand-out bearer
+    # (see ``AcpClient.rekey``). A first claim, from no key, keeps it.
+    if self._session_key and self._session_key != session_key:
+        aws_state.forget_host(self._runtime)
     self._session_key = session_key
 
 
@@ -286,6 +291,18 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    # This session's agent binding leaves with it. On a shared runtime the pid
+    # outlives the session, so the dead-pid eviction never fires for it; without
+    # this, ``_BOUND_AGENTS`` would grow for every ephemeral session the runtime
+    # hosts over its lifetime. A no-op when the session carried no stub token.
+    _stub_token = getattr(self, "stub_session_token", "")
+    if _stub_token:
+        from kiro_crew.mcp_gateway.claim import forget_agent_binding
+
+        forget_agent_binding(_stub_token)
+        from kiro_crew.kas_registry_loopback import forget as _forget_loopback
+
+        _forget_loopback(_stub_token)
     # Answers this session will never read again must not stay registered on a
     # runtime that outlives it. ``getattr``: a handle can be torn down before
     # (or without) ``__init__`` having run, and teardown must not raise then.
@@ -323,7 +340,8 @@ async def destroy(self: AcpSessionHandle) -> None:
 def _release_ending(self: AcpSessionHandle) -> "asyncio.Future[None] | None":
     """The task that ends this session with a release, or ``None`` for the teardown.
 
-    Only a persistent session whose opener set ``delete_delay_secs``, on a
+    Only a persistent session whose opener set ``delete_delay_secs``, or whose
+    owner set ``defer_record_delete`` (the delete is then due at once), on a
     runtime that can release, is released: an incognito or temporary session's
     record is deleted at once whatever the delay says. So is one in a process the
     sandbox launched, whose ``released-sessions/`` is masked: on Linux the mask is
@@ -336,7 +354,14 @@ def _release_ending(self: AcpSessionHandle) -> "asyncio.Future[None] | None":
     if ending is not None:
         return ending
     delay = getattr(self, "delete_delay_secs", 0.0)
-    if delay <= 0 or self.memory_mode != "persistent" or not self._runtime.can_release():
+    if delay <= 0 and (
+        getattr(self, "defer_record_delete", False) is not True
+        or not released_sessions.sweeps(self._runtime.acp_backend)
+    ):
+        # A deferred delete only where this process's sweep will send it: the
+        # sweep acts on the selected backend's entries alone.
+        return None
+    if self.memory_mode != "persistent" or not self._runtime.can_release():
         return None
     if sandbox_launch_mark.launched_in_sandbox():
         return None
@@ -443,6 +468,27 @@ def _teardown_deletes_record(backend: object) -> bool:
         return False
 
 
+async def leave_record_to_sweep(runtime: Any, session_id: object) -> bool:
+    """Schedule *session_id*'s record delete due now in ``released_sessions``.
+
+    For a disposable session whose owning provider is about to kill *runtime*:
+    on KAS the teardown verb deletes the record by scanning the engine's whole
+    store, which can outlast the teardown timeout and is then cut off by the
+    kill. Returns True once the entry is stored, so the provider can kill first.
+    False, with nothing written, on a host whose teardown keeps the record, in a
+    process the sandbox launched (``released-sessions/`` is masked there), or
+    when the entry cannot be stored; the caller then sends the delete before
+    the kill.
+    """
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    if not _teardown_deletes_record(getattr(runtime, "acp_backend", None)):
+        return False
+    from kiro_crew.kas_record_retirement import _schedule
+
+    return bool(await drained_to_thread(functools.partial(_schedule, session_id, delay_secs=0.0)))
+
+
 async def delete_native_record(runtime: Any, session_id: str) -> None:
     """Delete *session_id*'s native record from the store of the host it ran on.
 
@@ -452,11 +498,13 @@ async def delete_native_record(runtime: Any, session_id: str) -> None:
     - A host whose verb keeps the record and that names Crew's own delete
       (``TeardownPolicy.delete_disposable_record``; codex's rollout) gets that
       delete, with the ``extra_env`` the runtime's child ran with.
-    - KAS gets ``_kiro/session/delete`` on this runtime. When the runtime cannot
-      send it (it is dead, as after an owning provider's shutdown), the delete is
-      scheduled due now in ``released_sessions``, whose sweep sends it on the
-      background runtime. An engine answers success for an id it does not hold,
-      so a record the teardown already deleted costs one round trip.
+    - KAS, where this process's sweep serves KAS (``released_sessions.sweeps``), gets
+      its delete scheduled due now in ``released_sessions``, whose sweep removes the
+      record, and a session this runtime still holds is closed. Otherwise (another
+      main backend, a sandboxed process, an entry that cannot be stored) the delete
+      is sent on this runtime, and one that fails is scheduled as before. An engine answers
+      success for an id it does not hold, so a record the teardown already deleted
+      costs one round trip.
     - Every other host keeps the kiro-cli transcript unlink.
     """
     if not session_id:
@@ -467,9 +515,37 @@ async def delete_native_record(runtime: Any, session_id: str) -> None:
         await drained_to_thread(delete_record, session_id, getattr(runtime, "_extra_env", None))
         return
     if _teardown_deletes_record(backend):
+        sandboxed = sandbox_launch_mark.launched_in_sandbox()
+        if not sandboxed and released_sessions.sweeps(str(backend)):
+            # The delete reads the engine's whole session store before it answers, so
+            # on a large store it outlasts the teardown bound, and the caller is often
+            # about to end this process. The entry goes first, so the record is never
+            # left with nothing to delete it; the sweep sends the delete with a wait
+            # long enough for it. A session this process still holds is closed. Only
+            # where this process's sweep serves this backend: it acts on the selected
+            # backend's entries alone.
+            try:
+                await drained_to_thread(
+                    functools.partial(
+                        released_sessions.schedule,
+                        session_id,
+                        backend=str(backend),
+                        delay_secs=0.0,
+                    )
+                )
+            except (OSError, ValueError):
+                logger.warning(
+                    "cleanup: could not schedule the delete of %s; deleting it now",
+                    session_id,
+                    exc_info=True,
+                )
+            else:
+                if session_id in getattr(runtime, "_session_queues", {}) and runtime.can_release():
+                    await runtime.release_session(session_id)
+                return
         if await runtime.delete_session_record(session_id):
             return
-        if sandbox_launch_mark.launched_in_sandbox():
+        if sandboxed:
             # ``released-sessions/`` is masked in a sandboxed process: an entry
             # written there is lost with the sandbox (``_release_ending``).
             logger.warning("cleanup: could not delete the record of %s", session_id)
@@ -508,17 +584,24 @@ def cleanup_transcript_files(sid: str) -> None:
 
 
 async def _wait_for_response(
-    self: AcpSessionHandle, req_id: int, timeout: float = 30.0
+    self: AcpSessionHandle,
+    req_id: int,
+    timeout: float = 30.0,
+    *,
+    observe: Callable[[JsonRpcMessage], None] | None = None,
 ) -> JsonRpcMessage:
     """Drain queue until we get the response for req_id.
 
-    Non-matching frames are NOT dropped: a command/config call
-    (send_command / compact / set_config_option) can run concurrently with a
-    live prompt turn, and both read this shared queue. Silently discarding
+    Non-matching frames are NOT dropped: a command call (send_command /
+    compact) can run concurrently with a live prompt turn, and both read this
+    shared queue. Silently discarding
     non-matching frames here would steal the in-flight turn's text/tool
     frames (wedging its dispatch loop). Instead we buffer them and re-inject
     them in the finally so the turn's consumer still sees them (mirrors
     AcpClient.wait_for_compaction).
+
+    ``observe`` is shown each frame buffered on the way; one that raises is
+    logged and the wait goes on.
     """
     deadline = time.monotonic() + timeout
     buffered: list[JsonRpcMessage] = []
@@ -539,41 +622,7 @@ async def _wait_for_response(
                 raise self._died("Runtime process died while waiting for response")
             if msg.is_response_for(req_id):
                 if msg.error:
-                    # Delegate to the shared raise helper so this path gets
-                    # the SAME treatment as AcpClient: actionable prose from
-                    # _format_acp_error (model-unavailable / throttle / auth /
-                    # 5xx), credential+URL redaction, the transient= verdict
-                    # for the chat_runner / llm_helpers retry ladder, and the
-                    # AcpPromptBusy subclass for a concurrent in-flight
-                    # prompt. Raising a bare f"ACP error: {msg.error}" here
-                    # put the raw JSON-RPC dict in front of the user.
-                    # The advertised ids let the shared entitlement
-                    # discriminator tell "your plan lacks this model"
-                    # (terminal) from a capacity blip (retryable).
-                    #
-                    # The raw JSON-RPC code is re-attached on the way out:
-                    # the shared helper decides everything from the frame's
-                    # prose, and a bare ``-32602 Invalid params`` carries no
-                    # prose to decide from. A config-option write is the one
-                    # request whose shape is fixed and whose value is the
-                    # only variable, so for it that code IS a value refusal
-                    # rather than a malformed request. Nothing else branches
-                    # on ``code``, so setting it cannot change any other
-                    # path's outcome.
-                    # Under KAS machine mode a refused credential is the host token's.
-                    from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
-                    try:
-                        raise_turn_error(
-                            self._runtime,
-                            msg.error,
-                            self._advertised_model_ids(),
-                            backend=self._runtime.acp_backend,
-                        )
-                    except AcpError as _exc:
-                        if getattr(_exc, "code", None) is None:
-                            _exc.code = _jsonrpc_error_code(msg.error)
-                        raise
+                    raise_answer_error(self, msg.error)
                 return msg
             # Not our response — buffer (do not drop) for re-injection,
             # and advance the ingress sequence for EVERY buffered frame:
@@ -596,6 +645,11 @@ async def _wait_for_response(
                 # The turn opened for it waits until this wait has put it back
                 # (``stream_unsolicited``), instead of reading an empty queue.
                 hold_end = self._agent_turn_hold_end = asyncio.Event()
+            if observe is not None:
+                try:
+                    observe(msg)
+                except Exception:
+                    logger.debug("a frame observer failed while awaiting a response", exc_info=True)
             buffered.append(msg)
         raise AcpTimeoutError(f"Timeout waiting for response to request {req_id}")
     finally:

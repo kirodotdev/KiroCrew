@@ -12,6 +12,7 @@ import { confirmAction } from '../src/test/confirmAction'
 import { renderWithProviders, createTestStore } from './helpers'
 import { sseConnected } from '../src/store/dashboardSlice'
 import { server } from './mocks/server'
+import { pressMouse } from '../src/test/mousePress'
 
 const mockConfirm = vi.fn(() => true)
 Object.defineProperty(window, 'confirm', { writable: true, value: mockConfirm })
@@ -62,7 +63,7 @@ function renderBoard() {
  */
 function makeMockBackend() {
   const state = {
-    tags: [...seedTags] as typeof seedTags,
+    tags: seedTags.map(tag => ({ ...tag })),
     columns: [] as Array<{ id: string; name: string; tag_ids: string[]; mode: string; order: number; include_untagged: boolean }>,
     folders: [] as Array<{ id: string; name: string; order: number; collapsed: boolean; parent_id?: string }>,
     slotTagsCalls: [] as Array<{ slot: string; tags: string[] }>,
@@ -287,7 +288,7 @@ describe('ChatSidebar tag/column UI', () => {
       expect(document.querySelector('[data-column-popover="c1"]')).toBeInTheDocument()
     })
     // Clicking outside dismisses
-    fireEvent.mouseDown(document.body)
+    pressMouse(document.body)
     await waitFor(() => {
       expect(document.querySelector('[data-column-popover="c1"]')).not.toBeInTheDocument()
     })

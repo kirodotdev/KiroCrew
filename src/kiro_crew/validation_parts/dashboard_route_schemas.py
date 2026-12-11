@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from kiro_crew.platform_compat_links import names_a_verbatim_only_file
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
 from kiro_crew.validation_parts.input_bounds import ALLOWED_HOOK_EVENTS
 
@@ -116,6 +117,10 @@ HOOK_CREATE_SCHEMA = ToolSchema(
         # ``ScriptHook.from_dict`` still defaults an absent value to True, so a
         # hook on a live event is unaffected.
         FieldSpec("enabled", bool),
+        # Where the hook fires (``kiro_crew.hook_scope``). No default, so an
+        # edit that leaves them out keeps the stored scope.
+        FieldSpec("scope_bot", str, max_len=128),
+        FieldSpec("scope_folder", str, max_len=4096),
     ],
     custom_validator=_validate_hook_create,
 )
@@ -133,6 +138,8 @@ HOOK_UPDATE_SCHEMA = ToolSchema(
         FieldSpec("skills", list, item_type=str, item_max_len=100),
         FieldSpec("timeout", int, min_val=1, max_val=300),
         FieldSpec("enabled", bool),
+        FieldSpec("scope_bot", str, max_len=128),
+        FieldSpec("scope_folder", str, max_len=4096),
     ],
     custom_validator=_validate_hook_update,
 )
@@ -175,13 +182,34 @@ HOOK_UPDATE_SCHEMA = ToolSchema(
 #: because nothing downstream interprets the string: every subprocess in the
 #: file handlers is ``exec``-form argv with no shell, and the required absolute
 #: prefix means the path can never be read as a leading-dash option.
-_FS_PATH_PATTERN = re.compile(r"^(?:[~/]|[A-Za-z]:[\\/]|\\\\)[^\x00-\x1f\x7f-\x9f:]+$")
+#:
+#: The extended-length drive form (``\\?\C:\x``) is its own prefix, so its drive
+#: colon is not read as a stream colon in the body; ``realpath`` returns that
+#: spelling for long paths, and the screen downstream folds it to ``C:\x``.
+_FS_PATH_PATTERN = re.compile(
+    r"^(?:[~/]|\\\\\?\\[A-Za-z]:\\|[A-Za-z]:[\\/]|\\\\)[^\x00-\x1f\x7f-\x9f:]+$"
+)
+
+
+def _refuse_verbatim_only_path(args: dict) -> None:
+    r"""Refuse a ``\\?\`` path whose plain spelling names a different file.
+
+    The screen behind this gate folds ``\\?\`` off before it reads, so a name
+    only the verbatim spelling reaches (``x.``, ``x ``, ``CON``) would be read
+    or written as its sibling instead. It reads the RAW ``path``: the field pass
+    trims a trailing space, and the handler acts on the untrimmed value.
+    """
+    path = args.get("path")
+    if isinstance(path, str) and names_a_verbatim_only_file(path):
+        raise ValidationError("path", "names a file only its \\\\?\\ spelling reaches")
+
 
 FILE_READ_SCHEMA = ToolSchema(
     tool_name="file_read",
     fields=[
         FieldSpec("path", str, required=True, max_len=4096, pattern=_FS_PATH_PATTERN),
     ],
+    raw_validator=_refuse_verbatim_only_path,
 )
 
 FILE_WRITE_SCHEMA = ToolSchema(
@@ -190,4 +218,5 @@ FILE_WRITE_SCHEMA = ToolSchema(
         FieldSpec("path", str, required=True, max_len=4096, pattern=_FS_PATH_PATTERN),
         FieldSpec("content", str, required=True, max_len=512000),
     ],
+    raw_validator=_refuse_verbatim_only_path,
 )

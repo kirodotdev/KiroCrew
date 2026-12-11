@@ -31,7 +31,7 @@ import string
 import tokenize
 
 import pytest
-from redaction_structured_cases import ALNUM, synth
+from redaction_structured_cases import ALNUM, session_token, synth
 from source_corpus import parsed_candidates
 
 from kiro_crew.messaging.display_safety import slack_mrkdwn_reading
@@ -485,7 +485,7 @@ class TestRenderForSlackOrdering:
     def test_tables_convert_when_the_message_is_whole(self) -> None:
         table = "| a | b |\n| - | - |\n| 1 | 2 |"
         body = "\n".join(render_for_slack(table, redactor=_fake_redactor))
-        assert "*a:*" in body, "a single-block message should get the mobile rendering"
+        assert "• *1:* 2" in body, "a single-block message should get the mobile rendering"
 
     def test_tables_stay_raw_when_a_split_occurred(self) -> None:
         """A block starting mid-table would adopt a DATA row as its header."""
@@ -767,6 +767,242 @@ class TestLiteralOnlyRedactionKeepsTheBlockMarkup:
         )
 
 
+class TestATableTheRedactorWouldChangeKeepsEveryCellLabelled:
+    """The header beside a cell is what a named-credential pattern matches on.
+
+    So only a table clean in that form gets the header-once form.
+    """
+
+    _KEY_TABLE = f"| Profile | SecretAccessKey |\n|---|---|\n| prod | {SAMPLE_AWS_SECRET} |"
+    _PLAIN_TABLE = "| Region | Zone |\n|---|---|\n| eu-west-1 | a |"
+
+    def test_the_choice_is_made_for_each_table(self) -> None:
+        rendered = render_one_for_slack(
+            f"{self._KEY_TABLE}\n\nand\n\n{self._PLAIN_TABLE}",
+            redactor=lambda text: redact_credentials(text)[0],
+        )
+        assert rendered.redacted is True
+        assert SAMPLE_AWS_SECRET not in rendered.text
+        assert rendered.text == (
+            "• *Profile:* prod | *SecretAccessKey:* [REDACTED: credential]\n\n"
+            "and\n\n"
+            "*Region | Zone*\n• *eu-west-1:* a"
+        )
+
+    def test_the_redactor_given_to_the_render_is_the_one_asked(self) -> None:
+        table = "| Name | Pin |\n|---|---|\n| door | 4321 |"
+
+        def _pin_redactor(text: str) -> str:
+            return text.replace("*Pin:* 4321", "*Pin:* [REDACTED]")
+
+        assert render_for_slack(table, redactor=_pin_redactor) == [
+            "• *Name:* door | *Pin:* [REDACTED]"
+        ]
+        assert render_for_slack(table, redactor=lambda text: text) == [
+            "*Name | Pin*\n• *door:* 4321"
+        ]
+
+    def test_a_caption_sits_above_the_header_line(self) -> None:
+        parts = render_for_slack(
+            self._PLAIN_TABLE, header="⏰ *Cron: nightly*\n\n", redactor=_fake_redactor
+        )
+        assert parts == ["⏰ *Cron: nightly*\n\n*Region | Zone*\n• *eu-west-1:* a"]
+
+
+class TestMarkdownTableParts:
+    """A reply with a table goes out as Markdown for a ``markdown`` block, or not at all.
+
+    ``[]`` means the caller posts the text ``render_for_slack`` gives, as before.
+    """
+
+    _PLAIN_TABLE = "| Region | Zone |\n|---|---|\n| eu-west-1 | a |"
+    _CELLS_TABLE = (
+        "| File | Call | Note |\n|---|---|---|\n"
+        "| `src/a.py` | `run()` | see [docs](https://example.com/docs) |\n"
+        '| `src/b.py` | `stop(now=True)` | **bold** and "quoted" |'
+    )
+    _KEY_TABLE = f"| Profile | SecretAccessKey |\n|---|---|\n| prod | {SAMPLE_AWS_SECRET} |"
+
+    @staticmethod
+    def _credential_redactor(text: str) -> str:
+        return redact_credentials(text)[0]
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            pytest.param(f"List:\n\n{_PLAIN_TABLE}\n\nDone.", id="one_table"),
+            pytest.param(f"{_PLAIN_TABLE}\n\nand\n\n{_CELLS_TABLE}", id="two_tables"),
+            pytest.param(f"Files:\n\n{_CELLS_TABLE}", id="code_link_and_bold_cells"),
+            pytest.param(f"Run:\n\n```\necho hi | cat\n```\n\n{_PLAIN_TABLE}", id="after_a_fence"),
+        ],
+    )
+    def test_a_reply_with_a_table_is_one_part_as_written(self, reply: str) -> None:
+        assert slack_format.markdown_table_parts(reply, redactor=_fake_redactor) == [reply]
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            pytest.param("Just a line.\n\n- one\n- two", id="no_table"),
+            pytest.param("Legend:\n| a | b |\nend", id="lone_pipe_line"),
+            pytest.param(f"```\n{_PLAIN_TABLE}\n```", id="table_inside_a_fence"),
+            pytest.param("", id="blank"),
+        ],
+    )
+    def test_a_reply_without_a_table_yields_no_parts(self, reply: str) -> None:
+        assert slack_format.markdown_table_parts(reply, redactor=_fake_redactor) == []
+
+    def test_a_secret_named_column_keeps_the_labelled_text(self) -> None:
+        # Raw, the value has no column name beside it and the redactor passes it.
+        assert SAMPLE_AWS_SECRET in self._credential_redactor(self._KEY_TABLE)
+        for reply in (self._KEY_TABLE, f"{self._KEY_TABLE}\n\nand\n\n{self._PLAIN_TABLE}"):
+            assert (
+                slack_format.markdown_table_parts(reply, redactor=self._credential_redactor) == []
+            )
+            posted = "\n".join(render_for_slack(reply, redactor=self._credential_redactor))
+            assert SAMPLE_AWS_SECRET not in posted
+            assert "*SecretAccessKey:* [REDACTED: credential]" in posted
+
+    @pytest.mark.parametrize(
+        ("table", "secret"),
+        [
+            pytest.param(
+                "| Setting | Value |\n|---|---|\n| SecretAccessKey | {} |",
+                SAMPLE_AWS_SECRET,
+                id="first_cell_names_the_secret",
+            ),
+            pytest.param(
+                "| Setting | Value |\n|---|---|\n| SessionToken | {} |",
+                session_token(),
+                id="first_cell_names_a_session_token",
+            ),
+            pytest.param(
+                "| Setting | Value | Note |\n|---|---|---|\n| SecretAccessKey | {} | rotate |",
+                SAMPLE_AWS_SECRET,
+                id="first_cell_names_the_secret_in_three_columns",
+            ),
+            pytest.param(
+                "|  |  |\n|---|---|\n| SecretAccessKey | {} |",
+                SAMPLE_AWS_SECRET,
+                id="first_cell_names_the_secret_under_an_empty_header",
+            ),
+            pytest.param(
+                "| Profile | SecretAccessKey | Region |\n|---|---|---|\n| prod | {} | eu |",
+                SAMPLE_AWS_SECRET,
+                id="middle_column_names_the_secret",
+            ),
+        ],
+    )
+    def test_a_table_the_text_form_redacts_yields_no_parts(self, table: str, secret: str) -> None:
+        # The bullet text writes a name beside the value, as the header's label or
+        # as the row's leading cell; raw, the table has neither.
+        table = table.format(secret)
+        assert secret in self._credential_redactor(table)
+        for reply in (
+            table,
+            f"{table}\n\nand\n\n{self._PLAIN_TABLE}",
+            f"{self._PLAIN_TABLE}\n\nand\n\n{table}",
+        ):
+            parts = slack_format.markdown_table_parts(reply, redactor=self._credential_redactor)
+            assert parts == []
+            posted = "\n".join(render_for_slack(reply, redactor=self._credential_redactor))
+            assert secret not in posted
+            assert "[REDACTED: credential]" in posted
+
+    def test_the_cut_is_graded_by_the_redactor_given(self, monkeypatch) -> None:
+        asked: list[str] = []
+
+        def _spy(text: str) -> str:
+            asked.append(text)
+            return text
+
+        def _cut(text: str, capabilities: object, *, redactor) -> list[str]:
+            asked.clear()
+            redactor("a seam")
+            return [text]
+
+        monkeypatch.setattr(slack_format, "chunk_for_transport", _cut)
+        assert slack_format.markdown_table_parts(self._PLAIN_TABLE, redactor=_spy)
+        assert asked[0] == "a seam"
+
+    def test_a_cut_the_redactor_changes_yields_no_parts(self, monkeypatch) -> None:
+        def _cut(text: str, capabilities: object, *, redactor) -> list[str]:
+            redactor(_SECRET)
+            return [text]
+
+        monkeypatch.setattr(slack_format, "chunk_for_transport", _cut)
+        assert slack_format.markdown_table_parts(self._PLAIN_TABLE, redactor=_fake_redactor) == []
+
+    def test_a_value_only_a_text_cut_exposes_to_the_redactor_yields_no_parts(self) -> None:
+        # The text render settles each post as cut. Here its cut starts a post
+        # with the assignment, where a line-anchored rule matches it.
+        def _line_start_redactor(text: str) -> str:
+            return re.sub(r"(?m)^password: \S+", "password: [REDACTED]", text)
+
+        reply = ("x " * 1942) + f"password: H7p9Q2\n\n{self._PLAIN_TABLE}"
+        assert _line_start_redactor(reply) == reply
+        posted = "\n".join(render_for_slack(reply, redactor=_line_start_redactor))
+        assert "H7p9Q2" not in posted
+        assert slack_format.markdown_table_parts(reply, redactor=_line_start_redactor) == []
+
+    def test_the_redactor_given_is_the_one_asked(self) -> None:
+        table = "| Name | Pin |\n|---|---|\n| door | 4321 |"
+
+        def _pin_redactor(text: str) -> str:
+            return text.replace("*Pin:* 4321", "*Pin:* [REDACTED]")
+
+        assert slack_format.markdown_table_parts(table, redactor=_pin_redactor) == []
+        assert slack_format.markdown_table_parts(table, redactor=lambda text: text) == [table]
+
+    @pytest.mark.parametrize(
+        "written",
+        [
+            pytest.param(_SECRET[:4] + "\x1b[0m" + _SECRET[4:], id="ansi_split"),
+            pytest.param(f"{_SECRET[:4]}**{_SECRET[4:]}**", id="emphasis_split"),
+            pytest.param(_SECRET, id="plain"),
+        ],
+    )
+    def test_a_key_beside_the_table_yields_no_parts(self, written: str) -> None:
+        reply = f"key is {written}\n\n{self._PLAIN_TABLE}"
+        assert slack_format.markdown_table_parts(reply, redactor=self._credential_redactor) == []
+        posted = "\n".join(render_for_slack(reply, redactor=self._credential_redactor))
+        assert _SECRET not in posted.replace("*", "")
+
+    def test_ansi_escapes_are_stripped_from_the_parts(self) -> None:
+        reply = f"\x1b[1mList\x1b[0m\n\n{self._PLAIN_TABLE}"
+        assert slack_format.markdown_table_parts(reply, redactor=_fake_redactor) == [
+            f"List\n\n{self._PLAIN_TABLE}"
+        ]
+
+    def test_a_long_reply_is_cut_into_posts_with_the_table_whole(self) -> None:
+        prose = "\n\n".join(f"Paragraph {i}. " + "word " * 120 for i in range(34))
+        parts = slack_format.markdown_table_parts(
+            f"{prose}\n\n{self._CELLS_TABLE}\n\nEnd.", redactor=_fake_redactor
+        )
+        assert len(parts) > 1
+        assert all(len(part) <= SLACK_MSG_LIMIT for part in parts)
+        assert [self._CELLS_TABLE in part for part in parts].count(True) == 1
+
+    @pytest.mark.parametrize(
+        "rows",
+        [
+            pytest.param("\n".join(f"| row {i} | {'cell ' * 12}|" for i in range(80)), id="rows"),
+            pytest.param("| row | " + "word " * 1000 + "|", id="inside_one_row"),
+        ],
+    )
+    def test_a_table_cut_across_two_posts_yields_no_parts(self, rows: str) -> None:
+        reply = f"| Name | Note |\n|---|---|\n{rows}"
+        assert len(reply) > SLACK_MSG_LIMIT
+        assert slack_format.markdown_table_parts(reply, redactor=_fake_redactor) == []
+
+    def test_a_cut_inside_a_code_block_keeps_the_table_parts(self) -> None:
+        code = "```\n" + "\n".join(f"line {i} | " + "x" * 60 for i in range(80)) + "\n```"
+        parts = slack_format.markdown_table_parts(
+            f"{code}\n\n{self._PLAIN_TABLE}", redactor=_fake_redactor
+        )
+        assert len(parts) > 1
+        assert self._PLAIN_TABLE in parts[-1]
+
+
 class TestHeaderCaptionsAreRedactedAtTheSeam:
     """A caption skips conversion, so it needs its own redaction pass.
 
@@ -913,7 +1149,8 @@ class TestRenderOneForSlackOrdering:
             in render_one_for_slack(table, keep_tables=True, redactor=_fake_redactor).text
         )
         assert (
-            "*a:*" in render_one_for_slack(table, keep_tables=False, redactor=_fake_redactor).text
+            "• *1:* 2"
+            in render_one_for_slack(table, keep_tables=False, redactor=_fake_redactor).text
         )
 
     def test_keep_tables_can_only_add_rawness_never_remove_it(self) -> None:
@@ -1040,7 +1277,11 @@ class TestOptionsChoicesAreRedacted:
     def test_ordinary_choices_are_unchanged(self) -> None:
         """Redaction must be identity for text that holds no secret."""
         blocks = build_options_blocks(["Merge it now", "Show me the diff"])
-        labels = [el["text"]["text"] for el in blocks[0]["elements"] if el["type"] == "button"]
+        labels = [
+            el["text"]["text"]
+            for el in blocks[0]["elements"]
+            if el["action_id"].startswith(slack_format.OPTIONS_ACTION_PREFIX)
+        ]
         assert labels == ["Merge it now", "Show me the diff"]
 
 

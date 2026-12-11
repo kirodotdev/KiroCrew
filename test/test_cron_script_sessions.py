@@ -1,6 +1,6 @@
 """``ScriptContext`` opens and seeds dashboard sessions with the cron's own credential.
 
-``POST /api/token/local`` refuses a sandboxed child, so the five methods present the
+``POST /api/token/local`` refuses a sandboxed child, so the six methods present the
 ``X-Internal-Secret`` / ``X-Session-Key`` pair ``notify()`` uses plus the run's signed
 session token. No bearer token is minted on this path.
 """
@@ -97,6 +97,43 @@ class TestListSessionFolders:
 
         with pytest.raises(RuntimeError, match="Token required"):
             ctx.list_session_folders()
+
+
+class TestListSessions:
+    def test_gets_the_slot_list_as_the_cron_and_projects_it(self, ctx, gateway):
+        gateway.answers[("GET", "/api/chat/slots")] = [
+            {"key": "chat-1", "title": "Ops", "running": True, "memory_mode": "persistent"},
+            {"key": "chat-2", "title": "Secret", "memory_mode": "incognito"},
+        ]
+
+        rows = ctx.list_sessions()
+
+        assert [(r["slot"], r["status"]) for r in rows] == [("chat-1", "working")]
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots"
+        assert req.get_method() == "GET"
+        assert req.data is None
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_row_without_read_times_reads_unread_unknown(self, ctx, gateway):
+        # A member-bound cron's list carries no read_epoch or last_read_ts.
+        gateway.answers[("GET", "/api/chat/slots")] = [
+            {"key": "chat-1", "unread_ts": "2026-11-26T11:00:00+00:00"},
+        ]
+
+        (row,) = ctx.list_sessions()
+
+        assert row["unread"] is None
+
+    def test_a_non_list_answer_is_an_error(self, ctx, gateway):
+        gateway.answers[("GET", "/api/chat/slots")] = {"error": "Token required"}
+
+        with pytest.raises(RuntimeError, match="list_sessions.*Token required"):
+            ctx.list_sessions()
 
 
 class TestCreateSessionFolder:
@@ -284,6 +321,61 @@ class TestSetSessionMode:
 
         with pytest.raises(RuntimeError, match="unexpected response"):
             ctx.set_session_mode("chat-77", "trust")
+
+
+class TestCloseSession:
+    """``close_session`` asks the gateway to close one slot, the tab's ✕.
+
+    The gateway owns the rule that a cron closes only a slot it created, so the
+    method sends the slot as given and surfaces the gateway's refusal code.
+    """
+
+    def test_deletes_the_slot_as_the_cron_and_returns_the_receipt(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/chat-77")] = {"ok": True}
+
+        assert ctx.close_session("chat-77") == {"ok": True}
+
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots/chat-77"
+        assert req.get_method() == "DELETE"
+        assert req.data is None
+        assert _cron_headers(req) == {
+            "secret": "tok",
+            "key": f"cron:{_JOB}",
+            "token": "signed-run-token",
+        }
+
+    def test_a_slot_name_stays_one_path_segment(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/a%2Fb%3Fc")] = {"ok": True}
+
+        ctx.close_session("a/b?c")
+
+        (req,) = gateway.seen
+        assert req.full_url == "http://127.0.0.1:7788/api/chat/slots/a%2Fb%3Fc"
+
+    @pytest.mark.parametrize(
+        ("status", "code"),
+        [(403, "not_creator"), (403, "owner_only"), (404, "slot_not_found")],
+    )
+    def test_a_refusal_raises_with_the_gateway_code(self, ctx, gateway, status, code):
+        """Another creator's slot, and a slot that is not open (a second close)."""
+        body = json.dumps({"error": "refused", "code": code}).encode()
+        gateway.answers[("DELETE", "/api/chat/slots/owner-tab")] = urllib.error.HTTPError(
+            "http://127.0.0.1:7788/api/chat/slots/owner-tab",
+            status,
+            "Refused",
+            {},
+            io.BytesIO(body),
+        )
+
+        with pytest.raises(RuntimeError, match=rf"close_session\(\) failed: HTTP {status}.*{code}"):
+            ctx.close_session("owner-tab")
+
+    def test_a_non_dict_answer_is_an_error(self, ctx, gateway):
+        gateway.answers[("DELETE", "/api/chat/slots/chat-77")] = ["unexpected"]
+
+        with pytest.raises(RuntimeError, match="unexpected response"):
+            ctx.close_session("chat-77")
 
 
 class TestCrewLogAppend:

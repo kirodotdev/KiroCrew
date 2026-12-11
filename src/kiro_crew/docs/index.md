@@ -26,7 +26,9 @@ Kiro Crew's own engine bundle (`kirocrew kas install`, see `agent.kas_bundle` in
 [Getting Started](getting-started.md) for the source install, the pip channel
 index, first-time setup, and connecting messaging channels. Already using
 kiro-cli? [Coming from kiro-cli](coming-from-kiro-cli.md) explains what carries
-over and what changes.
+over and what changes. Using Claude Code?
+[Coming from Claude Code](coming-from-claude-code.md) says what Kiro Crew adds
+around it.
 
 ## Core Capabilities
 
@@ -38,9 +40,7 @@ over and what changes.
 | [Dynamic Sub-Agent Sizing](dynamic-subagent-sizing.md) | A free-memory floor, priced by a learned per-agent cost, bounds concurrent sub-agents under a fixed count ceiling |
 | [Memory](memory-and-learning.md) | Persistent preferences, project context, and learned corrections across sessions, plus per-session persistent / incognito / temporary memory modes |
 | [Task Runner](task-runner.md) | Autonomous multi-step execution from spec files: hand it a task, walk away |
-| [Research Lab](research-lab.md) | Autonomous multi-cycle research campaigns with scoping, adaptive agent execution, and exportable reports |
-| [Issue Radar Pipeline](issue-radar-pipeline.md) | Which step of automated triage every issue is sitting in, how long it has been there, and what each agent session cost |
-| [Apps](apps.md) | Twenty-one apps ship in the package: enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
+| [Apps](apps.md) | Four apps ship in the package: enable one from the App Store and it can bring its own pages, agents, skills, and MCP tools |
 | [Connections](connections.md) | MCP servers and OAuth'd services on one page: the curated provider catalogue, adding your own stdio or remote server, what a health badge means, and why a tool's name may differ |
 | [Dashboard](dashboard.md) | React web UI with multi-session chat, memory management, and live system metrics |
 | [Agent Questions](agent-questions.md) | Let an agent pause mid-turn and ask you a clickable multiple-choice question |
@@ -85,12 +85,12 @@ documented by their own in-panel help.
 
 | Tab | Covers | Guide |
 |---|---|---|
-| Overview | Gateway status and the settings you change most | — |
 | Kiro account | Signing in to Kiro and your plan's credit reading; shown when the build offers Kiro sign-in or has a credit reading | [Coming from kiro-cli](coming-from-kiro-cli.md) |
-| Import / Export | Bringing data in from another AI agent, and backing up or restoring Kiro Crew configuration | [Snapshot and restore](snapshot-and-restore.md) |
+| General | Language; Controls (touch layout, top bar search, reopen where you left off, trackpad swipe, Command Bar); in the desktop app, whether closing the window keeps the app running or quits it, whether the tray icon shows, and whether minimizing hides the window to the tray; bringing data in from another AI agent, and backing up or restoring Kiro Crew configuration | [Snapshot and restore](snapshot-and-restore.md) |
+| Usage | Sessions, messages and token usage, and WakaTime | — |
 | Agent Harness | Which agent new sessions start | — |
-| Chat | Composer behaviour, queued messages, feature tips | [Feature Tips](feature-tips.md) |
-| Display | Theme, language, and layout; in the desktop app, whether closing the window keeps the app running or quits it, whether the tray icon shows, and whether minimizing hides the window to the tray | — |
+| Chat | Composer behaviour, queued messages, feature tips, chat or CLI view, session colors | [Feature Tips](feature-tips.md) |
+| Display | Appearance (theme, light or dark, zoom and font), which pages the sidebar lists, terminal, remote editor | — |
 | Voice | Speech-to-text and spoken replies | [Configuration](configuration.md) |
 | Notifications | Where a proactive message is delivered | — |
 | Shortcuts | Keyboard bindings | — |
@@ -99,13 +99,13 @@ documented by their own in-panel help.
 | Browser | Which browser Kiro drives, how it connects, and the live view in chat | [Browser control](browser-control.md) |
 | Computer Use | Driving native desktop apps; off by default | [Computer use](computer-use.md) |
 | Webhooks | Inbound tokens and request signing — hidden unless you enable it under Feature Previews | [Inbound webhooks](inbound-webhooks.md) |
-| Remote Crew | Additional gateways this dashboard can reach | [Remote crew](remote-crew.md) |
+| Remote Crew | Additional gateways this dashboard can reach, and phone access | [Remote crew](remote-crew.md) |
 | Privacy | What leaves the host | [Snapshot and restore](snapshot-and-restore.md) |
 | Security | The sandbox, denied commands, and the audit log | [Blocked commands](blocked-commands.md) |
 | Connections | Provider cards, each with its OAuth app when the provider needs a registered client; MCP servers have their own MCP Servers page | [Connections](connections.md) |
 | Secrets | The encrypted credential vault | [Secrets vault](secrets-vault.md) |
 | Developer | A list of pages: Feature Previews (with an optional local-gateway toggle), then logs, metrics, storage and the other developer views | [Dashboard](dashboard.md) |
-| About | Version, update channel, check for updates, release notes, and license | [Getting Started](getting-started.md) |
+| About | Gateway status, version, update channel, check for updates, release notes, and license | [Getting Started](getting-started.md) |
 
 Two more tabs appear only behind a preview: **Session Environments** (remote
 workspaces a session can start in) once its Feature Previews switch is on, and
@@ -129,6 +129,8 @@ gracefully rather than failing the turn.
 - [Getting Started](getting-started.md): installation, first-time setup, running in the background
 - [Coming from kiro-cli](coming-from-kiro-cli.md): how Kiro Crew relates to kiro-cli, what
   carries over, why a chat behaves differently, and how to get CLI-style behaviour
+- [Coming from Claude Code](coming-from-claude-code.md): what Kiro Crew adds around
+  Claude Code, each piece in plain terms, and how to run Claude Code as the harness
 - [Configuration](configuration.md): config file reference, environment variables, sandbox
 - [Use Cases](use-cases.md): real-world workflows from the community
 - [Troubleshooting](troubleshooting.md): common issues and fixes

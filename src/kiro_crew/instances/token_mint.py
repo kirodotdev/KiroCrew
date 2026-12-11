@@ -39,6 +39,7 @@ from kiro_crew.instances.constants import (
 from kiro_crew.instances.ssh_tunnel_manager_child_text import _strip_benign_ssh_noise
 from kiro_crew.platform_compat import kill_and_reap
 from kiro_crew.security import redact
+from kiro_crew.ssh_auth_refusal import is_ssh_auth_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,20 @@ class HopRetiredError(TokenMintError):
     the caller would have to infer "gone" from "failed" and would tear down a
     working chain on a network blip.
     """
+
+
+class SshAuthRefusedError(TokenMintError):
+    """ssh itself was refused the sign-in at the crew's host.
+
+    Exit status 255 (ssh's own failure, not the remote command's) with ssh's own
+    refusal in stderr, ``Permission denied (<methods>)``: the key or certificate
+    ssh offered was not accepted. A live forwarder keeps the session it opened
+    before, so the tunnel can still read connected while every mint meets this.
+    Retrying cannot fix it until the person renews the credential, and the remote
+    gateway is not the thing to check.
+    """
+
+    code = "ssh_auth_refused"
 
 
 def _validate_ttl(ttl: str) -> str:
@@ -699,6 +714,20 @@ def refused_plugin_message() -> str:
     return cloud_ssm.session_manager_plugin_unavailable_message("connect again")
 
 
+def left_off_plugin_message() -> str:
+    """The accepted ``session-manager-plugin`` a child run by name does not find, or "".
+
+    The plugin is installed, but the gateway leaves its folder off the PATH it gives
+    its aws and ssh children: the folder check refuses that folder, or another tool
+    refused in it keeps it off. The message names the file, that folder and why.
+    Walks the install dirs: call it off the event loop.
+    """
+    left_off = cloud_ssm.session_manager_plugin_left_off()
+    if left_off is None:
+        return ""
+    return cloud_ssm.session_manager_plugin_left_off_message(left_off)
+
+
 class RefusedAws(NamedTuple):
     """A refused ``aws``: the dir it keeps off the ssh child's PATH, and the message.
 
@@ -792,6 +821,30 @@ def refused_plugin_folder(refused_plugin: str) -> RefusedAws:
     )
 
 
+def left_off_plugin_folder(refused_plugin: str) -> RefusedAws:
+    """The accepted plugin's dir when the folder check keeps it off ssh's PATH; else empty.
+
+    *refused_plugin* is :func:`refused_plugin_message`: a refused plugin has no
+    accepted copy, so this is empty then. A dir left off for a refused ``aws`` in it
+    is :func:`refused_aws_message`'s. Any ProxyCommand program in the dir is not
+    found, the plugin and ``aws`` alike. Walks the install dirs: call it off the
+    event loop.
+    """
+    if refused_plugin:
+        return _NO_REFUSED_AWS
+    left_off = cloud_ssm.session_manager_plugin_left_off()
+    if left_off is None or not left_off.folder_refused:
+        return _NO_REFUSED_AWS
+    directory = left_off.directory
+    return RefusedAws(
+        directory,
+        f"the gateway leaves {directory} off ssh's PATH ({left_off.reason}), so a program "
+        "the ProxyCommand runs from it by name is not found, session-manager-plugin at "
+        f"{left_off.path} included. {cloud_ssm.LEFT_OFF_NEXT_STEP}",
+        _executables_in(directory),
+    )
+
+
 def _refusal_hides(stderr: str, child_path: str, refused: RefusedAws) -> bool:
     """True when the refused tool's dir is off *child_path* and holds a program
     *stderr* says was not found: only then is that refusal the cause."""
@@ -814,9 +867,9 @@ def proxy_tool_missing_cause(
 
     That is *refused_plugin* (:func:`refused_plugin_message`) when it is set and *stderr*
     names the plugin. Else it is the message of *refused_plugin_dir*
-    (:func:`refused_plugin_folder`) or *refused_aws* (:func:`refused_aws_message`)
-    whose dir is off *child_path* and holds the missing program. Else it is the PATH
-    the child searched (:func:`proxy_tool_missing_message`).
+    (:func:`refused_plugin_folder` or :func:`left_off_plugin_folder`) or *refused_aws*
+    (:func:`refused_aws_message`) whose dir is off *child_path* and holds the missing
+    program. Else it is the PATH the child searched (:func:`proxy_tool_missing_message`).
     """
     low = stderr.lower()
     if refused_plugin and any(name in low for name in _PLUGIN_NAMES):
@@ -866,6 +919,16 @@ def _redacted_output_tail(stdout: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     safe = _TOKEN_RE.sub(lambda m: m.group(0)[0] + "token=<redacted>", safe)
     safe = _JWT_RE.sub("<redacted>", safe)
     return safe.strip()[-limit:]
+
+
+def output_tail_keeps(text: str) -> bool:
+    """Whether :func:`_redacted_output_tail` returns *text* exactly as it is.
+
+    For a remote CLI deciding what it may print on stdout for this hub to read:
+    a line that the tail's length or redaction would change could take the
+    lines after it with it.
+    """
+    return _redacted_output_tail(text) == text
 
 
 def _with_stdout_tail(primary: str, safe_stdout: str) -> str:
@@ -961,12 +1024,25 @@ async def mint_remote_token(
         # 255 is ssh's OWN failure status. A remote command that is not found
         # exits 127 with the same "command not found" wording from the REMOTE
         # shell, which is not a ProxyCommand problem and must not be named one.
+        # The same gate keeps a remote shell's "Permission denied" (126, a
+        # launcher it cannot execute) from reading as a refused sign-in.
         low = stderr.lower()
+        # ssh's own refusal names the methods it tried, "Permission denied
+        # (publickey)", and an expired certificate ends in the same line. A bare
+        # "Permission denied", or one followed by "(os error 13)", is a ProxyCommand
+        # that could not run, and a stray "publickey" or "certificate has expired"
+        # can come from a verbose log or a proxy's TLS, none of which a new key fixes.
+        if proc.returncode == 255 and is_ssh_auth_refusal(shown_stderr.lower()):
+            raise SshAuthRefusedError(
+                f"remote token mint on {ssh_host} exited {proc.returncode}: {detail}"
+            )
         if proc.returncode == 255 and any(sig in low for sig in PROXY_TOOL_MISSING_SIGNALS):
             refused = await asyncio.to_thread(refused_plugin_message)
             # Off the loop too: it waits for the trust lock a sweep may hold.
             refused_aws = await asyncio.to_thread(refused_aws_message)
             plugin_dir = await asyncio.to_thread(refused_plugin_folder, refused)
+            if not plugin_dir.message:
+                plugin_dir = await asyncio.to_thread(left_off_plugin_folder, refused)
             cause = proxy_tool_missing_cause(
                 low, env.get("PATH", ""), refused, refused_aws, plugin_dir
             )

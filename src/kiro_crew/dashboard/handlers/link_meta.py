@@ -464,6 +464,9 @@ async def _resolve_entry(key: str, url: str) -> _CacheEntry:
         # forever if the owner unwound without resolving it.
         if not future.done():
             future.set_exception(exc)
+            # Nobody may be joined on this fetch; read the failure, or asyncio logs
+            # it as never retrieved once the future is collected.
+            future.exception()
         raise
     finally:
         _INFLIGHT.pop(key, None)

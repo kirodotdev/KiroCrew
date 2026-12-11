@@ -23,14 +23,17 @@ export default function ReportProblemCard() {
           <LifeBuoy size={15} className="lucide-inline" />{' '}
           {i18nT('pages.settings.reportProblemCard.support')}
         </CardTitle>
-        <div className="flex items-center justify-between gap-4 py-1.5">
-          <span className="text-[13px] text-muted">
-            {i18nT('pages.settings.reportProblemCard.blurb')}
-          </span>
+        {/* The button names the action. The report sends data off this
+            computer, so what it carries stays visible under the button. The
+            line is already short, so no info button. */}
+        <div className="py-1.5">
           <Btn onClick={() => setOpen(true)}>
             <Flag size={13} className="lucide-inline" />{' '}
             {i18nT('pages.settings.reportProblemCard.report_a_problem')}
           </Btn>
+          <p className="mt-1 text-[12px] text-muted" data-testid="report-problem-blurb">
+            {i18nT('pages.settings.reportProblemCard.blurb')}
+          </p>
         </div>
       </Card>
 

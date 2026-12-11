@@ -22,12 +22,15 @@ import { PushSection } from './NotificationsPushSection'
 import { AppSessionMuteSection } from './AppSessionMuteSection'
 import { DeliverToControl, type BridgePatch } from './NotificationsBridgeRoute'
 import { saveChatCompleteMinSeconds, saveChatCompleteNotify, useChatCompleteMinSeconds, useChatCompleteNotify } from '../../hooks/chatCompleteNotify'
+import { saveQuietWorkerChats, useQuietWorkerChats } from '../../hooks/quietWorkerChats'
 import { loadBannerEnabled, saveBannerEnabled } from '../../hooks/notificationBanner'
 import { loadUnreadOnAttention, saveUnreadOnAttention } from '../../hooks/unreadOnAttention'
 import { useNotificationPermission } from '../../hooks/useNotificationPermission'
 
 import { i18nT } from '../../i18n/t'
 import { compareText, fmtTime, fmtUnit, fmtWeekday } from '../../i18n/format'
+import { MUTE_CHOICES, MUTED_NOW, muteEnd, muteLabel, type MuteChoice } from './muteChoices'
+import { DoNotDisturbRow } from './NotificationsDndRow'
 const PRESET_OPTIONS: SoundPreset[] = ['none', ...SOUND_PRESETS]
 
 /** localStorage key the sound settings persist under. Mirrors the private
@@ -165,30 +168,6 @@ function priorityLabel(priority: string): string {
   return Object.hasOwn(PRIORITY_LABEL_KEYS, priority) ? i18nT(PRIORITY_LABEL_KEYS[priority]) : priority
 }
 
-/** Timed-mute choices; while one runs the select also shows `MUTED_NOW`. */
-const MUTE_CHOICES = ['off', '1h', '2h', 'morning'] as const
-type MuteChoice = typeof MUTE_CHOICES[number]
-const MUTED_NOW = 'muted'
-const MORNING_HOUR = 8
-
-/** When a mute chosen at `now` ends: one or two hours later, or the next 8:00. */
-function muteEnd(choice: Exclude<MuteChoice, 'off'>, now: number): number {
-  if (choice !== 'morning') return now + (choice === '1h' ? 1 : 2) * 3_600_000
-  const at = new Date(now)
-  at.setHours(MORNING_HOUR, 0, 0, 0)
-  if (at.getTime() <= now) at.setDate(at.getDate() + 1)
-  return at.getTime()
-}
-
-const muteLabel = (choice: MuteChoice, now: number): string => {
-  switch (choice) {
-    case 'off': return i18nT('pages.settings.notificationsPanel.mute_off')
-    case '1h': return i18nT('pages.settings.notificationsPanel.mute_for_1h')
-    case '2h': return i18nT('pages.settings.notificationsPanel.mute_for_2h')
-    case 'morning': return i18nT('pages.settings.notificationsPanel.mute_until', { time: fmtTime(muteEnd('morning', now)) })
-  }
-}
-
 /** Hours a day gets when it is turned on, and what a schedule starts with:
  *  8:00 to 18:00 on weekdays, no sound at the weekend. */
 const DEFAULT_SOUND_HOURS: SoundHours = { from: 8 * 60, to: 18 * 60 }
@@ -236,6 +215,9 @@ const CHANNEL_LABELS: Record<string, () => string> = {
   // opposite of what muting it does, which is silence only the gateway's
   // "a newer version is published" notes.
   'system.apps': () => i18nT('pages.settings.notificationsPanel.channel_apps'),
+  // The bare id "update" reads as a button; this channel carries the product's
+  // own update notices, from the gateway and from an agent asking to update.
+  'system.update': () => i18nT('pages.settings.notificationsPanel.channel_update'),
   // The bare id is "turn", which reads as the "turn" sound category (conversation
   // handoffs) and is jargon besides -- this channel carries the bell entry a chat
   // raises when it STOPS with an error, so it is labelled in task language.
@@ -269,6 +251,7 @@ const CHANNEL_TIP_KEY: Record<string, string> = {
   'system.terminal': 'pages.settings.notificationsPanel.channel_tip_terminal',
   'system.member': 'pages.settings.notificationsPanel.channel_tip_member',
   'system.apps': 'pages.settings.notificationsPanel.channel_tip_apps',
+  'system.update': 'pages.settings.notificationsPanel.channel_tip_update',
   'system.turn': 'pages.settings.notificationsPanel.channel_tip_turn',
   'system.memory': 'pages.settings.notificationsPanel.channel_tip_memory',
   'system.relay': 'pages.settings.notificationsPanel.channel_tip_relay',
@@ -448,18 +431,19 @@ function SystemNotificationsRow() {
   return (
     <div data-setting-label={label} data-testid="system-notifications-row" className="flex items-center justify-between gap-4 py-1.5">
       <div className="flex-1 min-w-0">
-        <div className="text-[13px] font-semibold text-text">{label}</div>
-        <div className="text-[12px] text-muted mt-0.5">
-          {permission === 'denied'
-            ? i18nT('pages.settings.notificationsPanel.system_notifications_blocked')
-            : i18nT('pages.settings.notificationsPanel.system_notifications_description')}
+        <div className="flex items-center gap-1.5">
+          <div className="text-[13px] font-semibold text-text">{label}</div>
+          <InfoTip text={i18nT('pages.settings.notificationsPanel.system_notifications_description')} placement="top" />
         </div>
+        {permission === 'denied' && (
+          <div className="text-[12px] text-muted mt-0.5">{i18nT('pages.settings.notificationsPanel.system_notifications_blocked')}</div>
+        )}
       </div>
       {permission === 'granted' && (
         <span className="flex items-center gap-1 text-[12px] text-muted shrink-0"><Check className="lucide-inline text-ok" /> {i18nT('pages.settings.notificationsPanel.system_notifications_allowed')}</span>
       )}
       {permission === 'default' && (
-        <button type="button" className={TEST_BTN_CLASS} onClick={() => { void request() }}>
+        <button type="button" className={`${TEST_BTN_CLASS} whitespace-nowrap`} onClick={() => { void request() }}>
           {i18nT('pages.settings.notificationsPanel.allow_system_notifications')}
         </button>
       )}
@@ -538,6 +522,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
   const [settings, setSettings] = useState(() => loadSoundSettings())
   const notifyChatComplete = useChatCompleteNotify()
   const minTurnSeconds = useChatCompleteMinSeconds()
+  const quietWorkerChats = useQuietWorkerChats()
   const minTurnChoices = [...new Set<number>([...MIN_TURN_CHOICES, minTurnSeconds])].sort((a, b) => a - b)
   const [bannerEnabled, setBannerEnabled] = useState(() => loadBannerEnabled())
   const [unreadOnAttention, setUnreadOnAttention] = useState(() => loadUnreadOnAttention())
@@ -943,6 +928,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
       <>
       <SettingsSection title={i18nT('pages.settings.notificationsPanel.desktop_alerts')}>
         <SettingsCard>
+          <DoNotDisturbRow />
           <SystemNotificationsRow />
           {/* Adopted into local state only when the write lands, so the switch
               never shows a value that vanishes on reload. */}
@@ -970,6 +956,13 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
             optionLabels={minTurnChoices.map(minTurnLabel)}
             onChange={v => saveChatCompleteMinSeconds(Number(v))}
             disabled={!notifyChatComplete}
+          />
+          <SettingsToggle
+            /* no-config-key: browser-local preference */
+            label={i18nT('pages.settings.notificationsPanel.quiet_worker_chats')}
+            description={i18nT('pages.settings.notificationsPanel.quiet_worker_chats_description')}
+            checked={quietWorkerChats}
+            onChange={saveQuietWorkerChats}
           />
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.unread_only_when_done_or_waiting')}

@@ -15,7 +15,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from typing import Callable, Dict, Tuple
+from typing import Callable, Dict, Sequence, Tuple
 
 from kiro_crew.platform.guest_paths import GuestPath, guest_norm
 
@@ -30,9 +30,13 @@ from kiro_crew.platform.guest_paths import GuestPath, guest_norm
 # Ordinal strictness scales, strictness-ASCENDING (loosest first → strictest
 # last).  ``approval`` and ``sandbox`` are verified against the live enforcers
 # (approval pipeline; ``sandbox_tiers.py`` level dirs off<standard<cc<strict).
+# ``command_chains`` is how a ``commands`` rule reads a shell chain: ``whole`` judges
+# the command as one string, ``each`` also judges every command of the chain
+# (``evaluator.command_chain_refusal``).
 _ORDINAL_SCALES: Dict[str, Tuple[str, ...]] = {
     "approval": ("yolo", "auto", "interactive"),
     "sandbox": ("off", "standard", "cc", "strict"),
+    "command_chains": ("whole", "each"),
 }
 
 
@@ -79,6 +83,25 @@ def _match_command(item: str, pattern: str) -> bool:
     if isinstance(item, _UnmatchableCommand):
         return False
     return fnmatch.fnmatchcase(item, pattern)
+
+
+def _match_denied_command(item: str, pattern: str) -> bool:
+    """Keep pin-only built-ins executable in a bound profile's deny plane.
+
+    Other patterns still use fnmatch, and allow-mode matching is unchanged.
+    Imports stay local: platform composition imports security during boot.
+    """
+    from kiro_crew.security.argv_rules import argv_rule_hit
+    from kiro_crew.security.denied_rules import _rule_id_for_pattern
+    from kiro_crew.security.denied_rules_catalog import PIN_ONLY_DENIED_RULES
+
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    rule_id = _rule_id_for_pattern(pattern)
+    for rule in PIN_ONLY_DENIED_RULES:
+        if rule.id == rule_id:
+            return argv_rule_hit(item, {rule.pattern}) is not None
+    return _match_command(item, pattern)
 
 
 def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
@@ -141,7 +164,9 @@ def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
     if isinstance(item, GuestPath):
         norm = guest_norm(item)
         return norm is not None and fnmatch.fnmatchcase(norm, _expand(pattern))
-    return _match_local_path(_norm_item(item), _expand(pattern), any_case=any_case)
+    forms = _norm_items(item)
+    expanded = _expand(pattern)
+    return any(_match_local_path(f, expanded, any_case=any_case) for f in forms)
 
 
 def _match_denied_path(item: str, pattern: str) -> bool:
@@ -152,8 +177,38 @@ def _match_denied_path(item: str, pattern: str) -> bool:
     ``private`` and ``Private`` are two directories. Folding case in an allow would
     admit the one the operator did not name; folding it in a deny refuses at most
     a directory the operator did not name, which fails closed.
+
+    A Windows gateway may also run with no ``HOME``, since Windows keeps the home in
+    ``USERPROFILE``. Then a deny that starts with ``$HOME`` or ``${HOME}`` reads
+    ``USERPROFILE``, the twin :func:`kiro_crew.env.windows_twin_fills` names, so the
+    rule names the home the spec says it does. Only that leading name is respelled,
+    never ``os.environ``, the item or the rest of the pattern (a later ``$HOME`` or a
+    ``$$`` escape reads as written), and a set ``HOME``, even an empty one, still
+    wins. Left unexpanded, such a pattern stays relative and meets no item, so the
+    respelling only refuses. An allow keeps the literal, which refuses.
     """
+    from kiro_crew.env import windows_twin_fills
+
+    if "HOME" not in os.environ and windows_twin_fills(os.environ).get("HOME"):
+        for lead in ("$HOME", "${HOME}"):
+            rest = pattern[len(lead) :]
+            if pattern.startswith(lead) and rest[:1] in ("", "/", "\\"):
+                pattern = "${USERPROFILE}" + rest
+                break
     return _match_path(item, pattern, any_case=True)
+
+
+def _path_allowed(item: str, patterns: Sequence[str]) -> bool:
+    """Whether an ALLOW list covers *item*: each spelling (``_norm_items``) meets an entry.
+
+    Elsewhere a path meets a pattern when any spelling does, since a match there
+    refuses or narrows. An allow admits, so it must cover the file the write lands
+    on whichever reading is right; separate entries may cover separate readings.
+    """
+    if isinstance(item, GuestPath):
+        return any(_match_path(item, p) for p in patterns)
+    expanded = [_expand(p) for p in patterns]
+    return all(any(_match_local_path(f, p) for p in expanded) for f in _norm_items(item))
 
 
 def _match_host(item: str, pattern: str) -> bool:
@@ -306,6 +361,7 @@ _DEFAULT_MATCHER = "identifier"
 # The strategy a DENY pattern is matched with, where it differs from ``_MATCHERS``.
 # A deny may match more widely than an allow, since a wider deny only fails closed.
 _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
+    "command": _match_denied_command,
     "path": _match_denied_path,
 }
 
@@ -313,6 +369,22 @@ _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
 def _expand(path_str: str) -> str:
     """Expand ``~`` and ``$VAR`` without touching the filesystem (no resolve())."""
     return os.path.expanduser(os.path.expandvars(path_str))
+
+
+def _norm_items(path_str: str) -> list[str]:
+    """:func:`_norm_item` of *path_str*, plus the spelling the tool writes if it differs.
+
+    On Windows this host expands ``%VAR%`` and the tool does not
+    (``paths_resolver._expanded_spellings``), so a ``%VAR%\\..\\x`` item names two files. A deny
+    that meets either refuses and an allow must meet both
+    (``_path_allowed``), so the rule judges the
+    file the write lands on whichever reading is right.
+    """
+    from kiro_crew.security.paths_resolver import _expanded_spellings
+
+    forms = [_norm_item(path_str)]
+    forms += [_norm_expanded(s) for s in _expanded_spellings(path_str) if s != _expand(path_str)]
+    return forms
 
 
 def _norm_item(path_str: str) -> str:
@@ -345,9 +417,14 @@ def _norm_item(path_str: str) -> str:
     best-effort anchor; the resolved ``is_sensitive_path`` keystone remains the
     authoritative block for the trust-root / credential dirs.
     """
+    return _norm_expanded(_expand(path_str))
+
+
+def _norm_expanded(path_str: str) -> str:
+    """Steps 2-4 of :func:`_norm_item`, for a spelling already expanded."""
     from kiro_crew.security.paths_resolver import _fold_windows_alias
 
-    p = os.path.abspath(_fold_windows_alias(_expand(path_str)))
+    p = os.path.abspath(_fold_windows_alias(path_str))
     if p.startswith("//") and not p.startswith("///"):
         p = p[1:]
     return p

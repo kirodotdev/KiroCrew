@@ -330,8 +330,9 @@ def _write_hold(directory: Path) -> None:
     The mark is created without following a link, then the file and its directory are
     synced, so a power loss cannot come back to a unit the sweep reads as unheld.
     """
-    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(directory / TRASH_HOLD_FILE, flags, 0o600)
+    from kiro_crew import platform_compat
+
+    fd = platform_compat.open_create_no_reparse(directory / TRASH_HOLD_FILE, 0o600)
     try:
         os.fsync(fd)
     finally:

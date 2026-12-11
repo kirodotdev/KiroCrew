@@ -565,7 +565,7 @@ class TestTokenUsageSurface:
         await _run_chat(state, slot, "hello")
 
         log = ConversationLog(tmp_path / "history")
-        log.set_title(linked, "Review the parser fix")
+        await asyncio.to_thread(log.set_title, linked, "Review the parser fix")
         closed = SimpleNamespace(
             app={"state": SimpleNamespace(get_slot=lambda key: None, conversation_log=log)}
         )

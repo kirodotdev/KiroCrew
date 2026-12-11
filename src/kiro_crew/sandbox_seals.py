@@ -16,6 +16,7 @@ import shlex
 import stat
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir, kiro_agents_dir
@@ -28,7 +29,11 @@ from kiro_crew.sandbox_precreate import (
     _CREW_PRECREATE_READONLY_FILE_LEAVES,
     _EMPTY_CEILING_DOCUMENT,
 )
+from kiro_crew.sandbox_tiers import _resolved_mate_ledger_targets
 from kiro_crew.terminal_safe import safe_terminal_line
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -156,6 +161,265 @@ def _resolved_kiro_mcp_registry_targets() -> list[str]:
     return list(dict.fromkeys(spellings))
 
 
+def _resolved_kiro_internal_settings_targets() -> list[str]:
+    """kiro-cli's internal-sandbox switch (``settings/amazon-internal.json``), sealed read-only.
+
+    Its ``sandbox`` key decides whether a macOS kiro-cli spawn leaves Crew's Seatbelt
+    profile for kiro-cli's own sandbox (``sandbox_delegation``), so on macOS it is sealed
+    read-only with its parents guarded against rename. Only the ``$HOME`` copy, the one
+    kiro-cli's launcher reads whatever ``KIRO_HOME`` says; a ``KIRO_HOME`` copy decides
+    nothing and is not sealed. ``sandbox_delegation`` reads the switch through
+    ``hooks.safe_read_file``, which follows a symlink, so the resolved spelling is sealed
+    too: the file a link at the name reaches, and the canonical name under a symlinked
+    ``~/.kiro`` or ``~/.kiro/settings``, which is the spelling Seatbelt matches. It is
+    sealed when it is absent or a regular file, never when it is a directory or another
+    kind: the switch is a file, and sealing a tree a link reaches would let whoever made
+    the link pick what turns read-only. Never created when absent: kiro-cli reads this
+    file, and a file Crew planted would change what it reads; Seatbelt denies creating it
+    at either spelling.
+    The live plan asks for these targets on macOS only (``sandbox_argv``): nothing on
+    Linux reads the switch. Never raises.
+    """
+    spellings: list[str] = []
+    try:
+        literal = os.path.normpath(str(Path.home() / ".kiro" / "settings" / "amazon-internal.json"))
+        spellings.append(literal)
+        resolved = os.path.realpath(literal)
+        if resolved != literal and (not os.path.lexists(resolved) or os.path.isfile(resolved)):
+            spellings.append(resolved)
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        pass
+    return spellings
+
+
+def _default_kiro_hooks_dirs() -> list[str]:
+    """The user's default hooks directories: Crew's (``~/.kiro/hooks``) and kiro-cli's,
+    beside its agents tree (the same path unless ``KIRO_HOME`` is set). Never raises."""
+    spellings: list[str] = []
+    try:
+        # Call-time import: the sandbox modules load before ``kiro_crew.agent`` and its
+        # materialization owners, and the default lives there (the test floor pins it).
+        from kiro_crew import agent
+
+        spellings.append(os.path.normpath(str(agent._DEFAULT_KIRO_HOOKS_DIR)))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve the default hooks dir for sealing", exc_info=True)
+    try:
+        spellings.append(os.path.normpath(str(kiro_agents_dir().parent / "hooks")))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve kiro-cli's hooks dir for sealing", exc_info=True)
+    return list(dict.fromkeys(spellings))
+
+
+def _resolved_kiro_hooks_targets() -> list[str]:
+    """The user's hook registrations, sealed read-only as directories.
+
+    kiro-cli loads each ``*.json`` file there at session start, and Crew fires them on
+    its permission path and folds the ``*.sh`` scripts into the agent specs it writes,
+    so a sandboxed process that rewrote or deleted one would switch the person's own
+    ``PreToolUse`` gate off from the next turn. The default spellings, each with its
+    resolved path beside it for Seatbelt, which matches that one. Read stays open; only
+    the person writes these, outside every sandbox. Not part of the agents targets, so
+    the delegated-workspace guard is unchanged. Never raises.
+    """
+    spellings = _default_kiro_hooks_dirs()
+    for spelling in tuple(spellings):
+        try:
+            spellings.append(os.path.realpath(spelling))
+        except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+            pass
+    return list(dict.fromkeys(spellings))
+
+
+def _linked_kiro_hook_files(
+    folders: list[str],
+    walk: Callable[[str], list[str]],
+    replaceable: Callable[[str], bool],
+) -> tuple[list[str], list[str], list[str]]:
+    """The names outside the hooks *folders* that a hook file in them reaches by a link.
+
+    Returns ``(files, links, folders)``: the files to seal, the links outside the folder
+    on each hook's chain, and the folders outside it the chain steps through (one a
+    ``..`` climbs back out of included). The plan guards the links and folders against
+    rename, so none can be replaced and the chain cannot be redirected.
+
+    The folder's read-only seal covers its names, not what a link there points to, and
+    kiro-cli follows the link when it loads a ``*.json`` hook (a hook's command can run
+    a ``*.sh`` script beside it the same way). The plan seals what this returns with the
+    project MCP files (``PlanHost.project_mcp_targets``): names in the person's own
+    folders, applied after any operator write exception, so a linked file inside an
+    exception makes that one file read-only without refusing the exception. A link whose
+    chain stays inside the folder adds nothing.
+
+    * The file a link reaches is listed as written and as it resolves when the project
+      MCP files' own test (``project_mcp_files._sealable``) keeps it: a regular file or
+      a missing one. The written spelling is dropped only when it resolves elsewhere,
+      as a ``..`` after a link does (the kernel resolves it after the links before it,
+      not lexically). The plan pins every link on the way of each listed name against
+      being re-pointed. Only a link *replaceable* says the agent could replace counts
+      (``sandbox_workspace._caller_can_rename``: a folder it can write or owns, and so
+      can make writable); a system link such as macOS's ``/tmp`` sits in a root-owned
+      folder.
+    * A device such as ``/dev/null``, a fifo, a socket or a folder is never listed:
+      sealing one would break every sandboxed process that writes to it, or make a
+      whole folder read-only.
+    * Each chain is walked with *walk* (``sandbox_workspace._resolution_entries``: every
+      entry a name's resolution steps on, passed in because it lives above this module).
+      A chain that ends at a missing file, a loop or a non-file through a link outside
+      the folder is logged. Every link outside the folder on the chain is returned in
+      *links* whatever the chain ends at, so the agent cannot break the chain with a
+      hook file of its own: Seatbelt denies writing each one, and the namespace launcher
+      pins each link itself without following it. That launcher seals only a file that
+      exists, so there a missing target can still be created (a known limit).
+    * A hook file, or the file a hook link reaches, with a second hard link is logged:
+      its other name cannot be found to seal, so it stays writable (a known limit).
+
+    Never raises: a name that cannot be read is left to the readers.
+    """
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    from kiro_crew.project_mcp_files import _sealable
+
+    targets: list[str] = []
+    chain_links: list[str] = []
+    way_folders: list[str] = []
+    resolved_folders: list[str] = []
+    for spelling in folders:
+        try:
+            resolved_folders.append(os.path.realpath(spelling))
+        except (OSError, ValueError, RecursionError):
+            continue
+    for folder in dict.fromkeys(resolved_folders):
+        try:
+            with os.scandir(folder) as listing:
+                names = sorted(e.name for e in listing if e.name.endswith((".json", ".sh")))
+        except OSError:
+            continue
+
+        def inside(name: str, folder: str = folder) -> bool:
+            return os.path.commonpath([folder, name]) == folder
+
+        for name in names:
+            path = os.path.join(folder, name)
+            try:
+                info = os.lstat(path)
+                if stat.S_ISLNK(info.st_mode):
+                    text = os.readlink(path)
+                    written = os.path.normpath(os.path.join(folder, text))
+                    resolved = os.path.realpath(path)
+                    exists = os.path.exists(resolved)
+                    # Every entry outside the folder the resolution steps on, a folder a
+                    # ``..`` climbs back out of included, that the agent could replace
+                    # (*replaceable*). The folder's own ancestors are sealed with it.
+                    outside_way = [
+                        e
+                        for e in walk(path)
+                        if e != path
+                        and not inside(e)
+                        and not folder.startswith(e.rstrip(os.sep) + os.sep)
+                        and replaceable(e)
+                    ]
+                    outside_links = [e for e in outside_way if os.path.islink(e)]
+                    if not (exists and inside(resolved) and not outside_way):
+                        # The hook name is checked by the kernel too: it gives up after
+                        # 40 links where ``os.path.realpath`` does not, and the Linux seal
+                        # refuses the spawn on a name it cannot open.
+                        sealable = _sealable(path) and _sealable(resolved)
+                        if not exists or (outside_way and not sealable):
+                            logger.warning(
+                                "hook file %s links to %s, which does not exist, loops or is "
+                                "not a file; the links on the way are guarded, the Linux "
+                                "seal binds only a file that exists",
+                                safe_terminal_line(path),
+                                safe_terminal_line(resolved),
+                            )
+                        if sealable:
+                            # The written spelling pins the links before the file, unless
+                            # a ``..`` in it climbs out of a link to somewhere else.
+                            same = os.path.realpath(written) == resolved
+                            targets.extend((*([written] if same else []), resolved))
+                        chain_links.extend(outside_links)
+                        way_folders.extend(e for e in outside_way if e not in outside_links)
+                    # The file the link reaches is checked for a second hard link too.
+                    path = resolved
+                    info = os.stat(resolved) if os.path.exists(resolved) else info
+                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                    logger.warning(
+                        "hook file %s has another hard link; it stays writable through that name",
+                        safe_terminal_line(path),
+                    )
+            except (OSError, ValueError):
+                continue
+            except RecursionError:
+                # ``os.path.realpath`` recurses once per link and does not stop at the
+                # kernel's hop limit, so a chain of a thousand links ends here.
+                logger.warning(
+                    "hook file %s links through too many names to follow; nothing is sealed "
+                    "for it",
+                    safe_terminal_line(path),
+                )
+                continue
+    return (
+        list(dict.fromkeys(targets)),
+        list(dict.fromkeys(chain_links)),
+        list(dict.fromkeys(way_folders)),
+    )
+
+
+def _materialize_kiro_hooks_dirs() -> list[str]:
+    """Create an absent default hooks directory so the Linux seal has one to bind.
+
+    The namespace launcher seals only a name that exists, and an absent hooks directory
+    could be created from inside the sandbox with a hook of the agent's own in it. Only
+    the default spellings, each made 0o700 under a parent directory that exists; any
+    other existing name is left alone. A dangling link is kept, and its absent referent
+    is created (like the MCP registry's, with ``_registry_chain_end``) only when the
+    referent's parent is a real directory. Never raises, like the MCP registry: a
+    directory that cannot be created is logged and left unsealed for this spawn, and
+    the file tools stay refused on it either way.
+    """
+    created: list[str] = []
+    for target in _default_kiro_hooks_dirs():
+        try:
+            link_value = os.readlink(target)
+        except OSError:
+            link_value = None  # absent or not a link: the plain branch
+        if link_value is not None:
+            try:
+                end = _registry_chain_end(target, link_value)
+                if end is None:
+                    continue  # the chain reaches an existing name: nothing to create
+                # A link value may end in "/": create the name the seal lists.
+                referent = os.path.normpath(end[0])
+                parent = os.path.dirname(referent)
+                if stat.S_ISDIR(os.lstat(parent).st_mode):
+                    os.mkdir(referent, 0o700)
+                    created.append(referent)
+                    continue
+            except FileExistsError:
+                continue
+            except (OSError, ValueError):
+                pass
+            logger.warning(
+                "could not create the referent of %s; hooks left unsealed for this spawn",
+                safe_terminal_line(target),
+            )
+            continue
+        if os.path.lexists(target) or not os.path.isdir(os.path.dirname(target)):
+            continue
+        try:
+            os.mkdir(target, 0o700)
+        except FileExistsError:
+            continue
+        except OSError:
+            logger.warning(
+                "could not create %s; hooks left unsealed for this spawn",
+                safe_terminal_line(target),
+            )
+            continue
+        created.append(target)
+    return created
+
+
 #: What an absent kiro-cli MCP registry is created with: the same "no servers" every
 #: reader (kiro-cli, KAS, the MCP page) gives an absent file.
 _EMPTY_KIRO_MCP_REGISTRY = b'{\n  "mcpServers": {}\n}\n'
@@ -270,6 +534,41 @@ def _materialize_kiro_mcp_registry() -> list[str]:
         elif not os.path.lexists(target):
             # Absent after a failed publish, so nothing raced in: really unsealed.
             logger.warning("could not create %s to seal it read-only", safe_terminal_line(target))
+    return created
+
+
+def _materialize_mate_ledger(established: list[str] | None = None) -> list[str]:
+    """Create an absent Bot-move ledger as ``{}`` so the Linux seal has a file to bind.
+
+    The record first appears at the first Bot move, which can come after a sandbox
+    started, and ``mount(2)`` cannot seal a name nothing occupies. Every reader
+    (``mate_config_migration._read_ledger``, ``mate_held_rules._held_entries``) reads
+    ``{}`` as an absent ledger, and its writer rewrites it in place, so the seal placed
+    now holds every later save. Only under a kiro home that exists, ``mates`` made 0o700
+    when missing. A ledger seen present is noted in *established*, so one gone by mount
+    time refuses the spawn too; one that cannot be created raises
+    :class:`SandboxCeilingUnsealable`, as an unsealable ceiling does.
+    """
+    created: list[str] = []
+    for target in _resolved_mate_ledger_targets():
+        mates = os.path.dirname(target)
+        if os.path.lexists(target):
+            _note_established(established, target)
+            continue
+        if not os.path.isdir(os.path.dirname(mates)):
+            continue
+        with contextlib.suppress(OSError):  # a failed mkdir fails the publish below
+            os.mkdir(mates, 0o700)
+        if _publish_empty_ceiling(target, mates):
+            created.append(target)
+        elif not os.path.lexists(target):  # absent after a failed publish: nothing raced in
+            _warn_unsealed_ceiling(target, None)
+            raise SandboxCeilingUnsealable(
+                f"cannot create the Bot-move ledger {safe_terminal_line(target)}: a held "
+                "limit recorded while this sandbox runs would stay writable inside it. "
+                "Create it as {} (owner-only), or make its folder writable."
+            )
+        _note_established(established, target)
     return created
 
 
@@ -1054,6 +1353,26 @@ def _materialize_sealable_ceilings(established: list[str] | None = None) -> list
             # exactly the names a concurrent creator touched.
             _note_established(established, target)
 
+    # The cron store's layout is decided here, on the trusted side, once its directory
+    # exists, before any sandboxed process runs.
+    # A home with no old store whose layout cannot be recorded refuses the launch: a
+    # sandbox must not run while the move could still take an old-location file as the store.
+    # An unresolvable data home is the documented skip of `_sealable_absent_ceilings`: no
+    # install to protect, so no layout to record either.
+    from kiro_crew.cron_service.store_location import settle_layout
+
+    try:
+        home = Path(str(config_dir()))
+    except Exception:  # pragma: no cover - defensive, same posture as the resolver above
+        logger.debug("could not resolve the crew data home for the cron layout", exc_info=True)
+        return created
+    try:
+        settle_layout(home)
+    except OSError as exc:
+        _warn_unsealed_ceiling(str(home / "cron-store" / ".layout"), exc)
+        raise SandboxCeilingUnsealable(
+            f"cannot record the cron store layout in {home}: {exc}"
+        ) from exc
     return created
 
 

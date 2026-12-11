@@ -91,14 +91,23 @@ def test_each_form_has_the_limit_crew_enforces():
     [
         _object(6),
         _object(_DOC_LIMIT + 1),
-        _object(_OBJECT_LIMIT),
         _document(6),
         _document(_DOC_LIMIT),
     ],
-    ids=["object-6", "object-4097", "object-at-limit", "document-6", "document-at-limit"],
+    ids=["object-6", "object-4097", "document-6", "document-at-limit"],
 )
 def test_a_command_within_its_forms_limit_runs_with_no_notice(agents_dir, notices, hooks):
     _write_spec(agents_dir, "a1", hooks)
+    out, unreadable, _cwd = _prepare("a1")
+    assert len(out) == 1
+    assert unreadable is False
+    assert notices == []
+
+
+def test_an_object_form_command_at_its_limit_gets_no_notice(agents_dir, notices, monkeypatch):
+    # The form's own limit; the shorter line cmd.exe runs has its own tests below.
+    monkeypatch.setattr(spec_hooks, "_windows_command_limit", lambda: None, raising=False)
+    _write_spec(agents_dir, "a1", _object(_OBJECT_LIMIT))
     out, unreadable, _cwd = _prepare("a1")
     assert len(out) == 1
     assert unreadable is False
@@ -129,6 +138,46 @@ def test_one_over_its_forms_limit_is_refused_and_named(
     assert str(length) in logged.replace(",", "")
     assert limit.replace(",", "") in logged.replace(",", "")
     assert "script file" in logged
+
+
+_WINDOWS_LIMIT = 8158
+
+
+@pytest.mark.parametrize(
+    ("command", "length"),
+    [(_cmd(_WINDOWS_LIMIT + 1), _WINDOWS_LIMIT + 1), ("echo " + "\U0001f600" * 4077, 8159)],
+    ids=["ascii", "utf16-pairs"],
+)
+def test_on_windows_a_hook_cmd_exe_cannot_start_is_kept_and_named(
+    agents_dir, notices, caplog, monkeypatch, command, length
+):
+    # Kept, so what reads the hooks sees them as before; named, because cmd.exe
+    # never starts a line that long. Windows counts the line in UTF-16 units. Not
+    # raising: without the limit the assertions below are what fail.
+    monkeypatch.setattr(spec_hooks, "_windows_command_limit", lambda: _WINDOWS_LIMIT, raising=False)
+    _write_spec(agents_dir, "a1", {"preToolUse": [{"command": command, "matcher": "execute_bash"}]})
+    with caplog.at_level(logging.WARNING, logger=spec_hooks.logger.name):
+        hooks, unreadable, _cwd = _prepare("a1")
+    assert [h.command for h in hooks] == [command]
+    assert unreadable is False
+    assert len(notices) == 1
+    assert (
+        f"preToolUse (matcher execute_bash): {length:,} characters, limit 8,158 "
+        "(what cmd.exe's 8,191-character line leaves for a hook on Windows)"
+    ) in notices[0]
+    assert "script file" in notices[0]
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "does not run on Windows" in logged
+    assert f"{length:,} characters, over the 8,158 that cmd.exe's 8,191-character" in logged
+    assert "script file" in logged
+
+
+def test_on_windows_a_hook_at_cmd_exes_limit_gets_no_notice(agents_dir, notices, monkeypatch):
+    monkeypatch.setattr(spec_hooks, "_windows_command_limit", lambda: _WINDOWS_LIMIT, raising=False)
+    _write_spec(agents_dir, "a1", _object(_WINDOWS_LIMIT))
+    hooks, _unreadable, _cwd = _prepare("a1")
+    assert len(hooks) == 1
+    assert notices == []
 
 
 @pytest.mark.parametrize("trigger", ["preToolUse", "pretooluse", "agentSpawn", "stop"])

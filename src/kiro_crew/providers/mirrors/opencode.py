@@ -33,8 +33,11 @@ Measured against opencode 1.18.30
 Crew writes no opencode config file of its own beyond the permission routing
 (``AcpClient._opencode_routing_config`` seeds ``OPENCODE_CONFIG_CONTENT`` with the
 one setting ``tool_gate`` demands, plus one ``deny`` rule per switched-off MCP tool
--- see :func:`opencode_projection`), and the MCP servers deliberately do NOT travel
-there. That channel works, but ``OPENCODE_CONFIG_CONTENT`` MERGES with the project
+-- see :func:`opencode_projection`; for a conductor's or a Bot's own chat and a
+``spawn_run`` sub-agent, ``OpencodeLaunch.resolve_spawn`` also switches off each
+server opencode's own config mounts when that edit reads back), and Crew's MCP
+servers deliberately do NOT travel there. That channel works, but
+``OPENCODE_CONFIG_CONTENT`` MERGES with the project
 and user config rather than replacing them, and declaring the same server in both
 the config block and the array DOUBLE-MOUNTS it: both children spawn, because the
 array does not go through config resolution at all. So the array is the one
@@ -55,7 +58,6 @@ from kiro_crew.acp.session_mcp import (
 )
 from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE
 from kiro_crew.mcp_gateway import STUB_MODULE
-from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.providers.mirrors.base import (
     RESOURCES_NO_READER,
@@ -138,10 +140,11 @@ def is_session_bound_work_ledger_stub(stub: Mapping[str, Any], session_token: st
     * the name is the work-ledger server's;
     * it is a stdio element (tagged ``stdio`` or untagged) whose argv runs the
       broker stub module and registers under exactly one ``--server``, that name;
-    * its ``env`` is exactly one pair: :data:`STUB_SESSION_TOKEN_ENV` carrying
-      *session_token*, which must be nonempty. The gateway clears a stub's env and
-      the client adds only that token, so any other pair, a second token, or a
-      token naming another session means the element is not this session's stub.
+    * its ``env`` is one pair: :data:`STUB_SESSION_TOKEN_ENV` carrying
+      *session_token*, which must be nonempty, plus only ``PER_CHAT_ENV=1`` for a
+      confined session (``session_servers.stub_env_binds``). Any other pair, a
+      second token, or a token naming another session means the element is not
+      this session's stub.
 
     Fails closed: anything unreadable answers ``False``. Restrictions, ``disabled``
     and the ``tools`` allowlist are not decided here; the caller still applies them.
@@ -158,16 +161,10 @@ def is_session_bound_work_ledger_stub(stub: Mapping[str, Any], session_token: st
         return False
     if _stub_registered_servers(stub.get("args")) != [server]:
         return False
-    env = stub.get("env")
-    if not isinstance(env, list) or len(env) != 1:
-        return False
-    pair = env[0]
-    return (
-        isinstance(pair, Mapping)
-        and set(pair) == {"name", "value"}
-        and pair.get("name") == STUB_SESSION_TOKEN_ENV
-        and pair.get("value") == session_token
-    )
+    from kiro_crew.mcp_gateway.session_servers import stub_env_binds
+
+    # The token, and for a confined session exactly the per-chat mark after it.
+    return stub_env_binds(stub.get("env"), session_token)
 
 
 def without_stdio_tag(element: dict[str, Any]) -> dict[str, Any]:

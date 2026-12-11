@@ -8,17 +8,20 @@ const {
 const {
   DEFAULT_GLOBAL_HOTKEY,
   createSummonHandler,
+  parseRecordedHotkey,
   bindGlobalHotkey: bindStoredGlobalHotkey,
   unregisterGlobalHotkey,
   currentGlobalHotkey,
   requestedGlobalHotkey,
   setGlobalHotkeyLogger,
 } = require("./global-hotkey");
-const { initAutoUpdate } = require("./auto-update");
+const { initAutoUpdate, resolveLinuxInstall } = require("./auto-update");
 const { requiredUpdateChannelFor } = require("./runtime/update/policy-channel");
 const { makeUpdaterLogger } = require("./update-logger");
 const { createUpdateArm } = require("./runtime/update/update-arm");
 const { createGatewayArm } = require("./runtime/update/gateway-arm");
+const overnight = require("./runtime/update/overnight");
+const { isRelaunching } = require("./relaunch-intent");
 const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
 const { PREFIX: PANE_ASSETS_PREFIX, purgeableOrigin } = require("./pane-asset-journal");
@@ -92,7 +95,6 @@ function createIpcRegistrar({
   const {
     app,
     dialog,
-    Notification,
     ipcMain,
     shell,
     webContents,
@@ -291,8 +293,8 @@ function createIpcRegistrar({
   let relayOpener = relayCrewOpenerOverride;
   const relayCrewOpener = () => {
     if (!relayOpener) {
-      const { BaseWindow, WebContentsView, session } = electron;
-      const windowDeps = { BaseWindow, WebContentsView, session, shell, log };
+      const { BaseWindow, BrowserWindow, WebContentsView, session } = electron;
+      const windowDeps = { BaseWindow, BrowserWindow, WebContentsView, session, shell, log };
       relayOpener = createRelayCrewOpener({
         requestToken: (endpointId, signInMarker) => requestRelayCrewToken({
           backendUrl, endpointId, signInMarker, getSecret: readInternalSecret, fetchFn,
@@ -886,11 +888,34 @@ function createIpcRegistrar({
     // The shortcuts UI reports what is ACTUALLY bound beside what was asked
     // for. Registration may have fallen back to the default or degraded to no
     // shortcut at all.
-    ipcMain.handle("global-hotkey:get", () => ({
+    const globalHotkeyInfo = () => ({
       accelerator: currentGlobalHotkey(),
       requested: requestedGlobalHotkey(),
       default: DEFAULT_GLOBAL_HOTKEY,
-    }));
+    });
+    ipcMain.handle("global-hotkey:get", globalHotkeyInfo);
+
+    // The Settings recorder stores a summon shortcut ("" turns it off) and binds
+    // it at once. It is grabbed from every program on THIS machine, so only the
+    // local dashboard may set it, and only a chord the recorder can produce
+    // (parseRecordedHotkey): never a bare key. Requests run one at a time in
+    // arrival order, gate probe included, so a Clear is never overtaken by the
+    // recording sent before it. Resolves like `global-hotkey:get`, after the bind.
+    let hotkeySetQueue = Promise.resolve();
+    ipcMain.handle("global-hotkey:set", (event, value) => {
+      const result = hotkeySetQueue.then(async () => {
+        await assertLocalDashboard(event, "global-hotkey:set");
+        const accelerator = parseRecordedHotkey(value);
+        if (accelerator === null) {
+          throw new Error("global-hotkey:set: not a shortcut the recorder can produce");
+        }
+        store.set("globalHotkey", accelerator);
+        bindGlobalHotkey();
+        return globalHotkeyInfo();
+      });
+      hotkeySetQueue = result.catch(() => {});
+      return result;
+    });
 
     // The theme accent and splash art are written under userData for the next
     // launch's first paint, so only the main window's dashboard reports them
@@ -1368,7 +1393,7 @@ function createIpcRegistrar({
     ipcMain.handle("wakatime:open-in-browser", async (event) => {
       await assertLocalDashboard(event, "wakatime:open-in-browser");
       try {
-        await shell.openExternal(`${backendUrl}/settings/overview?view=wakatime`);
+        await shell.openExternal(`${backendUrl}/settings/usage?view=wakatime`);
         return true;
       } catch (e) {
         log(`wakatime:open-in-browser failed: ${e && e.message}`);
@@ -1442,6 +1467,8 @@ function createIpcRegistrar({
       } catch {
         return { apps: [], capable: false };
       }
+      // No allowlisted app for this platform (Windows): nothing to pick.
+      if (!externalTerminal.platformHasTerminals()) return { apps: [], capable: false };
       return { apps: externalTerminal.detectTerminals(), capable: true };
     });
     ipcMain.handle("external-terminal:open", async (event, grant) => {
@@ -1506,7 +1533,9 @@ function createIpcRegistrar({
       }
       relayHandoff.listen(event.sender, on, seq);
     });
-    ipcMain.handle("relay-crew:open-pane", async (event, endpointId, rect, viewport) => {
+    // `ownHeader`: only a dashboard that says it keeps to its tab strip above
+    // the pane has the Crew's page asked to draw its own header (#42922).
+    ipcMain.handle("relay-crew:open-pane", async (event, endpointId, rect, viewport, ownHeader) => {
       if (!isEndpointId(endpointId)) return { ok: false, error: "INVALID_ENDPOINT" };
       const main = windows.getMainWindow();
       try {
@@ -1526,12 +1555,12 @@ function createIpcRegistrar({
       const bounds = paneRect(parent, rect, viewport);
       // Before any mint, like a bad ID.
       if (!bounds) return { ok: false, error: "INVALID_BOUNDS" };
-      return relayCrewOpener().open(endpointId, { parent, dashboard: parent._mcView, bounds });
+      return relayCrewOpener().open(endpointId, { parent, dashboard: parent._mcView, bounds, ownHeader: ownHeader === true });
     });
 
     // The warm set's background load: the main window's dashboard only, and never
     // handed off, so no other window can bring the main one forward with it.
-    ipcMain.handle("relay-crew:prewarm-pane", async (event, endpointId, rect, viewport) => {
+    ipcMain.handle("relay-crew:prewarm-pane", async (event, endpointId, rect, viewport, ownHeader) => {
       if (!isEndpointId(endpointId)) return { ok: false, error: "INVALID_ENDPOINT" };
       try {
         await assertLocalDashboard(event, "relay-crew:prewarm-pane");
@@ -1542,7 +1571,7 @@ function createIpcRegistrar({
       const main = windows.getMainWindow();
       const bounds = paneRect(main, rect, viewport);
       if (!bounds) return { ok: false, error: "INVALID_BOUNDS" };
-      return relayCrewOpener().prewarm(endpointId, { parent: main, dashboard: main._mcView, bounds });
+      return relayCrewOpener().prewarm(endpointId, { parent: main, dashboard: main._mcView, bounds, ownHeader: ownHeader === true });
     });
 
     // The calls that steer an open pane take it only from the dashboard view
@@ -1663,6 +1692,26 @@ function createIpcRegistrar({
    * or gateway.connect(). preload exposes updateAPI immediately, so a slow or
    * failed boot must not leave a visible button with no IPC handler behind it.
    */
+  // Only the gateway this app spawned is judged by this app's version: locality
+  // proves nothing (another installation's gateway, or a tunnel, can answer on
+  // loopback), so the kernel must name our own child as the listener.
+  const isOwnGateway = async () => {
+    try {
+      return windows.security.isGatewayLocalForWindow(windows.getMainWindow()) === true
+        && typeof gateway.ownsLocalListener === "function"
+        && (await gateway.ownsLocalListener()) === true;
+    } catch { return false; }
+  };
+  const gatewayArm = createGatewayArm({ backendUrl, fetchGatewayAuth, cookieHeader, log: makeUpdaterLogger(log) });
+  const overnightGateway = { isOwn: isOwnGateway, readSetting: () => gatewayArm.overnightSetting() };
+  // No automatic download until the gateway's switch is read; see createPreferenceGate.
+  const preferenceGate = overnight.createPreferenceGate({
+    store,
+    gateway: overnightGateway,
+    onKnown: () => { if (preferenceGate.allowed() && updater) updater.check(); },
+    log: makeUpdaterLogger(log),
+  });
+
   function registerUpdater() {
     if (updaterRegistered) return updater;
 
@@ -1674,22 +1723,8 @@ function createIpcRegistrar({
       updater = initAutoUpdate({
         app,
         updateArm,
-        gatewayArm: createGatewayArm({
-          backendUrl,
-          fetchGatewayAuth,
-          cookieHeader,
-          log: makeUpdaterLogger(log),
-        }),
-        // Only the gateway this app spawned is judged by this app's version: locality
-        // proves nothing (another installation's gateway, or a tunnel, can answer on
-        // loopback), so the kernel must name our own child as the listener.
-        isOwnGateway: async () => {
-          try {
-            return windows.security.isGatewayLocalForWindow(windows.getMainWindow()) === true
-              && typeof gateway.ownsLocalListener === "function"
-              && (await gateway.ownsLocalListener()) === true;
-          } catch { return false; }
-        },
+        gatewayArm,
+        isOwnGateway,
         // A start-time apply that failed (main.js runs it before the main window).
         startupApplyError: updateArm.takeApplyError(),
         // electron-updater's AppUpdater, NOT Electron's built-in autoUpdater:
@@ -1698,39 +1733,14 @@ function createIpcRegistrar({
         // null until a live verdict arrives: the lane then keeps the last recorded
         // one instead of reading the initial false as "no provider governs".
         isPolicyGoverned: () => (policyVerdictLive ? policyGoverned : null),
-        // On Windows, 'session-end' fires on BaseWindow (not App). The feed
-        // lane uses this to register its pending-update notice on the window.
-        getMainWindow: () => windows.getMainWindow(),
-        dialog: electron.dialog,
-        Notification,
         getFlavor: () => "stable",
         getChannelPreference: () => store.get("updateChannel", ""),
         getRequiredChannel,
-        getAutoDownloadPreference: () =>
-          store.get("autoDownloadUpdates", true) !== false,
-        notifyUpdateFound: (version, { autoDownload = false } = {}) => {
-          if (!version || store.get("lastNudgedVersion", "") === version) return;
-          store.set("lastNudgedVersion", version);
-          try {
-            const notification = new Notification({
-              title: `${app.name} update available`,
-              body: autoDownload
-                ? `Version ${version} is downloading and will install the next time you quit. `
-                  + "Manage in Settings > About."
-                : `Version ${version} is ready. Open Settings > About to download and install.`,
-            });
-            notification.on("click", () => {
-              // Reveal through the façade so a pending fullscreen/tray hide is
-              // cancelled before restore/show/focus; otherwise the click can
-              // appear to work and then immediately hide the window again.
-              windows.showMainWindow({ focus: true });
-            });
-            notification.show();
-          } catch {
-            // Native notifications are optional; discovery still succeeds.
-          }
-        },
-        stopGateway: () => gateway.stopForUpdate(),
+        // The gateway's overnight_update switch (cached in the store), never the
+        // old autoDownloadUpdates key: an old OFF does not carry over.
+        getAutoDownloadPreference: () => preferenceGate.allowed(),
+        // A relaunch after the install is a restart: the cut chats resume on any build.
+        stopGateway: () => gateway.stopForUpdate({ restart: isRelaunching() }),
         // WHY this hook precedes stopGateway: it closes the watchdog race before
         // the intentional shutdown and disarms probing throughout bundle swap.
         // auto-update invokes onInstallDispatched before awaiting stopGateway;
@@ -1774,8 +1784,8 @@ function createIpcRegistrar({
     // Merge it once so Settings > About can render why updates are unavailable.
     const updaterInfo = () => ({
       ...updater.getInfo(),
-      disabled: updater.disabled,
-      policyGoverned,
+      disabled: updater.disabled, policyGoverned,
+      overnightFailed: overnight.failedVersion(store),
     });
 
     // One-way notification from the renderer: the gateway status reported that
@@ -1946,14 +1956,32 @@ function createIpcRegistrar({
       updater.check();
       return { ok: true, info: updaterInfo() };
     });
-    ipcMain.handle("update:set-auto-download", (_event, enabled) => {
+    // The switch itself is the gateway's overnight_update, which the dashboard
+    // writes; the app only re-reads it here, so it has one writer.
+    ipcMain.handle("update:set-auto-download", async (_event, enabled) => {
       if (typeof enabled !== "boolean") {
         return { ok: false, error: `invalid value: ${typeof enabled}` };
       }
-      store.set("autoDownloadUpdates", enabled);
-      if (enabled) updater.check();
+      const isLocal = () => windows.security.isGatewayLocalForWindow(windows.getMainWindow()) === true;
+      await overnight.savePreference({ store, gateway: overnightGateway, enabled, isLocal, log: makeUpdaterLogger(log) });
+      if (overnight.overnightPreference(store)) updater.check();
       return { ok: true, info: updaterInfo() };
     });
+    try { preferenceGate.start(); } catch (error) { log("update preference read failed: " + ((error && error.stack) || error)); }
+    // Fail-open, like the updater: the overnight cycle must never gate the shell.
+    if (typeof updater.pendingVersion === "function") {
+      try {
+        overnight.createOvernightUpdate({
+          lane: updater,
+          store,
+          gateway: overnightGateway,
+          currentVersion: () => app.getVersion(),
+          // Not a .deb or .rpm, which asks for a password; Windows shows its installer window.
+          canInstallUnattended: overnight.installsUnattended(process.platform, process.platform === "linux" ? resolveLinuxInstall().kind : ""),
+          log: makeUpdaterLogger(log),
+        }).start();
+      } catch (error) { log("overnight update init failed: " + ((error && error.stack) || error)); }
+    }
 
     updaterRegistered = true;
     return updater;
@@ -1961,6 +1989,7 @@ function createIpcRegistrar({
 
   return Object.freeze({
     registerShell,
+    assertLocalDashboard,
     bindGlobalHotkey,
     unregisterGlobalHotkey,
     registerUpdater,

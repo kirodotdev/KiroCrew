@@ -1,0 +1,10 @@
++93
+The shared command reader `read_commands` ends a double-quoted `$( )` whose paren walk proves no
+close with `_reader_close` (the span reader's heredoc-aware close, `_substitution_close`, with a flat
+re-read, kept once per gate call), so a quote or open paren in a here-document body inside it no
+longer hides the commands bash runs after it. Each pipeline of the paren-walk reading that holds a
+command whose word starts (in a nested read, word ends too), here-document bodies or pipe the read's
+own command at the same start lacks (`_covers`) is listed after the line, so no command, body or
+pipe main reads is lost. The close's own heredoc re-read is
+one flat pass (`_flat_heredocs`, `_body_reads`) and a walk and re-read budget caps the rest, so the
+read stays linear; the reads it makes of a substitution body keep the paren walk (`_paren_close`).

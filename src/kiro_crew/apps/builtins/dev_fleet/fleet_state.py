@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import os
@@ -48,9 +49,10 @@ def _build_pending() -> bool:
 
 # --- GitHub PR status (TTL-cached, best-effort) ---
 _PR_CACHE: dict[str, dict] = {}
-# One `gh pr list` per non-merged branch per TTL. 300 s keeps today's real refresh:
+# A non-merged branch is asked again once per TTL; a fleet rebuild asks all of its
+# expired branches in one batch (_pr_statuses). 300 s keeps today's real refresh:
 # before the git facts cache a fleet pass took 330-370 s, so 55 s never fired
-# sooner. With ~1 s cached passes, 55 s would mean ~2,700 `gh` calls an hour.
+# sooner.
 _PR_TTL = 300
 
 _OWNER_REPO: str | None = None
@@ -114,7 +116,7 @@ async def _pr_query_one(owner_repo: str, branch: str) -> dict | None:
             "--head",
             branch,
             "--json",
-            "number,state,url,isDraft,title,body,headRefOid",
+            "number,state,url,isDraft,title,body,headRefOid,baseRefName",
             "--state",
             "all",
             "--limit",
@@ -138,6 +140,7 @@ def _pr_payload(owner_repo: str, pr: dict) -> dict:
     pr = dict(pr)
     pr["_repo"] = owner_repo
     pr["_head_oid"] = pr.pop("headRefOid", None)
+    pr["_base"] = pr.pop("baseRefName", None)
     if "body" in pr:
         pr["_body"] = pr.pop("body") or ""
     return pr
@@ -146,7 +149,7 @@ def _pr_payload(owner_repo: str, pr: dict) -> dict:
 async def _fetch_pr_status(branch: str, rows: list[dict] | None = None) -> dict | None:
     """Query GitHub PR via gh CLI: upstream repo first, then ancestor-verified
     legacy-remote repos (pre-rename PRs stay visible and prunable). *rows* is
-    this head's upstream batch from the prune preview (``worktree_ops._fetch_pr_rows``);
+    this head's upstream batch from the prune preview or the fleet rebuild (``_fetch_pr_rows``);
     it replaces the upstream query only, so the legacy repos are still asked one by one."""
     owner_repo = await _get_owner_repo()
     if not owner_repo or not branch:
@@ -192,6 +195,59 @@ async def _head_contained_in_pr(path: str, branch_oid: str, pr_head_oid: str) ->
 _PR_HEAD_LOOKUP_LIMIT = 10
 
 
+#: Heads per ``_fetch_pr_rows`` request: 50 connections of at most
+#: ``_PR_HEAD_LOOKUP_LIMIT + 1`` rows stay far inside GitHub's GraphQL limits.
+_PR_BATCH_HEADS = 50
+# The connection ``gh pr list --head <b> --state all`` itself queries, so the
+# rows come back in its newest-first order, with every field either lookup reads.
+_PR_BATCH_FIELD = (
+    "h{i}: pullRequests(headRefName: $h{i}, states: [OPEN, CLOSED, MERGED], first: {n}, "
+    "orderBy: {{field: CREATED_AT, direction: DESC}}) "
+    "{{ nodes {{ number state url isDraft title body headRefOid baseRefName }} }}"
+)
+
+
+async def _fetch_pr_rows(branches: list[str | None]) -> dict[str, list[dict]]:
+    """Every upstream PR on each of *branches*: one ``gh api graphql`` call per
+    ``_PR_BATCH_HEADS`` heads instead of one or two ``gh pr list`` calls a head.
+
+    A head's rows are what ``gh pr list --head <head> --state all`` returns, up to
+    the saturation sentinel, so ``_fetch_pr_status`` and
+    ``_fetch_pr_head_oid`` rule on them exactly as on their own query. A head
+    whose request failed is left out, and its lookups query it alone.
+    """
+    owner_repo = await _get_owner_repo()
+    heads = sorted({b for b in branches if b and b != repository.BASE_BRANCH})
+    if not owner_repo or not heads:
+        return {}
+    owner, name = owner_repo.split("/", 1)
+    found: dict[str, list[dict]] = {}
+    for start in range(0, len(heads), _PR_BATCH_HEADS):
+        chunk = heads[start : start + _PR_BATCH_HEADS]
+        params = "".join(f", $h{i}: String!" for i in range(len(chunk)))
+        fields = " ".join(
+            _PR_BATCH_FIELD.format(i=i, n=_PR_HEAD_LOOKUP_LIMIT + 1) for i in range(len(chunk))
+        )
+        query = (
+            f"query($owner: String!, $name: String!{params}) "
+            f"{{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+        )
+        # Heads travel as raw-string variables (-f), never spliced into the query.
+        argv = ["gh", "api", "graphql", "-f", f"query={query}"]
+        argv += ["-f", f"owner={owner}", "-f", f"name={name}"]
+        for i, head in enumerate(chunk):
+            argv += ["-f", f"h{i}={head}"]
+        rc, stdout, _ = await runtime._run_cmd(argv, timeout=15)
+        if rc != 0:
+            continue
+        try:
+            repo_rows = json.loads(stdout)["data"]["repository"]
+            found.update({head: repo_rows[f"h{i}"]["nodes"] for i, head in enumerate(chunk)})
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
 #: The terminal PR states a head-OID lookup may be gated on. OPEN is never one:
 #: an open PR is live work, so no destructive caller may be handed its head.
 _PR_HEAD_LOOKUP_STATES = frozenset({"MERGED", "CLOSED"})
@@ -218,7 +274,7 @@ async def _fetch_pr_head_oid(
       (a) FRESH -- reads no cache, so a stale cached MERGED verdict cannot
           leak in here: it runs ``gh``, or rules on *rows*, this head's
           upstream rows the prune preview fetched in the same pass
-          (``worktree_ops._fetch_pr_rows``). No removal path passes *rows*.
+          (``_fetch_pr_rows``). No removal path passes *rows*.
       (b) STATE AND HEAD OID FROM THE SAME RESPONSE -- both come out of one
           JSON row (``gh pr list``, or the batch), so the OID always describes
           the PR whose state was checked, never a different fetch.
@@ -298,6 +354,21 @@ async def _fetch_pr_head_oid(
     return None
 
 
+def _pr_cache_fresh(ent: dict, head_oid: str | None, now: float) -> bool:
+    """True when the cached PR entry *ent* still answers for *head_oid* at *now*.
+
+    Only MERGED is permanently terminal: a CLOSED PR can be reopened, so every
+    other entry expires via the normal TTL. A MERGED entry is stale when the
+    caller supplies a head OID that differs from the one recorded at cache-write
+    time (or the entry was written without one): a changed head means the branch
+    was reused for new work, and the old MERGED verdict does not describe the
+    current commits.
+    """
+    if (ent.get("data") or {}).get("state") == "MERGED":
+        return not head_oid or ent.get("cached_head") == head_oid
+    return (now - ent["ts"]) < _PR_TTL
+
+
 async def _pr_status_cached(
     branch: str, head_oid: str | None = None, rows: list[dict] | None = None
 ) -> dict | None:
@@ -314,26 +385,9 @@ async def _pr_status_cached(
     """
     if not branch or branch == repository.BASE_BRANCH:
         return None
-    now = time.time()
     ent = _PR_CACHE.get(branch)
-    if ent:
-        # Only MERGED is permanently terminal — a CLOSED PR can be reopened,
-        # so its cache entry must expire via the normal TTL.
-        is_terminal = (ent.get("data") or {}).get("state") == "MERGED"
-        if is_terminal:
-            # Invalidate a MERGED entry when the caller supplies a head OID
-            # that differs from the one recorded at cache-write time.  A changed
-            # head means the branch was reused for new work; the old MERGED
-            # verdict does not describe the current commits.
-            cached_head = ent.get("cached_head")
-            if head_oid and cached_head != head_oid:
-                # Head changed (or entry was written without a head OID) —
-                # fall through to a fresh fetch below.
-                pass
-            else:
-                return ent.get("data")
-        elif (now - ent["ts"]) < _PR_TTL:
-            return ent.get("data")
+    if ent is not None and _pr_cache_fresh(ent, head_oid, time.time()):
+        return ent.get("data")
     data = await _fetch_pr_status(branch, rows)
     if data and data.get("state") == "MERGED" and head_oid and data.get("_head_oid") != head_oid:
         # GitHub may return the old merged PR when a branch name is reused
@@ -545,7 +599,7 @@ async def _build_context(
         log = await repository._git(
             path,
             "log",
-            f"{remote}/{repository.BASE_BRANCH}..HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}..HEAD",
             "--no-merges",
             "-10",
             "--format=%s%x1f%b%x1e",
@@ -591,11 +645,14 @@ async def _context_cached(
 # --- fleet cache ---
 _FLEET_TTL = 10.0
 _FLEET_CACHE: dict[str, Any] = {"data": None, "ts": 0.0}
-# The single in-flight rebuild. A rebuild costs one `gh pr` round-trip per
-# branch, so the background revalidate and every `fresh=1` request coalesce onto
+# The single in-flight rebuild. A rebuild can cost a `gh` round-trip, so the
+# background revalidate and every `fresh=1` request coalesce onto
 # the SAME task instead of each starting their own. Holding the reference here
 # also keeps a fire-and-forget rebuild from being garbage-collected mid-flight.
 _FLEET_INFLIGHT: asyncio.Task[dict] | None = None
+# Whether that rebuild has started reading git and the pods. A `fresh=1` read
+# sent after an action must not be answered by a build that read before it.
+_FLEET_INFLIGHT_BEGUN = False
 # Worktrees evicted by `_fleet_forget`, keyed to an eviction counter. A rebuild
 # that started BEFORE an eviction still reads the worktree from git, so storing
 # its result would resurrect the row the eviction just dropped. Entries are
@@ -620,7 +677,8 @@ def _drop_worktrees(data: dict, names: set[str]) -> dict:
 
 
 async def _fleet_build() -> dict:
-    global _FLEET_TOMBSTONES
+    global _FLEET_TOMBSTONES, _FLEET_INFLIGHT_BEGUN
+    _FLEET_INFLIGHT_BEGUN = True
     started = _FLEET_EPOCH
     data = await _build_fleet()
     # Removals that landed DURING this build are invisible to it — the git state
@@ -637,20 +695,36 @@ async def _fleet_build() -> dict:
 
 def _fleet_rebuild_task() -> asyncio.Task[dict]:
     """The in-flight rebuild, starting one if none is running."""
-    global _FLEET_INFLIGHT
+    global _FLEET_INFLIGHT, _FLEET_INFLIGHT_BEGUN
     task = _FLEET_INFLIGHT
     if task is None or task.done():
+        _FLEET_INFLIGHT_BEGUN = False
         task = asyncio.ensure_future(_fleet_build())
         _FLEET_INFLIGHT = task
     return task
 
 
-async def _fleet_refresh() -> dict:
+async def _fleet_refresh(*, after_action: bool = False) -> dict:
+    """A rebuilt fleet, sharing the build already in flight.
+
+    ``after_action`` is the route's ``fresh=1`` read, sent after a row action.
+    Only that read must not be answered by a build that began before it; the
+    cold load, the warm build and the status refresher join any build in flight.
+    """
     # shield: a client disconnecting mid-request must not cancel a rebuild that
-    # other waiters (and the cache) depend on. Coalescing onto a build already in
-    # flight is safe even for a `fresh=1` request that raced a removal:
-    # `_fleet_build` re-applies any eviction that landed mid-build.
-    return await asyncio.shield(_fleet_rebuild_task())
+    # other waiters (and the cache) depend on. Requests that arrive before the
+    # build has begun share it, so a burst of `fresh=1` reads costs one build.
+    task = _fleet_rebuild_task()
+    if after_action and _FLEET_INFLIGHT_BEGUN:
+        # That build read the worktrees before this request: an action that just
+        # finished (pod up, sync, make live) is not in it. Let it land, then
+        # answer from one that starts now. `wait` neither raises that build's
+        # error nor cancels it when this request goes away. The flag is not read
+        # again: any task made after the older one finished began after this
+        # request arrived.
+        await asyncio.wait({task})
+        task = _fleet_rebuild_task()
+    return await asyncio.shield(task)
 
 
 def _fleet_forget(name: str) -> None:
@@ -1033,10 +1107,10 @@ def _dir_size_bytes(path: str) -> int | None:
     junction could make the walk recurse forever (there is no cycle guard or
     timeout on this walk otherwise), or walk through an ancestor-style
     junction's target -- e.g. one pointing at a network share -- resolving paths
-    and authenticating as this process. A hard-linked FILE is still counted
-    once via the ``(st_dev, st_ino)`` dedup below. Any unreadable subtree is
-    skipped rather than aborting the measurement; only a root that is not a
-    directory at all is unmeasurable and reports None.
+    and authenticating as this process. A hard-linked FILE is counted once via
+    the ``(st_dev, st_ino)`` dedup below (identity from ``os.lstat`` on Windows),
+    unless no identity can be read. An unreadable subtree is skipped; only a root
+    that is not a directory at all is unmeasurable and reports None.
 
     Returns APPARENT size, where ``du`` reports ALLOCATED blocks, so the two can
     differ by the slack of the last block per file. That is acceptable for a
@@ -1057,13 +1131,7 @@ def _dir_size_bytes(path: str) -> int | None:
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    # A junction is a reparse point, not a symlink, so
-                    # follow_symlinks=False alone does not exclude it --
-                    # is_dir() still reports True and a naive push would walk
-                    # THROUGH the junction's target with no cycle guard and
-                    # no timeout on this walk. is_link_or_junction() checks
-                    # the reparse tag directly, so it catches what
-                    # follow_symlinks cannot.
+                    # is_dir() is True for a junction; this reads its reparse tag.
                     if is_link_or_junction(entry.path):
                         continue
                     stack.append(entry.path)
@@ -1071,12 +1139,17 @@ def _dir_size_bytes(path: str) -> int | None:
                 st = entry.stat(follow_symlinks=False)
             except OSError:
                 continue
+            size = st.st_size  # the cached size, as main counts it
+            if not st.st_ino and not st.st_nlink:  # Windows' cached stat zeroes all three
+                with contextlib.suppress(OSError):  # only the dedup is lost
+                    found = os.lstat(entry.path)
+                    st = found if found.st_ino else st  # no inode, no identity: count it
             if st.st_nlink > 1:
                 key = (st.st_dev, st.st_ino)
                 if key in seen:
                     continue
                 seen.add(key)
-            total += st.st_size
+            total += size
     return total
 
 
@@ -1214,6 +1287,27 @@ def _completed_cutover_undo_target(
     )
 
 
+async def _pr_statuses(heads: list[tuple[str | None, str | None]]) -> list[dict | None]:
+    """``_pr_status_cached`` for each ``(branch, head_oid)`` of *heads*, in order.
+
+    Every branch whose cached answer is missing or stale is asked in one
+    ``_fetch_pr_rows`` batch first, instead of one ``gh pr list`` each; a head the
+    batch did not answer is asked alone. One stale branch gains nothing from a
+    batch and keeps its own lookup. The answers are read right after the batch,
+    so the entries written together expire together and are batched again.
+    """
+    now = time.time()
+    stale = {
+        b
+        for b, head_oid in heads
+        if b
+        and b != repository.BASE_BRANCH
+        and ((ent := _PR_CACHE.get(b)) is None or not _pr_cache_fresh(ent, head_oid, now))
+    }
+    rows = await _fetch_pr_rows(list(stale)) if len(stale) > 1 else {}
+    return [(await _pr_status_cached(b, h, rows.get(b))) if b else None for b, h in heads]
+
+
 async def _build_fleet() -> dict:
     # Pointer state is answered by the gateway (the pointer file is masked from this
     # backend). A broker outage must not take the whole fleet view down with it: the
@@ -1256,14 +1350,18 @@ async def _build_fleet() -> dict:
     legacy_prefixes = tuple(
         f"{r.split('/')[-1].lower()}-wt-" for r in (repository._FALLBACK_REPOS or [])
     )
+    # Cached on a stat-only key: a poll with nothing changed runs no git here.
+    facts = [await git_facts._git_facts(wt.get("path", "")) for wt in worktrees]
+    # Every expired PR answer is asked in one batch, instead of one `gh pr list`
+    # per branch every `_PR_TTL`.
+    prs = await _pr_statuses(
+        [(wt.get("branch"), g.get("head_oid")) for wt, (g, _) in zip(worktrees, facts)]
+    )
     wts = []
-    for wt in worktrees:
+    for wt, (g, facts_key), pr in zip(worktrees, facts, prs):
         path = wt.get("path", "")
         branch = wt.get("branch")
         is_main = wt.get("is_main", False)
-        # Cached on a stat-only key: a poll with nothing changed runs no git here.
-        g, facts_key = await git_facts._git_facts(path)
-        pr = (await _pr_status_cached(branch, g.get("head_oid"))) if branch else None
         name = Path(path).name if not is_main else repository.BASE_BRANCH
 
         # Pod status (best-effort)
@@ -1318,13 +1416,18 @@ async def _build_fleet() -> dict:
         # "shipped" drives the UI's "safe to remove" affordance — require a
         # POSITIVELY clean worktree (dirty is False, not merely unknown), so
         # the confirm dialog never promises a removal the backend will refuse.
-        # `git cherry` is the costly read, so it runs last and only when the
-        # other three already hold.
+        # No `git cherry` count: a squash merge leaves every branch commit
+        # unmatched, so it read a merged PR as unmerged work. `_pr_status_cached`
+        # already drops a MERGED verdict this HEAD is not contained in, which is
+        # the prune verdict's rule too; it can only check a HEAD it could read.
+        # A PR merged into another branch is not shipped: its work is not on the
+        # default branch.
         shipped = (
             _is_pr_merged(pr)
+            and (pr or {}).get("_base") == repository.BASE_BRANCH
             and g["dirty"] is False
             and not is_main
-            and await git_facts._git_ahead_cached(path) == 0
+            and bool(g.get("head_oid"))
         )
 
         # Per-worktree context (issue/ticket links + purpose one-liner). Skipped
@@ -1462,7 +1565,7 @@ async def _build_fleet() -> dict:
     # Undo exists only for a COMPLETED cutover: while a pointer is staged the
     # existing Cancel staged cutover action is the truthful inverse. Bind the
     # payload to a currently discovered row so a pruned/foreign checkout never
-    # becomes a clickable target; _make_live re-checks the pointer history under
+    # becomes a clickable target; the cutover re-checks the pointer history under
     # its mutation lock before acting.
     undo_target = _completed_cutover_undo_target(
         worktrees,
@@ -1545,7 +1648,7 @@ async def _worktree_detail(name: str) -> dict:
         log = await repository._git(
             path,
             "log",
-            f"{remote}/{repository.BASE_BRANCH}..HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}..HEAD",
             "-12",
             "--format=%h\x1f%s\x1f%cr",
         )
@@ -1563,7 +1666,7 @@ async def _worktree_detail(name: str) -> dict:
             path,
             "diff",
             "--name-only",
-            f"{remote}/{repository.BASE_BRANCH}...HEAD",
+            f"refs/remotes/{remote}/{repository.BASE_BRANCH}...HEAD",
             timeout=15,
         )
         if diff_out:
@@ -1794,6 +1897,7 @@ __all__ = (
     "_extract_issue_refs",
     "_extract_ticket_ids",
     "_fetch_pr_head_oid",
+    "_fetch_pr_rows",
     "_fetch_pr_status",
     "_fleet_build",
     "_fleet_cached",

@@ -334,7 +334,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # result never reaches the main route's release. Nothing below
         # reads the settled row: the events out are coarse activity.
         self._release_settled_tool_call(update, frame_sid)
-        out: list[AcpEvent] = []
+        # A claude child's call that first reaches its own session as an update.
+        out: list[AcpEvent] = self._child_session_call_marks(update, frame_sid)
         for ev in child_events:
             if ev.kind == EVENT_TOOL_CALL and ev.tool_call_id:
                 # A child's tool call is this session's side effect for
@@ -505,6 +506,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         cache_scope=self._session_id,
         cache_overflow=self._tool_call_cache_overflow_for_wire(),
         harness_backend=getattr(self._runtime, "acp_backend", "") or "",
+        # Only a frame that names this session reports its own spawn call: a lone
+        # session also gets a co-tenant's sessionless frame (``_owns_mcp_frame``).
+        spawn_receipts=frame_sid == self._session_id,
     )
     if (
         session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK)

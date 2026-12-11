@@ -11,6 +11,8 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Mapping
 
+from kiro_crew.sqlite_uri import read_only_uri
+
 logger = logging.getLogger(__name__)
 
 SQLITE_HOME_ENV = "CODEX_SQLITE_HOME"
@@ -40,7 +42,7 @@ def _open_source(source: Path) -> tuple[sqlite3.Connection, Exception | None]:
     the snapshot code's decision (``snapshot._immutable_read_may_stand_in``): the
     refusal's own result code, and no ``-wal`` or ``-journal`` beside the file.
     """
-    uri = source.as_uri() + "?mode=ro"
+    uri = read_only_uri(source)
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as probe:
             probe.execute("PRAGMA schema_version").fetchone()

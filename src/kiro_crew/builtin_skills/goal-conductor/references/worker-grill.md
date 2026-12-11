@@ -6,7 +6,7 @@ It runs only while the `worker_grill` feature preview is on, which is when your 
 
 ## The conductor's part
 
-1. **Offer.** When a choice has two or more plausible paths and a wrong pick is costly, add "Let workers grill it first" to that reply's `[OPTIONS:]`. Costly means it crosses a security, data, approval or trust boundary, changes a contract others depend on, or follows a failed attempt or a reviewer's design block. Size alone is not a reason. Do not offer it for a small clear fix, CI or rebase work, wording, an emergency, a choice the owner already made, or when fewer than half the goal's work items are left.
+1. **Offer.** When a reply already asks the owner one of (a)-(e), the choice has two or more plausible paths and a wrong pick is costly, add "Let workers grill it first" to that reply's `[OPTIONS:]`. Costly means it crosses a security, data, approval or trust boundary, changes a contract others depend on, or follows a failed attempt or a reviewer's design block. Size alone is not a reason. Never offer it on an offer, a status or a report, nor for a small clear fix, CI or rebase work, wording, an emergency, a choice the owner already made, or when fewer than half the goal's work items are left.
 2. **Card.** When the owner picks it, reply with one `[GRILL: {...}]` line, on its own line and before any `[OPTIONS:]` line. At most one per reply.
 
    ```

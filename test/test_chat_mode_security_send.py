@@ -36,7 +36,10 @@ from chat_mode_security_helpers import (  # noqa: F401 -- fixtures are requested
     state_fixture,
 )
 
+from kiro_crew.acp.client_transport import bounded_commands
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK
+from kiro_crew.acp_backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_persistence, chat_runner, session_control
 from kiro_crew.dashboard.chat_delivery import (
@@ -279,6 +282,8 @@ _TURN_ONLY_BODY_KEYS = frozenset(
         "banner",
         # Read only on a person's send, for a conversation the send begins.
         "embed_app",
+        # Sends this turn's text as context; the slot keeps nothing.
+        "launch_origin",
     }
 )
 _SETTINGS_BODY_KEYS: dict[str, object] = {
@@ -324,10 +329,11 @@ def test_every_api_chat_body_key_is_classified() -> None:
     """
     from kiro_crew.dashboard import chat_handlers
 
-    tree = ast.parse(inspect.getsource(chat_handlers._owner_chat_send))
+    # The send race that reads ``base_revision`` lives in the send path's gates owner.
     functions = {
         node.name: node
-        for node in tree.body
+        for owner in (chat_handlers._owner_chat_send, chat_handlers._owner_send_gates)
+        for node in ast.parse(inspect.getsource(owner)).body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     # The body is read by ``_api_chat_send``; ``api_chat`` wraps it (Crew Mode steer).
@@ -397,6 +403,62 @@ async def test_app_text_that_is_not_a_harness_command_is_a_plain_send(state, mes
     _user_slot(state, agent="researcher")
 
     sent = await _app_send(state, {"slot": "s1", "message": message})
+
+    assert sent.status == 200, sent.data
+    sent.run_chat.assert_called_once()
+
+
+def _kas_session_advertising_a_prompt(state) -> None:
+    """The slot's live KAS session advertised the agent SOP prompt ``/agent-sop:canary``."""
+    row = {
+        "name": "agent-sopcanary",
+        "description": "Reply with one canary word",
+        "_meta": {"kiro": {"type": "prompt", "originalName": "agent-sop:canary"}},
+    }
+    provider = MagicMock()
+    provider.capabilities = capabilities_for(ACP_BACKEND_KAS)
+    provider.advertised_commands.return_value = bounded_commands("kas-session-1", [row])
+    state.sessions.get_provider = MagicMock(return_value=provider)
+    state.sessions.is_provider_alive = AsyncMock(return_value=True)
+
+
+@pytest.mark.asyncio
+async def test_app_on_user_slot_cannot_run_an_advertised_kas_prompt(state) -> None:
+    """A KAS prompt the slot forwards as a command is refused like claude's commands."""
+    slot = _user_slot(state, agent="researcher")
+    _kas_session_advertising_a_prompt(state)
+    audit = MagicMock()
+
+    with patch("kiro_crew.dashboard.chat_handlers.sel", return_value=audit):
+        sent = await _app_send(state, {"slot": "s1", "message": "/agent-sop:canary"})
+
+    assert sent.status == 403
+    assert sent.data["code"] == "app_session_settings_forbidden"
+    sent.run_chat.assert_not_called()
+    assert _user_rows(slot) == []
+    _assert_refused(audit, "command=/agent-sop:canary")
+
+
+@pytest.mark.asyncio
+async def test_app_prompt_command_on_a_cold_session_runs_as_an_app_turn(state) -> None:
+    """With no live session the send has no list to refuse by, so it is admitted, and
+    its turn is the app's: that turn keeps the words as text once the session is live
+    (``test_kas_advertised_prompt_command.py``, ``test_an_apps_turn_keeps_it_as_text``)."""
+    _user_slot(state, agent="researcher")
+
+    sent = await _app_send(state, {"slot": "s1", "message": "/agent-sop:canary"})
+
+    assert sent.status == 200, sent.data
+    sent.run_chat.assert_called_once()
+    assert sent.run_chat.call_args.kwargs.get("_turn_actor") == "app"
+
+
+@pytest.mark.asyncio
+async def test_app_text_after_an_advertised_kas_prompt_is_a_plain_send(state) -> None:
+    _user_slot(state, agent="researcher")
+    _kas_session_advertising_a_prompt(state)
+
+    sent = await _app_send(state, {"slot": "s1", "message": "/agent-sop:canary fix the build"})
 
     assert sent.status == 200, sent.data
     sent.run_chat.assert_called_once()
@@ -947,14 +1009,17 @@ def _scripted_turns(state, monkeypatch, *turns) -> None:
 
 
 async def _run_app_turn_and_successors(state, slot) -> list[tuple[str, str]]:
-    await chat_runner._run_chat(state, slot, "from the app", _turn_actor="app")
-    for _ in range(5):
-        successor = slot.task
-        if successor is None or successor.done():
-            break
-        await await_until(successor, what="the successor turn finishing")
-    assert slot.task is None or slot.task.done()
-    return [(m["role"], m["content"]) for m in slot.drain()]
+    # The app's stream reads the queue, so it holds it for the whole cycle, as
+    # the Crew API does; with no reader a turn's end empties the queue.
+    with slot.pending_consumer():
+        await chat_runner._run_chat(state, slot, "from the app", _turn_actor="app")
+        for _ in range(5):
+            successor = slot.task
+            if successor is None or successor.done():
+                break
+            await await_until(successor, what="the successor turn finishing")
+        assert slot.task is None or slot.task.done()
+        return [(m["role"], m["content"]) for m in slot.drain()]
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -22,6 +23,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 import kiro_crew.dashboard.handlers.memory as mem_mod
 from kiro_crew.embeddings import DOWNLOAD_ATTEMPTS_INTERACTIVE
+from kiro_crew.testing.module_table import patched_sys_modules
 
 _MOD = "kiro_crew.dashboard.handlers.memory"
 _EMB = "kiro_crew.embeddings"
@@ -79,6 +81,13 @@ def _pin_active_embedder():
         yield embedder
 
 
+@pytest.fixture(autouse=True)
+def _no_cached_named_stores():
+    """Keep setup off the process-wide named-store cache: it binds what it finds there."""
+    with patch("kiro_crew.context.cached_vector_store_entries", return_value=()):
+        yield
+
+
 def _common_patches(cfg_path, faiss_available=False, proc_rc=0, proc_stderr=b"",
                     model_present=True, ensure_ok=True):
     """Return a dict of context managers for the common mocks."""
@@ -99,7 +108,7 @@ def _common_patches(cfg_path, faiss_available=False, proc_rc=0, proc_stderr=b"",
         "embed_fn": patch(f"{_MOD}.make_sync_embed_fn", return_value=lambda t: [0.0]),
         # Inject a fake ``pip`` so ``_ensure_pip_available`` short-circuits and
         # these faiss-focused tests see exactly one subprocess (the faiss install).
-        "faiss": patch.dict("sys.modules", {"faiss": faiss_mod, "pip": MagicMock()}),
+        "faiss": patched_sys_modules({"faiss": faiss_mod, "pip": MagicMock()}),
         "store": patch(f"{_MOD}._get_vector_store", return_value=store),
         "wrap_argv": patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)),
     }
@@ -342,6 +351,91 @@ class TestLoadFaissIndexCalled:
         assert data["memory"]["migrated"] is True
 
 
+class TestNamedStoresBoundAtSetup:
+    """Setup binds the named stores that were opened while the model file was missing."""
+
+    @pytest.mark.asyncio
+    async def test_a_named_store_with_only_its_factory_is_bound(self, tmp_path: Path) -> None:
+        cfg_path = tmp_path / "kirocrew.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        patches, store, proc, mgr = _common_patches(cfg_path, faiss_available=True)
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        already_bound = lambda text: [0.2]  # noqa: E731
+        waiting = SimpleNamespace(embed_fn=None, embed_fn_factory=object())
+        bound = SimpleNamespace(embed_fn=already_bound, embed_fn_factory=object())
+        switched_off = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        cached = (("waiting", waiting), ("bound", bound), ("off", switched_off))
+
+        with (
+            patches["mgr"],
+            patches["model_present"],
+            patches["cfg_load"],
+            patches["cfg_path"],
+            patches["subprocess"],
+            patches["faiss"],
+            patches["store"],
+            patches["wrap_argv"],
+            patch(f"{_MOD}.make_sync_embed_fn", return_value=fake_embed_fn),
+            patch("kiro_crew.context.cached_vector_store_entries", return_value=cached),
+        ):
+            async with TestClient(TestServer(_make_app())) as c:
+                resp = await c.post("/api/memory/enable-embeddings")
+                assert resp.status == 200
+
+        assert store.embed_fn is fake_embed_fn
+        assert waiting.embed_fn is fake_embed_fn
+        # A store something else bound keeps its function; one with no factory stays off.
+        assert bound.embed_fn is already_bound
+        assert switched_off.embed_fn is None
+
+    @pytest.mark.asyncio
+    async def test_a_download_that_setup_started_binds_the_open_stores_when_it_lands(
+        self, tmp_path: Path
+    ) -> None:
+        """The page only polls after it starts a download, so the landing itself binds."""
+        cfg_path = tmp_path / "kirocrew.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        patches, store, proc, mgr = _common_patches(cfg_path, model_present=False)
+        landed = asyncio.Event()
+
+        async def ensure_model(attempts: int) -> bool:
+            await landed.wait()
+            return True
+
+        mgr.ensure_model = ensure_model
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        global_store = SimpleNamespace(embed_fn=None, embed_fn_factory=object())
+        waiting = SimpleNamespace(embed_fn=None, embed_fn_factory=object())
+        app = _make_app()
+        app["state"].context_builder.memory.vector_store = global_store
+
+        try:
+            with (
+                patches["mgr"],
+                patches["model_present"],
+                patches["cfg_load"],
+                patches["cfg_path"],
+                patch(f"{_MOD}.make_sync_embed_fn", return_value=fake_embed_fn),
+                patch(
+                    "kiro_crew.context.cached_vector_store_entries",
+                    return_value=(("waiting", waiting),),
+                ),
+            ):
+                async with TestClient(TestServer(app)) as c:
+                    resp = await c.post("/api/memory/enable-embeddings")
+                    assert resp.status == 200
+                    assert (await resp.json())["status"] == "downloading"
+                    assert global_store.embed_fn is None
+                    assert waiting.embed_fn is None
+                    landed.set()
+                    await asyncio.sleep(0)  # one loop turn finishes the download task
+                    await asyncio.sleep(0)  # the next runs its done-callbacks
+                    assert global_store.embed_fn is fake_embed_fn
+                    assert waiting.embed_fn is fake_embed_fn
+        finally:
+            landed.set()
+
+
 class TestPersistedEmbeddingDim:
     """``memory.embedding_dim`` must be the LIVE width, never a literal.
 
@@ -547,7 +641,7 @@ class TestEnsurePipBootstrap:
     @pytest.mark.asyncio
     async def test_noop_when_pip_importable(self) -> None:
         # pip present -> no subprocess spawned, returns ok with empty error.
-        with patch.dict("sys.modules", {"pip": MagicMock()}):
+        with patched_sys_modules({"pip": MagicMock()}):
             with patch("asyncio.create_subprocess_exec") as mock_exec:
                 ok, err = await mem_mod._ensure_pip_available()
         assert ok is True
@@ -558,7 +652,7 @@ class TestEnsurePipBootstrap:
     async def test_bootstraps_pip_when_missing(self) -> None:
         # pip absent -> ensurepip runs; success returns ok.
         proc = _mock_proc(rc=0)
-        with patch.dict("sys.modules", {"pip": None}), \
+        with patched_sys_modules({"pip": None}), \
              patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
              patch("asyncio.create_subprocess_exec", return_value=proc) as mock_exec:
             ok, err = await mem_mod._ensure_pip_available()
@@ -572,7 +666,7 @@ class TestEnsurePipBootstrap:
     async def test_returns_error_when_ensurepip_fails(self) -> None:
         # pip absent and ensurepip exits non-zero -> ok=False with a message.
         proc = _mock_proc(rc=1, stderr=b"ensurepip is not available")
-        with patch.dict("sys.modules", {"pip": None}), \
+        with patched_sys_modules({"pip": None}), \
              patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
              patch("asyncio.create_subprocess_exec", return_value=proc):
             ok, err = await mem_mod._ensure_pip_available()
@@ -597,7 +691,7 @@ class TestEnsurePipBootstrap:
              patch(f"{_MOD}.KiroCrewConfig.load", return_value=MagicMock()), \
              patch(f"{_MOD}.config_path", return_value=cfg_path), \
              patch("asyncio.create_subprocess_exec", return_value=proc), \
-             patch.dict("sys.modules", {"faiss": None, "pip": None}), \
+             patched_sys_modules({"faiss": None, "pip": None}), \
              patch(f"{_MOD}._get_vector_store", return_value=store), \
              patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)):
             async with TestClient(TestServer(_make_app())) as c:
@@ -698,7 +792,7 @@ class TestPipStderrRedaction:
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         proc = _mock_proc(rc=1, stderr=self._auth_failure_stderr())
-        with patch.dict("sys.modules", {"pip": None}), \
+        with patched_sys_modules({"pip": None}), \
              patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
              patch("asyncio.create_subprocess_exec", return_value=proc), \
              caplog.at_level(logging.WARNING, logger=_MOD):
@@ -719,7 +813,7 @@ class TestPipStderrRedaction:
         # response) must not raise UnicodeDecodeError on the failure path:
         # decode(errors="replace") keeps the warning best-effort.
         proc = _mock_proc(rc=1, stderr=b"\xff\xfe broken " + self._auth_failure_stderr())
-        with patch.dict("sys.modules", {"pip": None}), \
+        with patched_sys_modules({"pip": None}), \
              patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
              patch("asyncio.create_subprocess_exec", return_value=proc), \
              caplog.at_level(logging.WARNING, logger=_MOD):
@@ -746,7 +840,7 @@ class TestPipStderrRedaction:
             prefix + "https://ci-bot:" + self._SECRET + "@pypi.corp.example/simple/\n"
         ).encode()
         proc = _mock_proc(rc=1, stderr=stderr)
-        with patch.dict("sys.modules", {"pip": None}), \
+        with patched_sys_modules({"pip": None}), \
              patch(f"{_MOD}.wrap_argv", side_effect=lambda argv, **kw: (argv, None)), \
              patch("asyncio.create_subprocess_exec", return_value=proc), \
              caplog.at_level(logging.WARNING, logger=_MOD):

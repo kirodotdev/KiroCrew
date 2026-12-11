@@ -7,10 +7,13 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import BinaryIO
 
+from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.pdf_extract import PDF_MAX_PAGES, extract_pdf_segments, pdfplumber_available
 from kiro_crew.pinned_fs import open_fenced_for_read
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.workbook_rows import read_workbook_rows
 from kiro_crew.zip_vet import WORKBOOK_MAX_EXPANDED_BYTES, WORKBOOK_MAX_MEMBERS
@@ -54,6 +57,20 @@ def _decode_text_bytes(raw: bytes) -> str:
     return text.replace('\r\n', '\n').replace('\r', '\n')
 
 
+def open_shared(path: str | os.PathLike[str]) -> BinaryIO:
+    """*path* opened for reading in a way that shares it with the program holding it.
+
+    Windows CRT opens grant no delete sharing, so a Word or Excel document that
+    is open in its application refuses them; ``open_file_for_shared_read`` does not.
+    """
+    fd = platform_compat.open_file_for_shared_read(path)
+    try:
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _read_error(exc: Exception) -> tuple[str, dict]:
     """The reader result for a file that could not be read.
 
@@ -73,6 +90,25 @@ _PDF_MAX_CHARS = 4_000_000
 #: Wall-clock ceiling for one PDF's extraction. Generous next to the child's own
 #: 60 CPU-second limit, since a document can also wait on I/O.
 _PDF_WALL_SECS = 120.0
+#: What the source's file list shows for a PDF the extractor child gave up on,
+#: keyed by ``PdfExtraction.failure``. The person reading it chose the file, so
+#: each says what went wrong and what to do, never the child's own reason word.
+_PDF_FAILURE_MESSAGES = {
+    'parse': (
+        'This PDF looks damaged or is not a real PDF. '
+        'Replace it with a working copy of the document.'
+    ),
+    'memory': (
+        'This PDF needs more memory to read than the reader allows. '
+        'Split it into smaller files.'
+    ),
+    'cpu': 'This PDF took too long to read. Split it into smaller files.',
+    'timeout': 'This PDF took too long to read. Split it into smaller files.',
+}
+_PDF_FAILURE_FALLBACK = (
+    'The PDF reader stopped before it finished this file. '
+    'Scan the source again; if it keeps failing, replace the file.'
+)
 
 
 #: AsciiDoc ``include::target[attrs]`` directive, matched the way Asciidoctor's
@@ -93,7 +129,7 @@ _ADOC_MAX_CHARS = 4_000_000
 
 
 class _AdocIncludes:
-    """Expand local ``include::`` directives into one AsciiDoc document's text.
+    r"""Expand local ``include::`` directives into one AsciiDoc document's text.
 
     A target is read only when its ``realpath`` lies inside the top-level
     document's own directory (Asciidoctor's safe-mode jail) AND is a member of
@@ -112,7 +148,13 @@ class _AdocIncludes:
     the same jail, dot-name and membership rules, so a
     directory swapped for a symlink around the open cannot redirect the read;
     a hardlinked file is refused because its path says nothing about what it
-    aliases. A directive that fails any check -- or names a URL, an absolute
+    aliases. Every path the fence compares -- the root, each candidate and each
+    recorded target -- first loses Windows' extended-length prefix, lexically:
+    a root spelled ``\\?\D:\...`` keeps the prefix through ``realpath`` while
+    the kernel's path of the opened file never carries it, and unfolded, every
+    include under such a root was refused at the second judgement with no log
+    line. The path OPENED is never folded, so a long path stays reachable. A
+    directive that fails any check -- or names a URL, an absolute
     path, or an unresolved ``{attribute}`` -- stays in the text as written,
     which is what Asciidoctor itself leaves for an include it cannot resolve.
     Attributes such as ``tag=`` or ``lines=`` are not applied: the whole file
@@ -124,7 +166,7 @@ class _AdocIncludes:
 
     def __init__(self, root: str, include_paths: frozenset[str],
                  included: set[str] | None = None):
-        self.root = root
+        self.root = strip_extended_length_prefix(root)
         self.members = include_paths
         self.included = included
         self.opened: list[str] = []
@@ -166,7 +208,9 @@ class _AdocIncludes:
         self.chars += len(body)
         if self.included is not None:
             # The kernel path the fence accepted, too: that is the file read.
-            self.included.update(os.path.normcase(p) for p in self.opened)
+            # Folded like the members, so the scan's record matches its set.
+            self.included.update(
+                os.path.normcase(strip_extended_length_prefix(p)) for p in self.opened)
         return self.expand(body, real, stack + (real,))
 
     def _allowed(self, real: str) -> bool:
@@ -176,8 +220,11 @@ class _AdocIncludes:
         dot-named directories but still selects a dot-named file such as
         ``.env``, which an include must not pull into another document. Purely
         lexical: no name is resolved, so the verdict is about this exact string
-        and nothing a filesystem change can re-point.
+        and nothing a filesystem change can re-point. The extended-length
+        prefix is folded off first, as it was off the root and the members, so
+        the one spelling that differs is not read as an escape.
         """
+        real = strip_extended_length_prefix(real)
         try:
             if os.path.commonpath([self.root, real]) != self.root:
                 return False
@@ -191,7 +238,8 @@ class _AdocIncludes:
     def _refuse_opened(self, kernel_path: str) -> bool:
         """Fence for the kernel's own path of an opened include.
 
-        That path is already canonical, so it is judged as given, lexically,
+        That path is already canonical, so it is judged as given, lexically
+        (only the extended-length prefix is folded, as off every operand),
         rather than resolved again: a second resolution would answer for
         whatever the name points at by then, not for the descriptor held.
         """
@@ -401,7 +449,7 @@ class FileReader:
             # One open, one read: decoding the buffer (rather than reopening
             # the path per encoding attempt) means the file that was
             # sensitive-path-checked is the file that gets indexed.
-            with open(path, 'rb') as f:
+            with open_shared(path) as f:
                 raw = f.read()
             return _decode_text_bytes(raw), {'format': fmt}
         except Exception as e:
@@ -447,7 +495,7 @@ class FileReader:
         if not pdfplumber_available():
             return _missing_dep('PDF', 'pdfplumber')
         try:
-            with open(path, 'rb') as fh:
+            with open_shared(path) as fh:
                 outcome = extract_pdf_segments(
                     fh,
                     max_chars=_PDF_MAX_CHARS,
@@ -457,7 +505,8 @@ class FileReader:
         except OSError as e:
             return _read_error(e)
         if outcome.failure is not None:
-            return _read_error(RuntimeError(f'PDF extraction failed: {outcome.failure}'))
+            message = _PDF_FAILURE_MESSAGES.get(outcome.failure, _PDF_FAILURE_FALLBACK)
+            return _read_error(RuntimeError(message))
         meta: dict = {'format': 'pdf', 'page_count': outcome.pages}
         if outcome.truncated:
             meta['truncated'] = True
@@ -481,7 +530,7 @@ class FileReader:
             return _missing_dep('PPTX', 'defusedxml')
         from kiro_crew.doc_parser import extract_slides
         try:
-            with open(path, 'rb') as fh:
+            with open_shared(path) as fh:
                 slides = extract_slides(
                     path, max_chars=_PPTX_MAX_CHARS, fileobj=fh, strict=True,
                     filename='deck.pptx',
@@ -525,7 +574,7 @@ class FileReader:
         except ImportError:
             return _missing_dep('XLSX', 'openpyxl')
         try:
-            with open(path, 'rb') as fh:
+            with open_shared(path) as fh:
                 walk = read_workbook_rows(
                     fh, deadline=time.monotonic() + _XLSX_WALL_SECS, max_chars=_XLSX_MAX_CHARS,
                     separator=' | ', stride=_XLSX_DEADLINE_STRIDE, labels_count=True,
@@ -552,7 +601,8 @@ class FileReader:
         except ImportError:
             return _missing_dep('DOCX', 'python-docx')
         try:
-            doc = Document(path)
+            with open_shared(path) as fh:
+                doc = Document(fh)
             lines = []
             # Walk physical paragraphs in body order, including nested tables
             # and content-control (w:sdt / w:customXml) wrappers, whose subtree
@@ -604,7 +654,7 @@ class FileReader:
         except ImportError:
             return _missing_dep('MSG', 'olefile')
         try:
-            with open(path, 'rb') as fh:
+            with open_shared(path) as fh:
                 size = os.fstat(fh.fileno()).st_size
                 header = fh.read(512)
                 if not header.startswith(_OLE_MAGIC):
@@ -624,7 +674,7 @@ class FileReader:
         try:
             # Same single-open buffer decode as _read_text: HTML saved by
             # Windows tooling can arrive as BOM'd UTF-16 too.
-            with open(path, 'rb') as f:
+            with open_shared(path) as f:
                 html = _decode_text_bytes(f.read())
         except Exception as e:
             return _read_error(e)

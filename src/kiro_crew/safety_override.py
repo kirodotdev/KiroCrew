@@ -27,7 +27,7 @@ from __future__ import annotations
 import importlib as _importlib
 import logging
 import sys as _sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
 from kiro_crew import approval_mode_policy as _approval_mode_policy
@@ -66,6 +66,25 @@ def describe_dropped_grant(dropped: DroppedGrant) -> str:
         f"had {fmt_grant_duration(dropped.remaining_secs)} left when Kiro Crew restarted. "
         "Grants live in memory only, so a restart ends them. Re-enable it if you still want it."
     )
+
+
+def dropped_grant_note_copy(dropped: DroppedGrant) -> dict[str, Any] | None:
+    """The note's dashboard copy, naming the same words as :func:`describe_dropped_grant`.
+
+    None for a record that names no source: its note keeps the stored English.
+    """
+    if not dropped.source:
+        return None
+    secs = dropped.remaining_secs
+    if secs % 3600 == 0:
+        return {
+            "id": "auto_approve_dropped_hours",
+            "params": {"source": dropped.source, "hours": secs // 3600},
+        }
+    return {
+        "id": "auto_approve_dropped_minutes",
+        "params": {"source": dropped.source, "minutes": secs // 60},
+    }
 
 
 def _on_ceiling_installed(ctx: object) -> None:

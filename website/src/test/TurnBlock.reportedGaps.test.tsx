@@ -27,7 +27,7 @@ function pills(first: 'pending' | 'running') {
   const store = createTestStore({ chat: { activeSlot: 'A', slotRunning: true, messages: first === 'pending' ? [...msgs, perm] : msgs,
     toolLog: ids.map((id, i) => log(id, i === 0 ? undefined : 'out')) } as unknown as ChatState })
   const items: TurnItem[] = msgs.map((msg, i) => ({ kind: 'single', msg, idx: i }))
-  renderWithProviders(<TurnBlock turn={turnOf(items)} renderItem={it => it.kind === 'single' ? <div data-testid={String(it.msg.meta?.tool_call_id)}><ToolCallLine message={it.msg} running /></div> : null} />, { store })
+  renderWithProviders(<TurnBlock turn={turnOf(items)} renderItem={it => it.kind === 'single' ? <div data-testid={String(it.msg.meta?.tool_call_id)}><ToolCallLine message={it.msg} /></div> : null} />, { store })
 }
 
 let disconnects = 0
@@ -55,7 +55,7 @@ describe('gap 2: MCP App iframe', () => {
     const store = createTestStore({ chat: { activeSlot: 'A', slotRunning: true, messages: msgs,
       toolLog: ids.map(id => log(id, 'out')), mcpApps: { 'A\u001Ftc_app': { session_key: 'A', tool_call_id: 'tc_app' } } } as unknown as ChatState })
     const items: TurnItem[] = msgs.map((msg, i) => ({ kind: 'single', msg, idx: i }))
-    renderWithProviders(<TurnBlock turn={turnOf(items)} renderItem={it => it.kind === 'single' ? <div data-testid={String(it.msg.meta?.tool_call_id)}><ToolCallLine message={it.msg} running appInPanel onOpenApp={() => {}} /></div> : null} />, { store })
+    renderWithProviders(<TurnBlock turn={turnOf(items)} renderItem={it => it.kind === 'single' ? <div data-testid={String(it.msg.meta?.tool_call_id)}><ToolCallLine message={it.msg} appInPanel onOpenApp={() => {}} /></div> : null} />, { store })
     expect(folded(screen.getByTestId('tc_app'))).toBe(false)
   })
 })

@@ -15,6 +15,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+import types
 from unittest.mock import AsyncMock
 
 import pytest
@@ -33,6 +34,7 @@ from kiro_crew.acp.harness import pi as pi_mod
 from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
@@ -96,9 +98,11 @@ def test_every_capability_is_an_explicit_decision(membership: frozenset, expecte
     assert (ACP_BACKEND_DEEPSEEK in membership) is expected
 
 
-def test_the_resume_set_is_the_only_member_and_says_why() -> None:
-    """Sole membership is the claim: no other harness Crew carries lacks the verb."""
-    assert ACP_BACKENDS_RESUME_WITHOUT_LOAD == frozenset({ACP_BACKEND_DEEPSEEK})
+def test_the_resume_set_names_each_member() -> None:
+    """Membership is the claim: this harness lacks ``session/load``, and codex serves
+    it but, of its two restore requests, holds only a ``session/resume`` reply for its MCP
+    startup."""
+    assert ACP_BACKENDS_RESUME_WITHOUT_LOAD == frozenset({ACP_BACKEND_DEEPSEEK, ACP_BACKEND_CODEX})
 
 
 def test_the_effort_option_id_is_this_harness_own_spelling() -> None:
@@ -253,6 +257,17 @@ class _FakeProbeProcess:
         self.kill()
 
 
+class _module_with:  # noqa: N801 -- read as a call at the patch site
+    """*module* with *overrides* in front, so one importer's name can be faked alone."""
+
+    def __init__(self, module: types.ModuleType, **overrides: object) -> None:
+        self._module = module
+        self.__dict__.update(overrides)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._module, name)
+
+
 def _deepseek_gate_verifier(tmp_path, monkeypatch, marker_writer, *, names: tuple[str, ...] = ()):
     """Return a verifier closure whose fake probe places the requested marker shape.
 
@@ -267,10 +282,15 @@ def _deepseek_gate_verifier(tmp_path, monkeypatch, marker_writer, *, names: tupl
     def fake_popen(argv, **kwargs):
         return _FakeProbeProcess(argv, marker_writer, marker_path, **kwargs)
 
-    monkeypatch.setattr(deepseek_mod.subprocess_mod, "Popen", fake_popen)
+    # Replace the module's own ``subprocess_mod`` and ``platform_compat`` names, never
+    # an attribute of the shared modules: anything else on the worker that spawns or
+    # kills a child inside the test (the subprocess pool's helper) must get the real one.
     # The fake has no pid for the tree kill to signal: record the tree kill on it instead.
+    monkeypatch.setattr(deepseek_mod, "subprocess_mod", _module_with(subprocess, Popen=fake_popen))
     monkeypatch.setattr(
-        deepseek_mod.platform_compat, "kill_popen_tree", _FakeProbeProcess.kill_tree
+        deepseek_mod,
+        "platform_compat",
+        _module_with(deepseek_mod.platform_compat, kill_popen_tree=_FakeProbeProcess.kill_tree),
     )
     # The probe waits for the marker up to the read-back budget; a fake that never
     # writes one must fail in test time rather than in a minute.
@@ -344,6 +364,23 @@ def test_a_probe_whose_plugin_never_writes_a_marker_is_refused_and_ended(
     probe = probe_process()
     assert probe.killed, "a harness that produced no marker in time must be ended"
     assert probe.tree_killed, "the harness must be ended with everything it started"
+
+
+def test_the_probe_fake_leaves_the_shared_spawn_and_kill_untouched(tmp_path, monkeypatch) -> None:
+    """Faking the probe swaps only the probe module's names; the worker's other children
+    (the subprocess pool's helper among them) still spawn and die for real."""
+    from kiro_crew import platform_compat
+
+    real_popen = subprocess.Popen
+    real_kill_tree = platform_compat.kill_popen_tree
+    verify, _marker_path, probe_process = _deepseek_gate_verifier(
+        tmp_path, monkeypatch, lambda path: None
+    )
+
+    verify()
+    assert probe_process().tree_killed
+    assert subprocess.Popen is real_popen
+    assert platform_compat.kill_popen_tree is real_kill_tree
 
 
 #: A ``dsh`` stand-in that starts a worker, publishes the gate's marker and then
@@ -913,6 +950,50 @@ def test_the_patch_pins_the_tool_presentation_to_native() -> None:
     body = open(client_module._write_deepseek_gate_patch(sealed), encoding="utf-8").read()
     assert "id: tools" in body
     assert "mode: native" in body
+    assert "tool-executor" not in body
+
+
+@pytest.mark.parametrize("version", ["0.2.2-rc.1", "0.2.2", "0.3.0"])
+def test_from_dsh_0_2_2_the_patch_pins_native_through_the_executor_rows(version) -> None:
+    """dsh-tools 0.2.2 refuses a ``mode`` row, which fails every plugin at boot.
+
+    So from that release the pin is the native executor mounted and the PTC one off.
+    """
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "mode:" not in body
+    assert (
+        "- id: tool-executor-native\n"
+        "  name: '@deepseek-ai/dsh-tool-executor-native'\n"
+        "  disabled: false\n"
+    ) in body
+    assert "- id: tool-executor-ptc\n  disabled: true\n" in body
+    assert "policy: ask" in body
+
+
+@pytest.mark.parametrize("version", ["", "0.2.0-rc.2", "0.2.1-rc.5"])
+def test_before_dsh_0_2_2_the_patch_keeps_the_tools_mode_row(version) -> None:
+    from kiro_crew.acp import client as client_module
+
+    sealed = client_module._seal_deepseek_gate_extension()
+    body = open(client_module._write_deepseek_gate_patch(sealed, version), encoding="utf-8").read()
+    assert "- id: tools\n  config:\n    mode: native\n" in body
+    assert "tool-executor" not in body
+
+
+def test_the_spawn_writes_the_patch_for_the_installed_dsh(monkeypatch, tmp_path) -> None:
+    rig = _DeepseekLaunchRig(monkeypatch, tmp_path)
+    monkeypatch.setattr(deepseek_mod, "_dsh_installed_version", lambda _bin: "0.2.2-rc.1")
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        deepseek_mod,
+        "_write_deepseek_gate_patch",
+        lambda ext, version="": seen.append((ext, version)) or rig.PATCH,
+    )
+    rig.run()
+    assert seen == [(rig.SEALED, "0.2.2-rc.1")]
 
 
 def test_the_patch_reasserts_the_approval_service_and_acp_bridge() -> None:
@@ -1004,7 +1085,9 @@ def _deepseek_readback_spawn(tmp_path, monkeypatch, *, readback):
         deepseek_mod, "_seal_deepseek_gate_extension", lambda: str(tmp_path / "sealed.mjs")
     )
     monkeypatch.setattr(
-        deepseek_mod, "_write_deepseek_gate_patch", lambda _ext: str(tmp_path / "patch.json")
+        deepseek_mod,
+        "_write_deepseek_gate_patch",
+        lambda _ext, _version="": str(tmp_path / "patch.json"),
     )
 
     # The probe's wrap answers; the real child's wrap is where this spawn stops.

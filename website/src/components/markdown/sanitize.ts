@@ -124,6 +124,37 @@ function isAllowedAttr(tag: string, key: string): boolean {
   return false
 }
 
+/** The product's own classes whose rule is `position: fixed` (a pointer
+ *  tooltip, a drag ghost, the Excalidraw scope its modal and tooltip layers
+ *  need). Pinned against the shipped stylesheets by markdownPositionClasses.test. */
+export const FIXED_PRODUCT_CLASSES = new Set(['mc-comment-tooltip', 'le-ghost', 'excalidraw', 'excalidraw-tooltip'])
+
+/** A class token that lifts content out of its message's own box: a fixed,
+ *  sticky or absolute position, a stacking order, or one of the product's
+ *  fixed classes. Variants (`md:`, `[&>*]:`) and important marks (`!fixed`,
+ *  `fixed!`) are judged on their base; a negative `-z-10` on `z-10`. */
+export function escapesFlow(token: string): boolean {
+  const t = token.toLowerCase()
+  if (/\[[_\s]*(position|z-index)[_\s]*:/.test(t)) return true
+  let depth = 0
+  let cut = 0
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === '[' || t[i] === '(') depth++
+    else if (t[i] === ']' || t[i] === ')') depth--
+    else if (t[i] === ':' && depth === 0) cut = i + 1
+  }
+  const base = t.slice(cut).replace(/^[!-]+/, '').replace(/!+$/, '')
+  return /^(fixed|sticky|absolute)$/.test(base) || /^z-/.test(base) || FIXED_PRODUCT_CLASSES.has(base)
+}
+
+/** `className` as hast stores it (an array) or as a string, minus the tokens
+ *  that escape the message box. Every other token is kept in order. */
+function keepInFlow(val: unknown): unknown {
+  if (Array.isArray(val)) return val.filter(t => typeof t !== 'string' || !escapesFlow(t))
+  if (typeof val === 'string') return val.split(/\s+/).filter(t => t && !escapesFlow(t)).join(' ')
+  return val
+}
+
 /** Elements that cannot have children per HTML spec (used by escapedNodeTree). */
 const VOID_ELEMENTS = new Set(['img', 'br', 'hr', 'input', 'source', 'wbr', 'col'])
 
@@ -228,6 +259,13 @@ export function rehypeSanitize() {
           for (const [key, val] of Object.entries(node.properties)) {
             if (!isAllowedAttr(tagLower, key)) {
               delete node.properties[key]
+              continue
+            }
+            // Untrusted HTML may style itself, but not out of its own box: a
+            // `fixed inset-0 z-[9999]` layer would cover the whole dashboard.
+            const lower = key.toLowerCase()
+            if (lower === 'classname' || lower === 'class') {
+              node.properties[key] = keepInFlow(val)
               continue
             }
             if (typeof val === 'string') {

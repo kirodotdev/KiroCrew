@@ -43,9 +43,10 @@ const AGENT_REGISTRY_FILE = path.resolve(
 // Valid tabs from SettingsPage.tsx (fork: KiroACP-only + de-Amazoned, so no
 // provider/secretary/sync/tasks tabs).
 const VALID_TABS = new Set([
-  'overview', 'imports', 'chat', 'voice', 'display', 'browser', 'skills', 'computer-use',
+  'general', 'usage', 'memory', 'chat', 'voice', 'display', 'browser', 'skills', 'computer-use',
   'instances', 'security', 'secrets', 'notifications', 'channels', 'developer', 'about',
   'privacy', 'shortcuts', 'connections', 'session-environments', 'agent', 'advanced', 'kiro-account',
+  'memory',
 ])
 
 describe('settingsRegistry.gen.ts — anti-stale guard', () => {
@@ -88,7 +89,11 @@ describe('Display and Notifications rail routing', () => {
   }
 
   it('a Display entry opens its rail item', () => {
-    expect(routeFor('display.language')).toBe('/settings/display/view')
+    expect(routeFor('display.custom-font')).toBe('/settings/display/appearance')
+  })
+
+  it('Language now lives on General, a tab with no rail', () => {
+    expect(routeFor('general.language')).toBe('/settings/general')
   })
 
   it('a Notifications entry opens its rail item', () => {
@@ -161,7 +166,9 @@ describe('settings-registry.generated.json — bundled agent registry', () => {
   it('exposes no field the frontend needs and the agent does not', () => {
     // A `labelKey` or `params` here invites a reader to rebuild the route itself
     // — the mistake the prebuilt `route` exists to remove.
-    const allowed = new Set(['id', 'label', 'tab', 'route', 'description', 'hint', 'configKey'])
+    // `guidable`: whether a guide link may open it, which the gateway pins
+    // against its own rule (`test_guide_link_routes.py`).
+    const allowed = new Set(['id', 'label', 'tab', 'route', 'description', 'hint', 'configKey', 'guidable'])
     for (const entry of agentEntries()) {
       expect(Object.keys(entry).filter(k => !allowed.has(k))).toEqual([])
     }

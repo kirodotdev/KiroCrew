@@ -6,6 +6,9 @@
 export interface StatusData {
   uptime: string
   start_time?: number
+  /** The gateway's epoch second as the WebSocket frame was built
+   *  (`utils/serverClock.ts`). Absent from `/api/status`. */
+  server_now?: number
   sessions: number
   messages: number
   /**
@@ -152,6 +155,19 @@ export interface StatusData {
   update_required?: boolean
   /** The floor that made the update mandatory (bare release, '' when none). */
   update_min_version?: string
+  /**
+   * The administrator's floor (`updates.min_version`) binds this install,
+   * whatever the feed floor says. Only an explicit `false` lets a required
+   * prompt be closed: absent (an older gateway) reads as binding.
+   */
+  update_required_by_policy?: boolean
+  /**
+   * A container only: the newer image the gateway confirmed can be pulled, and
+   * the command that pulls it ('' elsewhere). A container reports no update of
+   * its own, so these are what the mandatory prompt offers there.
+   */
+  update_image_version?: string
+  update_image_command?: string
   /**
    * "Update ready, restart to use it": a new version is installed beside the
    * running one (`staged`, `installed`), or the served bundle is gone
@@ -312,8 +328,13 @@ export interface UpdateCheckResult {
   image_release_notes_url?: string
   remediation?: { kind?: string; message?: string; command?: string } | null
   current_version?: string
-  auto_update?: boolean
-  /** Whether config.local.json sets `auto_update`, so the switch cannot change it. */
+  overnight_update?: boolean
+  /** When the next overnight update runs (ISO 8601 with offset), and in which zone. */
+  overnight_update_next_at?: string
+  overnight_update_tz?: string
+  /** Whether the overnight update can bring an update in on this install. */
+  overnight_update_applies?: boolean
+  /** Whether config.local.json sets `overnight_update`, so the switch cannot change it. */
   overlay_override?: boolean
   /** Whose entry that is: the person's own (`user`) or a policy an edition enforces (`policy`). */
   overlay_source?: 'user' | 'policy' | null
@@ -561,6 +582,21 @@ export interface InstanceVersions {
   instances: InstanceVersionRow[]
 }
 
+/** One connected crew's bots, as `GET /api/instances/bots` lists them for the
+ *  Bots page. The crew's roster up to the row cap, each string redacted and clamped. */
+export interface InstanceBotsRow {
+  id: string
+  bots: { name: string; display_name: string }[]
+  /** Why the roster could not be read (the carrier's code), or "" when it was. */
+  error: string
+  /** How many of the crew's bots lie past the row cap and are not in `bots`. */
+  omitted: number
+}
+
+export interface InstanceBots {
+  crews: InstanceBotsRow[]
+}
+
 /** The latest "Update remote" job for one crew (`GET /api/instances/{id}/update`). */
 export interface RemoteUpdateJob {
   /** `succeeded`: the crew came back on a different version. `unchanged`: both
@@ -582,8 +618,11 @@ export interface RemoteUpdateJob {
    *  that it is idle). All are retried with `force`. Else "". Absent
    *  from a gateway that predates it. */
   code?: '' | 'still_busy' | 'peer_cannot_wait' | 'idle_check_failed'
-  /** The crew's last in-flight counts while `waiting_for_idle`. */
-  waiting?: { turns: number; background: number }
+  /** The crew's last in-flight counts while `waiting_for_idle`, and the work
+   *  it named behind them (`{kind, name, since_secs, count}` entries, and how
+   *  many it left out). The names are absent from an older hub and empty when
+   *  the crew named none. */
+  waiting?: { turns: number; background: number; holders?: unknown[]; holders_more?: number }
   /** Whether the job restarts without waiting for in-flight work. */
   force?: boolean
   /** The crew's version before the update and after its restart; "" when it

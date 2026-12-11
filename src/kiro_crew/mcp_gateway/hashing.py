@@ -297,6 +297,20 @@ def install_resident(command: str) -> bool:
     return install_aliases().get(command) == _ALIAS_INTERPRETER
 
 
+def queue_session_digest(session_key: str) -> str:
+    """The name the spawn gate's ``waiting`` list gives a session; empty for no key.
+
+    The daemon tags each queued spawn with this digest of the session it
+    attested for the stub's connection, and the KAS readiness barrier computes it
+    of its own key to find its servers in the ``stats`` reply. The reply goes to
+    whoever asks the daemon for ``stats``, so it names sessions by a digest,
+    never by their keys.
+    """
+    if not session_key:
+        return ""
+    return hashlib.sha256(session_key.encode("utf-8")).hexdigest()[:16]
+
+
 def hash_command(command: str, args: list[str]) -> str:
     """SHA-256 over ``command\\0`` + each ``arg\\0``.
 

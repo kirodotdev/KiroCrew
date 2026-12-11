@@ -1,5 +1,9 @@
 """Plan-credit alerts: one notice when the credits used cross a percentage the user set.
 
+A second notice (``telemetry.day_spike_factor``, 0 = off, :func:`decide_spike`) tells once
+per local day when today's credits run that many times the recent daily average. They are
+the machine's credits, so the told day sits at the top of the record as ``spike_day``.
+
 ``telemetry.plan_alert_pcts`` lists the percentages of the plan's credits that matter
 (for example ``[50, 80, 100]``); the default is empty, which turns the feature off.
 After each usage refresh the reading published for the top-bar pill is compared with
@@ -19,7 +23,11 @@ and back does not tell the first account's crossings again.
 Only a current reading that names its account counts: an unavailable one, a stale one
 dimmed after a failed refresh, one without a plan size, or one that names no account
 neither notifies nor changes what was told. Evaluations claim a crossing one at a time
-(:data:`_record_lock`), so two refreshes that finish together tell it once.
+(:data:`_record_lock`), so two refreshes that finish together tell it once. A record
+that is there but cannot be read, or cannot be written, skips that refresh's check
+and is left as it is, with one warning logged: nothing told is forgotten, the next
+refresh tries again, and a record that stays unreadable sends no alert until it is
+fixed.
 """
 
 from __future__ import annotations
@@ -30,12 +38,15 @@ import json
 import logging
 import math
 import threading
+import time
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard.handlers.usage import daily_credits
 from kiro_crew.notifications.bus import NotificationPayload
 
 logger = logging.getLogger("kiro_crew.dashboard.plan_credit_alerts")
@@ -47,6 +58,13 @@ MAX_ACCOUNTS = 16
 #: Notification channel and group: the existing agent channel, one group for all crossings.
 CHANNEL = "system.agent"
 GROUP_KEY = "plan-credit-alert"
+TITLE = "Plan credits"
+SPIKE_TITLE = "Credits above your usual"
+#: The days before today the spike average looks at, and the fewest of them that must have used credits.
+SPIKE_BASELINE_DAYS = 7
+SPIKE_MIN_BASELINE_DAYS = 3
+#: Today's credits must reach this much, so a quiet week's small numbers never read as a spike.
+SPIKE_MIN_CREDITS = 5.0
 #: Held across each evaluation's read, decision and write of the record. Evaluations run
 #: on worker threads (``asyncio.to_thread``), so a thread lock is what makes claiming a
 #: crossing one step: a second evaluation reads the record only after the first stored it.
@@ -58,10 +76,16 @@ def _state_path() -> Path:
 
 
 def _read_record(path: Path) -> dict[str, Any]:
-    """What was told, or an empty record for a missing or unreadable file."""
+    """What was told, or an empty record for a missing file or one that is not JSON.
+
+    The read goes through :func:`read_bytes_with_retry`, which waits out a Windows
+    sharing violation when called off the event loop, the way the write does. Any other
+    read failure (the file is there but cannot be opened) raises, so the caller does not
+    rewrite the record from an empty read and drop what the other accounts were told.
+    """
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        record = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except (FileNotFoundError, ValueError):
         return {}
     return record if isinstance(record, dict) else {}
 
@@ -125,25 +149,113 @@ def decide(
     top = max(crossed)
     shown = f"{percent:.0f}" if percent >= 10 else f"{percent:.1f}"
     text = (
-        f"You have used {shown}% of your plan credits ({used:g} of {plan:g}), "
+        f"You have used {shown}% of your plan credits ({used:,.10g} of {plan:,.10g}), "
         f"which is past your {top:g}% alert."
     )
     return text, kept
 
 
-def _evaluate(usage: dict[str, Any], account: str) -> str | None:
-    """Blocking part: read the setting, then read, decide and store the record as one step.
+def _shown(value: float) -> str:
+    """*value* to the digits a notice needs: whole from 10 up, one decimal below."""
+    return f"{value:.0f}" if value >= 10 else f"{value:.1f}"
+
+
+def decide_spike(
+    days: dict[str, float], today: str, factor: float, told_day: str
+) -> tuple[str | None, str]:
+    """The spike notice to send, if any, and the day to keep as told. Pure: no I/O.
+
+    *days* is :func:`daily_credits`. The baseline is the mean of the days among the
+    :data:`SPIKE_BASELINE_DAYS` before *today* that used credits, at least
+    :data:`SPIKE_MIN_BASELINE_DAYS` of them; today tells once at *factor* times it and at
+    least :data:`SPIKE_MIN_CREDITS`."""
+    try:
+        first = date.fromisoformat(today)
+    except ValueError:
+        return None, told_day
+    prior = (
+        _number(days.get((first - timedelta(n)).isoformat()))
+        for n in range(1, SPIKE_BASELINE_DAYS + 1)
+    )
+    used = [v for v in prior if v]
+    now = _number(days.get(today)) or 0.0
+    if not factor > 0 or told_day == today or len(used) < SPIKE_MIN_BASELINE_DAYS:
+        return None, told_day
+    average = sum(used) / len(used)
+    if now < max(factor * average, SPIKE_MIN_CREDITS):
+        return None, told_day
+    text = (
+        f"Today you have used {_shown(now)} credits, {now / average:.1f} times "
+        f"your recent daily average of {_shown(average)}."
+    )
+    return text, today
+
+
+def _today() -> str:
+    """The local calendar day, keyed as :func:`daily_credits` keys its days."""
+    return time.strftime("%Y-%m-%d")
+
+
+def _evaluate_spike(factor: float) -> str | None:
+    """Blocking part: read the daily credits, then claim today under :data:`_record_lock`."""
+    try:
+        # Whole 24-hour days back from now: two over the baseline keep its first local day
+        # whole when a clock change made a day 25 hours long.
+        days = daily_credits(SPIKE_BASELINE_DAYS + 2)
+    except Exception:  # noqa: BLE001 - the spike check is best effort
+        logger.warning("Plan credit alert: cannot read the daily credits", exc_info=True)
+        return None
+    today = _today()
+    if decide_spike(days, today, factor, "")[0] is None:
+        return None  # nothing to tell today, so the record need not be read
+    path = _state_path()
+    with _record_lock:
+        try:
+            record = _read_record(path)
+        except OSError:
+            logger.warning("Plan credit alert: cannot read what was told", exc_info=True)
+            return None
+        text, day = decide_spike(days, today, factor, _text(record.get("spike_day")))
+        if text is None:
+            return None
+        try:
+            atomic_write(path, json.dumps({**record, "spike_day": day}), restrict_to_owner=True)
+        except OSError:
+            logger.warning("Plan credit alert: cannot store what was told", exc_info=True)
+            return None
+    return text
+
+
+def _evaluate(usage: dict[str, Any], account: str) -> list[tuple[str, str]]:
+    """Read the settings once, run each check that is on: ``(title, text)`` per notice."""
+    telemetry = KiroCrewConfig.load().telemetry
+    notices = []
+    if telemetry.plan_alert_pcts:
+        text = _evaluate_pcts(usage, account, telemetry.plan_alert_pcts)
+        notices += [(TITLE, text)] if text else []
+    # The loader floors the factor at 0, so any value above it is a real factor.
+    if telemetry.day_spike_factor > 0:
+        text = _evaluate_spike(telemetry.day_spike_factor)
+        notices += [(SPIKE_TITLE, text)] if text else []
+    return notices
+
+
+def _evaluate_pcts(usage: dict[str, Any], account: str, pcts: list[float]) -> str | None:
+    """Read, decide and store the percentage record as one step.
 
     The file holds one entry per account (``{"accounts": {digest: entry}}``), and only
     this reading's account entry is decided and rewritten, so a switch to another
     account and back finds the first account's crossings still told.
     """
-    pcts = KiroCrewConfig.load().telemetry.plan_alert_pcts
-    if not pcts:
-        return None
     path = _state_path()
     with _record_lock:
-        stored = _read_record(path).get("accounts")
+        try:
+            record = _read_record(path)
+            stored = record.get("accounts")
+        except OSError:
+            # Unable to see what was told: skip this check rather than forget it all.
+            logger.warning("Plan credit alert: cannot read what was told", exc_info=True)
+            return None
         accounts = dict(stored) if isinstance(stored, dict) else {}
         entry = accounts.get(account)
         entry = entry if isinstance(entry, dict) else {}
@@ -155,7 +267,9 @@ def _evaluate(usage: dict[str, Any], account: str) -> str | None:
             while len(accounts) > MAX_ACCOUNTS:
                 accounts.pop(next(iter(accounts)))
             try:
-                atomic_write(path, json.dumps({"accounts": accounts}), restrict_to_owner=True)
+                atomic_write(
+                    path, json.dumps({**record, "accounts": accounts}), restrict_to_owner=True
+                )
             except OSError:
                 # Unable to remember: skip this notice rather than repeat it every refresh.
                 logger.warning("Plan credit alert: cannot store what was told", exc_info=True)
@@ -164,16 +278,16 @@ def _evaluate(usage: dict[str, Any], account: str) -> str | None:
 
 
 async def enabled() -> bool:
-    """True when ``telemetry.plan_alert_pcts`` lists a percentage. Never raises.
+    """True when ``telemetry.plan_alert_pcts`` lists a percentage or ``day_spike_factor`` is set.
 
-    The setting is read off the loop, and one that cannot be read is off.
+    Never raises. The settings are read off the loop, and ones that cannot be read are off.
     """
     try:
-        pcts = await asyncio.to_thread(lambda: KiroCrewConfig.load().telemetry.plan_alert_pcts)
+        telemetry = await asyncio.to_thread(lambda: KiroCrewConfig.load().telemetry)
     except Exception:  # noqa: BLE001 - an unreadable setting reads as off
         logger.debug("Plan credit alert: the setting could not be read", exc_info=True)
         return False
-    return bool(pcts)
+    return bool(telemetry.plan_alert_pcts) or telemetry.day_spike_factor > 0
 
 
 async def notify_if_crossed(
@@ -187,15 +301,17 @@ async def notify_if_crossed(
     """
     try:
         account = account_key(usage, vault_fp=vault_fp, user_id=user_id)
-        text = await asyncio.to_thread(_evaluate, usage, account)
+        notices = await asyncio.to_thread(_evaluate, usage, account)
         bus = getattr(state, "notification_bus", None)
-        if text and bus is not None:
+        for title, text in notices:
+            if bus is None:
+                break
             bus.push(
                 NotificationPayload(
                     source="system",
                     channel=CHANNEL,
                     kind="agent",
-                    title="Plan credits",
+                    title=title,
                     body=text,
                     group_key=GROUP_KEY,
                 )

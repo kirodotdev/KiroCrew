@@ -4,10 +4,15 @@
 read and patched as ``windows_ffi.<name>``. Two parts of its surface are not derived from the
 owners and are pinned here: the hand-written ``__all__``, which keeps ``from windows_ffi import *``
 exporting exactly what it exported before the split rather than every name the owners bind,
-and the logger name the whole family logs under, which operators filter on.
+and the logger name the whole family logs under, which operators filter on. It
+also checks that no module outside the family imports an owner directly, since a patch
+through the facade would miss that module's bindings.
 """
 
 from __future__ import annotations
+
+import owner_import_scan
+import source_corpus
 
 from kiro_crew.computer_use import windows_ffi
 
@@ -84,3 +89,22 @@ def test_every_name_in_all_resolves_on_the_facade() -> None:
 
 def test_the_family_logs_under_the_facade_name() -> None:
     assert windows_ffi.logger.name == "kiro_crew.computer_use.windows_ffi"
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(windows_ffi._OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py"
+        for name in (windows_ffi.__name__, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "computer_use/windows_ffi_uia.py" in importers
+    assert importers - family == set()

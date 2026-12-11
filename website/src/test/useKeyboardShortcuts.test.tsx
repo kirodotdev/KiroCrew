@@ -2,7 +2,7 @@ import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { closeCrewWindow, currentCrewWindow, markCrewWindowShown, openCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 import * as chatSlice from '../store/chatSlice'
-import { fireEvent, screen, act, render } from '@testing-library/react'
+import { fireEvent, screen, act, render, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { Provider } from 'react-redux'
 import { DEFAULT_SHORTCUTS, formatShortcut, SHORTCUTS_ENABLED_KEY, SHORTCUTS_ENABLED_EVENT, useKeyboardShortcuts, sessionCycleStep, wrapIndex, isAgentMonitorChord, RESERVED_PANEL_CODES, orderSlotsBySidebar, useDigitModifierHeld, jumpLetters, jumpLabelFor, jumpIndexForCode } from '../hooks/useKeyboardShortcuts'
@@ -18,8 +18,19 @@ import dashboardReducer from '../store/dashboardSlice'
 import ShortcutsModal from '../components/ShortcutsModal'
 import type { RootState } from '../store'
 import { stubAppConfirm } from './appConfirmStub'
+import { api } from '../api/client'
 
 beforeEach(() => localStorage.clear())
+
+// Tests here set navigator.platform as an OWN property, and some never undo it,
+// so a later test inherited Mac glyphs by order. Each test ends on the
+// platform the file started with: the exact prior descriptor, or none.
+const startPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+afterEach(() => {
+  if (startPlatform) Object.defineProperty(navigator, 'platform', startPlatform)
+  else Reflect.deleteProperty(navigator, 'platform')
+  consumeComposerRelease() // a macOS jump arms this one-shot; never hand it to the next test
+})
 
 describe('formatShortcut', () => {
   const setPlatform = (val: string) => Object.defineProperty(navigator, 'platform', { value: val, configurable: true })
@@ -51,8 +62,6 @@ describe('formatShortcut', () => {
   })
 
   it('shows Tab as ⇥ on macOS and as Tab elsewhere', () => {
-    const prev = navigator.platform
-    onTestFinished(() => setPlatform(prev))
     setPlatform('MacIntel')
     expect(formatShortcut({ id: 't', key: 'Tab', shift: true, group: 'actions' })).toBe('\u21e7\u21e5')
     setPlatform('Win32')
@@ -60,8 +69,6 @@ describe('formatShortcut', () => {
   })
 
   it('shows a bare Escape as Esc on every platform', () => {
-    const prev = navigator.platform
-    onTestFinished(() => setPlatform(prev))
     setPlatform('MacIntel')
     expect(formatShortcut({ id: 't', key: 'Escape', group: 'actions' })).toBe('Esc')
     setPlatform('Win32')
@@ -132,7 +139,7 @@ describe('useKeyboardShortcuts — toggle behavior', () => {
     setup()
     fireEvent.keyDown(document, { code: 'KeyN', altKey: true, shiftKey: true })
     const repeats = Array.from({ length: 5 }, () => new KeyboardEvent('keydown', { code: 'KeyN', altKey: true, shiftKey: true, repeat: true, bubbles: true, cancelable: true }))
-    for (const ev of repeats) document.dispatchEvent(ev)
+    for (const ev of repeats) dispatchInAct(document, ev)
     expect(onNewChat).toHaveBeenCalledTimes(1)
     expect(repeats.every(ev => ev.defaultPrevented)).toBe(true)
   })
@@ -155,7 +162,7 @@ describe('useKeyboardShortcuts — toggle behavior', () => {
       { store },
     )
     const event = new KeyboardEvent('keydown', { code: 'KeyW', altKey: true, shiftKey: true, cancelable: true, bubbles: true })
-    const prevented = !document.dispatchEvent(event)
+    const prevented = !dispatchInAct(document, event)
     expect(prevented).toBe(true)
   })
 
@@ -172,7 +179,7 @@ describe('useKeyboardShortcuts — toggle behavior', () => {
         () => useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat }),
         { store },
       )
-      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', altKey: true, shiftKey: true, cancelable: true, bubbles: true }))
+      dispatchInAct(document, new KeyboardEvent('keydown', { code: 'KeyW', altKey: true, shiftKey: true, cancelable: true, bubbles: true }))
       expect(currentCrewWindow()).toBeNull()
       expect(spy).not.toHaveBeenCalled()
     } finally {
@@ -194,7 +201,7 @@ describe('useKeyboardShortcuts — toggle behavior', () => {
         () => useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat }),
         { store },
       )
-      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', altKey: true, shiftKey: true, cancelable: true, bubbles: true }))
+      dispatchInAct(document, new KeyboardEvent('keydown', { code: 'KeyW', altKey: true, shiftKey: true, cancelable: true, bubbles: true }))
       expect(hostClose).toHaveBeenCalledTimes(1)
     } finally {
       unmark()
@@ -212,7 +219,7 @@ describe('useKeyboardShortcuts — toggle behavior', () => {
       { store },
     )
     const event = new KeyboardEvent('keydown', { code: 'KeyW', altKey: true, shiftKey: true, cancelable: true, bubbles: true })
-    const prevented = !document.dispatchEvent(event)
+    const prevented = !dispatchInAct(document, event)
     expect(prevented).toBe(false)
   })
 
@@ -242,7 +249,7 @@ describe('useKeyboardShortcuts — toggle behavior', () => {
     )
     // Alt+3 should be handled (preventDefault called) on non-Mac
     const event = new KeyboardEvent('keydown', { code: 'Digit3', altKey: true, cancelable: true, bubbles: true })
-    const prevented = !document.dispatchEvent(event)
+    const prevented = !dispatchInAct(document, event)
     expect(prevented).toBe(true)
   })
 
@@ -260,7 +267,7 @@ describe('useKeyboardShortcuts — toggle behavior', () => {
       return store
     }
     const press = (mods: KeyboardEventInit) =>
-      !document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Backquote', cancelable: true, bubbles: true, ...mods }))
+      !dispatchInAct(document, new KeyboardEvent('keydown', { code: 'Backquote', cancelable: true, bubbles: true, ...mods }))
     let prevPlatform = ''
     beforeEach(() => { prevPlatform = navigator.platform })
     afterEach(() => { Object.defineProperty(navigator, 'platform', { value: prevPlatform, configurable: true }) })
@@ -380,7 +387,7 @@ describe('ShortcutsModal', () => {
   it('Alt+C opens the Chats panel from the page but not from a text field', () => {
     renderHookWithProviders(() => useKeyboardShortcuts({ onToggleShortcutsModal: vi.fn(), onNewChat: vi.fn() }))
     const altC = (target: EventTarget) =>
-      !target.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyC', altKey: true, cancelable: true, bubbles: true }))
+      !dispatchInAct(target, new KeyboardEvent('keydown', { code: 'KeyC', altKey: true, cancelable: true, bubbles: true }))
     const textarea = document.createElement('textarea')
     document.body.appendChild(textarea)
     expect(altC(textarea)).toBe(false)
@@ -617,7 +624,7 @@ describe('useKeyboardShortcuts — route-history chord', () => {
     setupAt(['/chat'])
     window.history.replaceState({ idx: 0 }, '', '/chat')
     const event = new KeyboardEvent('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', ctrlKey: true, cancelable: true, bubbles: true })
-    document.dispatchEvent(event)
+    dispatchInAct(document, event)
     expect(event.defaultPrevented).toBe(true)
     expect(screen.getByTestId('hist-loc').textContent).toBe('/chat')
   })
@@ -628,7 +635,7 @@ describe('useKeyboardShortcuts — route-history chord', () => {
     const ta = document.createElement('textarea')
     document.body.appendChild(ta)
     const event = new KeyboardEvent('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', ctrlKey: true, cancelable: true, bubbles: true })
-    ta.dispatchEvent(event)
+    dispatchInAct(ta, event)
     expect(event.defaultPrevented).toBe(false)
     expect(screen.getByTestId('hist-loc').textContent).toBe('/settings')
     ta.remove()
@@ -643,7 +650,7 @@ describe('useKeyboardShortcuts — route-history chord', () => {
     term.appendChild(inner)
     document.body.appendChild(term)
     const event = new KeyboardEvent('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', ctrlKey: true, cancelable: true, bubbles: true })
-    inner.dispatchEvent(event)
+    dispatchInAct(inner, event)
     expect(event.defaultPrevented).toBe(false)
     expect(screen.getByTestId('hist-loc').textContent).toBe('/settings')
     term.remove()
@@ -663,7 +670,7 @@ describe('useKeyboardShortcuts — route-history chord', () => {
       setupAt(['/chat', '/settings'])
       window.history.replaceState({ idx: 1 }, '', '/settings')
       const event = new KeyboardEvent('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', ctrlKey: true, cancelable: true, bubbles: true })
-      document.dispatchEvent(event)
+      dispatchInAct(document, event)
       expect(event.defaultPrevented).toBe(true)
       expect(screen.getByTestId('hist-loc').textContent).toBe('/settings')
     } finally {
@@ -715,7 +722,7 @@ describe('⌘/Ctrl+[ and ⌘/Ctrl+] session cycling', () => {
 
   const press = (code: string, target: EventTarget = document) => {
     const event = new KeyboardEvent('keydown', { code, ctrlKey: true, cancelable: true, bubbles: true })
-    return !target.dispatchEvent(event) // true when preventDefault was called
+    return !dispatchInAct(target, event) // true when preventDefault was called
   }
 
   it('] advances to the next session', () => {
@@ -822,7 +829,7 @@ describe('⌘/Ctrl+[ and ⌘/Ctrl+] session cycling', () => {
     const store = threeSlots('slot-1')
     mount(store)
     const altRight = (target: EventTarget) =>
-      !target.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', altKey: true, cancelable: true, bubbles: true }))
+      !dispatchInAct(target, new KeyboardEvent('keydown', { code: 'ArrowRight', altKey: true, cancelable: true, bubbles: true }))
     const textarea = document.createElement('textarea')
     document.body.appendChild(textarea)
     expect(altRight(textarea)).toBe(false) // left to the field's word-jump
@@ -887,7 +894,7 @@ describe('panel-toggle shortcuts', () => {
   it('claims the keystroke so the browser default does not run', () => {
     const h = cbs(); setup(h)
     const event = new KeyboardEvent('keydown', { code: 'KeyB', ctrlKey: true, cancelable: true, bubbles: true })
-    expect(!document.dispatchEvent(event)).toBe(true)
+    expect(!dispatchInAct(document, event)).toBe(true)
   })
 
   it('fires from inside a text field (toggle while composing)', () => {
@@ -926,7 +933,7 @@ describe('panel-toggle shortcuts', () => {
   it('claims no chord out of the box, since the terminal ships unbound', () => {
     const h = cbs(); setup(h)
     const event = new KeyboardEvent('keydown', { code: 'KeyJ', key: 'j', ctrlKey: true, cancelable: true, bubbles: true })
-    expect(document.dispatchEvent(event)).toBe(true)
+    expect(dispatchInAct(document, event)).toBe(true)
     expect(event.defaultPrevented).toBe(false)
     expect(h.onToggleTerminal).not.toHaveBeenCalled()
   })
@@ -955,7 +962,7 @@ describe('panel-toggle shortcuts', () => {
     // one (Ctrl+J is ^J), so a target that stops propagation stands in for it —
     // only the capture-phase skip-shell listener can survive this.
     term.addEventListener('keydown', e => e.stopPropagation())
-    inner.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyJ', key: 'j', ctrlKey: true, cancelable: true, bubbles: true }))
+    dispatchInAct(inner, new KeyboardEvent('keydown', { code: 'KeyJ', key: 'j', ctrlKey: true, cancelable: true, bubbles: true }))
     expect(h.onToggleTerminal).toHaveBeenCalledTimes(1)
     term.remove()
   })
@@ -967,7 +974,7 @@ describe('panel-toggle shortcuts', () => {
     term.className = 'xterm'
     document.body.appendChild(term)
     const event = new KeyboardEvent('keydown', { code: 'KeyJ', key: 'j', ctrlKey: true, cancelable: true, bubbles: true })
-    expect(!term.dispatchEvent(event)).toBe(true)
+    expect(!dispatchInAct(term, event)).toBe(true)
     term.remove()
   })
 
@@ -980,7 +987,7 @@ describe('panel-toggle shortcuts', () => {
     bindTerminalToModJ()
     const h = cbs(); setup({ ...h, onToggleTerminal: undefined as unknown as () => void })
     const event = new KeyboardEvent('keydown', { code: 'KeyJ', key: 'j', ctrlKey: true, cancelable: true, bubbles: true })
-    expect(document.dispatchEvent(event)).toBe(true)
+    expect(dispatchInAct(document, event)).toBe(true)
     expect(event.defaultPrevented).toBe(false)
   })
 
@@ -995,7 +1002,7 @@ describe('panel-toggle shortcuts', () => {
     const seen: string[] = []
     term.addEventListener('keydown', e => seen.push((e as KeyboardEvent).code))
     const event = new KeyboardEvent('keydown', { code: 'KeyJ', key: 'j', ctrlKey: true, cancelable: true, bubbles: true })
-    expect(term.dispatchEvent(event)).toBe(true)
+    expect(dispatchInAct(term, event)).toBe(true)
     expect(seen).toEqual(['KeyJ'])
     term.remove()
   })
@@ -1061,7 +1068,7 @@ describe('Alt+Shift+A agent cycling', () => {
 
   it('does not fire when shortcuts are globally disabled', () => {
     localStorage.setItem(SHORTCUTS_ENABLED_KEY, '0')
-    window.dispatchEvent(new Event(SHORTCUTS_ENABLED_EVENT))
+    dispatchInAct(window, new Event(SHORTCUTS_ENABLED_EVENT))
     const onCycleAgent = vi.fn()
     const store = createTestStore()
     renderHookWithProviders(
@@ -1262,7 +1269,7 @@ describe('Ctrl+G opens the agent monitor', () => {
   it('claims the keystroke so the browser does not run find-next', () => {
     setup()
     const event = new KeyboardEvent('keydown', { code: 'KeyG', ctrlKey: true, cancelable: true, bubbles: true })
-    expect(!document.dispatchEvent(event)).toBe(true)
+    expect(!dispatchInAct(document, event)).toBe(true)
   })
 
   /* Fires inside the composer on purpose: the hint is read while a crew runs and
@@ -1598,12 +1605,12 @@ describe('letter jumps reach sessions 10+', () => {
     // opens the browser menu, and swallowing it would kill a chord the
     // browser owns while jumping nowhere.
     const event = new KeyboardEvent('keydown', { code: 'KeyE', altKey: true, cancelable: true, bubbles: true })
-    const claimed = !document.dispatchEvent(event)
+    const claimed = !dispatchInAct(document, event)
     expect(claimed).toBe(false)
     expect(store.getState().chat.activeSlot).toBeNull()
     // A mapped digit in the same store IS still claimed (pre-existing behavior).
     const digitEvent = new KeyboardEvent('keydown', { code: 'Digit2', altKey: true, cancelable: true, bubbles: true })
-    const digitClaimed = !document.dispatchEvent(digitEvent)
+    const digitClaimed = !dispatchInAct(document, digitEvent)
     expect(digitClaimed).toBe(true)
     expect(store.getState().chat.activeSlot).toBe('slot-2')
   })
@@ -1676,9 +1683,9 @@ describe('useKeyboardShortcuts — stop speaking (Escape)', () => {
     expect(spy).toHaveBeenCalledTimes(1)
   })
 
-  it('marks the Escape it spent on speech, and only that one (#22315)', () => {
-    // The composer's Escape-to-stop gate reads this mark so the press that
-    // silences read-back never also stops the running turn.
+  it('marks the Escape it spent on speech, and only that one', () => {
+    // The composer's Escape gate and the page-wide Escape layers read this
+    // mark so the press that silences read-back does nothing else.
     const seen: Event[] = []
     const record = (e: Event) => { seen.push(e) }
     document.addEventListener('keydown', record)
@@ -1762,7 +1769,7 @@ describe('useKeyboardShortcuts — registry chords (conventional defaults + alia
 
   function press(init: KeyboardEventInit & { code: string }, target: EventTarget = document): boolean {
     const event = new KeyboardEvent('keydown', { cancelable: true, bubbles: true, ...init })
-    return !target.dispatchEvent(event) // true when preventDefault() was called
+    return !dispatchInAct(target, event) // true when preventDefault() was called
   }
 
   beforeEach(() => {
@@ -1900,6 +1907,30 @@ describe('useKeyboardShortcuts — registry chords (conventional defaults + alia
     expect(confirmSpy).not.toHaveBeenCalled()
   })
 
+  it('Alt+Shift+W on a conductor asks with the server\'s worker count, and a decline closes nothing (#31629)', async () => {
+    const read = vi.spyOn(api, 'chatSlotClosePreview').mockResolvedValue({ workers: 3 })
+    onTestFinished(() => { read.mockRestore() })
+    const ask = stubAppConfirm(false)
+    const spy = vi.spyOn(chatSlice, 'deleteSlot')
+    onTestFinished(() => { spy.mockRestore() })
+    const store = createTestStore({
+      dashboard: {
+        slots: [
+          { key: 'cond', title: 'Conductor', messages: 1, running: false, crew_mode_root: true },
+          { key: 'w1', title: 'W1', messages: 1, running: false, crew_root: 'cond' },
+        ],
+      } as unknown as RootState['dashboard'],
+      chat: { activeSlot: 'cond', slotHistory: [] } as unknown as RootState['chat'],
+    })
+    renderHookWithProviders(() => useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat }), { store })
+    press({ code: 'KeyW', altKey: true, shiftKey: true })
+    await waitFor(() => expect(ask).toHaveBeenCalledTimes(1))
+    expect(read).toHaveBeenCalledWith('cond')
+    expect(ask.mock.calls[0][0].title).toBe('Close this session and its 3 workers?')
+    await act(async () => { await ask.mock.results[0].value })
+    expect(spy).not.toHaveBeenCalled()
+  })
+
   it('Ctrl+W yields to an embedded terminal (Ctrl+W is kill-word in a shell)', () => {
     setup({ activeSlot: 'slot-1' })
     const host = document.createElement('div')
@@ -1960,3 +1991,10 @@ describe('useKeyboardShortcuts — registry chords (conventional defaults + alia
     expect(help.browserReserved).toBeUndefined()
   })
 })
+
+// A handled chord navigates or writes the store: dispatch inside act() so that lands in the test.
+function dispatchInAct(target: EventTarget, event: Event): boolean {
+  let notCancelled = true
+  act(() => { notCancelled = target.dispatchEvent(event) })
+  return notCancelled
+}

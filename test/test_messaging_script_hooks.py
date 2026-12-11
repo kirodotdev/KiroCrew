@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 from types import SimpleNamespace
 
 import pytest
@@ -362,7 +363,8 @@ def test_a_hook_store_error_does_not_break_the_turn(monkeypatch):
     assert provider.messages == ["[built prompt] hello"]
 
 
-def test_a_failed_hook_with_an_empty_stderr_logs_one_warning(caplog):
+def test_a_failed_hook_is_not_warned_again_by_the_turn(caplog):
+    """``fire`` logs a failed hook's one WARNING; the turn that reads the result adds none."""
     from kiro_crew.hooks import ScriptHookResult
 
     failed = ScriptHookResult(
@@ -370,9 +372,11 @@ def test_a_failed_hook_with_an_empty_stderr_logs_one_warning(caplog):
     )
     with caplog.at_level("WARNING", logger=script_hooks.logger.name):
         assert script_hooks._hook_context([failed]) == []
-    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [
-        "Hook h (UserPromptSubmit) failed: exited with code 3"
-    ]
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == script_hooks.logger.name and r.levelname == "WARNING"
+    ] == []
 
 
 def test_a_replay_of_the_same_message_does_not_rerun_prompt_submit(store):
@@ -437,13 +441,14 @@ def test_a_timed_out_hook_with_a_detached_child_does_not_hang_the_turn(tmp_path,
 
     monkeypatch.setattr(asyncio, "wait_for", _recording_wait_for)
     pidfile = tmp_path / "detached.pid"
+    detached = f"echo $$ > {shlex.quote(str(pidfile))}; exec sleep 60"
     store = ScriptHookStore(load=False)
     store._path = tmp_path / "hooks.json"
     hook = ScriptHook(
         id="h1",
         name="stuck",
         event=HOOK_EVENT_USER_PROMPT_SUBMIT,
-        command=f"setsid sh -c 'echo $$ > {pidfile}; exec sleep 60' & sleep 60",
+        command=f"setsid sh -c {shlex.quote(detached)} & sleep 60",
         timeout=1,
     )
     store._hooks[hook.id] = hook

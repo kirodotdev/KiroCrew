@@ -1,7 +1,7 @@
 """What an import refuses or rewrites before it installs an archive, and how it says so.
 
 The member and size caps, the staging directory locked down before extraction, the
-``crons.json`` sanitizer (dropped, paused and malformed jobs, UTF-8 decoding, one
+``crons.json`` sanitizer (dropped, paused, unrunnable and malformed jobs, UTF-8 decoding, one
 resolution of the staged store) and the staged notification settings replaced rather than
 written through. A refused cron merge is reported as refused to the summary, the SEL audit
 and the dashboard handler, with a machine-readable code.
@@ -25,7 +25,12 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew import platform_compat, portability, snapshot
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.portability import apply_import_zip
+
+# The command crons here are about the import's guards, not native Windows' refusal
+# of every command cron, so they run the same on every shard.
+pytestmark = pytest.mark.usefixtures("command_crons_run_here")
 
 
 def _make_min_import_zip(path, extra_files=1):
@@ -172,6 +177,87 @@ def test_import_installs_a_memory_store_named_like_a_rebuildable_folder(tmp_path
     assert (target / "memory_stores" / "venv" / "notes.md").is_file()
 
 
+#: The folder an export's archive opens with (`portability_stream`).
+_EXPORT_TOP = "kirocrew-export-20261123T120000Z"
+#: How an AppleDouble file starts: the RFC 1740 magic and version 2, then padding.
+_APPLE_DOUBLE = b"\x00\x05\x16\x07\x00\x02\x00\x00" + b"\x00" * 16
+
+
+def _backup_zip(path, *, finder_copy):
+    """A small backup; with *finder_copy*, laid out the way macOS Finder zips the folder.
+
+    Finder's Compress (the engine of ``ditto -c -k --sequesterRsrc --keepParent``)
+    stores each file's extended attributes as ``__MACOSX/<top>/._<file>``, beside the
+    folder entries ``__MACOSX/`` and ``__MACOSX/<top>/``.
+    """
+    files = {
+        "MANIFEST.json": json.dumps({"version": 2}),
+        "crons.json": json.dumps({"jobs": [_cron_job("j1", "daily-check")]}),
+    }
+    with zipfile.ZipFile(str(path), "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{_EXPORT_TOP}/", b"")
+        for name, body in files.items():
+            zf.writestr(f"{_EXPORT_TOP}/{name}", body)
+        if finder_copy:
+            zf.writestr("__MACOSX/", b"")
+            zf.writestr(f"__MACOSX/{_EXPORT_TOP}/", b"")
+            for name in files:
+                zf.writestr(f"__MACOSX/{_EXPORT_TOP}/._{name}", _APPLE_DOUBLE)
+    return path
+
+
+@pytest.mark.parametrize("finder_copy", [False, True], ids=["plain-zip", "finder-rezip"])
+def test_import_skips_the_folder_finder_adds_when_it_zips_a_backup(tmp_path, finder_copy):
+    # What the validator accepts must import: Finder's __MACOSX/ folder is not a
+    # second top directory, and none of it lands in the data home.
+    import kiro_crew.portability as port
+
+    z = _backup_zip(tmp_path / "Archive.zip", finder_copy=finder_copy)
+    ok, error, manifest = port.validate_import_zip(z)
+    assert (ok, error, manifest.get("version")) == (True, "", 2)
+    target = tmp_path / "target_mc"
+    target.mkdir()
+    with patch.object(port, "config_dir", return_value=target):
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
+            try:
+                outcome = port.apply_import_zip(z, mode="merge")
+            except ValueError as exc:
+                outcome = f"ValueError: {exc}"
+    assert isinstance(outcome, dict), outcome
+    crons = json.loads((target / _CRONS_FILE).read_text(encoding="utf-8"))
+    assert [job["name"] for job in crons["jobs"]] == ["daily-check"]
+    leftovers = [p for p in target.rglob("*") if "__MACOSX" in p.parts or p.name.startswith("._")]
+    assert leftovers == []
+
+
+def test_a_manifest_under_the_finder_folder_does_not_vouch_for_an_archive(tmp_path):
+    # The import skips __MACOSX/, so a manifest there cannot make the archive valid.
+    import kiro_crew.portability as port
+
+    z = tmp_path / "only.zip"
+    with zipfile.ZipFile(str(z), "w") as zf:
+        zf.writestr("__MACOSX/MANIFEST.json", json.dumps({"version": 2}))
+        zf.writestr("__MACOSX/crons.json", json.dumps({"jobs": []}))
+    assert port.validate_import_zip(z) == (False, "Rejected: No MANIFEST.json found in archive", {})
+
+
+def test_a_manifest_under_the_finder_folder_does_not_conflict_with_the_real_one(tmp_path):
+    # Nor does one there count as a second manifest, for the validator or for the
+    # session times the import reads from the manifest.
+    import kiro_crew.portability as port
+
+    times = {f"{_EXPORT_TOP}/sessions/chat.jsonl": 1.7e9}
+    z = tmp_path / "beside.zip"
+    with zipfile.ZipFile(str(z), "w") as zf:
+        zf.writestr(
+            f"{_EXPORT_TOP}/MANIFEST.json", json.dumps({"version": 2, "session_mtimes": times})
+        )
+        zf.writestr("__MACOSX/MANIFEST.json", json.dumps({"version": 1}))
+    assert port.validate_import_zip(z)[:2] == (True, "")
+    with zipfile.ZipFile(str(z)) as zf:
+        assert port._read_session_mtimes(zf) == times
+
+
 def _cron_job(jid, name, **extra):
     """One job in the shape `CronService` actually writes and reads.
 
@@ -207,7 +293,8 @@ def _import_names(zip_path, tmp_path, mode="merge"):
     with patch.object(port, "config_dir", return_value=target):
         with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
             summary = port.apply_import_zip(zip_path, mode=mode)
-    crons_file = target / "crons.json"
+    crons_file = target / _CRONS_FILE
+    crons_file.parent.mkdir(parents=True, exist_ok=True)
     names = []
     if crons_file.is_file():
         names = [j.get("name") for j in json.loads(crons_file.read_text())["jobs"]]
@@ -300,13 +387,14 @@ def test_a_malformed_crons_store_is_replaced_not_installed(tmp_path, payload):
     assert isinstance(summary, dict)
     assert summary.get("rejected_crons"), summary
     # What landed is loadable, and empty.
-    installed = json.loads((target / "crons.json").read_text())
+    installed = json.loads((target / _CRONS_FILE).read_text())
     assert installed == {"jobs": []}
 
     from kiro_crew.cron import CronService
 
     svc = CronService.__new__(CronService)
-    svc._path = target / "crons.json"
+    svc._path = target / _CRONS_FILE
+    svc._path_writable = True  # a fixed path: nothing re-resolves it
     svc._jobs = []
     svc._running = {}
     svc._last_mtime = 0.0
@@ -389,7 +477,7 @@ def test_an_imported_job_that_executes_is_restored_paused(tmp_path):
             with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
                 summary = port.apply_import_zip(z, mode="merge")
 
-    jobs = {j["name"]: j for j in json.loads((target / "crons.json").read_text())["jobs"]}
+    jobs = {j["name"]: j for j in json.loads((target / _CRONS_FILE).read_text())["jobs"]}
     assert set(jobs) == {"safe-cmd", "script-job", "message-only"}
     # Reported as paused, NOT rejected: nothing here was thrown away.
     assert "rejected_crons" not in summary
@@ -402,6 +490,47 @@ def test_an_imported_job_that_executes_is_restored_paused(tmp_path):
     assert jobs["message-only"].get("enabled", True) is True
     # One audit per paused job, none for the message-only one.
     assert len(events) == 2, events
+
+
+def test_a_command_cron_windows_cannot_run_is_reported_apart(tmp_path, monkeypatch):
+    """On native Windows an imported command cron stays paused but is not resumable.
+
+    Every fire of one is refused there (no POSIX shell), so it is reported as
+    unrunnable, with the refusal as its audit reason, instead of with the paused
+    jobs a user is told to switch on. The script cron is still an ordinary pause.
+    """
+    import kiro_crew.mcp_cron as mcp_cron
+    from kiro_crew.cron_script import _no_command_shell_message
+
+    # The real Windows refusal text; this module's fixture stubs the function itself.
+    with patch.object(platform_compat, "IS_WINDOWS", True):
+        refusal = _no_command_shell_message()
+    assert "No POSIX shell" in refusal
+    monkeypatch.setattr(mcp_cron, "_command_cron_platform_refusal", lambda: refusal)
+    events = []
+
+    class _FakeSel:
+        def log_tool_invocation(self, **kw):
+            events.append(kw)
+
+    monkeypatch.setattr(mcp_cron, "sel", lambda: _FakeSel())
+    z = _make_cron_import_zip(
+        tmp_path / "windows.zip",
+        [
+            _cron_job("c1", "cmd-job", command="echo hi"),
+            _cron_job("s1", "script-job", script="report.py"),
+            _cron_job("m1", "msg-job", message="summarize"),
+        ],
+    )
+    summary, names = _import_names(z, tmp_path)
+
+    assert sorted(names) == ["cmd-job", "msg-job", "script-job"]
+    assert summary.get("unrunnable_crons") == ["cmd-job"]
+    assert summary.get("paused_crons") == ["script-job"]
+    jobs = json.loads((tmp_path / "target_mc" / _CRONS_FILE).read_text())["jobs"]
+    cmd_job = next(j for j in jobs if j["name"] == "cmd-job")
+    assert cmd_job["user_paused"] is True and cmd_job["enabled"] is False
+    assert [e["error"] for e in events].count(refusal) == 1, events
 
 
 def test_a_malformed_job_cannot_reach_the_cron_loader(tmp_path):
@@ -435,7 +564,8 @@ def test_a_malformed_job_cannot_reach_the_cron_loader(tmp_path):
     from kiro_crew.cron import CronService
 
     svc = CronService.__new__(CronService)
-    svc._path = tmp_path / "target_mc" / "crons.json"
+    svc._path = tmp_path / "target_mc" / _CRONS_FILE
+    svc._path_writable = True  # a fixed path: nothing re-resolves it
     svc._jobs = []
     svc._running = {}
     svc._last_mtime = 0.0
@@ -464,7 +594,8 @@ def _import_into_target_with_live_crons(zip_path, tmp_path, live_store_text):
 
     target = tmp_path / "target_mc"
     target.mkdir()
-    (target / "crons.json").write_text(live_store_text)
+    (target / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (target / _CRONS_FILE).write_text(live_store_text)
     with patch.object(port, "config_dir", return_value=target):
         with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
             summary = port.apply_import_zip(zip_path, mode="merge")
@@ -495,7 +626,7 @@ def test_a_refused_cron_merge_is_not_reported_as_merged(tmp_path, live_store_tex
     assert "crons (skipped: unreadable or invalid cron store)" in summary["items"], summary
     assert summary.get("refused_merges") == ["crons"]
     # Nothing was imported: the live store is byte-identical to before.
-    assert (target / "crons.json").read_text() == live_store_text
+    assert (target / _CRONS_FILE).read_text() == live_store_text
 
 
 def test_an_archive_side_refusal_is_not_reported_as_merged(tmp_path):
@@ -512,7 +643,7 @@ def test_an_archive_side_refusal_is_not_reported_as_merged(tmp_path):
     assert "crons (merged)" not in summary["items"], summary
     assert "crons (skipped: unreadable or invalid cron store)" in summary["items"], summary
     assert summary.get("refused_merges") == ["crons"]
-    assert (target / "crons.json").read_text() == live
+    assert (target / _CRONS_FILE).read_text() == live
 
 
 def test_a_genuine_cron_merge_still_reports_merged(tmp_path):
@@ -524,7 +655,7 @@ def test_a_genuine_cron_merge_still_reports_merged(tmp_path):
 
     assert "crons (merged)" in summary["items"], summary
     assert "refused_merges" not in summary, summary
-    names = [j["name"] for j in json.loads((target / "crons.json").read_text())["jobs"]]
+    names = [j["name"] for j in json.loads((target / _CRONS_FILE).read_text())["jobs"]]
     assert sorted(names) == ["local-job", "restored-job"]
 
 
@@ -786,11 +917,12 @@ class TestTheCronSanitizerDecodesAsUtf8:
         # UnicodeDecodeError — a ValueError — and the sanitizer's recovery arm
         # wipes the store. Nothing about this store is actually unreadable.
         self._force_code_page(monkeypatch, "cp1252")
-        store = tmp_path / "crons.json"
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         original = self._store_bytes(self.NAME)
         store.write_bytes(original)
 
-        dropped, paused = portability._sanitize_imported_crons(store)
+        dropped, paused, _ = portability._sanitize_imported_crons(store)
 
         assert dropped == [], "a valid UTF-8 store was reported as unreadable"
         assert paused == []
@@ -804,7 +936,8 @@ class TestTheCronSanitizerDecodesAsUtf8:
         # is re-encoded with the code page, so the mojibake the bare read
         # produced is what lands on disk.
         self._force_code_page(monkeypatch, "cp1252")
-        store = tmp_path / "crons.json"
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         store.write_bytes(
             json.dumps(
                 {
@@ -823,7 +956,7 @@ class TestTheCronSanitizerDecodesAsUtf8:
             ).encode("utf-8")
         )
 
-        dropped, paused = portability._sanitize_imported_crons(store)
+        dropped, paused, _ = portability._sanitize_imported_crons(store)
 
         assert dropped == []
         assert paused == [self.NAME], "the paused job should be reported by its real name"
@@ -840,10 +973,11 @@ class TestTheCronSanitizerDecodesAsUtf8:
         # The recovery arm itself is correct and must survive the fix: bytes
         # that are not JSON at all are still not installable as a store.
         self._force_code_page(monkeypatch, "cp1252")
-        store = tmp_path / "crons.json"
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         store.write_bytes(b"{not json")
 
-        dropped, paused = portability._sanitize_imported_crons(store)
+        dropped, paused, _ = portability._sanitize_imported_crons(store)
 
         assert dropped == [portability._UNREADABLE_STORE]
         assert paused == []
@@ -870,7 +1004,8 @@ def test_oversized_imported_command_is_dropped_without_scanning_it(tmp_path):
     from kiro_crew.mcp_cron import _CRON_MAX_COMMAND_SCAN
     from kiro_crew.portability import _sanitize_imported_crons
 
-    crons = tmp_path / "crons.json"
+    crons = tmp_path / _CRONS_FILE
+    crons.parent.mkdir(parents=True, exist_ok=True)
     crons.write_text(
         json.dumps(
             {
@@ -903,7 +1038,7 @@ def test_oversized_imported_command_is_dropped_without_scanning_it(tmp_path):
         )
     )
 
-    dropped, paused = _sanitize_imported_crons(crons)
+    dropped, paused, _ = _sanitize_imported_crons(crons)
 
     assert "oversized" in dropped, f"an unscannable command must be dropped, got {dropped}"
     assert "ordinary" not in dropped, "a benign neighbour must survive the same pass"
@@ -966,13 +1101,14 @@ class TestTheCronSanitizerResolvesTheStoreOnce:
     ) -> None:
         staged = tmp_path / "staged"
         staged.mkdir()
-        store = staged / "crons.json"
+        store = staged / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         store.write_text(self._store_with_command(), encoding="utf-8")
         victim = tmp_path / "victim.txt"
         victim.write_bytes(self.VICTIM)
         self._swap_during_vet(monkeypatch, store, victim, how)
 
-        dropped, paused = portability._sanitize_imported_crons(store)
+        dropped, paused, _ = portability._sanitize_imported_crons(store)
 
         assert dropped == [] and paused == ["nightly"]
         assert victim.read_bytes() == self.VICTIM, f"the rewrite followed the {how}"
@@ -988,7 +1124,8 @@ class TestTheCronSanitizerResolvesTheStoreOnce:
         # would vet and pause its job and then rewrite the target in place.
         staged = tmp_path / "staged"
         staged.mkdir()
-        store = staged / "crons.json"
+        store = staged / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         victim = tmp_path / "victim.json"
         original = self._store_with_command().encode("utf-8")
         victim.write_bytes(original)
@@ -997,7 +1134,7 @@ class TestTheCronSanitizerResolvesTheStoreOnce:
         else:
             os.link(victim, store)
 
-        dropped, paused = portability._sanitize_imported_crons(store)
+        dropped, paused, _ = portability._sanitize_imported_crons(store)
 
         assert dropped == [portability._UNREADABLE_STORE] and paused == []
         assert victim.read_bytes() == original, f"the {how} target was modified"
@@ -1006,17 +1143,19 @@ class TestTheCronSanitizerResolvesTheStoreOnce:
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
     def test_a_fifo_at_the_name_does_not_hang_the_import(self, tmp_path: Path) -> None:
-        store = tmp_path / "crons.json"
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         os.mkfifo(store)
 
-        dropped, paused = portability._sanitize_imported_crons(store)
+        dropped, paused, _ = portability._sanitize_imported_crons(store)
 
         assert dropped == [portability._UNREADABLE_STORE] and paused == []
         assert json.loads(store.read_text(encoding="utf-8")) == {"jobs": []}
 
     def test_a_missing_store_is_left_alone(self, tmp_path: Path) -> None:
-        store = tmp_path / "crons.json"
-        assert portability._sanitize_imported_crons(store) == ([], [])
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
+        assert portability._sanitize_imported_crons(store) == ([], [], [])
         assert not store.exists()
 
 

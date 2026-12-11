@@ -117,9 +117,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from concurrent.futures import Executor, Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, TypeVar
+
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -174,11 +176,27 @@ _CHILD_SOURCE = _read_child_source(_CHILD_SCRIPT)
 # reclaimed.
 DEFAULT_REQUEST_CEILING_SECS = 20.0
 
+# How long a pool may go without a request before its reaper stops every child.  A
+# child is about 9 to 13 MiB resident, and most processes holding a pool (each
+# ``mcp-*`` server, an app backend) rarely ask it anything, so keeping children for the
+# whole process life costs memory for nothing.  The next request wakes the reaper,
+# which spawns them again as at start-up, off the calling thread, so that request
+# waits for one spawn (~11 ms) inside its own budget.
+_IDLE_STOP_SECS = 60.0
+
 # How long ``shutdown`` waits for the reaper thread to finish its current tick
 # before it kills the children.  One tick is a poll of every slot plus at most one
 # ``Popen`` per slot (~11 ms each, more on a loaded host), so this is a ceiling
 # against a wedged host rather than a wait anyone expects to spend.
 _SHUTDOWN_REAPER_JOIN_SECS = 5.0
+
+# How long a deadline kill or a charged stall still counts as stall evidence for
+# ``_holds_last_child``, whether or not the killed child has exited.  While fork keeps
+# failing, or killed children stay stuck at the respawn bound, nothing else ends the
+# hold, so without an end it would leave the last child idle and refuse every request
+# for as long as that lasts.  The same 30 s the resolver's base prefix cooldown
+# refuses a stalled prefix for.
+_HOLD_EVIDENCE_SECS = 30.0
 
 
 class SubprocessPoolUnavailable(RuntimeError):
@@ -187,6 +205,21 @@ class SubprocessPoolUnavailable(RuntimeError):
     Callers MUST treat this as a failure to establish the answer, never as an
     empty answer.  For a sensitive-path gate that means refusing the path.
     """
+
+    #: True only on :class:`SubprocessPoolLastChildHeld`: no child was touched.
+    held = False
+
+
+class SubprocessPoolLastChildHeld(SubprocessPoolUnavailable):
+    """The request was refused to keep the pool's last idle live child unspent.
+
+    Raised at once by :meth:`SubprocessPoolExecutor.call_op` when the pool could not
+    replace a child this request might lose (see ``_holds_last_child``).  No child
+    was touched, so it is a refusal, not a fault: a caller that counts faults must
+    not count this one.
+    """
+
+    held = True
 
 
 class SubprocessPoolTimeout(TimeoutError):
@@ -213,7 +246,12 @@ def proc_syscall(pid: int) -> bytes | None:
     """First token of ``/proc/<pid>/syscall``, or ``None`` where it cannot be read.
 
     A thread id works too: Linux exposes every task under ``/proc/<tid>``.
+    Off Linux the file never exists, so no open is attempted: the sample is taken
+    on the caller's thread, which can be the event loop, and a failing open there
+    is still a filesystem wait on a host with slow file scanning.
     """
+    if not sys.platform.startswith("linux"):
+        return None
     try:
         with open(f"/proc/{pid}/syscall", "rb") as fh:
             head = fh.read().split()
@@ -285,16 +323,20 @@ class _Unreaped:
     calling thread, the reaper collects.
     """
 
-    __slots__ = ("_lock", "_procs", "capacity")
+    __slots__ = ("_lock", "_procs", "capacity", "last_kill")
 
     def __init__(self, capacity: int) -> None:
         self.capacity = capacity
         self._procs: list[subprocess.Popen[bytes]] = []
         self._lock = threading.Lock()
+        # When a child was last added: only a deadline kill adds one, so this dates
+        # the latest missed deadline even after that child has exited.
+        self.last_kill = float("-inf")
 
     def add(self, proc: subprocess.Popen[bytes]) -> None:
         with self._lock:
             self._procs.append(proc)
+            self.last_kill = time.monotonic()
 
     def collect(self) -> None:
         """Forget every child that has exited by now."""
@@ -798,26 +840,44 @@ class SubprocessPoolExecutor(Executor):
         # queue.
         self._free: queue.Queue[_Child | object] = queue.Queue()
         self._qlock = threading.Lock()
+        # Slots taken by ``_lease`` and not yet handed back by ``call_op`` (guarded by
+        # ``_qlock``): each one is a child a wedged request could still lose.
+        self._leased = 0
+        # When ``note_filesystem_stall`` last ran (a caller charged a stall), cleared once
+        # the pool can replace its children with no killed child left unexited; the
+        # hold warning is logged once per episode (both guarded by ``_qlock``).
+        self._stall_noted_at = float("-inf")
+        # ``_unreaped.last_kill`` when the pool last could refill: a deadline kill after
+        # it is stall evidence even once that child has exited (``_qlock``).
+        self._kill_seen = float("-inf")
+        self._hold_warned = False
+        # When a request last entered or left (``_qlock``), and whether the reaper has
+        # stopped every child for want of one and spawns nothing until the next
+        # (``_stop_idle_children``).
+        self._last_used = time.monotonic()
+        self._dormant = False
         self._spawn_error: OSError | None = None
         self._failed_queued = False
         # Child work runs on the calling thread, except a request with a deadline where
         # ``select`` cannot watch a pipe: that request runs on ``_bounded_readers``
         # (below) while the caller waits on its future. This pool serves every
         # ``submit``/``map`` callable, which is what keeps the class substitutable for
-        # a ThreadPoolExecutor.
-        self._fallback = ThreadPoolExecutor(
+        # a ThreadPoolExecutor. Both pools only enqueue in ``submit``: the event loop
+        # submits to them, and a stdlib pool's ``submit`` waits while any other
+        # thread starts a stdlib pool worker.
+        self._fallback = EnqueueOnlyThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f"{thread_name_prefix}-inline"
         )
         # Where ``select`` cannot arm a deadline on the pipe (Windows) the read runs on
         # one of THESE threads, kept apart from ``_fallback`` so a reader left blocked
         # on a dead child's pipe cannot starve the callables ``submit`` carries.
-        self._bounded_readers = ThreadPoolExecutor(
+        self._bounded_readers = EnqueueOnlyThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f"{thread_name_prefix}-read"
         )
         self._shutdown = threading.Event()
-        # Set whenever a slot needs the reaper now (an empty slot released, start-up),
-        # so the first request after construction waits on the spawn rather than on
-        # the reaper's next 0.5 s tick.
+        # Set whenever a slot needs the reaper now (an empty slot released, start-up,
+        # a request to a dormant pool), so the first request after construction or
+        # an idle stop waits on the spawn rather than on the reaper's next 0.5 s tick.
         self._wake = threading.Event()
         self._wake.set()
         self._reaper = threading.Thread(
@@ -828,7 +888,8 @@ class SubprocessPoolExecutor(Executor):
 
     def _reap(self) -> None:
         """Kill any child whose request outlived the ceiling; collect killed children;
-        keep every slot spawned and every spawned slot on the ready queue.
+        stop every child of an idle pool; otherwise keep every slot spawned and every
+        spawned slot on the ready queue.
 
         The ceiling is the whole reason the work moved to a process. The parent thread
         waiting on that child is blocked in ``read`` and cannot cancel itself, so
@@ -838,9 +899,9 @@ class SubprocessPoolExecutor(Executor):
         The other duties keep the CALLING thread's cost to the round trip alone: a
         child killed at its deadline is ``wait``ed for here, not by the caller
         (``_Child._kill_locked``), and every empty slot -- never filled, or emptied by
-        a kill or a fault -- is spawned HERE and only then leased, so neither the
-        fork/exec nor the reap of a wedged process lands inside a caller's budget.
-        Runs every 0.5 s and at once when woken.
+        a kill, a fault or an idle stop -- is spawned HERE and only then leased, so
+        neither the fork/exec nor the reap of a wedged process lands inside a caller's
+        budget.  Runs every 0.5 s and at once when woken.
         """
         while True:
             self._wake.wait(0.5)
@@ -857,8 +918,11 @@ class SubprocessPoolExecutor(Executor):
                     )
                     child.kill_async()
             self._collect_pending()
+            self._stop_idle_children(now)
             if self._shutdown.is_set():
                 break
+            if self._dormant:
+                continue  # the next lease clears it and wakes this thread to respawn
             for child in list(self._children):
                 if not child.ensure_spawned():
                     continue
@@ -889,7 +953,7 @@ class SubprocessPoolExecutor(Executor):
                 child.queued = True
         if current:
             self._free.put(child)
-        elif child.proc is not None and child.proc.poll() is None:
+        elif (proc := child.proc) is not None and proc.poll() is None:
             child.kill()
 
     def _note_spawn_errors(self) -> None:
@@ -902,7 +966,7 @@ class SubprocessPoolExecutor(Executor):
         pulls it.
         """
         errors = [c.spawn_error for c in self._children if c.spawn_error is not None]
-        alive = any(c.proc is not None and c.proc.poll() is None for c in self._children)
+        alive = any((proc := c.proc) is not None and proc.poll() is None for c in self._children)
         with self._qlock:
             if alive or not errors:
                 self._spawn_error = None
@@ -929,9 +993,44 @@ class SubprocessPoolExecutor(Executor):
         """
         self._unreaped.collect()
 
+    def _stop_idle_children(self, now: float) -> None:
+        """Stop every child once no request has entered or left for ``_IDLE_STOP_SECS``.
+
+        The stop runs only while no killed child is still unexited and no slot's
+        last spawn failed, so every stopped slot could be spawned again when the stop
+        happens.  Only children on the ready queue are taken, under the lock every
+        lease is decided under, so no request loses a child it holds.  The pool then
+        stays dormant (the reaper spawns nothing) until ``_lease`` wakes it.
+        """
+        with self._qlock:
+            if (
+                self._dormant
+                or self._leased
+                or now - self._last_used < _IDLE_STOP_SECS
+                or len(self._unreaped)
+                or any(c.spawn_error is not None for c in self._children)
+            ):
+                return
+            self._dormant = True
+            idle: list[_Child] = []
+            while True:
+                try:
+                    item = self._free.get_nowait()
+                except queue.Empty:
+                    break
+                if isinstance(item, _Child):
+                    item.queued = False
+                    idle.append(item)
+                else:
+                    self._failed_queued = False  # stale: no slot's spawn is failing
+        for child in idle:
+            child.kill()
+
     def live_children(self) -> int:
         """How many slots hold a live child right now (leased or ready)."""
-        return sum(1 for c in self._children if c.proc is not None and c.proc.poll() is None)
+        return sum(
+            1 for c in self._children if (proc := c.proc) is not None and proc.poll() is None
+        )
 
     def serviceable_children(self) -> int:
         """Slots that can take a request now or after the reaper's next tick.
@@ -941,7 +1040,8 @@ class SubprocessPoolExecutor(Executor):
         caller deciding whether to spend a slot on a request it already suspects will
         wedge: the resolver refuses to re-probe a prefix with stall history when this
         is at most one, so a known-bad mount cannot take the pool's last child.  A
-        cold pool (spawning, nothing killed) counts every slot.
+        cold pool (spawning, nothing killed) counts every slot, and so does a dormant
+        one, whose slots the next request has the reaper fill.
         """
         live = self.live_children()
         if self._unreaped.full():
@@ -949,7 +1049,7 @@ class SubprocessPoolExecutor(Executor):
         fillable = sum(
             1
             for c in self._children
-            if (c.proc is None or c.proc.poll() is not None) and c.spawn_error is None
+            if ((proc := c.proc) is None or proc.poll() is not None) and c.spawn_error is None
         )
         return live + fillable
 
@@ -1007,20 +1107,113 @@ class SubprocessPoolExecutor(Executor):
                 "child did not answer within the budget", child_syscall=lost.sampled
             ) from None
         finally:
+            with self._qlock:
+                self._leased -= 1
+                self._last_used = time.monotonic()
             self._release(release)
+
+    def note_filesystem_stall(self) -> None:
+        """Record that a caller charged a stall: evidence for ``_holds_last_child``."""
+        with self._qlock:
+            self._stall_noted_at = time.monotonic()
+
+    def _holds_last_child(self, child: _Child) -> bool:
+        """True when leasing *child* would spend the last idle live child the pool may lose.
+
+        Called under ``_qlock`` by ``_lease``, which is where every lease is decided, so
+        two overlapping requests cannot both see a spare child and take the last two.
+        A lease is held back only when a child it loses might not be replaced (a slot's
+        last spawn failed, or the killed-but-unexited children plus every leased child,
+        each of which a wedged request turns into one more, reach the respawn bound)
+        AND the pool has stall evidence under ``_HOLD_EVIDENCE_SECS`` old: a child
+        killed at its deadline since the pool last could refill (exited or still
+        stuck), or a stall a caller charged (``note_filesystem_stall``).  Then *child*
+        is leased only while another live child is still idle on the ready queue.
+        Without stall evidence a failing spawn alone holds nothing, so a fork-starved
+        pool on healthy disks serves from its live child as before, and does again once
+        the last kill or charge is older than the window, stuck children or not.  A
+        one-slot pool has no child to keep in reserve and is never held back, and a
+        slot whose child died while idle is leased as before (its request refuses).
+        Each ``proc`` is read once: the reaper clears it without this lock.
+        """
+        proc = child.proc
+        if len(self._children) < 2 or proc is None or proc.poll() is not None:
+            return False
+        # ``last_kill`` first: a kill landing between the two reads then shows as
+        # unexited, so it is never absorbed into ``_kill_seen`` unseen.
+        last_kill = self._unreaped.last_kill
+        unexited = len(self._unreaped)
+        refill_sure = all(c.spawn_error is None for c in self._children) and (
+            unexited + self._leased + 1 < self._unreaped.capacity
+        )
+        if refill_sure:
+            if not unexited:
+                # A real release: the pool can refill and no evidence is left.
+                self._stall_noted_at = float("-inf")
+                self._kill_seen = last_kill
+                self._hold_warned = False
+            return False
+        stale = time.monotonic() - _HOLD_EVIDENCE_SECS
+        evidence = [
+            reason
+            for reason, present in (
+                (
+                    f"{unexited} killed children have not exited",
+                    bool(unexited) and last_kill > stale,
+                ),
+                (
+                    "a child was killed at its deadline since the pool last could refill",
+                    last_kill > max(self._kill_seen, stale),
+                ),
+                ("a stall was charged", self._stall_noted_at > stale),
+            )
+            if present
+        ]
+        if not evidence:
+            self._hold_warned = False
+            return False
+        for other in self._children:
+            other_proc = other.proc
+            if (
+                other is not child
+                and other.queued
+                and other_proc is not None
+                and other_proc.poll() is None
+            ):
+                return False
+        if not self._hold_warned:
+            self._hold_warned = True
+            logger.warning(
+                "subprocess-pool keeping its last live child in reserve (%s) while a "
+                "lost child might not be replaced; requests that would take it are "
+                "refused until the pool can refill or that evidence is %.0fs old",
+                "; ".join(evidence),
+                _HOLD_EVIDENCE_SECS,
+            )
+        return True
 
     def _lease(self, deadline: float | None) -> _Child:
         """Take a READY slot off the queue within *deadline*; never spawns.
 
         Raises :class:`SubprocessPoolUnavailable` at once when the pool is exhausted
         (:meth:`_exhausted`), so a caller is refused fail-closed in microseconds rather
-        than after its whole budget.
+        than after its whole budget.  It raises :class:`SubprocessPoolLastChildHeld` at
+        once, and puts the slot back, when the slot is the last idle live child of a
+        pool that might not replace it (``_holds_last_child``).
 
         A ``_SPAWN_FAILED`` marker on the queue means the reaper could start no child:
         it is left there for the next waiter and the recorded ``OSError`` is raised,
         unless a spawn has succeeded since, in which case the stale marker is dropped
         and the wait continues.
+
+        A dormant pool (``_stop_idle_children``) is woken first, so the reaper spawns
+        its children again while this request waits for the first of them.
         """
+        with self._qlock:
+            self._last_used = time.monotonic()
+            woke, self._dormant = self._dormant, False
+        if woke:
+            self._wake.set()
         while True:
             exhausted = self._exhausted()
             if exhausted is not None:
@@ -1043,8 +1236,28 @@ class SubprocessPoolExecutor(Executor):
                 raise type(error)(f"subprocess-pool child could not be started: {error}")
             child = item
             assert isinstance(child, _Child)
-            with self._qlock:
-                child.queued = False
+            try:
+                with self._qlock:
+                    held = self._holds_last_child(child)
+                    if not held:
+                        self._leased += 1
+                        child.queued = False
+            except BaseException:
+                # A slot the decision did not lease is off the queue but still marked
+                # queued: put it back, or ``_enqueue`` would refuse it for good.  A
+                # leased one (``queued`` cleared) is the caller's and is not re-queued.
+                with self._qlock:
+                    requeue = child.queued
+                if requeue:
+                    self._free.put(child)
+                raise
+            if held:
+                # Still marked queued, so it goes straight back for the next caller.
+                self._free.put(child)
+                raise SubprocessPoolLastChildHeld(
+                    "the pool's last idle child is kept in reserve: a child lost now "
+                    "might not be replaced"
+                )
             return child
 
     def _replace_slot(self, lost: _Child, proc: subprocess.Popen[bytes] | None) -> _Child:
@@ -1079,10 +1292,16 @@ class SubprocessPoolExecutor(Executor):
         docstring measures (two extra GIL handoffs per answer), accepted here
         because the alternative is a caller blocked until the reaper fires and a
         wedge that is never classified as a timeout -- on the resolver that meant
-        the stall cooldown never opened on Windows.  A wedge at the deadline is
-        sampled (``None`` off Linux), the child is killed so the blocked read sees
-        EOF, and the caller returns AT the deadline: it never waits for the reader's
-        own cleanup, which runs on the reader thread when the EOF arrives.  The slot
+        the stall cooldown never opened on Windows.  The reader can deliver the
+        child's answer after the timed wait's own last check and before this handler
+        runs, which under GIL load in this process can be seconds; that answer is
+        returned, or the child's fault raised, as before the deadline -- the analogue
+        of ``_read_exactly`` reading a frame already in the pipe.  An answer still in
+        the pipe that the reader has not delivered is not seen.  Only a reader with
+        no answer is a wedge: it is sampled (``None`` off Linux), the child is killed
+        so the blocked read sees EOF, and the caller returns AT the deadline: it
+        never waits for the reader's own cleanup, which runs on the reader thread
+        when the EOF arrives.  The slot
         is reported as :class:`_ReaderLost` so ``call_op`` retires it and leases a
         fresh one, rather than handing the next caller a slot whose lock the reader
         may still hold.
@@ -1091,10 +1310,12 @@ class SubprocessPoolExecutor(Executor):
         try:
             return future.result(timeout=max(0.0, deadline - time.monotonic()))
         except FuturesTimeoutError:
-            proc = child.proc
-            sampled = proc_syscall(proc.pid) if proc is not None else None
-            child.kill_async()
-            raise _ReaderLost(proc, sampled) from None
+            if not future.done():
+                proc = child.proc
+                sampled = proc_syscall(proc.pid) if proc is not None else None
+                child.kill_async()
+                raise _ReaderLost(proc, sampled) from None
+        return future.result()
 
     def submit_op(self, op: int, payload: bytes) -> Future[bytes]:
         """Run *op* on a child; the future raises :class:`SubprocessPoolUnavailable` on fault.

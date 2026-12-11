@@ -1,0 +1,12 @@
++77
+Line-cap split of `argv_floor_ssh.py` under the 1,600-line working target: its option
+grammar (the option-letter and `-o` key tables, the ProxyJump, remote-forward and
+ProxyCommand-style value readers, and the two rsync variables whose value rsync runs as
+a command) moved into the new leaf module `argv_floor_ssh_options.py`, and its word
+helpers (the separator unmask, the outer-quote strip, git's config option reader, the
+glob word spellings, the sq-quote apostrophe mask, the `%HH` host decoders and the
+environment assignment readers) into the new leaf module `argv_floor_ssh_words.py`. The
+moved lines are net-neutral; this delta is the overhead the split adds: the two modules'
+docstrings and imports, the re-export blocks `argv_floor_ssh.py` serves the moved names
+through, and the facade registration in `argv_floor.py` (the `_OWNERS` entries and their
+`TYPE_CHECKING` manifest blocks). It is a pure move plus registration and changes no rule.

@@ -4,7 +4,7 @@
  * and their add input, and the policy-pinned and floor-locked tooltip keys the
  * governance rows reuse. One of the sections `SecurityPanel.tsx` composes.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import { Lock, AlertTriangle, ArrowDownAZ, ChevronRight, ChevronDown, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react'
@@ -230,6 +230,7 @@ function CustomDenyRow({ rule, onToggle, onEdit, onDelete, menu, error, errorHan
               aria-label={i18nT('pages.settings.securityPanel.pattern_actions', { name: rule.pattern })}
               onPointerDown={menu.rememberOpener}
               onKeyDown={menu.rememberOpener}
+              onClick={menu.rememberOpener}
             >
               <MoreHorizontal size={14} />
             </IconButton>
@@ -266,8 +267,9 @@ type EditFields = { pattern?: string; note?: string }
  *  fields the reader changed are sent, and the server checks each exactly as it
  *  checks an add, so a rejection (a regex Python cannot compile, an unsafe one,
  *  a note carrying the refusal prefix) shows here and keeps the drafts. Closing
- *  (Cancel, Escape) changes nothing. */
-function EditDenyModal({ target, onChange, onSave, onClose, busy, error }: { target: EditTarget | null; onChange: (next: EditTarget) => void; onSave: (fields: EditFields) => void; onClose: () => void; busy: boolean; error: string }) {
+ *  (Cancel, Escape) changes nothing. On close, focus goes back to the row menu
+ *  trigger that opened it (`returnFocusTo`). */
+function EditDenyModal({ target, onChange, onSave, onClose, returnFocusTo, busy, error }: { target: EditTarget | null; onChange: (next: EditTarget) => void; onSave: (fields: EditFields) => void; onClose: () => void; returnFocusTo: RefObject<HTMLElement | null>; busy: boolean; error: string }) {
   const ime = useImeGuard()
   // The pattern is a regex, where a space is part of what it matches, so it is
   // compared and sent exactly as typed; trimming only decides "is it blank".
@@ -285,6 +287,7 @@ function EditDenyModal({ target, onChange, onSave, onClose, busy, error }: { tar
     <Modal
       open={target !== null}
       onClose={onClose}
+      returnFocusTo={returnFocusTo}
       guideTrustRoot
       guardAccidentalDismiss={changed}
       dismissDisabled={busy}
@@ -493,17 +496,13 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
     onSuccess: (snap: DeniedCommandsData) => {
       applySnapshot(snap)
       setEditing(null)
-      menu.returnFocus()
     },
   })
   const openEdit = (rule: DeniedUserRule) => {
     editUser.reset()
     setEditing({ rule, pattern: rule.pattern, note: rule.note ?? '' })
   }
-  const closeEdit = () => {
-    setEditing(null)
-    menu.returnFocus()
-  }
+  const closeEdit = () => setEditing(null)
   const deleteUser = useMutation({
     mutationFn: (id: string) => api.deleteUserDeniedCommand(id),
     onMutate: () => setRuleError(null),
@@ -656,12 +655,15 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
           <div className="flex-1 min-w-0 mr-4">
             <div className="flex items-center gap-1.5">
               <span className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.disable_all_built_in_denies')}</span>
+              {/* What stays enforced is in the tip; the confirm dialog states the
+                  cost again before anything turns off. */}
+              <InfoTip
+                text={governanceLocked
+                  ? i18nT('pages.settings.securityPanel.turn_off_every_rule_governance_locked')
+                  : i18nT('pages.settings.securityPanel.turn_off_every_rule')}
+                placement="top"
+              />
               {governanceLocked && <Lock size={13} className="text-muted" />}
-            </div>
-            <div className="text-[12px] text-muted mt-0.5 leading-relaxed">
-              {governanceLocked
-                ? i18nT('pages.settings.securityPanel.turn_off_every_rule_governance_locked')
-                : i18nT('pages.settings.securityPanel.turn_off_every_rule')}
             </div>
           </div>
           {/* Disable-all stays available even when governance-locked: the
@@ -775,7 +777,10 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
       {/* Card B — Your custom denies */}
       <SettingsCard index={1}>
         <div className="flex items-center justify-between gap-2">
-          <div className="text-[13px] font-semibold text-text" data-setting-label={i18nT('pages.settings.securityPanel.your_custom_denies')}>{i18nT('pages.settings.securityPanel.your_custom_denies')}</div>
+          <div className="flex items-center gap-1.5">
+            <div className="text-[13px] font-semibold text-text" data-setting-label={i18nT('pages.settings.securityPanel.your_custom_denies')}>{i18nT('pages.settings.securityPanel.your_custom_denies')}</div>
+            <InfoTip text={i18nT('pages.settings.securityPanel.add_your_own_deny_patterns_python_compatible_reg')} placement="top" />
+          </div>
           {(dc?.user_added.length ?? 0) > 1 && (
             <IconButton
               variant={sortAZ ? 'active' : 'default'}
@@ -786,9 +791,6 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
               <ArrowDownAZ size={14} />
             </IconButton>
           )}
-        </div>
-        <div className="text-[12px] text-muted mt-0.5 mb-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.add_your_own_deny_patterns_python_compatible_reg')}
         </div>
         {visibleUserRules.length > 0 && (
           <div className="divide-y divide-border">
@@ -823,6 +825,7 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
         onChange={next => { editUser.reset(); setEditing(next) }}
         onSave={fields => editing && editUser.mutate({ id: editing.rule.id, fields })}
         onClose={closeEdit}
+        returnFocusTo={menu.openerRef}
         busy={editUser.isPending}
         error={editUser.isError ? trustFailureMessage(editUser.error) : ''}
       />
