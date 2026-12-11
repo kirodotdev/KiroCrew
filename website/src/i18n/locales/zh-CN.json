@@ -14797,7 +14797,7 @@
         "model_error_path": "{{message}} 路径：{{path}}",
         "model_error_path_pointer": "配置路径下的嵌入模型文件无法使用，此期间记忆使用关键词搜索。",
         "repair_unknown": "部分记忆存储暂时无法检查，因此尚未确认全部重建完成。此页面打开期间会自动重试检查，已关闭的存储会在下次打开时重建。如果一直显示此提示，请查看 gateway 日志。",
-        "repair_pending": "更换模型后重建仍在全部记忆存储中进行：{{items}}。",
+        "repair_pending": "记忆向量重建仍在全部记忆存储中进行：{{items}}。",
         "repair_vectors_other": "{{count}} 条记忆待生成新向量",
         "repair_invalidation_other": "{{count}} 个已打开存储仍有旧向量待清除",
         "repair_deferred_other": "{{count}} 个已关闭或不可用存储将在下次打开时重建",

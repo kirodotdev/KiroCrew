@@ -15587,7 +15587,7 @@
         "model_error_path": "{{message}} Ruta: {{path}}",
         "model_error_path_pointer": "El archivo del modelo de embeddings en la ruta configurada no se puede usar, así que mientras tanto la memoria usa búsqueda por palabras clave.",
         "repair_unknown": "Algunos almacenes de memoria no se pudieron comprobar, así que la reconstrucción no está confirmada para todos. La comprobación se reintenta automáticamente mientras esta página esté abierta, y un almacén cerrado se reconstruye la próxima vez que se abre. Si esto sigue apareciendo, revisa el registro del gateway.",
-        "repair_pending": "La reconstrucción tras el cambio de modelo sigue en curso en todos los almacenes de memoria: {{items}}.",
+        "repair_pending": "La reconstrucción de los vectores de memoria sigue en curso en todos los almacenes de memoria: {{items}}.",
         "repair_vectors_one": "{{count}} memoria aún necesita un vector nuevo",
         "repair_vectors_other": "{{count}} memorias aún necesitan un vector nuevo",
         "repair_vectors_many": "{{count}} memorias aún necesitan un vector nuevo",

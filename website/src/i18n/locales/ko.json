@@ -14797,7 +14797,7 @@
         "model_error_path": "{{message}} 경로: {{path}}",
         "model_error_path_pointer": "구성된 경로의 임베딩 모델 파일을 사용할 수 없어 그동안 메모리는 키워드 검색을 사용합니다.",
         "repair_unknown": "일부 메모리 저장소를 확인할 수 없어 전체 재생성이 확인되지 않았습니다. 이 페이지가 열려 있는 동안 확인이 자동으로 다시 실행되고, 닫힌 저장소는 다음에 열릴 때 다시 만들어집니다. 이 메시지가 계속 표시되면 gateway 로그를 확인하세요.",
-        "repair_pending": "모델 변경 후 재생성이 모든 메모리 저장소에서 아직 진행 중입니다: {{items}}.",
+        "repair_pending": "메모리 벡터 재구축이 모든 메모리 저장소에서 아직 진행 중입니다: {{items}}.",
         "repair_vectors_other": "{{count}}개의 메모리가 새 벡터를 기다리고 있습니다",
         "repair_invalidation_other": "{{count}}개의 열린 저장소에 아직 지워야 할 이전 벡터가 있습니다",
         "repair_deferred_other": "{{count}}개의 닫힌 또는 사용할 수 없는 저장소는 다음에 열릴 때 다시 만들어집니다",

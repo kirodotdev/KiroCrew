@@ -15587,7 +15587,7 @@
         "model_error_path": "{{message}} Percorso: {{path}}",
         "model_error_path_pointer": "Il file del modello di embedding nel percorso configurato non può essere usato, quindi nel frattempo la memoria usa la ricerca per parole chiave.",
         "repair_unknown": "Alcuni archivi di memoria non sono stati verificati, quindi la ricostruzione non è confermata per tutti. Il controllo si ripete automaticamente finché questa pagina resta aperta, e un archivio chiuso viene ricostruito alla prossima apertura. Se il messaggio continua a comparire, controlla il log del gateway.",
-        "repair_pending": "La ricostruzione dopo il cambio di modello è ancora in corso in tutti gli archivi di memoria: {{items}}.",
+        "repair_pending": "La ricostruzione dei vettori di memoria è ancora in corso in tutti gli archivi di memoria: {{items}}.",
         "repair_vectors_one": "{{count}} ricordo attende ancora un nuovo vettore",
         "repair_vectors_other": "{{count}} ricordi attendono ancora un nuovo vettore",
         "repair_vectors_many": "{{count}} ricordi attendono ancora un nuovo vettore",

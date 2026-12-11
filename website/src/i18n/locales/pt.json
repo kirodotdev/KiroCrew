@@ -15587,7 +15587,7 @@
         "model_error_path": "{{message}} Caminho: {{path}}",
         "model_error_path_pointer": "O arquivo do modelo de embedding no caminho configurado não pode ser usado, então a memória usa a busca por palavras-chave enquanto isso.",
         "repair_unknown": "Alguns armazenamentos de memória não puderam ser verificados, então a reconstrução não está confirmada para todos. A verificação é repetida automaticamente enquanto esta página estiver aberta, e um armazenamento fechado é reconstruído na próxima vez que for aberto. Se isto continuar aparecendo, verifique o log do gateway.",
-        "repair_pending": "A reconstrução após a troca de modelo ainda está em andamento em todos os armazenamentos de memória: {{items}}.",
+        "repair_pending": "A reconstrução dos vetores de memória ainda está em andamento em todos os armazenamentos de memória: {{items}}.",
         "repair_vectors_one": "{{count}} memória ainda precisa de um novo vetor",
         "repair_vectors_other": "{{count}} memórias ainda precisam de um novo vetor",
         "repair_vectors_many": "{{count}} memórias ainda precisam de um novo vetor",
