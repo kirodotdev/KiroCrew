@@ -3212,6 +3212,7 @@
       "expand": "Expand",
       "minimize": "Minimize",
       "popout_blocked": "Couldn't open this widget in a new tab. The window was blocked.",
+      "popout_failed": "Couldn't open this widget in a new tab. Try again.",
       "remove_artifact_from_library": "Remove artifact {{name}} from library",
       "rendering": "Rendering…",
       "star_as_artifact": "Star as artifact"

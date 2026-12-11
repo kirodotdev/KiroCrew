@@ -6613,6 +6613,7 @@
       "save_failed": "échec de l'enregistrement",
       "star_as_artifact": "Ajouter aux favoris comme artefact",
       "popout_blocked": "Impossible d'ouvrir ce widget dans un nouvel onglet. La fenêtre a été bloquée.",
+      "popout_failed": "Impossible d'ouvrir ce widget dans un nouvel onglet. Réessaie.",
       "open_artifact_named": "Ouvrir l’artefact « {{slug}} »"
     },
     "widgetPlaceholder": {
