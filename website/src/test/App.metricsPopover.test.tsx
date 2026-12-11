@@ -370,9 +370,9 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     await waitFor(() => expect(screen.queryByRole('tooltip', { name: /System metrics/ })).toBeNull())
   })
 
-  // A read counts as failed only once it has failed for longer than 90 s,
-  // counted from the last good frame or, with none, from the first failed
-  // read (metricsReadout.tsx, METRICS_STALE_MS). Both react-query's stamps and
+  // A read counts as failed only once it has failed without a success for
+  // longer than 90 s, counted from the first failed read of that run, with or
+  // without a frame (metricsReadout.tsx, METRICS_STALE_MS). Both react-query's stamps and
   // the readout read Date.now, so the tests pin it.
   const pinClock = (at: number) => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(at)
@@ -382,7 +382,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
   const repoll = (queryClient: { refetchQueries: (f: { queryKey: string[] }) => Promise<unknown> }) =>
     act(async () => { await queryClient.refetchQueries({ queryKey: ['system-metrics'] }) })
 
-  it('adds nothing for one missed poll behind a frame, then says it beside the capsule once the frame is 90 s old', async () => {
+  it('adds nothing for one missed poll behind a frame, then says it beside the capsule once the reads have failed for 90 s', async () => {
     localStorage.setItem('mc-topbar-metrics', '1')
     const now = pinClock(1_000_000)
     vi.mocked(api.system)
@@ -403,7 +403,7 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     expect(card.textContent).not.toContain('Last updated more than 90 seconds ago')
     fireEvent.mouseLeave(readout)
 
-    now.mockReturnValue(1_000_000 + METRICS_STALE_MS + 1)
+    now.mockReturnValue(1_030_000 + METRICS_STALE_MS + 1)
     await repoll(queryClient)
     const notice = await screen.findByTestId('topbar-metrics-error')
     expect(notice.textContent).toContain('metrics unavailable')
@@ -417,6 +417,35 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     expect(card.textContent).toContain('Last updated more than 90 seconds ago')
     expect(card.querySelector('[role="alert"],[role="status"]')).toBeNull()
     expect(within(card).queryByRole('button')).toBeNull()
+  })
+
+  it('at the 60 s poll of a closed readout, shows nothing for one missed poll and the notice after two in a row', async () => {
+    const now = pinClock(1_000_000)
+    vi.mocked(api.system)
+      .mockResolvedValueOnce({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 })
+      .mockRejectedValue(new Error('metrics unavailable'))
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    const btn = await screen.findByLabelText('System metrics')
+    await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('success'))
+
+    // The first missed poll, 60 s after the frame; the clock then moves past
+    // where the frame would be 90 s old.
+    now.mockReturnValue(1_060_000)
+    await repoll(queryClient)
+    expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error')
+    now.mockReturnValue(1_095_000)
+    fireEvent.mouseEnter(btn)
+    await screen.findByRole('tooltip', { name: /System metrics/ })
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
+    fireEvent.mouseLeave(btn)
+
+    // The second missed poll in a row; once the run is 90 s old the notice shows.
+    now.mockReturnValue(1_120_000)
+    await repoll(queryClient)
+    expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
+    now.mockReturnValue(1_060_000 + METRICS_STALE_MS + 1)
+    fireEvent.mouseEnter(btn)
+    expect(await screen.findByTestId('topbar-metrics-error')).toBeInTheDocument()
   })
 
   it('says a read that keeps failing beside the capsule with the readout off, and not in the card', async () => {

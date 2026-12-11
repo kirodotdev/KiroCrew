@@ -133,17 +133,21 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
   // would blink on every poll. The last settled result is still the failure
   // until a frame lands.
   const sysMetricsError = isError || (!sysMetrics && errorUpdatedAt > sysMetricsUpdatedAt)
-  // When the current run of failed reads began: the last good frame, or, with
-  // no frame yet, the first failed read. Kept as state because react-query
-  // only keeps the LATEST error's time. Adjusted during render (React's
-  // "storing information from previous renders"), so no extra commit runs.
+  // When the current run of failed reads began: its first failed read, with or
+  // without a frame on screen. A good read ends the run. With a frame,
+  // `isError` stays true across the run's refetches, and with none
+  // `sysMetricsError` holds it, so the stored time lasts until a success.
+  // Counted from the failure, not from the last good frame: with the readout
+  // closed the poll is 60 s, so one missed poll would already be past 90 s.
+  // Kept as state because react-query only keeps the LATEST error's time.
+  // Adjusted during render (React's "storing information from previous
+  // renders"), so no extra commit runs.
   // shortcut: `errorUpdatedAt` is stamped after the read's one retry, about
   // 1 s after the first failed attempt; record the attempt itself if that
   // second ever matters.
   const [firstFailedAt, setFirstFailedAt] = useState(0)
-  const firstFailedNow = sysMetrics || !sysMetricsError ? 0 : firstFailedAt || errorUpdatedAt
-  if (firstFailedNow !== firstFailedAt) setFirstFailedAt(firstFailedNow)
-  const failingSince = sysMetrics ? sysMetricsUpdatedAt : firstFailedNow
+  const failingSince = sysMetricsError ? firstFailedAt || errorUpdatedAt : 0
+  if (failingSince !== firstFailedAt) setFirstFailedAt(failingSince)
   // Tick every 10s while widget is open so `sysMetricsStale` re-evaluates even
   // when the query stops refetching (backgrounded tab, network drop), and while
   // a read is failing, so `metricsFailed` turns on at 90 s with the readout off.
@@ -299,45 +303,44 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
     // landed on the capsule's background and did nothing — the
     // reported "the metrics doesn't open". The control has to
     // outlive the data it displays.
-    {
-      // A failed read draws the same muted dashes as a pending one. Once
-      // it has failed for longer than METRICS_STALE_MS, MetricsErrorNotice
-      // says so beside the capsule (and in the fold popover); the button
-      // itself never changes form for it.
-      //
-      // Em dashes, not a spinner. The sibling usage segment draws the
-      // same distinction for the same reason: a spinner asserts a
-      // fetch is about to land, and on a host that never reports
-      // metrics (the reporter's `kiro-cli: unavailable`) that claim
-      // never comes true. The dashes reuse the loaded branch's own
-      // "no valid reading" glyph, so the two open states differ in
-      // opacity rather than in shape.
-      //
-      // Shape is the point, not width: the readings are narrower as
-      // dashes and the loaded readout's own width moves anyway (9% to
-      // 10% is a reflow). What this removes is the SEGMENT MOUNT — the
-      // capsule used to gain a button and a divider when the frame
-      // landed, and it now only re-renders text inside a button that
-      // was already there. A child mounting inside a
-      // `container-type`-contained group is what stranded the header's
-      // backdrop (see .topbar-glass in index.css), so the two halves
-      // of this fix meet here.
-      // Wired like the loaded readout: hover and keyboard focus open the
-      // metrics card, which carries the click-to-hide hint.
-      return (<HoverTip key="metrics"><button className={`${seg} group gap-2 text-[11px] font-mono opacity-60`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...hoverProps, 'aria-describedby': metricsDescribedBy, 'aria-pressed': true, onClick: () => { metricsHover.close(); setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
-        {/* Same two-form structure as the loaded readout: the
-            container query picks the icon on the narrow rung, and the
-            name is sr-only so the icon-only form is still named. The
-            glyph's tint follows the loaded readout's too. */}
-        <span className="sr-only">{i18nT('app.system_metrics')}</span>
-        <AudioWaveform size={12} className="tb-narrow-only text-accent group-aria-[expanded=false]:!text-muted" />
-        <span className="tb-drop-metrics flex items-center gap-2 text-muted">
-        <span>{i18nT('app.cpu')} —</span>
-        <span>{i18nT('app.mem')} —</span>
-        <span>{i18nT('app.dsk')} —</span>
-        </span>
-      </button></HoverTip>)
-    }
+    //
+    // A failed read draws the same muted dashes as a pending one. Once
+    // it has failed for longer than METRICS_STALE_MS, MetricsErrorNotice
+    // says so beside the capsule (and in the fold popover); the button
+    // itself never changes form for it.
+    //
+    // Em dashes, not a spinner. The sibling usage segment draws the
+    // same distinction for the same reason: a spinner asserts a
+    // fetch is about to land, and on a host that never reports
+    // metrics (the reporter's `kiro-cli: unavailable`) that claim
+    // never comes true. The dashes reuse the loaded branch's own
+    // "no valid reading" glyph, so the two open states differ in
+    // opacity rather than in shape.
+    //
+    // Shape is the point, not width: the readings are narrower as
+    // dashes and the loaded readout's own width moves anyway (9% to
+    // 10% is a reflow). What this removes is the SEGMENT MOUNT — the
+    // capsule used to gain a button and a divider when the frame
+    // landed, and it now only re-renders text inside a button that
+    // was already there. A child mounting inside a
+    // `container-type`-contained group is what stranded the header's
+    // backdrop (see .topbar-glass in index.css), so the two halves
+    // of this fix meet here.
+    // Wired like the loaded readout: hover and keyboard focus open the
+    // metrics card, which carries the click-to-hide hint.
+    return (<HoverTip key="metrics"><button className={`${seg} group gap-2 text-[11px] font-mono opacity-60`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...hoverProps, 'aria-describedby': metricsDescribedBy, 'aria-pressed': true, onClick: () => { metricsHover.close(); setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
+      {/* Same two-form structure as the loaded readout: the
+          container query picks the icon on the narrow rung, and the
+          name is sr-only so the icon-only form is still named. The
+          glyph's tint follows the loaded readout's too. */}
+      <span className="sr-only">{i18nT('app.system_metrics')}</span>
+      <AudioWaveform size={12} className="tb-narrow-only text-accent group-aria-[expanded=false]:!text-muted" />
+      <span className="tb-drop-metrics flex items-center gap-2 text-muted">
+      <span>{i18nT('app.cpu')} —</span>
+      <span>{i18nT('app.mem')} —</span>
+      <span>{i18nT('app.dsk')} —</span>
+      </span>
+    </button></HoverTip>)
   } else {
     // Validity is decided on the RAW frame; formatting happens on a
     // sanitized copy. A `memTotal > 0` check says nothing about
