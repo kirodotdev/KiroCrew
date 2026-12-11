@@ -270,10 +270,11 @@ async def _files_changed_base(run: Project) -> str:
 
     The base branch itself while its tip is part of the run's history. Once the base
     branch holds commits the run lacks, a diff against its tip lists their files as the
-    run's changes, so the last commit both histories share is used, but only when it
-    lists strictly fewer files than the tip does. After the user amends or rebases the
-    tip, the shared commit lies below the replaced one and would add its files, so the
-    tip stays.
+    run's changes, so the last commit both histories share is used, but only when the
+    base branch still holds the commit the run started from and the shared commit lists
+    strictly fewer files than the tip does. After the user amends or rebases that commit
+    away, the shared commit lies below it: a diff from there adds the replaced commit's
+    files and hides a change the run made to them, so the tip stays.
     """
     base = run.base_branch
     try:
@@ -281,7 +282,10 @@ async def _files_changed_base(run: Project) -> str:
         return base
     except RuntimeError:
         pass  # the base branch holds commits the run lacks, or the two share nothing
+    # The run started from the parent of its first step commit, or from HEAD before one.
+    start = f"{run.commit_hashes[0]}^" if run.commit_hashes else "HEAD"
     try:
+        await _git(run.work_dir, "merge-base", "--is-ancestor", start, base)
         shared = (await _git(run.work_dir, "merge-base", base, "HEAD")).strip()
     except RuntimeError:
         return base

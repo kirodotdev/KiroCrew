@@ -39,9 +39,14 @@ async def _commit_in(folder: Path | str, rel: str, text: str, message: str) -> N
 
 
 async def _start_run(
-    tmp_path: Path, task_id: str, *, base_commits: int = 1, detached: bool = False
+    tmp_path: Path,
+    task_id: str,
+    *,
+    base_commits: int = 1,
+    detached: bool = False,
+    committed: bool = True,
 ) -> tuple[TaskRun, Path]:
-    """A run after one committed step, and the user's checkout it started from."""
+    """A run after one committed step (or before it), and the user's checkout it started from."""
     repo = tmp_path / "proj"
     repo.mkdir()
     await git_coord._git(str(repo), "init", "-b", "main")
@@ -57,8 +62,11 @@ async def _start_run(
     await git_coord.init_workspace(run)
     assert run.git_enabled is True
     assert (run.base_branch == "main") is (not detached)
-    (Path(run.work_dir) / "feature.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
-    assert await git_coord.commit_step(run, Step(index=1, title="add feature", description="d"))
+    if committed:
+        (Path(run.work_dir) / "feature.py").write_text(
+            "VALUE = 1\n", encoding="utf-8", newline="\n"
+        )
+        assert await git_coord.commit_step(run, Step(index=1, title="add feature", description="d"))
     return run, repo
 
 
@@ -142,6 +150,16 @@ class TestFilesChangedAfterTheUserCommitsOnTheBaseBranch:
 
         assert await _files_changed(run) == ["feature.py"]
 
+    @pytest.mark.asyncio
+    async def test_a_user_commit_before_the_first_step_commits_is_not_listed(
+        self, tmp_path: Path
+    ) -> None:
+        run, repo = await _start_run(tmp_path, "fp_no_step", committed=False)
+        (Path(run.work_dir) / "base_0.txt").write_text("edited\n", encoding="utf-8", newline="\n")
+        await _commit_in(repo, "user_new_work.txt", "the user's own work\n", "user: other work")
+
+        assert await _files_changed(run) == ["base_0.txt"]
+
 
 class TestSummaryThatStaysTheOneMainBuilt:
     @pytest.mark.asyncio
@@ -189,6 +207,44 @@ class TestSummaryThatStaysTheOneMainBuilt:
             (repo / "base_1.txt").write_text(new_text, encoding="utf-8", newline="\n")
             await git_coord._git(str(repo), "add", "-A")
         await git_coord._git(str(repo), "commit", "--amend", "-m", "base 1, rewritten")
+
+        assert await git_coord.get_state_summary(run) == await _summary_from_the_base_branch(run)
+
+    @pytest.mark.asyncio
+    async def test_control_a_run_that_deleted_what_the_amended_tip_added(
+        self, tmp_path: Path
+    ) -> None:
+        # Measured from the commit below the replaced tip, the run's deletion of the
+        # tip's own file cancels out and the file would leave the list.
+        run, repo = await _start_run(tmp_path, "fp_amend_del", base_commits=2)
+        (Path(run.work_dir) / "base_1.txt").unlink()
+        assert await git_coord.commit_step(run, Step(index=2, title="drop it", description="d"))
+        await git_coord._git(str(repo), "commit", "--amend", "-m", "base 1, rewritten")
+
+        assert await git_coord.get_state_summary(run) == await _summary_from_the_base_branch(run)
+        assert await _files_changed(run) == ["base_1.txt", "feature.py"]
+
+    @pytest.mark.asyncio
+    async def test_control_user_commits_that_touch_only_the_run_s_file(
+        self, tmp_path: Path
+    ) -> None:
+        # Both diffs list the one file, so nothing would leave the section: the tip stays.
+        run, repo = await _start_run(tmp_path, "fp_same_list")
+        await _commit_in(repo, "feature.py", "USER = 1\nUSER = 2\n", "user: same name")
+
+        assert await git_coord.get_state_summary(run) == await _summary_from_the_base_branch(run)
+
+    @pytest.mark.asyncio
+    async def test_control_a_commit_no_step_recorded_before_the_first_step(
+        self, tmp_path: Path
+    ) -> None:
+        # The first step commit's parent is then a commit the base branch never held.
+        run, repo = await _start_run(tmp_path, "fp_ledger", committed=False)
+        work = Path(run.work_dir)
+        await _commit_in(work, "early.py", "VALUE = 0\n", "a commit no step recorded")
+        (work / "feature.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
+        assert await git_coord.commit_step(run, Step(index=1, title="add feature", description="d"))
+        await _commit_in(repo, "user_new_work.txt", "the user's own work\n", "user: other work")
 
         assert await git_coord.get_state_summary(run) == await _summary_from_the_base_branch(run)
 
