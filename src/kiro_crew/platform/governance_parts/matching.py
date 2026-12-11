@@ -13,11 +13,15 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import fnmatch
+import functools
+import logging
 import os
 import re
 from typing import Callable, Dict, Sequence, Tuple
 
 from kiro_crew.platform.guest_paths import GuestPath, guest_norm
+
+logger = logging.getLogger("kiro_crew.platform.governance")
 
 # ──────────────────────────────────────────────────────────────────────────
 # Enforcer-owned registries (NEVER sourced from a policy/profile document)
@@ -94,19 +98,35 @@ def _home() -> str:
 SHELL_BLANKS = " \t\n"
 
 
-def _expand_home(command: str, home: str, *, windows: bool) -> str:
-    """*command* with its own leading ``~`` as the home folder, nothing else changed.
+#: A home folder whose text can stand in a command unquoted and still name one
+#: path: ASCII letters, digits, ``/``, ``.``, ``_`` and ``-``.
+_PLAIN_HOME = re.compile(r"[A-Za-z0-9/._-]+")
 
-    POSIX: a bare leading ``~`` word (``~`` alone, or followed by ``/`` or a
-    blank), the spelling ``/bin/sh`` turns into ``$HOME``. Windows: only ``~/``
-    or ``~\\``, the ``~`` replaced and the separator kept as written. Any other
-    text, ``~user`` and a quoted ``~`` included, is returned as written.
+
+@functools.lru_cache(maxsize=64)
+def _warn_unexpanded(entry: str) -> None:
+    """Say once per entry that its ``~`` was left as written."""
+    logger.warning(
+        "commands entry %r: its leading ~ is not read as the home folder, because "
+        "the home folder's path holds a character a shell would split; "
+        "write the entry with the full path, as the hook's command spells it",
+        entry,
+    )
+
+
+def _expand_home(command: str, home: str) -> str:
+    """*command* with a bare leading ``~`` (``~``, ``~/...``, ``~ ...``) as the home folder.
+
+    Only where ``/bin/sh`` reads it so and the result names the same file: the
+    home folder's text must be :data:`_PLAIN_HOME`, since any other character
+    (a blank, a quote, ``&``, ``;``, ``$``) would make the written-out command
+    split differently from the ``~`` one. Any other text is returned as written.
     """
-    if windows:
-        expands = command[:2] in ("~/", "~\\")
-    else:
-        expands = command == "~" or (command[:1] == "~" and command[1:2] in ("/", *SHELL_BLANKS))
-    return home + command[1:] if expands else command
+    if not (command == "~" or (command[:1] == "~" and command[1:2] in ("/", *SHELL_BLANKS))):
+        return command
+    if not _PLAIN_HOME.fullmatch(home):
+        return command
+    return home + command[1:]
 
 
 def _match_exact(item: str, pattern: str) -> bool:
@@ -114,13 +134,12 @@ def _match_exact(item: str, pattern: str) -> bool:
 
     For a list that names one exact command, such as a script hook's: the item is
     the string the hook's shell runs, so any added word, separator, newline or
-    substitution makes it a different string, and no side is ever respelled:
-    separators, case, quotes and arguments are compared as written. The one
-    rewrite is a leading ``~`` (:func:`_expand_home`): the list entry's own,
-    because a shipped list cannot know the home folder, and on POSIX the
-    item's too, because ``/bin/sh`` reads it the same way. On Windows ``cmd /c``
-    expands no ``~``, so the item's ``~`` stays as written. Nothing is a glob
-    here; ``*``, ``?`` and ``[`` match only themselves.
+    substitution makes it a different string, and no side is ever respelled. On
+    POSIX the one rewrite is a bare leading ``~`` on either side, read as the home
+    folder when its text is plain (:func:`_expand_home`), as ``/bin/sh`` reads it.
+    On Windows nothing is rewritten: ``cmd /c`` expands no ``~``, so the entry must
+    be written exactly as the hook's command is. Nothing is a glob here; ``*``,
+    ``?`` and ``[`` match only themselves.
     """
     if isinstance(item, _UnmatchableCommand):
         return False
@@ -128,9 +147,13 @@ def _match_exact(item: str, pattern: str) -> bool:
 
 
 def _same_command(item: str, pattern: str, home: str, *, windows: bool) -> bool:
-    """:func:`_match_exact`'s ``~`` rule for one system, home folder given."""
-    hook = item if windows else _expand_home(item, home, windows=False)
-    return hook == _expand_home(pattern, home, windows=windows)
+    """:func:`_match_exact`'s rule for one system, home folder given."""
+    if windows:
+        return item == pattern
+    listed = _expand_home(pattern, home)
+    if listed == pattern and pattern[:1] == "~" and _expand_home(pattern, "/") != pattern:
+        _warn_unexpanded(pattern)
+    return _expand_home(item, home) == listed
 
 
 def _match_denied_command(item: str, pattern: str) -> bool:

@@ -76,11 +76,11 @@ def test_only_the_whole_string_matches(item: str) -> None:
 
 
 @pytest.fixture
-def home(monkeypatch: pytest.MonkeyPatch, tmp_path) -> str:
-    """The home folder the matcher reads, stubbed at its own seam."""
+def home(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The home folder the matcher reads, stubbed at its own seam: a plain path."""
     from kiro_crew.platform.governance_parts import matching
 
-    folder = str(tmp_path / "home")
+    folder = "/home/u-test"
     monkeypatch.setattr(matching, "_home", lambda: folder)
     return folder
 
@@ -89,14 +89,14 @@ def test_a_listed_tilde_command_meets_the_same_command_with_or_without_the_home_
     home: str,
 ) -> None:
     match = _MATCHERS["exact"]
-    expanded = os.path.join(home, "bin/relay hook")
-    # The pattern's ~ is the home folder, so the absolute spelling matches.
-    assert match(expanded, "~/bin/relay hook")
+    expanded = home + "/bin/relay hook" if os.name != "nt" else home + "\\bin\\relay hook"
+    # On POSIX the pattern's ~ is the home folder; on Windows nothing is expanded.
+    assert match(expanded, "~/bin/relay hook") is (os.name != "nt")
     # The same spelling on both sides matches as written.
     assert match("~/bin/relay hook", "~/bin/relay hook")
     assert match("$HOME/bin/relay hook", "$HOME/bin/relay hook")
     # A hook written with ~ meets a list that names the home folder, where the
-    # hook's shell reads ~ that way; on Windows cmd leaves ~ as written.
+    # hook's shell reads ~ that way.
     assert match("~/bin/relay hook", expanded) is (os.name != "nt")
 
 
@@ -119,71 +119,64 @@ def test_only_the_shells_own_tilde_is_read_as_the_home_folder(home: str, item: s
     assert not _MATCHERS["exact"](item, "~/bin/relay hook")
 
 
-WIN_HOME = "C:\\Users\\u"
 # The shape a host security agent's provisioning writes into every agent file:
-# an absolute path under the user's home and one argument.
-PROVISIONED = "/home/u/.tools/bin/security-relay kiro-cli"
+# a path under the user's home and one argument.
+PROVISIONED = "~/.tools/bin/security-relay kiro-cli"
 
 
-@pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
-def test_a_provisioned_hook_listed_as_written_is_allowed(windows: bool) -> None:
+def test_a_provisioned_hook_is_allowed_with_a_plain_home() -> None:
     from kiro_crew.platform.governance_parts.matching import _same_command
 
-    home = WIN_HOME if windows else "/home/u"
-    assert _same_command(PROVISIONED, PROVISIONED, home, windows=windows)
-    assert _MATCHERS["exact"](PROVISIONED, PROVISIONED)
-    assert not _same_command(PROVISIONED + "; true", PROVISIONED, home, windows=windows)
-    if not windows:
-        assert _same_command(
-            PROVISIONED, "~/.tools/bin/security-relay kiro-cli", home, windows=False
-        )
+    written = "/home/u/.tools/bin/security-relay kiro-cli"
+    assert _same_command(written, PROVISIONED, "/home/u", windows=False)
+    assert _same_command(PROVISIONED, PROVISIONED, "/home/u", windows=False)
+    assert not _same_command(written + "; true", PROVISIONED, "/home/u", windows=False)
 
 
+@pytest.mark.parametrize("home", ["C:\\Users\\First Last", "C:\\Users\\a&b", "C:\\Users\\u"])
 @pytest.mark.parametrize(
     ("listed", "hook"),
     [
-        # Each pair the earlier respelling let through: refused now.
-        ("tool\\sub --x", "tool/sub --x"),
-        ("cmd\\c calc", "cmd/c calc"),
-        ("a&b\\c", "a&b/c"),
-        ("tool", "tool/"),
-        ('"C:\\a.exe \\x', '"C:\\a.exe /x'),
-        ('"C:\\a.exe x\\y', '"C:\\a.exe x//y'),
-        ('"C:\\a.exe -o=a\\b', '"C:\\a.exe -o=a/b'),
-        (".\\copy", "copy"),
-        ("tool", ".\\tool"),
-        ("~/bin/relay\t--url=a/b", WIN_HOME + "/bin/relay\t--url=a\\b"),
-        ("~/bin/relay --url=a/b", WIN_HOME + "\\bin\\relay --url=a/b"),
-        # Only case or separators differ: another spelling, refused.
+        ("~\\bin\\relay.exe", "{home}\\bin\\relay.exe"),
+        ("~/bin/relay", "{home}/bin/relay"),
+        ("~/bin/relay", "{home}\\bin\\relay"),
         ("C:\\Users\\u\\bin\\relay x", "c:\\users\\u\\bin\\relay x"),
         ("C:\\Users\\u\\bin\\relay x", "C:/Users/u/bin/relay x"),
-        ('"C:/Program Files/x/run.exe" --a', '"C:\\Program Files\\x\\run.exe" --a'),
-        # cmd /c expands no ~, so the hook's own ~ is not the home folder.
-        (WIN_HOME + "\\bin\\relay", "~\\bin\\relay"),
-        ("~ x", WIN_HOME + " x"),
+        ("tool\\sub --x", "tool/sub --x"),
+        ('"C:\\a.exe \\x', '"C:\\a.exe /x'),
+        (".\\copy", "copy"),
     ],
 )
-def test_on_windows_no_side_is_respelled(listed: str, hook: str) -> None:
-    from kiro_crew.platform.governance_parts.matching import _same_command
-
-    assert not _same_command(hook, listed, WIN_HOME, windows=True)
-
-
-@pytest.mark.parametrize(
-    ("listed", "hook"),
-    [
-        ("~/bin/relay\t--url=a/b", WIN_HOME + "/bin/relay\t--url=a/b"),
-        ("~\\bin\\relay x/y", WIN_HOME + "\\bin\\relay x/y"),
-        ("~\\bin\\relay", WIN_HOME + "\\bin\\relay"),
-        ('"C:\\Program Files\\x\\run.exe" --a', '"C:\\Program Files\\x\\run.exe" --a'),
-    ],
-)
-def test_on_windows_the_lists_own_tilde_and_separator_are_the_only_rewrite(
-    listed: str, hook: str
+def test_on_windows_an_entry_matches_only_the_same_string(
+    home: str, listed: str, hook: str
 ) -> None:
     from kiro_crew.platform.governance_parts.matching import _same_command
 
-    assert _same_command(hook, listed, WIN_HOME, windows=True)
+    assert not _same_command(hook.format(home=home), listed, home, windows=True)
+    assert _same_command(listed, listed, home, windows=True)
+
+
+@pytest.mark.parametrize(
+    "home",
+    ["/home/a b", "/home/a&b", "/srv/x;y", "/home/$u", "/home/a'b", '/home/a"b', "/home/a\tb"],
+)
+def test_on_posix_a_home_that_a_shell_would_split_is_never_put_into_the_entry(home: str) -> None:
+    from kiro_crew.platform.governance_parts.matching import _same_command
+
+    assert not _same_command(f"{home}/bin/relay", "~/bin/relay", home, windows=False)
+    # The entry still matches itself, written the same way.
+    assert _same_command("~/bin/relay", "~/bin/relay", home, windows=False)
+
+
+def test_an_entry_left_as_written_is_named_once_in_the_log(caplog) -> None:
+    from kiro_crew.platform.governance_parts.matching import _same_command, _warn_unexpanded
+
+    _warn_unexpanded.cache_clear()
+    with caplog.at_level("WARNING", logger="kiro_crew.platform.governance"):
+        for _ in range(3):
+            _same_command("/home/a b/bin/relay", "~/bin/relay", "/home/a b", windows=False)
+    lines = [r.getMessage() for r in caplog.records if "commands entry" in r.getMessage()]
+    assert len(lines) == 1 and "'~/bin/relay'" in lines[0] and "a b" not in lines[0]
 
 
 @pytest.mark.parametrize(
@@ -197,6 +190,7 @@ def test_on_windows_the_lists_own_tilde_and_separator_are_the_only_rewrite(
         ("~ --a", "/home/u --a", True),
         ('"~/bin/relay" --a', '"/home/u/bin/relay" --a', False),
         ("/home/u/bin/relay", "/home/u/bin//relay", False),
+        ("~user/bin/relay", "/home/user/bin/relay", False),
     ],
 )
 def test_on_posix_only_a_bare_leading_tilde_is_the_home_folder(
@@ -209,10 +203,11 @@ def test_on_posix_only_a_bare_leading_tilde_is_the_home_folder(
 
 def test_a_bare_tilde_word_is_the_home_folder_and_globs_are_plain(home: str) -> None:
     match = _MATCHERS["exact"]
-    assert match(home, "~")
-    assert match(f"{home} hook", "~ hook")
-    assert match("~ hook", f"{home} hook") is (os.name != "nt")
-    assert not match(os.path.join(home, "x", "bin/relay hook"), "~/*/bin/relay hook")
+    posix = os.name != "nt"
+    assert match(home, "~") is posix
+    assert match(f"{home} hook", "~ hook") is posix
+    assert match("~ hook", f"{home} hook") is posix
+    assert not match(home + "/x/bin/relay hook", "~/*/bin/relay hook")
     assert match("a*", "a*") and not match("ab", "a*") and not match("a", "[a]")
 
 
