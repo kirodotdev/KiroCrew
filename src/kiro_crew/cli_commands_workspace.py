@@ -367,7 +367,12 @@ def _handle_workspace(args: argparse.Namespace) -> None:
                 def _ignore_sensitive(directory: str, entries: list[str]) -> set[str]:
                     skip: set[str] = set()
                     for entry in entries:
-                        full = str(Path(directory, entry).resolve())
+                        try:
+                            full = str(Path(directory, entry).resolve())
+                        except RuntimeError:
+                            # A link that loops on itself cannot be judged: leave it out.
+                            skip.add(entry)
+                            continue
                         if is_sensitive_path(full):
                             skip.add(entry)
                     return skip
