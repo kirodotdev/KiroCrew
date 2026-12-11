@@ -28,6 +28,7 @@ const fs = require("fs");
 const { app, BrowserWindow, screen, ipcMain } = require("electron");
 const { createAppWindowErrorLatch } = require("../app-window-error-latch");
 const { companionPageUrl } = require("./pageUrl");
+const { createOverlayInputLog } = require("./overlayInputLog");
 
 /** @type {Map<number, Electron.BrowserWindow>} display id -> overlay */
 const overlays = new Map();
@@ -124,6 +125,23 @@ function setOverlayLogger(fn) {
   if (typeof fn === "function") log = fn;
 }
 
+const recordOverlayInput = createOverlayInputLog((line) => log(line));
+
+function displayIdOf(win) {
+  for (const [id, w] of overlays) if (w === win) return id;
+  return null;
+}
+
+/**
+ * Apply an overlay's click-through mode and record why (see overlayInputLog.js).
+ * The call made is exactly `setIgnoreMouseEvents(ignore[, opts])`.
+ */
+function setOverlayIgnore(win, ignore, opts, cause, displayId = displayIdOf(win)) {
+  if (opts) win.setIgnoreMouseEvents(ignore, opts);
+  else win.setIgnoreMouseEvents(ignore);
+  recordOverlayInput(win, displayId, ignore, opts, cause);
+}
+
 function setOverlayTarget(url, token, viaCookie = false) {
   baseUrl = url || "";
   credential = token || "";
@@ -161,7 +179,7 @@ function setOverlayTarget(url, token, viaCookie = false) {
 function blankOverlay(win) {
   readyOverlays.delete(win);
   hitboxes.delete(win);
-  win.setIgnoreMouseEvents(true, { forward: true });
+  setOverlayIgnore(win, true, { forward: true }, "blank");
   lastIgnore.set(win, true);
   win.hide();
 }
@@ -315,7 +333,9 @@ function transferActiveToDisplay(targetDisplayId, localX, localY, isDragging = f
     const oldWin = overlays.get(activeDisplayId);
     if (oldWin && !oldWin.isDestroyed()) {
       oldWin.webContents.send("crew-companion:set-active", false);
-      if (!isDragging) oldWin.setIgnoreMouseEvents(true, { forward: true });
+      if (!isDragging) {
+        setOverlayIgnore(oldWin, true, { forward: true }, "transfer_away", activeDisplayId);
+      }
     }
   }
 
@@ -342,8 +362,8 @@ function startDragPolling(offsetX, offsetY) {
 
   // Every overlay must accept mouse events so whichever display the cursor ends
   // over can report the mouseup that ends the drag.
-  for (const win of overlays.values()) {
-    if (win && !win.isDestroyed()) win.setIgnoreMouseEvents(false);
+  for (const [id, win] of overlays) {
+    if (win && !win.isDestroyed()) setOverlayIgnore(win, false, undefined, "drag_start", id);
   }
   broadcastToPets("crew-companion:drag-listen-mouseup");
 
@@ -436,8 +456,8 @@ function stopDragPolling() {
 
   // CRITICAL: restore ignore-mouse on ALL overlays. The hitbox poll switches the
   // active overlay back to interactive once the renderer reports a real rect.
-  for (const win of overlays.values()) {
-    if (win && !win.isDestroyed()) win.setIgnoreMouseEvents(true, { forward: true });
+  for (const [id, win] of overlays) {
+    if (win && !win.isDestroyed()) setOverlayIgnore(win, true, { forward: true }, "drag_end", id);
     lastIgnore.set(win, true);
   }
 }
@@ -593,7 +613,7 @@ function createOverlayFor(display) {
 
   if (overlayMayBeNonActivatable()) win.setFocusable(false);
   // Refuse input by default; the renderer re-enables it over the sprite alone.
-  win.setIgnoreMouseEvents(true, { forward: true });
+  setOverlayIgnore(win, true, { forward: true }, "create", display.id);
   // INVISIBLE TO SCREEN CAPTURE (macOS NSWindowSharingNone, Windows
   // WDA_EXCLUDEFROMCAPTURE; no-op elsewhere). The overlay covers a whole display,
   // so without this it is the topmost window at EVERY point on the screen: the
@@ -891,7 +911,7 @@ function refreshOverlayInput(win, cursor) {
   const shouldIgnore = !cursorHitsWindow(hitboxes.get(win), page.x, page.y);
   if (lastIgnore.get(win) !== shouldIgnore) {
     lastIgnore.set(win, shouldIgnore);
-    win.setIgnoreMouseEvents(shouldIgnore, { forward: true });
+    setOverlayIgnore(win, shouldIgnore, { forward: true }, "hit_test");
   }
   return shouldIgnore;
 }
@@ -919,7 +939,7 @@ function pollOverlayInputOnce() {
         // A non-active overlay never hosts the avatar, so it stays click-through.
         if (lastIgnore.get(win) !== true) {
           lastIgnore.set(win, true);
-          win.setIgnoreMouseEvents(true, { forward: true });
+          setOverlayIgnore(win, true, { forward: true }, "inactive");
         }
       }
     } catch {
