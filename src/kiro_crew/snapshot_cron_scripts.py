@@ -61,13 +61,14 @@ def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> Non
         return
     # Imported here: the cron service is not on the snapshot module's load path.
     from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
+    from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
     try:
         svc = CronService(base_dir=mc)
         # A store that does not parse loads as empty rather than raising.
         svc.raise_if_store_unreadable()
         jobs = svc.list_jobs(include_disabled=False)
-    except (CronStoreBusy, CronStoreUnreadable, OSError):
+    except (CronStoreBusy, CronStoreUnreadable, CronStoreMigrationError, OSError):
         held["script_pause_failed"] = ["(the cron store could not be read)"]
         return
     for job in jobs:
@@ -129,10 +130,11 @@ def _runs_its_own_app_script(job: Any, mc: Path) -> bool:
 def _pause_one(svc: Any, job: Any, held: dict[str, list[str]]) -> None:
     """Pause one job through the store's locked pause, and list it as paused or failed."""
     from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
+    from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
     try:
         paused = svc.enable_job(job.id, enabled=False)
-    except (CronStoreBusy, CronStoreUnreadable, OSError):
+    except (CronStoreBusy, CronStoreUnreadable, CronStoreMigrationError, OSError):
         paused = False
     held["script_paused" if paused else "script_pause_failed"].append(job.name)
 
@@ -140,12 +142,13 @@ def _pause_one(svc: Any, job: Any, held: dict[str, list[str]]) -> None:
 def _still_paused(mc: Path, names: list[str]) -> list[str]:
     """The *names* whose job the live store has switched off, all of them if unreadable."""
     from kiro_crew.cron import CronService, CronStoreBusy, CronStoreUnreadable
+    from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
     try:
         svc = CronService(base_dir=mc)
         svc.raise_if_store_unreadable()
         off = {j.name for j in svc.list_jobs(include_disabled=True) if not j.enabled}
-    except (CronStoreBusy, CronStoreUnreadable, OSError):
+    except (CronStoreBusy, CronStoreUnreadable, CronStoreMigrationError, OSError):
         return names
     return [name for name in names if name in off]
 

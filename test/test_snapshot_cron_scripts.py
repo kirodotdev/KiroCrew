@@ -642,6 +642,26 @@ def test_a_rolled_back_replace_names_no_job_the_rollback_switched_back_on(
     assert "other" in paused and "digest" not in paused, out
 
 
+def test_a_store_that_cannot_migrate_refuses_the_restore_cleanly(tmp_path, monkeypatch, capsys):
+    from kiro_crew.cron import CronService
+    from kiro_crew.cron_service.store_location import CronStoreMigrationError
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+
+    def cannot_migrate(self, *_a, **_k):
+        raise CronStoreMigrationError("the old cron store could not be moved")
+
+    monkeypatch.setattr(CronService, "enable_job", cannot_migrate)
+    capsys.readouterr()
+
+    assert _restore(bundle, "merge") == 1
+
+    assert not (dst / "crons" / "digest.py").exists()
+    out = capsys.readouterr().out
+    assert "No file was restored" in out and "NOT paused" in out and "digest" in out, out
+
+
 def test_an_unreadable_file_with_no_name_is_named_by_its_component(tmp_path, monkeypatch, capsys):
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     _host_with_script_jobs(tmp_path, monkeypatch, live_digest="# old\n")
