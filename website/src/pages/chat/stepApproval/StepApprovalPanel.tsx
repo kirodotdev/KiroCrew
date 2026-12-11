@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Trans } from 'react-i18next'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { ShieldQuestion } from 'lucide-react'
 
 import { Btn } from '../../../components/ui'
@@ -14,11 +15,10 @@ const TITLE: Record<StepOp, string> = {
   http_get: 'pages.chat.stepApproval.title_http_get',
   upload: 'pages.chat.stepApproval.title_upload',
 }
-const WHAT: Record<StepOp, string> = {
+/** What the step can do, where the title and the call do not already say it. */
+const WHAT: Partial<Record<StepOp, string>> = {
   js: 'pages.chat.stepApproval.what_js',
-  cdp: 'pages.chat.stepApproval.what_cdp',
   http_get: 'pages.chat.stepApproval.what_http_get',
-  upload: 'pages.chat.stepApproval.what_upload',
 }
 const NO_TRUST = {
   cdp: 'pages.chat.stepApproval.no_trust_cdp',
@@ -28,6 +28,8 @@ const NO_TRUST = {
 } as const
 
 const chip = 'bg-bg-elevated px-1.5 py-0.5 rounded font-mono border border-border break-words'
+/** The transcript's one fold motion (ThinkingBlock's reasoning body). */
+const FOLD = { type: 'spring', damping: 26, stiffness: 280, mass: 0.8 } as const
 
 function errorText(code: string): string {
   if (code === 'stale') return i18nT('pages.chat.stepApproval.error_stale')
@@ -36,9 +38,16 @@ function errorText(code: string): string {
 
 /**
  * The browser step waiting for the person, under the live picture: what it will do,
- * the whole call, and three buttons. Nothing here reads typed words.
+ * the whole call, and three buttons. Nothing here reads typed words. While the
+ * person holds the browser the same panel folds to its title line, which says to
+ * hand back to answer, and unfolds again on hand back.
  */
-export function StepApprovalPanel({ sessionKey, approval }: { sessionKey: string; approval: StepApproval }) {
+export function StepApprovalPanel({ sessionKey, approval, folded = false }: {
+  sessionKey: string
+  approval: StepApproval
+  folded?: boolean
+}) {
+  const reduce = useReducedMotion()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const send = async (action: StepAction) => {
@@ -50,60 +59,66 @@ export function StepApprovalPanel({ sessionKey, approval }: { sessionKey: string
   }
   const host = approval.trustHost
   const noTrust = approval.hidden ? 'hidden' : approval.noTrust
+  const what = WHAT[approval.op]
   return (
     <section
-      key={approval.id}
-      className="border-t border-accent/50 bg-accent-subtle/40 px-3 py-3"
+      className={`border-t border-accent/50 bg-accent-subtle/40 px-3 ${folded ? 'py-2' : 'py-3'}`}
       aria-label={i18nT(TITLE[approval.op])}
       data-testid="step-approval"
+      data-folded={folded ? '' : undefined}
     >
       <div className="flex items-center gap-2">
         <ShieldQuestion size={16} aria-hidden="true" className="shrink-0 text-accent" />
-        <h3 className="m-0 min-w-0 flex-1 text-[14px] font-semibold text-text-strong">{i18nT(TITLE[approval.op])}</h3>
-        {approval.count > 1 && (
+        <h3 className="m-0 min-w-0 flex-1 truncate text-[14px] font-semibold text-text-strong">{i18nT(TITLE[approval.op])}</h3>
+        {folded ? (
+          <span className="shrink-0 text-[12px] text-muted" role="status" data-testid="step-approval-folded">{i18nT('pages.chat.stepApproval.folded')}</span>
+        ) : approval.count > 1 && (
           <span className="shrink-0 text-[12px] text-muted" data-testid="step-approval-position">
             {i18nT('pages.chat.stepApproval.position', { position: approval.position, count: approval.count })}
           </span>
         )}
       </div>
-      <p className="mt-1 mb-0 text-[13px] text-text">{i18nT(WHAT[approval.op])}</p>
-      {/* The whole call, as text: everything a press runs. */}
-      <pre className="mt-2 mb-0 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-bg px-3 py-2 font-mono text-[12px] text-text" data-testid="step-approval-call">{approval.shown}</pre>
-      {!host && noTrust && (
-        <p className="mt-2 mb-0 text-[12px] text-muted" data-testid="step-approval-no-trust">{i18nT(NO_TRUST[noTrust])}</p>
-      )}
-      <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
-        <Btn type="button" className="h-11 justify-center px-4 text-[15px] sm:h-9 sm:text-[13px]" onClick={() => { void send('deny') }} disabled={busy} data-testid="step-approval-deny">
-          {i18nT('pages.chat.stepApproval.deny')}
-        </Btn>
-        {host && (
-          <Btn type="button" className="h-auto min-h-11 justify-center px-4 py-2 text-[15px] sm:min-h-9 sm:text-[13px]" onClick={() => { void send('trust') }} disabled={busy} data-testid="step-approval-trust">
-            <span className="min-w-0 break-words text-left">
-              <Trans i18nKey="pages.chat.stepApproval.trust" components={{ mono: <span className={chip}>{host}</span> }} />
-            </span>
-          </Btn>
+      <AnimatePresence initial={false}>
+        {!folded && (
+          <motion.div
+            key="body"
+            initial={reduce ? false : { height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={reduce ? { opacity: 0, transition: { duration: 0 } } : { height: 0, opacity: 0 }}
+            transition={FOLD}
+            style={{ overflow: 'hidden' }}
+          >
+            {what && <p className="mt-1 mb-0 text-[13px] text-text">{i18nT(what)}</p>}
+            {/* The whole call, as text: everything a press runs. */}
+            <pre className="mt-2 mb-0 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-bg px-3 py-2 font-mono text-[12px] text-text" data-testid="step-approval-call">{approval.shown}</pre>
+            {!host && noTrust && (
+              <p className="mt-2 mb-0 text-[12px] text-muted" data-testid="step-approval-no-trust">{i18nT(NO_TRUST[noTrust])}</p>
+            )}
+            <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+              <Btn type="button" className="h-11 justify-center px-4 text-[15px] sm:h-9 sm:text-[13px]" onClick={() => { void send('deny') }} disabled={busy} data-testid="step-approval-deny">
+                {i18nT('pages.chat.stepApproval.deny')}
+              </Btn>
+              {host && (
+                <Btn type="button" className="h-auto min-h-11 justify-center px-4 py-2 text-[15px] sm:min-h-9 sm:text-[13px]" onClick={() => { void send('trust') }} disabled={busy} data-testid="step-approval-trust">
+                  <span className="min-w-0 break-words text-left">
+                    <Trans i18nKey="pages.chat.stepApproval.trust" components={{ mono: <span className={chip}>{host}</span> }} />
+                  </span>
+                </Btn>
+              )}
+              <Btn primary type="button" className="h-11 justify-center px-4 text-[15px] sm:h-9 sm:text-[13px]" onClick={() => { void send('allow') }} disabled={busy} data-primary="" data-testid="step-approval-allow">
+                {i18nT('pages.chat.stepApproval.allow')}
+              </Btn>
+            </div>
+            {host && (
+              <p className="mt-2 mb-0 text-[12px] text-muted sm:text-right" data-testid="step-approval-trust-scope">
+                <Trans i18nKey="pages.chat.stepApproval.trust_scope" components={{ mono: <span className="font-mono">{host}</span> }} />
+              </p>
+            )}
+            <ErrorNotice variant="inline" message={error} className="mt-2" askAgent testId="step-approval-error" />
+          </motion.div>
         )}
-        <Btn primary type="button" className="h-11 justify-center px-4 text-[15px] sm:h-9 sm:text-[13px]" onClick={() => { void send('allow') }} disabled={busy} data-primary="" data-testid="step-approval-allow">
-          {i18nT('pages.chat.stepApproval.allow')}
-        </Btn>
-      </div>
-      {host && (
-        <p className="mt-2 mb-0 text-[12px] text-muted sm:text-right" data-testid="step-approval-trust-scope">
-          <Trans i18nKey="pages.chat.stepApproval.trust_scope" components={{ mono: <span className="font-mono">{host}</span> }} />
-        </p>
-      )}
-      <ErrorNotice variant="inline" message={error} className="mt-2" askAgent testId="step-approval-error" />
+      </AnimatePresence>
     </section>
-  )
-}
-
-/** While the person holds the browser: one line, the step waits until they hand back. */
-export function StepApprovalFolded() {
-  return (
-    <div className="flex items-center gap-2 border-t border-accent/50 bg-accent-subtle/40 px-3 py-2 text-[13px] text-text-strong" role="status" data-testid="step-approval-folded">
-      <ShieldQuestion size={14} aria-hidden="true" className="shrink-0 text-accent" />
-      <span className="min-w-0 flex-1">{i18nT('pages.chat.stepApproval.folded')}</span>
-    </div>
   )
 }
 
@@ -124,6 +139,6 @@ export function StepApprovalSlot({ sessionKey, approval, lapsed, inControl }: {
   lapsed: StepOp | null
   inControl: boolean
 }) {
-  if (approval) return inControl ? <StepApprovalFolded /> : <StepApprovalPanel key={approval.id} sessionKey={sessionKey} approval={approval} />
+  if (approval) return <StepApprovalPanel key={approval.id} sessionKey={sessionKey} approval={approval} folded={inControl} />
   return lapsed ? <StepApprovalLapsed /> : null
 }
