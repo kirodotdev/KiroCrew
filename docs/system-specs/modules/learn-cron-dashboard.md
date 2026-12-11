@@ -8134,7 +8134,15 @@ own slot), so an in-process app reconciler's revival or an agent's
 `monitor_update` leaves it stopped, and a directive re-arm does not displace it
 (an unknown reason is evidence). A later stop of a held loop (a pause or any
 other stop) keeps `unverified_row`, so the hold lasts until the owner's resume.
-The resume saves it and so records its digest.
+The resume saves it and so records its digest. Why it is held and which goal
+popover buttons clear it (`model.UNVERIFIED_ROW_HOLD_DETAIL`) is the stop
+record's `detail`, the refused re-arm's reason (its "NOT armed" notice), and
+the in-band refusal `monitor_start` and `monitor_watch` answer with instead of a
+"requested" ack when their preflight reads such a loop. A held gated loop whose
+gate recorded a re-armable outcome (the reading's `watch.outcome`) is replaceable
+there, so the preflight lets that arm through. A held structured
+watch's stop record names its own remedy instead (`UNVERIFIED_WATCH_HOLD_DETAIL`:
+Restart monitor, or a re-arm from its session).
 A structured watch, which that route does not resume, is held the way the other
 watches stopped at startup are: terminal, outcome `blocked`, reason
 `unverified_row`, replacing whatever outcome it stored (a record this build

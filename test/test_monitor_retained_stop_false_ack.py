@@ -31,15 +31,18 @@ from kiro_crew import mcp_core, session_directive
 from kiro_crew.autonudge import (
     AutoNudgeService,
     MonitorUpdateConflict,
+    NudgeLoop,
     _stopped_row_is_replaceable,
 )
-from kiro_crew.dashboard.handlers.autonudge import _redact_monitor_value
+from kiro_crew.autonudge_service.model import UNVERIFIED_ROW_HOLD_DETAIL, UNVERIFIED_ROW_REASON
+from kiro_crew.dashboard.handlers.autonudge import _autonudge_loop_reading, _redact_monitor_value
 from kiro_crew.mcp_tools import control
 from kiro_crew.monitoring.models import (
     MONITOR_PUBLIC_FIELDS,
     MONITOR_STOP_INVALID_RECORD,
     MonitorBudgets,
     MonitorOutcome,
+    MonitorState,
     monitor_state_public_dict,
     retained_outcome_blocks_rearm,
 )
@@ -289,6 +292,77 @@ class TestTheToolRefusesInBandInsteadOfAcknowledging:
         assert "/api/autonudge/session-monitor" in retained_user_stop
 
 
+def _legacy_loop_reading(stopped_reason: str) -> dict[str, Any]:
+    """The reading of a stopped plain loop, as ``monitor_inspect`` showed it in the issue."""
+    return {
+        "enabled": True,
+        "monitor": None,
+        "autonudge_loop": {
+            "active": False,
+            "cycle_count": 0,
+            "gate": True,
+            "id": "b66ffb8f",
+            "stopped_reason": stopped_reason,
+            "watch": {"kind": "gh-pr", "target": "acme/widgets#83"},
+        },
+    }
+
+
+class TestAHeldLegacyLoopIsRefusedInBand:
+    """A plain loop the gateway loaded held (``unverified_row``) is not replaced by a re-arm."""
+
+    @pytest.mark.parametrize("tool", ["monitor_start", "monitor_watch"])
+    def test_the_arm_tools_name_the_hold_and_its_buttons(
+        self, bound: str, monkeypatch: pytest.MonkeyPatch, tool: str
+    ) -> None:
+        monkeypatch.setattr(
+            mcp_core, "_get", lambda *a, **k: _legacy_loop_reading(UNVERIFIED_ROW_REASON)
+        )
+        if tool == "monitor_start":
+            out = control.monitor_start(
+                "monitor_start", {"message": f"Watch {PR_B}", "interval_secs": 300}
+            )
+        else:
+            out = _watch()
+
+        assert not _emitted(out, tool), out
+        assert not _looks_like_success(out), out
+        assert out.startswith(f"{tool}: NOT applied")
+        assert UNVERIFIED_ROW_HOLD_DETAIL in out
+
+    def test_a_legacy_loop_stopped_for_another_reason_still_reaches_the_turn_boundary(
+        self, bound: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(mcp_core, "_get", lambda *a, **k: _legacy_loop_reading("cycle_cap"))
+
+        assert _emitted(_watch())
+
+    @pytest.mark.parametrize("outcome", [None, *MonitorOutcome])
+    def test_a_held_gated_loop_is_refused_exactly_when_the_turn_boundary_refuses_it(
+        self, bound: str, monkeypatch: pytest.MonkeyPatch, outcome: MonitorOutcome | None
+    ) -> None:
+        """A gate that recorded a re-armable outcome is judged by it there, so it arms."""
+        loop = NudgeLoop(
+            id="b66ffb8f",
+            slot_key=SLOT,
+            message="watch",
+            gate=True,
+            active=False,
+            stopped_reason=UNVERIFIED_ROW_REASON,
+        )
+        loop.monitor = MonitorState(
+            kind="gh-pr", target=PR_A, objective="review_ready", created_ts=0.0, outcome=outcome
+        )
+        reading = {
+            "enabled": True,
+            "monitor": None,
+            "autonudge_loop": _autonudge_loop_reading(loop),
+        }
+        monkeypatch.setattr(mcp_core, "_get", lambda *a, **k: reading)
+
+        assert _emitted(_watch()) == _stopped_row_is_replaceable(loop)
+
+
 class TestThePreflightDoesNotOverRefuse:
     """A preflight stricter than the arm path would block legitimate arming."""
 
@@ -314,6 +388,12 @@ class TestThePreflightDoesNotOverRefuse:
             {"enabled": True, "active": True, "monitor": {"outcome": None, "target": PR_A}},
             {"enabled": True, "monitor": None, "autonudge_loop": {"active": True}},
             {},
+            # A held structured watch: a re-arm from its session replaces it.
+            {
+                "enabled": True,
+                "monitor": {"outcome": "blocked", "stopped_reason": UNVERIFIED_ROW_REASON},
+                "autonudge_loop": {"active": False, "stopped_reason": UNVERIFIED_ROW_REASON},
+            },
         ],
     )
     def test_a_reading_that_names_no_retained_stop_still_arms(
