@@ -215,8 +215,9 @@ def authored_spec_toolless_verdict(
     """Like :func:`authored_spec_is_toolless`, but ``None`` when no spec exists. Blocking.
 
     *backend* is the backend the caller's session starts on. On KAS the background
-    helper is judged as KAS is sent it (``client_mcp_array.kas_lite_spec_is_toolless``);
-    any other backend, or no backend, judges the file as the harness loads it.
+    helper is judged as KAS is sent it, Crew's own template, without reading a file
+    (``client_mcp_array.kas_lite_spec_is_toolless``); any other backend, or no
+    backend, judges the file as the harness loads it.
 
     ``False`` means a spec exists and it mounts something, or it exists and the
     reader will not answer for it: two specs declaring the name (ambiguous), a
@@ -235,12 +236,14 @@ def authored_spec_toolless_verdict(
     from kiro_crew.agent_spec_format import agent_spec_candidates
     from kiro_crew.config.paths import project_agents_dir
 
+    if backend == ACP_BACKEND_KAS:
+        # Judged before any file is read: KAS is sent Crew's own template for the
+        # background helper, so a missing, unreadable or edited file changes nothing.
+        sent = client_mcp_array.kas_lite_spec_is_toolless(agent, work_dir)
+        if sent is not None:
+            return sent
     spec = session_mcp.agent_spec_snapshot(agent, work_dir=work_dir)
     if spec is not None:
-        if backend == ACP_BACKEND_KAS:
-            sent = client_mcp_array.kas_lite_spec_is_toolless(agent, work_dir)
-            if sent is not None:
-                return sent
         return client_mcp_array.spec_is_toolless(spec)
     try:
         if agent_spec_path(agent) is not None:
