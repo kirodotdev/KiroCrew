@@ -18596,6 +18596,11 @@
           "unknown_registry": "Questo registry è stato rimosso da App, quindi non può essere considerato attendibile."
         },
         "yolo_duration_load_failed": "Impossibile caricare la durata salvata. L'opzione evidenziata è quella predefinita, non quella salvata.",
+        "yolo_turn_on": "Attiva",
+        "yolo_turn_off": "Disattiva",
+        "yolo_turn_off_keeps_modes": "Ogni chat mantiene la propria modalità Normale, Letture o Fiducia.",
+        "yolo_turn_on_failed": "Non è stato possibile attivare l’approvazione automatica.",
+        "yolo_turn_off_failed": "Non è stato possibile disattivare l’approvazione automatica.",
         "tailnet_copy_failed": "Copia non riuscita. Seleziona l'indirizzo e copialo manualmente.",
         "distribution_error_misconfigured_detail": "La dichiarazione della policy centrale su questo host non può essere interpretata, quindi non viene recuperato alcun limite.",
         "distribution_refresh_rejected_detail": "L'ultimo aggiornamento della policy è stato rifiutato dall'origine.",

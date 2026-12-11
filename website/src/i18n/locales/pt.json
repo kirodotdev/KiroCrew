@@ -18596,6 +18596,11 @@
           "unknown_registry": "Este registro foi removido de Apps, então não pode ser marcado como confiável."
         },
         "yolo_duration_load_failed": "Não foi possível carregar a duração salva. A opção destacada é o padrão, não o que está salvo.",
+        "yolo_turn_on": "Ativar",
+        "yolo_turn_off": "Desativar",
+        "yolo_turn_off_keeps_modes": "Cada chat mantém seu próprio modo Normal, Leituras ou Confiança.",
+        "yolo_turn_on_failed": "Não foi possível ativar a aprovação automática.",
+        "yolo_turn_off_failed": "Não foi possível desativar a aprovação automática.",
         "tailnet_copy_failed": "Falha ao copiar. Selecione o endereço e copie manualmente.",
         "distribution_error_misconfigured_detail": "A declaração de política central neste host não pôde ser interpretada, então nenhum limite está sendo obtido.",
         "distribution_refresh_rejected_detail": "A última atualização da política foi rejeitada pela origem.",

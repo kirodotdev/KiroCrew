@@ -18136,6 +18136,11 @@
           "unknown_registry": "Diese Registry wurde aus Apps entfernt und kann daher nicht als vertrauenswürdig eingestuft werden."
         },
         "yolo_duration_load_failed": "Die gespeicherte Dauer konnte nicht geladen werden. Die hervorgehobene Option ist der Standardwert, nicht der gespeicherte.",
+        "yolo_turn_on": "Einschalten",
+        "yolo_turn_off": "Ausschalten",
+        "yolo_turn_off_keeps_modes": "Jeder Chat behält sein eigenes Normal, Lesen oder Vertrauen.",
+        "yolo_turn_on_failed": "Die automatische Genehmigung konnte nicht eingeschaltet werden.",
+        "yolo_turn_off_failed": "Die automatische Genehmigung konnte nicht ausgeschaltet werden.",
         "tailnet_copy_failed": "Kopieren fehlgeschlagen. Markiere die Adresse und kopiere sie manuell.",
         "distribution_error_misconfigured_detail": "Die zentrale Richtliniendeklaration auf diesem Host konnte nicht gelesen werden, daher wird keine Obergrenze abgerufen.",
         "distribution_refresh_rejected_detail": "Die letzte Richtlinienaktualisierung wurde von der Quelle abgelehnt.",

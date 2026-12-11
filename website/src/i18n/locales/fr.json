@@ -18596,6 +18596,11 @@
           "unknown_registry": "Ce registre a été retiré d'Apps, il ne peut donc pas être marqué comme fiable."
         },
         "yolo_duration_load_failed": "Impossible de charger la durée enregistrée. L'option en surbrillance est la valeur par défaut, pas celle enregistrée.",
+        "yolo_turn_on": "Activer",
+        "yolo_turn_off": "Désactiver",
+        "yolo_turn_off_keeps_modes": "Chaque discussion garde son propre mode Normal, Lectures ou Confiance.",
+        "yolo_turn_on_failed": "Impossible d’activer l’approbation automatique.",
+        "yolo_turn_off_failed": "Impossible de désactiver l’approbation automatique.",
         "tailnet_copy_failed": "Copie impossible. Sélectionnez l'adresse et copiez-la manuellement.",
         "distribution_error_misconfigured_detail": "La déclaration de politique centrale sur cet hôte n'a pas pu être analysée ; aucun plafond n'est donc récupéré.",
         "distribution_refresh_rejected_detail": "La dernière actualisation de la politique a été rejetée par la source.",

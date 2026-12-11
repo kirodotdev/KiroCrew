@@ -653,6 +653,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/tags"),
         ("POST", "/api/chat/tags/{id}/adopt"),
         ("POST", "/api/chat/threads/{mid}/reply"),
+        ("POST", "/api/chat/yolo-off"),
         ("POST", "/api/cloud/launch"),
         ("POST", "/api/cloud/launch/{id}/cancel"),
         ("POST", "/api/cloud/launch/{id}/signin"),

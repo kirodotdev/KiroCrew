@@ -10150,6 +10150,11 @@
           "unknown_registry": "This registry was removed from Apps, so it can't be trusted."
         },
         "yolo_duration_load_failed": "Could not load the saved duration. The highlighted option is the default, not what is stored.",
+        "yolo_turn_on": "Turn on",
+        "yolo_turn_off": "Turn off",
+        "yolo_turn_off_keeps_modes": "Every chat keeps its own Normal, Reads or Trust.",
+        "yolo_turn_on_failed": "Could not turn on auto-approve.",
+        "yolo_turn_off_failed": "Could not turn off auto-approve.",
         "tailnet_copy_failed": "Copy failed. Select the address and copy it manually.",
         "distribution_error_misconfigured_detail": "The central policy declaration on this host could not be parsed, so no ceiling is being fetched.",
         "distribution_refresh_rejected_detail": "The last policy refresh was rejected by the source.",
