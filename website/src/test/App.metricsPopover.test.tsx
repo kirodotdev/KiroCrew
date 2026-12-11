@@ -406,6 +406,30 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
   })
 
+  it.each([
+    ['hover', (el: HTMLElement) => fireEvent.mouseEnter(el)],
+    // The keyboard opener is ArrowDown on the focused control (useHoverIntent):
+    // focus alone opens nothing, so Tab can pass the control.
+    ['the keyboard', (el: HTMLElement) => { el.focus(); fireEvent.keyDown(el, { key: 'ArrowDown' }) }],
+  ])('opens the card from %s over the wide-band dashes when the read keeps failing', async (_how, open) => {
+    // Wide band, readings on, no frame ever: the dashes are the control's
+    // only form, so the card is where the failure is told.
+    vi.mocked(api.system).mockRejectedValue(new Error('metrics unavailable'))
+    localStorage.setItem('mc-topbar-metrics', '1')
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    await waitFor(() => expect(queryClient.getQueryState(['system-metrics'])?.status).toBe('error'))
+    const btn = await screen.findByRole('button', { name: /System metrics/ })
+    expect(btn.textContent).toMatch(/CPU —/)
+    expect(btn.getAttribute('aria-haspopup')).toBeNull()
+
+    open(btn)
+
+    const card = await screen.findByRole('tooltip', { name: /System metrics/ })
+    expect(within(card).getByTestId('metrics-card-fetch-failed').textContent).toBe('The last metrics update failed')
+    expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
+    expect(btn.getAttribute('aria-describedby')).toBe(card.id)
+  })
+
   it('previews the card on hover in the collapsed band, and a click pins it as a dialog', async () => {
     injected = collapseTheLadder()
     renderWithProviders(<App />, { route: '/chat' })

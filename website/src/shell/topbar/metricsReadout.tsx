@@ -265,12 +265,10 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
   }
   // Every form sits in the same HoverTip, so a change of form re-renders one
   // button in place instead of mounting a new one in the capsule (see the
-  // dashes below). Only an open toggle with no frame yet carries a hint, and
-  // only inline, where no hover card opens: every other form has the card.
+  // dashes below). No form carries a hint of its own: each one has the card.
   if (!metricsOpen) {
     return (<HoverTip key="metrics"><button className={`${seg} ${popoverTrigger && metricsPopoverOpen ? 'text-accent' : 'text-muted hover:text-text'}`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...hoverProps, 'aria-describedby': metricsDescribedBy, 'aria-label': i18nT('app.system_metrics'), 'aria-pressed': false, onClick: () => { metricsHover.close(); setMetricsOpen(true); safeSetItem('mc-topbar-metrics', '1') } })}><AudioWaveform size={12} /></button></HoverTip>)
   } else if (!sysMetrics) {
-    const hideHint = popoverTrigger ? undefined : `${i18nT('app.system_metrics')} — ${i18nT('app.click_to_hide')}`
     // Every OPEN state pushes a toggle. This branch is reached
     // whenever the query has produced no frame, which is the whole
     // of the first fetch AND the retry window of a failing one
@@ -304,7 +302,10 @@ export function metricsSegment(metrics: MetricsReadout, seg: string, foldPopover
       // `container-type`-contained group is what stranded the header's
       // backdrop (see .topbar-glass in index.css), so the two halves
       // of this fix meet here.
-      return (<HoverTip key="metrics" label={hideHint}><button className={`${seg} group gap-2 text-[11px] font-mono opacity-60`} {...(popoverTrigger ?? { 'aria-pressed': true, onClick: () => { setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
+      // Wired like the loaded readout: hover and keyboard focus open the
+      // metrics card, which carries the click-to-hide hint and, on a
+      // failed read, its one failed-update line.
+      return (<HoverTip key="metrics"><button className={`${seg} group gap-2 text-[11px] font-mono opacity-60`} {...(popoverTrigger ?? { ref: metricsBtnRef, ...hoverProps, 'aria-describedby': metricsDescribedBy, 'aria-pressed': true, onClick: () => { metricsHover.close(); setMetricsOpen(false); safeSetItem('mc-topbar-metrics', '0') } })}>
         {/* Same two-form structure as the loaded readout: the
             container query picks the icon on the narrow rung, and the
             name is sr-only so the icon-only form is still named. The
@@ -405,7 +406,7 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
         // frame means.
         // No frame yet: nothing to list. A failed read says so on the one
         // muted line below.
-        if (!sysMetrics) return null
+        if (!sysMetrics) return !metricsPopoverOpen && metricsOpen && metricsInlineFits ? <div className="text-[10px] text-muted">{i18nT('app.click_to_hide')}</div> : null
         const { cpuValid, memValid, dskValid, m } = readMetricsFrame(sysMetrics)
         const dskUsed = m.diskTotal - m.diskFree
         // An invalid reading renders a dash for its percentage; the detail

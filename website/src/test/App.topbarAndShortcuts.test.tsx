@@ -1334,6 +1334,12 @@ describe('top-bar hints render in the page, not as a native title', () => {
     onTestFinished(() => localStorage.removeItem('mc-topbar-metrics'))
     renderWithProviders(<App />, { route: '/chat' })
     await screen.findByText(/CPU —/)
-    await expectInPageHint(screen.getByRole('button', { name: /System metrics/ }), `${i18nT('app.system_metrics')} — ${i18nT('app.click_to_hide')}`)
+    // The metrics card carries the hint for every form of the control,
+    // the pending dashes included, so no native title or HoverTip label.
+    const btn = screen.getByRole('button', { name: /System metrics/ })
+    expect(btn.hasAttribute('title')).toBe(false)
+    fireEvent.mouseEnter(btn)
+    const card = await screen.findByRole('tooltip', { name: /System metrics/ })
+    expect(card.textContent).toContain(i18nT('app.click_to_hide'))
   })
 })
