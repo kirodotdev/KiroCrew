@@ -85,12 +85,14 @@ beforeEach(() => {
 })
 
 describe('theme.install card', () => {
-  it('leaves the selected theme alone when the option is off', async () => {
+  it('refreshes the catalog without changing the selected theme when the option is off', async () => {
     plan.run.mockResolvedValue({ ok: true, response: { ok: true, slug: 'lcars' } })
     mount(card())
     fireEvent.click(screen.getByTestId('change-card-apply'))
-    await waitFor(() => expect(plan.run).toHaveBeenCalled())
-    expect(themeApi.loadCustomThemes).not.toHaveBeenCalled()
+    await waitFor(() => expect(themeApi.loadCustomThemes).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await themeApi.loadCustomThemes.mock.results[0]?.value
+    })
     expect(themeApi.setColorTheme).not.toHaveBeenCalled()
   })
 
