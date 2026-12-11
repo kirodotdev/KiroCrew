@@ -476,6 +476,42 @@ class TestSubagentPlacement:
         plan = self._manager()._sharing_plan(info, cfg=cfg)
         assert (plan.shared, plan.reason) == (False, "the owner's default for 'coding' work")
 
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("close_subagent_managers")
+    async def test_start_kwargs_passes_an_off_loop_config_snapshot(self, monkeypatch) -> None:
+        from kiro_crew.config import load_memo
+        from kiro_crew.execution_context import execution_for_store
+        from kiro_crew.subagent import SubagentInfo
+        from kiro_crew.subagent_manager.turn_session import start_kwargs
+
+        cfg = KiroCrewConfig(agent=AgentConfig(task_kind_models={"coding": KIND_MODEL}))
+        manager = self._manager()
+        execution_context = execution_for_store("")
+        monkeypatch.setattr(load_memo, "memoized", lambda *_args, **_kwargs: cfg)
+
+        def _blocking_load(_cls):
+            raise AssertionError("the sharing helper loaded config on the event loop")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_blocking_load))
+        info = SubagentInfo(
+            id="k2",
+            task="t",
+            model="caller-model",
+            reasoning_effort="high",
+            parent_session_key="dashboard:slot1",
+            execution_context=execution_context,
+            task_kind="coding",
+        )
+        extra, plan = await start_kwargs(
+            manager._run_events,
+            info,
+            "template",
+            SimpleNamespace(selection_name=""),
+        )
+        assert plan.eff_model == "caller-model"
+        assert plan.eff_effort == "high"
+        assert extra["task_kind"] == "coding"
+
     def test_the_run_record_carries_the_kind(self) -> None:
         from kiro_crew.subagent import SubagentInfo
 

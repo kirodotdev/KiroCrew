@@ -207,10 +207,6 @@ def _kas_shared_places_left(
 def _task_kind_pinned(self: RunEventCoordinator, task_kind: str, cfg: Any) -> bool:
     """Whether the owner pinned a model or an effort for *task_kind*. Never raises."""
     try:
-        if cfg is None:
-            from kiro_crew.config.loader import KiroCrewConfig
-
-            cfg = KiroCrewConfig.load()
         agent_cfg = cfg.agent
         return bool(agent_cfg.task_kind_model(task_kind) or agent_cfg.task_kind_effort(task_kind))
     except Exception:
@@ -221,7 +217,7 @@ def _sharing_plan_impl(
     self: RunEventCoordinator,
     info: SubagentInfo,
     *,
-    cfg: Any = None,
+    cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
 ) -> _SharingPlan:
     """Decide how *info* will start: the ONE decision behind both callers.
@@ -289,14 +285,12 @@ def _sharing_plan_impl(
         reason = "another AWS profile than the parent's"
     if shared and not eff_model:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.config.loader import KiroCrewConfig
 
         try:
             host = self._manager._get_parent_runtime(info.parent_session_key) or getattr(
                 self._manager._sessions, "_subagent_runtimes", {}
             ).get(info.parent_session_key)
             if getattr(host, "acp_backend", None) == ACP_BACKEND_KAS:
-                cfg = cfg if cfg is not None else KiroCrewConfig.load()
                 template = info.agent or getattr(info.execution_context, "template_id", "")
                 shared = cfg.resolve_session_effort(template or None, "") == ""
                 reason = "" if shared else "a configured session effort on KAS"

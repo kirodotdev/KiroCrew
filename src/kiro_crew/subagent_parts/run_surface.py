@@ -360,7 +360,7 @@ def _sharing_plan(
     self: SubagentManager,
     info: SubagentInfo,
     *,
-    cfg: Any = None,
+    cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
 ) -> _SharingPlan:
     return self._run_events._sharing_plan_impl(info, cfg=cfg, child_aws_profile=child_aws_profile)
