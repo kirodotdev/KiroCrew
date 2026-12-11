@@ -576,6 +576,17 @@ drains the pipes, so a member left holding one does not turn the answer into a t
 It grants nothing: the signal reaches only the group the call's own child leads, and a
 descendant that ``setsid()``-ed stays outside it. A value that is not a bool, and
 ``True`` on Windows, are refused before anything is prepared.
+
+Level 83 adds no SDK name. On every stdio MCP server an app's manifest declares, the
+gateway sets ``KIROCREW_APP_NAME`` to the app's installed name and
+``KIROCREW_APP_DATA_DIR`` to the app's own data folder, the one ``ctx.data_dir`` names in
+its backend, replacing a value the manifest gives either. A ``command: "kirocrew"``
+server, a ``url`` server and a python server that runs a ``kiro_crew`` module get
+neither. In a server whose data home is the gateway's, the backend SDK names that read
+``KIROCREW_APP_NAME`` act for that app, as they do in a backend. Where the data home
+differs, so ``KIROCREW_APP_DATA_DIR`` is not the app's folder in it, they refuse as they
+do without the name. It adds no reach: the server runs where it ran, and the folder is
+its own app's.
 """
 
-APP_SDK_LEVEL = 82
+APP_SDK_LEVEL = 83

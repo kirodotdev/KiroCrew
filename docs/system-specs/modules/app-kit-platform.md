@@ -9346,7 +9346,9 @@ level 81 adds the backend SDK's `nested_repo_driver_reason`, the gateway's own p
 driver a nested repository's config names, with every probe git sandboxed at the caller's
 tier (§40);
 level 82 adds the keyword `reap_group` on the backend SDK's `run_sandboxed_async`, which
-kills the child's process group once the child exits normally too (§40).
+kills the child's process group once the child exits normally too (§40);
+level 83 sets the app's name and its own data folder on every stdio MCP server its
+manifest declares (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69, 77 and 81 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one
@@ -13202,9 +13204,10 @@ refused or run, writes the one `tool_invocation` row `call_tool_with_logging` wr
 with `session_key` (the row's caller) `app:<name>` and `downstream_service`
 `<name>:<server>`, the registered server's key, and every string argument withheld. The
 name is the `app_name` the app passes, a required argument, and must match the app-name
-grammar (`LookupError`). It is never read from the environment: kiro-cli starts the
-server from the manifest's `mcpServers` entry with no app name of its own, so a fallback
-would only ever be absent or stale. Attribution is cooperative, as for
+grammar (`LookupError`). It is never read from the environment: the name registration
+sets on the server (level 83, "The app's name in an MCP server" below) is absent on a
+gateway below that level and wherever a launch drops the entry's env, so the argument stays
+required. Attribution is cooperative, as for
 `audit_log`, and the rows are not `critical`. A process the gateway did not boot
 resolves its platform context first (`_platform.ensure_context`), so the rows are
 redacted under the edition's policy. Whether the managed tool policy applies is decided
@@ -13544,6 +13547,36 @@ in-process API prevents). A spawned backend whose process cannot open the log ge
 error, which is the fail-closed answer; `POST /api/apps/<name>/_sel` with `critical:
 true` (`apps/sel_routes.py`) is the gateway-written form of the same row.
 
+**The app's name in an MCP server** (level 83). Registration sets `KIROCREW_APP_NAME` to
+the app's installed name and `KIROCREW_APP_DATA_DIR` to `app_data_dir(name)` (created
+0700 at registration, as a backend start creates it) on every stdio server an app's
+manifest declares. One helper, `apps/bridges_mcp.with_app_mcp_env`, serves both writers
+of the app's entries, `_register_mcp_servers` and the stdio fallback of
+`agent_materialization/mcp_sources._collect_app_mcp_servers`, so they agree. It assigns
+both keys last, after the host CLI pin, `resolve_stdio_command` and `emit_env`, so a value
+the manifest gives either is replaced. A `url` entry, a `command: "kirocrew"` entry and a
+python entry that launches a `kiro_crew` module (`_targets_gateway_module`) get neither:
+the last two run core's own code, where `mcp_core_parts/governance._governance_app` reads
+`KIROCREW_APP_NAME` to choose the app's governance profile over the surface's. Every
+backend SDK reader of the name (`audit_log`, `start_sandboxed_child`,
+`verified_download`, `read_sealed_record`, and `hide_data_home=True` with no app named)
+reads it through `backend_sdk.audit.spawned_app_name()`. Where `KIROCREW_APP_DATA_DIR`
+is present, the name counts only when it is an app folder name and the folder is
+`peek_data_home() / "apps" / name / "data"`, compared as `normcase(abspath())` on both
+sides: no link is followed and nothing is created. Otherwise the answer is `""`, and
+each reader refuses as it does with no name. A spawned backend carries no
+`KIROCREW_APP_DATA_DIR`, so its answer is the name as before. In a server whose data
+home is the gateway's, the readers therefore act for the app, as in a backend, and in
+one whose data home differs they refuse. The KAS launcher (`kas_env_shim`) takes
+`KIROCREW_HOME` out of the environment before it starts the server, so on a gateway
+whose data home is relocated a server the default engine starts resolves the default
+home and the readers refuse there; both keys still arrive, through the launch snapshot.
+It adds no reach: each reader runs in the
+calling process, with no route, secret or gateway call, and code in that process could
+set the name itself, since attribution is cooperative. A shared server's launch
+approval hashes its whole declared env, the two keys included, so a launch approved
+below level 83 is offered for approval again once.
+
 **Pinned paths.** For a file a person named by path, which anything running as the
 same user can swap for a link between a check and the open. The caller refuses the
 path when `supports_pinned_walk()` is `False` (Windows, which has no `O_NOFOLLOW` or
@@ -13629,6 +13662,8 @@ Level 77 adds `run_git_isolated`.
 Level 81 adds `nested_repo_driver_reason`.
 Level 82 adds the keyword `reap_group` on `run_sandboxed_async` (`_KEYWORD_LEVELS`) and no
 backend SDK name.
+Level 83 adds no backend SDK name: the readers of `KIROCREW_APP_NAME` read it through
+`spawned_app_name`, which an app's MCP server answers from its own data home.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its

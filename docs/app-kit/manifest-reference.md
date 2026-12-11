@@ -164,7 +164,10 @@ installed against:
 - The host CLI name `kirocrew` is pinned to the running gateway before any of
   the above applies.
 
-A stdio entry's `env` values are passed through as declared. A
+A stdio entry's `env` values are passed through as declared, and from level 83
+registration adds `KIROCREW_APP_NAME` and `KIROCREW_APP_DATA_DIR`, the app's name and
+its own data folder, replacing any value the entry gives either (see
+[MCP Server Environment Variables](api-reference.md#mcp-server-environment-variables)). A
 `secret://<name>` value is **not** resolved for app servers when kiro-cli
 spawns them: the server receives the literal reference text. Registration logs
 a warning naming the app, server and env key when it sees one. How an app may
@@ -214,7 +217,7 @@ calls to that chat, say) can opt in on its entry:
 
 Only the literal `true` opts in. The entry reaches the agent spec as declared,
 and when a session starts the server receives one extra variable,
-`KIROCREW_SESSION_LABEL`, holding that session's key. That is all it receives: no
+`KIROCREW_SESSION_LABEL`, holding that session's key. That is all the opt-in adds: no
 port, no session token, no `KIROCREW_SESSION_KEY`, and no internal secret. The
 label is a name, not a credential, and no Kiro Crew identity resolver reads it, so
 it cannot be presented to the gateway as the session.

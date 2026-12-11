@@ -5566,7 +5566,9 @@ Security and lifecycle:
   the old file, as a spawn does.
 - An app's agent MCP servers (the stdio `mcpServers` its agents declare, which kiro-cli
   starts in the agent sandbox) get neither a secret nor an app token, so they cannot
-  call the app's own routes.
+  call the app's own routes. From level 83 the stdio servers the app's manifest declares
+  get the app's name and its data folder
+  ([MCP Server Environment Variables](#mcp-server-environment-variables)).
 - If the app has no secret, the gateway injects neither the secret nor anything derived from
   it (including the proof); a secret-less backend is otherwise unchanged.
 - `KIROCREW_GATEWAY_ORIGIN` is fail-closed: it is present only when the gateway has real
@@ -5603,6 +5605,32 @@ the one behind your sidebar badge; another app's note reads as `404`. The dashbo
 gets the same list from `useAppNotifications()`. Both need `APP_SDK_LEVEL >= 4`: an
 older host answers the routes with `404`, and a page that must also load there reads
 the hook through a namespace import (`sdk.APP_SDK_LEVEL >= 4 && sdk.useAppNotifications`).
+
+### MCP Server Environment Variables
+
+Level 83. The gateway sets two variables on every stdio server your manifest's
+`mcpServers` declares, except one whose `command` is `kirocrew` and a python one whose
+`args` launch a `kiro_crew` module:
+
+| Variable | Meaning |
+|---|---|
+| `KIROCREW_APP_NAME` | This app's installed name. |
+| `KIROCREW_APP_DATA_DIR` | This app's own data folder, the one `ctx.data_dir` names in your backend. The gateway creates it, owner-only, when it registers the server. |
+
+Your manifest cannot choose either value: the gateway's replaces any value the entry
+declares. Nothing else is added: no `KIROCREW_HOME`, no app secret and no app token.
+
+In a server whose data home is the gateway's, the backend SDK names that read
+`KIROCREW_APP_NAME` (`audit_log`, `start_sandboxed_child`, `verified_download`,
+`read_sealed_record`, and `hide_data_home=True`) act for your app, as they do in your
+backend. Where the server's data home is another one, so `KIROCREW_APP_DATA_DIR` is not
+your app's folder in it, they refuse with `LookupError`, as they do when the name is
+unset. On a gateway that runs with `KIROCREW_HOME` set, the default agent engine (KAS)
+starts your server without it, so the server's data home is the default one and these
+names refuse there; the two variables still arrive.
+
+A server that must also run on a gateway below level 83, or that a launch can start
+without the entry's env, treats a missing variable as unknown.
 
 ## App Dev Mode (live reload)
 
