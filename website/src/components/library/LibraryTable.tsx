@@ -18,6 +18,7 @@ import { FOLDER_COLOR_PALETTE } from '../folderColorCatalog'
 import { i18nT } from '../../i18n/t'
 import { publicationBadgeLabel, usePublicationProviderName } from '../../lib/publicationBadge'
 import { LiveSiteLink } from './LiveSiteLink'
+import { ArtifactActionDetails, ArtifactActionsMenu, hasArtifactMenuItems } from './artifactActions'
 import ErrorNotice from '../ErrorNotice'
 import { useOpenInEditor } from '../FilePathMenu'
 import { canOpenFileInEditor, editorAcceptsPath } from '../../lib/electron'
@@ -508,6 +509,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
                 />
               </span>
             )}
+            <ArtifactActionDetails artifact={a} surface="list" />
           </td>
           <td className="px-2.5 py-2 border-b border-border">
             <code className="text-[12px] text-muted">{a.slug}</code>
@@ -540,6 +542,8 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
             {edgeRight && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
             {edgeRight && <div aria-hidden="true" className="pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent" />}
             <div className="flex items-center gap-1">
+              {/* With edition actions the pop-out moves into a "More actions" menu beside them. */}
+              {hasArtifactMenuItems() ? <ArtifactActionsMenu artifact={a} /> : (
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); openPopout(a.slug, a.name) }}
@@ -549,6 +553,7 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
               >
                 <ExternalLink size={13} />
               </button>
+              )}
               <button
                 type="button"
                 disabled={deletingSlug === a.slug}

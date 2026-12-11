@@ -1,0 +1,151 @@
+/**
+ * Artifact-action seam: lets an edition add its own actions to every library
+ * entry (the Home rows and cards, the library table and grid) and to the
+ * artifact viewer, without the core knowing what those actions do.
+ *
+ * A contribution supplies up to two components, both handed the artifact and
+ * the surface they render on:
+ *
+ * - `menuItems` renders extra `DropdownMenuItem`s: in the viewer's More menu, in
+ *   a library card's "More actions" menu, and in the "More actions" menu this
+ *   module puts on an entry that has no menu of its own.
+ * - `detail` renders under the entry's name (or in the viewer header's status
+ *   row): an action in progress, its result, or the error it ended in. A menu
+ *   closes when an item is picked, so this is where an action reports back.
+ *
+ * Three properties are deliberate.
+ *
+ * **The stock build is unchanged.** The core registers nothing, and with no
+ * contribution every surface renders exactly what it did before this seam:
+ * the same pop-out button, no extra menu, no extra line.
+ *
+ * **It only draws.** Every action a contribution offers goes through the
+ * edition's own routes, which authorize the caller server-side; rendering a
+ * menu item here grants nothing.
+ *
+ * **A throwing contribution costs only itself.** Each component renders inside
+ * an ErrorBoundary, so a broken contribution loses its own items or line and
+ * never the entry or the page.
+ *
+ * Registration is module-load, like every other frontend seam (see
+ * `extensions.ts`); registering later is not reactive.
+ */
+import type { ComponentType } from 'react'
+import { ExternalLink, MoreHorizontal } from 'lucide-react'
+import type { Artifact } from '../../types'
+import { reportSeamCollision } from '../../apps/seamCollision'
+import ErrorBoundary from '../ErrorBoundary'
+import ErrorNotice from '../ErrorNotice'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
+import { IconButton } from '../ui'
+import { openPopout } from '../../utils/artifactPopout'
+import { i18nT } from '../../i18n/t'
+
+/** Where a contributed component is drawn: a library entry, or the viewer. */
+export type ArtifactActionSurface = 'list' | 'viewer'
+
+/** What each contributed component is handed. */
+export interface ArtifactActionProps {
+  artifact: Artifact
+  surface: ArtifactActionSurface
+}
+
+export interface ArtifactActions {
+  /** A stable name for the contribution, unique across registrations. */
+  id: string
+  /** Extra menu items: render `DropdownMenuItem`s, or null for none. */
+  menuItems?: ComponentType<ArtifactActionProps>
+  /** A line under the entry's name (the viewer's status row), or null for none. */
+  detail?: ComponentType<ArtifactActionProps>
+}
+
+const CONTRIBUTIONS: ArtifactActions[] = []
+
+/**
+ * Register one edition's artifact actions.
+ *
+ * Rejected through `reportSeamCollision` (throws in dev/test, warns and ignores
+ * in production) when the id is not a usable string, is already registered, or
+ * the contribution supplies no component. First registration wins.
+ */
+export function registerArtifactActions(actions: ArtifactActions): void {
+  const id = typeof actions.id === 'string' ? actions.id : ''
+  if (!id || id !== id.trim()) {
+    reportSeamCollision('artifactActions', 'artifact actions need a non-empty id with no surrounding whitespace')
+    return
+  }
+  if (!actions.menuItems && !actions.detail) {
+    reportSeamCollision('artifactActions', `artifact actions ${id} supply neither menuItems nor detail`)
+    return
+  }
+  if (CONTRIBUTIONS.some((c) => c.id === id)) {
+    reportSeamCollision('artifactActions', `artifact actions ${id} are already registered; ignoring the duplicate`)
+    return
+  }
+  CONTRIBUTIONS.push({ id, menuItems: actions.menuItems, detail: actions.detail })
+}
+
+/** True when any contribution adds menu items, so an entry needs a menu. */
+export function hasArtifactMenuItems(): boolean {
+  return CONTRIBUTIONS.some((c) => c.menuItems)
+}
+
+/** Every contribution's menu items, each isolated by its own ErrorBoundary. */
+export function ArtifactActionMenuItems({ artifact, surface }: ArtifactActionProps) {
+  return (
+    <>
+      {CONTRIBUTIONS.map((c) => c.menuItems && (
+        // A broken item drops out of the menu; the boundary still records it.
+        <ErrorBoundary key={c.id} scope={`artifact-actions-menu:${c.id}`} fallback={null}>
+          <c.menuItems artifact={artifact} surface={surface} />
+        </ErrorBoundary>
+      ))}
+    </>
+  )
+}
+
+/** Every contribution's detail line, each isolated by its own ErrorBoundary. */
+export function ArtifactActionDetails({ artifact, surface }: ArtifactActionProps) {
+  return (
+    <>
+      {CONTRIBUTIONS.map((c) => c.detail && (
+        <ErrorBoundary
+          key={c.id}
+          scope={`artifact-actions-detail:${c.id}`}
+          fallback={<ErrorNotice variant="inline" message={i18nT('components.errorBoundary.something_went_wrong')} />}
+        >
+          <c.detail artifact={artifact} surface={surface} />
+        </ErrorBoundary>
+      ))}
+    </>
+  )
+}
+
+/**
+ * A "More actions" menu for an entry with no menu of its own: pop-out, then the
+ * contributed items. Renders nothing when no contribution adds menu items, so a
+ * caller keeps its own controls unchanged in the stock build.
+ */
+export function ArtifactActionsMenu({ artifact }: { artifact: Artifact }) {
+  if (!hasArtifactMenuItems()) return null
+  return (
+    // `relative z-10` lifts the trigger above the entry's open button, and the
+    // click stays here so it does not open the entry.
+    <span role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton aria-label={i18nT('pages.artifactsPage.more_actions')} title={i18nT('pages.artifactsPage.more_actions')}>
+            <MoreHorizontal size={13} />
+          </IconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => openPopout(artifact.slug, artifact.name)}>
+            <ExternalLink size={13} className="text-muted shrink-0" aria-hidden="true" />
+            <span>{i18nT('pages.artifactsPage.pop_out_to_window')}</span>
+          </DropdownMenuItem>
+          <ArtifactActionMenuItems artifact={artifact} surface="list" />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
+  )
+}
