@@ -3237,9 +3237,9 @@ server wait and the first-turn hold do.
 `kirocrew-lite` mounts nothing. A server in its block was written into the spec
 by another tool, and a background turn on it is closed right after such a start
 (`llm_helpers_parts/background_turns.py`), so its start does not wait for that
-server first. On KAS, a block whose only change is an injection an edition-registered
-filter removes exactly is sent as the template instead
-(`service_agents.lite_view_without_registered_injection`), and the turn runs.
+server first. On KAS, Crew never reads that file: it sends its own template
+(`service_agents.lite_spec_for_kas`), so a server another tool wrote there never
+reaches the session, and the turn runs.
 
 Every one of these waits reads the session's own `_kiro/mcp/status`.
 `KAS_CLIENT_CAPABILITIES` declares `_meta.kiro.sessionScopedMcpStatus`, so on a
