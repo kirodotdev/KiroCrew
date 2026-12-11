@@ -25,6 +25,7 @@ from app_bridges_helpers import _make_app_source
 from kiro_crew.apps.backend_sdk import audit as sdk_audit
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, install_app
 from kiro_crew.apps.manifest import AppManifest
+from kiro_crew.testing.links import make_dir_link
 
 _APP = "test-app"
 _NAME = "KIROCREW_APP_NAME"
@@ -190,14 +191,14 @@ def test_this_platforms_other_spelling_of_the_folder_is_the_same_folder(tmp_path
 
 
 def test_a_windows_spelling_compares_by_case_and_separator():
-    folder = "C:\\Users\\Ann\\.kiro\\crew\\apps\\test-app\\data"
-    assert sdk_audit._same_folder("c:/users/ann/.kiro/crew/apps/test-app/data/", folder, ntpath)
-    assert not sdk_audit._same_folder("D:/Users/Ann/.kiro/crew/apps/test-app/data", folder, ntpath)
-    assert not sdk_audit._same_folder("C:/Users/Bob/.kiro/crew/apps/test-app/data", folder, ntpath)
+    folder = "C:\\Crew\\apps\\test-app\\data"
+    assert sdk_audit._same_folder("c:/crew/apps/test-app/data/", folder, ntpath)
+    assert not sdk_audit._same_folder("D:/Crew/apps/test-app/data", folder, ntpath)
+    assert not sdk_audit._same_folder("C:/Other/apps/test-app/data", folder, ntpath)
 
 
 def test_a_posix_spelling_keeps_case():
-    folder = "/home/ann/.kiro/crew/apps/test-app/data"
+    folder = "/srv/crew/apps/test-app/data"
     assert sdk_audit._same_folder(folder + "/", folder, posixpath)
     assert not sdk_audit._same_folder(folder.upper(), folder, posixpath)
 
@@ -207,10 +208,7 @@ def test_a_link_is_compared_as_written(tmp_path, monkeypatch):
     real = home / "apps" / _APP / "data"
     real.mkdir(parents=True)
     link = tmp_path / "link"
-    try:
-        link.symlink_to(real, target_is_directory=True)
-    except OSError:
-        pytest.skip("this host cannot create a directory link")
+    make_dir_link(link, real)
     monkeypatch.setenv(_DATA, str(link))
     assert sdk_audit.spawned_app_name() == ""
 
