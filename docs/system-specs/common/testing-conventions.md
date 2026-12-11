@@ -5470,6 +5470,37 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   `PX_TOLERANCE`, the quiet window or a timeout would have shipped both. Measured with 6
   of 8 cores busy: 10 of 30 red after the first fix, 30 of 30 green after the second.
 
+- **Received is nothing yet: the route is still loading.** `member-memory.spec.ts` went to
+  `/settings/memory` and found no `Memory for Global memory` tab list within 5 s. The
+  failure video shows the app frame with an empty pane, and the page wrote no wrong value.
+  A fresh browser context loads that route only after `load`, through two lazy chunks
+  (`SettingsPage`, then `MemoryTab`), about 140 requests in all. That took about 1 s on an
+  idle host and passed 5 s with every core busy. The first assertion after `goto` was
+  timing the whole cold load against the default 5 s. Wait for the first request that
+  only the loaded route sends, armed before `goto`, with a bound sized for a cold load:
+
+  ```ts
+  // WRONG: the default 5 s covers `load`, two lazy chunks and the first data read
+  await page.goto('/settings/memory')
+  await expect(page.getByRole('tablist', { name: 'Memory for Global memory' })).toBeVisible()
+
+  // RIGHT: on this route only MemoryTab's cards read the store list, so its answer
+  // means both chunks mounted and the picker has its data. Arm it right before a
+  // full `goto`: the bot editor reads the same list, and a wait armed earlier
+  // could take that page's answer instead
+  const storeListRead = page.waitForResponse(r =>
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/memory/stores',
+  { timeout: 20000 })
+  await page.goto('/settings/memory')
+  await (await storeListRead).finished()
+  await expect(page.getByRole('tablist', { name: 'Memory for Global memory' })).toBeVisible()
+  ```
+
+  Before you take this shape, prove it: log the page's requests and the time the element
+  appears. Here the tab list appeared 150 ms after the 5 s deadline, with no error and no
+  request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
+  `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
+
 To check a fix, run the spec through the harness gateway (`test/test_playwright_e2e.py`) with
 `--repeat-each=30 --retries=0` and expect 30 of 30. A spec that stays green idle can still
 be red under load: the form-switch miss was 0 of 30 idle and 10 of 30 with most cores busy.
