@@ -556,4 +556,4 @@ class TestGitFetchAndPullFailClosed:
         # and the update is refused closed rather than installing stale code.
         assert result["ok"] is False
         assert "timed out" in result["error"]
-        assert len(killed) >= 1
+        assert len(killed) == 1
