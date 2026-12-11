@@ -4841,6 +4841,9 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   the update handler owners (`dashboard/handlers/updates_verdict.py`, `updates_check.py`,
   `updates_apply.py`), `cli_server_update.py` and the gateway's update owners
   (`slack/gateway_runtime/update_schedule.py`, `slack/gateway_runtime/update_apply.py`).
+  It also owns the nested-repo driver probe, `nested_repo_exec_driver_reason`, whose
+  `run=` the backend SDK's `nested_repo_driver_reason` sets so every probe git runs
+  sandboxed ([app-kit-platform](app-kit-platform.md)).
 - `platform/update_fetch.py` — `fetch_and_pin_upstream`, the isolated fetch the update
   check and the unattended apply share. It fetches into a throwaway git dir so no hook in
   the checkout's config fires, and every read it makes goes through
