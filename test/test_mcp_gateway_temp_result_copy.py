@@ -469,6 +469,132 @@ def test_a_spill_folder_owned_by_another_account_is_refused(home, temp_dir, monk
     assert [p for p in _copies(home)] == []
 
 
+@posix_only
+class TestPathFormsAndNotes:
+    """Each case: a file that should be copied is, and a note appears only when it is true."""
+
+    def test_a_probe_of_one_spelling_adds_no_note(self, home, temp_dir, monkeypatch):
+        # Win32 refuses a name ending in ":" with EINVAL; the stripped name then copies.
+        monkeypatch.setattr(copy, "_WINDOWS", True)
+        real_open = os.open
+
+        def win32_open(path, flags, *args, **kwargs):
+            if str(path).endswith(":"):
+                raise OSError(errno.EINVAL, "Invalid argument")
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(copy.os, "open", win32_open)
+        (temp_dir / "a.md").write_text("x", encoding="utf-8")
+        out = _run(_line(_text(f"Saved to {temp_dir}/a.md: 3 rows")), temp_dir)
+        (copied,) = _copies(home)
+        assert _content(out) == [_text(f"Saved to {copied}: 3 rows")]
+
+    def test_a_destination_that_fails_says_so(self, home, temp_dir, monkeypatch):
+        def gone(self, name):
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+
+        monkeypatch.setattr(copy._Dest, "create", gone)
+        (temp_dir / "a.md").write_text("x", encoding="utf-8")
+        text = f"saved to {temp_dir}/a.md"
+        first, note = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text) and "the copy failed" in note["text"]
+
+    @pytest.mark.parametrize(
+        "before, after", [("文件已保存到 ", "。"), ("saved to “", "”"), ("see ", ":12")]
+    )
+    def test_punctuation_or_a_line_number_after_the_path(self, home, temp_dir, before, after):
+        (temp_dir / "a.md").write_text("x", encoding="utf-8")
+        out = _run(_line(_text(f"{before}{temp_dir}/a.md{after}")), temp_dir)
+        (copied,) = _copies(home)
+        assert _content(out) == [_text(f"{before}{copied}{after}")]
+
+    def test_a_file_uri_in_text_with_an_escaped_name(self, home, temp_dir):
+        (temp_dir / "my file.md").write_text("x", encoding="utf-8")
+        out = _run(_line(_text(f"see {(temp_dir / 'my file.md').as_uri()}")), temp_dir)
+        (copied,) = _copies(home)
+        assert copied.read_text(encoding="utf-8") == "x"
+        assert _content(out) == [_text(f"see {copied.as_uri()}")]
+
+    def test_one_failed_file_keeps_the_rest_of_its_folder(self, home, temp_dir, monkeypatch):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        for name in ("1.md", "2.md"):
+            (folder / name).write_text(name, encoding="utf-8")
+        real = copy._copy_fd
+
+        def locked(fd, size, dest, name):
+            if name == "2.md":
+                os.close(fd)
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real(fd, size, dest, name)
+
+        monkeypatch.setattr(copy, "_copy_fd", locked)
+        out = _run(_line(_text(f"saved to {folder}")), temp_dir)
+        (copied,) = _copies(home)
+        assert [p.name for p in copied.iterdir()] == ["1.md"]
+        first, note = _content(out)
+        assert first == _text(f"saved to {copied}")
+        assert note["text"].startswith("[Kiro Crew: 2.md stays") and "copy failed" in note["text"]
+
+    def test_a_folder_of_only_subfolders_keeps_its_path_and_says_why(self, home, temp_dir):
+        (temp_dir / "doc" / "sub").mkdir(parents=True)
+        text = f"saved to {temp_dir}/doc"
+        first, note = _content(_run(_line(_text(text)), temp_dir))
+        assert first == _text(text) and _copies(home) == []
+        assert "none of its 1 entry is a plain file" in note["text"]
+
+    def test_a_file_gone_since_the_listing_is_skipped_quietly(self, home, temp_dir, monkeypatch):
+        folder = temp_dir / "doc"
+        folder.mkdir()
+        for name in ("a.md", "gone.md"):
+            (folder / name).write_text(name, encoding="utf-8")
+        real_open = os.open
+
+        def vanished(path, flags, *args, **kwargs):
+            if path == "gone.md":
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(copy.os, "open", vanished)
+        out = _run(_line(_text(f"saved to {folder}")), temp_dir)
+        (copied,) = _copies(home)
+        assert _content(out) == [_text(f"saved to {copied}")]
+
+    def test_a_longer_path_that_only_contains_the_folder_is_left_alone(self, home, temp_dir):
+        (temp_dir / "a.md").write_text("x", encoding="utf-8")
+        line = _line(_text(f"copy at /backup{temp_dir}/a.md"))
+        assert _run(line, temp_dir) == line
+        assert _copies(home) == []
+
+    def test_a_bad_name_or_uri_refuses_only_itself(self, home, temp_dir):
+        (temp_dir / "a.md").write_text("x", encoding="utf-8")
+        out = _run(
+            _line(
+                _text(f"a: {temp_dir}/a.md and b: {temp_dir}/b\x00.md"),
+                {"type": "resource_link", "uri": "file://[x/a.md"},
+            ),
+            temp_dir,
+        )
+        (copied,) = _copies(home)
+        text, link = _content(out)
+        assert text == _text(f"a: {copied} and b: {temp_dir}/b\x00.md")
+        assert link == {"type": "resource_link", "uri": "file://[x/a.md"}
+
+    def test_a_windows_uri_with_the_drive_read_as_host(self, monkeypatch):
+        monkeypatch.setattr(copy, "_WINDOWS", True)
+        asked: list[list[str]] = []
+
+        class Stub:
+            temp_dir = Path("C:/srv/run/t/abcd1234")
+
+            def copy(self, parts):
+                asked.append(parts)
+                return "/copied/a.md"
+
+        uri = copy._rewrite_uri("file://C:/srv/run/t/abcd1234/a.md", None, Stub())
+        assert asked == [["a.md"]] and uri == Path("/copied/a.md").as_uri()
+
+
 def test_two_chats_on_one_shared_backend_at_once(home, temp_dir):
     for name in ("a.txt", "b.txt"):
         (temp_dir / name).write_text(name, encoding="utf-8")

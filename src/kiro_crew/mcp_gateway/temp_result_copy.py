@@ -44,7 +44,7 @@ import stat
 import time
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from kiro_crew import platform_compat
 from kiro_crew.json_line import parse_json_object_line
@@ -59,8 +59,11 @@ _SEPARATORS = r"(?:\\\\|\\|/)" if _WINDOWS else "/"
 #: Characters that end a path inside free text. A space ends it too, so a name with
 #: a space in it is not copied and the result stays as it was.
 _PATH_CHARS = r"[^\s\"'`<>|*?()\[\]{},;/\\]"
-#: Punctuation that may close a sentence right after a path ("saved to /x/y.md.").
-_TRAILING = ".:!"
+#: Punctuation that may close a sentence or a quote right after a path ("saved to
+#: /x/y.md.", "已保存到 /x/y.md。", a closing curly quote, markdown ``_..._``).
+_TRAILING = ".:!?_。，、；：！？…）】」』》”’"
+#: A ``path:line`` or ``path:line:column`` suffix after a path.
+_LINE_SUFFIX = re.compile(r"(?::\d+)+$")
 #: Marks a copy in ``mcp_spill/``: ``<server>-copy-<token>-<name>``.
 COPY_TAG = "-copy-"
 #: Kept in a copy's name: letters and digits of any script, ``.``, ``_`` and ``-``.
@@ -76,6 +79,13 @@ _READ_FLAGS = (
 )
 
 
+#: What ``open`` with ``O_NOFOLLOW`` answers for a link (ELOOP; EMLINK on FreeBSD)
+#: or a socket (ENXIO): the entry is not a plain file, not a failed copy.
+_NOT_A_PLAIN_FILE = frozenset(
+    code for code in (errno.ELOOP, getattr(errno, "EMLINK", None), errno.ENXIO) if code
+)
+
+
 class _Refused(Exception):
     """The named path is not copied; the result keeps it as it was."""
 
@@ -84,19 +94,35 @@ class _NoRoom(Exception):
     """A copy would leave less than ``_DISK_RESERVE_BYTES`` free; the result says so."""
 
 
+class _NothingToCopy(Exception):
+    """A named folder holds no plain file; the argument says how many entries it has."""
+
+
 def line_may_name_temp(line: bytes, temp_dir: Optional[Path]) -> bool:
     """Cheap pre-check: does *line* contain this backend's temp folder name at all?"""
     return isinstance(temp_dir, Path) and temp_dir.name.encode("ascii", "ignore") in line
 
 
-def _pattern(temp_dir: Path) -> re.Pattern[str]:
+def _encoded(spelling: str) -> str:
+    """*spelling* as a ``file://`` URI writes it (forward slashes, %-escapes)."""
+    return quote(spelling.replace("\\", "/") if _WINDOWS else spelling, safe="/:")
+
+
+def _spellings(temp_dir: Path) -> set[str]:
     spellings = {str(temp_dir), os.path.realpath(temp_dir)}
     if _WINDOWS:
         spellings |= {s.replace("\\", "/") for s in spellings}
         spellings |= {s.replace("\\", "\\\\") for s in spellings if "\\" in s}
+    return spellings
+
+
+def _pattern(temp_dir: Path) -> re.Pattern[str]:
+    spellings = _spellings(temp_dir)
+    spellings |= {_encoded(s) for s in spellings}
     alternatives = "|".join(re.escape(s) for s in sorted(spellings, key=len, reverse=True))
+    # The root must START a path: a longer path that only contains it is left alone.
     return re.compile(
-        rf"(?P<root>{alternatives})(?P<rest>(?:{_SEPARATORS}{_PATH_CHARS}+)+)",
+        rf"(?<![\w.~-])(?P<root>{alternatives})(?P<rest>(?:{_SEPARATORS}{_PATH_CHARS}+)+)",
         re.IGNORECASE if _WINDOWS else 0,
     )
 
@@ -297,7 +323,8 @@ class _Copier:
                     self._copy_posix(parts, dest, name)
             finally:
                 dest.close()
-        except _Refused as exc:
+        except (_Refused, ValueError) as exc:
+            # ValueError: a name ``os.open`` cannot take (an embedded NUL).
             logger.info("temp-copy: a path in %s is not copied: %s", self.temp_dir.name, exc)
             return None
         except _NoRoom:
@@ -307,9 +334,18 @@ class _Copier:
                 "space, then call the tool again.]"
             )
             return None
+        except _NothingToCopy as exc:
+            self.notes.append(
+                f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
+                f"cannot open: none of its {exc.args[0]} is a plain file, and only plain "
+                "files are copied.]"
+            )
+            return None
         except OSError as exc:
-            if exc.errno == errno.ENOENT:
-                return None  # gone already: nothing to copy, nothing to say
+            if exc.errno == errno.ENOENT and not os.path.lexists(
+                os.path.join(self.temp_dir, *parts)
+            ):
+                return None  # the named file is gone: nothing to copy, nothing to say
             self.notes.append(
                 f"[Kiro Crew: {parts[-1]} stays in the server's temp folder, which file tools "
                 f"cannot open: the copy failed ({exc.strerror or exc}). Call the tool again.]"
@@ -354,14 +390,23 @@ class _Copier:
         folder = dest.subfolder(name)
         left_out = 0
         no_room: list[str] = []
+        failed: list[str] = []
+        first_error: Optional[OSError] = None
         copied = 0
         try:
             used: set[str] = set()
             for index, child_name in enumerate(names):
                 try:
                     child = open_child(child_name)
-                except (_Refused, OSError):
+                except (_Refused, ValueError):
                     left_out += 1
+                    continue
+                except OSError as exc:
+                    if exc.errno in _NOT_A_PLAIN_FILE:  # a link or a socket, refused by open
+                        left_out += 1
+                    elif exc.errno != errno.ENOENT:  # ENOENT: gone since the listing, quiet
+                        failed.append(child_name)
+                        first_error = first_error or exc
                     continue
                 # Two names can clean up to one; the later one gets its index.
                 copy_name = _safe_name(child_name)
@@ -374,10 +419,18 @@ class _Copier:
                     left_out += 1
                 except _NoRoom:
                     no_room.append(child_name)
+                except OSError as exc:
+                    failed.append(child_name)
+                    first_error = first_error or exc
                 else:
                     copied += 1
-            if no_room and not copied:
-                raise _NoRoom()
+            if not copied:
+                if first_error is not None:
+                    raise first_error
+                if no_room:
+                    raise _NoRoom()
+                if left_out:
+                    raise _NothingToCopy(f"{left_out} entries" if left_out != 1 else "1 entry")
         except BaseException:
             folder.close()
             dest.remove_tree(name)
@@ -390,6 +443,13 @@ class _Copier:
                 f"which file tools cannot open: copying {pronoun} would leave less than "
                 "1 GiB of free disk. Free some space, then call the tool again.]"
             )
+        if failed and first_error is not None:
+            verb = "stays" if len(failed) == 1 else "stay"
+            self.notes.append(
+                f"[Kiro Crew: {', '.join(failed)} {verb} in the server's temp folder, which "
+                f"file tools cannot open: the copy failed ({first_error.strerror or first_error})."
+                " Call the tool again.]"
+            )
         if left_out:
             entries = "entry" if left_out == 1 else "entries"
             self.notes.append(
@@ -399,23 +459,53 @@ class _Copier:
 
 
 def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
-    def replace(match: re.Match[str]) -> str:
-        rest = match.group("rest")
+    plain = _spellings(copier.temp_dir)
+    fold = str.lower if _WINDOWS else str
+    encoded_roots = {fold(_encoded(s)) for s in plain} - {fold(s) for s in plain}
+
+    def attempts(root: str, rest: str) -> list[tuple[str, str, bool]]:
+        """``(candidate, name to copy, written as a URI)`` in the order they are tried.
+
+        The whole match first, then without a closing punctuation mark or a
+        ``:line`` suffix, so a real name that ends in one of those still wins.
+        A %-escaped spelling (a ``file://`` URI in text) is also tried unescaped.
+        """
+        encoded = fold(root) in encoded_roots
         stripped = rest.rstrip(_TRAILING)
-        for candidate in dict.fromkeys((rest, stripped)):
+        out: list[tuple[str, str, bool]] = []
+        for candidate in dict.fromkeys(
+            (rest, stripped, _LINE_SUFFIX.sub("", rest), _LINE_SUFFIX.sub("", stripped))
+        ):
+            if not candidate:
+                continue
+            if not encoded:
+                out.append((candidate, candidate, False))
+            if encoded or "%" in candidate:
+                out.append((candidate, unquote(candidate), True))
+        return out
+
+    def replace(match: re.Match[str]) -> str:
+        root, rest = match.group("root"), match.group("rest")
+        tries = attempts(root, rest)
+        for number, (candidate, name, as_uri) in enumerate(tries, start=1):
             try:
-                parts = _parts(candidate)
+                parts = _parts(name)
             except _Refused:
                 continue
+            mark = len(copier.notes)
             copied = copier.copy(parts)
-            if copied is not None:
-                root = match.group("root")
-                if "\\\\" in root:
-                    copied = copied.replace("\\", "\\\\")
-                elif _WINDOWS and "\\" not in root:
-                    # Named with forward slashes (a file URI in text): answer alike.
-                    copied = copied.replace("\\", "/")
-                return copied + rest[len(candidate) :]
+            if copied is None:
+                if number < len(tries):
+                    del copier.notes[mark:]  # a probe of one spelling says nothing
+                continue
+            if as_uri:
+                copied = quote(copied.replace("\\", "/"), safe="/:")
+            elif "\\\\" in root:
+                copied = copied.replace("\\", "\\\\")
+            elif _WINDOWS and "\\" not in root:
+                # Named with forward slashes (a file URI in text): answer alike.
+                copied = copied.replace("\\", "/")
+            return copied + rest[len(candidate) :]
         return match.group(0)
 
     return pattern.sub(replace, text)
@@ -424,7 +514,14 @@ def _rewrite_text(text: str, pattern: re.Pattern[str], copier: _Copier) -> str:
 def _rewrite_uri(uri: str, pattern: re.Pattern[str], copier: _Copier) -> str:
     if not uri.lower().startswith("file:"):
         return uri
-    path = unquote(urlsplit(uri).path)
+    try:
+        split = urlsplit(uri)
+    except ValueError:  # a malformed host part
+        return uri
+    path = unquote(split.path)
+    if _WINDOWS and re.fullmatch(r"[A-Za-z]:", split.netloc):
+        # ``file://C:/...``: the drive was read as the host.
+        path = split.netloc + path
     if _WINDOWS and re.match(r"^/[A-Za-z]:", path):
         path = path[1:]
     spellings = {str(copier.temp_dir), os.path.realpath(copier.temp_dir)}
