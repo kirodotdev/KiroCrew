@@ -925,14 +925,18 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
+    # The live browser card's turn ends with the agent's: the screencast stops,
+    # the input lock opens and the card folds to its done line. The turn was
+    # opened by the first ``browser`` op (``handlers/browser_ops``), so a turn
+    # that never browsed has no session here and this is a no-op. Whatever the
+    # depth, the frame that runs this tail is the turn's end (a ``/prompts get``
+    # re-entry runs it for its outer frame), except a monitor wake its gates
+    # refused: it ran nothing, so it ended no turn.
+    if not turn_exit.monitor_wake or turn_exit.reached_provider or turn_exit.depth == 0:
+        _end_browser_live_turn(slot)
     # A monitor wake ends its turn too, once it reached the provider: a wake its
     # gates refused ran nothing and must not replace a report already pending.
     if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
-        # The live browser card's turn ends with the agent's: the screencast
-        # stops, the input lock opens and the card folds to its done line. The
-        # turn was opened by the first ``browser`` op (``handlers/browser_ops``),
-        # so a turn that never browsed has no session here and this is a no-op.
-        _end_browser_live_turn(slot)
         slot._turn_wrote_text = False
         # A crewmate's worker reports back to the crewmate's thread on its own.
         _note_mate_wakes(
