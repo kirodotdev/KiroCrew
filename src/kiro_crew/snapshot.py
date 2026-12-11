@@ -1694,12 +1694,13 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             from kiro_crew.apps.credential_masks import adopt_restored_record
 
             try:
+                skips = _recorded_skips(snap)
                 for tree in component_trees(APP_DATA):
                     rel = app_mask_record(tree)
                     # Inside the loop: `test_each_trees_loop_is_guarded` requires it here.
                     if safe_tree_root(mc / APPS_DIR, what="destination root", home=mc) is None:
                         raise OSError(f"{APPS_DIR}/ does not resolve inside {mc}")
-                    if _records_omission_of(_recorded_skips(snap), rel):
+                    if _records_omission_of(skips, rel):
                         # On its source host a record that could not be staged (a link, a
                         # directory, unreadable) fenced the whole data folder.
                         raise OSError(

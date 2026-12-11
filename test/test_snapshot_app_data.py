@@ -626,6 +626,25 @@ def test_a_live_masks_record_that_is_not_a_file_refuses_the_restore(tmp_path, mo
     assert not (dst / "apps" / "tracker" / "data").exists()
 
 
+@pytest.mark.parametrize("bundle_masks", ["absent", "empty"])
+def test_a_live_masks_record_that_is_not_a_file_refuses_whatever_the_bundle_holds(
+    tmp_path, monkeypatch, bundle_masks
+):
+    """The host's record fences nothing whether or not the bundle brings masks."""
+    _source(tmp_path, monkeypatch)
+    if bundle_masks == "empty":
+        _write_masks(tmp_path / "source")
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    dst = _home(tmp_path, monkeypatch, "target")
+    (dst / _MASKS_RECORD).mkdir(parents=True)
+
+    assert _restore(bundle, "replace", "app-data") == 1
+
+    assert not (dst / "apps" / "tracker" / "data").exists()
+
+
 def test_a_restore_without_app_data_installs_no_masks_record(tmp_path, monkeypatch):
     bundle = _bundle_with_masks(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "target")

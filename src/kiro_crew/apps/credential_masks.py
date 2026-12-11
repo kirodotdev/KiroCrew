@@ -926,13 +926,7 @@ def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> b
     only if an install that declares fewer masks than the source ever needs to.
     """
     if not _APP_NAME_RE.fullmatch(app):
-        return False
-    if not os.path.lexists(bundle_record):
-        return False
-    incoming = _clean_declaration(bundle_record, app)
-    if incoming is None:
-        raise OSError(f"the bundle's credential-masks record for {app} does not read cleanly")
-    if not incoming:
+        # Not a name the sandbox reads masks for either (`_installed_manifests`).
         return False
     try:
         live_st = os.lstat(live_record)
@@ -940,8 +934,16 @@ def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> b
         live_st = None
     if live_st is not None and not stat.S_ISREG(live_st.st_mode):
         # A directory or link at the record's name is listed as neither an app nor a
-        # record (`_installed_manifests`), so it fences nothing: the data must not land.
+        # record (`_installed_manifests`), so it fences nothing: the data must not land,
+        # whatever the bundle brings.
         raise OSError(f"{live_record.name} here is not a regular file")
+    if not os.path.lexists(bundle_record):
+        return False
+    incoming = _clean_declaration(bundle_record, app)
+    if incoming is None:
+        raise OSError(f"the bundle's credential-masks record for {app} does not read cleanly")
+    if not incoming:
+        return False
     live, clean = _read_declaration(live_record, app)
     if not clean:
         # A record that does not read cleanly fences the app's whole data folder; a list
