@@ -439,7 +439,7 @@ def delegate_launch_failure_text(self: AcpRuntime) -> str | None:
 
 
 def redacted_stderr_tail(self: AcpRuntime) -> str:
-    """The retained stderr lines, newline-joined and redacted.
+    """The retained stderr lines, newline-joined and redacted, for a reader to classify.
 
     A SEPARATE reader from :meth:`death_summary`, which exists to be read by a
     person: it folds the same lines onto one line behind a ``returncode``
@@ -447,7 +447,8 @@ def redacted_stderr_tail(self: AcpRuntime) -> str:
     test -- sees nothing in that shape, so it needs the lines as lines.
 
     Redacted like every other path out of this buffer: child stderr is
-    untrusted subprocess output that can echo a credential. Empty for a
+    untrusted subprocess output that can echo a credential. A line a reader
+    publishes from it goes through :meth:`shown_stderr_line`. Empty for a
     restricted session, which retains nothing.
     """
     if not self._stderr_lines:
@@ -457,6 +458,20 @@ def redacted_stderr_tail(self: AcpRuntime) -> str:
 
     tail = redact(tail)
     return tail
+
+
+def shown_stderr_line(self: AcpRuntime, line: str) -> str:
+    """*line*, matched in :meth:`redacted_stderr_tail`, with a key wrapped across lines masked.
+
+    The tail is redacted joined with newlines, so a key the child wrapped across two
+    lines can leave a half in the line; the line is quoted from
+    ``join_redacting_wrapped`` instead (``stderr_tail.shown_line``).
+    """
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
+    from kiro_crew.security import redact
+
+    shown = redact(join_redacting_wrapped(self._stderr_lines))
+    return shown_line(self.redacted_stderr_tail(), shown, line)
 
 
 async def _exit_watch_loop(self: AcpRuntime) -> None:
@@ -582,11 +597,14 @@ def _exit_reason(self: AcpRuntime, rc: object) -> str:
     # both sinks below are real -- the reason travels to the session card and
     # the SEL, the debug line lands in the gateway log -- so redact before
     # either, and before any cut, which then cannot split a secret into a
-    # half the redactor fails to recognise.
+    # half the redactor fails to recognise. A secret the child wrapped across
+    # two lines is one such split, so what is shown is redacted rejoined first.
+    from kiro_crew.acp.stderr_tail import join_redacting_wrapped, shown_line
     from kiro_crew.security import redact
 
     tail = redact(tail)
-    last = next((ln for ln in reversed(tail.splitlines()) if ln.strip()), "")
+    shown = redact(join_redacting_wrapped(self._stderr_lines))
+    last = next((ln for ln in reversed(shown.splitlines()) if ln.strip()), "")
     if last:
         logger.debug(
             "AcpRuntime (PID %s) exit stderr tail: %s",
@@ -597,6 +615,7 @@ def _exit_reason(self: AcpRuntime, rc: object) -> str:
     if cause is None:
         return reason
     evidence, hint = cause
+    evidence = shown_line(tail, shown, evidence)
     # The signature was matched on the whole line, so a cause past the cap
     # still earns its slot; only the EVIDENCE is cut. The hint is appended
     # after the cut so a long line cannot push the operator's pointer out of

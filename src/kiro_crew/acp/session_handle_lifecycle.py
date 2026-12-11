@@ -82,7 +82,9 @@ def _died(self: AcpSessionHandle, base: str) -> AcpProcessDied:
     LINES (``redacted_stderr_tail``), because the summary folds them behind
     a prefix that a per-line signature cannot match — the same reason the
     sandbox corroboration reads it. The typed message keeps one retained
-    cause instead of the tail's repeated copies.
+    cause instead of the tail's repeated copies, quoted through
+    ``shown_stderr_line`` so a key the child wrapped across two lines leaves
+    no half in it.
 
     A stdin-stall death is never re-attributed to a throttle: the host
     knows why the runtime died, and the transient verdict would license
@@ -95,7 +97,8 @@ def _died(self: AcpSessionHandle, base: str) -> AcpProcessDied:
         tail = getattr(self._runtime, "redacted_stderr_tail", lambda: "")()
         cause = registration_throttle_line(tail) if tail else None
         if cause is not None:
-            return registration_rate_limited_error(base, cause)
+            shown = getattr(self._runtime, "shown_stderr_line", lambda line: line)(cause)
+            return registration_rate_limited_error(base, shown)
     summary = getattr(self._runtime, "death_summary", lambda: None)()
     return AcpProcessDied(
         f"{base} — {summary}" if summary else base,
