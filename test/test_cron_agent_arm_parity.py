@@ -159,6 +159,11 @@ class _Arm:
         # The session on each key a claim created and no reset has ended yet. A claim
         # of a live key reads its session as started, as the session manager does.
         self.live: dict[str, Any] = {}
+        # The task holding each claimed key's turn, from its claim to its release, as
+        # ``turn_holder`` reads it. A run that fails for good ends the conversation it
+        # holds through ``reset``, or, holding none, the key's sub-agent runs through
+        # ``end_children_for``.
+        self.holders: dict[str, Any] = {}
         # Keys whose session an earlier run already started, so even its first claim
         # reads it as started.
         self.started: set[str] = set()
@@ -180,8 +185,12 @@ class _Arm:
         gw.sessions.get_or_create = AsyncMock(side_effect=self._claim)
         gw.sessions.get_provider = MagicMock(side_effect=self.live.get)
         gw.sessions.has_session = MagicMock(side_effect=lambda key: key in self.live)
-        gw.sessions.release = MagicMock()
+        gw.sessions.release = MagicMock(side_effect=self._release)
         gw.sessions.reset = AsyncMock(side_effect=self._reset)
+        gw.sessions.turn_holder = MagicMock(side_effect=self.holders.get)
+        gw.sessions._fold_key = MagicMock(side_effect=lambda key: key)
+        gw.sessions._sessions = self.live
+        gw.sessions.end_children_for = AsyncMock(side_effect=self._end_children)
         gw.sessions.is_busy = MagicMock(return_value=False)
         gw._deliver_cron_to_channel = AsyncMock(return_value=False)
         if delivery_error is not None:
@@ -203,7 +212,18 @@ class _Arm:
             self.doomed.append(client)
         if isinstance(outcome, _DiesBeforeItsPrompt):
             self.dying[key] = outcome.error
+        self.holders[key] = asyncio.current_task()
         return client, is_new, False
+
+    def _release(self, key: str, *_args: Any, **_kwargs: Any) -> None:
+        # A task whose session a reset ended holds no turn any more, so its release
+        # clears nothing, as the session manager absorbs it, and a successor's holds.
+        if self.holders.get(key) is asyncio.current_task():
+            self.holders.pop(key)
+
+    async def _end_children(self, key: str, *, unless_registered: bool = False) -> bool:
+        # The real verb ends nothing while a session is registered under the key.
+        return not (unless_registered and key in self.live)
 
     async def _publish(self, _sessions: Any, key: str) -> None:
         """The turn's identity publish, which both arms await after the claim, before the prompt."""
@@ -212,7 +232,9 @@ class _Arm:
             raise error
 
     async def _reset(self, key: str, **_kwargs: Any) -> bool:
+        # Ending the session ends the turn it held: ``turn_holder`` reads the live one.
         self.live.pop(key, None)
+        self.holders.pop(key, None)
         if self.resets_before_error:
             self.resets_before_error -= 1
         elif self.reset_error is not None:

@@ -53,6 +53,7 @@ if TYPE_CHECKING:
         _CronCapture,
         _dedup_text,
         _defer_cron_before_dispatch,
+        _end_failed_cron_turn,
         _GateTally,
         _normalize_slot_key,
         _record_delivered_success,
@@ -104,7 +105,9 @@ async def _cron_run_sequence(
     releases and resets that key in its own ``finally``. A failed step is retried
     or the run deferred by the single-agent site's rules (``cron_dispatch``), and a
     run that still fails is alerted and charged by ``_cron_single_failure`` before
-    the error propagates, as a single-agent run is. A session a step's backoff
+    the error propagates, as a single-agent run is. A step that fails the run for
+    good stops its key's sub-agent runs in its own ``finally`` instead of deferring
+    its reset to them (``_end_failed_cron_turn``). A session a step's backoff
     released and no re-run claimed is ended by the run's own ``finally``.
     """
     msg, cron_execution = cap.msg, cap.cron_execution
@@ -263,6 +266,10 @@ async def _cron_run_sequence(
                 _seq_retry = ""
                 # What a reset that prepared this attempt's reload raised.
                 _seq_reset_exc: Exception | None = None
+                # Set when this attempt fails the run for good (every raise in its
+                # ``except``, never a reload or backoff): the finally then stops the
+                # key's sub-agent runs instead of deferring its reset to them.
+                _seq_failed = False
                 # Whether this attempt's prompt went out (the single-agent site's
                 # ``_prompt_dispatched``): after it, a re-run could repeat a tool.
                 _seq_dispatched = False
@@ -612,6 +619,13 @@ async def _cron_run_sequence(
                     if _seq_stopped:
                         _seq_stopped = f"Sequence step {agent!r}: {_seq_stopped}"
                 except Exception as _seq_exc:
+                    # Until a reload or a backoff below takes the step back. A closing
+                    # gateway that refused the run before any of its prompts went out
+                    # defers the run instead (the run's own handler asks the same
+                    # question), and a deferred run has not failed.
+                    _seq_failed = not _cron_turn_closing_defers(
+                        _seq_exc, prompt_dispatched=_seq_steps_ran or _seq_dispatched
+                    )
                     if _seq_reload_cause is None and _cron_turn_reloads(
                         _seq_exc, prompt_dispatched=_seq_dispatched
                     ):
@@ -623,6 +637,28 @@ async def _cron_run_sequence(
                             raise AcpError(
                                 f"{_CRON_STEP_NOT_REPLAYED_TEXT} {_seq_exc}"
                             ) from _seq_exc
+                        # Spawning a sub-agent is tool activity, so with no tool run
+                        # this is work another turn left on the same key, still
+                        # running or injecting. A re-run against the un-reset stale
+                        # binding would only fail again, and a reset under that work
+                        # is what the step gives up instead of. Decided here, while
+                        # the step still holds the key, so the finally stops those
+                        # runs before a waiting completion can claim the session.
+                        if (
+                            self.subagent_mgr
+                            and await _subagent_work_pending(self.subagent_mgr, agent_session_key)
+                        ) or self._cron_injecting.get(agent_session_key, 0) > 0:
+                            logger.info(
+                                "Cron '%s': step %r needs a fresh runtime but sub-agents "
+                                "pending; not retrying this step",
+                                job.name,
+                                agent,
+                            )
+                            _seq_exc_for_auth = _seq_exc
+                            raise AcpError(
+                                f"{_CRON_STEP_SESSION_IN_USE_TEXT} {_seq_exc}"
+                            ) from _seq_exc
+                        _seq_failed = False
                         _seq_reload_cause, _seq_retry = _seq_exc, "reload"
                         _seq_reload_provider = _seq_failing_provider
                         logger.warning(
@@ -640,6 +676,7 @@ async def _cron_run_sequence(
                     # turn does, while its own prompt has not gone out.
                     elif _cron_turn_backs_off(job, _seq_exc, prompt_dispatched=_seq_dispatched):
                         job._transient_attempts = getattr(job, "_transient_attempts", 0) + 1  # type: ignore[attr-defined]
+                        _seq_failed = False
                         _seq_retry = "backoff"
                         logger.warning(
                             "Cron '%s': transient backend error in step %r (attempt %d/%d), "
@@ -699,36 +736,57 @@ async def _cron_run_sequence(
 
                             close_reprojection_gap(self.sessions, agent_session_key)
                     elif _acq:
-                        # This step is done with its key: the last sub-agent's
-                        # cleanup may retire it while the run goes on.
-                        _finish_key = getattr(self.cron_svc, "finish_session_key", None)
-                        if callable(_finish_key):
-                            _finish_key(job.id, agent_session_key)
-                        self.sessions.release(agent_session_key)
-                        if _seq_reprojected:
-                            # After the release, as on the single-agent site.
-                            from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
-
-                            close_reprojection_gap(self.sessions, agent_session_key)
-                        # As the single-agent finally does, the reset waits while
-                        # this agent's sub-agents are still running, QUEUED behind
-                        # the concurrency/stagger gate, or mid-injection. Now that
-                        # this path publishes turn identity, a non-final agent's
-                        # spawn_run resolves a REAL parent key, so an unconditional
-                        # reset here would tear down the session a pending
-                        # completion is about to inject into (cold-starting a
-                        # context-free replacement) and the completion's own
-                        # cleanup would clear the reaper registration for the NEXT
-                        # agent's still-in-flight turn.
                         try:
-                            await _cron_end_run_session(self, job, agent_session_key)
-                        except Exception as _seq_end_exc:
-                            # A reload's failed teardown is decided below, by the error
-                            # that asked for the reload.
-                            if _seq_retry != "reload":
-                                raise
-                            _seq_reset_exc = _seq_end_exc
+                            # As on the single-agent site, a failed step ends its
+                            # conversation before its key is marked finished.
+                            if _seq_failed:
+                                await _end_failed_cron_turn(self.sessions, agent_session_key)
+                        finally:
+                            # Owed even when the run is cancelled meanwhile, as on
+                            # the single-agent site. This step is done with its key:
+                            # the last sub-agent's cleanup may retire it while the run
+                            # goes on.
+                            _finish_key = getattr(self.cron_svc, "finish_session_key", None)
+                            if callable(_finish_key):
+                                _finish_key(job.id, agent_session_key)
+                            self.sessions.release(agent_session_key)
+                            if _seq_reprojected:
+                                # After the release, as on the single-agent site.
+                                from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
+
+                                close_reprojection_gap(self.sessions, agent_session_key)
+                        if _seq_failed:
+                            # The failed step stopped its key's runs above, so nothing
+                            # is left to defer to and the reaper needs no key of it.
+                            if self.cron_svc is not None:
+                                self.cron_svc.clear_active_session_key(job.id, agent_session_key)
+                        else:
+                            # As the single-agent finally does, the reset waits while
+                            # this agent's sub-agents are still running, QUEUED behind
+                            # the concurrency/stagger gate, or mid-injection. Now that
+                            # this path publishes turn identity, a non-final agent's
+                            # spawn_run resolves a REAL parent key, so an unconditional
+                            # reset here would tear down the session a pending
+                            # completion is about to inject into (cold-starting a
+                            # context-free replacement) and the completion's own
+                            # cleanup would clear the reaper registration for the NEXT
+                            # agent's still-in-flight turn.
+                            try:
+                                await _cron_end_run_session(self, job, agent_session_key)
+                            except Exception as _seq_end_exc:
+                                # A reload's failed teardown is decided below, by the error
+                                # that asked for the reload.
+                                if _seq_retry != "reload":
+                                    raise
+                                _seq_reset_exc = _seq_end_exc
                     elif _seq_retry != "backoff":
+                        # This attempt failed before it held the key: the key's runs
+                        # stop when no session is left under it. A session a backoff
+                        # released and no re-run claimed is the run's own finally's
+                        # to end, as on the single-agent site.
+                        _released = getattr(job, "_cron_released_session", None)
+                        if _seq_failed and (_released is None or _released[0] != agent_session_key):
+                            await _end_failed_cron_turn(self.sessions, agent_session_key)
                         # The step's claim failed: with no session under its key the
                         # reaper has nothing to end, so the key is retired. A backoff keeps
                         # it registered for the re-run, as the single-agent site's does.
@@ -741,15 +799,14 @@ async def _cron_run_sequence(
                 if _seq_retry == "reload" and _seq_reset_exc is None:
                     # The finally above defers its reset while sub-agents
                     # are pending so a completion about to inject is not
-                    # torn down; honour that same deferral here. Spawning a
-                    # sub-agent is tool activity, so a loss with THIS turn's
-                    # sub-agents in flight already took the no-replay arm and
-                    # never reaches here; this guards a sibling step's
-                    # completion still injecting. When we must defer, let
-                    # _subagent_done do the reset and give up the retry (a
-                    # re-run against the un-reset stale binding would only
-                    # hit Session not found again), rather than reset under
-                    # the pending completion.
+                    # torn down; honour that same deferral here. Work pending
+                    # before the release gave the step up there already; this
+                    # is work that appeared after it (a turn that took the key
+                    # in the gap). The step does not hold the key here and a
+                    # session is registered there, so the give-up leaves that
+                    # session and its runs alone and the reset to
+                    # _subagent_done (a re-run against the un-reset stale
+                    # binding would only hit Session not found again).
                     _retry_has_pending = bool(
                         self.subagent_mgr
                         and await _subagent_work_pending(self.subagent_mgr, agent_session_key)
