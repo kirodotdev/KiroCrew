@@ -198,7 +198,9 @@ async def test_antigravity_live_view_file_read_marks_file_path() -> None:
     (``antigravity/turn-live-tools.jsonl``), so its read rows carry ``meta.read_path_arg``."""
     _meta, frames = read_fixture(CORPUS / "antigravity" / "turn-live-tools.jsonl")
     # Slice the unasked view_file call through its completion (calls index 21..23).
-    view_frames = [f for f in frames if (f.get("params") or {}).get("update", {}).get("toolCallId") == "call-2"]
+    view_frames = [
+        f for f in frames if (f.get("params") or {}).get("update", {}).get("toolCallId") == "call-2"
+    ]
     assert len(view_frames) == 2
     events = await _turn(_client(ACP_BACKEND_ANTIGRAVITY), view_frames)
     [call] = _of(events, EVENT_TOOL_CALL)
@@ -216,7 +218,6 @@ async def test_antigravity_live_view_file_read_marks_file_path() -> None:
     [row] = record.rows("tool")
     assert row["meta"]["read_path_arg"] == "file_path"
     assert json.loads(row["meta"]["input"])["file_path"] == "<workspace>/decoy.txt"
-
 
 
 # ── 3. A dashboard turn keeps the mark on the row ──────────────────────────────
