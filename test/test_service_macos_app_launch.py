@@ -300,10 +300,32 @@ class TestShim:
         env.update(env_extra or {})
         cmd = [str(launcher), *args]
         if start:
-            return subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, text=True)
+            # Own session, so _reap can end the whole tree (shim and child) by group.
+            return subprocess.Popen(
+                cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                start_new_session=True,
+            )
         return subprocess.run(
-            cmd, env=env, capture_output=True, text=True, timeout=default_timeout()
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
         )
+
+    @staticmethod
+    def _reap(proc):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait(timeout=default_timeout())
+        proc.stdout.close()
 
     def test_passes_arguments_and_environment_through(self, tmp_path):
         body = (
@@ -326,20 +348,26 @@ class TestShim:
 
     def test_forwards_sigterm_and_ends_with_the_child_signal(self, tmp_path):
         proc = self._run(tmp_path, "#!/bin/sh\necho up\nexec sleep 30\n", start=True)
-        # "up" is the barrier: the shim registers its signal handlers in the same
-        # synchronous tick as spawn(), before the child can start and print.
-        assert proc.stdout.readline().strip() == "up"
-        proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=15) == -signal.SIGTERM
+        try:
+            # "up" is the barrier: the shim registers its signal handlers in the same
+            # synchronous tick as spawn(), before the child can start and print.
+            assert proc.stdout.readline().strip() == "up"
+            proc.send_signal(signal.SIGTERM)
+            assert proc.wait(timeout=15) == -signal.SIGTERM
+        finally:
+            self._reap(proc)
 
     def test_a_child_that_handles_sigterm_decides_the_exit_code(self, tmp_path):
         body = '#!/bin/sh\ntrap "exit 7" TERM\necho up\nwhile :; do sleep 0.1; done\n'
         proc = self._run(tmp_path, body, start=True)
-        # "up" is the barrier: the shim registers its signal handlers in the same
-        # synchronous tick as spawn(), before the child can start and print.
-        assert proc.stdout.readline().strip() == "up"
-        proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=15) == 7
+        try:
+            # "up" is the barrier: the shim registers its signal handlers in the same
+            # synchronous tick as spawn(), before the child can start and print.
+            assert proc.stdout.readline().strip() == "up"
+            proc.send_signal(signal.SIGTERM)
+            assert proc.wait(timeout=15) == 7
+        finally:
+            self._reap(proc)
 
     def test_falls_back_to_the_direct_launch_when_the_app_is_gone(self, tmp_path):
         target = _exe(tmp_path / "target", '#!/bin/sh\necho direct "$@"\n')
@@ -349,6 +377,10 @@ class TestShim:
             launcher,
         )
         res = subprocess.run(
-            [str(launcher), "gateway"], capture_output=True, text=True, timeout=default_timeout()
+            [str(launcher), "gateway"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
         )
         assert res.stdout.strip() == "direct gateway"
