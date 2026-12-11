@@ -348,6 +348,42 @@ def test_an_unattended_task_on_kiro_with_a_read_is_refused_before_a_session_open
     assert waa._held == {}
 
 
+def test_an_unattended_task_on_a_harness_not_known_runs_on_kas() -> None:
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.apps import agent_turn_sdk
+
+    assert una.unattended_backend_override(ACP_BACKEND_KIRO) is None
+    assert una.unattended_backend_override(ACP_BACKEND_KAS) is None
+    assert una.unattended_backend_override(ACP_BACKEND_CLAUDE) == ACP_BACKEND_KAS
+    # A live session is reused as it is, so it keeps its own harness and is judged by it.
+    live = SimpleNamespace(get_provider=lambda _key: object())
+    assert run(agent_turn_sdk._unattended_backend(live, f"{APP}-k-1")) is None
+
+
+def test_an_unattended_task_under_a_claude_default_is_claimed_on_kas(
+    monkeypatch, work: Path, spec, declared, denials
+) -> None:
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
+    from kiro_crew.apps import agent_turn_sdk
+
+    judged: list[Any] = []
+
+    async def _backend(_sessions: Any, _key: str, override: Any = None) -> str:
+        judged.append(override)
+        return override or ACP_BACKEND_CLAUDE
+
+    streaming(monkeypatch, [])
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", _backend)
+    manager = Manager()
+    run(
+        sdk(manager, work.parent, Gate())
+        .pool()
+        .run("x", agent=AGENT, unattended=True, work_dir=work)
+    )
+    assert [opened["backend_override"] for opened in manager.opened] == [ACP_BACKEND_KAS]
+    assert judged == [None, ACP_BACKEND_KAS, ACP_BACKEND_KAS] and denials == []
+
+
 def test_only_a_flag_asks_for_an_unattended_run() -> None:
     with pytest.raises(ValueError):
         limits.TaskControls.build(APP, unattended="yes")

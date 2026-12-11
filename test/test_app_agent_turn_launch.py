@@ -168,10 +168,10 @@ def denials(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     # (``test_app_agent_turn_key_owner.py``).
     monkeypatch.setattr(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None)
 
-    async def _selected(sessions: Any, _key: str) -> str:
+    async def _selected(sessions: Any, _key: str, override: Any = None) -> str:
         # The recorder's backend is the one its claims land on: what the session
         # manager's selection answers (``test_the_turn_reads_the_backend_its_claim_lands_on``).
-        return sessions.backend
+        return override or sessions.backend
 
     monkeypatch.setattr(agent_turn_sdk, "_turn_backend", _selected)
 
@@ -494,7 +494,7 @@ def test_the_turn_asks_the_public_launch_functions(monkeypatch):
     """The SDK composes ``apps.agent_launch``'s own backend read, plan and check."""
     seen: list[Any] = []
 
-    async def _backend(sessions: Any, key: str) -> str:
+    async def _backend(sessions: Any, key: str, backend_override: Any = None) -> str:
         seen.append(("backend", key))
         return ACP_BACKEND_KAS
 
@@ -538,6 +538,11 @@ def test_the_turn_reads_the_backend_its_claim_lands_on(monkeypatch):
 
     assert _run(agent_launch.app_agent_turn_backend(manager_, key, cfg)) == ACP_BACKEND_KAS
     assert picked == [(key, ACP_BACKEND_KAS)]
+    # The override a claim is sent with stands in for the session's pick.
+    assert (
+        _run(agent_launch.app_agent_turn_backend(manager_, key, cfg, "claude")) == ACP_BACKEND_KAS
+    )
+    assert picked.pop() == (key, "claude")
     manager_.live[key] = _Provider(ACP_BACKEND_KIRO, "")
     assert _run(agent_launch.app_agent_turn_backend(manager_, key, cfg)) == ACP_BACKEND_KIRO
     assert len(picked) == 1
