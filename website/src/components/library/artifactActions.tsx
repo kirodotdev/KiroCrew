@@ -105,19 +105,26 @@ export function ArtifactActionMenuItems({ artifact, surface }: ArtifactActionPro
 }
 
 /** Every contribution's detail line, each isolated by its own ErrorBoundary. */
-export function ArtifactActionDetails({ artifact, surface }: ArtifactActionProps) {
+export function ArtifactActionDetails({ artifact, surface, overOpenButton = surface === 'list' }: ArtifactActionProps & {
+  /** The entry is one stretched open button the line must sit above (Home
+   *  rows and cards, gallery cards). Off for a table row, whose sticky
+   *  actions cell a lifted line would cover. */
+  overOpenButton?: boolean
+}) {
   return (
     <>
       {CONTRIBUTIONS.map((c) => c.detail && (
-        <DetailSlot key={c.id} surface={surface}>
+        <DetailSlot key={c.id} surface={surface} overOpenButton={overOpenButton}>
         <ErrorBoundary
           scope={`artifact-actions-detail:${c.id}`}
-          fallback={surface === 'list'
+          // The caught error's own message rides along (screen-reader only), so
+          // the hand-off finds the journalled report for this exception.
+          fallback={(error) => surface === 'list'
             // The hand-off is on: a list entry holds no unsaved input.
-            ? <ErrorNotice variant="inline" message={i18nT('components.errorBoundary.something_went_wrong')} askAgent />
+            ? <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message} messageClassName="sr-only" askAgent />
             // No hand-off: the viewer header also renders while the artifact is
             // being edited, and leaving for chat would drop that unsaved buffer.
-            : <ErrorNotice variant="inline" message={i18nT('components.errorBoundary.something_went_wrong')} />}
+            : <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message} messageClassName="sr-only" />}
         >
           <c.detail artifact={artifact} surface={surface} />
         </ErrorBoundary>
@@ -127,12 +134,13 @@ export function ArtifactActionDetails({ artifact, surface }: ArtifactActionProps
   )
 }
 
-/** A list entry is one stretched open button; `relative z-10` lifts a detail
- *  line above it and the click stays here, so a link or button in the line
- *  (or the fallback's hand-off) works instead of opening the entry. */
-function DetailSlot({ surface, children }: { surface: ArtifactActionSurface; children: ReactNode }) {
+/** On a list the click stays in the line, so a link or button in it (or the
+ *  fallback's hand-off) does not also open the entry. Over a stretched open
+ *  button `relative z-10` also lifts the line above it; a table row has none,
+ *  and a lifted line there would draw over its sticky actions cell. */
+function DetailSlot({ surface, overOpenButton, children }: { surface: ArtifactActionSurface; overOpenButton: boolean; children: ReactNode }) {
   if (surface !== 'list') return <>{children}</>
-  return <span role="presentation" className="relative z-10 block" onClick={(e) => e.stopPropagation()}>{children}</span>
+  return <span role="presentation" className={overOpenButton ? 'relative z-10 block' : 'block'} onClick={(e) => e.stopPropagation()}>{children}</span>
 }
 
 /**

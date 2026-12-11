@@ -96,6 +96,9 @@ describe('Artifact action seam', () => {
     const row = (await screen.findByText('Example detail: launch-notes on list', {}, LIBRARY_MS)).closest('li') as HTMLElement
     // The broken detail's notice hands off: a list entry holds no draft.
     const handoff = within(row).getByRole('button', { name: 'Ask the agent' })
+    // The notice carries the caught error's own message, which the hand-off
+    // matches against the journalled report.
+    expect(within(row).getByText('broken contribution')).toBeInTheDocument()
     // A detail line sits above the row's stretched open button and keeps its
     // clicks, so its own controls work instead of opening the entry.
     for (const el of [within(row).getByText('Example detail: launch-notes on list'), handoff]) {
@@ -123,7 +126,11 @@ describe('Artifact action seam', () => {
     localStorage.setItem('mc-artifacts-view', 'table')
     seed(mk())
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts?scope=all' })
-    const row = (await screen.findByText('Example detail: launch-notes on list', {}, LIBRARY_MS)).closest('tr') as HTMLElement
+    const detail = await screen.findByText('Example detail: launch-notes on list', {}, LIBRARY_MS)
+    const row = detail.closest('tr') as HTMLElement
+    // No stretched open button here: the line is not lifted, so it cannot draw
+    // over the sticky actions cell.
+    expect(detail.closest('.z-10')).toBeNull()
     expect(within(row).queryByRole('button', { name: 'Pop out to window' })).toBeNull()
     await pickFromEntryMenu(row)
     await waitFor(() => expect(picked).toHaveBeenCalledWith('launch-notes', 'list'))

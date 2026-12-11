@@ -509,7 +509,8 @@ export function ArtifactRow({ a, onOpen, onDelete, deletingSlug, onTogglePin, pi
                 />
               </span>
             )}
-            <ArtifactActionDetails artifact={a} surface="list" />
+            {/* A table row has no stretched open button, so the line stays unlifted under the sticky actions cell. */}
+            <ArtifactActionDetails artifact={a} surface="list" overOpenButton={false} />
           </td>
           <td className="px-2.5 py-2 border-b border-border">
             <code className="text-[12px] text-muted">{a.slug}</code>
