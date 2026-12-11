@@ -1428,7 +1428,7 @@ describe('the notices over a drawn graph stand in one column over its top edge',
   /** The graph area's place in the card: the controls row, then the area holding the canvas. */
   const canvasPlace = () => {
     const canvas = screen.getByTestId('memory-graph-canvas')
-    return { next: screen.getByTestId('memory-graph-controls').nextElementSibling, area: canvas.parentElement, height: canvas.style.height }
+    return { next: screen.getByTestId('memory-graph-controls').parentElement!.nextElementSibling, area: canvas.parentElement, height: canvas.style.height }
   }
   /** In the column, taken out of the flow, on the card's solid ground (a notice's tint would let the graph show through). */
   const liesOver = (notice: HTMLElement) => {

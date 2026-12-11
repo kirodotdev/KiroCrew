@@ -507,7 +507,8 @@ describe('Select all on a clicked memory\'s card', () => {
       renderTab()
       const g = await drawn()
       act(() => g.config.onPointClick!(indexOf('aa')))
-      // A phone's card is a sheet.
+      // A phone's full card is a sheet, opened from the small card's Details.
+      fireEvent.click(within(await screen.findByTestId('memory-graph-peek')).getByRole('button', { name: /Details/ }))
       const sheet = await screen.findByRole('dialog')
       fireEvent.click(within(await within(sheet).findByTestId('memory-graph-connected')).getByRole('button', { name: 'Select all' }))
       expect(await screen.findByText(/4 selected/)).toBeTruthy()
@@ -682,5 +683,112 @@ describe('a clicked memory\'s lines grow out of it', () => {
     const frames = g.oneFrames
     for (let i = 1; i <= 5; i++) act(() => animationFrames.step(1000 + i * 16))
     expect(g.oneFrames).toBe(frames)
+  })
+})
+
+describe('a phone shows a tapped memory in a small card above the canvas', () => {
+  const asPhone = () => {
+    const was = window.matchMedia
+    window.matchMedia = ((q: string) => ({ matches: q === '(max-width: 767px)', media: q, addEventListener() {}, removeEventListener() {} })) as never
+    onTestFinished(() => { window.matchMedia = was })
+  }
+  const peek = () => screen.findByTestId('memory-graph-peek')
+  const controls = () => screen.getByTestId('memory-graph-controls')
+  const tap = (g: FakeGraph, id: string) => act(() => g.config.onPointClick!(indexOf(id)))
+
+  it('shows its kind and text in the controls\' box, with no sheet over the canvas, and its lines lit', async () => {
+    asPhone()
+    renderTab()
+    const g = await drawn()
+    tap(g, 'aa')
+    const card = await peek()
+    expect(await within(card).findByText('aa the whole memory')).toBeTruthy()
+    expect(within(card).getByText('Fact')).toBeTruthy()
+    expect(card.parentElement).toBe(controls().parentElement)
+    expect(controls().className).toContain('invisible')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(isDim(g, 'cc')).toBe(true))
+    expect(isRest(g, 'bb') && isRest(g, 'dd')).toBe(true)
+  })
+
+  it('shows the graph\'s own title at once while the record has not answered', async () => {
+    asPhone()
+    vi.mocked(api.memoryRecords).mockImplementation((() => new Promise(() => {})) as never)
+    renderTab()
+    const g = await drawn()
+    tap(g, 'aa')
+    const card = await peek()
+    expect(within(card).getByText('aa text')).toBeTruthy()
+    expect(card.getAttribute('aria-busy')).toBe('true')
+  })
+
+  it('opens the full sheet only from Details, and closing the sheet goes back to the small card', async () => {
+    asPhone()
+    renderTab()
+    const g = await drawn()
+    tap(g, 'aa')
+    const card = await peek()
+    await within(card).findByText('aa the whole memory')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // Pressed as a person does: the button has the focus when it opens the sheet.
+    const details = within(card).getByRole('button', { name: /Details/ })
+    act(() => details.focus())
+    fireEvent.click(details)
+    const sheet = await screen.findByRole('dialog')
+    expect(within(sheet).getByRole('button', { name: 'Edit' })).toBeTruthy()
+    fireEvent.click(within(sheet).getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await within(await peek()).findByText('aa the whole memory')).toBeTruthy()
+    // The sheet's close gives the focus back to the Details that opened it.
+    await waitFor(() => expect(document.activeElement).toBe(within(screen.getByTestId('memory-graph-peek')).getByRole('button', { name: /Details/ })))
+  })
+
+  it('goes back to the small card on Escape in the sheet, and a second Escape ends the open', async () => {
+    asPhone()
+    renderTab()
+    const g = await drawn()
+    tap(g, 'aa')
+    fireEvent.click(within(await peek()).getByRole('button', { name: /Details/ }))
+    await screen.findByRole('dialog')
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByTestId('memory-graph-peek')).toBeTruthy()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-peek')).toBeNull())
+  })
+
+  it('opens a memory pressed in the sheet\'s list in the sheet too', async () => {
+    asPhone()
+    renderTab()
+    const g = await drawn()
+    tap(g, 'aa')
+    fireEvent.click(within(await peek()).getByRole('button', { name: /Details/ }))
+    const list = await within(await screen.findByRole('dialog')).findByTestId('memory-graph-connected')
+    fireEvent.click(await within(list).findByRole('button', { name: /dd/ }))
+    expect(await within(await screen.findByRole('dialog')).findByText('dd the whole memory')).toBeTruthy()
+  })
+
+  it('closes from its own close button, and the search and controls come back as they were', async () => {
+    asPhone()
+    renderTab()
+    const g = await drawn()
+    fireEvent.change(within(controls()).getByRole('searchbox'), { target: { value: 'zzz' } })
+    tap(g, 'aa')
+    const card = await peek()
+    fireEvent.click(within(card).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-peek')).toBeNull())
+    expect(controls().className).not.toContain('invisible')
+    expect((within(controls()).getByRole('searchbox') as HTMLInputElement).value).toBe('zzz')
+  })
+
+  it('changes in place on a tap on another memory: one card at a time', async () => {
+    asPhone()
+    renderTab()
+    const g = await drawn()
+    tap(g, 'aa')
+    await within(await peek()).findByText('aa the whole memory')
+    tap(g, 'bb')
+    await waitFor(() => expect(within(screen.getByTestId('memory-graph-peek')).getByText('bb the whole memory')).toBeTruthy())
+    expect(screen.getAllByTestId('memory-graph-peek')).toHaveLength(1)
   })
 })
