@@ -10,9 +10,13 @@ they raise on a failed call, for callers that need a hard signal.
 
 Auth has two modes, chosen by :meth:`_headers` from whether an OAuth access
 token was given at construction. With a token the client sends
-``Authorization: Bearer <token>`` on every call; without one it sends HTTP
-Basic with the API key as the username (WakaTime's own scheme):
-``Authorization: Basic base64(<api_key>:)``. WakaTime makes API keys write-only
+``Authorization: Bearer <token>`` on every call; without one it sends the API
+key in WakaTime's own Basic scheme, the base64 of the key alone:
+``Authorization: Basic base64(<api_key>)``. The key is the whole credential,
+not the username of a ``user:pass`` pair, so no trailing colon is appended.
+wakatime.com tolerates a trailing colon, but a self-hosted Wakapi/Hackatime
+backend base64-decodes and matches the value exactly, so a colon makes the key
+miss and the backend answers 401 (and 404 on the stats path). WakaTime makes API keys write-only
 on 1 November 2026 (https://wakatime.com/developers, Authentication), so after
 that date reading stats, summaries, or durations needs an OAuth token; the key
 still works for the heartbeat-send path and against a self-hosted
@@ -199,8 +203,11 @@ class WakaTimeClient:
         if self._oauth_access_token:
             auth = f"Bearer {self._oauth_access_token}"
         else:
-            # WakaTime Basic auth: the API key is the username, password empty.
-            token = base64.b64encode(f"{self._api_key}:".encode()).decode("ascii")
+            # WakaTime Basic auth: the whole API key is the credential, base64
+            # of the key alone. No trailing colon -- the key is not the username
+            # of a user:pass pair, and a colon makes a self-hosted Wakapi/
+            # Hackatime backend's exact-match decode reject the key.
+            token = base64.b64encode(self._api_key.encode()).decode("ascii")
             auth = f"Basic {token}"
         return {"Authorization": auth, "User-Agent": _user_agent()}
 
