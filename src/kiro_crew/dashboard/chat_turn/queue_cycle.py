@@ -759,6 +759,7 @@ class _TurnExit:
         "depth",
         "handed_off",
         "local_command",
+        "monitor_wake",
         "outcome",
         "reached_provider",
         "responsive_owner",
@@ -775,6 +776,9 @@ class _TurnExit:
         self.depth = 0
         self.handed_off = False
         self.local_command = ""
+        # A structured monitor's wake: depth 1 only to keep recovery inside the
+        # watch's one turn, yet the outermost frame on its slot.
+        self.monitor_wake = False
         self.outcome: _TurnOutcome | None = None
         self.reached_provider = False
         self.responsive_owner: Any = None
@@ -915,7 +919,9 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
-    if turn_exit.depth == 0:
+    # A monitor wake ends its turn too, once it reached the provider: a wake its
+    # gates refused ran nothing and must not replace a report already pending.
+    if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
         slot._turn_wrote_text = False
         # A crewmate's worker reports back to the crewmate's thread on its own.
         _note_mate_wakes(
