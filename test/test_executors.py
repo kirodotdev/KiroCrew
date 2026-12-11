@@ -161,6 +161,18 @@ def test_path_resolve_pool_is_isolated_bounded_named_and_reset() -> None:
     assert ex.path_resolve_executor() is not pool
 
 
+def test_identity_pool_is_isolated_bounded_and_reset() -> None:
+    pool = ex.identity_executor()
+    for other in (ex.maintenance_executor(), ex.subprocess_executor(), ex.governance_executor()):
+        assert pool is not other
+    assert ex.identity_executor() is pool
+    assert pool._thread_name_prefix == "mc-identity"
+    assert pool._max_workers == ex._MAX_IDENTITY_WORKERS
+    assert pool.submit(lambda: 7 * 6).result(timeout=default_timeout()) == 42
+    ex.shutdown_maintenance_executor()
+    assert ex.identity_executor() is not pool
+
+
 def test_governance_pool_is_isolated_bounded_and_reset() -> None:
     # The governance pool (externally-paced inbound channels
     # gate + dashboard governance GETs) must be a DISTINCT, bounded, shutdown-

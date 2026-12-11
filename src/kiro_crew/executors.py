@@ -88,6 +88,7 @@ __all__ = [
     "crew_log_executor",
     "memory_preparation_executor",
     "governance_executor",
+    "identity_executor",
     "cron_gate_executor",
     "tool_gate_executor",
     "run_in_tool_gate_pool",
@@ -193,6 +194,11 @@ _APP_EMBED_BATCH_WORKERS = 1
 # starve the orphan sweeps.  Own bounded pool so externally-paced governance I/O
 # queues among ITSELF, never evicting the maintenance sweeps.
 _MAX_GOVERNANCE_WORKERS = 4
+
+# Every turn awaits its pid-mapping and session-token writes before it starts.
+# The cleanup sweeps can hold every mc-maint worker for minutes, so these writes
+# get their own pool and never queue behind housekeeping.
+_MAX_IDENTITY_WORKERS = 2
 
 # Cron FIRE-TIME gates get their OWN pool, not the governance one above, because
 # that pool is paced by REMOTE senders (one submit per inbound message, plus the
@@ -399,6 +405,7 @@ _recall_pool: ThreadPoolExecutor | None = None
 _image_pool: ThreadPoolExecutor | None = None
 _stt_pool: ThreadPoolExecutor | None = None
 _governance_pool: ThreadPoolExecutor | None = None
+_identity_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _cron_gate_pool: ThreadPoolExecutor | None = None
 _tool_gate_pool: ThreadPoolExecutor | None = None
 _path_resolve_pool: SubprocessPoolExecutor | None = None
@@ -896,6 +903,24 @@ def governance_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _governance_pool
+
+
+def identity_executor() -> ThreadPoolExecutor:
+    """Return the process-wide turn-identity pool, creating it on first use.
+
+    Threads are named ``mc-identity``.  Runs the pid-mapping and session-token
+    writes a turn awaits before it starts, apart from :func:`maintenance_executor`.
+    """
+    global _identity_pool
+    if _identity_pool is None:
+        with _lock:
+            if _identity_pool is None:
+                _identity_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_IDENTITY_WORKERS,
+                    thread_name_prefix="mc-identity",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _identity_pool
 
 
 def cron_gate_executor() -> ThreadPoolExecutor:
@@ -1562,7 +1587,7 @@ def shutdown_maintenance_executor() -> None:
     global _pool, _subprocess_pool, _cron_pool, _discovery_pool, _embed_pool, _recall_pool
     global _memory_background_pool
     global _static_asset_pool, _local_auth_pool, _system_metrics_pool, _relay_viewer_pool
-    global _governance_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
+    global _governance_pool, _identity_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
@@ -1581,6 +1606,7 @@ def shutdown_maintenance_executor() -> None:
         memory_background_pool, _memory_background_pool = _memory_background_pool, None
         recall_pool, _recall_pool = _recall_pool, None
         governance_pool, _governance_pool = _governance_pool, None
+        identity_pool, _identity_pool = _identity_pool, None
         image_pool, _image_pool = _image_pool, None
         cron_gate_pool, _cron_gate_pool = _cron_gate_pool, None
         tool_gate_pool, _tool_gate_pool = _tool_gate_pool, None
@@ -1618,6 +1644,8 @@ def shutdown_maintenance_executor() -> None:
         recall_pool.shutdown(wait=False, cancel_futures=True)
     if governance_pool is not None:
         governance_pool.shutdown(wait=False, cancel_futures=True)
+    if identity_pool is not None:
+        identity_pool.shutdown(wait=False, cancel_futures=True)
     if image_pool is not None:
         image_pool.shutdown(wait=False, cancel_futures=True)
     if cron_gate_pool is not None:
