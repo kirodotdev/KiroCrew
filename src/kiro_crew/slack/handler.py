@@ -166,6 +166,7 @@ from kiro_crew.messaging.dispatch import (
     await_replay_gap,
     consume_reinjection,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     session_stop_generation,
     stop_reason_landed,
