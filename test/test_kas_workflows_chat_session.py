@@ -27,12 +27,6 @@ def _clean_enabled_chats(_floor_monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _clean_workflow_sessions(_floor_monkeypatch):
-    """No KAS session starts out recorded as last driven with workflows on."""
-    _floor_monkeypatch.setattr(chat, "_WORKFLOW_SESSIONS", {})
-
-
-@pytest.fixture(autouse=True)
 def _fast_runtime_start(_floor_monkeypatch):
     """The same two pins test_acp_runtime applies to a faked session start."""
     import kiro_crew.acp.session_handle as sh
@@ -102,8 +96,6 @@ async def test_an_opted_in_chat_resumes_with_workflows_on_beside_its_agents(monk
 @pytest.mark.asyncio
 async def test_the_setting_off_sends_enabled_false_and_forgets_the_chat(monkeypatch):
     chat._ENABLED_CHATS["chat-abc"] = None
-    # Crew last loaded this session with the surface on.
-    chat.note_workflow_session("sid-1", on=True)
     monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
     rt, sent = _kas_runtime(monkeypatch)
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
@@ -152,7 +144,29 @@ async def test_a_runtime_with_no_sink_never_turns_it_on(monkeypatch):
     monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
     rt, sent = _kas_runtime(monkeypatch, sink=False)
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
-    assert _workflows_meta(sent[0][1]) is None
+    assert _workflows_meta(sent[0][1]) == {"enabled": False}
+
+
+@pytest.mark.asyncio
+async def test_a_workflows_session_loads_with_them_off_after_the_switch_and_a_restart(monkeypatch):
+    # Given: a chat's session loaded with workflows on
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    rt, sent = _kas_runtime(monkeypatch)
+    await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+    assert _workflows_meta(sent[0][1]) == {"enabled": True}
+
+    # When: the switch is turned off, the gateway restarts (every in-memory table of
+    # the chat module is lost), and the session is loaded again
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
+    for name, value in list(vars(chat).items()):
+        if name.startswith("_") and not name.startswith("__") and isinstance(value, dict):
+            monkeypatch.setattr(chat, name, {})
+    rt, sent = _kas_runtime(monkeypatch)
+    await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+
+    # Then: the load says off, so KAS does not keep the value it saved while on
+    assert _workflows_meta(sent[0][1]) == {"enabled": False}
+    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == []
 
 
 def test_the_workflow_setting_merges_into_an_existing_kiro_envelope():

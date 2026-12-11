@@ -144,12 +144,11 @@ nobody watches.
   `@kirocrew-core/send_message` notifies the person. KAS names an MCP tool
   `mcp_<server>_<tool>` in front of the model, so the model sees the two as
   `mcp_kirocrew_core_send_message` and `send_message`.
-- A switched-off `session/new` carries no workflow key. A switched-off
-  `session/load` carries `enabled: false` only for a session Kiro Crew last started
-  or loaded with the surface on (`chat.was_workflow_session`), since KAS falls back
-  to the value it saved at creation when the load states none. That record is in
-  memory (1,024 session-id digests), so after a gateway restart a switched-off load
-  carries no key and KAS uses the value it saved when it created the session.
+- Every `session/new` and `session/load` of a dashboard chat on Kiro Agent states
+  the value, `enabled: true` or `enabled: false`. KAS saves it on the session record
+  and keeps it on a load that states none, so a load that said nothing would bring a
+  session started with workflows on back with them on, after a gateway restart too.
+  Kiro Crew keeps no record of its own. Other sessions carry no workflow key.
 - On every other harness the session request is the one it would be without
   workflows (harness-parity H13, [harness-parity.md](harness-parity.md)).
 

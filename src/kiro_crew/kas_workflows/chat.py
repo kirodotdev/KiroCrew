@@ -154,39 +154,6 @@ def has_kas_workflows(session_key: str) -> bool:
 _ENABLED_CHATS: dict[str, None] = {}
 _MAX_ENABLED_CHATS = 1024
 
-#: KAS session ids Crew last started or loaded with ``workflows.enabled:true``
-#: (insertion-ordered, bounded). Only such a session is ever sent ``false``.
-_WORKFLOW_SESSIONS: dict[str, None] = {}
-_MAX_WORKFLOW_SESSIONS = 1024
-
-
-def note_workflow_session(session_id: str, *, on: bool) -> None:
-    """Record whether KAS session *session_id* was just started or loaded with workflows on.
-
-    In memory: after a gateway restart Crew knows of no such session, and a
-    switched-off load then carries no workflow key at all, exactly as main's does.
-    """
-    if not session_id:
-        return
-    key = _session_key_of(session_id)
-    _WORKFLOW_SESSIONS.pop(key, None)
-    if on:
-        _WORKFLOW_SESSIONS[key] = None
-        while len(_WORKFLOW_SESSIONS) > _MAX_WORKFLOW_SESSIONS:
-            _WORKFLOW_SESSIONS.pop(next(iter(_WORKFLOW_SESSIONS)))
-
-
-def was_workflow_session(session_id: str) -> bool:
-    """Whether Crew last started or loaded KAS session *session_id* with workflows on."""
-    return bool(session_id) and _session_key_of(session_id) in _WORKFLOW_SESSIONS
-
-
-def _session_key_of(session_id: str) -> str:
-    """A fixed-size key for *session_id*: the engine's id is kept by its digest, never whole."""
-    import hashlib
-
-    return hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()
-
 
 #: KAS's chat-pool workflow tools. A custom agent's ``tools`` allowlist filters
 #: KAS's native tools too, so an agent that spells its list out (Crew's do) must
@@ -232,10 +199,10 @@ def with_workflow_tools(
 def workflow_settings(enabled: bool) -> dict[str, Any]:
     """The ``_meta.kiro.settings`` entry for ``with_client_meta_settings`` (agent_sdk/tool_search).
 
-    ``False`` is sent only on the ``session/load`` of a session Crew last drove
-    with the surface on (:func:`was_workflow_session`): KAS resolves
-    ``workflows?.enabled ?? persisted ?? false`` there, so only that load can
-    carry a persisted surface. Every other switched-off frame carries no key.
+    Every ``session/new`` and ``session/load`` of a dashboard chat on Kiro Agent
+    carries it, ``True`` or ``False``: KAS resolves
+    ``workflows?.enabled ?? persisted ?? false``, so a load that stated nothing
+    would keep a value saved while the switch was on.
     """
     return {"workflows": {"enabled": enabled}}
 
@@ -372,8 +339,6 @@ __all__ = [
     "dashboard_wired",
     "has_kas_workflows",
     "note_dashboard_wiring",
-    "note_workflow_session",
-    "was_workflow_session",
     "is_chat_session_key",
     "runs_since",
     "wants_workflows",

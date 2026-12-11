@@ -164,28 +164,6 @@ def test_the_setting_merges_into_whatever_meta_is_there():
     assert merged["_meta"]["kiro"]["settings"]["workflows"] == {"enabled": False}
 
 
-def test_only_a_session_driven_with_workflows_on_is_remembered(monkeypatch):
-    monkeypatch.setattr(chat, "_WORKFLOW_SESSIONS", {})
-    monkeypatch.setattr(chat, "_MAX_WORKFLOW_SESSIONS", 2)
-    chat.note_workflow_session("s1", on=True)
-    chat.note_workflow_session("s2", on=False)
-    assert chat.was_workflow_session("s1") and not chat.was_workflow_session("s2")
-    chat.note_workflow_session("s1", on=False)
-    assert not chat.was_workflow_session("s1")
-    for sid in ("a", "b", "c"):
-        chat.note_workflow_session(sid, on=True)
-    assert len(chat._WORKFLOW_SESSIONS) == 2, "bounded, oldest dropped"
-    assert not chat.was_workflow_session("a") and chat.was_workflow_session("c")
-
-
-def test_a_huge_session_id_is_remembered_in_a_fixed_size_key(monkeypatch):
-    monkeypatch.setattr(chat, "_WORKFLOW_SESSIONS", {})
-    huge = "s" * 1_000_000
-    chat.note_workflow_session(huge, on=True)
-    assert chat.was_workflow_session(huge)
-    assert all(len(key) <= 64 for key in chat._WORKFLOW_SESSIONS), "the id is not kept whole"
-
-
 # ── The rewind guard ──
 
 

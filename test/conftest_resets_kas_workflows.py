@@ -22,9 +22,8 @@ def _fresh_kas_workflow_state(_floor_monkeypatch):
     (``install_turn_starter``, ``install_dashboard_hooks``), which hold the dashboard
     state they were made for. Any of them left by one test would answer a later test on
     the same worker with another test's runs, or send its bell notes to another test's
-    dashboard. ``chat._ENABLED_CHATS`` and ``_WORKFLOW_SESSIONS`` name
-    the chats and KAS sessions started with workflows on, and tests reuse chat keys and
-    session ids, so one left behind would turn the surface on for a later test's chat.
+    dashboard. ``chat._ENABLED_CHATS`` names the chats started with workflows on,
+    and tests reuse chat keys, so one left behind would redirect a later test's chat.
     ``chat._DASHBOARD_WIRING`` is a gateway start's hooks install, a task of one test's
     loop that a later test's session start would wait for.
     ``router_answers._RUNTIME_SERIALS`` holds each live runtime's claim serial; the two
@@ -39,7 +38,6 @@ def _fresh_kas_workflow_state(_floor_monkeypatch):
     chat = sys.modules.get("kiro_crew.kas_workflows.chat")
     if chat is not None:
         _floor_monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
-        _floor_monkeypatch.setattr(chat, "_WORKFLOW_SESSIONS", {})
         # ``raising=False``: a tree without the wiring (prove.py) has no such global.
         _floor_monkeypatch.setattr(chat, "_DASHBOARD_WIRING", None, raising=False)
     answers = sys.modules.get("kiro_crew.kas_workflows.router_answers")
