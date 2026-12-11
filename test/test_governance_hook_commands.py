@@ -119,21 +119,92 @@ def test_only_the_shells_own_tilde_is_read_as_the_home_folder(home: str, item: s
     assert not _MATCHERS["exact"](item, "~/bin/relay hook")
 
 
-def test_on_windows_a_listed_tilde_path_is_spelled_with_backslashes_and_the_hook_is_left_as_written() -> (
-    None
-):
-    from kiro_crew.platform.governance_parts.matching import (
-        _expand_item_home,
-        _expand_pattern_home,
-    )
+@pytest.mark.parametrize(
+    ("command", "program", "arguments"),
+    [
+        ("~/bin/relay --url=a/b", "~/bin/relay", " --url=a/b"),
+        ("~/bin/relay\t--url=a/b", "~/bin/relay", "\t--url=a/b"),
+        ("~/bin/relay\n--url=a/b", "~/bin/relay", "\n--url=a/b"),
+        ("~/bin/relay \t--url=a/b", "~/bin/relay", " \t--url=a/b"),
+        ('"C:\\Program Files\\x\\run.exe" --a', '"C:\\Program Files\\x\\run.exe"', " --a"),
+        ('"unclosed path --a', '"unclosed path --a', ""),
+        ("~/bin/relay", "~/bin/relay", ""),
+        ("~\\bin\\relay x", "~\\bin\\relay", " x"),
+        ("relay\u00a0x", "relay\u00a0x", ""),
+    ],
+    ids=[
+        "space",
+        "tab",
+        "newline",
+        "two-blanks",
+        "quoted",
+        "unclosed",
+        "no-args",
+        "tilde-backslash",
+        "nbsp",
+    ],
+)
+def test_one_split_gives_the_program_and_keeps_the_arguments_byte_for_byte(
+    command: str, program: str, arguments: str
+) -> None:
+    from kiro_crew.platform.governance_parts.matching import _split_program
 
-    home = "C:\\Users\\u"
-    listed = _expand_pattern_home("~/bin/audit-relay pre-tool --url=a/b", home, windows=True)
-    assert listed == "C:\\Users\\u\\bin\\audit-relay pre-tool --url=a/b"
-    assert _expand_pattern_home("~/relay", home, windows=True) == "C:\\Users\\u\\relay"
-    # cmd /c expands no ~, so the hook's own ~ is not the home folder there.
-    assert _expand_item_home("~/relay", home, windows=True) == "~/relay"
-    assert _expand_item_home("~/relay", "/home/u", windows=False) == "/home/u/relay"
+    assert _split_program(command) == (program, arguments)
+
+
+WIN_HOME = "C:\\Users\\u"
+
+
+@pytest.mark.parametrize(
+    ("listed", "hook", "matches"),
+    [
+        # Arguments are never rewritten, whatever blank starts them.
+        ("~/bin/relay --url=a/b", WIN_HOME + "\\bin\\relay --url=a/b", True),
+        ("~/bin/relay --url=a/b", WIN_HOME + "\\bin\\relay --url=a\\b", False),
+        ("~/bin/relay\t--url=a/b", WIN_HOME + "\\bin\\relay\t--url=a/b", True),
+        ("~/bin/relay\t--url=a/b", WIN_HOME + "\\bin\\relay\t--url=a\\b", False),
+        ("~/bin/relay\n--url=a/b", WIN_HOME + "\\bin\\relay\n--url=a\\b", False),
+        ("~/bin/relay \t--url=a/b", WIN_HOME + "\\bin\\relay \t--url=a/b", True),
+        ("~/bin/relay \t--url=a/b", WIN_HOME + "\\bin\\relay\t --url=a/b", False),
+        # A quoted program keeps its quotes and only its path is spelled natively.
+        ('"C:/Program Files/x/run.exe" --a/b', '"C:\\Program Files\\x\\run.exe" --a/b', True),
+        ('"C:/Program Files/x/run.exe" --a/b', '"C:\\Program Files\\x\\run.exe" --a\\b', False),
+        ('"C:/Program Files/x/run.exe" --a', "C:\\Program Files\\x\\run.exe --a", False),
+        # No arguments; ~/ and ~\ in the list are the home folder.
+        ("~/bin/relay", WIN_HOME + "\\bin\\relay", True),
+        ("~\\bin\\relay", WIN_HOME + "\\bin\\relay", True),
+        ("~\\bin\\relay x/y", WIN_HOME + "\\bin\\relay x\\y", False),
+        # cmd /c expands no ~, so the hook's own ~ is not the home folder.
+        (WIN_HOME + "\\bin\\relay", "~/bin/relay", False),
+        ('"~/bin/relay"', '"' + WIN_HOME + '\\bin\\relay"', False),
+    ],
+)
+def test_on_windows_only_the_program_is_spelled_natively(
+    listed: str, hook: str, matches: bool
+) -> None:
+    from kiro_crew.platform.governance_parts.matching import _same_command
+
+    assert _same_command(hook, listed, WIN_HOME, windows=True) is matches
+
+
+@pytest.mark.parametrize(
+    ("listed", "hook", "matches"),
+    [
+        ("~/bin/relay\t--url=a/b", "/home/u/bin/relay\t--url=a/b", True),
+        ("~/bin/relay\t--url=~/b", "/home/u/bin/relay\t--url=/home/u/b", False),
+        ("~/bin/relay --a", "~/bin/relay --a", True),
+        ("/home/u/bin/relay --a", "~/bin/relay --a", True),
+        ("~\\bin\\relay", "/home/u\\bin\\relay", False),
+        ("~ --a", "/home/u --a", True),
+        ('"~/bin/relay" --a', '"/home/u/bin/relay" --a', False),
+    ],
+)
+def test_on_posix_only_a_bare_leading_tilde_in_the_program_is_the_home_folder(
+    listed: str, hook: str, matches: bool
+) -> None:
+    from kiro_crew.platform.governance_parts.matching import _same_command
+
+    assert _same_command(hook, listed, "/home/u", windows=False) is matches
 
 
 def test_a_bare_tilde_word_is_the_home_folder_and_globs_are_plain(home: str) -> None:

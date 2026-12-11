@@ -2805,13 +2805,17 @@ read-your-writes should add it deliberately, with its own tests.
   asked as `commands:<command>` for the row's inner `commands` list
   (`_command_refusal`): the list names whole command strings, matched by the
   `exact` matcher (`governance_parts.matching._match_exact`), where the item is
-  the string `/bin/sh -c` runs. The one rewrite is a leading bare `~` (`~`,
-  `~/...`, `~ ...`), the spelling the hook's shell turns into the home folder
-  (`matching._home`): item and pattern match as written, or with that `~` read
-  as the home folder on both sides, so `~/a` in either meets `<home>/a` in the
-  other; on Windows, where `cmd /c` expands no `~`, the item is never read that
-  way, and the pattern's program path (its first word) is spelled with `\`
-  and joined natively onto the home folder, its arguments left as written. `~user`, `$HOME`, `%VAR%` and a quoted
+  the string `/bin/sh -c` runs. They match as written, or after one split that
+  both sides go through (`matching._split_program`): the program ends at the
+  first space, tab or newline, or after the closing quote of a program that
+  opens with `"`, and the arguments after it must be equal byte for byte. Only
+  the program is ever rewritten. On POSIX its one rewrite is a leading bare `~`
+  (`~` or `~/...`), which `/bin/sh` turns into the home folder
+  (`matching._home`), read on both sides, so `~/a` in either meets `<home>/a`
+  in the other. On Windows, where `cmd /c` expands no `~`, only the list's `~`
+  (`~/` or `~\`) is the home folder, and both programs are spelled with `\`
+  (`PureWindowsPath`, inside the quotes of a quoted one); case is left as
+  written on every system. `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
   another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The

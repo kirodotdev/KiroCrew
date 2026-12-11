@@ -16,6 +16,7 @@ import fnmatch
 import ntpath
 import os
 import re
+from pathlib import PureWindowsPath
 from typing import Callable, Dict, Sequence, Tuple
 
 from kiro_crew.platform.guest_paths import GuestPath, guest_norm
@@ -91,60 +92,82 @@ def _home() -> str:
     return os.path.expanduser("~")
 
 
-def _leading_tilde(text: str) -> bool:
-    """Whether *text* opens with the ``~`` that ``/bin/sh`` turns into ``$HOME``.
+#: The characters ``/bin/sh`` splits words on and never runs.
+SHELL_BLANKS = " \t\n"
 
-    A bare ``~`` word: alone, or followed by ``/`` or a blank. ``~user`` names
-    another user's home and is left as written.
+
+def _split_program(command: str) -> Tuple[str, str]:
+    """``(program, arguments)`` of a hook command, split where its shell splits the first word.
+
+    The program ends at the first character of :data:`SHELL_BLANKS`; a program
+    that opens with ``"`` ends after its closing quote, so a quoted path may hold
+    blanks. The arguments keep the blank they start with, byte for byte, and
+    ``program + arguments`` is always *command*. A command with no blank is all
+    program.
     """
-    return text == "~" or text[:2] in ("~/", "~ ", "~\t")
+    if command.startswith('"'):
+        close = command.find('"', 1)
+        if close != -1:
+            return command[: close + 1], command[close + 1 :]
+        return command, ""
+    for index, char in enumerate(command):
+        if char in SHELL_BLANKS:
+            return command[:index], command[index:]
+    return command, ""
 
 
-def _expand_pattern_home(pattern: str, home: str, *, windows: bool) -> str:
-    """*pattern* with its leading ``~`` as the home folder: a shipped list cannot know it.
+def _program_form(program: str, home: str, *, windows: bool, read_tilde: bool) -> str:
+    """*program* as the hook's shell would name the file it starts.
 
-    On Windows the program's path, the first word, is spelled as Windows spells
-    it: every ``/`` in it becomes ``\\``, joined natively onto the home folder.
-    The arguments after it stay as written.
+    With *read_tilde*, a bare leading ``~`` (``~`` alone or ``~/...``, and on
+    Windows ``~\\...`` too) is the home folder. On Windows the path is spelled
+    with ``\\``, joined natively; a quoted program keeps its quotes and gets the
+    same spelling inside them. Case is left as written on every system.
     """
-    if not _leading_tilde(pattern):
-        return pattern
-    if windows and pattern[:2] == "~/":
-        path, blank, args = pattern[2:].partition(" ")
-        return ntpath.join(home, *path.split("/")) + blank + args
-    return home + pattern[1:]
+    if not windows:
+        if read_tilde and (program == "~" or program.startswith("~/")):
+            return home + program[1:]
+        return program
+    quoted = len(program) >= 2 and program[0] == program[-1] == '"'
+    inner = program[1:-1] if quoted else program
+    if read_tilde and not quoted and (inner == "~" or inner[:2] in ("~/", "~\\")):
+        inner = ntpath.join(home, *PureWindowsPath(inner[2:]).parts)
+    elif inner:
+        inner = str(PureWindowsPath(inner))
+    return f'"{inner}"' if quoted else inner
 
 
-def _expand_item_home(item: str, home: str, *, windows: bool) -> str:
-    """*item* as ``/bin/sh -c`` reads its leading ``~``; on Windows ``cmd /c`` leaves it."""
-    if windows or not _leading_tilde(item):
-        return item
-    return home + item[1:]
+def _command_form(command: str, home: str, *, windows: bool, read_tilde: bool) -> str:
+    """*command* with only its program part rewritten (:func:`_program_form`)."""
+    program, arguments = _split_program(command)
+    return _program_form(program, home, windows=windows, read_tilde=read_tilde) + arguments
 
 
 def _match_exact(item: str, pattern: str) -> bool:
     """The whole item equals the pattern, character for character.
 
     For a list that names one exact command, such as a script hook's: the item is
-    the string ``/bin/sh -c`` runs, so any added word, separator, newline or
-    substitution makes it a different string. The one rewrite is a leading bare
-    ``~`` (``~``, ``~/...``, ``~ ...``), the spelling the hook's shell itself turns
-    into the home folder: the two match as written, or with that ``~`` read as the
-    home folder on both sides, so ``~/a`` in either matches ``<home>/a`` in the
-    other. Only the shell's own expansion counts: ``~user``, ``$HOME``, ``%VAR%``
-    and a quoted ``~`` match only as written, and on Windows, where ``cmd /c``
-    expands no ``~``, the item is never read that way. Nothing is a glob here;
+    the string the hook's shell runs, so any added word, separator, newline or
+    substitution makes it a different string. Both sides are split the same way
+    into program and arguments (:func:`_split_program`), and only the program is
+    ever rewritten; the arguments must be equal byte for byte. The program's one
+    rewrite on POSIX is a leading bare ``~``, which ``/bin/sh`` turns into the home
+    folder: the two match as written, or with that ``~`` read as the home folder
+    on both sides, so ``~/a`` in either matches ``<home>/a`` in the other. On
+    Windows, where ``cmd /c`` expands no ``~``, only the list's ``~`` is read that
+    way, and both programs are spelled with ``\\``. ``~user``, ``$HOME``,
+    ``%VAR%`` and a quoted ``~`` match only as written. Nothing is a glob here;
     ``*``, ``?`` and ``[`` match only themselves.
     """
     if isinstance(item, _UnmatchableCommand):
         return False
-    if item == pattern:
-        return True
-    home = _home()
-    windows = os.name == "nt"
-    return _expand_item_home(item, home, windows=windows) == _expand_pattern_home(
-        pattern, home, windows=windows
-    )
+    return item == pattern or _same_command(item, pattern, _home(), windows=os.name == "nt")
+
+
+def _same_command(item: str, pattern: str, home: str, *, windows: bool) -> bool:
+    """:func:`_match_exact`'s rewrite rule for one system, home folder given."""
+    listed = _command_form(pattern, home, windows=windows, read_tilde=True)
+    return _command_form(item, home, windows=windows, read_tilde=not windows) == listed
 
 
 def _match_denied_command(item: str, pattern: str) -> bool:
