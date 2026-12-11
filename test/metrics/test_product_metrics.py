@@ -48,6 +48,7 @@ _DECLARING_MODULES = (
     "kiro_crew.metrics.inventory_gauges",
     "kiro_crew.metrics.process_gauges",
     "kiro_crew.metrics.chat_runtime_share",
+    "kiro_crew.metrics.signin_event",
     # The Explore panel's counters are declared beside the state they count.
     "kiro_crew.milestones",
     # So is the feature-day counter.
@@ -195,6 +196,76 @@ def test_names_held_on_an_open_attribute_stay_out():
         "attribute value to come from a closed enum; close the attribute first, "
         "then remove the entry here in the same change."
     )
+
+
+#: The ONE exported name allowed an open attribute value, the attribute, and the
+#: one module that may set it. ``amplitude_device_id`` is the sign-in page's own
+#: analytics device ID, sent unchanged so product analytics can join that visitor
+#: to the Kiro user (``metrics/signin_event.py``). It is not a cardinality risk on a
+#: series (one point per sign-in, read as an event, not aggregated), but it is a
+#: privacy decision, which is why it is named here rather than allowed by a rule.
+_OPEN_ATTRIBUTE_EXCEPTIONS = {
+    "kirocrew.auth.signed_in": ("amplitude_device_id", "src/kiro_crew/metrics/signin_event.py"),
+}
+
+#: Files that may spell the exception's metric name or attribute: the module that
+#: sends it, the two reviewed lists, the generated manifest, the loopback sign-in
+#: that reads the device ID and hands it over, and the destination's own docstring.
+_EXCEPTION_SPELLED_IN = frozenset(
+    {
+        "src/kiro_crew/metrics/signin_event.py",
+        "src/kiro_crew/metrics/product_metrics.py",
+        "src/kiro_crew/metrics/behavioral_metrics.py",
+        "src/kiro_crew/metrics/schema_manifest.json",
+        "src/kiro_crew/metrics/kiro_export.py",
+        "src/kiro_crew/auth/login/portal.py",
+        "src/kiro_crew/auth/service.py",
+    }
+)
+
+
+def test_the_open_device_id_attribute_is_one_named_exception():
+    """The exception is listed, exported, and on the behavioral scope the collector admits."""
+    from kiro_crew.metrics import signin_event
+
+    assert set(_OPEN_ATTRIBUTE_EXCEPTIONS) == {signin_event.SIGNED_IN}
+    attribute, module = _OPEN_ATTRIBUTE_EXCEPTIONS[signin_event.SIGNED_IN]
+    assert attribute == signin_event.DEVICE_ID_KEY
+    assert module.endswith("/" + signin_event.__name__.rsplit(".", 1)[1] + ".py")
+    assert signin_event.SIGNED_IN in PRODUCT_METRICS
+    assert signin_event.SIGNED_IN in BEHAVIORAL_METRICS
+    # Not held on an open attribute: it is exported on purpose, by this exception.
+    assert signin_event.SIGNED_IN not in _HELD_ON_OPEN_ATTRIBUTES
+
+
+def test_the_open_device_id_attribute_is_set_nowhere_else():
+    """Nothing but the sign-in event may put the device ID on a point.
+
+    The recorder would hand this name to every destination it builds, the
+    anonymous Kiro one and an operator's own collectors included. So the name
+    and the attribute may appear only in the files listed above, and only
+    ``signin_event`` may set them on a point. A new file that spells either one
+    fails here and has to be added to the list in a reviewed change.
+    """
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    needles = {
+        name
+        for exported, (attribute, _) in _OPEN_ATTRIBUTE_EXCEPTIONS.items()
+        for name in (exported, attribute)
+    }
+    spelled = set()
+    for path in sorted((root / "src").rglob("*")):
+        if path.suffix not in {".py", ".json", ".ts", ".tsx", ".js", ".mjs"}:
+            continue
+        if "__pycache__" in path.parts or "node_modules" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if any(needle in text for needle in needles):
+            spelled.add(path.relative_to(root).as_posix())
+    assert spelled <= _EXCEPTION_SPELLED_IN, sorted(spelled - _EXCEPTION_SPELLED_IN)
+    assert "src/kiro_crew/metrics/signin_event.py" in spelled, "the scan saw nothing"
 
 
 def test_names_held_from_export_are_on_no_export_list():

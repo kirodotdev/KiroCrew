@@ -151,8 +151,9 @@ DO_NOT_TRACK_ENV = "DO_NOT_TRACK"
 # ``dashboard.privacy_ack_version`` at or above it (written by builds that showed
 # a dashboard notice) also counts as told. Bump it when the notice says something
 # new. Version 3 names the built-in Kiro telemetry destination
-# (metrics/kiro_export.py); version 4 names the apps it counts.
-PRIVACY_NOTICE_VERSION = 4
+# (metrics/kiro_export.py); version 4 names the apps it counts; version 5 names
+# the one sign-in event sent with the sign-in token (metrics/signin_event.py).
+PRIVACY_NOTICE_VERSION = 5
 
 # Env vars marking an automated environment. CI installs are not humans using
 # the product; counting them would inflate DAU with every pipeline run.

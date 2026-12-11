@@ -201,6 +201,15 @@ _CHAT_RUNTIME_SHARE = frozenset(
     }
 )
 
+# The one sign-in event (metrics/signin_event.py). It is the only product metric
+# with an OPEN attribute value: `amplitude_device_id`, the sign-in page's own
+# analytics device ID, sent unchanged so product analytics can join that visitor
+# to the Kiro user. Only that module sends it, to the Kiro telemetry endpoint,
+# signed with the credential just saved; the recorder never records it, so no
+# other destination receives it. test_product_metrics.py names this exception
+# and pins both halves.
+_AUTH = frozenset({"kirocrew.auth.signed_in"})
+
 #: The v1 export allowlist: every metric a product destination may receive.
 PRODUCT_METRICS: "frozenset[str]" = (
     _SESSIONS
@@ -211,6 +220,7 @@ PRODUCT_METRICS: "frozenset[str]" = (
     | _VOICE
     | _RECOMMENDATIONS
     | _CHAT_RUNTIME_SHARE
+    | _AUTH
 )
 
 #: Names held back from EVERY network destination until a privacy sign-off
