@@ -16,9 +16,9 @@ export const NAMING_LANES = 4
 
 export function useClickFocus({ openedId, dim, pick, rowOf, nameDot, focus, repaint }: {
   openedId: string | null
-  /** No search is lit and no box selection stands: those dim on their own, and one dim shows at a time. */
   /** A standing Select all: its memories keep their colour and the rest stays dim, card open or not. */
   pick: ReadonlySet<string> | null
+  /** No search is lit and no box selection stands: those dim on their own, and one dim shows at a time. */
   dim: boolean
   /** A memory's row as the picture holds it now (with its title and links once a view read them). */
   rowOf: (id: string) => GraphNodeRow | undefined
@@ -37,7 +37,9 @@ export function useClickFocus({ openedId, dim, pick, rowOf, nameDot, focus, repa
   const kept = useMemo(() => (openedId ? keptIds(openedId, connected) : null), [openedId, connected])
   const painted = useRef(false)
   useEffect(() => {
-    focus.current = pick ? { id: openedId ?? '', connected, kept: pick, dim: true, pick: true }
+    // A standing pick alone shapes the canvas: an opened memory lights no line of its own,
+    // so no bright line ends on a memory the pick dims.
+    focus.current = pick ? { id: '', connected: [], kept: pick, dim: true, pick: true }
       : openedId && kept ? { id: openedId, connected, kept, dim } : null
     // Nothing opened before or now: the canvas has nothing to change.
     if (!focus.current && !painted.current) return

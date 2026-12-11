@@ -1664,31 +1664,32 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const pickedFromList = useRef<string | null>(null)
   // Any other open (a click on a dot, a close) is not from the list: its card leaves the focus where it is.
   useEffect(() => { if (!opened || opened.id !== pickedFromList.current) pickedFromList.current = null }, [opened])
-  /** A press on a connected memory in the card: it opens as a click on its dot does, and the view moves to it. */
   /** The Select all of the opened memory and every memory it links to, or null until every one of
    *  them has its record read (the list is complete only then; a partial set would not be "all").
    *  Null too past MANUAL_LIMIT memories in all: the server takes no more picks in one copy, nor
-   *  refs in one list filter, so a larger set gets no button rather than one that does half. */
-  const selectAllPick = (openedId: string): GraphIdPick | null => {
+   *  refs in one list filter, so a larger set gets no button rather than one that does half.
+   *  And null while a search is lit: that dims on its own, and one dim shows at a time. */
+  const selectAllPick = (from: NonNullable<typeof opened>): GraphIdPick | null => {
     const ids = connected.ids
-    if (ids.length < 2 || ids.length > MANUAL_LIMIT || connected.rows.length !== ids.length - 1 || !layoutRef.current) return null
+    if (lit || ids.length < 2 || ids.length > MANUAL_LIMIT || connected.rows.length !== ids.length - 1) return null
     const refs: string[] = [], items: GraphIdPick['items'] = []
     for (const id of ids) {
-      const row = picRef.current.detail(id) ?? (id === openedId ? shownRef.current.items.find(n => n.id === id) : undefined)
+      const row = id === from.id ? from : picRef.current.detail(id)
       if (!row?.ref || !row.record?.id) return null
       refs.push(row.ref); items.push(row.record)
     }
-    return { ids: [...ids], refs, items, layout: layoutRef.current, count: ids.length }
+    return { ids: [...ids], refs, items, count: ids.length }
   }
   /** Select all: the opened memory and its connected memories become the graph's selection, with
    *  the chip's count and actions. On a phone the sheet closes so the chip and the canvas show. */
   const selectAll = () => {
-    const pick = opened && selectAllPick(opened.id)
+    const pick = opened && selectAllPick(opened)
     if (!pick) return
     cancelGesture.current?.(); setBox(null); dimBoxes.current = null
     takeSelection(++selectGen.current, pick)
     if (phone) dropOpened(() => true)
   }
+  /** A press on a connected memory in the card: it opens as a click on its dot does, and the view moves to it. */
   const pickConnected = useCallback((id: string) => {
     const drawn = shownRef.current.items.find(n => n.id === id), row = picRef.current.detail(id) ?? drawn
     if (!row?.ref) return
@@ -1762,7 +1763,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // read, an empty store or a dropped picture moves that element; nothing remounts.
   // One mount per open (keyed by the memory), so every open reads that memory again.
   const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
-    related={connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} onSelectAll={selectAllPick(opened.id) ? selectAll : undefined} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
+    related={connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} onSelectAll={selectAllPick(opened) ? selectAll : undefined} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
     top={columnPx > 0 ? 12 + columnPx + 8 : undefined}
     onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
     // Not found in the drawn picture (a rebuild named it anew): the picture is read again, without it.

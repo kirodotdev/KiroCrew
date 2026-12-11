@@ -2828,11 +2828,11 @@ card (`focusOnOpen`). Once every connected memory is listed (each with its recor
 header offers Select all, when the opened memory and its connected memories number at most
 `MANUAL_LIMIT` (500, the server's `MAX_EXPLICIT_ROWS` and `_MAX_REFS`, pinned equal by
 `test_the_pages_hand_pick_limit_is_the_servers`; above that no button; a made-up 22,841-memory store had
-at most 69 links on one memory, 19 at p99). A press makes the opened memory and all of them the graph's selection as an id
+at most 69 links on one memory, 19 at p99), and while no search is lit (one dim at a time). A press makes the opened memory and all of them the graph's selection as an id
 pick (`GraphIdPick` beside the box's `GraphBoxPick`, `GraphPick` in `memoryJump.ts`), with the chip's count
 and actions and no count request; Copy to sends its records as `items`, Show in Memories as `refs`. The
 canvas paints the pick's ids (they keep their colour, the rest stays dim) whether or not a card is open,
-and while it stands an opened memory dims nothing on top. It clears as a box does (`clearSelection`: the
+and while it stands an opened memory dims nothing on top and lights no line of its own. It clears as a box does (`clearSelection`: the
 chip's ×, Escape, a new box, a kind change, a new search, Copy to, a new build), never on closing the card
 or opening another memory; a forget drops the gone memory from it. On a phone the press closes the sheet.
 Once the view settles it draws at most 6,000 links, the closest

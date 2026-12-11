@@ -429,12 +429,16 @@ describe('Select all on a clicked memory\'s card', () => {
     await open(g, 'cc')
     expect(screen.getByText(/4 selected/)).toBeTruthy()
     await waitFor(() => expect(isRest(g, 'aa') && isDim(g, 'ff')).toBe(true))
+    // A memory opened outside the pick lights no line of its own: only the pick shapes the canvas.
+    await open(g, 'ff')
+    await waitFor(() => expect(isDim(g, 'ff')).toBe(true))
+    expect(linesOf(g).some(l => l.width === CLICKED_LINK.width && l.alpha === 1)).toBe(false)
     fireEvent.keyDown(document.body, { key: 'Escape' })
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByText(/4 selected/)).toBeNull())
   })
 
-  it('sends its records: Show in Memories lists exactly them, Copy to sends them as picks', async () => {
+  it('Show in Memories lists exactly its records, by ref and with no box', async () => {
     const jump = renderTab()
     const g = await drawn()
     await open(g, 'aa')
@@ -446,13 +450,85 @@ describe('Select all on a clicked memory\'s card', () => {
     expect(jump.mock.calls[0][2]).toBeUndefined()
   })
 
-  it('is not offered while a connected memory has no record read yet', async () => {
-    const unread = { ...NODES[1], label: '', ref: '', record: { kind: 'directive' as const, id: '' } }
+  it('Copy to sends its records as picks, with no query', async () => {
+    vi.mocked(api.memoryStores).mockResolvedValue({ stores: [STORE_ROW('member-a'), STORE_ROW('member-juniper')], active: 'default' } as never)
+    vi.mocked(api.memoryCopyJobStart).mockReturnValue(new Promise(() => {}) as never)
+    renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    await pressSelectAll()
+    const chip = (await screen.findByText(/4 selected/)).closest('[role="status"]') as HTMLElement
+    fireEvent.pointerDown(within(chip).getByRole('button', { name: /^Copy to…/ }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await within(await screen.findByRole('menu')).findByRole('menuitem', { name: /juniper/ }))
+    await waitFor(() => expect(api.memoryCopyJobStart).toHaveBeenCalled())
+    const what = vi.mocked(api.memoryCopyJobStart).mock.calls[0][4]
+    expect(what).not.toHaveProperty('selection')
+    expect(('items' in what ? what.items : []).map(item => item.id).sort()).toEqual(['aa', 'bb', 'dd', 'ee'])
+  })
+
+  it('loses a forgotten memory and keeps the rest selected', async () => {
+    vi.mocked(api.memoryEditPreview).mockResolvedValue({
+      preview_id: 'forget-bb', expires_at: '2026-12-31T12:00:00Z', matched_count: 1, changed_count: 1, unchanged_count: 0,
+      entries: [{ before: recordOf(NODES[1].ref), after: null, operation: 'forget' }], preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [],
+    } as never)
+    vi.mocked(api.memoryEditApply).mockImplementation(async () => {
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: NODES.filter(n => n.id !== 'bb'), cursor: null } as never)
+      return { changed_count: 1 } as never
+    })
+    const jump = renderTab()
+    const g = await drawn()
+    await open(g, 'aa')
+    await pressSelectAll()
+    await screen.findByText(/4 selected/)
+    const card = await open(g, 'bb')
+    fireEvent.click(within(card).getByRole('button', { name: 'Forget', exact: true }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview changes', exact: true }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Forget selected memories: 1', exact: true }))
+    const chip = (await screen.findByText(/3 selected/, undefined, LAZY_INIT)).closest('[role="status"]') as HTMLElement
+    fireEvent.click(within(chip).getByRole('button', { name: 'Show in Memories' }))
+    const refOf = (id: string) => NODES.find(n => n.id === id)!.ref
+    expect([...(jump.mock.calls[0][0] as string[])].sort()).toEqual(['aa', 'dd', 'ee'].map(refOf).sort())
+  })
+
+  it('on a phone, closes the sheet and leaves the selection', async () => {
+    const was = window.matchMedia
+    window.matchMedia = ((q: string) => ({ matches: q === '(max-width: 767px)', media: q, addEventListener() {}, removeEventListener() {} })) as never
+    try {
+      renderTab()
+      const g = await drawn()
+      act(() => g.config.onPointClick!(indexOf('aa')))
+      // A phone's card is a sheet.
+      const sheet = await screen.findByRole('dialog')
+      fireEvent.click(within(await within(sheet).findByTestId('memory-graph-connected')).getByRole('button', { name: 'Select all' }))
+      expect(await screen.findByText(/4 selected/)).toBeTruthy()
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    } finally { window.matchMedia = was }
+  })
+
+  it('is not offered while a search is lit: one dim shows at a time', async () => {
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'cc', score: 1 }], total: 1 } as never)
+    renderTab()
+    const g = await drawn()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'cc' } })
+    await waitFor(() => expect(api.memoryGraphSearch).toHaveBeenCalled(), { timeout: 3000 })
+    await act(async () => {})
+    await open(g, 'aa')
+    const list = await within(screen.getByTestId('memory-record-detail')).findByTestId('memory-graph-connected')
+    await waitFor(() => expect(within(list).getAllByRole('button').length).toBeGreaterThan(2))
+    expect(within(list).queryByRole('button', { name: 'Select all' })).toBeNull()
+  })
+
+  it('is not offered while a listed memory has no record read yet', async () => {
+    const unread = { ...NODES[1], ref: '', record: { kind: 'directive' as const, id: '' } }
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [NODES[0], unread, ...NODES.slice(2)], cursor: null } as never)
     renderTab()
     const g = await drawn()
     await open(g, 'aa')
     const list = await within(screen.getByTestId('memory-record-detail')).findByTestId('memory-graph-connected')
+    // Listed (it has a title), so only the record check withholds the button.
+    await waitFor(() => expect(within(list).getByRole('button', { name: /bb text/ })).toBeTruthy())
+    await act(async () => {})
     expect(within(list).queryByRole('button', { name: 'Select all' })).toBeNull()
   })
 
