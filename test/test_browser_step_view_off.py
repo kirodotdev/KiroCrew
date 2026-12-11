@@ -136,3 +136,18 @@ async def test_with_the_view_off_nothing_but_a_waiting_step_is_sent() -> None:
     hub = hub_mod.get_live_hub()
     hub._session(_KEY).state = "live"
     assert await hub.ask_changed(_KEY) == 0 and state.events == []
+
+
+async def test_a_reconnecting_window_does_not_stop_the_event_that_takes_the_panel_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _ViewOff()
+    first, _ran = await _call(monkeypatch, state, "cdp")
+    hub = hub_mod.get_live_hub()
+    step = steps.find(_SESSION, first["ask_id"])
+    assert step is not None
+    step.settle(sa.DENIED)
+    # Another window reconnects and reads its snapshot before the broadcast goes out.
+    assert hub.snapshot_events()[0]["approval"] is None
+    await asyncio.sleep(0)  # The settle's publication is scheduled on the loop.
+    assert state.events[-1]["view_off"] is True and state.events[-1]["approval"] is None

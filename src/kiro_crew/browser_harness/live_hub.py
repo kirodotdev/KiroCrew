@@ -1671,11 +1671,14 @@ class LiveHub:
         return sess.steps_shown or any(not a.outcome for a in sess.approvals)
 
     def _event(self, sess: LiveSession) -> dict[str, Any]:
-        """:func:`live_event`, marked ``view_off`` when the live view is turned off."""
+        """:func:`live_event`, marked ``view_off`` when the live view is turned off.
+
+        Reads only: one window's reconnect snapshot must not change what the
+        broadcast to every window sends next (:meth:`_emit_now` keeps the mark).
+        """
         event = live_event(sess)
         if not self._config.enabled:
             event["view_off"] = True
-            sess.steps_shown = event["approval"] is not None
         return event
 
     def snapshot_events(self) -> list[dict[str, Any]]:
@@ -1703,7 +1706,10 @@ class LiveHub:
         if publish is None or not self._publishable(sess):
             return 0
         try:
-            reached = await publish(LIVE_EVENT, redact_wire(self._event(sess)))
+            event = self._event(sess)
+            reached = await publish(LIVE_EVENT, redact_wire(event))
+            if event.get("view_off"):
+                sess.steps_shown = event["approval"] is not None
         except Exception:
             logger.debug("browser_live publish failed", exc_info=True)
             return 0
