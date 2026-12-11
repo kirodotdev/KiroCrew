@@ -1236,11 +1236,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `--`. Must NOT be sandboxed: it reads the real checkout's git metadata.
         # It does carry `git_neutralizer_env()`, so repo config cannot make these
         # reads exec a program (`core.fsmonitor` and friends are pinned).
+        # Its `check-attr -z --stdin filter diff`, fed the tracked path list on
+        # stdin, reads attributes and runs no driver. With the nested probe's
+        # `run=` set, every git goes through that runner instead (the backend
+        # SDK's sandboxed one).
         "platform/update_governance.py::_git_probe",
-        # Same trusted (or caller's) git, fixed argv `check-attr -z --stdin filter
-        # diff` fed the tracked path list on stdin: reads attributes, runs no
-        # driver, the probe's env. Same classification as `_git_probe`.
-        "platform/update_governance.py::_bound_driver_names",
         # `git config --system|--global --includes -z --get-all safe.directory`,
         # run so `git_command_env` can forward those values after it stops git
         # reading the home's config files. Fixed list-argv (no shell=True), no

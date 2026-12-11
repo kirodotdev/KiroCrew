@@ -9341,10 +9341,13 @@ running pod's API with the credential minted and dropped in the gateway, and the
 sign-in token for the machine owner's own request, each only for a pod pinned to the
 checkout the app names (§40);
 level 80 adds the page SDK's `useGuideTarget`, which marks a declared guide target
-for `app.show` (§18o).
+for `app.show` (§18o);
+level 81 adds the backend SDK's `nested_repo_driver_reason`, the gateway's own probe for a
+driver a nested repository's config names, with every probe git sandboxed at the caller's
+tier (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69 and 77 have one name each and levels 70 and 71 one keyword each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69, 77 and 81 have one name each and levels 70 and 71 one keyword each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12482,6 +12485,7 @@ that wants one helper does not pay for the security stack.
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Git, strict (level 77) | `run_git_isolated(args, cwd, *, env, stdin, scan_git_stderr)` | `dashboard.handlers.worktree._run_git`, looked up at call time, with `git=platform_compat.trusted_git_bin()` so the hook listing (`config_hook_disable_args_sandboxed`) and the call run one absolute git, both through the `sandboxed_spawn_argv` chokepoint at `strict` with `_git_no_repo_code`, `run_limited` and `GIT_TERMINAL_PROMPT=0`; first `sandbox.enclosing_sandbox_tier` held to `strict` (`spawn._enclosing_holds`) or, outside a sandbox, `sandbox.credential_mask_applies("strict")`, then `worktree._SANDBOX_MODE` held equal to `strict`, and the caller's `env`, or the process's own when `None`, without `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_TERMINAL_PROMPT`, every `KIROCREW_` / `_KIROCREW_` name, `GIT_CONFIG`, `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` kept); `worktree.SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
+| Git, nested repositories (level 81) | `nested_repo_driver_reason(repo, *, mode, git)` | `platform.update_governance.nested_repo_exec_driver_reason`, looked up at call time, with `run=` set to an adapter over `git_config_hooks.run_sandboxed_git` and `git_hooks._prepare` (the `sandbox.sandboxed_spawn_argv` chokepoint, read at call time) at `mode` checked by `spawn._checked_mode` and resolved by `spawn._resolved_mode`, and `git=` checked by `git_hooks._checked_git`; the platform context resolved first; a `ConfigHookScanError` (a probe the sandbox did not start) answered as the incomplete-check refusal |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
 | AWS CLI and artifact library errors (level 61) | `AWSError`; `ArtifactNotFoundError`, `ArtifactValidationError` | `deploy.engine.AWSError`, bound when `backend_sdk.aws_errors` is imported; `artifact_store.model.ArtifactNotFoundError` and `ArtifactValidationError`, bound when `backend_sdk.host_data_errors` is imported. The seams' refusals have no name here: each is a `PermissionError` |
 | Context errors (level 27) | `CronStoreUnreadable` | `cron_service.store.CronStoreUnreadable`, bound when `backend_sdk.errors` is imported, the class `ctx.cron.raise_if_store_unreadable` raises |
@@ -12828,6 +12832,39 @@ Security Event Log row, as the route's runner does not.
 `test/test_app_backend_sdk_run_git_isolated.py` pins the delegation, the one git for the
 listing and the call, the two refusals with no git run, the env drop through the real
 chokepoint and the mapped refusal.
+`nested_repo_driver_reason` (level 81) is the gateway's own nested-repository probe,
+`update_governance.nested_repo_exec_driver_reason`, for an app that vets its own
+repository's config and pins its attributes but runs `add`, `status` or a worktree `diff`
+there: each of those starts a child git in every initialized nested repository the index
+records as a gitlink, and that child reads the nested repository's own config, where a
+driver key whose name the repository chooses runs a program no `-c` pin reaches. The walk,
+the key table and the probe env are the private probe's, so there is one implementation:
+each nested repository's `--local` and, with `extensions.worktreeConfig` on, `--worktree`
+scopes, includes followed, plus a global or system `filter.<name>.*` or `diff.<name>.*`
+driver its attributes bind, at most 8 levels and 256 repositories. What the name changes
+is where its git runs. The private probe takes `run=`, a `subprocess.run`-shaped callable
+every probe git goes through (`_PROBE_RUN`), and this name passes one that runs each git
+through `git_config_hooks.run_sandboxed_git`, the wrapped spawn the hook listing runs, over
+the chokepoint at `mode` (`standard`, `strict` or `INSTALL_SANDBOX_MODE`, resolved as the
+hook names resolve it). `git` is checked as level 70 checks it, and `None` runs `git` by
+name. Every probe carries the private probe env, so the fixed-name exec keys are pinned and
+the global attributes file is the null device, and none of `rev-parse`, `ls-files`,
+`config` and `check-attr` runs a driver. With `run=` set the private probe refuses two
+cases it otherwise passes over: a top index git cannot list (the host-process rule, that
+the caller's own git fails the same way, holds only when the probe runs where that git
+runs), and a work tree root that is not a directory in the caller's process, so a sandbox
+that reports another path cannot make the walk read as clean. A probe the sandbox did not
+start (`ConfigHookScanError`), a timeout, an unreadable nested repository and a walk past
+its bounds each refuse, and `""` means every probe finished and found no driver. The
+verdict holds only for a git call run at the same `mode` with the same `git`: `strict`
+hides folders `standard` shows, so the two tiers can read different config. On a host with
+no backend it goes as the chokepoint goes: unsandboxed under
+`agent.sandbox_allow_unsandboxed_exec`, otherwise `SandboxUnavailableError` with no git
+run. It writes no Security Event Log row and has no async form. The private probe's
+host-process callers pass no `run=`, and their answers are unchanged.
+`test/test_app_backend_sdk_nested_repo_driver.py` pins the delegation, the verdicts against
+the private probe, every probe git through the chokepoint at the caller's tier with the
+neutralizer entries kept through the scrub, and the two added refusals.
 The tier reads and policy answers (level 22) are read-only and refuse-only.
 `configured_sandbox_mode` is the operator's `agent.sandbox` value, with the gateway's
 fallback on an unreadable config, and `effective_sandbox_mode` is that value clamped up to
@@ -13586,6 +13623,7 @@ with `TypeError`.
 Level 74 adds the context method `ctx.lifecycle.request_host_exec_grant`
 (`_CONTEXT_SEAM_METHODS`) and no backend SDK name.
 Level 77 adds `run_git_isolated`.
+Level 81 adds `nested_repo_driver_reason`.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -14114,7 +14152,8 @@ name (`backend_sdk/_platform.py`): the four spawn names, the two git hook names,
 `scrub_outbound` and `audit_log`, and the level-22 names whose control reads the
 context too (`effective_sandbox_mode`, the governed floor; `checkout_filter_reason`, the
 sandbox chokepoint; `publish_denied_reason`, the publish ceiling), and
-`run_git_isolated` (level 77, the sandbox chokepoint), first call
+`run_git_isolated` (level 77, the sandbox chokepoint) and `nested_repo_driver_reason`
+(level 81, the sandbox chokepoint), first call
 `platform.bootstrap.resolve_context_unbooted` (the async names on a worker thread),
 after their own argument checks and before the control runs. An installed context
 (the gateway's, an in-process app's, a backend that booted itself) and the standalone
@@ -14163,11 +14202,14 @@ exists, `POST /api/notifications/push` with the app token on a channel the manif
 declares, attributed to the app and rate limited per app; a context call that delivered
 without the declared channel and the rate limit would widen what an app can post, and the
 by-reference form needs that handler's checks moved into a callable owner first.
-`platform.update_governance.repo_exec_driver_reason` and
-`nested_repo_exec_driver_reason`: each runs git in the caller's process, outside the OS
-sandbox, with a binary the caller may name, which the level-17 git-hook names declined to
-offer and the level-22 ruling forbids; the checkout refusal ships instead as
-`checkout_filter_reason`, the worktree route's own sandboxed check. A "path is under the agent
+`platform.update_governance.repo_exec_driver_reason`: it runs git in the caller's
+process, outside the OS sandbox, with a binary the caller may name, which the level-17
+git-hook names declined to offer and the level-22 ruling forbids; the checkout refusal
+ships instead as `checkout_filter_reason`, the worktree route's own sandboxed check.
+`nested_repo_exec_driver_reason`, left out here for the same reason, ships at level 81 as
+`nested_repo_driver_reason`, sandboxed: each of its gits runs inside the OS sandbox through
+the chokepoint the level-17 names use (`git_config_hooks.run_sandboxed_git` over
+`sandbox.sandboxed_spawn_argv`), and the binary is checked as level 70 checks it. A "path is under the agent
 scratch root" predicate: no core owner exists to delegate to, and `agent_scratch.scratch_root`
 itself names a directory outside the app's own data, which the uploads root above shows
 is not a path to hand out.
@@ -14192,6 +14234,8 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
 `apps/backend_sdk/git_isolated.py`, `dashboard/handlers/worktree.py` (`_run_git`'s `git`),
+`apps/backend_sdk/git_nested.py`, `platform/update_governance.py`
+(`nested_repo_exec_driver_reason`'s `run`), `git_config_hooks.py` (`run_sandboxed_git`),
 `apps/backend_sdk/host_policy.py`, `apps/backend_sdk/config_view.py`, `apps/backend_sdk/liveness.py`, `apps/backend_sdk/mcp_server.py`, `apps/backend_sdk/children.py`, `apps/backend_sdk/pools.py`, `apps/backend_sdk/host_install.py`, `apps/backend_sdk/limited_spawn.py`, `apps/sandboxed_child_host.py`,
 `_process_group_supervisor.py` (`--control-fd`, `--stop-grace`), `platform_compat_winproc.py`
 (`open_kill_on_close_job`), `apps/teardown.py` (`stop_sandboxed_children`),
@@ -14222,7 +14266,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_platform_context.py`, `test/test_app_backend_sdk_file_helpers.py`,
 `test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
 `test/test_app_backend_sdk_git_checkout.py`, `test/test_app_backend_sdk_run_git_isolated.py`,
-`test/test_app_context_skills_and_session.py`,
+`test/test_app_backend_sdk_nested_repo_driver.py`, `test/test_app_context_skills_and_session.py`,
 `test/test_app_context_refresh_agents.py`, `test/test_app_context_host_reads.py`,
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
@@ -15908,7 +15952,10 @@ approved and enabled (`s3api create-bucket`, read again). The steps
 (`BucketOwnerEnforced`, ACLs off), default encryption (`AES256`), and last the tags
 `kirocrew:managed=true` and `kirocrew:drive=default`, which make the bucket
 discoverable. Every value in every argv is the gateway's, and the bucket name is the one
-the create ran with. Each step runs through `deploy.engine.run_aws` in the standard
+the create ran with. Every step also carries `--expected-bucket-owner` set to the consent
+ticket's account, the same pin `run` requires (`bucket_owner_required`), so a step on a
+bucket name another account holds by then fails at S3 and stops the run; a ticket with no
+account refuses the first step with `bucket_owner_required`, and nothing runs. Each step runs through `deploy.engine.run_aws` in the standard
 sandbox under the create's profile and region, and is a paid call: before it the app's
 grant for `create-bucket`, the ticket and the consent grant are checked, the live account
 is probed, and all three reads are made once more, as before every `run`, so a disable or
