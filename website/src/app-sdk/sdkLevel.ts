@@ -270,5 +270,7 @@
  * Level 81 adds the backend SDK's `nested_repo_driver_reason`, which names a driver a
  * nested repository's config declares, with every probe git sandboxed at the caller's
  * tier; a page gains nothing at that level.
+ * Level 82 adds `reap_group=True` on the backend SDK's `run_sandboxed_async`, which kills
+ * the child's process group once the child exits; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 81
+export const APP_SDK_LEVEL = 82
