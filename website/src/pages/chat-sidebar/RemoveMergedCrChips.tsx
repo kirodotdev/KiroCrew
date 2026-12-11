@@ -43,15 +43,13 @@ function chunk<T>(items: T[], size: number): T[][] {
 /** Mutation key for the sweep. The outcome (error / pending / progress) lives
  *  in React Query's mutation cache, NOT in component state, so it survives the
  *  menu content unmounting mid-sweep: reopening the menu reads the retained
- *  outcome back through `useMutationState`, the same way the per-session unlink
- *  in `SourceLinksSubmenu` keeps its error across a dismissal. */
+ *  outcome back through `useMutationState`. */
 const SWEEP_KEY = ['remove-merged-cr-chips']
 
 interface SweepProgress { done: number; total: number }
 
 /** The generation triple the unlink DELETE validates as `expect`
- *  (`<row_identity>|<created_at>|<linked_session_key>`). Identical to the
- *  frontend `slotGeneration` in `SourceLinksSubmenu`; a removal that would land
+ *  (`<row_identity>|<created_at>|<linked_session_key>`); a removal that would land
  *  on a recreated / rebound session at the same key is refused (409) by the
  *  backend because this string no longer matches. */
 function slotGeneration(slot: ChatSlot): string {
@@ -161,7 +159,6 @@ export default function RemoveMergedCrChips() {
         // replacement's still-valid link. So filter the cache ONLY when the
         // live generation still equals the one we targeted; invalidation stays
         // unconditional so the replacement's own list reconciles either way.
-        // Mirrors the `patchable` guard in SourceLinksSubmenu's onSuccess.
         const after = store.getState().dashboard.slots.find(s => s.key === c.slotKey)
         if (after && slotGeneration(after) === c.expect) {
           queryClient.setQueriesData<NonNullable<ChatSlot['source_links']>>(
@@ -265,8 +262,7 @@ export default function RemoveMergedCrChips() {
     </DropdownMenuItem>
     {/* A stopped sweep surfaces through ErrorNotice + its menu-compatible agent
         hand-off, never a bare text-danger span (the blocking
-        `errors-use-error-notice` rule). Mirrors the per-session unlink's error
-        surface in SourceLinksSubmenu. */}
+        `errors-use-error-notice` rule). */}
     {error != null && !busy && !confirming && (() => {
       const raw = error instanceof Error ? error.message : String(error)
       // Owner-only refusal gets its own MESSAGE (not a retryable "stopped"), but

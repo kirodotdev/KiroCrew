@@ -310,7 +310,7 @@ def validate_key(store: VectorMemoryStore, key: str) -> str | None:
     """Validate key format. Returns error message or None if valid."""
     if not key or len(key) > _MAX_KEY_LEN:
         return f"Key length must be 1-{_MAX_KEY_LEN}, got {len(key)}"
-    if not _KEY_PATTERN.match(key):
+    if not _KEY_PATTERN.fullmatch(key):
         return f"Key must match {_KEY_PATTERN.pattern}"
     if ".." in key:
         return "Key must not contain consecutive dots"
@@ -469,6 +469,11 @@ _V1_SEMANTIC_COLUMNS = (
     "key, value_json, confidence, source, created_at, updated_at, is_deleted, embedding"
 )
 
+#: The columns a consolidation pass reads from its snapshot of the table: the key,
+#: what the prompt shows (``value_json``, ``confidence``) and what the newest-first
+#: cut ranks by (``updated_at``). Every relation ``get_all_semantic`` reads has them.
+_CONSOLIDATION_SEMANTIC_COLUMNS = "key, value_json, confidence, updated_at"
+
 
 def get_all_semantic(
     store: VectorMemoryStore,
@@ -478,6 +483,7 @@ def get_all_semantic(
     q: str = "",
     after_key: str | None = None,
     exclude_lessons: bool = False,
+    consolidation_columns: bool = False,
 ) -> list[dict]:
     """Get active semantic memory entries.
 
@@ -499,22 +505,29 @@ def get_all_semantic(
     index and stops at ``limit``, instead of collecting every live row through
     the ``is_deleted`` or ``kind`` index and sorting them all to keep a page
     The rows and their order are the same either way.
+
+    ``consolidation_columns`` reads only :data:`_CONSOLIDATION_SEMANTIC_COLUMNS`, for
+    a consolidation pass's snapshot: the stored embedding and the other columns
+    are most of a row's bytes and the pass reads none of them.
     """
     query = _text_scoring._normalize_memory_search_query(q)
     keyed = after_key is not None or exclude_lessons
     live = "+is_deleted = 0" if keyed else "is_deleted = 0"
-    sql = f"SELECT * FROM semantic_memory WHERE {live}"
+    columns = _CONSOLIDATION_SEMANTIC_COLUMNS if consolidation_columns else "*"
+    sql = f"SELECT {columns} FROM semantic_memory WHERE {live}"
     if keyed and store.algorithm_version != "v2" and store._sem_rel != "semantic_memory":
         # A v1 store on the crew schema reads ``semantic_memory`` as a VIEW over
         # ``memory_items`` whose ``kind IN (...)`` test steers the plan onto the kind
         # index. Read the table itself, in the view's columns, with that test unindexed.
-        sql = (
-            f"SELECT {_V1_SEMANTIC_COLUMNS} FROM {store._sem_rel} WHERE {live}{store._sem_guard}"
-        ).replace(" AND kind ", " AND +kind ")
+        if not consolidation_columns:
+            columns = _V1_SEMANTIC_COLUMNS
+        sql = (f"SELECT {columns} FROM {store._sem_rel} WHERE {live}{store._sem_guard}").replace(
+            " AND kind ", " AND +kind "
+        )
     elif store.algorithm_version == "v2":
         # Compatibility views intentionally omit facets. Private lifecycle readers
         # need the canonical row so an explicit copy keeps its visible provenance.
-        sql = f"SELECT * FROM {store._sem_rel} WHERE {live}{store._sem_guard}"
+        sql = f"SELECT {columns} FROM {store._sem_rel} WHERE {live}{store._sem_guard}"
         if keyed:
             # The kind guard is an IN test too, and would steer the plan onto the
             # kind index the same way the liveness test does.

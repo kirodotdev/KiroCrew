@@ -328,6 +328,62 @@ def test_replace_remaining_keeps_started_nodes_and_swaps_the_tail() -> None:
     assert row["queuedSteps"] == []
 
 
+def test_an_applied_plan_whose_frame_lists_no_steps_adds_the_queued_ones() -> None:
+    # Given: a prompt-built run whose creator step queued three steps, as Kiro
+    # Agent sends it: the queue frame lists them and carries no resolution
+    mirror = RunMirror(clock=_clock)
+    mirror.apply_notification(
+        wire.NOTIFY_RUN_START,
+        {
+            "workflowId": "wf_p",
+            "workflowName": "workflow-from-prompt",
+            "nodeTree": [{"type": "step", "id": "create-workflow", "agent": "wf-workflow-creator"}],
+        },
+    )
+    for method, node in (
+        (wire.NOTIFY_NODE_START, {}),
+        (wire.NOTIFY_NODE_COMPLETE, {"status": "completed"}),
+    ):
+        mirror.apply_notification(
+            method, {"workflowId": "wf_p", "nodeId": "create-workflow", **node}
+        )
+    queued = [
+        {"agentName": "wf-coder", "nodeId": step, "type": "step"}
+        for step in ("write-plan", "run-commands", "write-summary")
+    ]
+    mirror.apply_notification(
+        wire.NOTIFY_STEPS_QUEUED, {"workflowId": "wf_p", "pendingSteps": queued}
+    )
+
+    # When: the plan is applied, the applied frame listing no steps, and the first
+    # added step starts
+    mirror.apply_notification(
+        wire.NOTIFY_STEPS_QUEUED,
+        {"workflowId": "wf_p", "pendingSteps": [], "resolution": {"outcome": "applied"}},
+    )
+    mirror.apply_notification(
+        wire.NOTIFY_NODE_START,
+        {
+            "workflowId": "wf_p",
+            "nodeId": "write-plan",
+            "nodePath": ["wf_p", "write-plan"],
+            "sessionId": "s-write-plan",
+        },
+    )
+
+    # Then: the run lists the added steps, the running one with its chat
+    row = mirror.row("wf_p")
+    assert row is not None and row["queuedSteps"] == []
+    assert [(n["id"], n["status"]) for n in row["nodes"]] == [
+        ("create-workflow", "completed"),
+        ("write-plan", "running"),
+        ("run-commands", "pending"),
+        ("write-summary", "pending"),
+    ]
+    assert [s["nodeId"] for s in row["activeSteps"]] == ["write-plan"]
+    assert mirror.run_for_step_session("s-write-plan") == ("wf_p", "write-plan")
+
+
 def test_rows_put_waiting_runs_first_and_filter_by_chat() -> None:
     mirror = RunMirror(clock=_clock)
     mirror.apply_summaries(
@@ -365,6 +421,33 @@ def test_rows_put_waiting_runs_first_and_filter_by_chat() -> None:
     )
     assert [r["workflowId"] for r in mirror.rows()] == ["ask", "live", "new", "old"]
     assert [r["workflowId"] for r in mirror.rows(parent_session_id="a")] == ["ask", "live", "old"]
+
+
+def test_a_run_with_an_ask_the_router_holds_sorts_with_the_runs_needing_a_person() -> None:
+    # Given: two running runs, neither with an attention entry from Kiro Agent,
+    # the newer one first by recency
+    mirror = RunMirror(clock=_clock)
+    mirror.apply_summaries(
+        wire.parse_run_list(
+            {
+                "runs": [
+                    {"workflowId": "new", "status": "running", "createdAt": "2026-10-03T00:00:00Z"},
+                    {"workflowId": "old", "status": "running", "createdAt": "2026-10-01T00:00:00Z"},
+                ]
+            }
+        )
+    )
+    assert [r["workflowId"] for r in mirror.rows()] == ["new", "old"]
+
+    # When: the router holds an approval for the older run
+    rows = mirror.rows(held_asks={"old": wire.ATTENTION_KIND_APPROVAL})
+
+    # Then: it sorts first, and its row needs a person, as its own row read says
+    assert [r["workflowId"] for r in rows] == ["old", "new"]
+    assert rows[0]["controls"]["needsAttention"] is True
+    assert rows[1]["controls"]["needsAttention"] is False
+    alone = mirror.row("old", held_ask=wire.ATTENTION_KIND_APPROVAL)
+    assert alone is not None and alone["controls"] == rows[0]["controls"]
 
 
 def test_terminal_runs_are_capped_and_live_runs_are_never_evicted() -> None:
@@ -753,11 +836,11 @@ def test_wide_lists_and_plans_are_capped_as_a_whole() -> None:
     assert mirror.dropped > 0
 
 
-def test_live_runs_past_the_cap_are_not_recorded_and_each_lossy_input_logs_once(
+def test_live_runs_past_the_cap_are_not_recorded_and_each_lossy_input_logs_once_at_debug(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     mirror = RunMirror(clock=_clock)
-    with caplog.at_level(logging.WARNING, logger="kiro_crew.kas_workflows.mirror"):
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.kas_workflows.mirror"):
         for i in range(MAX_LIVE_RUNS + 5):
             mirror.apply_notification(
                 wire.NOTIFY_NODE_START, {"workflowId": f"live{i}", "nodeId": "a"}
@@ -778,8 +861,9 @@ def test_live_runs_past_the_cap_are_not_recorded_and_each_lossy_input_logs_once(
     assert len(mirror) == MAX_LIVE_RUNS
     assert f"live{MAX_LIVE_RUNS}" not in mirror
     assert mirror.dropped == 8
-    lines = [r.getMessage() for r in caplog.records if "lost" in r.getMessage()]
+    lines = [r for r in caplog.records if "lost" in r.getMessage()]
     assert len(lines) == 7
+    assert {r.levelno for r in lines} == {logging.DEBUG}
 
 
 def _loaded_terminal(mirror: RunMirror, workflow_id: str, ended: str) -> None:

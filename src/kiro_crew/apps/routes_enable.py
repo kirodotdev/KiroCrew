@@ -47,6 +47,7 @@ from kiro_crew.apps.routes_kiro import kiro_consent_refusal
 from kiro_crew.apps.routes_lifecycle import (
     _backend_platform_refusal,
     _deregister_app_off_loop,
+    _get_app_or_refuse,
     _redact_warning,
     _refuse_while_startup_hook_runs,
     _register_app_off_loop,
@@ -295,7 +296,7 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         return denied
 
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         return web.json_response({"error": f"app {name!r} not installed"}, status=404)
     from kiro_crew import bot_chat_app_tools
@@ -476,6 +477,14 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         # Invoke Python lifecycle hooks (routes + on_startup) — runs AFTER shell scripts
         try:
             state = request.app.get("state")
+            # An explicit enable starts afresh: a backoff left by an earlier failed
+            # load must neither delay the next attempt (this one, or the reconciler's
+            # next tick for an app that was already on) nor keep its traceback out of
+            # the log. Imported here so the ``kiro_crew.apps.routes`` facade, which
+            # mirrors every module-level name of this owner, does not grow one for it.
+            from kiro_crew.apps.hook_load_backoff import forget as forget_load_backoff
+
+            forget_load_backoff(name)
             hooks_result = (
                 None
                 if was_enabled
@@ -592,7 +601,7 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         # No installed record, but a Bot chat may still run the app's tools: stop
         # those from the Bot tracking tables before answering.
@@ -829,7 +838,7 @@ async def handle_open_app(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    info = await _get_app_or_refuse(name)
     if not info:
         return web.json_response({"error": f"app {name!r} not found"}, status=404)
 

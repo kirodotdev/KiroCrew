@@ -4,7 +4,7 @@ import { api, ApiError } from '../api/client'
 import { apiErrorCode, isSlotCapError, slotAttachedDetail } from '../api/apiError'
 import { store, useAppDispatch, type AppDispatch } from '../store'
 import type { MuteFlag } from '../store/dashboardSlice'
-import { captureForkOrigin, deleteSlot, forkMayOpen, forkOpenSettled, forkOpenStarted, listForkedSlot, requestSlotFolderOpen, switchSlot } from '../store/chatSlice'
+import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, listForkedSlot, requestSlotFolderOpen, switchSlot } from '../store/chatSlice'
 import { updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, markSlotRead, confirmOrphanUnread, markSlotUnread, slotWriteStampOf } from '../store/dashboardSlice'
 import { slotLastTsOf } from '../store/slotLastTs'
 import { emitSlotRead } from '../lib/slotReadRelay'
@@ -14,13 +14,14 @@ import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
-import { forgetClosedSessionRef, rememberClosedSession, trackClosedSessionClose } from '../lib/recentlyClosedSessions'
+import { closeSessionForUndo } from '../lib/closedSessionUndo'
 import { i18nT } from '../i18n/t'
 import { forkFailureNoticeOffsite } from '../utils/forkFailure'
 import type { ForkFailureNotice } from '../utils/forkFailure'
 import { errMessage } from '../utils/thunkError'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import type { ChatSlot } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface PinMutationEntry {
   key: string
@@ -62,6 +63,16 @@ const pinMutationTails = new Map<string, Promise<unknown>>()
 // slot, so an older failed mutation never overwrites a newer selection.
 const muteMutationTails = new Map<string, Promise<unknown>>()
 const muteMutationSeq = new Map<string, number>()
+
+/** Test seam: no pin batch and no write chain in flight, as at load. The request id
+ *  and the mute stamps keep rising: a write an earlier test left still compares them. */
+function __resetSessionMutationsForTests(): void {
+  activePinMutationBatch = null
+  pinMutationTails.clear()
+  muteMutationTails.clear()
+}
+registerModuleStateReset(__resetSessionMutationsForTests)
+
 // The PATCH that writes each flag. Looked up on `api` at call time, so a test spy on it applies.
 const MUTE_FLAG_WRITES: Record<MuteFlag, (key: string, value: boolean) => Promise<unknown>> = {
   muted: (key, value) => api.setSlotMuted(key, value),
@@ -529,14 +540,7 @@ export function useSessionActions(mode?: string, opts?: {
  * app that one can leave the window unable to take input once it closes.
  */
 export function closeSessionAsking(dispatch: AppDispatch, slotKey: string): void {
-  const closeSlot = () => {
-    // Recorded as the close is dispatched, not on `fulfilled` (which trails
-    // the peer session's transcript load); a refused close drops the record.
-    const ref = rememberClosedSession(store.getState().dashboard.slots.find(s => s.key === slotKey))
-    const close = dispatch(deleteSlot(slotKey))
-    trackClosedSessionClose(ref, close.then(action => deleteSlot.fulfilled.match(action)))
-    void close.then(action => { if (deleteSlot.rejected.match(action)) forgetClosedSessionRef(ref) })
-  }
+  const closeSlot = () => closeSessionForUndo(dispatch, store.getState, slotKey)
   // A conductor with workers asks the server how many its close takes first.
   decideClosePrompt(store.getState, slotKey, { settingOn: loadChatConfig().confirmCloseSession, viewerIds: cachedViewerIds() }, ask => {
     if (ask === null) { closeSlot(); return }

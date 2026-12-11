@@ -18,7 +18,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -60,6 +60,14 @@ def find_doc_by_content_hash(
     return dict(row) if row else None
 
 
+def _now_stamp() -> str:
+    """Local time with its offset, so the stamp names one instant even in a repeated hour.
+
+    The first ten characters stay the local calendar day the added-day filters read.
+    """
+    return datetime.now(timezone.utc).astimezone().isoformat()
+
+
 def add_item(
     self: KnowledgeStore,
     title,
@@ -72,9 +80,17 @@ def add_item(
     embedding=None,
     namespace="default",
     content_hash=None,
+    extraction_failed=False,
 ) -> str:
+    """Insert one chunk; ``extraction_failed`` stamps ``extraction_failed_at``.
+
+    The stamp is written by this INSERT and by nothing after it, so it never
+    moves ``updated_at``: a marked row still has ``created_at == updated_at``,
+    which is how the edit guard (``delete_group_unless_edited``) tells it was
+    never edited.
+    """
     item_id = str(uuid4())
-    now = datetime.now().isoformat()
+    now = _now_stamp()
     tags_json = json.dumps(tags or [])
     self.db.execute("BEGIN IMMEDIATE")
     try:
@@ -82,8 +98,8 @@ def add_item(
         # are one unit under the same lock.
         self._refuse_live_source(source_id)
         self.db.execute(
-            "INSERT INTO items (id, title, content, item_type, source_id, chunk_index, namespace, summary, tags, embedding, content_hash, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO items (id, title, content, item_type, source_id, chunk_index, namespace, summary, tags, embedding, content_hash, extraction_failed_at, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 item_id,
                 title,
@@ -96,6 +112,7 @@ def add_item(
                 tags_json,
                 embedding,
                 content_hash,
+                now if extraction_failed else None,
                 now,
                 now,
             ),
@@ -139,7 +156,7 @@ _ITEM_COLUMNS = {
 def update_item(self: KnowledgeStore, item_id, **fields):
     if not fields:
         return
-    fields["updated_at"] = datetime.now().isoformat()
+    fields["updated_at"] = _now_stamp()
     safe = {k: v for k, v in fields.items() if k in self._ITEM_COLUMNS}
     if not safe:
         return

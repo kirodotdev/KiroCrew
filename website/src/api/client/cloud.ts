@@ -42,6 +42,11 @@ export interface CloudPreflight {
   ssm_reachable: boolean
   note: string
   detail: string
+  /** Why the credentials check failed, when the gateway could tell: 'cli_missing',
+   *  'profile_not_found' or 'region_rejects_credentials'; "" when it could not. */
+  cause?: string
+  /** For 'profile_not_found': the profile name the AWS CLI said it could not find. */
+  profile_missing?: string
   /** The bare program name the AWS CLI could not find while resolving
    *  credentials (usually the profile's `credential_process` command), or "". */
   credential_helper_missing?: string
@@ -67,6 +72,12 @@ export interface CloudPreflight {
   session_manager_plugin_refused_owner?: string
   /** For 'other_owner': the owning account's uid; otherwise null. */
   session_manager_plugin_refused_owner_uid?: number | null
+  /** An installed plugin the gateway's aws and ssh children still do not find by
+   *  name: where it was found, the folder the gateway leaves off their PATH, and the
+   *  check's English reason; each "" otherwise. `session_manager_plugin` stays true. */
+  session_manager_plugin_left_off_path?: string
+  session_manager_plugin_left_off_folder?: string
+  session_manager_plugin_left_off_reason?: string
   /** The same five fields for an `aws` CLI the gateway found and refused, set
    *  only when credentials did not resolve. No command: none is known to clear it. */
   aws_cli_refused_path?: string

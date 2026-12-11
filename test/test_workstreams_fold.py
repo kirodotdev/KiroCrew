@@ -656,8 +656,11 @@ def test_a_closed_item_no_longer_needs_me() -> None:
 
 def test_a_savepoint_from_before_reason_and_answered_rebuilds() -> None:
     """Items in an older savepoint carry no ``reason``/``answered``/``asked``, so
-    resuming one would miscount ``needs_you``. The bumped version retires it."""
-    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 4
+    resuming one would miscount ``needs_you``; one at the spender cap refused bound
+    workers' charges, one at the task cap holds a board's first tasks, one may hold
+    a verdict an earlier bar earned, and one may hold a board a report ``mirror``
+    minted. The bumped version retires it."""
+    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 8
 
 
 def _asked(item_id: str, status: str, reason: str | None) -> list[Entry]:
@@ -1504,3 +1507,78 @@ def test_a_person_wait_counts_only_once_the_conductor_relays_it() -> None:
     waits = {t["item_id"]: t["awaits_person"] for t in board["tasks"]}
     assert waits == {"unrelayed": False, "relayed": True, "superseded": False}
     assert board["needs_you"] == 1
+
+
+@pytest.mark.parametrize("verdict", ["fail", "pending", "pass"])
+def test_an_accept_clears_the_verdict_the_old_bar_earned(verdict: str) -> None:
+    """A conductor's ``accept`` replaces the bar, and the store and the ``work`` fold
+    drop the verdict with it: the report's task has none until the new bar's own."""
+    entries = [
+        _opened(CONDUCTOR),
+        _work("goal", goal="ship it", round=1),
+        _work("create", item_id="it_1", title="the fold", round=1),
+        _work("report", item_id="it_1", actor="worker", status="done", board_copy=True),
+        _work("verdict", item_id="it_1", verdict=verdict),
+        _work("accept", item_id="it_1", acceptance={"tests": "the corrected bar"}),
+    ]
+    assert _task(_board(_fold(entries), "ship it"), "the fold")["verdict"] is None
+    entries.append(_work("verdict", item_id="it_1", verdict="pass"))
+    assert _task(_board(_fold(entries), "ship it"), "the fold")["verdict"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("status", "board_copy", "kept"),
+    [("done", True, None), ("progress", True, "fail"), ("done", False, "fail")],
+)
+def test_a_retry_done_clears_the_fail_only_on_the_boards_copy(status, board_copy, kept) -> None:
+    """A retry's ``done`` after a ``fail`` clears it, as the ``work`` fold does. A
+    worker-log copy (a mirror) folds after the board's units, so after a newer
+    verdict too, and never clears one."""
+    report: dict[str, Any] = {"item_id": "it_1", "actor": "worker", "status": status}
+    if board_copy:
+        report["board_copy"] = True
+    value = _fold(
+        [
+            _opened(CONDUCTOR),
+            _work("goal", goal="ship it", round=1),
+            _work("create", item_id="it_1", title="the fold", round=1),
+            _work("report", item_id="it_1", actor="worker", status="done", board_copy=True),
+            _work("verdict", item_id="it_1", verdict="fail"),
+            _work("report", **report),
+        ]
+    )
+    assert _task(_board(value, "ship it"), "the fold")["verdict"] == kept
+
+
+# a report mirror: the sub-conductor's own copy of its report on the parent's board
+
+
+def _sub_conductor_reported(mirror: bool) -> list[Entry]:
+    """``WORKER_A``'s own log: it conducts a board, and has reported on ``it_lead``,
+    the parent's item bound to it. The route writes the parent's copy into the
+    parent's log and this copy, marked ``mirror``, into ``WORKER_A``'s."""
+    report: dict[str, Any] = {"item_id": "it_lead", "status": "progress", "summary": "half"}
+    if mirror:
+        report["mirror"] = True
+    return [
+        _opened(WORKER_A),
+        _work("goal", slot=WORKER_A, goal="the sub board", round=1),
+        _work("create", slot=WORKER_A, item_id="it_s1", title="a subtask", round=1),
+        _work("report", slot=CONDUCTOR, generation="g-lead", time=NOON + HOUR, **report),
+    ]
+
+
+def test_a_report_mirror_mints_no_board_in_the_sub_conductors_report() -> None:
+    """The parent's task is not this Bot's to act on, so its page must not list it."""
+    value = _fold(_sub_conductor_reported(mirror=True), slot=WORKER_A)
+    assert [row["goal"] for row in value["items"]] == ["the sub board"]
+    assert [row["item_id"] for row in value["items"][0]["tasks"]] == ["it_s1"]
+    # The log still moved, so the page's staleness stamp follows the mirror.
+    assert value["last_entry_at"] == projection._work_iso(NOON + HOUR)
+
+
+def test_a_report_without_the_mirror_mark_is_still_folded() -> None:
+    """Only the mark tells a mirror apart: a report naming another slot that is not
+    one (a relayed sub-board record, or one from before board copies) still counts."""
+    value = _fold(_sub_conductor_reported(mirror=False), slot=WORKER_A)
+    assert sorted(row["goal"] for row in value["items"]) == ["", "the sub board"]

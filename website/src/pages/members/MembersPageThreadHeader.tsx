@@ -8,7 +8,7 @@
  * Crewmates page in its "See what it looks like" dialog. A visible change here
  * makes that picture stale — re-shoot with `scripts/capture-feature-previews.mjs`.
  */
-import { useRef } from 'react'
+import { useMemo, useRef } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { ArrowLeft, ChevronRight, Search } from 'lucide-react'
 import { PanelLeftLight, PanelLeftSolid, PanelRightSolid } from '../../components/icons/panels'
@@ -20,7 +20,8 @@ import CrewMonitoredAvatar from '../../components/crew/CrewMonitoredAvatar'
 import Glass from '../../components/Glass'
 import HeaderControl from './HeaderControl'
 import BotLinkedChannels from './BotLinkedChannels'
-import CrewmateSwitcher, { CrewmateUnreadColumn } from './CrewmateSwitcher'
+import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
+import { fmtList } from '../../i18n/format'
 import { createPortal } from 'react-dom'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { historySearchHint } from '../../components/chatHistorySearch/searchShortcut'
@@ -113,7 +114,7 @@ export function MembersPageThreadHeader({
   navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active, onOpenSearch,
 }: MembersPageThreadHeaderProps) {
   const { t } = useTranslation()
-  const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener } = layout
+  const { rosterPinned, switcherSlotRef, setRosterPin, keepRosterOpen, turnOnKeepRosterOpen, panelVisible, showOpener } = layout
   const { pillFaceRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile, togglePanel } = profileCard
   const { rosterDrawerOpen, rosterDrawerMounted, openRosterDrawer, rosterDrawerAvailable, sidePanelPhase } = drawers
   const { isRunning, orderedMembers, toggleStar, starPending } = rosterView
@@ -124,6 +125,11 @@ export function MembersPageThreadHeader({
   const { automationOf, isLoopOn, signalsOf } = rosterSignals
   const { faceFlight } = profileFlight
   const { openMember } = navigation
+  const othersUnread = useMemo(
+    () => unreadOthers(orderedMembers, active.name, signalsOf).length > 0,
+    [orderedMembers, active.name, signalsOf],
+  )
+  const showUnreadDot = rosterDrawerAvailable && othersUnread
   // A page overlay that opens under the shell bar is on screen (phone).
   const overlayUnderBar = !!profile || panelVisible || sidePanelPhase !== 'closed' || rosterDrawerMounted
   // The phone stack is stepped out: painted at zero opacity and with its face
@@ -194,6 +200,7 @@ export function MembersPageThreadHeader({
           onCreate={createHeld ? undefined : openQuick}
           canImport={!importHeld}
           onShowRoster={() => setRosterPin(true)}
+          onKeepRosterOpen={keepRosterOpen ? undefined : turnOnKeepRosterOpen}
           onToggleStar={toggleStar}
           starPending={starPending}
           openRequest={switcherOpenRequest}
@@ -202,10 +209,10 @@ export function MembersPageThreadHeader({
         </div>
         <HeaderControl
           inBar={headerInBar}
-          chipClassName="md:hidden glass-hover inline-flex items-center justify-center w-8 h-8 rounded-full text-text cursor-pointer"
+          chipClassName="relative md:hidden glass-hover inline-flex items-center justify-center w-8 h-8 rounded-full text-text cursor-pointer"
           // In the shell bar it is the Sessions bar's own drawer toggle, bare
           // and the same size; over the pane it stays a Glass chip.
-          barClassName="md:hidden mc-touch-hit p-2 rounded-md text-text hover:text-text-strong hover:bg-bg-hover cursor-pointer bg-transparent border-none shrink-0"
+          barClassName="relative md:hidden mc-touch-hit p-2 rounded-md text-text hover:text-text-strong hover:bg-bg-hover cursor-pointer bg-transparent border-none shrink-0"
           // Back to the roster. On a phone the roster is the drawer over
           // this chat, so the control slides it in and nothing unmounts.
           // Otherwise, when this entry was pushed from the roster on
@@ -228,7 +235,11 @@ export function MembersPageThreadHeader({
             if (!schedAtStakeRef.current()) { go(); return }
             void schedGuardRef.current().then((ok) => { if (ok) go() })
           }}
-          aria-label={t('pages.membersPage.toggle_roster')}
+          aria-label={showUnreadDot
+            ? fmtList([t('pages.membersPage.toggle_roster'), t('pages.membersPage.unread_message')], { type: 'unit' })
+            : t('pages.membersPage.toggle_roster')}
+          // A static key: the generator reads the registered label off this attribute.
+          title={t('pages.membersPage.toggle_roster')}
           data-testid="member-back"
           aria-expanded={rosterDrawerAvailable ? rosterDrawerOpen : undefined}
           {...uiLocation('members.back')}
@@ -238,6 +249,14 @@ export function MembersPageThreadHeader({
           {rosterDrawerAvailable
             ? (rosterDrawerOpen ? <PanelLeftLight size={headerInBar ? 18 : 16} /> : <PanelLeftSolid size={headerInBar ? 18 : 16} />)
             : <ArrowLeft size={16} className="lucide-inline" />}
+          {showUnreadDot && (
+            <span
+              aria-hidden="true"
+              data-testid="member-back-unread-dot"
+              className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full border-2 border-bg"
+              style={{ background: 'var(--ok)' }}
+            />
+          )}
         </HeaderControl>
       </div>
       {/* The identity pill is one centred Glass chip holding the face,
@@ -389,8 +408,8 @@ export function MembersPageThreadHeader({
             (#18325): there a bare icon sat on scrolled text. Bare in the
             shell bar, like the bell beside it and the Sessions bar. */}
         {/* A Bot chat has no session menu, so its channel link's pause,
-            unlink and connect live here, beside the opener (a link to the
-            channel settings while nothing can be connected). Only on
+            unlink and connect live here, beside the opener, while it has a
+            link or a channel it can connect to. Only on
             the CONFIRMED slot: these rows write, and a cached or roster key
             can name a session the thread endpoint refused. */}
         {/* Two peers at most (`max-two-buttons-per-row`): with the channel

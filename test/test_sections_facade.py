@@ -37,6 +37,7 @@ _OWNERS = tuple(
         "telegram",
         "stt",
         "browser",
+        "computer_use",
         "decisions",
         "telemetry",
     )
@@ -45,7 +46,7 @@ _OWNERS = tuple(
 #: Every name the facade's import statements bound before its owners moved out. They
 #: stay bound here because callers and tests read them as attributes of this module.
 _BASE_IMPORTS = frozenset("""
-    Any AppSettingsConfig AwsConfig Callable ComputerUseConfig CronHistoryConfig
+    Any AppSettingsConfig AwsConfig Callable ComputerUseConfig CronConfig CronHistoryConfig
     DEFAULT_ACP_BACKEND DEFAULT_AUTO_INGEST_ARTIFACT_KINDS DEFAULT_MAX_PARALLEL_STEPS DEFAULT_RUNTIME_CEILING_SECS
     DEGRADED_TAILSCALE EFFORT_LEVELS ExternalRegistryConfig FORWARD_DECLARED_ENV_DEFAULT
     HeartbeatConfig InstancesConfig Iterable KnowledgeConfig MANAGED_STUB_FOLLOWERS

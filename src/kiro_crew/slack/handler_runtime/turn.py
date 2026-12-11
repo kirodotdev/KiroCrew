@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _CIRCUIT_BREAKER_THRESHOLD,
         _COMPACTION_FAILED_RETRIES,
         _COMPACTION_RETRY_NOTICE,
+        _REVIEW_PLACEHOLDER_TS,
         _STATUS_WORKING,
         _TIMEOUT_REPLY,
         _UNFINISHED_STOP_REASONS,
@@ -505,7 +506,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         team_id=team_id,
         user_id=user_id,
         channel_activation=channel_activation,
-        show_thinking=KiroCrewConfig.load().slack.show_thinking,
+        show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
     )
 
     task = Task(id=msg_ts)
@@ -593,7 +594,20 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # thinking-only attempt left above where the answer would have gone. The
         # nested call posts its own.
         status_ctrl.finalize(error=False)
-        for _ts in (_working_ts, answer.thinking_ts):
+        # An attempt whose only text was the adapter's control notices opened
+        # its answer message for them; stop it and take it down too.
+        await answer.abandon()
+        _answer_ts = answer.stream_ts
+        answer.stream_ts = None
+        if _answer_ts == _REVIEW_PLACEHOLDER_TS:
+            _answer_ts = None
+        elif _answer_ts and answer.use_slack_stream:
+            try:
+                await slack.stop_stream(channel, _answer_ts)
+            except Exception:
+                # The message is deleted next either way.
+                pass
+        for _ts in (_working_ts, answer.thinking_ts, _answer_ts):
             if _ts:
                 try:
                     await slack.delete_message(channel, _ts)
@@ -1019,6 +1033,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
         from kiro_crew.slack.thread_trust import end_grants_on_turn_event
 
+        # The answer text that is only the adapter's control notices (claude's
+        # "Compacting..."), and whether any other text arrived. The compaction
+        # replay below reads a notice-only answer as nothing landed.
+        _notice_text = ""
+        _model_text = False
         async for event in continue_timed_out_calls(
             lambda prompt: drop_echo(client.stream(prompt)), full_message
         ):
@@ -1026,7 +1045,15 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # a shared user set for their own turns, before any later call asks.
             end_grants_on_turn_event(session_key, event)
             if event.kind == EVENT_TEXT_CHUNK:
+                # Compared against True, as the driver reads it.
+                _is_notice = getattr(event, "control_notice", False) is True
+                _only_notices = (
+                    _is_notice and not _model_text and answer.accumulated == _notice_text
+                )
+                _model_text = _model_text or bool(event.text and not _is_notice)
                 await answer.on_text(event)
+                if _only_notices:
+                    _notice_text = answer.accumulated
 
             elif event.kind == EVENT_THINKING_CHUNK:
                 await answer.on_thinking(event)
@@ -1179,8 +1206,12 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 # Verbatim replay is only safe before anything landed in the
                 # thread — text or a tool card. Once output or a tool call has
                 # landed, re-sending could repeat a side effect, so an emitted
-                # turn keeps the give-up behaviour.
-                and not answer.accumulated
+                # turn keeps the give-up behaviour. Text that is only control
+                # notices is neither the model's output nor a side effect.
+                and (
+                    not answer.accumulated
+                    or (not _model_text and answer.accumulated == _notice_text)
+                )
                 and answer.task_counter == 0
                 and _attempt < _COMPACTION_FAILED_RETRIES
             ):

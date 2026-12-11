@@ -8,29 +8,13 @@ import { useStagedMount, VIEWPORT_PRELOAD_MARGIN_PX } from './pierreStaging'
 import { useNearViewport } from '../hooks/useNearViewport'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { CodeCommentContext, holdCodeBlock, holdCodeChip, type CodeLineAnnotationMeta } from './codeComments'
-import { ProseFencesContext } from './codeBlockProse'
+import { useCodeBlockWrap } from './codeBlockProse'
 import ErrorNotice from './ErrorNotice'
-import { setCodeWrap, useCodeWrap } from '../hooks/useCodeWrap'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
 import { holdVisibleCodeText } from '../utils/visibleText'
 import { codeShadowRoots, watchText } from '../utils/pierreShadow'
-
-/** Fence tags whose content is prose, not source code. A markdown paragraph is
- *  one long source line, so rendering it under `white-space: pre` turns every
- *  paragraph into a horizontal scrub — these tags soft-wrap instead. The set
- *  stays small and explicit: an unknown or missing tag is code and KEEPS the
- *  horizontal scroll (that is the reported requirement, not an oversight).
- *  `error-report` is the dashboard's own tag (utils/errorReport.prompt.ts):
- *  a `- Message: …` line is one long sentence, and clipping it at the bubble
- *  edge hid the very text the user asked the agent to diagnose. The approval
- *  command tag (lib/approvalNotificationBody.ts) is here for the same reason:
- *  the feed row that authorizes a command must show all of it, and a shell
- *  line wider than the feed column would otherwise scroll off the edge. */
-const PROSE_LANGS = new Set(['markdown', 'md', 'text', 'txt', 'plaintext', 'plain', 'error-report', APPROVAL_COMMAND_TAG])
-const isProseLang = (lang?: string) => !!lang && PROSE_LANGS.has(lang.toLowerCase())
 
 /** Module constant so the options reference is stable across renders — Pierre
  *  diffs options/files by reference first (same pattern as CMD_CODE_OPTIONS in
@@ -283,20 +267,8 @@ export const CodeBlock = memo(function CodeBlock(
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
-  // A host can add its own prose tags (`ChatEmbed`'s `proseFences`): an app
-  // that defines a fence for a record or a reply, not for source code.
-  const hostProse = useContext(ProseFencesContext)
-  const prose = isProseLang(lang) || (!!lang && hostProse.has(lang.toLowerCase()))
-  // One chat setting every code block follows: a press on any block sets it,
-  // and until the first press each block keeps its own default (prose wraps).
-  // A press the storage refused still wraps for this page, and the notice says
-  // the choice will not survive a reload.
-  const codeWrap = useCodeWrap()
-  const isWrapped = codeWrap === 'auto' ? prose : codeWrap === 'wrap'
-  const [wrapSaveFailed, setWrapSaveFailed] = useState(false)
-  const toggleWrap = () => {
-    setWrapSaveFailed(!setCodeWrap(isWrapped ? 'nowrap' : 'wrap'))
-  }
+  // The chat's one wrap choice, shared with the code editor in Edit & resend.
+  const { isWrapped, toggle: toggleWrap, saveFailed: wrapSaveFailed, dismissSaveFailed: dismissWrapSaveFailed } = useCodeBlockWrap(lang)
   // Stable file identity per (code, lang): Pierre diffs options/files by
   // reference first, so a fresh object every render would force re-renders.
   const file = useMemo(() => ({ name: `snippet.${lang || 'txt'}`, contents: code }), [code, lang])
@@ -447,7 +419,7 @@ export const CodeBlock = memo(function CodeBlock(
           composer), so navigating to the chat could discard what was typed.
           Dismissable, as the table notice is. */}
       {wrapSaveFailed && (
-        <ErrorNotice variant="inline" className="px-3 pb-1" message={i18nT('components.codeBlock.wrap_not_saved')} onDismiss={() => setWrapSaveFailed(false)} />
+        <ErrorNotice variant="inline" className="px-3 pb-1" message={i18nT('components.codeBlock.wrap_not_saved')} onDismiss={dismissWrapSaveFailed} />
       )}
       {/* tabIndex=0 + role/label: a horizontally-scrollable region must be keyboard
           focusable so keyboard-only users can scroll it (axe scrollable-region-focusable).

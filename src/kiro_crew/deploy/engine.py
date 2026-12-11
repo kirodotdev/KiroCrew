@@ -103,9 +103,10 @@ def random_bucket_name() -> str:
 _AWS_BIN_DIRS = (
     "/opt/homebrew/bin",  # Apple Silicon Homebrew
     "/usr/local/bin",     # Intel Homebrew + official AWS CLI v2 pkg symlink
-    # The plugin's Windows installer adds this to the registry PATH only, which a
-    # running gateway never re-reads.
+    # The plugin's and the CLI v2's Windows installers add these to the registry
+    # PATH only, which a running gateway never re-reads.
     os.path.join("Amazon", "SessionManagerPlugin", "bin"),
+    os.path.join("Amazon", "AWSCLIV2"),
 )
 # The tools in those dirs that a child runs by name: ``aws ssm start-session``
 # runs the plugin, and an ssh ``ProxyCommand`` can run either.
@@ -344,6 +345,61 @@ def refused_aws_tool(name: str) -> AwsToolRefusal | None:
             if tool == name
         }
     return next((recorded[d] for d in _aws_bin_dirs() if d in recorded), None)
+
+
+class AwsToolLeftOff(NamedTuple):
+    """An accepted install-dir tool that a child given :func:`tool_spawn_env` cannot find.
+
+    ``path`` is the candidate as found in ``directory`` (a link stays the link),
+    ``directory`` the fallback dir it was found in, ``reason`` why that dir is not on
+    the child's PATH. ``folder_refused`` is True when the directory check itself refuses
+    ``directory``, False when another tool refused in it keeps it off.
+    """
+
+    path: str
+    directory: str
+    reason: str
+    folder_refused: bool
+
+
+def aws_tool_left_off(name: str) -> AwsToolLeftOff | None:
+    """Why the accepted ``name`` is out of reach of the children that run it by name, or None.
+
+    None when the resolver finds no accepted ``name``, or when a child spawned with
+    :func:`tool_spawn_env` finds a ``name`` on its PATH. The directory is the fallback
+    dir the resolver walk this call runs accepted the candidate in, not the folder of
+    the file a link resolves to. Why it is left off is read from that walk and from
+    the refusals earlier walks and sweeps recorded; this runs no
+    :func:`refresh_aws_tool_trust` sweep. Scans the filesystem: call it off the
+    event loop.
+    """
+    from kiro_crew.github_runner import validate_provider_directory
+
+    resolved, refusals = resolve_aws_tool_bin_with_refusals(name)
+    if not os.path.isabs(resolved):
+        return None
+    if shutil.which(name, path=tool_spawn_env(resolved).get("PATH", "")):
+        return None
+    walk_refused = {refusal.path for refusal in refusals}
+    with _AWS_BIN_DIR_TRUST_LOCK:
+        warned = set(_WARNED_AWS_TOOL_REFUSALS)
+        trusted = {original for original, _canonical in _TRUSTED_AWS_BIN_DIRS}
+    for directory in _aws_bin_dirs():
+        found = shutil.which(name, path=directory) if directory else None
+        if not found or found in walk_refused:
+            continue
+        if directory not in trusted:
+            try:
+                validate_provider_directory(directory)
+            except ValueError as exc:
+                return AwsToolLeftOff(found, directory, str(exc), True)
+            return None
+        for tool, tool_dir, tool_path, tool_reason in sorted(warned):
+            if tool_dir == directory and tool != name:
+                reason = f"the {tool} at {tool_path} in it was refused: {tool_reason}"
+                return AwsToolLeftOff(found, directory, reason, False)
+        return None
+    return None
 
 
 def refresh_aws_tool_trust() -> None:

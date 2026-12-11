@@ -49,11 +49,11 @@ REMOTE_EDITOR_IDS: tuple[str, ...] = ("vscode", "kiro")
 # grammar the desktop app's editor-link check takes (``HOSTNAME_RE`` in
 # ``website/electron/validation.js``). Nothing that adds URL structure after
 # ``ssh-remote+``, and no leading ``-`` the editor's ssh could read as an option.
-# One DNS label, then any number of `.label`; written out so the module defines
-# no private helper name the `sections` facade would have to re-export.
+# One label (an alias may hold `_`), then any number of `.label`; written out so
+# the module defines no private helper name the `sections` facade must re-export.
 REMOTE_EDITOR_HOST_PATTERN = (
-    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)?$"
+    r"^(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?"
+    r"(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*)?$"
 )
 
 # The dashboard's feature-preview switches (Settings > Developer > Feature
@@ -494,6 +494,17 @@ class DashboardConfig:
         metadata=_meta(
             "Merge Queued Messages",
             "Concatenate follow-up messages while the agent is busy instead of queueing them separately.",
+        ),
+    )
+    title_refresh_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Refresh Auto Titles",
+            "Re-examine a session's auto-generated title as the conversation "
+            "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
+            "the first auto title: the only refresh left is the one after the "
+            "first turn for a title that began as a bare link, a ticket key or "
+            "the truncated first message. Takes effect on the next turn; no restart.",
         ),
     )
     title_refresh_every_turns: int = field(
@@ -1330,6 +1341,19 @@ class DashboardConfig:
             "no Settings control reads it, so it carries no schema properties.",
         ),
     )
+    # Default TRUE: every install has shown these reminders. A config that never
+    # mentions the key must keep showing them.
+    update_reminders: bool = field(
+        default=True,
+        metadata=_meta(
+            "Remind Me About Updates",
+            "Show update reminders in the dashboard and the desktop app: the update "
+            "popup, the desktop app's system notification and the update pill in the "
+            "top bar. Off hides all three; Settings > About still shows that an update "
+            "exists and every update action. An update the install requires (it is "
+            "below the minimum version) is shown either way.",
+        ),
+    )
     translucent_panels: str = field(
         default="",
         metadata=_meta(
@@ -1568,6 +1592,9 @@ class DashboardConfig:
             "only sent to the glab CLI if its host is an exact member of this "
             "list, so a pasted link cannot aim the credential-bearing CLI at an "
             "arbitrary or internal host. Suffixes and wildcards are not matched. "
+            "An instance served under a relative URL root lists it after the "
+            "host (gitlab.example.com/gitlab); Issue Radar does not use such an "
+            "entry. "
             "Adding an entry authorizes the local glab CLI, with its token, to "
             "reach that host, including hosts only resolvable on your network.",
         ),

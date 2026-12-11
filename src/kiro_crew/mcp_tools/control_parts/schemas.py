@@ -34,6 +34,7 @@ from kiro_crew.monitoring.registry import (
     publicly_armable_objectives,
 )
 from kiro_crew.session_directive import MAX_DIRECTIVE_CHARS
+from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 
 #: The facade's logger: records from this owner keep the module name they always carried,
 #: so log filters and captures keyed on it still match.
@@ -202,7 +203,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "deadline (the user's End-wait button or a mid-turn steer stops "
                 "it), so read the returned end reason instead of assuming the full "
                 "duration elapsed, and do not re-issue a wait that was ended "
-                "deliberately."
+                "deliberately. until_pid ends it within 5s of that process exiting "
+                "(`cmd > log 2>&1 & echo $!`); its exit code is not reported, so "
+                "read its log."
             ),
             "inputSchema": {
                 "type": "object",
@@ -214,6 +217,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "reason": {
                         "type": "string",
                         "description": "Why we are waiting (shown to user)",
+                    },
+                    "until_pid": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "description": "A pid from your own shell, not a connected computer",
                     },
                 },
                 "required": ["seconds", "reason"],
@@ -252,7 +260,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": "The task to route. Usually the user's own words.",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "The task to route. Usually the user's own words. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["task"],
@@ -308,7 +320,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "context_summary": {
                         "type": "string",
-                        "description": "Summary of current work context for session resume",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "Summary of current work context for session resume. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["hook_id", "context_summary"],

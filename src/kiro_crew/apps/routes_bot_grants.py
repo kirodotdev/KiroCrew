@@ -14,6 +14,7 @@ from aiohttp import web
 
 from kiro_crew.apps.bot_grant_store import MAX_BOT_GRANTS
 from kiro_crew.apps.bot_grants import app_granted_bots, set_app_granted_bots
+from kiro_crew.apps.routes_lifecycle import _get_app_or_refuse, _record_damaged_refusal
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.routes")
@@ -54,9 +55,7 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     if not write:
-        from kiro_crew.apps.manager import get_app
-
-        if not await asyncio.to_thread(get_app, name):
+        if not await _get_app_or_refuse(name):
             return _not_installed(name)
         return web.json_response(await asyncio.to_thread(_view, name))
     try:
@@ -77,11 +76,13 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
             status=400,
         )
     from kiro_crew import bot_chat_app_tools
-    from kiro_crew.apps.manager import app_lifecycle_lock
+    from kiro_crew.apps.manager import InstalledRecordShapeError, app_lifecycle_lock
 
     try:
         async with app_lifecycle_lock(name):
             stored = await asyncio.to_thread(set_app_granted_bots, name, bots)
+    except InstalledRecordShapeError as exc:
+        raise _record_damaged_refusal(name, exc) from None
     except (OSError, ValueError):
         logger.warning("could not save an app's ticked Bots", exc_info=True)
         return web.json_response(

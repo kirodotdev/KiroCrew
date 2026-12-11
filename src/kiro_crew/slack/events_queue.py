@@ -719,12 +719,14 @@ async def _dispatch_queued(
         getattr(getattr(slack_cfg(orch), "messaging", None), "use_transport", False) is True
         and _activation != ACTIVATION_REVIEW
     )
-    # This entry's own files, never the ones of the message whose task queued it,
-    # and no steer: it was queued, and that message's ts is not this entry's.
+    # This entry's own files and sender name, never those of the message whose task
+    # queued it, and no steer: it was queued, and that message's ts is not this entry's.
     set_linked_thread_files(kwargs.get("image_temp_paths") or [])
     from kiro_crew.slack import midturn  # deferred: no name served through the facade
 
-    midturn.set_inbound(None)
+    _q_name = kwargs.get("user_display_name")
+    _q_name = _q_name if isinstance(_q_name, str) else ""
+    midturn.set_inbound(midturn.Inbound(msg_ts, None, False, thread_ts or "", _q_sender, _q_name))
     try:
         if _use_transport:
             await handle_message_transport(
@@ -747,7 +749,7 @@ async def _dispatch_queued(
                 # startup, so reading it here would make settings-UI toggle saves
                 # silently inert until restart.
                 reactions_enabled=KiroCrewConfig.load().slack.reactions_enabled,
-                show_thinking=KiroCrewConfig.load().slack.show_thinking,
+                show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
                 consolidator=orch.consolidator,
                 user_display_name=kwargs.get("user_display_name"),
                 # Live gateway state for the session-directive consumer (a

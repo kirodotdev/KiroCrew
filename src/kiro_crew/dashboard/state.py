@@ -340,6 +340,7 @@ from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- 
     _expected_binding,
     _lineage_seed_lock,
     _link_label,
+    _live_roster_of,
     _mirror_link_nonce,
     _published_queued_by_slot,
     _redacted_link_target,

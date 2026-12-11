@@ -210,7 +210,7 @@ export function createBoardLane(shell: SidebarScope & LaneRows & FolderBlocks) {
               // the row itself. Without it the row swallows every Space typed in a
               // focused DESCENDANT - the inline rename input below - because
               // preventDefault() drops the character and the folder collapses
-              // instead. Same guard as Clickable and UpdateModal.
+              // instead. Same guard as Clickable.
               onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleColumnCollapse(columnId, folder) } },
             })}
         >

@@ -3,7 +3,7 @@
 Its hooks requests (list, session start, execute), the checkpoint rewind of an
 unanswered prompt, the verbs behind a person's ``/context``, ``/knowledge`` and
 ``/code`` (``kas_command_call``), and its own session-update discriminants (mode,
-session info).
+session info, an observed turn's boundaries).
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -14,7 +14,7 @@ Instance fields written: ``_compaction_failed_at``, ``_compaction_terminal_seen`
 ``kas_crew_answered``, ``kas_crew_answered_commands``, ``kas_hook_held``, ``kas_spec_denies``,
 ``kas_spec_shell_allowlist``, ``kas_spec_write_allowlist``, ``kas_spec_shell_readonly``,
 ``kas_crew_answered_paths``, ``kas_crew_answered_read_paths``, ``kas_projected_agent``,
-``kas_spec_unjudged_denies``, ``last_compaction_transient``.
+``kas_spec_unjudged_denies``, ``holds_engine_state``, ``last_compaction_transient``.
 
 Instance fields read: ``_bound_cwd``, ``_crew_agent``, ``_engine_fallback``, ``_listed_hooks``,
 ``_prompt_starts``, ``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
@@ -147,6 +147,8 @@ async def kas_command_call(
     methods = kiro.get("extensionMethods") if isinstance(kiro, dict) else None
     if not (isinstance(methods, list) and method in methods):
         return None
+    # Before the send: these verbs change what the engine holds for the session.
+    self.holds_engine_state = True
     try:
         req_id = await self._send_awaited(method, {**params, "sessionId": self._session_id})
         msg = await self._wait_for_response(req_id, timeout=_KAS_COMMAND_TIMEOUT_SECS)
@@ -392,6 +394,20 @@ def _handle_kas_update(
         _keep_kas_advertised_commands(self, update)
         return []
     # Any other KAS discriminant falls through to the shared parser.
+    return None
+
+
+def _observed_turn_boundary(self: AcpSessionHandle, msg: JsonRpcMessage) -> tuple[str, str] | None:
+    """This session's own engine turn boundary in *msg*, for an observed turn.
+
+    Only a frame that names THIS session and was routed to it (not fanned out
+    to every co-tenant) counts: a child's or a co-tenant's ``turn_end`` says
+    nothing about the turn being observed here.
+    """
+    if self._runtime.acp_backend == ACP_BACKEND_KAS and not msg.fanout_no_owner:
+        params = msg.params if isinstance(msg.params, dict) else {}
+        if str(params.get("sessionId") or "") == self._session_id:
+            return kas_wire.turn_boundary(params.get("update"))
     return None
 
 

@@ -44,6 +44,7 @@ One :class:`StoreGraph` per store database, from :func:`graph_for`:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets
@@ -56,6 +57,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import memory_graph_files
+from kiro_crew import memory_graph_forgotten as forgotten
 from kiro_crew import memory_graph_layout as gl
 from kiro_crew import shutdown_event
 from kiro_crew._sqlite_compat import sqlite3
@@ -64,11 +66,12 @@ from kiro_crew.memory_graph_files import (
     BUILDING_SUFFIX,
     GRAPH_LAYOUT_FILE,
     STATUS_BUILDING,
+    STATUS_FAILED,
     STATUS_READY,
     building_name,
 )
 from kiro_crew.memory_graph_progress import progress_path, read_progress, staging_path
-from kiro_crew.memory_graph_sidecar import LayoutSidecar, PlaceItem
+from kiro_crew.memory_graph_sidecar import PLACE_BATCH, LayoutReplaced, LayoutSidecar
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, MEMORY_STORES_DIR_NAME
 from kiro_crew.sqlite_uri import read_only_uri
 
@@ -88,24 +91,25 @@ BACKGROUND_BUILD_MAX_BYTES = 1 << 30
 #: its drift waits, so the layout is rebuilt once when embedding stops, not on
 #: every fifth of it.
 EMBEDDING_QUIET_SECS = 120.0
-#: Fewest seconds between two reconciles a request forces (Refresh, and the
-#: graph tab's periodic full re-read); one asked for sooner gets the usual check.
+#: Fewest seconds between two reconciles a request forces (the graph tab's
+#: Refresh); one asked for sooner gets the usual check.
 FORCED_RECONCILE_SECS = 5.0
+#: Longest wait of :meth:`StoreGraph.stop` for a pass to end at its next batch.
+STOP_JOIN_SECS = 60.0
+#: Seconds between the end of a pass and the start of the next one nobody
+#: forced: a store written all the time asks for a pass with every request, and
+#: two seconds keeps those passes from running back to back while a change still
+#: lands within moments.
+PASS_GAP_SECS = 2.0
+#: Seconds after a pass that placed and removed nothing during which a request
+#: whose store moved WITHOUT a new revision (a recall's access stamp, a vector
+#: being written) asks for no pass. A busy store's recalls move its files every
+#: few seconds; twenty seconds caps those empty passes at three a minute. A real
+#: add, edit or forget moves the revision counter and is asked for at once.
+IDLE_PASS_SECS = 20.0
 #: The clock embedding progress and forced reconciles are timed on (tests
 #: replace it).
 _embedding_clock = time.monotonic
-#: Rows read per fetch while reconciling.
-_CHUNK = 1024
-
-#: Live rows: ``(layout id, kind, vector fingerprint)``, where the fingerprint
-#: is :func:`kiro_crew.memory_graph_layout.vector_fingerprint` computed in SQL.
-#: Experiences are keyed by id, facts and lessons by key, as the build keys them.
-_LIVE_SQL = (
-    "SELECT id, 'episode', COALESCE(hex(substr(embedding, 1, 16)), '') "
-    "FROM episodic_memories WHERE is_deleted = 0 UNION ALL "
-    "SELECT key, CASE WHEN key LIKE 'lesson.%' THEN 'lesson' ELSE 'fact' END, "
-    "COALESCE(hex(substr(embedding, 1, 16)), '') FROM semantic_memory WHERE is_deleted = 0"
-)
 
 
 def _weight_day(now: datetime) -> datetime:
@@ -223,10 +227,43 @@ def _connect_ro(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(read_only_uri(db_path.resolve()), uri=True)
 
 
+class LayoutUnsupported(RuntimeError):
+    """This process's SQLite lacks what the graph's layout file needs
+    (:func:`kiro_crew.memory_graph_sidecar.json_supported`)."""
+
+
+#: Whether the missing-SQLite error was logged (once per process).
+_unsupported_logged = False  # process-cache-ok: a one-time log line per process
+
+
+def _require_sqlite() -> None:
+    global _unsupported_logged
+    from kiro_crew.memory_graph_sidecar import json_supported
+
+    if json_supported():
+        return
+    if not _unsupported_logged:
+        _unsupported_logged = True
+        logger.error(
+            "memory graph needs SQLite %s or newer with its JSON functions; this process has %s "
+            "without them, so the graph is not served",
+            ".".join(map(str, (3, 24, 0))),
+            sqlite3.sqlite_version,
+        )
+    raise LayoutUnsupported("this SQLite cannot hold the memory graph's layout")
+
+
+class _Stopped(Exception):
+    """A background pass ends here: the store's graph or the gateway stopped."""
+
+
 @dataclass
 class _Build:
     proc: Any
     out: Path
+    #: Set while a pass reconciles this build with ``_lock`` let go: nobody
+    #: else finishes it meanwhile.
+    finishing: bool = False
 
 
 class StoreGraph:
@@ -251,47 +288,291 @@ class StoreGraph:
         self._forced_at: float | None = None
         #: Whether :meth:`start_if_due` has looked at this store yet.
         self._start_asked = False
+        #: Held for a whole upkeep pass (:meth:`_pass`) and for an adoption, so a
+        #: catch-up and an adopted build never write the layout file together.
+        #: Taken before ``_lock``, never after it.
+        self._upkeep = threading.Lock()
+        #: The background catch-up (:meth:`serve`): its thread, whether another
+        #: pass is asked for (and forced), the open store it runs with, and its
+        #: counts (rows placed, rows to place; None before they are known).
+        self._worker: threading.Thread | None = None
+        self._want = False
+        self._want_force = False
+        self._tier: Any = None
+        self._catchup: tuple[int, int | None] | None = None
+        #: When the last background pass failed (0: it did not).
+        self._catchup_failed_at = 0.0
+        #: Set by :meth:`stop`: no background pass starts or goes on after it.
+        self._closed = False
+        #: Rows the last pass placed or removed.
+        self._last_changed = 0
+        #: Wakes a worker waiting out PASS_GAP_SECS (a forced ask, a stop).
+        self._wake = threading.Condition(self._lock)
+        #: When the last pass ended (monotonic), and whether it placed or removed
+        #: nothing (IDLE_PASS_SECS).
+        self._last_end = -1e9
+        self._last_idle = False
+        #: Passes started and finished, numbered per store: a forced ask is told
+        #: the number of the pass that covers it (:meth:`serve`), and the overview
+        #: carries the last finished one, so Refresh waits for ITS pass.
+        self._pass_started = 0
+        self._pass_finished = 0
 
-    # --- the one entry point ---------------------------------------------
+    # --- the entry points ------------------------------------------------
+
+    def serve(
+        self, tier: Any, force: bool = False, ask: bool = True, asked: list[int] | None = None
+    ) -> str:
+        """What a graph request does before it answers: return
+        :data:`STATUS_READY` when a usable layout file exists, else
+        :data:`STATUS_BUILDING` (starting the build when none runs), or
+        :data:`STATUS_FAILED` when the last build failed and none runs. A
+        failed first build is started again after :data:`BUILD_RETRY_SECS`, or
+        at once on a forced request (Retry). Never waits
+        for upkeep: when the store's files moved since the last pass, a build
+        exited, the weights' day changed, or *force* (Refresh), it asks for a
+        background pass (:meth:`_kick`) and answers from the file as it is.
+
+        *ask* False (the page's progress poll) reads the state and asks for no
+        pass, so a store written all the time is not caught up again for every
+        poll. After a pass that placed and removed nothing, a store that moved
+        with no new revision asks for no pass for :data:`IDLE_PASS_SECS`.
+
+        Its work does not grow with the store: two stats, the layout's meta (one
+        row), and the store's revision counter (one row). On a SQLite without the
+        JSON functions it raises :class:`LayoutUnsupported` (logged once) instead
+        of starting a build that could never be served.
+
+        *asked*, given with *force*, gets the number of the pass that covers this
+        request (:attr:`_pass_finished` reaches it once that pass ended)."""
+        _require_sqlite()
+        with self._lock:
+            self._tier = tier
+            build = self._build
+            running = build is not None and build.proc.poll() is None
+            exited = build is not None and not running
+            if self.sidecar.meta() is None:
+                if exited:
+                    # Nothing is served yet, so no request answers from a file while
+                    # this runs: the build is reconciled with the store and adopted
+                    # here. A reconcile that fails raises, and the build stays for
+                    # the next request.
+                    self._finish_build(tier, datetime.now(tz=timezone.utc))
+                elif build is None and (force or not self._retry_wait()):
+                    self._start_build()
+                if self.sidecar.meta() is None:
+                    return self._unbuilt_status()
+            # A rebuild the file's own meta asks for (drift, an old version
+            # mark) starts here; one for another vector width needs a scan of the
+            # store, so the pass checks that.
+            if build is None and not self._retry_wait() and self._needs_rebuild((), width=False):
+                self._start_build()
+            if not ask:
+                return STATUS_READY
+            now = datetime.now(tz=timezone.utc)
+            moved = self._revisions_moved()
+            stamp_moved = _files_stamp(self.db_path) != self._stamp
+            quiet = self._last_idle and time.monotonic() - self._last_end < IDLE_PASS_SECS
+            due = (
+                force
+                or exited
+                or moved
+                or self._stamp is None
+                or (stamp_moved and not quiet)
+                or self._weights_key != self._weight_key(tier, now)
+            )
+            # A pass that failed is asked again after BUILD_RETRY_SECS, or at
+            # once on a forced request (Refresh, Retry).
+            if due and (
+                force
+                or not self._catchup_failed_at
+                or time.monotonic() - self._catchup_failed_at >= BUILD_RETRY_SECS
+            ):
+                self._kick(force)
+                if asked is not None:
+                    # The next pass to start covers this ask: one that runs now
+                    # read its plan before it.
+                    asked.append(self._pass_started + 1)
+            return STATUS_READY
+
+    def catch_up_state(self) -> dict:
+        """The background pass as the overview reports it: ``{"done", "total"}``
+        while one runs (``total`` None until the rows to place are counted),
+        ``{"failed": True}`` when the last one failed, else empty. A pass that
+        waits out :data:`PASS_GAP_SECS` is reported as running, with no count."""
+        with self._lock:
+            if self._catchup is not None:
+                done, total = self._catchup
+                return {"done": done, "total": total}
+            return {"failed": True} if self._catchup_failed_at else {}
+
+    def passes_finished(self) -> int:
+        """The number of the last finished pass of this store (0: none yet)."""
+        return self._pass_finished
+
+    def wait_for_due_pass(self, timeout: float) -> None:
+        """Wait, at most *timeout* seconds, for the pass running or asked for now
+        to end. A box count read after it names the layout that pass leaves, so the
+        box's hand-off (which needs that exact layout) is not refused as stale."""
+        end = time.monotonic() + timeout
+        with self._lock:
+            due = self._pass_started + (1 if self._want else 0)
+            while self._pass_finished < due and self._worker is not None:
+                left = end - time.monotonic()
+                if left <= 0:
+                    return
+                self._wake.wait(left)
 
     def refresh(self, tier: Any, now: datetime | None = None, force: bool = False) -> str:
-        """Bring the layout up to date; return :data:`STATUS_READY` or
-        :data:`STATUS_BUILDING`. Blocking: call it from a worker thread.
+        """Run one upkeep pass now and return its status: the background pass's
+        own work, inline. Blocking (it can take seconds on a large store): for
+        the background thread, tests and the command line, never a request."""
+        with self._upkeep:
+            return self._pass(tier, now, force)
 
-        *force* reconciles whatever the store's stamps say, at most once every
-        :data:`FORCED_RECONCILE_SECS`; a request inside that window gets the
-        usual check."""
+    def _unbuilt_status(self) -> str:
+        """The status with no layout file: :data:`STATUS_FAILED` when the last
+        build failed and none runs (the tab says so, instead of waiting for a
+        build that is not there), else :data:`STATUS_BUILDING`."""
+        return STATUS_FAILED if self._build is None and self._failed_at else STATUS_BUILDING
+
+    def _retry_wait(self) -> bool:
+        return bool(self._failed_at) and time.monotonic() - self._failed_at < BUILD_RETRY_SECS
+
+    def _kick(self, force: bool) -> None:
+        """Ask for a background pass; start its thread when none runs. Called
+        with ``_lock`` held. A pass asked for while one runs is run once after
+        it, so a change that landed during a pass is not lost."""
+        self._want = True
+        self._want_force = self._want_force or force
+        if self._worker is not None:
+            # A worker waiting out the gap takes a forced ask at once.
+            self._wake.notify_all()
+            return
+        if self._closed or shutdown_event.is_set():
+            return
+        # Reported from this answer on, so a Refresh's first poll already sees it.
+        self._catchup = (0, None)
+        worker = threading.Thread(
+            target=self._upkeep_loop, name=f"memory-graph-upkeep-{self.name}", daemon=True
+        )
+        self._worker = worker
+        worker.start()
+
+    def _take_work(self, me: threading.Thread) -> tuple[bool, Any] | None:
+        """The next pass's ``(force, tier)``, or None when there is none, in which
+        case this worker stops being the store's: both in ONE hold of ``_lock``,
+        so an ask that comes as the worker ends finds no worker and starts one.
+        A pass nobody forced waits out :data:`PASS_GAP_SECS` from the last one."""
         with self._lock:
-            # Read inside the lock, so requests apply their clocks in the order
-            # they read them: a request that read the old day cannot run after
-            # one that read the new day and put the old weights back.
+            while True:
+                if not self._want or self._closed or shutdown_event.is_set():
+                    if self._worker is me:
+                        self._worker = None
+                        self._catchup = None
+                    return None
+                wait = PASS_GAP_SECS - (time.monotonic() - self._last_end)
+                if self._want_force or wait <= 0:
+                    break
+                # The asked pass is due: it is reported, so a page polls for its end.
+                self._catchup = (0, None)
+                self._wake.wait(wait)
+            self._want = False
+            force, self._want_force = self._want_force, False
+            self._catchup = (0, None)
+            self._pass_started += 1
+            return force, self._tier
+
+    def _upkeep_loop(self) -> None:
+        me = threading.current_thread()
+        while (work := self._take_work(me)) is not None:
+            force, tier = work
+            failed = False
+            try:
+                with self._upkeep:
+                    self._pass(tier, None, force)
+            except _Stopped:
+                failed = True
+            except LayoutReplaced:
+                # Another graph or build replaced the file under this pass: its
+                # batch wrote nothing; the next pass plans against the new file.
+                failed = True
+                logger.info(
+                    "memory graph upkeep of store %s: layout replaced, batch dropped", self.name
+                )
+                with self._lock:
+                    self._stamp = None
+            except LayoutUnsupported:
+                failed = True
+            except Exception:  # noqa: BLE001 -- reported on the overview, retried later
+                failed = True
+                logger.warning("memory graph upkeep of store %s failed", self.name, exc_info=True)
+                with self._lock:
+                    self._catchup_failed_at = time.monotonic()
+                    # No stamp: the next pass reconciles again, whatever its
+                    # stamps and forced window say, so a failure is never
+                    # marked recovered without the work being redone.
+                    self._stamp = None
+            else:
+                with self._lock:
+                    self._catchup_failed_at = 0.0
+            finally:
+                with self._lock:
+                    self._last_end = time.monotonic()
+                    self._last_idle = not failed and self._last_changed == 0
+                    self._pass_finished = self._pass_started
+                    self._wake.notify_all()
+
+    def _check_stop(self) -> None:
+        """Raise :class:`_Stopped` once :meth:`stop` or the gateway's stop was
+        asked for: a pass checks between its batches."""
+        if self._worker is threading.current_thread() and (self._closed or shutdown_event.is_set()):
+            raise _Stopped
+
+    def _counted(self, done: int, total: int | None) -> None:
+        # One attribute write, with no lock: a request that adopts the first
+        # build reconciles it with ``_lock`` already held, and this runs inside it.
+        if self._worker is threading.current_thread():
+            self._catchup = (done, total)
+
+    def _pass(self, tier: Any, now: datetime | None, force: bool) -> str:
+        """One upkeep pass, with ``_upkeep`` held: adopt a finished build, start
+        a full build when one is due, then bring the file up to date with the
+        store (place, remove, weights). ``_lock`` is held only for moments."""
+        _require_sqlite()
+        self._last_changed = 0
+        with self._lock:
+            # The clock is read with the store lock held, so a pass that read an
+            # older day cannot write its weights after one that read a newer day.
             now = now or datetime.now(tz=timezone.utc)
             # While a build runs, a usable older file keeps serving and
             # reconciling; the finished build is reconciled before it is adopted.
-            building = self._build is not None and not self._finish_build(tier, now)
-            stamp = _files_stamp(self.db_path)
-            if not building and self._needs_rebuild(stamp):
-                if not (self._failed_at and time.monotonic() - self._failed_at < BUILD_RETRY_SECS):
+            building = self._build is not None and not self._finish_build(tier, now, unlocked=True)
+        stamp = _files_stamp(self.db_path)
+        # The width check scans the store (two grouped counts): here, never in a request.
+        if not building and not self._retry_wait() and self._needs_rebuild(stamp):
+            with self._lock:
+                if self._build is None:
                     self._start_build()
-            if self.sidecar.meta() is None:
-                return STATUS_BUILDING
-            # The usual check: the store's file stamp, then its revision counter
-            # (the stamp can hold still across a commit in the same mtime tick
-            # with a WAL of the same size). A write that moves neither, made
-            # around this build's memory writers, is seen only by a forced
-            # reconcile: Refresh and the tab's periodic full re-read ask for one.
-            clock = _embedding_clock()
-            forced = force and (
-                self._forced_at is None or clock - self._forced_at >= FORCED_RECONCILE_SECS
-            )
-            if forced:
-                self._forced_at = clock
-            if forced or stamp != self._stamp or self._revisions_moved():
-                self._reconcile(tier, now, self.sidecar)
-                self._stamp = stamp
-            elif self._weights_key != self._weight_key(tier, now):
-                self._refresh_weights(tier, now, self.sidecar)
-            return STATUS_READY
+        if self.sidecar.meta() is None:
+            return self._unbuilt_status()
+        # The usual check: the store's file stamp, then its revision counter
+        # (the stamp can hold still across a commit in the same mtime tick
+        # with a WAL of the same size). A write that moves neither, made
+        # around this build's memory writers, is seen only by a forced
+        # reconcile: the graph tab's Refresh asks for one.
+        clock = _embedding_clock()
+        forced = force and (
+            self._forced_at is None or clock - self._forced_at >= FORCED_RECONCILE_SECS
+        )
+        if forced:
+            self._forced_at = clock
+        if forced or stamp != self._stamp or self._revisions_moved():
+            self._reconcile(tier, now)
+            self._stamp = stamp
+        elif self._weights_key != self._weight_key(tier, now):
+            self._refresh_weights(tier, now)
+        return STATUS_READY
 
     def due_to_ask(self) -> bool:
         """Whether :meth:`start_if_due` would look at this store at all: not yet
@@ -350,10 +631,23 @@ class StoreGraph:
         read once a read has reconciled this store in this process: that read's
         answer may still be in flight, outside this lock, and must not be handed
         a file nobody reconciled. :meth:`_finish_build` decides that from the one
-        exit status it reads. The next read reconciles it with its tier and
-        adopts it. A failed exit is finished here at once."""
-        with self._lock:
-            return self._build is not None and self._finish_build(tier, now)
+        exit status it reads. The next read adopts and reconciles it, with its
+        tier. A failed exit is finished here at once.
+
+        While a catch-up pass runs (it holds ``_upkeep``), nothing is finished
+        here: that pass, or the next one, adopts the build. An adopted build is
+        reconciled by a background pass asked for here when *tier* is given."""
+        if not self._upkeep.acquire(blocking=False):
+            return False
+        try:
+            with self._lock:
+                finished = self._build is not None and self._finish_build(tier, now, unlocked=True)
+                if finished and tier is not None and self.sidecar.meta() is not None:
+                    self._tier = tier
+                    self._kick(False)
+                return finished
+        finally:
+            self._upkeep.release()
 
     def left_for_read(self, opened: bool) -> bool:
         """Whether a pass holding this store only by path (*opened* False) would
@@ -428,6 +722,12 @@ class StoreGraph:
         tied = memory_graph_files.child_tied_to_gateway()
         if tied and shutdown_event.is_set():
             return False
+        # The same guard as a request's: a build this SQLite could never serve
+        # is not started (logged once).
+        try:
+            _require_sqlite()
+        except LayoutUnsupported:
+            return False
         attempt = f"{os.getpid()}.{secrets.token_hex(8)}" if tied else os.getpid()
         out = self.sidecar.path.with_name(building_name(attempt))
         # A build an earlier attempt started and never adopted (a restart or a
@@ -437,14 +737,18 @@ class StoreGraph:
         self._build = _Build(gl.spawn_rebuild(self.db_path, out), out)
         return True
 
-    def _finish_build(self, tier: Any, now: datetime) -> bool:
-        """True once no build is running (adopting a finished one first)."""
+    def _finish_build(self, tier: Any, now: datetime, unlocked: bool = False) -> bool:
+        """True once no build is running (adopting a finished one first).
+
+        *unlocked*, from a caller that holds ``_upkeep``: ``_lock`` is let go
+        while the build is reconciled, so requests answer from the served file
+        meanwhile, and taken again to adopt it, only if it is still this build."""
         assert self._build is not None
         build = self._build
         # The one read of the child's state in this lock hold: every decision
         # below uses this value.
         rc = build.proc.poll()
-        if rc is None:
+        if rc is None or build.finishing:
             return False
         if tier is None and self._stamp is not None and rc == 0 and build.out.exists():
             # Held for the next read, which reconciles and adopts it with its tier.
@@ -471,7 +775,19 @@ class StoreGraph:
                 # so a failure is retried on this file. Stamp first, so a write
                 # during the reconcile is reconciled by the next read.
                 stamp = _files_stamp(self.db_path)
-                self._reconcile(tier, now, built_file)
+                if not unlocked:
+                    self._reconcile(tier, now, built_file)
+                else:
+                    build.finishing = True
+                    self._lock.release()
+                    try:
+                        self._reconcile(tier, now, built_file)
+                    finally:
+                        self._lock.acquire()
+                        build.finishing = False
+                    if self._build is not build:
+                        # Stopped meanwhile (:meth:`stop`): nothing is adopted.
+                        return True
             self.sidecar.adopt(build.out)
             self._build = None
             if timed:
@@ -505,9 +821,28 @@ class StoreGraph:
         if build is not None:
             build.proc.wait(timeout=timeout)
 
+    def wait_for_upkeep(self, timeout: float) -> None:
+        """Block until no background pass runs or is asked for (tests and the CLI)."""
+        deadline = time.monotonic() + timeout
+        while (worker := self._worker) is not None and time.monotonic() < deadline:
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+
     def stop(self) -> None:
         """End a running build and remove its half-written file, with its journal
-        off Windows (:func:`_remove_output`)."""
+        off Windows (:func:`_remove_output`). Also ends the background upkeep
+        for good: its pass stops at its next batch and is joined, and no pass
+        starts after this (:meth:`refresh`, inline, still runs)."""
+        with self._lock:
+            self._closed = True
+            self._want = False
+            worker = self._worker
+            # A worker waiting out the gap between passes ends now.
+            self._wake.notify_all()
+        if worker is not None and worker is not threading.current_thread():
+            # A pass checks for the stop between batches of PLACE_BATCH rows.
+            worker.join(timeout=STOP_JOIN_SECS)
+            if worker.is_alive():
+                logger.warning("memory graph upkeep of store %s did not stop", self.name)
         with self._lock:
             build, self._build = self._build, None
         if build is None:
@@ -552,50 +887,98 @@ class StoreGraph:
 
     # --- incremental upkeep ------------------------------------------------
 
-    def _reconcile(self, tier: Any, now: datetime, layout: LayoutSidecar) -> None:
+    def _reconcile(self, tier: Any, now: datetime, layout: LayoutSidecar | None = None) -> None:
         """Place rows *layout* lacks or that gained a vector; drop forgotten rows.
-        *layout* is the served file, or a finished build before its adoption."""
-        if layout.meta() is None:
+        *layout* is the served file (the default), or a finished build before its
+        adoption. Every write carries the build this plan was made against
+        (``memory_graph_sidecar.same_build``)."""
+        layout = layout or self.sidecar
+        meta = layout.meta()
+        if meta is None:
             return
+        planned = meta["built_at"]
+        # The counter first: a commit after it moves the counter past what is
+        # recorded here, so the next look reconciles again.
         db = _connect_ro(self.db_path)
         try:
-            # One read transaction, so the counter and the rows are one snapshot:
-            # a commit after it moves the counter past what is recorded here.
-            db.execute("BEGIN")
             seq = _revision_seq(db, self._seq)
-            live = {str(rid): (kind, fp) for rid, kind, fp in db.execute(_LIVE_SQL)}
         finally:
             db.close()
-        unembedded = sum(1 for _kind, fp in live.values() if not fp)
+        # Read before the plan, like the counter: a forget after them is not in
+        # this pass's removals, so replies keep leaving it out until the next one.
+        marks = forgotten.store_marks(self.db_path)
+        # The comparison runs inside SQLite (the store attached to the layout
+        # file), ONCE per pass: only counts, the ids to remove and the ids of the
+        # rows to place come back.
+        unembedded, gone, todo = layout.catch_up_plan(self.db_path)
         if self._unembedded is not None and unembedded < self._unembedded:
             self._embedded_at = _embedding_clock()
         self._unembedded = unembedded
-        filed = layout.fingerprints()
-        gone = [rid for rid in filed if rid not in live]
-        # New rows, and rows whose vector appeared or changed. A row whose vector
-        # went away keeps its place: where it sat is still its best place.
-        todo = [
-            (rid, kind)
-            for rid, (kind, fp) in live.items()
-            if rid not in filed or (fp and fp != filed[rid])
-        ]
+        total = len(todo)
+        self._counted(0, total)
         if gone:
-            layout.remove(gone)
-        if todo:
-            layout.place(self._items(todo))
+            layout.remove(gone, built_at=planned)
+        # An edited row's old words name nothing any more (its sources go first,
+        # before placing it again keeps it in its topic).
+        layout.drop_edited_name_sources(self.db_path, built_at=planned)
+        # New rows, and rows whose vector appeared or changed, PLACE_BATCH at a
+        # time: each batch's vectors and tags are read from the store and placed
+        # outside the layout file's lock, which only the batch's writes take, so
+        # a reader waits for one batch's writes at most. A row written during the
+        # pass waits for the next pass, which that write asks for.
+        # A file built before slot counts were kept gets them once, so the
+        # placements below take free slots on it too.
+        layout.ensure_slots(built_at=planned)
+        # A file built without the index a box select by disc reads gets it once.
+        layout.ensure_disc_index(built_at=planned)
+        for at in range(0, total, PLACE_BATCH):
+            self._check_stop()
+            layout.place(
+                layout.items_for(self.db_path, todo[at : at + PLACE_BATCH]), built_at=planned
+            )
+            self._counted(min(at + PLACE_BATCH, total), total)
+        self._last_changed = len(gone) + total
+        self._correct_misplaced(planned, layout)
         # shortcut: a write that bypasses this build's memory writers (no revision
-        # row) is not seen here; the tab reads its memories again at least every
-        # 10 minutes (MemoryGraphTab's REREAD_AFTER_MS), or at once on Refresh.
+        # row) is not seen here; the tab shows it at the next Refresh, which
+        # forces a reconcile.
         # "No re-read while nothing a person can see changed" holds for a store
         # whose revision counter can be read. A store without one (its
         # memory_revisions table could not be made) has every reconcile counted
         # as a change, so the tab reads it again after each reconcile. A
         # reconcile runs when the store's files changed, on a forced one
-        # (Refresh, the tab's periodic full re-read) or before a finished build
+        # (Refresh) or before a finished build
         # is adopted, never on a timer.
-        layout.note_content(None if seq is None else str(seq))
+        layout.note_content(None if seq is None else str(seq), built_at=planned, forget_marks=marks)
         self._seq = seq
-        self._refresh_weights(tier, now, layout)
+        self._refresh_weights(tier, now, planned, layout)
+
+    def _correct_misplaced(self, planned: object, layout: LayoutSidecar) -> None:
+        """Once per build, after the placements: every dot off its topic's slots
+        or on a slot another dot holds moves to a free slot of its own topic
+        (:meth:`LayoutSidecar.misplaced_plan`); every other dot stays. Reported
+        through the same counts as placing, PLACE_BATCH dots per write."""
+        if not layout.correction_due():
+            return
+        # The build this pass planned on, never a mark read again here.
+        mark = planned
+        moves, grown = layout.misplaced_plan(built_at=planned)
+        total = len(moves)
+        self._counted(0, total)
+        at = 0
+        while True:
+            self._check_stop()
+            part = moves[at : at + PLACE_BATCH]
+            last = at + PLACE_BATCH >= total
+            # The grown discs go with the first write, the build's mark with the last.
+            layout.apply_moves(
+                part, grown if at == 0 else {}, mark if last else None, built_at=mark
+            )
+            at += PLACE_BATCH
+            self._counted(min(at, total), total)
+            if last:
+                break
+        self._last_changed += total
 
     def _revisions_moved(self) -> bool:
         """True when the store's revision counter differs from the last
@@ -608,33 +991,6 @@ class StoreGraph:
         finally:
             db.close()
 
-    def _items(self, rows: list[tuple[str, str]]) -> list[PlaceItem]:
-        """The vector and tags of each ``(id, kind)``, read from the store."""
-        epi = [rid for rid, kind in rows if kind == "episode"]
-        sem = [rid for rid, kind in rows if kind != "episode"]
-        found: dict[str, tuple[bytes | None, object]] = {}
-        db = _connect_ro(self.db_path)
-        try:
-            for ids, sql in (
-                (
-                    epi,
-                    "SELECT id, embedding, tags FROM episodic_memories WHERE is_deleted = 0 AND id IN",
-                ),
-                (
-                    sem,
-                    "SELECT key, embedding, NULL FROM semantic_memory WHERE is_deleted = 0 AND key IN",
-                ),
-            ):
-                for s in range(0, len(ids), 500):
-                    part = ids[s : s + 500]
-                    for rid, blob, tags in db.execute(f"{sql} ({','.join('?' * len(part))})", part):
-                        found[str(rid)] = (blob, tags)
-        finally:
-            db.close()
-        return [
-            PlaceItem(rid, kind, found[rid][0], found[rid][1]) for rid, kind in rows if rid in found
-        ]
-
     @staticmethod
     def _weight_key(tier: Any, now: datetime) -> tuple:
         return (
@@ -643,7 +999,10 @@ class StoreGraph:
             tuple(sorted(getattr(tier, "_decay_by_tag", {}).items())),
         )
 
-    def _refresh_weights(self, tier: Any, now: datetime, layout: LayoutSidecar) -> None:
+    def _refresh_weights(
+        self, tier: Any, now: datetime, built_at: object = None, layout: LayoutSidecar | None = None
+    ) -> None:
+        layout = layout or self.sidecar
         from kiro_crew import memory_decay
         from kiro_crew.vector_memory_runtime.episodic_search import recall_weight
 
@@ -653,19 +1012,24 @@ class StoreGraph:
         # moves together at the UTC day change, so a reconcile inside one day
         # (a recall's access stamp moves the store's files) changes no weight.
         day = _weight_day(now)
-        weights: dict[str, float] = {}
+        if not fades:
+            # Every experience weighs 1.0: one statement, whatever the store's size.
+            layout.set_uniform_weight("episode", 1.0, built_at=built_at)
+            self._weights_key = self._weight_key(tier, now)
+            return
         db = _connect_ro(self.db_path)
-        db.row_factory = sqlite3.Row
         try:
-            cur = db.execute(
-                "SELECT id, importance, tags, created_at FROM episodic_memories WHERE is_deleted = 0"
-            )
-            while rows := cur.fetchmany(_CHUNK):
-                for row in rows:
-                    weights[str(row["id"])] = recall_weight(tier, row, day) if fades else 1.0
+            # The rows recall weighs, as one aggregated value (one step, see
+            # memory_graph_sidecar._one); the weights are recall's own formula.
+            raw = db.execute(
+                "SELECT json_group_array(json_object('id', CAST(id AS TEXT), 'importance', "
+                "importance, 'tags', tags, 'created_at', created_at)) "
+                "FROM episodic_memories WHERE is_deleted = 0"
+            ).fetchone()[0]
         finally:
             db.close()
-        layout.set_weights(weights)
+        weights = {str(row["id"]): recall_weight(tier, row, day) for row in json.loads(raw)}
+        layout.set_weights(weights, built_at=built_at)
         self._weights_key = self._weight_key(tier, now)
 
 
@@ -676,9 +1040,11 @@ def node_labels(
     a lesson's rule, a fact's ``key = value``. Unredacted and uncut: the route
     redacts the whole text first and then cuts it to :data:`~kiro_crew.memory_graph_files.LABEL_CHARS`, so a
     secret that straddles the cut is never left half-redacted. *on_read* hears
-    how many nodes were looked up after each batch."""
-    import json
+    how many nodes were looked up after each batch.
 
+    Live rows only: the layout can still hold a node whose memory was forgotten
+    since (the catch-up removes it in the background), and that node gets no
+    text."""
     from kiro_crew.vector_memory_runtime.lessons import _lesson_display_text
 
     epi = [n["id"] for n in nodes if n["kind"] == "episode"]
@@ -686,16 +1052,23 @@ def node_labels(
     out: dict[str, str] = {}
     db = _connect_ro(Path(db_path))
     try:
+        # One aggregated value per 500 ids (see memory_graph_sidecar._one).
         for s in range(0, len(epi), 500):
             part = epi[s : s + 500]
-            q = f"SELECT id, text FROM episodic_memories WHERE id IN ({','.join('?' * len(part))})"
-            for rid, text in db.execute(q, part):
+            q = (
+                "SELECT json_group_array(json_array(CAST(id AS TEXT), text)) FROM episodic_memories "
+                f"WHERE is_deleted = 0 AND id IN ({','.join('?' * len(part))})"
+            )
+            for rid, text in json.loads(db.execute(q, part).fetchone()[0]):
                 out[str(rid)] = str(text or "")
             on_read(s + len(part))
         for s in range(0, len(sem), 500):
             part = sem[s : s + 500]
-            q = f"SELECT key, value_json FROM semantic_memory WHERE key IN ({','.join('?' * len(part))})"
-            for key, raw in db.execute(q, part):
+            q = (
+                "SELECT json_group_array(json_array(CAST(key AS TEXT), value_json)) "
+                f"FROM semantic_memory WHERE is_deleted = 0 AND key IN ({','.join('?' * len(part))})"
+            )
+            for key, raw in json.loads(db.execute(q, part).fetchone()[0]):
                 try:
                     value = json.loads(raw) if isinstance(raw, str) else raw
                 except ValueError:
@@ -860,8 +1233,20 @@ def forget_graphs() -> None:
     store's removal), and the count of background builds started (tests)."""
     global _background_starts
     with _GRAPHS_LOCK:
-        graphs = list(_GRAPHS.values())
-        _GRAPHS.clear()
-        _background_starts = 0
-    for graph in graphs:
+        graphs = list(_GRAPHS.items())
+    # Stopped BEFORE they leave the registry: until then a lookup of the same
+    # store finds this (stopped) graph, so no second graph and no second pass
+    # can work on one layout file beside a pass that is still ending.
+    for _key, graph in graphs:
         graph.stop()
+    with _GRAPHS_LOCK:
+        for key, graph in graphs:
+            worker = graph._worker
+            if worker is not None and worker.is_alive():
+                # Its pass did not end within the stop's wait: the entry stays,
+                # so no second graph is made for that file beside it.
+                logger.warning("memory graph of store %s kept: its pass has not ended", graph.name)
+                continue
+            if _GRAPHS.get(key) is graph:
+                del _GRAPHS[key]
+        _background_starts = 0

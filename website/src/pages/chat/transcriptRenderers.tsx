@@ -45,7 +45,7 @@ import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAge
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { isKasSignedOut, resolveGatewayNotice } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice } from './gatewayNotice'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
 import CrewPausedNoticeCard from './CrewPausedNoticeCard'
@@ -58,7 +58,7 @@ import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import SubagentCompletionCard from './SubagentCompletionCard'
 import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
-import { REASONING_ROLES, hasReasoningContent } from './groupDisplayItems'
+import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
@@ -449,6 +449,18 @@ function lastErrorIndex(messages: readonly ChatMessage[]): number {
   return -1
 }
 
+/** True when no row after `index` starts a new run turn (`opensRunTurn`: a
+ *  typed prompt, a nudge, a sub-agent completion, or an inject that dispatched
+ *  a turn of its own such as a cron delivery), so the row belongs to the
+ *  transcript's last turn. A turn's reasoning bursts render as one block
+ *  (TurnBlock's merge), so while that turn runs its block can still grow. */
+function inLastTurn(messages: readonly ChatMessage[], index: number): boolean {
+  for (let i = index + 1; i < messages.length; i++) {
+    if (opensRunTurn(messages[i])) return false
+  }
+  return true
+}
+
 export function createTranscriptRenderers(
   o: TranscriptRendererOptions,
 ): readonly MessageRenderer[] {
@@ -681,7 +693,7 @@ export function createTranscriptRenderers(
       // reasoning predicate (see groupDisplayItems.ts) so this surface can
       // never drift from ChatPage's renderer or the gate→fold pipeline.
       roles: [...REASONING_ROLES],
-      render: (m, ctx) => (hasReasoningContent(m) ? ctx.row(<ThinkingBlock content={m.content} disclosureKey={ctx.key} />) : null),
+      render: (m, ctx) => (hasReasoningContent(m) ? ctx.row(<ThinkingBlock content={m.content} disclosureKey={ctx.key} live={ctx.running && inLastTurn(ctx.messages, ctx.index)} />) : null),
     },
     {
       // Same card and the same record check as the default (lib/fileRecord.ts);
@@ -898,6 +910,11 @@ export function createTranscriptRenderers(
         // keeps today's card exactly: Resume, same words.
         const sessionStartRepeat =
           newest && isSessionStartFailed(m) && sessionStartFailureStreak(ctx.messages) >= SESSION_START_REPEAT_REFUSAL_AT
+        // The install this gateway runs from was removed and a restart from it
+        // can run: the remedy is the card's restart press. Only on the newest
+        // row, like the repeat above: an older one is settled history.
+        const installRemovedRestart =
+          newest && installRemoved && installRemovedCanRestart(m) && installRemovedIsNewest(ctx.messages)
         // A context overflow never offers Resume (it re-sends the history that
         // overflowed). The fresh-session press is offered only while this row
         // is the transcript's newest state: an older row, or one a later turn
@@ -930,7 +947,8 @@ export function createTranscriptRenderers(
             meta={m.meta}
             onContinue={onContinue}
             sessionStartRepeat={sessionStartRepeat}
-            onRestartGateway={sessionStartRepeat ? o.onRestartGateway : undefined}
+            onRestartGateway={sessionStartRepeat || installRemovedRestart ? o.onRestartGateway : undefined}
+            installRemovedRestart={installRemovedRestart}
             continuing={o.continuing}
             onPickModel={pickModelFix ? o.onPickModel : undefined}
             onOpenDefaultModel={pickModelFix ? o.onOpenDefaultModel : undefined}
@@ -1010,6 +1028,7 @@ export function createTranscriptRenderers(
                 })}
                 // Delivery mechanics stay in Sessions, including old scrollback.
                 hideSteerBadge={!!crewmate || o.hideSteerBadge}
+                steerSlot={o.slot}
                 // The accent fill pairs with the crewmate's gray bubble above
                 // (#17839); a host that hides the steer badge without a
                 // crewmate keeps the neutral surface.

@@ -30,7 +30,7 @@ from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.members import DM_SLOT_MODE
-from kiro_crew.metrics.feature_usage import record_context_composition
+from kiro_crew.metrics.feature_usage import record_approval_mode_turn, record_context_composition
 from kiro_crew.milestones import record_user_turn
 
 if TYPE_CHECKING:
@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.decisions_hooks import (
         _jev_route_armed,
         _route_model_for_turn,
+        _turn_approval_mode,
     )
     from kiro_crew.dashboard.chat_turn.model_fallback import _probe_fallback_restore_for_slot
     from kiro_crew.dashboard.chat_turn.prompt_assembly import (
@@ -188,6 +189,20 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
                 turn._request_prefix_context = _request_prefix_context
         except Exception:
             logger.debug("self-change undo block skipped", exc_info=True)
+        # Memories the user sent into this bot's memory with a ``memory.send``
+        # card: told once, as counts only, so the bot knows they are there.
+        try:
+            from kiro_crew.context_blocks import render_memory_received
+            from kiro_crew.dashboard import memory_send_notice
+
+            # Counted again now: copies an undo, a delete or an edit took away
+            # since the send are not named.
+            _received, _dropped = await memory_send_notice.take_live(turn.state, slot.key)
+            if _received or _dropped:
+                _request_prefix_context += render_memory_received(_received, _dropped)
+                turn._request_prefix_context = _request_prefix_context
+        except Exception:
+            logger.debug("memory received block skipped", exc_info=True)
 
     # Ensure the mirror-source message is always bound before both the Slack
     # and channel-neutral user-message mirror legs run. The assignment in _turn_build_prompt's
@@ -450,11 +465,19 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # state resets only when the cycle lands or terminates), and a
     # post-token CONTINUE replay is a runner-authored continuation of an
     # interrupted turn — restoring there would swap the model mid-answer.
+    # The first prompt after a model-access swap is that swap's own replay
+    # (the user's message, or an owed completion requeued as a completion),
+    # and its walk index is 0 because that swap is no chain walk: restoring
+    # there would re-send it to the model that just refused the account.
+    _model_access_unserved = _sends_prompt and slot._model_access_swap_unserved
+    if _sends_prompt:
+        slot._model_access_swap_unserved = False
     if (
         _sends_prompt
         and slot._active_fallback_model
         and slot._fallback_candidate_idx == 0
         and message not in _SYNTHETIC_RECOVERY_MSGS
+        and not _model_access_unserved
     ):
         await _probe_fallback_restore_for_slot(slot, client)
 
@@ -983,6 +1006,9 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # Memory and lesson use, for the same reason: only an admitted turn's
     # composition reached the model. An in-memory add; never raises.
     record_context_composition(slot_ctx_blocks, slot_ctx_receipts)
+    # The approval mode this turn runs under, counted here for the same reason: a
+    # refused dispatch ran under none. Memory reads and an in-memory add; never raises.
+    record_approval_mode_turn(_turn_approval_mode(turn))
     # Which lessons this composition carried, for the same reason the composition
     # is written here: only an ADMITTED turn put them in front of the model. The
     # write goes to a worker thread, so this adds no suspension point either.

@@ -577,6 +577,23 @@ def _normalize_git_target(url: str) -> str:
     return f"{scheme.lower()}://{username}{hostport}{suffix}"
 
 
+def _has_git_suffix(url: str) -> bool:
+    """Whether *url* names its repository with a trailing ``.git``."""
+
+    return _strip_git_target_userinfo(url).rstrip("/").endswith(".git")
+
+
+def _grant_repository(url: str) -> str:
+    """The form an execution grant records: normalized, but keeping a ``.git`` suffix.
+
+    A server may serve different repositories at ``/repo`` and ``/repo.git``, so the
+    spelling the operator reviewed is part of what they consent to.
+    """
+
+    normalized = _normalize_git_target(url)
+    return normalized + ".git" if normalized and _has_git_suffix(url) else normalized
+
+
 def _same_git_target(a: str, b: str) -> bool:
     """Whether two clone URLs name the same repository."""
 

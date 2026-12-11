@@ -263,6 +263,9 @@ describe('McpBrowserModal', () => {
     await waitFor(() => expect(screen.getAllByText('Installed (disabled)').length).toBeGreaterThan(0))
     // Pane explains the disabled consent default and where to enable.
     expect(screen.getByTestId('installed-disabled-note')).toBeInTheDocument()
+    // Small warning text uses the text token, which darkens in light themes.
+    expect(screen.getByTestId('installed-disabled-note')).toHaveClass('text-warn-text')
+    expect(screen.getAllByText('Installed (disabled)')[0]).toHaveClass('text-warn-text')
 
     expect(mockApi.mcpDiscoverInstall).toHaveBeenCalledWith('official', 'io.github.acme/widgets')
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['mcp-servers'] })
@@ -325,6 +328,7 @@ describe('McpBrowserModal', () => {
     // Required-env callout.
     const envBox = screen.getByTestId('required-env')
     expect(envBox).toHaveTextContent('API_KEY')
+    expect(envBox.firstElementChild).toHaveClass('text-warn-text')
     expect(envBox).toHaveTextContent('Set these in the server config before enabling it.')
   })
 
@@ -446,5 +450,6 @@ describe('McpBrowserModal', () => {
     renderModal()
     await search('widgets')
     await waitFor(() => expect(screen.getAllByText('deprecated').length).toBeGreaterThan(0))
+    expect(screen.getAllByText('deprecated')[0]).toHaveClass('text-warn-text')
   })
 })

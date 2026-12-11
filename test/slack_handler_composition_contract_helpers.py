@@ -378,6 +378,9 @@ class _Config:
     def channel_config(self, channel: str) -> Any:
         return SimpleNamespace(activation="mention", agent="")
 
+    def slack_show_thinking(self, channel: str) -> bool:
+        return self.slack.show_thinking
+
 
 class _StepClock:
     """Each read advances 0.75s, so elapsed footers and the edit throttle are

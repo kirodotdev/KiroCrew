@@ -291,6 +291,10 @@ const FORWARDING_PROVEN = [
   // ContextMenuItem, which spreads its props onto the Radix item the same way
   // (src/components/ui/context-menu.tsx); the row menu draws the dropdown one.
   'Item',
+  // SessionActionsMenu's `SubTrigger` (the Title row) is DropdownMenuSubTrigger
+  // (proven below) or ContextMenuSubTrigger, which spreads its props onto the
+  // Radix sub-trigger the same way (src/components/ui/context-menu.tsx).
+  'SubTrigger',
   // Proven in src/test/NotificationFeed.senderStacks.test.tsx: the feed's
   // two-press clear forwards its ref to its <button>, and both clear-all
   // call sites register their location.
@@ -1509,9 +1513,9 @@ describe('the committed index', () => {
     expect(byId.get('setting:developer.session-environments')!.placements[0].requires).toEqual([])
   })
 
-  it('keeps Display > Explore behind the Explore preview, and not its own switch', () => {
+  it('keeps General > Explore behind the Explore preview, and not its own switch', () => {
     const want = [{ kind: 'preview_flag', flag: 'mc-preview-explore', location: 'setting:developer.explore' }]
-    expect(byId.get('setting:display.explore')!.placements[0].requires).toEqual(want)
+    expect(byId.get('setting:general.explore')!.placements[0].requires).toEqual(want)
     expect(byId.get('setting:developer.explore')!.placements[0].requires).toEqual([])
   })
 

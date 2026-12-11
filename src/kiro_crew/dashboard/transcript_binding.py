@@ -275,6 +275,9 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
                 if pending == effective_session_key(slot):
                     slot._pending_reset_history_key = pending
                     slot._pending_reset_clears_cwd = other._pending_reset_clears_cwd
+                    slot._pending_reset_project_only = getattr(
+                        other, "_pending_reset_project_only", False
+                    )
             return
     if any(other._binding is slot._binding for other in live):
         private = TranscriptBinding(
@@ -456,12 +459,17 @@ def arm_project_reset(state: Any, slot: Any, key: str, *, clears_cwd: bool = Fal
 
     A project change on one alias is the group's change, and the aliases run one
     session. A peer whose own flag stayed clear would reuse the process in the old
-    directory while its turn describes the new one. The reset is spent only on a real
-    teardown, so a second consume after the first one costs at most a cold start.
-    *clears_cwd* marks a reset armed by a project clear, so whichever alias consumes
-    it retracts the stored cwd again; any other arm sets a project and drops the mark.
+    directory while its turn describes the new one. The reset is spent on a real
+    teardown, or with none once the session already runs in the chat's project and
+    only project changes armed it (``_pending_reset_project_only``, kept here only
+    when no other reset was owed). *clears_cwd* marks a reset armed by a project
+    clear, so whichever alias consumes it retracts the stored cwd again; any other
+    arm sets a project and drops the mark.
     """
     for target in (slot, *_peers(state, slot)):
+        nothing_owed = getattr(target, "_pending_reset_history_key", None) is None
+        only_projects = getattr(target, "_pending_reset_project_only", False)
+        target._pending_reset_project_only = nothing_owed or only_projects
         target._pending_reset_history_key = key
         target._pending_reset_clears_cwd = clears_cwd
 

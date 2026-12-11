@@ -1449,7 +1449,14 @@ async def _route_message(
     # ── !queue / !steer <msg>: this message's mid-turn mode (slack/midturn.py) ──
     _steerable = not (files or from_trusted_bot or _shared_sender or activation == "review")
     _mid = await take_mid_override(
-        orch, channel, thread_ts or msg_ts, msg_ts, sender_id, clean_text, steerable=_steerable
+        orch,
+        channel,
+        thread_ts or msg_ts,
+        msg_ts,
+        sender_id,
+        clean_text,
+        steerable=_steerable,
+        sender_name=_sender_display or "",
     )
     if _mid is None:
         _cleanup_attachment_temps()
@@ -1688,8 +1695,9 @@ async def _route_message(
                 # is captured at startup and would make toggle saves inert
                 # until restart).
                 reactions_enabled=KiroCrewConfig.load().slack.reactions_enabled,
-                # Respect slack.show_thinking (surface reasoning as a 💭 reply).
-                show_thinking=KiroCrewConfig.load().slack.show_thinking,
+                # Respect show_thinking (surface reasoning as a 💭 reply): the
+                # channel's own value when set, else slack.show_thinking.
+                show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
                 # History consolidation + display-name context, same as native
                 # handle_message (parity: don't drop these on the transport path).
                 consolidator=orch.consolidator,

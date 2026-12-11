@@ -124,8 +124,8 @@ def _approved_tool_call_id(params: dict[str, Any], caller: "CallerContext | None
 _WORKER_WAIT_SECS = 1.0
 
 
-#: Poll interval when no wake pipe could be made, and while parked calls are
-#: waiting for their next ``due_at`` (their schedule is still polled).
+#: Poll interval when no wake pipe could be made (parked calls included), and
+#: the shortest wait for a parked call's next ``due_at``.
 _POLL_SECS = 0.1
 
 
@@ -527,7 +527,7 @@ def _run_stdio_dispatch_loop(
                 error={
                     "code": JSONRPC_INVALID_PARAMS,
                     "message": "Invalid params: tools/call takes an object params "
-                    "with a non-empty string name",
+                    "with a non-empty string name and object arguments",
                 },
             )
 
@@ -555,6 +555,12 @@ def _run_stdio_dispatch_loop(
         if method == "tools/call" and _tool_call_name(params) is None:
             _refuse_tool_call(
                 req_id, _req_caller_key(params), f"name_type={type(params.get('name')).__name__}"
+            )
+            return None
+        arguments = params.get("arguments")
+        if method == "tools/call" and arguments is not None and not isinstance(arguments, dict):
+            _refuse_tool_call(
+                req_id, _req_caller_key(params), f"arguments_type={type(arguments).__name__}"
             )
             return None
         return method, req_id, params
@@ -1297,6 +1303,25 @@ def _run_stdio_dispatch_loop(
                 except Exception:  # noqa: BLE001 - a missed beat costs one beat, never the server
                     logger.warning("%s: progress heartbeat failed", server_name, exc_info=True)
 
+    def _parked_wait_secs() -> float:
+        """How long the loop may wait on stdin while calls are parked (POSIX).
+
+        Until the soonest parked call's next step is due, at most
+        ``_WORKER_WAIT_SECS`` (which also bounds how late a progress beat or an
+        in-flight report runs) and at least ``_POLL_SECS``. A step or worker that
+        finishes ends the wait at once through the wake pipe.
+        """
+        now = time.monotonic()
+        soonest = now + _WORKER_WAIT_SECS
+        for entry in _deferred.values():
+            if entry.stepping is not None:
+                continue
+            try:
+                soonest = min(soonest, entry.deferred.due_at())
+            except Exception:  # noqa: BLE001 - the next pass answers it (_service_deferred)
+                return _POLL_SECS
+        return max(_POLL_SECS, soonest - now)
+
     def _refuse_parked_on_pruned_exit() -> None:
         """A pruned install is exiting: answer every parked call.
 
@@ -1406,9 +1431,9 @@ def _run_stdio_dispatch_loop(
                 # loop can also deliver the worker, step parked calls and
                 # answer pings. The wake pipe ends the wait the moment the
                 # worker or a step finishes; the timeout is then only a
-                # backstop, except while parked calls wait for their next
-                # ``due_at`` (polled every _POLL_SECS), and on Windows, which
-                # has no wake pipe and keeps the _POLL_SECS tick.
+                # backstop. While calls are parked it runs to the soonest
+                # ``due_at`` (``_parked_wait_secs``); Windows has no wake pipe
+                # and keeps the _POLL_SECS tick.
                 _service_deferred()
                 _maybe_report_inflight()
                 _maybe_send_progress()
@@ -1417,7 +1442,9 @@ def _run_stdio_dispatch_loop(
                     # read next would end the loop with it unsent.
                     req = NO_FRAME
                 else:
-                    if _deferred or _wake.read_fd is None:
+                    if _deferred and _wake.read_fd is not None:
+                        timeout = _parked_wait_secs()
+                    elif _deferred or _wake.read_fd is None:
                         timeout = _POLL_SECS
                     else:
                         timeout = _WORKER_WAIT_SECS

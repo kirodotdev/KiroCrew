@@ -7,7 +7,7 @@ import type { ChatMessage } from '../../types'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, safeKey, type SlotQueueItem } from './wire'
-import { deduplicateByMid, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
+import { deduplicateByMid, endsInRunningCall, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
 import { PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING, SLOT_DETAIL_MAX_LIMIT, countMatchedFetchLimit, pagingCursorAfterKeptHead, slotCoverageShortfall } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import {
@@ -22,7 +22,7 @@ import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
 import { walkWindowBackTo } from './windowWalk'
 import { recordSlotRead } from '../../dev/slotReadCounts'
-import { settleToolLogFromRows } from './activity'
+import { settleToolLogFromRows, settleUnreturnedToolCalls } from './activity'
 import { rowsLandedDuringFetch } from './slotSwitch'
 
 /** The two row kinds a person decides on and the client stamps locally: a tool
@@ -812,6 +812,10 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         state.slotState = 'idle'
         state.slotStopping = false
         finalizeTrailingStreaming(state.messages)
+        // This is the turn's end for this tab (no `_done` reached it), and an
+        // idle `slots` row that lands later finds the chat idle and settles
+        // nothing (`settleEndedActiveTurn`), so the calls it left settle here.
+        settleUnreturnedToolCalls(state.toolLog, action.payload.readStartedAt)
       }
       // Last write to `messages` in this reducer: every helper above may copy or
       // edit rows in place, and a reused row is frozen store state. Most turn
@@ -837,6 +841,10 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       setPagingCursor(state, keptCursor.hasMore, keptCursor.nextBefore)
       seedContextUsage(state, key, action.payload.context)
       settleToolLogFromRows(state.toolLog, messages, action.payload.readStartedAt)
+      // A view that opened mid-call read `tool_running` from its page and has no tool-log entry. A snapshot
+      // whose rows show no call still running hands the quiet back to the model, as the call's own result does.
+      if (state.slotState === 'tool_running' && !state.toolLog.some(e => e.type === 'tool')
+        && !endsInRunningCall(state.messages)) state.slotState = 'streaming'
     })
     .addCase(warmSlotCache.fulfilled, (state, action) => {
       if (!action.payload) return

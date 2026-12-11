@@ -56,7 +56,6 @@ from kiro_crew.security import redact
 _GITHUB_HOST = "github.com"
 _URL_IN_CHECK_IDENTITY_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _RAW_URL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
-_HTTP_STATUS_RE = re.compile(r"\bhttp\s+(\d{3})\b", re.IGNORECASE)
 _HEAD_REVISION_RE = re.compile(r"^[0-9a-fA-F]{1,128}$")
 _PROBE_TIMEOUT_SECS = 30.0
 _REVIEW_THREAD_PAGE_SIZE = 100
@@ -1720,15 +1719,6 @@ def _rollup_page(
     return [_flat_check_row(row) for row in rows], revision, total, has_next, cursor
 
 
-def _body_fingerprint(body: str) -> str:
-    """A FIXED-LENGTH stand-in for one externally-authored comment body.
-
-    Thin alias for the shared :func:`comment_body_fingerprint`; the name stays so
-    this module's callers and tests keep addressing it per adapter.
-    """
-    return comment_body_fingerprint(body)
-
-
 def _review_thread_page(
     node: Mapping[str, Any],
 ) -> tuple[int, bool, bool, str | None]:
@@ -1790,7 +1780,7 @@ def _pr_comment_page(node: Mapping[str, Any]) -> tuple[list[str], bool, bool, st
         body = comment["body"]
         if not body:
             continue
-        fingerprints.append(_body_fingerprint(body))
+        fingerprints.append(comment_body_fingerprint(body))
     has_next, cursor = _page_cursor(comments.get("pageInfo"))
     return fingerprints, nodes_complete, has_next, cursor
 
@@ -1859,7 +1849,7 @@ def _provider_exception_kind(error: BaseException) -> ProviderErrorKind:
             if _transient_os_error(error.__cause__)
             else ProviderErrorKind.SETUP
         )
-    if isinstance(error, OSError) and _transient_os_error(error):
+    if _transient_os_error(error):
         return ProviderErrorKind.TRANSIENT
     return ProviderErrorKind.SETUP
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import os
 import re
 import threading
 from concurrent.futures import Executor, ThreadPoolExecutor
@@ -22,7 +23,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps import protected_app_state
+from kiro_crew.apps import hook_load_backoff, protected_app_state
 from kiro_crew.apps.backend import spawned_backend_names, stop_app_backend
 from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
@@ -93,7 +94,8 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
 
     Folds ONLY hook-relevant inputs so a metadata write that does not touch hook
     code never forces a reload: the app version, a digest of the declared hook
-    source files' (path, mtime, size), the stored app secret's mtime (a reinstall
+    source files' and every other ``.py`` file under their top-level package
+    (path, mtime, size), the stored app secret's mtime (a reinstall
     rotates it, and the live module must pick up the new secret), and the
     approved events in ``approvedGrants`` (approving them changes what the hook context's
     event bus may publish, and the bus is built once per load). Deliberately
@@ -122,21 +124,23 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
     name = app_info.get("name", "")
     manifest = app_info.get("manifest", {}) or {}
     hooks = manifest.get("backend", {}).get("hooks", {}) or {}
-    rels = sorted(
-        {
-            spec.split(":", 1)[0].replace(".", "/") + ".py"
-            for key in (
-                "on_startup",
-                "on_shutdown",
-                "routes",
-                "on_browser_media_ended",
-                "on_session_title_ready",
-            )
-            if (spec := hooks.get(key, ""))
-            if spec.split(":", 1)[0]
-        }
-    )
+    modules = {
+        spec.split(":", 1)[0]
+        for key in (
+            "on_startup",
+            "on_shutdown",
+            "routes",
+            "on_browser_media_ended",
+            "on_session_title_ready",
+        )
+        if (spec := hooks.get(key, ""))
+        if spec.split(":", 1)[0]
+    }
     root = app_dir(name)
+    rels = sorted(
+        {m.replace(".", "/") + ".py" for m in modules}
+        | _package_sources(root, {p for m in modules if "." in m if (p := m.split(".", 1)[0])})
+    )
     mask = (1 << 63) - 1
     digest = 0
     for rel in rels:
@@ -158,6 +162,30 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
         # change) must reload the hooks, or the bus keeps refusing them.
         _approved_events_marker(app_info),
     )
+
+
+def _package_sources(root: Path, packages: set[str]) -> set[str]:
+    """Every ``.py`` file under the app's hook packages, relative to ``root``.
+
+    A hook module imports its siblings (``backend/hooks.py`` importing
+    ``backend/jobs.py``), and an update copies files with their source mtimes, so
+    an edit to such a sibling alone must still change the signature. Skips dot
+    directories and vendored trees (:data:`_UNTRACKED_DIRS`), whose files are not
+    the app's own code and would make every reconcile tick walk them.
+    """
+    rels: set[str] = set()
+    for package in packages:
+        for dirpath, dirnames, filenames in os.walk(root / package):
+            dirnames[:] = [
+                d for d in dirnames if not d.startswith(".") and d not in _UNTRACKED_DIRS
+            ]
+            base = Path(dirpath).relative_to(root)
+            rels.update((base / f).as_posix() for f in filenames if f.endswith(".py"))
+    return rels
+
+
+#: Directory names under a hook package that hold no app-authored code.
+_UNTRACKED_DIRS = frozenset({"__pycache__", "node_modules", "site-packages"})
 
 
 def _approved_events_marker(app_info: dict[str, Any]) -> tuple[str, ...] | None:
@@ -201,6 +229,8 @@ async def record_loaded_hook_signature(app_name: str, app_info: dict[str, Any]) 
     """
     _loaded_hook_signatures[app_name] = await compute_hook_signature(app_info)
     _loaded_hook_manifests[app_name] = app_info.get("manifest", {}) or {}
+    # Recorded hooks are not retried, so a backoff from an earlier failed load ends.
+    hook_load_backoff.forget(app_name)
 
 
 async def record_hook_antichurn_signature(app_name: str, app_info: dict[str, Any]) -> None:
@@ -220,6 +250,7 @@ async def record_hook_antichurn_signature(app_name: str, app_info: dict[str, Any
     """
     _loaded_hook_signatures[app_name] = await compute_hook_signature(app_info)
     _loaded_hook_manifests.pop(app_name, None)
+    hook_load_backoff.forget(app_name)
 
 
 def clear_loaded_hook_signature(app_name: str) -> None:
@@ -627,9 +658,10 @@ async def on_app_enable(
     # Record ONLY when the wiring came up: routes registered without a failure
     # mark and ``on_startup`` returned normally. A route or startup hook that
     # failed to import (or a detached/timed-out ``on_startup``) must stay
-    # UN-recorded so the reconciler re-attempts it on its next tick and picks the
-    # app up once a transient failure clears -- the poll-retry-after-recovery the
-    # reconciler exists to provide. Freezing a degraded import as the current
+    # UN-recorded so the reconciler re-attempts it (on its next tick, then on the
+    # backoff ``hook_load_backoff`` keeps) and picks the app up once a transient
+    # failure clears -- the poll-retry-after-recovery the reconciler exists to
+    # provide. Freezing a degraded import as the current
     # loaded state would strand it until its code changed. A prior record is
     # cleared on failure for the same reason.
     #
@@ -913,8 +945,10 @@ async def on_app_disable(
         _route_registry.deregister_app_routes(app_name)
 
     # A disabled app has no live hooks, so a recorded failure would linger as a
-    # stale claim about an app that is not wired up at all.
+    # stale claim about an app that is not wired up at all. Nor is there a load
+    # to retry, so a backoff from a failed one ends too.
     clear_hook_health(app_name)
+    hook_load_backoff.forget(app_name)
 
     # Shared source of truth: the app's hooks are now torn down, so drop its
     # loaded-signature record. Reached only past the startup-ownership guard

@@ -82,6 +82,12 @@ class CronEntry:
     # delay (up to 59 minutes on a daily job), for a job whose time the user
     # chose on purpose -- a report wanted ready at 06:50, not near 07:40.
     strict_schedule: bool = False
+    # Consecutive failed runs before the scheduler pauses the job (0..10000).
+    # None = the scheduler default of 5; 0 = never pause, for the one job an
+    # app cannot recover without, such as the job that re-arms its other jobs.
+    # A job that keeps failing past the default still backs off (5 minutes,
+    # doubling to an hour) until a run succeeds.
+    auto_pause_after_failures: int | None = None
     # Schedule-page folder NAME to file the job in (names, not ids: a manifest
     # is portable across installs, and folder ids are minted per-machine by the
     # dashboard). Resolved against existing folders at registration; a name
@@ -143,6 +149,8 @@ class CronEntry:
             d["timeout_secs"] = self.timeout_secs
         if self.strict_schedule:
             d["strict_schedule"] = True
+        if self.auto_pause_after_failures is not None:
+            d["auto_pause_after_failures"] = self.auto_pause_after_failures
         if not self.persistent_session:
             d["persistent_session"] = False
         if self.silent:
@@ -227,6 +235,16 @@ class CronEntry:
                 invalid.append(key)
             return False
 
+        def _int_or_none(key: str, v: Any) -> int | None:
+            # None is "not set", which 0 cannot be here: 0 turns the pause off.
+            # A float is refused rather than truncated, so 0.5 never reads as 0.
+            if v is None:
+                return None
+            if isinstance(v, bool) or not isinstance(v, int):
+                invalid.append(key)
+                return None
+            return v
+
         entry = cls(
             name=_str_or_empty(data.get("name")),
             every=_int_or_zero("every", data.get("every", 0)),
@@ -247,6 +265,9 @@ class CronEntry:
             persistent_session=bool(data.get("persistent_session", True)),
             silent=bool(data.get("silent", False)),
             strict_schedule=_bool_or_false("strict_schedule", data.get("strict_schedule")),
+            auto_pause_after_failures=_int_or_none(
+                "auto_pause_after_failures", data.get("auto_pause_after_failures")
+            ),
             # STRICT boolean: "enabled" gates whether a cron fires at all, so a
             # type slip (the string "false" is truthy) must not silently
             # re-enable a disabled-by-design cron. Non-boolean values are
@@ -862,6 +883,11 @@ class Permissions:
     #: A staged grant family (``apps/slack_grant.py``): shown at
     #: the trust prompt, held on an update that adds it, read on every call.
     slack: bool = False
+    #: May call a running pod's API, and mint the pod's sign-in token for the owner's own
+    #: request, each only for a pod pinned to the checkout it names, through ``ctx.pods``
+    #: (``apps/pods_sdk.py``). A staged grant family (``apps/pods_grant.py``): shown at
+    #: the trust prompt, held on an update that adds it, read on every call.
+    pods: bool = False
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -869,6 +895,12 @@ class Permissions:
     hostData: list[str] = field(default_factory=list)  # noqa: N815
     #: ``hostData`` present but not a list of strings. Not serialized.
     bad_host_data: bool = False
+    #: The harness guarantees the app's runs may require (``ctx.spawn.run(require=)``,
+    #: ``apps/harness_requirements.py``). An explicit-only staged family, shown at the
+    #: trust prompt; an unknown name is kept here and grants nothing.
+    harnessRequirements: list[str] = field(default_factory=list)  # noqa: N815
+    #: ``harnessRequirements`` present but not a list of strings. Not serialized.
+    bad_harness_requirements: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -942,8 +974,12 @@ class Permissions:
             d["unattended"] = True
         if self.slack:
             d["slack"] = True
+        if self.pods:
+            d["pods"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
+        if self.harnessRequirements:
+            d["harnessRequirements"] = list(self.harnessRequirements)
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -987,6 +1023,8 @@ class Permissions:
         aws_ok = isinstance(raw_aws, list) and all(isinstance(e, str) for e in raw_aws)
         raw_host = data.get("hostData", [])
         host_ok = isinstance(raw_host, list) and all(isinstance(e, str) for e in raw_host)
+        raw_reqs = data.get("harnessRequirements", [])
+        reqs_ok = isinstance(raw_reqs, list) and all(isinstance(e, str) for e in raw_reqs)
         raw_recipes = data.get("browserRecipes", [])
         recipes_ok = isinstance(raw_recipes, list)
         return cls(
@@ -1027,8 +1065,11 @@ class Permissions:
             members=data.get("members") is True,
             unattended=data.get("unattended") is True,
             slack=data.get("slack") is True,
+            pods=data.get("pods") is True,
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
+            harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
+            bad_harness_requirements=not reqs_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

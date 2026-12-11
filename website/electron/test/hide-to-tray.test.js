@@ -843,19 +843,14 @@ describe("window lifecycle tray-close wiring", () => {
 
   // The remaining user-intent shows of a possibly-deferred window: relaunching
   // the app (second-instance), the tray "New Connection Window…" item, opening
-  // settings, and clicking the update notification. Each must disarm before it
-  // shows, or the window it surfaces vanishes when the deferral settles.
+  // settings. Each must disarm before it shows, or the window it surfaces
+  // vanishes when the deferral settles.
   it("cancels the pending hide on every other user-intent show path", () => {
     const composedUserIntents = [
       [
         "second-instance",
         MAIN_JS,
         /app\.on\("second-instance"[\s\S]*?windows\?\.showMainWindow\(\{ focus: true \}\)/,
-      ],
-      [
-        "update-notification click",
-        IPC_REGISTRAR_JS,
-        /notification\.on\("click"[\s\S]*?windows\.showMainWindow\(\{ focus: true \}\)/,
       ],
     ];
     for (const [name, source, route] of composedUserIntents) {

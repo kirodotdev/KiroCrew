@@ -33,7 +33,12 @@ from kiro_crew.dashboard.handlers._shared_skill_roots import (
 from kiro_crew.dashboard.handlers._shared_workspace import active_project_dir
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 
 # ── Agent-template skill mapping (skill:// resources <-> catalog keys) ──
 
@@ -101,7 +106,11 @@ def _collect_skills_under(
     Without that agreement an escaping leaf would be enumerated as a phantom key
     the resolver refuses, and its ``skill://`` URI would name a file outside the
     root.
-    Sensitive paths are rejected before and after symlink resolution.
+    Sensitive paths are rejected before and after symlink resolution. A link or
+    junction, and a name the gate reads through an expansion (``gate_expands_spelling``),
+    is judged by its listed spelling before it is resolved; every entry and every
+    ``SKILL.md`` is then judged by the path this walk resolved
+    (:func:`_resolved_path_is_sensitive`).
 
     *mtimes*, when given, receives the modification time of every directory
     this walk reads -- *directory* itself and each skill directory whose
@@ -120,7 +129,9 @@ def _collect_skills_under(
     for entry in entries:
         if entry.name.startswith(".") or not entry.is_dir():
             continue
-        if is_sensitive_path(str(entry)):
+        listed = str(entry)
+        judged_as_listed = is_link_or_junction(entry) or gate_expands_spelling(listed)
+        if judged_as_listed and is_sensitive_path(listed):
             continue
         try:
             parent_resolved = entry.parent.resolve(strict=True)
@@ -130,6 +141,8 @@ def _collect_skills_under(
             # others, and this walk answers a request: an entry whose identity
             # cannot be established is skipped like any other uncontainable one,
             # never propagated as a 500 (matching :func:`_resolved_set`).
+            continue
+        if _resolved_path_is_sensitive(entry_resolved):
             continue
         if not _path_at_or_under(parent_resolved, root_resolved):
             continue
@@ -143,7 +156,7 @@ def _collect_skills_under(
                 target = skill_md.resolve(strict=True)
             except (OSError, RuntimeError):
                 continue
-            if is_sensitive_path(str(target)):
+            if _resolved_path_is_sensitive(target):
                 continue
             # First root wins, matching _skill_key_roots precedence.
             out.setdefault(prefix + entry.relative_to(root).as_posix(), skill_md)
@@ -151,6 +164,20 @@ def _collect_skills_under(
             _collect_skills_under(
                 entry, root, root_resolved, prefix, out, depth - 1, allow_leaf_symlink, mtimes
             )
+
+
+def _resolved_path_is_sensitive(resolved: Path) -> bool:
+    """The gate's verdict on a path this walk resolved itself.
+
+    Off the event loop :func:`is_sensitive_canonical_path` decides inline, with no
+    ``mc-pathres`` round trip for a resolution the walk already made. A spelling the
+    gate expands names another path, which only the gate's own resolution can follow,
+    so that one goes to :func:`is_sensitive_path` as it always did.
+    """
+    spelled = str(resolved)
+    if gate_expands_spelling(spelled):
+        return is_sensitive_path(spelled)
+    return is_sensitive_canonical_path(spelled)
 
 
 def _dir_mtime_ns(path: Path) -> int | None:

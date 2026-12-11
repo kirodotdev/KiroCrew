@@ -38,6 +38,9 @@ def _pin_prewarm_allowance(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         chat_runner, "_prewarm_allowance", lambda: chat_runner._RESUME_PREFETCH_MAX_LIVE
     )
+    _floor_monkeypatch.setattr(
+        chat_runner, "_prewarm_start_allowance", lambda: chat_runner._RESUME_PREFETCH_MAX_LIVE
+    )
 
 
 def _mock_state(slot: _ChatSlot) -> DashboardState:

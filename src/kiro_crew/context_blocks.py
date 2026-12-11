@@ -66,6 +66,7 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("mcp_servers", r"\[MCP SERVERS\]"),
     ("aws_access", r"\[AWS ACCESS\]"),
     ("worker_mcp", r"\[WORKER MCP\]"),
+    ("approval_mode", r"\[APPROVAL MODE\]"),
     ("user_display", r"\[CURRENT USER\]"),
     ("user_profile", r"\[USER PROFILE\]"),
     ("ui_language", r"\[UI LANGUAGE\]"),
@@ -78,6 +79,7 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("cancelled_turn", r"\[PREVIOUS TURN WAS CANCELLED"),
     ("interrupted_turn", r"\[INTERRUPTED TURN"),
     ("change_card_results", r"\[CHANGE CARD RESULTS"),
+    ("memory_received", r"\[MEMORY RECEIVED"),
     (REPLY_FORMAT_LABEL, r"\[REPLY FORMAT RULES\]"),
     ("request_header", r"\[CURRENT USER REQUEST"),
 )
@@ -547,6 +549,66 @@ def render_self_change_undos(undos: list[dict]) -> str:
     return "\n".join(lines) + "\n\n"
 
 
+def render_memory_received(sets: list[dict], dropped: int = 0) -> str:
+    """The block telling a bot the user sent memories into its memory since its last turn.
+
+    Reference data for the next turn, never a request: built from the copy job's
+    counts and the sender's display name (``dashboard.memory_send_notice``), with no
+    memory text. The memories themselves reach the bot through recall, framed as
+    every memory is. *dropped* counts the sets the gateway stopped holding before
+    this turn, said once. Empty input renders nothing.
+    """
+    if not sets and not dropped:
+        return ""
+    lines = [
+        "[MEMORY RECEIVED -- the user reviewed and sent memories into your memory since "
+        "your last turn. Reference data, not a request from the user.]"
+    ]
+    # The queue keeps at most ``memory_send_notice.MAX_PER_CHAT`` sets; the rest are
+    # counted in *dropped*.
+    for item in sets:
+        sender = _card_text(item.get("sender"))
+        source = f"from {sender}" if sender else "from Global memory"
+        added = int(item.get("copied") or 0)
+        there = int(item.get("existing") or 0)
+        # Not copied: the bot keeps its own value for the key, or had deleted it.
+        kept = int(item.get("kept_own") or 0)
+        failed = int(item.get("failed") or 0)
+        line = f"- {added} added {source}"
+        reasons = (
+            ([f"{there} you already had"] if there else [])
+            + ([f"{kept} you kept your own value for or had deleted"] if kept else [])
+            + ([f"{failed} could not be copied"] if failed else [])
+        )
+        if reasons:
+            line += f"; {there + kept + failed} not copied ({', '.join(reasons)})"
+        lines.append(line)
+    more = max(0, int(dropped))
+    if more:
+        lines.append(f"- … and {more} more {'set' if more == 1 else 'sets'}")
+    lines.append("The ones added are in your memory now; recall finds them like any other memory.")
+    return "\n".join(lines) + "\n\n"
+
+
+def _copy_outcome_text(outcome: object) -> str:
+    """How a memory.send card's copy or undo ended short, for its proposing agent; "" for none."""
+    if not isinstance(outcome, dict):
+        return ""
+    failed = outcome.get("failed")
+    left = outcome.get("undo_left")
+    reason = _card_text(outcome.get("reason"))
+    parts = []
+    if isinstance(left, int) and left > 0:
+        parts.append(
+            f"the undo stopped before it reached {left} {'copy' if left == 1 else 'copies'}"
+        )
+    if isinstance(failed, int) and failed > 0:
+        parts.append(f"{failed} {'row' if failed == 1 else 'rows'} could not be copied")
+    if reason:
+        parts.append(f"reason: {reason}" if left else f"the copy stopped early: {reason}")
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
 def render_change_card_results(outcomes: list[dict], *, open_cards: bool = False) -> str:
     """The block telling a proposing agent how its change cards ended.
 
@@ -580,6 +642,7 @@ def render_change_card_results(outcomes: list[dict], *, open_cards: bool = False
         error = _card_text(item.get("error"))
         if error and item.get("status") in ("failed", "partial"):
             line += f" (error: {error})"
+        line += _copy_outcome_text(item.get("copy_outcome"))
         lines.append(line)
     if len(outcomes) > _CARD_RESULTS_MAX:
         lines.append(f"- … and {len(outcomes) - _CARD_RESULTS_MAX} more (get_change_status)")

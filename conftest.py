@@ -427,6 +427,7 @@ from conftest_floor_seams import (  # noqa: E402,F401 -- bound for pytest and fo
     _no_default_builtin_skills_sync,
     _no_model_download,
     _pin_agent_state_sidecar,
+    _pin_host_verdicts_not_self,
     _pin_kill_and_reap_group_probe,
     _pin_own_host_names,
     _reset_member_eventlog_singleton,

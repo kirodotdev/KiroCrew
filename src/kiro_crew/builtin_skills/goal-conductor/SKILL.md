@@ -163,7 +163,7 @@ goal, what `resource_status` and a posture wake tell you, and the hard bounds.
 wave and each time an item lands; `unknown` counts as `tight`. Read
 `references/round-0.md` before you queue an item.
 
-**Split only as your prompt's split rule says.** Your prompt's rules on one
+**Split as your prompt's split rule says.** Your prompt's rules on one
 owner per shared artifact, one integrator per output, and merging two lines of
 work apply as written there. For code work, read
 `<this skill's dir>/references/code-work.md`.
@@ -360,11 +360,11 @@ and the no-progress check from
 
 - **Concurrency cap.** A bound the user set is `concurrency_cap` (`work_ledger_record` `action=goal`
   `concurrency_cap=<N>`, 1 to 32), written before the first `create`. With no
-  bound set, it is the ledger's own 32. The ledger enforces it: a `create`
-  past the cap is refused with `goal_concurrency_cap_reached`. That refusal is
-  about how much runs in parallel, never about the total: keep patrolling what
-  is in flight and dispatch the next item when one lands. Never ask to raise
-  the cap: wait for a seat.
+  bound set, the store's own 32 refuses first. A `create` past a user-set cap
+  is refused `goal_concurrency_cap_reached`. Either refusal is about how much
+  runs in parallel, never about the total: keep patrolling what is in flight
+  and dispatch the refused work when an item lands. Never ask to raise the
+  cap: wait for a seat.
 - **Item total.** The goal's total, every round's items and re-plans
   included, has no cap. It is `goal_items_used` on `work_ledger_read`'s
   `conductor` block, so a round report can state it. Only a goal the user
@@ -406,8 +406,8 @@ Patrol ends on exactly two signals:
 2. **The user says stop** — in words, or by a round or time budget they set
    that is now spent.
 
-Nothing else ends the loop: it has no cycle cap, and the 7-day runaway
-backstop is a safety net, not a stop signal.
+Nothing else ends it: no cycle cap; the backstop (7 days with no ledger
+activity) is a safety net, not a stop.
 These cases look like stops but are handled while the loop keeps going:
 
 - **The same item has failed acceptance three times.** Close that item

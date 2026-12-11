@@ -38,6 +38,7 @@ import type { PasteBlock } from '../utils/pasteTokens'
 import type { ResizeInfo } from '../utils/resizeImage'
 
 import type { HostSendProof } from './embedSendTails'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export interface PendingEmbedRecovery {
   /** The transcript-tail row to show: a failure, or an unconfirmed notice. */
@@ -114,3 +115,4 @@ export function resetEmbedRecoveryForTests(): void {
   pending.clear()
   listeners.clear()
 }
+registerModuleStateReset(resetEmbedRecoveryForTests)

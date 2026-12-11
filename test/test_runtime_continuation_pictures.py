@@ -792,6 +792,8 @@ SITES = {
         "child_stop_continuation -> marker HOOK_CONTINUATION_RECOVERY_PREFIX",
         "child_stop_continuation -> parse_hook_continuations",
     ],
+    # A steer of fixed wording and two numbers, text only: it quotes nothing.
+    "subagent_manager/limit_bail.py": ["warn_near_turn_limit -> steer_notice_into_refused_turn"],
     # The dashboard queues each as a recovery entry, and the turn that runs a
     # runner-written one sends it as injected context (``_turn_build_prompt``).
     # A replay of the person's own message stays theirs.
@@ -826,6 +828,7 @@ SITES = {
         "<module> -> marker BUSY_RECOVERY_PREFIX",
         "<module> -> marker COMPACTION_RECOVERY_PREFIX",
         "<module> -> marker CONN_RECOVERY_PREFIX",
+        "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker POSTTOKEN_RECOVERY_PREFIX",

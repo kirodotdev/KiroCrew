@@ -50,13 +50,17 @@ def _apply(kiro_hooks: object, *, bundled: dict | None = None) -> dict:
 
 @pytest.fixture()
 def sel_calls(monkeypatch) -> list[tuple[str, str, str]]:
-    """Capture every ``_sel_hook_rejected`` call as ``(event, command, reason)``."""
+    """Capture every ``_sel_hook_rejected`` call as ``(event, value, reason)``.
+
+    *value* is the refused value: a document row's ``value``, else ``command``.
+    """
     calls: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(
-        agent_mod,
-        "_sel_hook_rejected",
-        lambda event, command, reason: calls.append((event, command, reason)),
-    )
+
+    def _record(event: str, command: str, reason: str, **kwargs: str | None) -> None:
+        value = kwargs.get("value", "") if kwargs.get("field") else command
+        calls.append((event, str(value), reason))
+
+    monkeypatch.setattr(agent_mod, "_sel_hook_rejected", _record)
     return calls
 
 
@@ -1192,7 +1196,7 @@ class TestDiagnosticsCarryNoSecret:
         # is which: one substitution over the interpolated field would lose the
         # shape as well as both values.
         assert all(
-            value.startswith("event=") and " command=" in value for value in resources
+            value.startswith("event=") and " value=" in value for value in resources
         ), resources
 
     def test_the_audit_value_is_passed_whole(self, sel_calls) -> None:

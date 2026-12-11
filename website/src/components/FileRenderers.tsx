@@ -30,6 +30,7 @@ import {
   MD_UL_CLS,
 } from './markdown/typography'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── extension helpers ── */
 const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.avif', '.svg', '.ico'])
 const CSV_EXTS = new Set(['.csv', '.tsv'])
@@ -155,6 +156,11 @@ function ViewerBackdrop({ children }: { children?: ReactNode }) {
  * view at fit is the default, so only zoomed views are kept. */
 const IMAGE_ZOOM_MAX = 8
 const imageViews = new Map<string, { w: number; h: number; zoom: number; pan: { x: number; y: number } }>()
+/** Test seam: no zoomed view kept, as at load. */
+function __resetImageViewsForTests(): void {
+  imageViews.clear()
+}
+registerModuleStateReset(__resetImageViewsForTests)
 
 export const ImageViewer = memo(function ImageViewer({ filePath }: { filePath: string }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly

@@ -18,16 +18,18 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .denied_rules_catalog import BUILTIN_DENIED_RULES
+from .denied_rules_catalog import BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 
 if TYPE_CHECKING:
     from .denied_rules_catalog import DeniedCommandRule
 
 
-_RULES_BY_ID: dict[str, DeniedCommandRule] = {r.id: r for r in BUILTIN_DENIED_RULES}
+_RULES_BY_ID: dict[str, DeniedCommandRule] = {
+    r.id: r for r in (*BUILTIN_DENIED_RULES, *PIN_ONLY_DENIED_RULES)
+}
 
-# Reverse map (pattern → rule id) for SEL audit enrichment on a regex-tier match.
-_RULE_ID_BY_PATTERN: dict[str, str] = {r.pattern: r.id for r in BUILTIN_DENIED_RULES}
+# Reverse map includes pin-only rows for persisted governance and SEL enrichment.
+_RULE_ID_BY_PATTERN: dict[str, str] = {r.pattern: r.id for r in _RULES_BY_ID.values()}
 
 
 # ── Git-publish rule patterns are NOT evaluated in the Python regex tier ──

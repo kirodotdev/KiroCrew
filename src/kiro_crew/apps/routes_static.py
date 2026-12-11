@@ -23,6 +23,7 @@ from aiohttp import web
 
 from kiro_crew.apps.dev_mode import dev_mode_granted_root, is_dev_mode_cached
 from kiro_crew.apps.manager import apps_dir
+from kiro_crew.apps.routes_lifecycle import _record_damaged_refusal
 from kiro_crew.apps.startup_modules import approved_module
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.conditional_get import is_not_modified
@@ -663,6 +664,7 @@ async def handle_app_dev_mode(request: web.Request) -> web.Response:
     ``kirocrew app dev <name> --confirm-out-of-install-root``.
     """
     from kiro_crew.apps.dev_mode import set_dev_mode
+    from kiro_crew.apps.manager import InstalledRecordShapeError
     from kiro_crew.dashboard.handlers._shared import body_not_object_error
 
     name = request.match_info["name"]
@@ -678,7 +680,10 @@ async def handle_app_dev_mode(request: web.Request) -> web.Response:
         return web.json_response({"error": "enabled must be a boolean"}, status=400)
     # set_dev_mode does blocking filesystem IO (reads/writes installed.json and
     # the dev sentinel) — offload it so the gateway event loop never stalls.
-    result = await asyncio.to_thread(set_dev_mode, name, enabled)
+    try:
+        result = await asyncio.to_thread(set_dev_mode, name, enabled)
+    except InstalledRecordShapeError as exc:
+        raise _record_damaged_refusal(name, exc) from None
     if "error" in result:
         if result.get("code") == "locked_by_policy":
             return web.json_response(

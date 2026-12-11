@@ -74,6 +74,11 @@ export interface Shape {
   hex?: string
   /** A custom outline colour, `#RRGGBB`. Overrides `borderColor`. */
   borderHex?: string
+  /**
+   * Whether a solid shape or sticky casts a drop shadow. New shapes are stored with
+   * `false`; unset is a shape from before the option existed, which keeps its shadow.
+   */
+  shadow?: boolean
   /** A text box only: its text colour; unset, the theme's ink. */
   ink?: Swatch
   /** A text box only: a custom text colour, `#RRGGBB`. Overrides `ink`. */
@@ -91,6 +96,8 @@ export interface Shape {
   file?: string
   /** An image only: its text description. */
   alt?: string
+  /** A rectangle, ellipse or diamond only: `top` sits the text at the top of the shape; unset, centred. */
+  valign?: 'top'
 }
 
 /** Where a kind's text lines up when nothing says otherwise: shapes centre it, as in FigJam. */
@@ -99,6 +106,11 @@ export const defaultAlign = (kind: ShapeKind): TextAlign => (kind === 'rect' || 
 /** A stored alignment, kept only when it differs from the kind's default. */
 export function alignOf(kind: ShapeKind, v: unknown): { align?: TextAlign } {
   return (v === 'left' || v === 'center' || v === 'right') && v !== defaultAlign(kind) && kind !== 'section' && kind !== 'image' ? { align: v } : {}
+}
+
+/** A stored top text position, kept only on the shape kinds whose text is centred by default. */
+export function valignOf(kind: ShapeKind, v: unknown): { valign?: 'top' } {
+  return v === 'top' && (kind === 'rect' || kind === 'ellipse' || kind === 'diamond') ? { valign: 'top' } : {}
 }
 
 /** A text box's colour fields to spread onto a shape: only those valid and not the default. */
@@ -334,6 +346,9 @@ export const center = (s: Shape): Pt => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 })
 
 /** Height of a section's title tab, drawn above its box. */
 export const SECTION_TITLE_H = 30
+
+/** A shape that carries text to style: a section title and a picture have none. */
+export const hasText = (s: Shape) => s.kind !== 'section' && s.kind !== 'image'
 
 /**
  * How much a section's label is drawn larger than the canvas is, so it keeps its

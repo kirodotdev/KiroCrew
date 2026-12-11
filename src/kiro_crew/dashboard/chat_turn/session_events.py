@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _TOOL_GROUP_ROLES,
         _cleared_segment_text,
         _flush_segment,
+        _reset_segment_text,
     )
     from kiro_crew.dashboard.chat_turn.turn_admission import (
         _current_binding,
@@ -66,7 +67,6 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
     _compaction_completed = turn._compaction_completed
     _compaction_dropped_leak = turn._compaction_dropped_leak
     _compaction_started = turn._compaction_started
-    _deferred_cut_text = turn._deferred_cut_text
     _turn_flushed_visible_text = turn._turn_flushed_visible_text
     _wsred = turn._wsred
     saw_compaction = turn.saw_compaction
@@ -117,7 +117,7 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         not event.synthesized
         and event.text in ("completed", "failed")
         and turn.assistant_text.strip()
-        and turn.assistant_text.startswith(_deferred_cut_text)
+        and turn.assistant_text.startswith(turn._deferred_cut_text)
     ):
         _compaction_dropped_leak = _compaction_dropped_leak or has_leaked_tool_call(
             turn.assistant_text
@@ -126,8 +126,7 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
         _flush_text_stream(turn)
         _flush_segment(state, slot, turn.assistant_text, broadcast=False)
         turn.assistant_text = ""
-        _deferred_cut_text = ""
-        turn._deferred_cut_text = _deferred_cut_text
+        turn._deferred_cut_text = ""
         _turn_flushed_visible_text = True
         turn._turn_flushed_visible_text = _turn_flushed_visible_text
         _wsred.reset()
@@ -173,6 +172,9 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
             turn._compaction_dropped_leak = _compaction_dropped_leak
             _drop_wire_tail(turn)
             turn.assistant_text = _cleared_segment_text(slot)
+            # Text that did not start with the deferred segment is dropped
+            # here, so that deferral ends here too (see _cut_segment).
+            turn._deferred_cut_text = ""
 
 
 def _schedule_pinned_memory(turn: _ChatTurn, event) -> bool:
@@ -322,7 +324,7 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     slot._disk_older_count += foreign
     slot._disk_older_durable_count += foreign
     _drop_wire_tail(turn)
-    turn.assistant_text = _cleared_segment_text(slot)
+    _reset_segment_text(turn)
     turn._produced_visible_output = True
     # slot_clear FIRST: it wipes the client's message list, so the
     # confirmation row must be delivered after it on every path
@@ -563,7 +565,7 @@ async def _on_agent_switched(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | N
         selected_binding = _rebased[:1] + selected_binding[1:2] + _rebased[2:]
         turn.selected_binding = selected_binding
         _drop_wire_tail(turn)
-        turn.assistant_text = _cleared_segment_text(slot)
+        _reset_segment_text(turn)
         turn._produced_visible_output = True
         slot.append(
             "assistant",
@@ -640,7 +642,7 @@ def _on_model_fallback(turn: _ChatTurn, event) -> None:
             slot.segment_shown_sha,
             slot.segment_removed,
         )
-    turn.assistant_text = _cleared_segment_text(slot)
+    _reset_segment_text(turn)
 
 
 def _restore_refused_text(turn: _ChatTurn) -> None:

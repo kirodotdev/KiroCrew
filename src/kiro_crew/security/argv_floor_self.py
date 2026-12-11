@@ -1084,16 +1084,17 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     substitution that resolves the name (``kill $(pgrep -f kirocrew)``, a pidfile,
     backticks) -- a ``kill <pid>`` that merely mentions a product path is not one.
     """
-    # Perf short-circuit: both loops below re-run the payload descent.
-    # A kill can only target the product if the gate's necessary condition
-    # holds, so a miss skips both descents.
+    # Perf short-circuit: both kill walks and the Windows check below re-run the
+    # payload descent. A kill can only target the product if the gate's necessary
+    # condition holds, so a miss skips every descent.
     if not _self_floor_can_fire(text_lower):
         return None
     # A here-document body no program runs is data, as it is to the ssh, mint and
-    # subcommand floors, so a ``*`` comment leader in it is not a globbed by-name kill.
-    # The view is taken on the command as written (bash matches a closing tag by case)
-    # and declined under the mint floor's guard: a ``\r`` or a ``<<`` line ending in a
-    # backslash can make a body look unclosed and blank a command bash runs after it.
+    # subcommand floors: both kill walks read this view, so a ``*`` comment leader or a
+    # ``kill`` word in such a body is not a kill; the Windows check reads the text as
+    # written. The view is taken on the command as written (bash matches a closing tag
+    # by case) and declined under the mint floor's guard: a ``\r`` or a ``<<`` line ending
+    # in a backslash can make a body look unclosed and blank a command bash runs after it.
     # A view that blanked nothing stays ``text_lower`` itself, so ``_locate`` still
     # places a span exactly as it did.
     cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
@@ -1205,13 +1206,14 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     for _source, frame in _self_frames(text_lower):
         if _windows_self_kill(frame):
             return whole
-    # Bare ``kill`` whose PID comes out of a substitution naming the product.
-    # The VERB is matched on tokens (so ``/usr/bin/kill``, ``$(which kill)`` and a
-    # quoted spelling all count -- a raw-text pattern anchored on separators sees
-    # the ``/`` and misses the path-qualified form), while the substitution BODY is
-    # taken from the whole string: segment splitting cuts on ``$(`` and ``)``,
-    # which would separate the verb from its own substitution.
-    for source, frame in _self_frames(text_lower):
+    # Bare ``kill`` whose PID comes out of a substitution naming the product, read on the
+    # by-name walk's data view (the Windows check above reads the text as written). The
+    # VERB is matched on tokens (so ``/usr/bin/kill``, ``$(which kill)`` and a quoted
+    # spelling all count -- a raw-text pattern anchored on separators sees the ``/`` and
+    # misses the path-qualified form), while the substitution BODY is taken from the whole
+    # string: segment splitting cuts on ``$(`` and ``)``, which would separate the verb
+    # from its own substitution.
+    for source, frame in _self_frames(view):
         for i, token in enumerate(frame):
             if _shell_normalizer._program_basename(token) != "kill":
                 continue

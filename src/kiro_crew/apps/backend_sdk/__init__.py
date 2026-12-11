@@ -1,7 +1,8 @@
 """The public backend SDK: the host controls an app's own Python may call.
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
-check, the file path gate, a no-follow read of a whole file or its first bytes, outbound
+check, the file path gate, a no-follow read of a whole file or its first bytes or a
+no-follow copy of it into a private file, outbound
 and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
@@ -16,8 +17,13 @@ fenced-code scan, the sandbox tier, a publish verdict, the exceptions its contex
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
-asks, the write-side sensitive-path gate, the ``aws`` CLI's location and the classes its
-AWS CLI and artifact library seams raise) otherwise looks
+asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classes its
+AWS CLI and artifact library seams raise, a thread pool of its own whose ``submit``
+never waits on a thread start, the mode that runs a sandboxed child at the
+install's own tier, where the running package is with the argv of a locked
+frontend build, a resource-limited start of a prepared sandboxed child with a
+stop of its whole tree, and git in a repository it does not trust, at the strict tier
+only) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -43,13 +49,21 @@ owner-only or lock-file helper only decides how a file the app could create anyw
 born, a tier, policy or settings read only answers, an MCP server serves only the
 app's own handlers, the sealed record read answers only for the app the gateway named, a
 venv check only answers about the venv the caller names, an exception class only names
-what a context seam already raises, and an audit row is attributed to the app the gateway
-named.
+what a context seam already raises, a thread pool runs only the caller's own callables
+in the caller's own process, an install argv only builds a list the caller's own sandboxed
+spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ceiling
+never above the caller's own, and stops only a child it started, the strict git runner
+runs only at the strict tier and refuses where it cannot, and an audit row is
+attributed to the app the gateway named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
 added after the package carries its own level in ``_EXPORT_LEVELS``, and a keyword
-added to a name after the name in ``_KEYWORD_LEVELS``. An app reads the package
+added to a name after the name in ``_KEYWORD_LEVELS``, but for ``git`` (level 70) on the
+git hook names, ``refresh`` (level 72) on ``node_bin_dirs`` and ``tree`` (level 75) on
+``kill_and_reap``: the adoption pin tool counts a whole word, and every tree that runs git
+names the first and nearly every app tree the others, so an app that passes one checks
+``SDK_LEVEL`` itself. An app reads the package
 through a feature-detected import, and a later name with ``getattr(sdk, name, None)``,
 and keeps its own refusal on an older gateway.
 
@@ -101,6 +115,7 @@ if TYPE_CHECKING:
         FileTooLargeError,
         atomic_write,
         canonical_file_path,
+        copy_file_nofollow,
         ensure_owner_only_dir,
         mkdirs_owner_only,
         owner_only_opener_for,
@@ -120,6 +135,7 @@ if TYPE_CHECKING:
         git_hook_disable_args,
         git_hook_disable_args_async,
     )
+    from kiro_crew.apps.backend_sdk.git_isolated import run_git_isolated  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_packs import reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
@@ -128,11 +144,16 @@ if TYPE_CHECKING:
         ArtifactNotFoundError,
         ArtifactValidationError,
     )
+    from kiro_crew.apps.backend_sdk.host_install import (  # noqa: F401
+        frontend_build_argv,
+        running_package_dir,
+    )
     from kiro_crew.apps.backend_sdk.host_policy import (  # noqa: F401
         gitlab_ambient_token_allowed,
         gitlab_hosts,
         publish_denied_reason,
     )
+    from kiro_crew.apps.backend_sdk.limited_spawn import spawn_limited  # noqa: F401
     from kiro_crew.apps.backend_sdk.liveness import (  # noqa: F401
         current_process_identity,
         pid_identity_alive,
@@ -160,6 +181,7 @@ if TYPE_CHECKING:
         open_file_no_reparse,
         rename_noreplace,
     )
+    from kiro_crew.apps.backend_sdk.pools import blocking_pool  # noqa: F401
     from kiro_crew.apps.backend_sdk.process import (  # noqa: F401
         IS_LINUX,
         IS_MACOS,
@@ -186,6 +208,7 @@ if TYPE_CHECKING:
         read_sealed_record,
     )
     from kiro_crew.apps.backend_sdk.spawn import (  # noqa: F401
+        INSTALL_SANDBOX_MODE,
         OutputLimitExceeded,
         SandboxUnavailableError,
         configured_sandbox_mode,
@@ -257,6 +280,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FileTooLargeError": "files",
     "atomic_write": "files",
     "canonical_file_path": "files",
+    "copy_file_nofollow": "files",
     "ensure_owner_only_dir": "files",
     "mkdirs_owner_only": "files",
     "owner_only_opener_for": "files",
@@ -273,13 +297,17 @@ _LAZY_EXPORTS: dict[str, str] = {
     "GitHookScanError": "git_hooks",
     "git_hook_disable_args": "git_hooks",
     "git_hook_disable_args_async": "git_hooks",
+    "run_git_isolated": "git_isolated",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
     "ArtifactNotFoundError": "host_data_errors",
     "ArtifactValidationError": "host_data_errors",
+    "frontend_build_argv": "host_install",
+    "running_package_dir": "host_install",
     "gitlab_ambient_token_allowed": "host_policy",
     "gitlab_hosts": "host_policy",
     "publish_denied_reason": "host_policy",
+    "spawn_limited": "limited_spawn",
     "current_process_identity": "liveness",
     "pid_identity_alive": "liveness",
     "iter_fence_spans": "markdown",
@@ -300,6 +328,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "RENAME_NOREPLACE_AVAILABLE": "pinned_leaf",
     "open_file_no_reparse": "pinned_leaf",
     "rename_noreplace": "pinned_leaf",
+    "blocking_pool": "pools",
     "IS_LINUX": "process",
     "IS_MACOS": "process",
     "IS_POSIX": "process",
@@ -317,6 +346,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
     "scrub_outbound": "redaction",
+    "INSTALL_SANDBOX_MODE": "spawn",
     "OutputLimitExceeded": "spawn",
     "SandboxUnavailableError": "spawn",
     "configured_sandbox_mode": "spawn",
@@ -450,19 +480,39 @@ _EXPORT_LEVELS: dict[str, int] = {
     "AWSError": 61,
     "ArtifactNotFoundError": 61,
     "ArtifactValidationError": 61,
+    "copy_file_nofollow": 62,
+    "blocking_pool": 68,
+    "INSTALL_SANDBOX_MODE": 69,
+    "frontend_build_argv": 72,
+    "running_package_dir": 72,
+    "spawn_limited": 75,
+    "run_git_isolated": 77,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
 #: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``,
-#: ``extra_hidden_dirs`` and ``hide_data_home_secrets`` on the four spawn names, and
+#: ``extra_hidden_dirs``, ``hide_data_home_secrets`` and ``hide_data_home`` on the four
+#: spawn names (``hide_data_home`` on ``start_sandboxed_child`` too), and
 #: ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
-#: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name.
+#: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name. ``git``
+#: on ``git_hook_disable_args`` and its async form (level 70) is not listed: the tool
+#: counts a whole word, and a tree that runs git names that word whether or not it passes
+#: the keyword, so it would pin every such tree at 70. An app that passes ``git=`` checks
+#: ``SDK_LEVEL >= 70`` itself; an older gateway refuses the keyword with ``TypeError``.
+#: ``refresh`` on ``node_bin_dirs`` (level 72) is not listed for the same reason: nearly
+#: every app tree names the word (a page or a list it refreshes), so it would pin them all
+#: at 72. An app that passes ``refresh=`` checks ``SDK_LEVEL >= 72`` itself; an older
+#: gateway refuses the keyword with ``TypeError``. ``tree`` on ``kill_and_reap`` (level 75)
+#: is not listed either: a file tree, a process tree or a worktree puts the word in nearly
+#: every app tree. An app passes ``tree=True`` only for a ``Process`` from
+#: ``spawn_limited``, a level-75 name the tool does count, so the pin is 75 either way.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,
     "hide_data_home_secrets": 21,
     "parent_dir_fd": 27,
+    "hide_data_home": 71,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

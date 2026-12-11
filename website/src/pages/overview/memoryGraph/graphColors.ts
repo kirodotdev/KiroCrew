@@ -6,10 +6,13 @@
  * design-system CSS variables so the canvas follows light and dark mode.
  */
 import type { GraphBbox, GraphCluster, GraphKind } from '../../../api/client/memory'
+import { labelGlow } from '../../../utils/graphLabelGlowPaint'
 
 export type Rgb = [number, number, number]
-export type GraphColors = { dark: boolean; unclustered: Rgb; cluster: Rgb; background: string; ring: string; label: string }
-export type TopicColors = { dot: Map<number, Rgb>; text: Map<number, string> }
+export type GraphColors = { dark: boolean; unclustered: Rgb; cluster: Rgb; background: string; ring: string; label: string
+  /** `background` and `label` as 0-1 RGB, for colours mixed toward them on the canvas (clickFocus). */
+  backgroundRgb: Rgb; labelRgb: Rgb }
+export type TopicColors = { dot: Map<number, Rgb>; text: Map<number, string>; glow: Map<number, string> }
 
 /** cosmos.gl `PointShape` values: fact ●, lesson ■, experience ▲. */
 export const KIND_SHAPE: Record<GraphKind, number> = { fact: 0, lesson: 1, episode: 2 }
@@ -52,9 +55,13 @@ export function readGraphColors(): GraphColors {
   const v = (name: string) => cs.getPropertyValue(name).trim()
   const background = v('--bg-elevated') || '#1f2430'
   const muted = cssRgb(v('--muted'), [0.6, 0.62, 0.66])
+  const backgroundRgb = cssRgb(background, [0.12, 0.14, 0.19])
+  const ring = v('--accent') || '#f97316', label = v('--text') || '#e5e7eb'
   return {
-    dark: luminance(cssRgb(background, [0.12, 0.14, 0.19])) < 0.5,
-    unclustered: muted, cluster: muted, background, ring: v('--accent') || '#f97316', label: v('--text') || '#e5e7eb',
+    dark: luminance(backgroundRgb) < 0.5,
+    unclustered: muted, cluster: muted, background, ring, label,
+    // With no text colour read, the lit lines go toward the muted grey instead.
+    backgroundRgb, labelRgb: cssRgb(label, muted),
   }
 }
 
@@ -76,10 +83,20 @@ export function oklchToRgb(l: number, c: number, hDeg: number): Rgb {
 
 const hex = (rgb: Rgb) => `#${rgb.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('')}`
 
-/** Muted on both themes: low chroma, lighter dots on dark. Label text is a
- *  deeper (light theme) or paler (dark theme) shade of its topic's dot. */
+/** Muted on both themes: low chroma, lighter dots on dark. */
 const DOT = { light: { l: 0.66, c: 0.11 }, dark: { l: 0.72, c: 0.1 } }
-const TEXT = { light: { l: 0.42, c: 0.12 }, dark: { l: 0.86, c: 0.08 } }
+/**
+ * A topic's name keeps its topic's hue and stands off its own dots. On dark
+ * the text is a bright shade of the hue inside a soft glow of a light tint of
+ * it; on light a brighter shade would fade into the white canvas, so the text
+ * is a deep shade of the hue inside a white halo. `glow` is the glow's tint
+ * (lightness, chroma) and opacity.
+ */
+export const LABEL_INK = {
+  dark: { text: { l: 0.95, c: 0.06 }, glow: { l: 0.98, c: 0.01, alpha: 0.45, edge: 2 } },
+  light: { text: { l: 0.38, c: 0.12 }, glow: { l: 1, c: 0, alpha: 0.95, edge: 2 } },
+}
+
 
 /**
  * One colour per topic cluster: its hue is the cluster centre's angle around
@@ -88,16 +105,17 @@ const TEXT = { light: { l: 0.42, c: 0.12 }, dark: { l: 0.86, c: 0.08 } }
  * from the middle so neighbours at the same angle still differ.
  */
 export function topicColors(clusters: GraphCluster[], bounds: GraphBbox | undefined, dark: boolean): TopicColors {
-  const dot = new Map<number, Rgb>(), text = new Map<number, string>()
+  const dot = new Map<number, Rgb>(), text = new Map<number, string>(), glow = new Map<number, string>()
   const cx = bounds ? (bounds[0] + bounds[2]) / 2 : 0, cy = bounds ? (bounds[1] + bounds[3]) / 2 : 0
   const half = bounds ? Math.max(bounds[2] - bounds[0], bounds[3] - bounds[1]) / 2 || 1 : 1
-  const d = dark ? DOT.dark : DOT.light, t = dark ? TEXT.dark : TEXT.light
+  const d = dark ? DOT.dark : DOT.light, ink = dark ? LABEL_INK.dark : LABEL_INK.light
   for (const c of clusters) {
     if (c.id < 0) continue
     const hue = ((Math.atan2(c.y - cy, c.x - cx) * 180) / Math.PI + 360) % 360
     const step = (Math.min(1, Math.hypot(c.x - cx, c.y - cy) / half) - 0.5) * 0.08
     dot.set(c.id, oklchToRgb(d.l + step, d.c, hue))
-    text.set(c.id, hex(oklchToRgb(t.l, t.c, hue)))
+    text.set(c.id, hex(oklchToRgb(ink.text.l, ink.text.c, hue)))
+    glow.set(c.id, labelGlow(oklchToRgb(ink.glow.l, ink.glow.c, hue), ink.glow.alpha, ink.glow.edge))
   }
-  return { dot, text }
+  return { dot, text, glow }
 }

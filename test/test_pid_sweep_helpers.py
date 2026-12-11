@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+from own_thread_patch_helpers import patch_on_this_thread
 
 from kiro_crew import platform_compat
 from kiro_crew.session_pid import (
@@ -82,7 +83,7 @@ class TestKillPidTree:
         """pid <= 0 is catastrophic — must return immediately."""
         from kiro_crew.session_pid import _kill_pid_tree
 
-        with patch("os.kill") as mock_kill:
+        with patch_on_this_thread("os.kill") as mock_kill:
             assert _kill_pid_tree(0) == (0, False)
             assert _kill_pid_tree(-1) == (0, False)
             mock_kill.assert_not_called()
@@ -214,7 +215,7 @@ class TestSweepPidEntries:
         """pid <= 0 is catastrophic for os.kill — must be pruned immediately."""
         from kiro_crew.session_pid import _sweep_pid_entries
 
-        with patch("os.kill") as mock_kill:
+        with patch_on_this_thread("os.kill") as mock_kill:
             killed, dead, _ = _sweep_pid_entries(
                 ["0", "-1", "1:0", "0:100", "1:-1"],
                 should_skip_tagged=lambda gw, p: False,

@@ -11,7 +11,7 @@
 ## File Layout
 
 Backend tests live under the roots `setup.cfg` pins in `testpaths`
-(`test` plus `src/kiro_crew/apps/builtins`): pytest recurses into
+(`test`, `src/kiro_crew/apps/builtins` and `src/kiro_crew/crew_image`): pytest recurses into
 `test`, so nested `test/<pkg>/test_*.py` files are collected too (for
 example `test/metrics/`, `test/e2e/`, `test/integration/`), alongside
 helper subdirectories that hold shared fixtures rather than tests (for
@@ -164,10 +164,30 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache, a
   module-level `None` a function fills through `global`, or a module-level empty dict
   a function stores keys into, in `src/kiro_crew` that no floor resets).
+  A cache keyed by a path under `tmp_path` is not isolated by that key: with
+  `tmp_path_retention_policy = failed` pytest removes a passing test's `tmp_path`, and
+  it names that directory from the first 30 characters of the test's node name, so a
+  later test sharing that prefix (a parametrized sibling of a long-named test) gets the
+  same path back and reads the entry the earlier one wrote. A change that makes
+  production code READ a cache still listed in `test/process_cache_floor_baseline.txt`
+  ships its floor reset and deletes that line in the same commit: a listed cache has
+  no reset, so each new reader turns an earlier test's entry into a later test's
+  answer. Wrong: `auth.store` starts
+  answering from `_REFUSED_IN_PROCESS[(str(kas_dir), slot)]` while the name is still a
+  baseline row, so a `refused` case of a parametrized test makes the next case, given
+  the same `tmp_path`, read `sign_in_expired` with no issuer call. Right: the same diff
+  adds a `@per_test_guard` reset (`test/conftest_resets_kas_auth.py` clears it through
+  `sys.modules.get("kiro_crew.auth.store")` before and after each test) and drops the
+  baseline row.
   Never fake a spawn or kill by patching an attribute of a module other code shares
   (a module's `subprocess` alias's `Popen` is `subprocess.Popen` for the whole worker, the
   subprocess pool's helper child included): rebind the name in the module under test
   alone, as `test_acp_deepseek_backend.py`'s `_module_with` does for `subprocess_mod`.
+  When the module under test is the shared kill helper itself (`platform_compat`), or
+  calls `os.kill` / `os.killpg` beside it, no importer's name is the test's alone: fake
+  the `os` function on the test's thread with `test/own_thread_patch_helpers.py`'s
+  `patch_on_this_thread`, which passes every other thread's call to the real one, and
+  fake the `os.getpgid` / `os.getpid` it reads the same way.
   [Class 4](#4-order-dependence-and-shared-state).
 - **D12. Prove it.** Each new or changed test passes 20 times at `-n0`, 10 times at
   `-n 4` beside its neighbours, and in a shuffled order. A FIX to a flaky test also
@@ -617,6 +637,17 @@ def test_custom_work_dir(self, tmp_path):
     client = AcpClient(work_dir=tmp_path)
 ```
 
+Reach a store or config file through the product's own path function, never a
+file name typed into the test. The product moves a store when it needs to, and
+every test that spells the old name then reads or seeds a file nothing opens.
+```python
+# WRONG: red as soon as the cron store moves to another file
+jobs = json.loads((config_dir() / "crons.json").read_text(encoding="utf-8"))
+# RIGHT: follows the store wherever the product keeps it
+from kiro_crew.cron_service.store_location import store_path
+jobs = json.loads(store_path(config_dir()).read_text(encoding="utf-8"))
+```
+
 Assert path containment against the fixture's resolved root, not a substring
 such as `.kiro/crew` that may also occur in `tmp_path`'s ancestors. Parameterize
 path-repair tests with a same-named ancestor directory so this stays independent
@@ -745,6 +776,19 @@ shards run it on BSD tools. This covers a workflow step the test extracts, since
 Actions runs that step on Linux but the test does not. A shell script outside
 `.github/` uses the portable form. `test/test_gnu_only_shell_usage.py` enforces both
 and holds the reviewed exceptions.
+
+A shell pipe that reads raw bytes (a blob, an image, a `head -c` slice) through
+`tr`, `sed`, `grep`, `awk`, `cut` or `wc -m` runs that tool under `LC_ALL=C`.
+GNU tools read bytes in any locale, so Linux CI is green. The macOS tools read
+input as the locale's charset, and the macOS runners use `en_US.UTF-8`. At the
+first byte that is not valid UTF-8 (a PNG's leading `0x89`), macOS `tr` prints
+`Illegal byte sequence` and stops. An `|| true` or an unchecked pipe then turns
+that into an empty result. `added-text-lines.sh` counted NUL bytes this way, so
+on macOS every binary read as text and four tests in
+`test/test_added_text_lines.py` failed on every PR the macOS suite ran on
+(#48253, fixed in #48597). A test for such a script also runs it under a UTF-8
+locale with a stand-in that fails like the BSD tool, so Linux CI catches the
+missing `LC_ALL=C` too.
 
 ### Shell stand-ins that trap a group signal
 
@@ -946,6 +990,24 @@ the snapshot is queued (`ws_snapshot_hold.HELD_FRAMES_KEY` is `None` once it is)
 For SSE, the initial `dashboard` frame proves registration. A delivery fence
 orders events within registered queues; it cannot establish that a connection
 joined before an earlier event. Use bounded frame receives to establish readiness.
+
+### Fake servers and threads: wait for the fake to record
+
+A fake server, bus or worker thread a test starts records what it saw on its own
+thread, often after it has answered. The client call returning proves the reply
+was sent, not that the fake stored the request. Have the fake set a
+`threading.Event` (or put on a `queue.Queue`) once it has recorded, and wait on it
+with a bound before asserting; or `join(timeout)` a thread that exits when done,
+then assert `not t.is_alive()`. Never `sleep` to give it time (D1).
+```python
+# WRONG: the fake bus may not have stored the peer yet
+client.call("Hello")
+assert bus.peers == ["client"]
+# RIGHT: the fake sets bus.recorded after it appends to bus.peers
+client.call("Hello")
+assert bus.recorded.wait(timeout=30), "fake bus never recorded the peer"
+assert bus.peers == ["client"]
+```
 
 ### Loop-wiring tests stub every dispatched operation
 
@@ -1225,6 +1287,15 @@ over budget.
   inventory landed while a change adding three readers was open (fixed in
   [cf5a3845d5](https://github.com/kirodotdev/KiroCrew/commit/cf5a3845d5036b6d7a932dc58dccfac63622afc1)).
   Review notes it through AutoSDE `a-cross-file-check-reruns-on-latest-main`.
+- **A change that adds a member a check covers reruns it on the latest `main` too.**
+  The gate may have landed after your base: a dashboard route under a route
+  classification gate, a `__reset…ForTests` seam under the `moduleStateReset` registry,
+  a UI string under the `noSoErrorCopy` baseline, an API route the crew SDK
+  publishes. Wrong: a route added on a base older than the gate; both PRs pass and
+  `main` is red once both merge. Right: rebase, regenerate
+  (`packages/crew-sdk/tools/regenerate.sh` for the SDK, the two `website/` commands
+  above), run the gate's own test, satisfy it (classify the route, register the
+  reset), push.
 - **Prove it with a two-branch merge.** In a scratch clone, cut two branches from one
   base, make one change of the counted class on each (different files) and update the
   record exactly as the failure message says, then merge both and run the test. It is
@@ -1464,15 +1535,15 @@ that opened it, and list the ones still open when the worker ends. A run with
 
 ## Which conftest you are standing on
 
-There are **two** testpaths (`setup.cfg`'s `testpaths = test
-src/kiro_crew/apps/builtins`) and they do **not** get the same fixtures. Know which
+There are **three** testpaths (`setup.cfg`'s `testpaths = test
+src/kiro_crew/apps/builtins src/kiro_crew/crew_image`) and they do **not** get the same fixtures. Know which
 floor is under your file before you decide what to isolate yourself:
 
 | Your test lives in | It inherits |
 |---|---|
 | `test/` | the rootdir `conftest.py` **and** `test/conftest.py` |
 | `src/kiro_crew/apps/builtins/**/tests/` (one level down) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement`) |
-| `src/kiro_crew/apps/builtins/**/*_tests/` (today only `aws_control/crew/runtime/container_tests/`) | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
+| `src/kiro_crew/crew_image/runtime/container_tests/` | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
 
 The **rootdir `conftest.py` is the host-mutation floor**: everything in it protects the
 developer's machine rather than the correctness of one suite, so it holds for all
@@ -2281,7 +2352,7 @@ measures, never above.
 - Tests MUST NOT reconfigure or restart a real host service. This is enforced,
   not just asked for: the **rootdir** `conftest.py` (distinct from
   `test/conftest.py`, which only applies to `test/` — `testpaths` also collects
-  `src/kiro_crew/apps/builtins`) pins `$XDG_CONFIG_HOME` to a tmp
+  `src/kiro_crew/apps/builtins` and `src/kiro_crew/crew_image`) pins `$XDG_CONFIG_HOME` to a tmp
   dir so `dev_fleet._dropin_path()` cannot name the operator's real
   `~/.config/systemd/user/kirocrew.service.d/` (or `kirocrew-gateway.service.d/`
   on a host whose live unit has that name), and traps every stdlib
@@ -3177,6 +3248,16 @@ about the code. Each is a hermeticity gap, and each has one fix:
   on the host that cannot hold it.
 - **`"python3"` is not on PATH on Windows.** Spawn the interpreter as `sys.executable`; a
   literal name fails with cmd's 9009 and every verdict downstream reads as a plain failure.
+- **A distribution can rewrite `sys.executable` outside a virtual environment.** Homebrew's
+  `sitecustomize.py` sets `sys.executable` and `sys._base_executable` to its own install
+  path whenever `sys.prefix == sys.base_prefix` and `PYTHONEXECUTABLE` is unset, and on
+  its framework build `sys.orig_argv[0]` names the framework's inner binary. A child
+  started through a bare link to the host Python therefore does not report that link:
+  `test_managed_bundle_switch` read `/opt/homebrew/opt/python@3.12/bin/python3.12` where
+  it expected `<bundle>/python`, on every run, and passed on CI. A test that reads back
+  which path a child interpreter was started through makes that path a virtual
+  environment (`venv.EnvBuilder(symlinks=True).create(bundle)`, then `bundle/bin/python`):
+  an interpreter inside one keeps the path it was started through.
 - **A run started under `nohup` ignores SIGHUP in every worker.** An ignored signal
   stays ignored across `exec` (a handler does not), a POSIX shell cannot trap a signal it
   started with ignored, and `push_guard.py` keeps an inherited ignore on purpose, as
@@ -3248,6 +3329,14 @@ about the code. Each is a hermeticity gap, and each has one fix:
   made-up names for every test; a test about particular names pins its own on top, and
   the lookup's own test captures the real function at import (`_REAL_HOST_NAMES` in
   `test_slack_code_channel_board.py`).
+- **The ssh floor asks DNS whether a host name is this machine.** A name in an ssh
+  target position that the textual layers cannot place goes to
+  `argv_floor._resolved_host_verdict`, whose worker runs `getaddrinfo` on it and caches
+  the answer for the process. `_pin_host_verdicts_not_self`
+  (`test/conftest_floor_seams.py`) answers "not self" for every test, which is what DNS
+  says for a made-up name; a test of the verdict layer binds the real function back
+  (`_REAL_RESOLVED_HOST_VERDICT` in `test/denied_commands_security_helpers.py`) and
+  stubs the resolver under it.
 - **A live ssh-agent is the operator's, not the test's.** A registry git network step
   that keeps the ssh agent repairs a stale `SSH_AUTH_SOCK` from the agent sockets on the
   host (`subprocess_env._git_network_step_env`), so on a developer host with a live
@@ -3626,15 +3715,15 @@ full collection over the 2,233 `test/metrics` tests that ran next took 0.14-0.18
 instead of 0.65-0.66 s (two runs each).
 
 **3. Never leave a closure over a test's state in a module global.** A setter such as
-`set_share_tree_reader(lambda key: ...)` keeps the state, and every `MagicMock` call it
+`set_share_tree_placement_reader(lambda key: ...)` keeps the state, and every `MagicMock` call it
 recorded, until something overwrites the global.
 
 ```python
 # Wrong: the 2,000-slot state and its mocks live until the next test builds a state
-set_share_tree_reader(lambda key: _share_tree_root(self, key))
+set_share_tree_placement_reader(lambda key: _share_tree_placement(self, key))
 
 # Right (test side): put back what the test inherited
-monkeypatch.setattr(sharing, "_tree_root_reader", sharing._tree_root_reader)
+monkeypatch.setattr(sharing, "_tree_placement_reader", sharing._tree_placement_reader)
 ```
 
 A global that production wires once at boot belongs in the floor's
@@ -4326,6 +4415,25 @@ cannot help: by then the turn is over.
 the demux has not read the line yet. The same pin behind the buffer-drain signal reds on
 the mutation that broadcasts an unknown session's frame; behind the budget it can pass
 either way.
+
+**A fake server publishes its per-connection handler before it starts the handler's
+thread.** `self.peer = FakeBusPeer(sock).start()` runs the assignment only after
+`start()` returns, and by then the peer thread can already have answered the client:
+the test finishes its whole exchange and reads `bus.peer` as `None`. Bind the object
+first, then start it, so anything the client received happened after the publish:
+
+```python
+# WRONG: the peer serves the client before self.peer is set
+self.peer = FakeBusPeer(sock).start()
+# RIGHT: published first; the reply the client waited on orders the read after it
+peer = FakeBusPeer(sock)
+self.peer = peer
+peer.start()
+```
+
+Measured on 32 cores, 64 xdist workers beside 32 busy loops:
+`test_dbus_client.py::test_connect_uses_the_first_candidate_that_listens` failed
+1,353 of 9,000 runs in the wrong shape and 0 of 12,000 in the right one.
 
 **Ask before you park when a refusal has to be armed under the waiter's own handle.**
 `_rearm_resume` captures `info._resume_event` at ARM time and the re-armed retry drops
@@ -5362,6 +5470,37 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   `PX_TOLERANCE`, the quiet window or a timeout would have shipped both. Measured with 6
   of 8 cores busy: 10 of 30 red after the first fix, 30 of 30 green after the second.
 
+- **Received is nothing yet: the route is still loading.** `member-memory.spec.ts` went to
+  `/settings/memory` and found no `Memory for Global memory` tab list within 5 s. The
+  failure video shows the app frame with an empty pane, and the page wrote no wrong value.
+  A fresh browser context loads that route only after `load`, through two lazy chunks
+  (`SettingsPage`, then `MemoryTab`), about 140 requests in all. That took about 1 s on an
+  idle host and passed 5 s with every core busy. The first assertion after `goto` was
+  timing the whole cold load against the default 5 s. Wait for the first request that
+  only the loaded route sends, armed before `goto`, with a bound sized for a cold load:
+
+  ```ts
+  // WRONG: the default 5 s covers `load`, two lazy chunks and the first data read
+  await page.goto('/settings/memory')
+  await expect(page.getByRole('tablist', { name: 'Memory for Global memory' })).toBeVisible()
+
+  // RIGHT: on this route only MemoryTab's cards read the store list, so its answer
+  // means both chunks mounted and the picker has its data. Arm it right before a
+  // full `goto`: the bot editor reads the same list, and a wait armed earlier
+  // could take that page's answer instead
+  const storeListRead = page.waitForResponse(r =>
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/memory/stores',
+  { timeout: 20000 })
+  await page.goto('/settings/memory')
+  await (await storeListRead).finished()
+  await expect(page.getByRole('tablist', { name: 'Memory for Global memory' })).toBeVisible()
+  ```
+
+  Before you take this shape, prove it: log the page's requests and the time the element
+  appears. Here the tab list appeared 150 ms after the 5 s deadline, with no error and no
+  request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
+  `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
+
 To check a fix, run the spec through the harness gateway (`test/test_playwright_e2e.py`) with
 `--repeat-each=30 --retries=0` and expect 30 of 30. A spec that stays green idle can still
 be red under load: the form-switch miss was 0 of 30 idle and 10 of 30 with most cores busy.
@@ -5534,6 +5673,28 @@ failure. The four extra skips ARE the capability-gated tests standing aside, whi
 proves the runner lacked the capability and the one failure was the test that forgot
 to stand aside with them. No log spelunking required.
 
+### A size the product checks against the real host
+
+Some product code caps a value at a share of the host: the pod memory cap is 80% of
+physical RAM (`kiro_crew.pod.limits.host_memory_cap_bytes`) and the pod CPU cap is one
+core per CPU (`host_cpu_cap_percent`). A test that writes a fixed size (`8G`, `800%`)
+and runs code that calls such a cap passes on a large runner and fails on a small one.
+The fleet is not one size. A macOS runner has about 7 GiB of RAM; a Linux runner has
+more.
+
+Pin the host size in the shared fixture of every test module that reaches the cap.
+Pin the cap function or `platform_compat.host_total_mib` and `os.cpu_count`. Keep the
+real function under another name for the one test that checks the real host. A test
+about the cap itself sets its own small host and asserts the refusal, so the cap stays
+tested.
+
+MEASURED: `test/test_pod_up_checkout.py::TestPinsTheRealPath::test_an_unpinned_env_file_takes_the_checkout_and_keeps_its_settings`
+(added by #50635 on 2026-12-10) wrote `MEMORY=8G`. On the macOS runners `pod up`
+refused it: `memory '8G' is above this host's pod cap of 5734M`. It failed shard 2 of
+`macOS Tests / Backend Tests (macOS)` on six pull requests on five bases between 04:22
+and 07:22 PST. #50723 pins a 64 GiB, 16 CPU host in `_isolate_pod_host_state`
+(`test/pod_helpers.py`), the autouse fixture every pod test module imports.
+
 ### A test that says "every host" but was never run on Windows
 
 `test/test_app_script_cron_sibling_import.py` claimed its recorder cases run "on every
@@ -5555,6 +5716,36 @@ Two rules close it:
   before it merges: locally (`-n0` on one file is seconds) or by reading the
   `Backend Tests (Windows)` shards of its own round. A recorder or spy that asserts it
   saw a call is the shape to watch for: on a host that refuses early it sees nothing.
+
+### A path a Windows helper hands to a fake
+
+On Windows `platform_compat.rmtree_force` calls `shutil.rmtree`, and the `os` calls
+its error hook makes, with the extended-length spelling of the tree
+(`\\?\C:\...`), and `Path.resolve()` can return that spelling too. A fake or an
+assert that compares such a path with `==`, `in` or `startswith` against a plain
+path never matches it. The fake then does nothing, and the test fails on the
+Windows shards alone. `test/test_snapshot_replace_db_sidecars.py` reddened main
+that way ([#48088](https://github.com/kirodotdev/KiroCrew/pull/48088)).
+
+Compare a path a fake receives, or one the code under test recorded, with
+`same_path(a, b)` from `test/path_identity.py`. On Windows it folds the `\\?\` and
+`\\?\UNC\` prefixes, then compares as `Path` does (case-insensitive there); on
+POSIX it is `Path(a) == Path(b)`. A file already near the line cap can fold in
+place with `platform_compat.strip_extended_length_prefix(str(path))` instead,
+which the ratchet below accepts too. Inside product code the rule is
+`strip_extended_length_prefix` on both sides ([platform-compat](platform-compat.md)).
+`shutil` is one module for the whole process, so a fake installed for a plain
+`shutil.rmtree` caller is also what `rmtree_force` reaches: fold in every `rmtree`
+fake, not only in the ones whose caller uses `rmtree_force` today.
+
+`test/test_rmtree_fake_path_fold_ratchet.py` fails on a function installed as
+`rmtree` (`monkeypatch.setattr`, `mock.patch`, `mock.patch.object`) that compares
+its path argument without `same_path` or `strip_extended_length_prefix`. A
+comparison that cannot meet the prefix says so with `# path-fold-ok: <reason>` on
+one of its lines. The ratchet reads only the fake's own body: a path the fake
+records and the test asserts afterwards (`seen == [tree]`), a fake bound through
+`functools.partial` and a module swapped whole (`SimpleNamespace(rmtree=f)`) are
+held to this rule by review.
 
 ### A fixture written as text and compared as bytes
 

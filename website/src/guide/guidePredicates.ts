@@ -26,6 +26,7 @@ import {
   type UiSelectionId,
 } from '../uiLocations/conditions'
 import { readPreviewFlag } from '../utils/previewFlags'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type PredicateState = 'met' | 'unmet' | 'unknown'
 
@@ -38,6 +39,13 @@ export type SelectionState = 'selected' | 'none' | 'empty' | 'unknown'
 
 const facts = new Map<string, Map<symbol, boolean>>()
 const selections = new Map<string, Map<symbol, { selected: boolean; available: boolean; name?: string; aliases?: readonly string[]; identity?: string }>>()
+
+/** Test seam: no predicate or selection reported, as at load. */
+function __resetGuidePredicatesForTests(): void {
+  facts.clear()
+  selections.clear()
+}
+registerModuleStateReset(__resetGuidePredicatesForTests)
 
 function reported(id: string): boolean | null {
   const held = facts.get(id)

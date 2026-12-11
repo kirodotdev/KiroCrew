@@ -53,7 +53,7 @@
  */
 import { useRef, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient, focusManager } from '@tanstack/react-query'
-import { Info, Loader2, Paperclip } from 'lucide-react'
+import { Info, Loader2, Paperclip, X } from 'lucide-react'
 import ChatMessageList, { type VirtualTranscriptHandle } from './ChatMessageList'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from '../pages/chat/shared-crew/MessageByline'
@@ -112,6 +112,7 @@ import type { ChatEmbedHideKey } from './chatEmbedHide'
 import type { MessageRenderer } from './messageRenderers'
 import { ProseFencesContext, proseFenceSet } from '../components/codeBlockProse'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
+import { RowDisclosureProvider } from '../pages/chat/rowDisclosure'
 import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from '../components/QueueStack'
 import { hydrateQueuedBubbles, normalizeQueueEntries } from '../store/chatSlice'
 
@@ -316,6 +317,8 @@ interface ChatSlotData {
   /** The session waits on something only the full chat shows or answers: a
    *  change card, a guide offer or a browser ask (the slot list's flag). */
   needs_full_chat?: boolean
+  /** The running turn's reasoning so far; present only while it runs and has some. */
+  thinking?: string
   /** Messages waiting for the running turn: sent from this embed while busy,
    *  or from another surface. Rendered read-only above the composer. */
   queue?: unknown[]
@@ -1644,9 +1647,12 @@ function ChatEmbed({
           allowed to offer the tier (#5434). */}
       {/* A host's own prose fences wrap like the built-in ones (`proseFences`). */}
       <ProseFencesContext.Provider value={proseFenceTags}>
+        {/* A row's open state outlives its remount when a poll regroups the turn. */}
+        <RowDisclosureProvider resetKey={slotKey}>
         <ChatMessageList
           ref={listRef}
           messages={shownMessages}
+          liveThinking={running && !hidden('thinking') ? shown?.thinking : undefined}
           running={running}
           onApprove={approve}
           onApproveBatch={approveBatch}
@@ -1701,6 +1707,7 @@ function ChatEmbed({
             ),
           }}
         />
+        </RowDisclosureProvider>
       </ProseFencesContext.Provider>
       {/* The send-tail row is announced visually by the new-message scroll;
           a screen-reader user would otherwise only notice the button
@@ -1812,13 +1819,27 @@ function ChatEmbed({
           like nothing happened. */}
       {attachments.uploadingNames.length > 0 && (
         <div
-          role="status"
           data-testid="chat-embed-uploading"
           className="shrink-0 flex items-center gap-2 px-3 pt-2 text-[12px] text-muted min-w-0"
         >
-          <Loader2 size={14} className="animate-spin shrink-0" aria-hidden="true" />
-          <span className="shrink-0">{i18nT('appSdk.chatEmbed.uploading_files')}</span>
-          <span className="truncate" title={fmtList(attachments.uploadingNames)}>{fmtList(attachments.uploadingNames)}</span>
+          <span role="status" className="flex items-center gap-2 min-w-0">
+            <Loader2 size={14} className="animate-spin shrink-0" aria-hidden="true" />
+            <span className="shrink-0">{i18nT('appSdk.chatEmbed.uploading_files')}</span>
+            <span className="truncate" title={fmtList(attachments.uploadingNames)}>{fmtList(attachments.uploadingNames)}</span>
+          </span>
+          {/* The line unmounts with this button once the aborts settle, so a
+              keyboard user's focus moves to the draft first, not to <body>. */}
+          <button
+            type="button"
+            className="shrink-0 grid place-items-center size-5 rounded hover:bg-bg-hover"
+            aria-label={i18nT('components.chatInput.cancel_uploading_name', { name: fmtList(attachments.uploadingNames) })}
+            onClick={e => {
+              if (document.activeElement === e.currentTarget) textareaRef.current?.focus()
+              attachments.cancelUploads()
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       )}
 

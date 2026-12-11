@@ -42,9 +42,11 @@
 
 import { parseCssColor, relativeLuminance } from './iconContrast'
 import { TAILWIND_RUNTIME_PATH as TAILWIND_RUNTIME_PATH_ROOT } from './vendorPaths'
-import { BASE_PATH, withBase } from './basePath'
-/** The runtime's served path under this build's base (the bare path in the stock build). */
-const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT)
+import { frameDocumentBase, withBase } from './basePath'
+/** The runtime's served path under this build's base (the bare path in the stock
+ *  build). Never the relayed pane's base: this path is written into the frame
+ *  document, which must not carry the pane capability (frameDocumentBase). */
+const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT, frameDocumentBase())
 import { sanitizeCssValue } from './cssSanitize'
 import { SWIPE_GESTURE_IDLE_MS } from './trackpadGesture'
 import { HEIGHT_REPORTER_BODY } from './widgetHeightReporter'
@@ -819,7 +821,7 @@ const POPOUT_LINK_BRIDGE_BODY = `(function(){
  * button's localized *label*, in which `%HOST%` stands for the link's host, and
  * the *origin* and *base* of the dashboard that builds the tab. No widget
  * content. */
-export function popoutLinkBridgeScript(label: string, origin: string = window.location.origin, base: string = BASE_PATH): string {
+export function popoutLinkBridgeScript(label: string, origin: string = window.location.origin, base: string = frameDocumentBase()): string {
   const literal = (s: string) => JSON.stringify(s).replace(/</g, '\\u003c')
   return `var LABEL = ${literal(label)}, ORIGIN = ${literal(origin)}, BASE = ${literal(base)};\n${POPOUT_LINK_BRIDGE_BODY}`
 }

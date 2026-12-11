@@ -332,6 +332,9 @@ export interface ChatInputProps {
    *  preparation lock): the chip shows a spinner and announces it (#20351). */
   projectSwitching?: boolean
   onStop?: () => void
+  /** This box answers the user's stop-reply chord (`stop-turn` in Settings →
+   *  Shortcuts) and names it in the Stop tooltip. Only the main chat sets it. */
+  stopShortcut?: boolean
   /**
    * True when an EMPTY composer can hand the thread back to the agent, so the
    * dead send button becomes a Continue control instead. Offered on any idle

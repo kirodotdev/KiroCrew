@@ -111,6 +111,21 @@ long C call starves the daemon thread too, so it ends at the backstop.  A
 desktop budget keeps the exact alarm: a later backstop would let the desktop
 app's liveness kill land before the stack dump.
 
+**A host-wide memory stall is a pause too, whatever the budget.**  A swapless
+host running out of memory stops running user processes for a minute or more
+before the kernel's OOM killer acts, and an alarm armed before that fires the
+moment the host resumes, ending a gateway the host had stopped, not one that
+wedged (rfc-host-memory-guard.md §2.3).  So on Linux every poll reads
+the host's memory PSI (``/proc/pressure/memory`` ``full avg10``);
+while it reads at or over :data:`HOST_STALL_PSI_FULL_AVG10`, each beat and that
+poll arm the kernel alarm :data:`HOST_STALL_GRACE_MAX_SECS` past the budget, and the
+daemon thread makes the budget's exit itself, net of the time it could not run,
+as on a managed budget.  A loop that wedges while the daemon thread runs still
+exits on the budget; one that holds the GIL in a C call meanwhile exits at the
+backstop.  Off for a gateway the desktop app hosts (``KIROCREW_DESKTOP_GATEWAY``):
+its liveness probe ends a silent gateway about a minute in regardless, so a later
+alarm there only loses the stack dump.
+
 **A wedged default executor is a stall too.**  Every ``asyncio.to_thread``
 call waits in the loop's default executor, so when its workers are all
 blocked no turn runs while the loop keeps beating.  The heartbeat beats only
@@ -154,6 +169,7 @@ from kiro_crew.platform_compat import (
     proc_pageins_for_pid,
     process_alarm_available,
 )
+from kiro_crew.platform_compat_metrics import linux_memory_psi_full_avg10
 
 logger = logging.getLogger("kiro_crew.dashboard.loop_watchdog")
 
@@ -174,6 +190,22 @@ PAGING_GRACE_MAX_SECS: float = 600.0
 #: other thread in the process is paging".  A shorter cap bounds how long a
 #: genuinely wedged loop can be kept alive by an unrelated thread's paging.
 PAGING_GRACE_MAX_SECS_MACOS: float = 120.0
+
+#: Memory PSI ``full avg10`` at or above which the host reads as stalling on memory
+#: (the same bar the memory guard's ``psi`` trigger uses).
+HOST_STALL_PSI_FULL_AVG10: float = 10.0
+
+#: How far past the exit budget the kernel alarm is armed while the host stalls
+#: on memory. The daemon thread still exits on the budget when it can run, so only
+#: a loop holding the GIL through a host stall waits this long.
+HOST_STALL_GRACE_MAX_SECS: float = 300.0
+
+
+def host_memory_stalled() -> bool:
+    """Whether the host's memory PSI ``full avg10`` reads a stall; False with no reading."""
+    reading = linux_memory_psi_full_avg10()
+    return reading is not None and reading >= HOST_STALL_PSI_FULL_AVG10
+
 
 #: Longest a no-op may wait in the loop's default executor before the heartbeat
 #: stops beating (:meth:`LoopStallWatchdog.default_executor_live`).  Every
@@ -536,6 +568,8 @@ class LoopStallWatchdog:
         log: logging.Logger | None = None,
         exit_now: Callable[[], None] | None = None,
         wall: Callable[[], float] = time.time,
+        host_stalled: Callable[[], bool] | None = None,
+        desktop_hosted: bool = False,
     ) -> None:
         self._stall_after = stall_after
         self._exit_after = exit_after
@@ -598,6 +632,16 @@ class LoopStallWatchdog:
             if self._decides_exit and exit_after is not None
             else 0.0
         )
+        # The host-stall hold (see the module docstring): the reader, whether it is
+        # allowed (an exit budget, not desktop-hosted), whether the last poll read a
+        # stall, and the beat generation whose silence the daemon thread then owns
+        # the exit of.
+        self._host_stalled = host_stalled
+        self._host_hold_on = (
+            host_stalled is not None and exit_after is not None and not desktop_hosted
+        )
+        self._host_stalling = False
+        self._held_generation: int | None = None
         # Per silence (beat generation), on the daemon thread only: the seconds
         # it could not run, the silence net of those at which it exits, and
         # whether it has started that exit.
@@ -661,7 +705,13 @@ class LoopStallWatchdog:
             self._loop_native_thread_id = threading.get_native_id()
             self._beat_generation += 1
         if self._later_active and self._exit_after is not None:
-            self._rearm_alarm(self._exit_after + self._backstop_slack)
+            if self._host_stalling:
+                # Armed under the lock in ``_rearm_alarm``; the generation this beat
+                # opened is the silence the daemon thread owns the exit of.
+                self._held_generation = self._beat_generation
+                self._rearm_alarm(self._exit_after + HOST_STALL_GRACE_MAX_SECS)
+            else:
+                self._rearm_alarm(self._exit_after + self._backstop_slack)
 
     def default_executor_live(self, loop: asyncio.AbstractEventLoop) -> bool:
         """Probe *loop*'s default executor; ``False`` once a probe has waited too long.
@@ -814,6 +864,7 @@ class LoopStallWatchdog:
         self._note_own_pause(mono, silence, generation)
         self._note_sustained_lag()
         self._defer_exit_while_paging(silence)
+        self._hold_while_host_stalls(silence, generation)
         self._decide_exit(silence, generation)
         if silence >= self._enrich_after and not self._enriched:
             self._enriched = True
@@ -1032,6 +1083,55 @@ class LoopStallWatchdog:
                 exit_after + self._paging_grace_max,
             )
 
+    def _hold_while_host_stalls(self, silence: float, generation: int) -> None:
+        """Move the kernel alarm past the budget while the host stalls on memory.
+
+        Evidence: the host's memory PSI (:func:`host_memory_stalled`). While it
+        holds, every beat arms the alarm
+        :data:`HOST_STALL_GRACE_MAX_SECS` past the budget (:meth:`beat`), and this
+        poll re-arms it now for the silence under way, so an alarm armed before a
+        stall cannot fire into its resume. The daemon thread then owns that
+        silence's exit (:meth:`_decide_exit`), at the budget net of its own pauses.
+        """
+        reader = self._host_stalled
+        if (
+            reader is None
+            or not self._host_hold_on
+            or not self._later_active
+            or self._exit_after is None
+        ):
+            return
+        try:
+            stalled = bool(reader())
+        except Exception:  # noqa: BLE001 - a reading must never stop the watchdog
+            stalled = False
+        was, self._host_stalling = self._host_stalling, stalled
+        if not stalled:
+            if was:
+                self._log.info("host memory stall over; the stall alarm is back on its budget")
+            return
+        # Re-asserted on every stalled poll: a paging deferral in this same poll may
+        # have armed the alarm earlier than the hold's deadline.
+        remaining = self._exit_after + HOST_STALL_GRACE_MAX_SECS - silence
+        due = self._alarm_due_at
+        if remaining > 0 and (due is None or due < self._now() + remaining - 0.5):
+            if not self._rearm_alarm(remaining, unless_beat_since=generation):
+                return
+        # Under the lock, and only for the silence still under way: a beat since this
+        # poll sampled owns a newer generation, which a stale poll must not replace.
+        with self._alarm_lock:
+            if generation == self._beat_generation:
+                self._held_generation = generation
+        if not was:
+            self._log.warning(
+                "host is stalling on memory (PSI full avg10 >= %.0f): the stall exit "
+                "stays at %.0fs of silence the watchdog could see, and the "
+                "kernel alarm moves to %.0fs so a host pause cannot fire it",
+                HOST_STALL_PSI_FULL_AVG10,
+                self._exit_after,
+                self._exit_after + HOST_STALL_GRACE_MAX_SECS,
+            )
+
     def _note_own_pause(self, mono: float, silence: float, generation: int) -> None:
         """Add this poll's own lateness to the time this thread could not run.
 
@@ -1070,7 +1170,8 @@ class LoopStallWatchdog:
         leave time to account for it. Serialize the final clock and generation
         check with beat/stop so a recovered loop cannot lose to a stale poll.
         """
-        if not self._decides_exit or not self._later_active or self._exit_started:
+        owns = self._decides_exit or self._held_generation == generation
+        if not owns or not self._later_active or self._exit_started:
             return
         if silence - self._paused < self._exit_due:
             return

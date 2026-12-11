@@ -45,8 +45,9 @@ of an update (a new page, re-read rows or a reset) is removed and not built agai
 search stays the paged scan. A chat's file is removed when the chat is deleted or
 moved to trash, or when archive retention expires its segments
 (``history_archive_text.remove_expired_segments``: a cache built before a size
-rotation still holds the rows that moved into them), always by :func:`drop` and
-before the source is unlinked, together with every cache whose chain of
+rotation still holds the rows that moved into them) or a cut-off delete's staged
+segments are put back (``finish_staged_archives``), always by :func:`drop` and
+before the source is unlinked or put back, together with every cache whose chain of
 transcripts reads it. Closing a chat keeps its file, since a closed chat can be
 reopened and searched; the disk cap bounds the folder. No build starts while the
 chat's delete is in flight, nor on a chain that reads a chat moved to the trash
@@ -118,7 +119,12 @@ OPEN_MAX = 8
 #: query is folded the same way, so rows written under 2 are rebuilt.
 #: 4: a user hit's stored sender stamps are redacted (``static_hit``), so hits
 #: stored under 3 with raw stamps are rebuilt.
-FORMAT_VERSION = 4
+#: 5: a link in a stored snippet and a hit's link count end at a fullwidth mark
+#: (``url_runs``), so hits stored under 4 with the longer link are rebuilt.
+#: 6: a row's body also holds its pictures' alt texts and its media's file names,
+#: a moving picture counts as a video, and a linked local file as a file, so
+#: rows stored under 5 without them are rebuilt.
+FORMAT_VERSION = 6
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.

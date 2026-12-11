@@ -650,12 +650,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_work_copy,
         count_rows=_work_rows,
         count_opaque=_work_opaque,
-        # Three past the base. The state carries ``closed``, ``tombstones`` and
+        # Four past the base. The state carries ``closed``, ``tombstones`` and
         # ``forgotten``, and a closed item past the window leaves ``items``: a
         # savepoint of the shape that holds every item would resume holding them.
         # Each item carries ``pending_since`` and ``pending_wake_at``, which a
-        # savepoint without them would resume short of.
-        state_version=_FOLD_STATE_VERSION_BASE + 3,
+        # savepoint without them would resume short of. Each event line keeps up to
+        # ``WORK_EVENT_TEXT_LIMIT`` characters, so a savepoint holding lines cut at
+        # the shared ``TEXT_LIMIT`` would resume serving the cut lines.
+        state_version=_FOLD_STATE_VERSION_BASE + 4,
     ),
     PANEL_FOLD_NAME: _Fold(
         PANEL_FOLD_NAME,
@@ -689,6 +691,9 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({DASHBOARD_REFUSED_ENTRY_TYPE}),
         copy_state=_mistakes_copy,
         count_rows=_mistakes_rows,
+        # One past the base: a correction lands only on groups for its exact field, so
+        # an older savepoint can hold one on a longer name that ends with it; it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
     ),
     # The project report's fold, EAGER like every slot-keyed sibling. It is the widest
     # ``affects`` of the slot folds -- a work record, the unit opener and the three
@@ -704,11 +709,17 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # Four past the base: ``charged`` joined the state, then each item's
+        # Eight past the base: ``charged`` joined the state, then each item's
         # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
-        # answered since the newer of the report and the ``ask``; an older savepoint
-        # lacks them or reads the old meaning, so it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 4,
+        # answered since the newer of the report and the ``ask``, then a full
+        # ``spend`` map came to drop an unbound row instead of refusing a newly bound worker,
+        # then a full board came to let its oldest closed task go for a new one,
+        # then an ``accept`` came to clear the task's ``verdict``,
+        # then a report ``mirror`` stopped minting a board;
+        # an older savepoint lacks them, reads the old meaning, has refused a bound
+        # worker's charges, holds a full board's first tasks, holds a verdict an
+        # earlier bar earned or holds a board a mirror minted, so it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 8,
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),
@@ -786,6 +797,10 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=WORKER_TYPES,
         copy_state=_worker_copy,
         count_rows=_worker_rows,
+        # A ``reset`` close between turns leaves the row as its turns put it, and the
+        # parts of one model call's reply join into ``last_said``, so a savepoint that
+        # stored either the old way is retired.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
         mode="lazy",
         lazy_reason=(
             "a part of ``workers``, read only when that fold is read: every session's "
@@ -818,6 +833,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({WORK_ENTRY_TYPE}),
         copy_state=_worktree_copy,
         count_rows=_worktree_rows,
+        # Two past the base: the item map keeps a window of the newest ids past its
+        # first ones, then a board's ``items`` came to count only its own board's
+        # creates (a conductor's new generation starts it again, and an id leaving the
+        # window keeps it). An older savepoint refused those ids or holds another
+        # board's count under the current generation, which no later entry resets, so
+        # it refolds cold. A carried state is not retired by a version move, so one
+        # written by an older build keeps its counts until that slot's next board.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
         mode="lazy",
         lazy_reason=(
             "a tree joins the logs of many slots, so its value is stale when ANY "

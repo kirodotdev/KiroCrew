@@ -102,7 +102,7 @@ describe('SessionActionsMenu popout items', () => {
   // omission -- the self-popout case above keeps pinning it.
   it('omitPopout: leaves out pop out / focus and keeps the rest of the menu', async () => {
     renderMenu({ omitPopout: true })
-    expect(await screen.findByText('Copy link')).toBeTruthy()
+    expect(await screen.findByTestId('session-menu-copy')).toBeTruthy()
     expect(screen.queryByText('Pop out to window')).toBeNull()
     expect(screen.queryByText('Focus popped-out window')).toBeNull()
   })
@@ -122,7 +122,8 @@ describe('ChatHeaderMenu split down row', () => {
     const rows = labels()
     const at = rows.indexOf('Pop out to window')
     expect(at).toBeGreaterThan(-1)
-    expect(rows.slice(at, at + 3)).toEqual(['Pop out to window', 'Split down', 'Copy link'])
+    // The Copy submenu row opens the next group.
+    expect(rows.slice(at, at + 3)).toEqual(['Pop out to window', 'Split down', 'Copy'])
     expect(rows.indexOf('Pin')).toBeLessThan(at)
     expect(rows).not.toContain('Split right')
   })
@@ -134,7 +135,7 @@ describe('ChatHeaderMenu split down row', () => {
     first.unmount()
 
     renderMenu()
-    await screen.findByText('Copy link')
+    await screen.findByTestId('session-menu-copy')
     const without = labels()
 
     const upTo = withSplit.indexOf('Pop out to window') + 1

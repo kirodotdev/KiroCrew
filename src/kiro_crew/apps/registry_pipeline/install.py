@@ -65,7 +65,7 @@ from kiro_crew.apps.registry_pipeline.checkout import (
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _entry_git_url,
     _git_target_is_unsupported,
-    _normalize_git_target,
+    _grant_repository,
     _strip_git_target_userinfo,
 )
 from kiro_crew.apps.registry_pipeline.indexes import _owner_tier_confirmed
@@ -389,6 +389,15 @@ async def install_from_registry(
             logger.debug("SEL audit failed for %s market refusal: %s", name, exc)
         return {"ok": False, "name": name, "code": "app_update_market_source", "error": error}
 
+    # An installed app whose folder is a git checkout keeps its files: refuse that
+    # here too, before any clone and before the take-down.
+    from kiro_crew.apps.manager import app_dir, git_checkout_obstruction
+
+    if installed is not None:
+        checkout = await asyncio.to_thread(git_checkout_obstruction, app_dir(name))
+        if checkout:
+            return {"ok": False, "name": name, "code": "app_update_git_checkout", "error": checkout}
+
     entry: dict[str, Any] | None
     if resolved_entry is not None:
         # Fresh installs only. An installed app is pinned to its recorded source
@@ -460,12 +469,12 @@ async def install_from_registry(
         # dialog does not open, and carry the repository this update would
         # install from. That coordinate is the consent proof the update route
         # takes to switch the grant to the repository (``handle_update_app``).
-        # It is the normalized form, which the storefront rows already expose as
+        # It is the grant form, which the storefront rows already expose as
         # ``trustRepository``; the clone URL itself stays out of the response.
         trust_repository = ""
         if not granted_repository and await asyncio.to_thread(_trust_grant_would_stay_local, name):
             code = "app_trust_local_only"
-            trust_repository = _normalize_git_target(git_url)
+            trust_repository = _grant_repository(git_url)
             reason = (
                 "this app is trusted for its local source only, so that trust does "
                 "not cover the repository version this update installs. Trust the "

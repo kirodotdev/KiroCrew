@@ -176,6 +176,7 @@ from kiro_crew.dashboard.handlers.cron import (  # noqa: E402, F401
     api_lessons,
     api_lessons_create,
     api_lessons_delete,
+    api_lessons_trigger,
     api_lessons_update,
 )
 
@@ -393,6 +394,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
+    api_notification_dnd_get,
+    api_notification_dnd_put,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -652,6 +655,7 @@ from kiro_crew.dashboard.handlers.updates import (  # noqa: E402, F401
     _version_key,
     api_changelog,
     api_gateway_restart,
+    api_gateway_restart_census,
     api_log_level,
     api_log_level_get,
     api_logs,
@@ -709,7 +713,7 @@ from kiro_crew.dashboard.theme_validate import (  # noqa: E402, F401
 # ── Prompts & Skills (extracted to handlers/prompts.py) ──
 
 
-_PROMPT_CACHE_TTL = 5.0  # seconds
+_PROMPT_CACHE_TTL_SECS = 5.0
 _prompt_cache: list[dict[str, Any]] | None = None
 _prompt_cache_ts: float = 0
 
@@ -891,7 +895,7 @@ def _list_aim_prompts(project_dir: Path | None = None) -> list[dict[str, Any]]:
     """
     global _prompt_cache, _prompt_cache_ts  # noqa: PLW0603
     now = time.monotonic()
-    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL:
+    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL_SECS:
         base = [dict(p) for p in _prompt_cache]
     else:
         base = _build_prompt_base()

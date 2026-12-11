@@ -38,7 +38,10 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     from kiro_crew.security import is_unverifiable_path_refusal, sensitive_path_refusal
 
     clear = bool(args.get("clear"))
-    project = str(args.get("project") or "").strip()
+    # Kept as given, like the project route: a folder name can end in a space.
+    project = str(args.get("project") or "")
+    if not project.strip():
+        project = ""
     old_project = getattr(slot, "project", "") or ""
     if clear or not project:
         try:
@@ -343,10 +346,10 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
             return "Error: session_rebound"
         # Live vocabulary, resolved INSIDE the lock. Map lowercased id AND
         # lowercased display name -> tag dict so requests resolve
-        # case-insensitively by either handle (maintainer audit ask from
-        # Closure guarantee: a user-created status tag has a uuid id, so
-        # name resolution is what keeps it reachable). Names are indexed
-        # first and ids second, so an id always wins a collision — ids are
+        # case-insensitively by either handle: a user-created status tag
+        # has a uuid id, so name resolution is what keeps it reachable.
+        # Names are indexed first and ids second, so an id always wins a
+        # collision — ids are
         # the authoritative handle.
         vocab_by_lower: dict[str, dict[str, Any]] = {}
         for t in state._tags:

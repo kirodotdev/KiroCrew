@@ -12,6 +12,7 @@ import React, { createContext, useSyncExternalStore, useContext, memo, useEffect
 import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBound'
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
+import { propsEqualExceptRoster } from '../utils/sessionRoster'
 import ReactMarkdown from 'react-markdown'
 import type { Components, ExtraProps } from 'react-markdown'
 import remarkAutolinkRules from '../utils/remarkAutolinkRules'
@@ -1701,4 +1702,6 @@ export default memo(function MarkdownRenderer({ content, streaming = false, onFi
       </PathActionCtx.Provider>
     </div>
   )
-})
+// A sidebar change rebuilds the roster; only a renderer whose text names a
+// changed session has anything new to draw.
+}, (prev, next) => propsEqualExceptRoster(prev, next, [next.content]))

@@ -1,6 +1,6 @@
 """A local grant's session runs nothing unasked on the engine, or does not start.
 
-No route creates such a session yet, so each test binds the session key the way
+Each test binds the session key the way
 ``chat_turn.turn_admission`` binds it before the claim, or stamps the grant's claim on
 a slot the way ``crew_api_auth`` stamps it on a request. The turn harness is the one
 ``test_crew_api_app_turn.py`` uses.
@@ -9,7 +9,7 @@ a slot the way ``crew_api_auth`` stamps it on a request. The turn harness is the
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from chat_runner_coverage_helpers import _complete, _runner_state, _set_stream, _settle, _slot
@@ -330,6 +330,20 @@ def test_a_grants_session_is_asked_for_on_kas_and_never_from_the_pool():
 # -- the turn ----------------------------------------------------------------------
 
 
+@pytest.fixture
+def granted_bot(monkeypatch):
+    """Let the engine tests reach their gate with a Bot the grant may run."""
+    from test_app_session_bot_identity import PRIVATE_BOT, _add_bots
+
+    from kiro_crew.dashboard import local_authorization as la
+
+    _add_bots(monkeypatch)
+    store = Mock(spec=["bots_a_turn_may_run"])
+    store.bots_a_turn_may_run.return_value = [PRIVATE_BOT]
+    monkeypatch.setattr(la, "gateway_local_authorization", lambda: store)
+    return PRIVATE_BOT
+
+
 async def _turn(state, client, slot, *, backend):
     _set_stream(client, [_complete()])
     with (
@@ -350,9 +364,10 @@ def _refusals(slot) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_a_grants_turn_does_not_start_on_another_engine(tmp_path):
+async def test_a_grants_turn_does_not_start_on_another_engine(tmp_path, granted_bot):
     state, client = _runner_state(tmp_path)
     slot = _slot()
+    slot.agent = granted_bot
     slot._app = CLAIM
 
     await _turn(state, client, slot, backend=ACP_BACKEND_KIRO)
@@ -363,10 +378,13 @@ async def test_a_grants_turn_does_not_start_on_another_engine(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_a_grants_turn_does_not_run_on_a_session_started_with_its_grants(tmp_path):
+async def test_a_grants_turn_does_not_run_on_a_session_started_with_its_grants(
+    tmp_path, granted_bot
+):
     """KAS by the read before the claim, but the claimed session was never projected bound."""
     state, client = _runner_state(tmp_path)
     slot = _slot()
+    slot.agent = granted_bot
     slot._app = CLAIM
 
     with patch.object(engine, "engine_refusal", return_value=""):
@@ -378,11 +396,12 @@ async def test_a_grants_turn_does_not_run_on_a_session_started_with_its_grants(t
 
 
 @pytest.mark.asyncio
-async def test_a_mark_does_not_outlive_the_session_it_described(tmp_path):
+async def test_a_mark_does_not_outlive_the_session_it_described(tmp_path, granted_bot):
     """The key was held once; no session is registered under it when the next turn starts."""
     state, client = _runner_state(tmp_path)
     state.sessions.get_provider.return_value = None
     slot = _slot()
+    slot.agent = granted_bot
     slot._app = CLAIM
     key = effective_session_key(slot)
     engine.bind_grant_session(key)

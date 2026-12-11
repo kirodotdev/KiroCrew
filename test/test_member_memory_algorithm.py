@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from member_memory_helpers import declare_v2_store
+from named_cases_helpers import named_cases
 
 from kiro_crew import memory_edit, memory_stores, memory_v2
 from kiro_crew._sqlite_compat import sqlite3
@@ -420,6 +421,49 @@ def test_supersession_requires_a_current_literal_assertion(text, expected):
 )
 def test_supersession_does_not_match_a_value_that_only_shares_a_prefix(text, expected):
     assert memory_v2.superseded_value_is_asserted(text, "env.python", "3.11") is expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Example: "First line. pref.color: red."',
+        "He wrote “Done. pref.color: red.” in the doc",
+        "例：「完了。pref.color: red。」",
+        "例：『完了。pref.color: red。』",
+        'Example: "पहला वाक्य। pref.color: red।"',
+        '"Done. pref.color: red." is an example',
+        'Example:\n"Done.\npref.color: red."',
+        'He said "she wrote “a. b.” today. pref.color: red."',
+    ],
+)
+def test_supersession_reads_a_quoted_example_as_one_clause(text):
+    # The second sentence of a quotation is someone else's words, not an assertion.
+    assert memory_v2.superseded_value_is_asserted(text, "pref.color", "red") is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'Done. pref.color: red. He said "ok. fine."',
+        'He said "ok. fine.". pref.color: red.',
+        "I don't know. pref.color: red.",
+        "Bob's note. pref.color: red.",
+        'A line\n"x"\npref.color: red',
+        # An opening quote that never closes is not a quotation.
+        'He said "wait. pref.color: red.',
+        "He said “wait. pref.color: red.",
+        "「待って。pref.color: red。",
+        "Stray ” closer. pref.color: red.",
+        # As in "An update was recorded. pref.color = red.", the assertion opens a clause.
+        *named_cases(
+            "test_supersession_reads_the_clause_after_a_danda_or_an_urdu_full_stop",
+            "text",
+            ["पहले यह था। pref.color: red", "پہلے یہ تھا۔ pref.color: red"],
+        ),
+    ],
+)
+def test_supersession_outside_a_closed_quotation_splits_as_before(text):
+    assert memory_v2.superseded_value_is_asserted(text, "pref.color", "red") is True
 
 
 def test_v2_retirement_is_bounded_and_recoverable(stores):

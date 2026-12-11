@@ -235,7 +235,7 @@ class TestCrewmateChildInherits:
         assert "reasoning_effort" not in created
         assert "inherited" not in created
         written = state.conversation_log.get_metadata(slot_history_key(child))
-        assert "model" not in written
+        assert written["model"] == ""
         assert "reasoning_effort" not in written
 
     def test_an_inherited_model_the_guard_refuses_is_dropped_not_fatal(self, tmp_path, monkeypatch):
@@ -264,7 +264,7 @@ class TestCrewmateChildInherits:
         assert "model" not in created
         assert created["inherited_model_dropped"] is True
         assert created["inherited"] == ["reasoning_effort"]
-        assert "model" not in state.conversation_log.get_metadata(slot_history_key(child))
+        assert state.conversation_log.get_metadata(slot_history_key(child))["model"] == ""
         create = next(a for a in audits if a["operation"] == "create")
         assert create["detail"]["model"] == ""
         assert create["detail"]["inherited"] == "reasoning_effort"
@@ -520,7 +520,7 @@ class TestNonCrewmateCaller:
         assert created["reasoning_effort"] == "xhigh"
         written = state.conversation_log.get_metadata(slot_history_key(child))
         assert written.get("reasoning_effort") == "xhigh"
-        assert "model" not in written
+        assert written["model"] == ""
 
     @pytest.mark.parametrize("bad", ["", "minimal", "HIGH", "x" * 40])
     def test_a_level_outside_the_five_is_refused_before_allocation(self, tmp_path, bad):

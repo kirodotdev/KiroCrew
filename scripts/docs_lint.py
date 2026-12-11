@@ -80,8 +80,8 @@ answer on a repository this size is "mostly, with a recorded backlog":
   for a name it cites so a reader avoids it. The declaration covers that doc and
   this check only, and fails the run once the code defines the name or the doc
   stops citing it.
-* ``anchor-exists`` -- a link written under ``docs/`` whose ``#fragment`` names no
-  heading slug and no explicit ``id`` in its markdown target. The file resolves,
+* ``anchor-exists`` -- a link in any scanned doc or entry point whose ``#fragment``
+  names no heading slug and no explicit ``id`` in its markdown target. The file resolves,
   so check 1 stays green while the reader lands at the top of the page.
 
 Every fact-check finding is a ``(check-id, path, token)`` triple, and the triples
@@ -244,6 +244,9 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
     # The app catalog's publisher. Its distribution contract is documented in
     # that repo, and the client cites it to explain the base URL it fetches.
     "KiroCrewApps",
+    # Chromium's own tree: the browser troubleshooting doc links its AppArmor
+    # userns page, a ``docs/.../*.md`` path in that repository, not this one.
+    "chromium.googlesource.com",
 )
 
 # ── Code-coupled documentation filenames ───────────────────────────────────────
@@ -1331,7 +1334,6 @@ if _HERE not in sys.path:
 sys.modules.pop("docs_lint_fact_checks", None)
 sys.modules.pop("docs_lint_selftest", None)
 from docs_lint_fact_checks import (  # noqa: E402,F401
-    _ANCHOR_SCOPE_PREFIX,
     _ANGLE_PLACEHOLDER_RE,
     _ATX_HEADING_RE,
     _BASELINE_HEADER,

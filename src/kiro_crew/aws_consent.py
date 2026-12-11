@@ -935,7 +935,7 @@ async def refuse_and_log(
     return granted
 
 
-def audit_decision(service: str, *, outcome: str, detail: str = "") -> None:
+def audit_decision(service: str, *, outcome: str, detail: str = "", app: str = "") -> None:
     """Record a consent state change or a denial in the Security Event Log.
 
     Grants, revocations and DENIALS are recorded; allows are not. An allow
@@ -943,6 +943,10 @@ def audit_decision(service: str, *, outcome: str, detail: str = "") -> None:
     while every entry here answers a question an operator or an incident review
     actually asks: who authorized spending in this account, when was it
     withdrawn, and what was refused.
+
+    ``app`` is the refused request's app claim (``request["app"]``), forwarded to
+    ``log_api_access(app=...)``, which writes it as ``metadata["app"]``, redacted and
+    clipped, and writes no key when it is empty.
 
     Never raises: an audit failure must not be what stops a refusal from being
     enforced.
@@ -978,6 +982,7 @@ def audit_decision(service: str, *, outcome: str, detail: str = "") -> None:
             outcome=outcome,
             source="aws-consent",
             resources=f"{service}: {redact_log_via_context(detail)[:200]}" if detail else service,
+            app=app,
         )
     except Exception:  # pragma: no cover - audit must never break the gate
         logger.debug("could not write the AWS consent audit event", exc_info=True)

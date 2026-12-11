@@ -284,6 +284,11 @@ def slot_transcript_key(slot_key: str) -> str:
     and a cron tab's ``linked_session_key`` sits in the transcript metadata,
     unreadable until the file this call resolves is found.
 
+    A "new chat per run" job's run tab is ``cron-<job_id>-<run>``
+    (:func:`~kiro_crew.session_surface.cron_tab_name`), shown for the session
+    ``cron:<job_id>:<run>``, so it maps back to that key the same way, matched on
+    the same minted job id.
+
     This resolves the FILE only. The session key cannot be recovered this way
     (``_safe_key`` folds every ``:`` to ``_``, so ``discord_a_b_c`` is ambiguous)
     and is read back from the persisted ``linked_session_key`` instead.
@@ -293,6 +298,11 @@ def slot_transcript_key(slot_key: str) -> str:
     job_id = _cron_job_id(slot_key)
     if job_id is not None:
         return f"cron:{job_id}"
+    prefix, _, rest = slot_key.partition("-")
+    job, _, run = rest.partition("-")
+    job_id = _cron_job_id(f"{prefix}-{job}")
+    if job_id is not None and run:
+        return f"cron:{job_id}:{run}"
     return _history_key_for(slot_key)
 
 

@@ -74,6 +74,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Awaitable, Callable, Protocol, TypeVar
 
@@ -1035,3 +1036,56 @@ def backend(
     if platform == "darwin":
         return LaunchdBackend(run_cmd, label, platform=platform, which=which)
     return None
+
+
+@dataclass(frozen=True)
+class RestartCheck:
+    """Whether a restart from the gateway runs by itself, and through which backend."""
+
+    #: The host's backend while its live service is ``ok``, so a restart runs through it.
+    backend: GatewayServiceBackend | None
+    #: The foreground last resort while no manager restarts the gateway and it may.
+    foreground: ForegroundBackend | None
+    #: The desktop app supervises the gateway, so the foreground restart refuses it.
+    desktop_app: bool
+
+    @property
+    def manager(self) -> str | None:
+        """The ``kind`` a restart runs through, or ``None`` when a restart is manual."""
+        if self.backend is not None:
+            return self.backend.kind
+        if self.foreground is not None:
+            return self.foreground.kind
+        return None
+
+
+async def restart_check(
+    svc: GatewayServiceBackend | None,
+    status: str,
+    *,
+    foreground_eligible: Callable[[str], bool],
+    foreground_backend: Callable[[], ForegroundBackend | None],
+) -> RestartCheck:
+    """Whether a restart from the gateway runs by itself: systemd > launchd > foreground.
+
+    *svc* is the host's backend (:func:`backend`) and *status* its live service's
+    status code. The service restarts the gateway when *status* is ``ok``. Otherwise
+    the foreground backend is the last resort, but only when *foreground_eligible*
+    passes *status* (a :data:`FOREGROUND_ELIGIBLE` code, so a mis-set-up manager keeps
+    its named remedy instead of being bounced behind its back) and the backend's
+    ``status()`` is ``ok``. The cutover asks this right before it acts, and the
+    pointer read's service facts (``kiro_crew.gateway_service_facts``) report it; both
+    pass ``gateway_cutover.service``'s probes, resolved through that module's globals
+    so the tests' patches reach them. Uncached: each call asks again.
+    """
+    if svc is not None and status == STATUS_OK:
+        return RestartCheck(backend=svc, foreground=None, desktop_app=False)
+    if not foreground_eligible(status):
+        return RestartCheck(backend=None, foreground=None, desktop_app=False)
+    fg = foreground_backend()
+    fg_status = None if fg is None else await fg.status()
+    return RestartCheck(
+        backend=None,
+        foreground=fg if fg_status == STATUS_OK else None,
+        desktop_app=fg_status == STATUS_DESKTOP_SUPERVISED,
+    )
