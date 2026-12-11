@@ -668,7 +668,8 @@ when its window shows the fallback page (below, "The stale-asset watchdog report
 The update coordinator (`update_schedule._run_update_checks`) checks at boot,
 every 12 hours and once a night: `update_overnight.sleep_until_next` wakes it at
 the interval or at the next local 00:00 plus a per-host jitter (up to 20 minutes,
-seeded from the install id), whichever comes first. With `overnight_update` on, it
+seeded from the install id, else from the host name and data home when no id was
+minted), whichever comes first. With `overnight_update` on, it
 builds a new version BESIDE the running install and leaves it staged. That is only
 possible on a `cli.sh` managed-venv install; a git checkout (`git reset`) and a
 policy `apply_command` rewrite the tree the process serves from, so
@@ -691,14 +692,26 @@ task, so the check, a staging build and the restart never overlap:
   `GatewayLifecycleProvider.overnight_target()` names. A gateway a service or the
   launcher started through `crew-venv-current` never builds beside itself
   (`wheel_apply.relaunch_before_apply`), so when the check offers an update its
-  night arms it (`update_next_start.arm`, `relaunch_first`) and restarts once:
+  night arms it (`update_next_start.arm_if_unarmed`, `relaunch_first`) and restarts once:
   the next start applies it before it serves or resumes anything
   (`update_boot_apply`, the path an approved update takes there) and execs the
   new tree, so the night cuts running work once. A build whose promotion would
   detach the sandbox's userns AppArmor profile
   (`wheel_apply.userns_reattach_needed`) is not armed: it waits for the
-  operator, as the scheduler's own apply does. A restart that did not run
-  takes the arm back (`disarm`). A record an older build wrote for a
+  operator, as the scheduler's own apply does. Before its last count of work
+  nothing resumes, the night takes the restart's admission (`_restart_admission`,
+  forced: pause, drain and fence, no busy judgement), so no workflow run or
+  script cron can start between that count and the restart; work found then
+  releases it and the night ends. The night never stamps or drops an arm a
+  person made: with one already standing it arms nothing, restarts onto that arm
+  when it names the same version, and otherwise leaves the night to the person
+  (`armed`). A restart that did not get past its point of no return
+  (`update_ownership.restart_commit_count()` unchanged: `_restart_gateway` bumps it with `restart_closing_sessions()` right before it records the cut chats and closes the sessions, after the cron stop) takes back the night's
+  own arm (`disarm` by its stamp) and rewrites its attempt as a spent night with
+  no `to`, so the next start neither installs an update nobody restarted for nor
+  marks its version as failed; that holds for a refusal, a record write that
+  raises, and a cancel at any await, because the arm and record writes run to
+  their end on their thread before the cancel goes on (`_to_end`). A record an older build wrote for a
   same-version relaunch (`relaunched`) leaves the night open. Apart from that
   arm it never runs an installer, so the host step-up, a channel move, a source
   override and a policy-managed host keep the badge only.
@@ -711,11 +724,19 @@ task, so the check, a staging build and the restart never overlap:
 - the restart: a checkpoint grace of at most `GRACE_SECS` (60 s) for running work
   to settle (the quiescence census and `overnight_busy()`), then
   `_restart_gateway(state, force=True)`. It does not wait for idle (the
-  maintainer's ruling: the resume carries the work), except for work no resume
-  record covers: a channel session task with no dashboard slot and a channel
-  handler still running, a sub-agent parked on its spawn approval, whose
-  card does not survive a restart, a running workflow run (the next start fails
-  it), a script cron run and a TaskRunner run (`_unresumable_work`), which it waits out up to
+  maintainer's ruling: the resume carries the work), except for work the next
+  start is not proven to resume. That count is an allowlist
+  (`_unresumable_work`): every holder of the in-flight census (chat turns of
+  every kind, channel turns and handlers, sub-agent work, workflow runs, script
+  crons, the TaskRunner, update builds, callbacks, anything the census cannot
+  read or does not name) plus every cron fire for its whole span (`_cron_fires_in_flight`, which `_init_cron` fills around each callback, a reminder's send included), message cron runs (`_cron_runs_holding`) and every claimed cron run (`CronService.claimed_run_count`, one still waiting out its jitter included), less only
+  the turns of the dashboard chats the restart record resumes
+  (`restart_resume.cut_slots`, with `chat_resume_all.restart_can_resume`: the
+  chat page's modes and a Bot's DM thread, persistent tabs only, no
+  `/v1/responses` turn, no relay archive or cron-run row), and none of those
+  once the open tabs reach the next start's restore budget
+  (`RESTORE_SLOT_BUDGET`). A one-request API session (the card-exempt mark, a `/v1/chat/completions` one included) waits even when the record resumes its chat, because its HTTP response is not resumed. Every cut chat the record does not resume waits as well, a resume-all continuation still held behind its bound included. A notify-only reminder, like a command or script job, defers while admission is closed, and an approved in-app update refuses to start its build then (`updates_step_up._apply`), so neither starts after the last count. A kind of work nothing names therefore waits. It
+  waits that out up to
   the window's end, then leaves the night unspent (`channel_turns`). Before the
   restart it re-reads the target (`waiting_version` or `relaunch_first`) and
   stops when it moved during the grace (`changed`), and re-reads the zone: it
