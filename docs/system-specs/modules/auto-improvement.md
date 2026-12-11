@@ -1459,13 +1459,14 @@ app's.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 36, the level of the
-`permissions.members` grant its `app.json` declares, so a host whose record is builtin-owned
+`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 71, the floor the
+pinned tree itself declares, so a host whose record is builtin-owned
 swaps it in place onto that tree at a restart, keeping `data/`, `.app_secret`, the
 approved grants and `enabled`; the rail keeps `/auto-improvement` and the `Brain` glyph.
-The pinned tree's `app.json` declares the same `agents` and `skills` as the wheel copy,
-and the same `permissions` except `permissions.unattended`, which the wheel copy declares
-and the pinned tree does not. A built-in's start stores that one grant held: it keeps
+The pinned tree's `app.json` declares the same `skills` and `permissions` as the wheel
+copy, `permissions.agentTurns` and `permissions.unattended` included, and the wheel
+copy's four `agents` plus a fifth, the `pr-fixer` agent, which the wheel copy lacks.
+A built-in's start stores the `unattended` grant held: it keeps
 only an entry the owner already approved on the app's page
 (`manager_builtins.builtin_approved_grants`), so declaring it grants nothing by itself.
 The tree's one MCP server keeps its name and `autoApprove` list, launched by
