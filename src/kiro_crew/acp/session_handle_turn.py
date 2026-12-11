@@ -171,7 +171,9 @@ def _is_between_turn_state(msg: JsonRpcMessage | None) -> bool:
     standard ``session/update`` whose kind is in ``_DRAIN_STATE_UPDATES``; and for
     a KAS ``session_info_update`` whose ``_meta.kiro.kind`` is in
     ``_DRAIN_STATE_KAS_KINDS``. False for everything else, so a response, a
-    request and any frame not named here keep the WARNING.
+    request and any frame not named here keep the WARNING. The drain also keeps
+    the sent-picture record across a frame this answers True for, so a carrier
+    that can report a compaction or a clear must never be added here.
     """
     if msg is None or msg.method is None or msg.id is not None:
         return False
@@ -940,11 +942,6 @@ async def _run_turn(
                 _read = self._claude_child_events(stale)
                 if _read is not None:
                     self._drained_child_events.extend(_read[0])
-            if stale is not None and not stale.fanout_no_owner:
-                # Any frame of this session's that no turn read may have been
-                # the one that dropped its pictures (a late compaction or clear),
-                # so the record cannot vouch for the conversation across it.
-                _stale_owned_dropped = True
             # Everything that is not a permission request is DISCARDED, which
             # is correct (it belongs to a turn nobody is reading any more) but
             # was silent. Count it — and CLASSIFY it: a response (``method``
@@ -968,6 +965,13 @@ async def _run_turn(
                 self._note_kas_advertised_commands(stale)
                 _stale_state += 1
                 continue
+            if stale is not None and not stale.fanout_no_owner:
+                # Any other frame of this session's that no turn read may have
+                # been the one that dropped its pictures (a late compaction or
+                # clear), so the record cannot vouch for the conversation across
+                # it. A frame that only reports state, as KAS sends after every
+                # answer, cannot have dropped them.
+                _stale_owned_dropped = True
             _stale_dropped += 1
             if stale is not None and stale.method is None and stale.id is not None:
                 _stale_result = stale.result or {}
