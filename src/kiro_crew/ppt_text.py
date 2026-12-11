@@ -14,6 +14,10 @@ this reads EVERY such atom anywhere in the stream, including text the deck no
 longer shows (an older edit kept by a fast save): screening more than is drawn
 can only cost the user the pictures, never show them a secret.
 
+An embedded object's storage ([MS-PPT] 2.10.34 ExOleObjStg) is not text the
+renderer draws as text (it shows the object's preview picture), so it is passed
+over, as ``kiro_crew.pptx_text`` passes over a ``.pptx``'s OLE parts.
+
 The walk is iterative (nesting depth is the file's choice), every record must
 fit inside its parent, and the total text is capped; a deck that breaks any of
 these raises :class:`PptTextError` so the caller can refuse instead of
@@ -39,14 +43,13 @@ class PptTextError(ValueError):
 def _open_ole(data: bytes):  # type: ignore[no-untyped-def]
     import olefile  # a core dependency (setup.cfg); imported on use like the .msg reader
 
+    from kiro_crew.knowledge.readers import _msg_ole
+
     if not olefile.isOleFile(data):
         raise PptTextError("not an OLE compound file")
-    # DEFECT_INCORRECT stops a stream at the FAT instead of reading past it; the
-    # duplicate-sector scan is skipped because it is quadratic on a crafted file.
-    ole = olefile.OleFileIO(raise_defects=olefile.DEFECT_INCORRECT)
-    ole._check_duplicate_stream = lambda first_sect, minifat=False: None
-    ole.open(io.BytesIO(data))
-    return ole
+    # The .msg reader's hardened opener: stops a stream at the FAT and skips
+    # olefile's quadratic duplicate-sector scan.
+    return _msg_ole(olefile, io.BytesIO(data))
 
 
 def ppt_text(data: bytes, max_chars: int) -> str:

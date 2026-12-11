@@ -1055,6 +1055,9 @@ export const OfficeSlidesRenderer = memo(function OfficeSlidesRenderer({ filePat
     // A browser-drawn deck holds its PNGs in the result: drop them as soon as
     // no panel shows the deck, since a re-open draws it again anyway.
     gcTime: 0,
+    // A refetch now re-downloads and redraws the whole deck in the browser, so
+    // returning to the window must not trigger one; reopening the file does.
+    refetchOnWindowFocus: false,
     retry: false,
   })
 

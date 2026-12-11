@@ -321,9 +321,12 @@ describe('OfficeViewer', () => {
       return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) } as unknown as Response)
     }) as unknown as typeof fetch
     const view = renderWithQuery(<OfficeViewer filePath="/home/user/decks/old.ppt" />)
+    // Awaits the deck fetch, the lazy import of officeDeckRender, the query
+    // publishing its result and the object-URL effect: past the 1 s default on
+    // a loaded worker, so the deadline is explicit.
     await waitFor(() => {
       expect(screen.getByRole('img', { name: 'Slide 1 of 2' })).toHaveAttribute('src', 'blob:test/1')
-    })
+    }, { timeout: 10_000 })
     expect(legacyFlags).toEqual([true])
     const calls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0]))
     expect(calls.some(u => u.includes('/api/file-office-slides'))).toBe(false)
@@ -341,9 +344,10 @@ describe('OfficeViewer', () => {
       '/api/file-office-preview': { body: { text: 'redacted', truncated: false, slides: [{ index: 1, text: '[REDACTED]' }] } },
     })
     renderWithQuery(<OfficeViewer filePath="/home/user/decks/leaky.pptx" />)
+    // Awaits the deck fetch, its refusal, the query result and the outline fetch.
     await waitFor(() => {
       expect(screen.getByTestId('office-slides-degrade')).toHaveTextContent(/credential/i)
-    })
+    }, { timeout: 10_000 })
     const calls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.map(c => String(c[0]))
     expect(calls.some(u => u.includes('/api/file-office-slides'))).toBe(false)
     expect(screen.queryByTestId('office-slides')).toBeNull()

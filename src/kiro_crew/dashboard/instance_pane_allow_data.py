@@ -222,7 +222,6 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/feedback/eligible"),
         ("GET", "/api/feishu/config"),
         ("GET", "/api/file-diff"),
-        ("GET", "/api/file-office-deck"),
         ("GET", "/api/file-office-preview"),
         ("GET", "/api/file-office-slide"),
         ("GET", "/api/file-office-slides"),

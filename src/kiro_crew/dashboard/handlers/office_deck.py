@@ -11,12 +11,21 @@ redactor, then the exfiltration-URL redactor. A deck either would change is
 refused with 403 ``content_redacted``, and the panel shows the redacted text
 outline, exactly as when LibreOffice renders it.
 
-The text screened is the deck's own: for a ``.pptx`` every slide's text from
-``doc_parser.extract_slides`` (strict, so an unparsable deck is refused rather
-than screened as empty); for a ``.ppt`` every text and string atom of its
-record stream (``kiro_crew.ppt_text``). Either over ``MAX_SCREEN_TEXT_CHARS``,
-or unreadable, answers 422 ``unreadable_deck``, and the panel falls back to the
-LibreOffice path, which screens what it renders itself.
+The screen covers what the renderer can draw: for a ``.pptx`` the text of
+every member that parses as XML, whatever its name (attributes, character
+data, and each paragraph's runs joined as drawn), and of the OOXML packages
+embedded in it, after a strict slide walk so a deck whose slides do not
+resolve is refused (``kiro_crew.pptx_text``); for a ``.ppt`` every text and
+string atom of its record stream (``kiro_crew.ppt_text``). Text over
+``MAX_SCREEN_TEXT_CHARS``, a part over the per-entry cap, a screen past its
+wall clock, or anything unreadable answers 422 ``unreadable_deck``, and the
+panel falls back to the LibreOffice path, which screens what it renders.
+
+Members that are not drawn as text (pictures, embedded fonts, printer
+settings, media, OLE storage) are not screened, so the bytes are not clean in
+every member. The route is therefore in the relay's ``_DENY_LISTED`` beside
+``/api/file-download``: a relayed pane and an app's pod read are refused, and
+a pane draws through the LibreOffice route instead.
 
 Same owner-only gate, the same open-and-check prefix (path validation,
 sensitive-path fence, symlink-refusing open, the 50 MB ``fstat`` cap) and the
@@ -26,18 +35,19 @@ bytes read from the one checked handle and screened, never a second open.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 
 from aiohttp import web
 
+from kiro_crew.bounded_read import bounded_read
 from kiro_crew.dashboard.handlers import files as _files
 from kiro_crew.dashboard.handlers import office_slides as _slides
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-from kiro_crew.doc_parser import extract_slides, join_slides
-from kiro_crew.platform import redact_via_context as redact
+from kiro_crew.doc_parser import extract_slides
 from kiro_crew.ppt_text import PptTextError, ppt_text
-from kiro_crew.security.exfil import scan_exfiltration_urls
+from kiro_crew.pptx_text import PptxTextError, pptx_text
 
 _TOOL_NAME = "file_office_deck"
 
@@ -46,15 +56,8 @@ class _Unreadable(Exception):
     """The deck's text could not be read whole, so it cannot be screened."""
 
 
-class _Redacted(Exception):
-    """The deck's text carries what the redactors would change."""
-
-
 def _log(outcome: str, resources: str, error: str = "") -> None:
-    kw = {"error": error} if error else {}
-    _slides._sel().log_tool_invocation(
-        session_key="dashboard", tool_name=_TOOL_NAME, outcome=outcome, resources=resources, **kw
-    )
+    _slides._log(outcome, resources, error, tool_name=_TOOL_NAME)
 
 
 def _deck_text(path: str, ext: str, data: bytes) -> str:
@@ -65,7 +68,8 @@ def _deck_text(path: str, ext: str, data: bytes) -> str:
         except PptTextError as exc:
             raise _Unreadable(str(exc)) from exc
     try:
-        slides = extract_slides(
+        # Strict slide walk first: a deck whose slides do not resolve is not drawn.
+        extract_slides(
             path,
             filename=os.path.basename(path),
             max_chars=cap + 1,
@@ -74,17 +78,10 @@ def _deck_text(path: str, ext: str, data: bytes) -> str:
         )
     except Exception as exc:  # noqa: BLE001 - strict extraction raises on any unreadable deck
         raise _Unreadable(type(exc).__name__) from exc
-    text = join_slides(slides)
-    if len(text) > cap:
-        raise _Unreadable("text over the screening budget")
-    return text
-
-
-def _screen(text: str) -> None:
-    if redact(text) != text:
-        raise _Redacted("credential-like text on a slide")
-    if scan_exfiltration_urls(text):
-        raise _Redacted("exfiltration-shaped URL on a slide")
+    try:
+        return pptx_text(data, cap)
+    except PptxTextError as exc:
+        raise _Unreadable(str(exc)) from exc
 
 
 def _load(raw_path: str) -> tuple[str, bytes]:
@@ -99,10 +96,11 @@ def _load(raw_path: str) -> tuple[str, bytes]:
         if ext not in _slides.SLIDE_EXTS:
             raise _slides._unsupported(checked.path)
         # One byte past the cap says the file grew after the fstat.
-        data = fobj.read(_slides.MAX_DECK_BYTES + 1)
+        data = bounded_read(fobj, _slides.MAX_DECK_BYTES + 1)
     if len(data) > _slides.MAX_DECK_BYTES:
         raise _slides._refuse_open(_files._OpenDenied("file_too_large", checked.path), raw_path)
-    _screen(_deck_text(checked.path, ext, data))
+    # The LibreOffice path's own screen, so the two gates cannot drift apart.
+    _slides._screen_rendered_text(_deck_text(checked.path, ext, data))
     return checked.path, data
 
 
@@ -121,7 +119,7 @@ async def api_file_office_deck(request: web.Request) -> web.StreamResponse:
     except _slides._Refusal as ref:
         _log(ref.outcome, ref.resources, ref.error)
         return ref.response
-    except _Redacted:
+    except _slides._ContentRedacted:
         _log("denied", raw_path, "content_redacted")
         return web.json_response(
             {"error": "deck text was redacted", "code": "content_redacted"}, status=403
@@ -131,6 +129,15 @@ async def api_file_office_deck(request: web.Request) -> web.StreamResponse:
         _slides.logger.info("office_deck: cannot screen %s: %s", raw_path, exc)
         return web.json_response(
             {"error": "deck text could not be read", "code": "unreadable_deck"}, status=422
+        )
+    except asyncio.CancelledError:
+        _log("cancelled", raw_path)
+        raise
+    except Exception:  # noqa: BLE001 - last-resort guard; details in the log
+        _slides.logger.exception("office_deck: screening failed for %s", raw_path)
+        _log("failure", raw_path)
+        return web.json_response(
+            {"error": "failed to read deck", "code": "read_failed"}, status=500
         )
     _log("success", path)
     return web.Response(

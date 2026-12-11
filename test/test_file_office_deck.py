@@ -106,7 +106,7 @@ async def test_a_deck_with_an_exfiltration_url_is_refused(tmp_path, mock_sel):
     deck = tmp_path / "link.pptx"
     _write_pptx(deck, "see")
     with patch(
-        "kiro_crew.dashboard.handlers.office_deck.scan_exfiltration_urls", return_value=["x"]
+        "kiro_crew.dashboard.handlers.office_slides.scan_exfiltration_urls", return_value=["x"]
     ):
         status, _, body = await _get(str(deck))
     assert status == 403
@@ -144,6 +144,192 @@ async def test_a_ppt_is_screened_through_its_record_text(tmp_path, mock_sel):
         status, _, body = await _get(str(deck))
     assert status == 200
     assert body == deck.read_bytes()
+
+
+def _add_part(path: Path, name: str, data: bytes | str) -> None:
+    with zipfile.ZipFile(path, "a") as zf:
+        zf.writestr(name, data)
+
+
+@pytest.mark.asyncio
+async def test_a_credential_in_a_layout_template_part_is_refused(tmp_path, mock_sel):
+    deck = tmp_path / "template.pptx"
+    _write_pptx(deck, "clean slide")
+    _add_part(
+        deck,
+        "ppt/slideMasters/slideMaster1.xml",  # wokeignore:rule=master
+        f'<p:sldMaster xmlns:p="x"><t>{github_classic(seed=11)}</t></p:sldMaster>',  # wokeignore:rule=master
+    )
+    status, _, body = await _get(str(deck))
+    assert status == 403
+    assert b"content_redacted" in body
+
+
+@pytest.mark.asyncio
+async def test_a_credential_split_across_two_runs_is_refused(tmp_path, mock_sel):
+    token = github_classic(seed=13)
+    deck = tmp_path / "split.pptx"
+    _write_pptx(deck, f"{token[:8]}</a:t></a:r><a:r><a:t>{token[8:]}")
+    status, _, body = await _get(str(deck))
+    assert status == 403
+    assert b"content_redacted" in body
+
+
+@pytest.mark.asyncio
+async def test_indentation_between_runs_does_not_split_a_credential(tmp_path, mock_sel):
+    token = github_classic(seed=14)
+    deck = tmp_path / "indented.pptx"
+    _write_pptx(deck, f"{token[:8]}</a:t></a:r>\n          <a:r><a:t>{token[8:]}")
+    status, _, body = await _get(str(deck))
+    assert status == 403
+    assert b"content_redacted" in body
+
+
+@pytest.mark.asyncio
+async def test_an_xml_part_with_another_suffix_is_screened(tmp_path, mock_sel):
+    deck = tmp_path / "renamed.pptx"
+    _write_pptx(deck, "clean slide")
+    _add_part(
+        deck,
+        "ppt/slides/slide2.dat",
+        f"<p:sld xmlns:p='x'><t>{github_classic(seed=15)}</t></p:sld>",
+    )
+    status, _, body = await _get(str(deck))
+    assert status == 403
+    assert b"content_redacted" in body
+
+
+@pytest.mark.asyncio
+async def test_a_credential_in_an_embedded_workbook_is_refused(tmp_path, mock_sel):
+    inner = tmp_path / "inner.xlsx"
+    with zipfile.ZipFile(inner, "w") as zf:
+        zf.writestr("xl/sharedStrings.xml", f"<sst><si><t>{github_classic(seed=12)}</t></si></sst>")
+    deck = tmp_path / "chart.pptx"
+    _write_pptx(deck, "clean slide")
+    _add_part(deck, "ppt/embeddings/Microsoft_Excel_Worksheet.xlsx", inner.read_bytes())
+    status, _, body = await _get(str(deck))
+    assert status == 403
+    assert b"content_redacted" in body
+
+
+@pytest.mark.asyncio
+async def test_parts_not_drawn_as_text_do_not_refuse_the_deck(tmp_path, mock_sel):
+    deck = tmp_path / "binary.pptx"
+    _write_pptx(deck, "clean slide")
+    _add_part(deck, "ppt/embeddings/oleObject1.bin", b"\xd0\xcf\x11\xe0 opaque")
+    _add_part(deck, "ppt/printerSettings/printerSettings1.bin", b"\x00\x01 devmode")
+    _add_part(deck, "ppt/fonts/font1.fntdata", b"\x9a\x01\x02 obfuscated")
+    status, _, _ = await _get(str(deck))
+    assert status == 200
+
+
+def test_the_route_is_fenced_from_a_relayed_pane_and_an_app_pod_read():
+    from kiro_crew.dashboard.instance_pane_route_class import is_credential_route
+
+    assert is_credential_route("GET", "/api/file-office-deck?path=/x/deck.pptx")
+
+
+def test_a_part_over_the_per_entry_cap_is_refused_before_it_is_read(tmp_path):
+    from kiro_crew import pptx_text as pptx_mod
+
+    deck = tmp_path / "big.pptx"
+    _write_pptx(deck, "clean")
+    _add_part(deck, "ppt/theme/theme1.xml", "<a>" + "<b/>" * 100 + "</a>")
+    with (
+        patch.object(pptx_mod, "_MAX_ZIP_ENTRY", 64),
+        patch.object(pptx_mod, "_xml_text", side_effect=AssertionError("read past the cap")),
+    ):
+        with pytest.raises(pptx_mod.PptxTextError, match="per-entry cap"):
+            pptx_mod.pptx_text(deck.read_bytes(), 1000)
+
+
+def test_a_screen_past_its_deadline_is_refused(tmp_path):
+    from kiro_crew import pptx_text as pptx_mod
+
+    deck = tmp_path / "slow.pptx"
+    _write_pptx(deck, "clean")
+    passed = float("-inf")  # a deadline already behind every clock reading
+    with pytest.raises(pptx_mod.PptxTextError, match="wall clock"):
+        pptx_mod._package_text(deck.read_bytes(), 1000, 0, [], passed)
+
+
+def test_nested_paragraphs_count_each_character_once(tmp_path):
+    from kiro_crew import pptx_text as pptx_mod
+
+    deck = tmp_path / "nested.pptx"
+    _write_pptx(deck, "clean")
+    body = "<a:p xmlns:a='x'>" * 200 + "<a:t>" + "x" * 5000 + "</a:t>" + "</a:p>" * 200
+    _add_part(deck, "customXml/item1.xml", body)
+    text = pptx_mod.pptx_text(deck.read_bytes(), 20_000)
+    assert text.count("x" * 5000) == 2  # the character data, and its one drawn line
+
+
+def test_a_corrupt_member_raises_the_screen_error(tmp_path):
+    from kiro_crew import pptx_text as pptx_mod
+
+    deck = tmp_path / "crc.pptx"
+    _write_pptx(deck, "clean")
+    _add_part(deck, "docProps/core.xml", "<cp:coreProperties xmlns:cp='x'>abc</cp:coreProperties>")
+    with pytest.raises(pptx_mod.PptxTextError, match="unreadable member"):
+        pptx_mod.pptx_text(_corrupt_central_crc(deck.read_bytes(), "docProps/core.xml"), 1000)
+
+
+def _corrupt_central_crc(data: bytes, name: str) -> bytes:
+    """Flip the central-directory CRC of *name*, so reading it fails the CRC check."""
+    buf = bytearray(data)
+    needle = b"PK\x01\x02"
+    at = 0
+    while (at := bytes(buf).find(needle, at)) >= 0:
+        name_len = int.from_bytes(buf[at + 28 : at + 30], "little")
+        if bytes(buf[at + 46 : at + 46 + name_len]).decode() == name:
+            buf[at + 16] ^= 0xFF
+            return bytes(buf)
+        at += 4
+    raise AssertionError("member not found")
+
+
+@pytest.mark.asyncio
+async def test_a_ppt_that_is_not_a_compound_file_falls_back(tmp_path, mock_sel):
+    deck = tmp_path / "fake.ppt"
+    deck.write_bytes(b"PK\x03\x04 not an OLE file")
+    status, _, body = await _get(str(deck))
+    assert status == 422
+    assert b"unreadable_deck" in body
+
+
+@pytest.mark.asyncio
+async def test_an_unexpected_error_answers_500_and_is_audited(tmp_path, mock_sel):
+    deck = tmp_path / "boom.pptx"
+    _write_pptx(deck, "clean")
+    with patch(
+        "kiro_crew.dashboard.handlers.office_deck._deck_text", side_effect=RuntimeError("boom")
+    ):
+        status, _, body = await _get(str(deck))
+    assert status == 500
+    assert b"read_failed" in body
+    assert ("failure", "") in _outcomes(mock_sel)
+
+
+@pytest.mark.asyncio
+async def test_a_deck_that_grew_past_the_cap_is_refused(tmp_path, mock_sel):
+    deck = tmp_path / "grew.pptx"
+    _write_pptx(deck, "clean")
+    with patch(
+        "kiro_crew.dashboard.handlers.office_deck.bounded_read",
+        return_value=b"x" * (60 * 1024 * 1024),
+    ):
+        status, _, body = await _get(str(deck))
+    assert status == 413
+    assert b"file_too_large" in body
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_path_is_audited_under_the_deck_tool(mock_sel):
+    status, _, _ = await _get("")
+    assert status == 400
+    assert [c.kwargs.get("tool_name") for c in mock_sel.log_tool_invocation.call_args_list] == [
+        "file_office_deck"
+    ]
 
 
 # --------------------------------------------------------------------------- #
