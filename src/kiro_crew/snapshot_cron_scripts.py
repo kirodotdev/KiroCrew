@@ -71,18 +71,32 @@ def _pause_jobs_on_restored_scripts(mc: Path, held: dict[str, list[str]]) -> Non
         held["script_pause_failed"] = ["(the cron store could not be read)"]
         return
     for job in jobs:
-        if not (job.command or job.script) or _runs_its_own_app_script(job):
+        if not (job.command or job.script) or _runs_its_own_app_script(job, mc):
             continue
         _pause_one(svc, job, held)
 
 
-def _runs_its_own_app_script(job: Any) -> bool:
+def _gateway_holds_home(mc: Path) -> bool:
+    """Whether a gateway holds *mc*'s instance lock, whatever port it serves, if any.
+
+    A lock whose state cannot be established counts as held.
+    """
+    from kiro_crew import gateway_lock
+
+    try:
+        return gateway_lock.lock_holder(mc).pid is not None
+    except gateway_lock.LockProbeError:
+        return True
+
+
+def _runs_its_own_app_script(job: Any, mc: Path) -> bool:
     """Whether *job* is an app's script-only job whose script is in that app's folder.
 
     Both the script's folder and the file it resolves to must be inside the app's
-    folder, resolved strictly: a link from ``crons/`` into the app, or from the app
-    into ``crons/``, runs a file the restore can replace. A relative spec, a missing
-    file, or anything that cannot be resolved is not exempt.
+    folder and outside ``mc/crons``, resolved strictly: a link from ``crons/`` into the
+    app, from the app into ``crons/``, or an app folder that is itself a link into
+    ``crons/``, runs a file the restore can replace. A relative spec, a missing file,
+    or anything that cannot be resolved is not exempt.
     """
     # Imported here: neither the apps package nor the cron service is on the snapshot
     # module's load path.
@@ -101,7 +115,8 @@ def _runs_its_own_app_script(job: Any) -> bool:
         # that may never reach the link it should have followed.
         folder = module.parent.resolve(strict=True)
         target = module.resolve(strict=True)
-        return folder.is_relative_to(root) and target.is_relative_to(root)
+        crons = (mc / "crons").resolve()
+        return all(p.is_relative_to(root) and not p.is_relative_to(crons) for p in (folder, target))
     except (ValueError, OSError, RuntimeError):
         return False
 

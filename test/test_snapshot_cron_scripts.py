@@ -504,6 +504,52 @@ def test_a_restore_that_changes_crons_is_refused_while_the_gateway_runs(
     assert "kirocrew stop" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("lock", ["held", "unknown"])
+def test_a_gateway_that_serves_no_port_still_refuses_a_crons_restore(
+    tmp_path, monkeypatch, capsys, lock
+):
+    """A Slack-only gateway answers no port probe, but it holds the home's instance lock."""
+    from types import SimpleNamespace
+
+    from kiro_crew import gateway_lock
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=None)
+
+    def lock_holder(_home):
+        if lock == "unknown":
+            raise gateway_lock.LockProbeError(_home / "gateway.lock", OSError(5, "I/O error"))
+        return SimpleNamespace(pid=4242, alive=True, source="flock_owner")
+
+    monkeypatch.setattr(gateway_lock, "lock_holder", lock_holder)
+    capsys.readouterr()
+
+    assert _restore(bundle, "merge") != 0
+
+    assert not (dst / "crons" / "digest.py").exists()
+    assert _jobs(dst) == {"digest": True, "other": True}
+    assert "kirocrew stop" in capsys.readouterr().out
+
+
+@requires_symlinks
+def test_an_app_folder_linked_into_crons_is_not_exempt(tmp_path, monkeypatch):
+    from kiro_crew.cron import CronService
+
+    bundle = _snapshot_of_source(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "host")
+    (dst / "crons").mkdir()
+    (dst / "crons" / "digest.py").write_text("# old\n", encoding="utf-8")
+    (dst / "apps").mkdir()
+    (dst / "apps" / "x").symlink_to(dst / "crons", target_is_directory=True)
+    spec = f"{dst / 'apps' / 'x' / 'digest.py'}:run"
+    CronService(base_dir=dst).add_job("app-job", "", every_secs=600, script=spec, created_by="app:x")
+
+    assert _restore(bundle, "replace") == 0
+
+    assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
+    assert _jobs(dst) == {"app-job": False}
+
+
 def test_a_forced_restore_that_leaves_crons_alone_runs_beside_the_gateway(tmp_path, monkeypatch):
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _host_with_script_jobs(tmp_path, monkeypatch, live_digest=SCRIPT)

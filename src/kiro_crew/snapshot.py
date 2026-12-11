@@ -186,6 +186,7 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     set_named_workspace_trees,
 )
 from kiro_crew.snapshot_cron_scripts import (  # noqa: F401 - facade re-exports
+    _gateway_holds_home,
     _pause_jobs_on_restored_scripts,
     _pause_one,
     _report_script_pauses,
@@ -1676,8 +1677,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             snap, mc, mode
         )
         # Not even with --force: a run the gateway already claimed starts the restored
-        # script after its delay, and pausing the job in the store cannot reach it.
-        if changes_scripts and _is_gateway_running():
+        # script after its delay, and pausing the job in the store cannot reach it. The
+        # instance lock also finds a gateway that serves no dashboard port.
+        if changes_scripts and (_is_gateway_running() or _gateway_holds_home(mc)):
             _audit("state_restore_rejected", "reason=gateway_running_cron_scripts")
             print("❌ This restore changes the scripts in crons/, and the gateway is running.")
             print("   Stop it first (kirocrew stop), then restore again. --force does not apply.")
