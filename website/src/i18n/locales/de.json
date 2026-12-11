@@ -4684,8 +4684,8 @@
       "expand_app": "App ausklappen",
       "full_screen": "Vollbild",
       "open_app_full_screen": "App im Vollbild öffnen",
-      "relay_load_failed": "Diese App konnte hier nicht geladen werden, weil diese Crew von einer anderen Adresse aus geöffnet ist.",
-      "relay_load_retry": "Erneut versuchen"
+      "load_failed": "Diese App konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuch es dann noch einmal.",
+      "load_retry": "Erneut versuchen"
     },
     "mcpBrowserModal": {
       "retry": "Wiederholen",
@@ -9015,6 +9015,7 @@
       "action_warnings_disabled": "{{name}} ist deaktiviert, aber nicht alle Schritte wurden abgeschlossen. Details: {{warnings}}",
       "action_warnings_enabled": "{{name}} ist aktiviert, aber nicht alle Schritte wurden abgeschlossen. Details: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} ist deinstalliert, aber nicht alle Schritte wurden abgeschlossen. Details: {{warnings}}",
+      "action_warnings_updated": "{{name}} ist aktualisiert, aber nicht alle Schritte wurden abgeschlossen. Details: {{warnings}}",
       "built_in_kirocrew": "Integriert · kirocrew",
       "cancel": "Abbrechen",
       "category": "Kategorie",

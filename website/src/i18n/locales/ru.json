@@ -4854,8 +4854,8 @@
       "expand_app": "Развернуть приложение",
       "full_screen": "Полный экран",
       "open_app_full_screen": "Открыть приложение в полноэкранном режиме",
-      "relay_load_failed": "Это приложение не удалось загрузить здесь, потому что эта команда открыта с другого адреса.",
-      "relay_load_retry": "Повторить"
+      "load_failed": "Не удалось загрузить это приложение. Проверь подключение к шлюзу и попробуй ещё раз.",
+      "load_retry": "Повторить"
     },
     "mcpBrowserModal": {
       "retry": "Повторить",
@@ -9359,6 +9359,7 @@
       "action_warnings_disabled": "{{name}} отключено, но не все шаги завершились. Подробности: {{warnings}}",
       "action_warnings_enabled": "{{name}} включено, но не все шаги завершились. Подробности: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} удалено, но не все шаги завершились. Подробности: {{warnings}}",
+      "action_warnings_updated": "{{name}} обновлено, но не все шаги завершились. Подробности: {{warnings}}",
       "built_in_kirocrew": "Встроенное · kirocrew",
       "cancel": "Отмена",
       "category": "Категория",

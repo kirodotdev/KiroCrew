@@ -269,8 +269,7 @@ paths:
         request from an app credential that is too large to be kept is 413 `payload_too_large`. (6) A grant that
         ends has the turns it is running stopped: when the owner revokes it, when the app gives it up, and when it
         is revoked because an authorization code or a rotated-out refresh token came back. A turn the stop cuts
-        short reads `cancelled`; one that ends first keeps its own status, and a stop is not forced on a session
-        that is compacting.'
+        short reads `cancelled`; one that ends first keeps its own status.'
       requestBody:
         required: true
         content:

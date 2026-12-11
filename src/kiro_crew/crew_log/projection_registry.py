@@ -467,6 +467,11 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _status_render,
         affects=KNOWN_TYPES,
         copy_state=_flat_copy,
+        # The stored shape gained ``close_by_self``, so this fold's savepoints are
+        # retired. A carried state is not retired by a version move: an older one is
+        # read with the flag False (a build that never wrote it saw no self-close).
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        carried_defaults=(("close_by_self", False),),
     ),
     "usage": _Fold(
         "usage",

@@ -37,7 +37,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
@@ -146,6 +146,42 @@ def _resume_order(item: tuple[str, object]) -> tuple[int, float, str]:
     return (1, 0.0, name)
 
 
+def cut_slots(
+    state: DashboardState | None,
+) -> tuple[list[tuple[str, Any]], list[tuple[str, Any]]]:
+    """``(resumed, lost)``: the chat slots a restart now would cut, by whether it resumes them.
+
+    The one predicate :func:`record_running_slots` records by, so the overnight
+    restart's count of work nothing resumes reads the same answer. A slot is cut
+    when it carries the turn-in-flight marker, when a resume-all run still holds
+    it behind its bound (``chat_resume_all.waiting_names``), or when its turn task
+    runs before it set the marker (it still waits on memory preparation, say).
+    *resumed* is the marked or held slots the next start can resume
+    (``chat_resume_all.restart_can_resume``), in resume order, less the
+    one-request ``/v1/responses`` turns, whose caller is gone after the restart;
+    every other cut slot is *lost*. Reads on the loop; raises what the reads raise.
+    """
+    from kiro_crew.dashboard.chat_resume_all import restart_can_resume, waiting_names
+
+    # A resume still held behind its run's bound has no turn marker yet,
+    # and this restart cuts it as surely as a running one.
+    waiting = waiting_names(state)
+    resumed: list[tuple[str, Any]] = []
+    lost: list[tuple[str, Any]] = []
+    for name, slot in list(getattr(state, "_slots", {}).items()):
+        if getattr(slot, "_turn_in_flight_generation", 0) > 0 or name in waiting:
+            back = restart_can_resume(slot) and not _one_request_api_turn(name, slot)
+            (resumed if back else lost).append((name, slot))
+        elif _task_running(slot):
+            lost.append((name, slot))
+    return sorted(resumed, key=_resume_order), lost
+
+
+def _task_running(slot: Any) -> bool:
+    task = getattr(slot, "task", None)
+    return task is not None and not task.done()
+
+
 async def record_running_slots(state: DashboardState | None, *, stop: bool = False) -> None:
     """Record the chats a restart or stop is about to cut. Call right before ``close_all()``.
 
@@ -159,24 +195,8 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     skips the approval-write wait: the stop runs its own after the closes.
     """
     try:
-        from kiro_crew.dashboard.chat_resume_all import waiting_names
-
-        # A resume still held behind its run's bound has no turn marker yet,
-        # and this restart cuts it as surely as a running one.
-        waiting = waiting_names(state)
         slots = list(getattr(state, "_slots", {}).items())
-        names = [
-            n
-            for n, _s in sorted(
-                (
-                    (n, s)
-                    for n, s in slots
-                    if (getattr(s, "_turn_in_flight_generation", 0) > 0 or n in waiting)
-                    and not _one_request_api_turn(n, s)
-                ),
-                key=_resume_order,
-            )
-        ]
+        names = [n for n, _s in cut_slots(state)[0]]
         write = write_last_stop if stop else write_intent
         await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
     except Exception:
@@ -381,8 +401,7 @@ async def resume_after_restart(state: DashboardState) -> None:
         names = frozenset(ordered)
         if not names:
             return
-        from kiro_crew.dashboard.chat_resume_all import CHAT_PAGE_MODES, start_resume_all
-        from kiro_crew.members import DM_SLOT_MODE
+        from kiro_crew.dashboard.chat_resume_all import RESTART_RESUME_MODES, start_resume_all
 
         # crew_mode off: a Crew Mode worker the restart cut resumes too. The button
         # leaves a listed conductor's worker to its conductor, but nothing wakes a
@@ -397,7 +416,7 @@ async def resume_after_restart(state: DashboardState) -> None:
             crew_mode=False,
             only=names,
             order=ordered,
-            modes=CHAT_PAGE_MODES | {DM_SLOT_MODE},
+            modes=RESTART_RESUME_MODES,
             user_origin=False,
         )
         logger.info(

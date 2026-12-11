@@ -501,9 +501,10 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 # (see handle_update_app). A fresh install is disabled, and
                 # enabling it registers the crons.
                 state = request.app.get("state")
-                await _resync_app_crons_after_update(
+                if refused := await _resync_app_crons_after_update(
                     getattr(state, "crons", None) if state else None, result["name"], "dashboard"
-                )
+                ):
+                    result["warnings"] = refused
             # Spawn the backend now so apps with a server are reachable immediately —
             # without this the backend only starts on the next gateway reboot (via
             # start_enabled_app_backends), leaving the app's UI with "no reachable
@@ -679,11 +680,12 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     if was_installed:
                         # An update, as in handle_registry_install.
                         state = request.app.get("state")
-                        await _resync_app_crons_after_update(
+                        if refused := await _resync_app_crons_after_update(
                             getattr(state, "crons", None) if state else None,
                             r["name"],
                             "dashboard",
-                        )
+                        ):
+                            r["warnings"] = refused
                     # Spawn the backend immediately (see handle_registry_install) so
                     # the app is reachable without a gateway reboot. No-op for
                     # backend-less apps.

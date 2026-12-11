@@ -4599,8 +4599,8 @@
       "expand_app": "展开应用",
       "full_screen": "全屏",
       "open_app_full_screen": "全屏打开应用",
-      "relay_load_failed": "由于这个 Crew 是从其他地址打开的，此应用无法在这里加载。",
-      "relay_load_retry": "重试"
+      "load_failed": "此应用无法加载。请检查与网关的连接，然后重试。",
+      "load_retry": "重试"
     },
     "mcpBrowserModal": {
       "retry": "重试",
@@ -8843,6 +8843,7 @@
       "action_warnings_disabled": "{{name}} 已停用，但并非所有步骤都已完成。详情：{{warnings}}",
       "action_warnings_enabled": "{{name}} 已启用，但并非所有步骤都已完成。详情：{{warnings}}",
       "action_warnings_uninstalled": "{{name}} 已卸载，但并非所有步骤都已完成。详情：{{warnings}}",
+      "action_warnings_updated": "{{name}} 已更新，但并非所有步骤都已完成。详情：{{warnings}}",
       "built_in_kirocrew": "内置 · kirocrew",
       "cancel": "取消",
       "category": "分类",

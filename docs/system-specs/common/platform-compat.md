@@ -684,6 +684,17 @@ and a pool dropped without a shutdown stops them through a weak reference. A cal
 queued before `shutdown()` still runs. `shutdown(wait=True)` joins the grower before
 the workers, so it returns only once every worker it started has finished.
 
+Each queued item carries its `submit` time (`time.monotonic()`), and the worker reads
+the clock when it takes the call and when the call returns. A call that waited 1 s or
+more for a worker writes, once it returns, one WARNING
+`pool queue wait: pool=<thread-name prefix> fn=<module.qualname> wait_ms=… run_ms=…
+suppressed=…`, so a slow route can be told apart as a full pool or slow work. The name
+is read from attributes, never `repr`, so no argument value reaches the log; an
+`asyncio.to_thread` call is named by the function it runs, not `Context.run`. At most
+one line per pool per 60 s is written; `suppressed` counts the slow calls since the
+previous line. A call that never returns writes nothing; the loop-stall dump names its
+thread.
+
 At interpreter exit every such pool's work is joined as the stdlib joins its own
 pools', so queued and running work (an update apply, a crew-log or memory store write)
 still finishes. One hook does it, registered at import through
@@ -729,7 +740,10 @@ worker) and `test/test_enqueue_only_pool.py` (`submit` returns while a growth st
 held; a refused first start raises where the pool is built; a refused growth start
 leaves the call to the running worker; a spawn whose pool cannot be built raises the
 start error; cap, results and errors; cancel and shutdown; a worker counts as idle
-once; a dropped pool's threads stop; at a normal interpreter exit a running call and a
+once; a dropped pool's threads stop; a call that waited 2 s logs its wait, run and
+name and no argument, an `asyncio.to_thread` call logs the function it ran, one under
+1 s logs nothing, and ten slow calls in a minute log
+once with the next line's `suppressed=9`; at a normal interpreter exit a running call and a
 queued call on a live pool, and a running call on a pool shut down without `wait` and
 dropped, all finish, a pool built while the hook runs and a `join_at_exit=False` pool
 both refuse their submit, and the process still exits while that pool holds a call

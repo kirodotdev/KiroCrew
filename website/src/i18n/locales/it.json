@@ -4769,8 +4769,8 @@
       "expand_app": "Espandi l'app",
       "full_screen": "Schermo intero",
       "open_app_full_screen": "Apri l'app a schermo intero",
-      "relay_load_failed": "Questa app non è riuscita a caricarsi qui perché questa crew è aperta da un altro indirizzo.",
-      "relay_load_retry": "Riprova"
+      "load_failed": "Impossibile caricare questa app. Controlla la connessione al gateway, poi riprova.",
+      "load_retry": "Riprova"
     },
     "mcpBrowserModal": {
       "retry": "Riprova",
@@ -9187,6 +9187,7 @@
       "action_warnings_disabled": "{{name}} è disattivata, ma non tutti i passaggi sono stati completati. Dettagli: {{warnings}}",
       "action_warnings_enabled": "{{name}} è attiva, ma non tutti i passaggi sono stati completati. Dettagli: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} è disinstallata, ma non tutti i passaggi sono stati completati. Dettagli: {{warnings}}",
+      "action_warnings_updated": "{{name}} è aggiornata, ma non tutti i passaggi sono stati completati. Dettagli: {{warnings}}",
       "built_in_kirocrew": "Integrata · kirocrew",
       "cancel": "Annulla",
       "category": "Categoria",
