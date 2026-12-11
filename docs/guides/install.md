@@ -38,15 +38,15 @@ Builds use plain `pip` + `npm`/Vite + `pytest`, driven by the repo-root
 |-------------|------------|-------|
 | **Python** | Backend | `>= 3.12` (`requires-python` in `pyproject.toml`; `make build` provisions a 3.12 `.venv` by default) |
 | **Node.js + npm** | Building the dashboard | `>= 22.12.0` (`website/package.json` `engines`; Node 24 LTS recommended); on x86_64 Amazon Linux 2, the glibc-217 fallback installs Node 24 because official builds need a newer glibc (no glibc-217 arm64 build is available) |
-| **`kiro-cli`** | Driving the LLM | Required; see below |
+| **`kiro-cli`** | Driving the LLM | Used by the default KAS backend when installed; required for the `kiro` backend; see below |
 
 Node is only needed to *build* the dashboard. The prebuilt wheel, the DMG, the
 AppImage, and the Linux `.deb` / `.rpm` packages all ship the dashboard already
 bundled, so end users of those artifacts need neither Node nor a compiler.
 
-### Default agent backend: `kiro-cli`
+### Default agent backend: KAS
 
-Kiro Crew drives the default agent through **`kiro-cli`** over the
+Kiro Crew drives its agent over the
 [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol)
 (ACP). Other ACP backends can be selected with `agent.acp_backend`. A fresh
 configuration uses the KAS harness: it runs through `kiro-cli`'s own ACP relay
