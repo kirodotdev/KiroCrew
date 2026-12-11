@@ -107,7 +107,7 @@ def _runs_its_own_app_script(job: Any, mc: Path) -> bool:
     """
     # Imported here: neither the apps package nor the cron service is on the snapshot
     # module's load path.
-    from kiro_crew.apps.bridges_sources import _app_resource_root
+    from kiro_crew.apps.bridges import _app_resource_root
     from kiro_crew.cron_script import _data_home_spec, _split_script_spec
 
     owner = str(job.created_by or "")

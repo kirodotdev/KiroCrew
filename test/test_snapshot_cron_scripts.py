@@ -20,9 +20,9 @@ SCRIPT = "def run(ctx):\n    return 'ok'\n"
 
 
 @pytest.fixture(autouse=True)
-def _no_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_gateway(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """No gateway runs unless a test says so: a restore that changes crons/ needs it stopped."""
-    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    _floor_monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
 
 
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> Path:
