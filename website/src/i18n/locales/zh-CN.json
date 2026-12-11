@@ -10191,6 +10191,7 @@
       "turnClock": {
         "running_for": "已运行 {{elapsed}}",
         "notify_offer": "完成时通知我",
+        "notify_offer_short": "通知我",
         "notify_offer_hint": "当你不在此窗口时，聊天一完成就显示桌面通知。",
         "dismiss_offer": "不再提示",
         "load_failed": "运行时长加载失败。请检查与网关的连接，然后重试。"

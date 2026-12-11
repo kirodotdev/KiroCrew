@@ -10191,6 +10191,7 @@
       "turnClock": {
         "running_for": "{{elapsed}}째 실행 중",
         "notify_offer": "완료되면 알림",
+        "notify_offer_short": "알림",
         "notify_offer_hint": "이 창을 떠나 있는 동안 채팅이 끝나면 데스크톱 알림을 표시합니다.",
         "dismiss_offer": "다시 표시 안 함",
         "load_failed": "실행 시간을 불러오지 못했습니다. 게이트웨이 연결을 확인한 뒤 다시 시도하세요."

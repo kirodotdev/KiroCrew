@@ -10653,6 +10653,7 @@
       "turnClock": {
         "running_for": "En cours depuis {{elapsed}}",
         "notify_offer": "M’avertir à la fin",
+        "notify_offer_short": "M’avertir",
         "notify_offer_hint": "Affiche une notification de bureau quand une discussion se termine pendant que tu n’es pas sur cette fenêtre.",
         "dismiss_offer": "Ne plus proposer",
         "load_failed": "La durée d’exécution n’a pas pu se charger. Vérifie la connexion à la passerelle, puis réessaie."

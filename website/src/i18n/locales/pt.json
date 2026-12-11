@@ -10653,6 +10653,7 @@
       "turnClock": {
         "running_for": "Em andamento há {{elapsed}}",
         "notify_offer": "Avisar-me quando terminar",
+        "notify_offer_short": "Avisar-me",
         "notify_offer_hint": "Mostra uma notificação na área de trabalho quando um chat termina enquanto você está fora desta janela.",
         "dismiss_offer": "Não oferecer de novo",
         "load_failed": "Não foi possível carregar o tempo de execução. Verifique a conexão com o gateway e tente novamente."
