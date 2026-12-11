@@ -280,3 +280,43 @@ def test_a_reply_in_chat_runs_nothing_and_points_the_agent_at_the_message(
     text = _drive(parked)
     assert posts == [("upload", {"path": "/x/a.png"}, "")]
     assert "replied in chat" in text and where in text and "not_allowed" not in text
+
+
+_WORDS = "yes, and don't ask me again for this site"
+
+
+@pytest.mark.asyncio
+async def test_words_typed_on_the_card_run_nothing_and_come_back_as_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _State()
+    opened = await _run(state, _CDP)
+    state.answer(opened["ask_id"], _WORDS)
+    typed = await _run(state, _CDP, approval=opened["ask_id"])
+    assert typed["code"] == "typed_answer" and typed["answer"] == _WORDS and _raw(sup) == []
+    # The answer is spent like any other: a second post runs nothing either.
+    again = await _run(state, _CDP, approval=opened["ask_id"])
+    assert again["code"] == "approval_mismatch" and _raw(sup) == []
+
+
+def test_the_tool_hands_the_agent_the_typed_words_not_a_deny(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.mcp_tools import browser as tool
+
+    posts = _shim(monkeypatch, [{"status": "answered"}])
+    refusal = {"ok": False, "code": "typed_answer", "error": "typed, not run", "answer": _WORDS}
+
+    def _command(key: str, op: str, args: dict, header: str, timeout: float, approval: str = ""):
+        posts.append((op, args, approval))
+        if not approval:
+            return 200, {"ok": False, "code": "needs_approval", "ask_id": "a" * 32}
+        return 200, refusal
+
+    monkeypatch.setattr(tool, "_post_command", _command)
+    text = _drive(tool.browser("browser", {"op": "upload", "args": {"path": "/x/a.png"}}))
+    assert posts == [("upload", {"path": "/x/a.png"}, ""), ("upload", {"path": "/x/a.png"}, "a" * 32)]
+    assert "was not run" in text and json.dumps(_WORDS) in text and "Error" not in text
