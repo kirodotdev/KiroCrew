@@ -1117,7 +1117,11 @@ discarded at ingress and overwritten at the stamp. Every other live user row an
 authorized request's handler appends (regenerate, rewind, task-runner hand-offs, the
 OpenAI shim) names that request's actor (`attribution.with_request_author`, bound by
 `identity.publish_actor` to the request's own task, so a turn the handler starts never
-inherits it). Channel rows name the bounded Unknown principal and automation rows the
+inherits it). An in-gateway app sends a row for a person through
+`ctx.chat_slots.send(on_behalf_of=request)`, which stamps that request's actor the same
+way (`attribution.author_meta`, App Kit seam level 88, [app-kit-platform](app-kit-platform.md) §60);
+the app cannot name the author itself, since the seam discards an `author` key the app
+put in the row's meta. Channel rows name the bounded Unknown principal and automation rows the
 automation principal (`stamp_principal_author`). A message written before authors
 reads as Unknown (`attribution.message_author`).
 
@@ -1629,7 +1633,9 @@ subjects (`local-app`, `local-startup`, the configured owner id), at the machine
 over the relay, are charged to the owner subject's id (`identity.budget_id`), so the
 owner's tabs share one budget; their principal ids and provenances are unchanged.
 A drained queued message is charged to its author's `budget_id` too
-(`turn_gate.queued_initiator`), so it runs as the work it was parked as.
+(`turn_gate.queued_initiator`), so it runs as the work it was parked as, unless
+its queue metadata stamps the turn actor as `app`: then the author remains a row
+label and the turn is charged to automation without the personal open-chat wait.
 Every caller without a principal is `p_unknown`, one shared bucket. A child inherits
 the budget and root of the work running in its parent session
 (`budget_for_session`), so a collaborator steering or spawning inside someone else's

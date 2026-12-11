@@ -557,6 +557,28 @@ class AppContext:
 
         return checkout_start_reservation(self.name, path)
 
+    def request_actor(self, request: Any) -> dict[str, Any]:
+        """Who made *request*, in the public shape (seam level 88).
+
+        ``apps.request_actor_sdk.request_actor`` for this context's ``name``, read only
+        from what the token middleware published on the request
+        (``identity.actor_of``), never from a header, a query field or the body. The
+        value is ``{"id", "kind", "display": {"name"}, "is_host_owner"}``: the id and
+        label a message row already carries, plus whether the caller is the machine
+        owner (``source_providers.is_host_owner_dashboard_request``), with no issuer,
+        subject, login, email or ``captured_at``. An app token, an internal caller (an
+        agent's tool) and a request no middleware covered read as the fixed Unknown
+        value, never the app's or Crew's system principal. Anything but an aiohttp
+        request raises ``TypeError`` and writes one ``<app>.request_actor`` denial row;
+        a successful read writes none.
+
+        Not gated by a permission: it only ever reads, as ``require_owner`` does. The
+        import is lazy so this module keeps its aiohttp-free import.
+        """
+        from kiro_crew.apps.request_actor_sdk import request_actor
+
+        return request_actor(self.name, request)
+
 
 def manifest_declares_routes(manifest: dict[str, Any]) -> bool:
     """Whether *manifest* declares a ``routes`` hook, read defensively.

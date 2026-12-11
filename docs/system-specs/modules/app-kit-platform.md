@@ -9396,7 +9396,10 @@ level 83 sets the app's name and its own data folder on every stdio MCP server i
 manifest declares (§40);
 level 84 adds the `chat.turn.completed` WebSocket frame (§13);
 level 86 adds the page SDK's `useClaimChatLinks`, which lets the routed page on screen
-show a hover card's chat link itself (§18p).
+show a hover card's chat link itself (§18p);
+level 88 adds `ctx.request_actor`, the gateway's own verdict on who made an in-process
+route's request, and `on_behalf_of` on `ctx.chat_slots.send`, which carries a person as
+the sent row's author (§60, §41).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69, 77 and 81 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one
@@ -12552,6 +12555,7 @@ that wants one helper does not pay for the security stack.
 | Context errors (level 50) | `AppSlackRefused`, `AppSlackUnavailable`, `AppSlackUnrecorded` | `apps.slack_sdk.AppSlackRefused`, `AppSlackUnavailable` and `AppSlackUnrecorded`, bound when `backend_sdk.errors` is imported, the classes `ctx.slack` raises (§57) |
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
+| In-process context (level 88) | `ctx.request_actor(request)` | `apps.request_actor_sdk.request_actor`: the public shape of `shared_crew.identity.actor_of(request).principal` (`to_public_dict` narrowed to the display name) plus `is_host_owner` from `source_providers.is_host_owner_dashboard_request`, but only for a person's own dashboard session (not `internal_auth`, empty `app` claim, `is_dashboard_user`); an app token, an internal caller or an uncovered request is the fixed Unknown value; a non-request argument raises `TypeError` and writes one `<app>.request_actor` denial row, a read writes none |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
 | In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.READ_METHODS` (`"GET"`, `"HEAD"`) refused as `write_not_allowed` (reads only, no write switch), then `api_path`, a body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped; its answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
@@ -13719,6 +13723,8 @@ Level 82 adds the keyword `reap_group` on `run_sandboxed_async` (`_KEYWORD_LEVEL
 backend SDK name.
 Level 83 adds no backend SDK name: the readers of `KIROCREW_APP_NAME` read it through
 `spawned_app_name`, which an app's MCP server answers from its own data home.
+Level 88 adds the context method `ctx.request_actor` (`_CONTEXT_SEAMS`) and the
+`on_behalf_of` keyword on `ctx.chat_slots.send`, and no backend SDK name.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -14617,7 +14623,17 @@ table can.
 an id outside the id alphabet or `SEND_ID_MAX_LEN`, or one `redact_credentials` would
 rewrite, is dropped from `meta` before the user row or the queue entry carries it,
 because the id is persisted and pushed without the outbound redaction the text gets, and
-a rewritten id would mismatch the client's copy. On an idle slot it then delivers a note
+a rewritten id would mismatch the client's copy. It then discards any `author` key the
+app itself put in `meta` (`_without_caller_author`, as `POST /api/chat` discards a
+client's at ingress): the author is the server's to name. When `send(on_behalf_of=request)`
+names a person's own dashboard session (seam level 88,
+`request_actor_sdk.person_author_meta`), the author is stamped onto `meta` as
+`attribution.author_meta(actor_of(request))`, so both the user row and a queued entry
+carry the teammate who sent it and the drain preserves it onto the drained row; an app
+token or an internal caller names no person (the send is as without `on_behalf_of`)
+and leaves one
+`<app>.request_actor_on_behalf_of` denial row, and anything but an aiohttp request raises
+`TypeError`. On an idle slot it then delivers a note
 hold a restart restored
 (`slot_buffers.flush_restored_hold`, as every direct turn starter does), appends the user
 row (with `meta`), starts
@@ -17710,6 +17726,74 @@ Writers: `apps/owner_ceiling_shape.py`, `apps/owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.tsx`,
 `website/src/pages/appDetailOwnerCeilingFields.tsx`. Tests: `test/test_app_owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.test.tsx`.
+
+## 60. An app reads who made its request, and sends a message as that person (seam level 88)
+
+Shared Crew admits a teammate on the owner's routes ([shared-crew](shared-crew.md),
+`teammate_access`), so an in-gateway app's `backend.hooks` route, which runs behind the
+full middleware chain and holds the real `web.Request`, is reached by the owner or by a
+teammate, and `ctx.require_owner` (§32) tells it only that the caller may enter, never who
+they are. The actor the token middleware published on the request
+(`identity.publish_actor` → `request[ACTOR_REQUEST_KEY]`, read with `identity.actor_of`) is
+that answer. `ctx.request_actor(request)` is the one public door to it, and
+`ctx.chat_slots.send(on_behalf_of=request)` (§41) carries it onto a row the app sends for
+that person.
+
+**The read is the gateway's, never the caller's.** `request_actor` returns
+`{"id", "kind", "display": {"name"}, "is_host_owner"}`: the id and label a message row
+already carries to every collaborator (`Principal.to_public_dict` narrowed to the display
+name), plus whether the caller is the machine owner
+(`source_providers.is_host_owner_dashboard_request`). It never returns the issuer, subject,
+login, email or `captured_at`, and it reads nothing from a header, a query field or the
+request body — a forged `X-KiroCrew-Principal`, an `author` body field or a `?user=` cannot
+change it, because the value is read only from what the middleware recorded. A teammate
+reads as their own principal with `is_host_owner` false; the machine owner as theirs with it
+true; a relay teammate carries no login, as its principal never does.
+
+**Only a person has a personal actor.** The value is the actor's principal only for a
+person's own dashboard session — the claims `teammate_access._dashboard_user_session` reads:
+not an `internal_auth` caller, an empty or absent `app` claim, and a positive
+`is_dashboard_user` mark. An app token (a non-empty `app` claim), an internal caller (an
+agent's tool reaching the gateway's MCP servers, `internal_auth`) and a request no
+middleware covered read as the fixed Unknown value (`id` `""`, `kind` `"unknown"`),
+never the app's `app:<name>` system principal or Crew's `internal` one. So an app cannot
+read a person's identity out of its own token call.
+
+**It costs no audit row.** Like `require_owner`, it only ever reads, so a successful call
+writes nothing (a per-call row would amplify a high-frequency read). A usage error — a
+non-request argument — raises `TypeError` and writes one denial row, operation
+`<app>.request_actor`, source `app_sdk`, so a mis-call is still recorded. It is not gated by
+a permission, since it only reads. There is no backend SDK spelling: a spawned backend holds
+the reverse proxy's request, not the one the middleware judged, so this is an in-process
+context method alone. `scripts/adoption_pin.py` counts `ctx.request_actor` at level 88
+(`_CONTEXT_SEAMS`).
+
+**Sending as the person.** `ctx.chat_slots.send(on_behalf_of=request)` stamps the row's
+author from that request. The author is `attribution.author_meta(actor_of(request))`, the
+stored-author shape a `POST /api/chat` row carries (`MESSAGE_AUTHOR_META_KEY`), on both the
+immediate user row and a queued entry; the queue drain preserves it onto the drained row and
+its `queue_pop` rebuild (`chat_turn/queue_drain.py`). An app token or an internal caller
+passed as `on_behalf_of` names no person (the send is the same as omitting it: the
+request's own server-stamped author, if any, stands) and leaves one
+`<app>.request_actor_on_behalf_of` denial row; anything but an aiohttp request raises
+`TypeError`. The turn's admission actor stays `app` (`_APP_TURN_ACTOR`), so the author is a
+row label, not a change to who the turn is charged to (§41); when queued, that author is
+excluded from personal-initiator and personal-wait derivation.
+
+**An app cannot forge an author.** The author is the server's to name. `send` discards any
+`author` key the app itself put in `meta` (`_without_caller_author`) whether or not
+`on_behalf_of` is given, exactly as `chat_api/chat_send.py` discards a client's `author` at
+ingress; the author is then written only by `on_behalf_of` here or by
+`attribution.with_request_author` on a user row the request's own task appends
+([shared-crew](shared-crew.md)). `ctx.chat_slots.transcript` returns raw rows, so the
+`author` on a row read back is the one stamped here or by the server, never one the app
+chose.
+
+Writers: `apps/request_actor_sdk.py`, `apps/context.py`, `apps/chat_slot_sdk.py`,
+`apps/app_sdk_level.py`, `scripts/adoption_pin.py`, `website/src/app-sdk/sdkLevel.ts`.
+Tests: `test/test_app_request_actor.py`, `test/test_app_chat_slot_sdk_on_behalf_of.py`,
+`test/test_app_sdk_level_mirror.py`. App authors: `docs/app-kit/api-reference.md`
+§ Request actor and message author.
 
 ## Windows stale-backend cleanup capacity
 

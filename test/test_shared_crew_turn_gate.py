@@ -18,6 +18,7 @@ from shared_crew_host_isolation import host_isolation  # noqa: F401
 
 from conftest import MockSlackClient
 from kiro_crew.config.sections_shared_crew import effective_limits, shared_crew_config_from
+from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.shared_crew import admission_entry as entry
 from kiro_crew.shared_crew import admission_gate as ag
 from kiro_crew.shared_crew import capabilities, people, turn_gate, wiring
@@ -129,6 +130,23 @@ def test_queued_initiator_needs_one_live_author():
     restored = [{"meta": {"author": _author(ALICE)}, "_restored_from_disk": True}]
     assert turn_gate.queued_initiator(restored) == ""
     assert turn_gate.queued_initiator([{"meta": {}}]) == ""
+
+
+def test_app_queued_author_is_not_a_personal_initiator_or_waiter():
+    app_entry = {
+        "meta": {"author": _author(ALICE), TURN_ACTOR_META_KEY: "app"},
+    }
+    person_entry = {
+        "meta": {"author": _author(ALICE), TURN_ACTOR_META_KEY: "user"},
+    }
+
+    assert turn_gate.queued_initiator([app_entry]) == ""
+    with turn_gate.queued_work([app_entry]):
+        assert turn_gate._QUEUED_BY_PERSON.get() is False
+
+    assert turn_gate.queued_initiator([person_entry]) == ALICE.id
+    with turn_gate.queued_work([person_entry]):
+        assert turn_gate._QUEUED_BY_PERSON.get() is True
 
 
 @pytest.mark.usefixtures("host_isolation")

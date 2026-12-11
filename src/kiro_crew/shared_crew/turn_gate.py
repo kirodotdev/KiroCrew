@@ -190,7 +190,8 @@ def queued_initiator(entries: Iterable[Mapping[str, Any]]) -> str:
 
 
 def _queued_people(entries: Iterable[Mapping[str, Any]]) -> set[str]:
-    """The budgets of the people who wrote *entries*; empty unless every one is a live person's."""
+    """The budgets of live person entries; empty if any entry is restored or app-queued."""
+    from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
     from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
     from kiro_crew.shared_crew.attribution import is_person, message_author
     from kiro_crew.shared_crew.identity import budget_id
@@ -200,6 +201,8 @@ def _queued_people(entries: Iterable[Mapping[str, Any]]) -> set[str]:
         if entry.get(RESTORED_QUEUE_KEY):
             return set()
         meta = entry.get("meta")
+        if isinstance(meta, Mapping) and meta.get(TURN_ACTOR_META_KEY) == "app":
+            return set()
         author = message_author(meta if isinstance(meta, Mapping) else None)
         if not is_person(author):
             return set()
