@@ -2379,10 +2379,56 @@ jobs:
             state="action_required"
             label="readiness: action required"
             status_state="failure"
+            # Name the blocking items, not just their count, the same way the
+            # pending branch below names its lanes: an author who reads only
+            # the status line then knows which check to fix without opening
+            # the run summary. Each item is shortened to the text before its
+            # first ":" (a disposition violation or a changes-requested hold
+            # carries a long explanation after it), repeats are named once,
+            # and the list is capped with "+N more" so the string stays inside
+            # the 140-char commit-status limit: the count prefix and the
+            # "; N awaiting maintainer approval" tail run to ~65 chars and the
+            # suffix to ~11, so a 60-char names budget leaves margin. This is
+            # diagnostic only -- the same `blockers[]` that sets the count
+            # sets the names, and no state or classification changes.
+            blocker_names=""
+            blocker_seen="|"
+            blocker_unique=0
+            blocker_shown=0
+            blocker_full=false
+            for item in ${blockers[@]+"${blockers[@]}"}; do
+              short="${item%%:*}"
+              case "$blocker_seen" in
+                *"|$short|"*) continue ;;
+              esac
+              blocker_seen="$blocker_seen$short|"
+              blocker_unique=$(( blocker_unique + 1 ))
+              if [ "$blocker_full" = "true" ]; then
+                continue
+              fi
+              candidate="$blocker_names"
+              if [ -n "$candidate" ]; then
+                candidate="$candidate, $short"
+              else
+                candidate="$short"
+              fi
+              if [ "${#candidate}" -gt 60 ]; then
+                blocker_full=true
+                continue
+              fi
+              blocker_names="$candidate"
+              blocker_shown=$(( blocker_shown + 1 ))
+            done
+            if [ -n "$blocker_names" ]; then
+              blocker_names=": $blocker_names"
+              if [ "$blocker_unique" -gt "$blocker_shown" ]; then
+                blocker_names="$blocker_names (+$(( blocker_unique - blocker_shown )) more)"
+              fi
+            fi
             if [ "${#blockers[@]}" -gt 0 ] && [ "${#awaiting_approval[@]}" -gt 0 ]; then
-              description="${#blockers[@]} blocking readiness item(s); ${#awaiting_approval[@]} awaiting maintainer approval"
+              description="${#blockers[@]} blocking readiness item(s)$blocker_names; ${#awaiting_approval[@]} awaiting maintainer approval"
             elif [ "${#blockers[@]}" -gt 0 ]; then
-              description="${#blockers[@]} blocking readiness item(s)"
+              description="${#blockers[@]} blocking readiness item(s)$blocker_names"
             else
               description="${#awaiting_approval[@]} workflow(s) awaiting maintainer approval"
               if [ "${#passed[@]}" -eq 0 ] && [ "$transport_failed" = "false" ]; then
