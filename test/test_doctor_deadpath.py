@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import host_abs
+from conftest import host_abs, make_dir_link
 from kiro_crew import doctor_deadpath as dp
 from kiro_crew.agent_files import AGENT_FILENAME, WORKER_AGENT_FILENAME
 
@@ -438,10 +438,7 @@ class TestNotYetWrittenEnvFile:
         real = tmp_path / "real-home"
         real.mkdir()
         link = tmp_path / "link-home"
-        try:
-            link.symlink_to(real, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            pytest.skip("symlinks are not available here")
+        make_dir_link(link, real)
         monkeypatch.setattr(dp, "peek_data_home", lambda: link)
         creds = real / "kiro-files" / "credentials.json"
         assert self._flagged(agents_dir, {"CREDS": str(creds)}) == []
