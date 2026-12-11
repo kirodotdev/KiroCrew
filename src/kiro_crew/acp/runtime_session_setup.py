@@ -474,12 +474,14 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     # every sub-agent registered beside it (``kas_engine_loader``), on the engine
     # this process's spawn placed.
     harness = getattr(self, "_harness_resolved", None)
-    if session_reaches_deferred_tools(active_agent, kas_agents, harness):
+    if session_reaches_deferred_tools(
+        active_agent, kas_agents, harness, wire.get("neverDefer", ())
+    ):
         return
     raise AcpToolSurfaceBindingError(
-        f"agent {active_agent!r} grants no tool_search loader, but this process "
-        f"(spawned for {self._agent!r}) runs with MCP Tool Search deferral on; "
-        "its MCP tools would be unreachable -- create a runtime for the agent"
+        f"agent {active_agent!r} cannot reach every MCP tool this process "
+        f"(spawned for {self._agent!r}) defers under MCP Tool Search; "
+        "create a runtime for the agent"
     )
 
 

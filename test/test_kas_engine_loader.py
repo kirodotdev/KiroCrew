@@ -25,7 +25,8 @@ from kiro_crew.agent_sdk.tool_search import (
 )
 
 #: What KAS's own tool filter did with each ``excludedTools`` entry, run from the
-#: engine bundles 0.66.104 and 0.66.157 (the same answer on both): True when every
+#: engine bundles 0.66.104 and 0.66.157 (the same answer on both; ``[`` is a literal
+#: character to the engine, not a class): True when every
 #: loader tool was left in the session's list. The entry is the spec's; the
 #: engine was handed :func:`kas_engine_loader.kas_exclusions` of it.
 ENGINE_TABLE = [
@@ -60,6 +61,10 @@ ENGINE_TABLE = [
     (["web_fetch"], True),
     (["@mcp*"], False),
     (["READ"], True),
+    (["tool_[c]all"], True),
+    (["tool_[a-z]*"], True),
+    (["[r]ead"], True),
+    (["@builtin[*]"], True),
 ]
 
 #: The servers the probe cache answers for in the handshake tests.
@@ -107,6 +112,31 @@ def test_the_engine_version_gate(version, gives):
     assert kas_engine_loader.engine_gives_loader(Bundle()) is gives
     assert kas_engine_loader.engine_gives_loader(Relay()) is gives
     assert kas_engine_loader.engine_gives_loader(object()) is False
+
+
+@pytest.mark.parametrize(
+    ("permissions", "denies"),
+    [
+        (None, False),
+        ([{"capability": "mcp", "effect": "deny", "match": ["*"]}], True),
+        ({"rules": [{"capability": "all", "effect": "deny"}]}, True),
+        ({"rules": [{"capability": "mcp", "effect": "ask", "match": ["linear/*"]}]}, False),
+        ([{"capability": "shell", "effect": "deny"}], False),
+        ([{"capability": "mcp", "effect": "allow"}], False),
+        ({"rules": "garbled"}, True),
+        (["garbled"], True),
+    ],
+)
+def test_a_capability_deny_on_mcp_keeps_every_tool_loaded(permissions, denies):
+    """A pinned tool such a rule denies is hidden by the engine; a deferred one is
+    still listed in the loader's catalogue. Until a refused call is shown, such a spec
+    keeps today's pinning."""
+    spec = (
+        {"tools": ["@srv"]}
+        if permissions is None
+        else {"tools": ["@srv"], "permissions": permissions}
+    )
+    assert kas_engine_loader.denies_mcp(spec) is denies
 
 
 class TestWhatStaysLoaded:
@@ -279,20 +309,35 @@ class TestHandshake:
         assert "kirocrew-core::memory_recall" not in wire["neverDefer"]
         assert "srv::one" not in wire["neverDefer"]
 
-    def test_a_session_of_the_same_spec_is_not_refused(self, monkeypatch):
-        """The founder's own session, projected: its loader survives on this engine."""
-        rt, _ = self._wire(monkeypatch, self._aim_spec())
-        entry = {"id": "aim", "tools": ["read", "@srv"]}
-        assert rt._refuse_if_loader_unreachable("aim", [entry]) is None
+    def test_a_capability_deny_keeps_every_tool_loaded(self, monkeypatch):
+        spec = self._aim_spec(permissions=[{"capability": "mcp", "effect": "deny"}])
+        _, wire = self._wire(monkeypatch, spec)
+        assert wire["enabled"] is False
+        assert "srv::one" in wire["neverDefer"]
+
+    def test_the_founder_s_own_session_is_not_refused(self, monkeypatch):
+        """The founder's own session, projected: its loader survives on this engine and
+        its pick is on the list the handshake sent."""
+        rt, wire = self._wire(monkeypatch, self._aim_spec())
+        entry = {"id": "aim-agent", "tools": ["read", "@srv", "@other/pick"]}
+        assert "other::pick" in wire["neverDefer"]
+        assert rt._refuse_if_loader_unreachable("aim-agent", [entry]) is None
 
 
 class TestSessionRefusal:
     ON = {"toolSearch": {"enabled": True, "minPct": 5, "minTokens": 50_000}}
 
-    def _rt(self, engine):
+    @pytest.fixture(autouse=True)
+    def _no_operator_list(self, monkeypatch):
+        monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
+
+    def _rt(self, engine, never_defer=None):
         rt = object.__new__(AcpRuntime)
         rt._agent = "aim"
-        rt._tool_search_wire = self.ON
+        wire = {"toolSearch": dict(self.ON["toolSearch"])}
+        if never_defer is not None:
+            wire["toolSearch"]["neverDefer"] = never_defer
+        rt._tool_search_wire = wire
         harness = type("H", (), {"bundle_engine_version": engine, "relay_engine_version": ""})()
         rt._harness_resolved = harness
         return rt
@@ -324,3 +369,46 @@ class TestSessionRefusal:
         rt = self._rt("")
         with pytest.raises(AcpToolSurfaceBindingError):
             rt._refuse_if_loader_unreachable("worker", [{"id": "worker", "tools": ["@srv"]}])
+
+    def test_a_session_whose_pick_is_not_on_the_list_is_refused(self):
+        """``neverDefer`` was set from another spec: a pick this session needs loaded
+        is not on it, so the session gets a runtime of its own."""
+        entry = {"id": "worker", "tools": ["@srv", "@srv/one"]}
+        with pytest.raises(AcpToolSurfaceBindingError):
+            self._rt("0.66.157", ["other::x"])._refuse_if_loader_unreachable("worker", [entry])
+        assert (
+            self._rt("0.66.157", ["srv::one"])._refuse_if_loader_unreachable("worker", [entry])
+            is None
+        )
+
+    def test_a_session_whose_connection_tools_are_not_on_the_list_is_refused(self, monkeypatch):
+        """The owner's answer 1 at session time: a Connection this session's projection
+        bridged (added after the spawn, or another agent's) must be on the list."""
+        from kiro_crew.acp import runtime_spawn_launch
+        from kiro_crew.connections import crew_oauth_proxy
+
+        monkeypatch.setattr(
+            crew_oauth_proxy, "serves_connection", lambda server: server == "linear"
+        )
+        monkeypatch.setattr(runtime_spawn_launch, "_known_server_tool_names", _TOOLS.get)
+        entry = {"id": "worker", "tools": ["@srv", "@linear"], "mcpServers": {"linear": {}}}
+        with pytest.raises(AcpToolSurfaceBindingError):
+            self._rt("0.66.157", [])._refuse_if_loader_unreachable("worker", [entry])
+        both = ["linear::get_issue", "linear::list_issues"]
+        assert self._rt("0.66.157", both)._refuse_if_loader_unreachable("worker", [entry]) is None
+
+    def test_a_session_that_denies_mcp_by_capability_is_refused(self):
+        entry = {
+            "id": "worker",
+            "tools": ["@srv"],
+            "permissions": [{"capability": "mcp", "effect": "deny"}],
+        }
+        with pytest.raises(AcpToolSurfaceBindingError):
+            self._rt("0.66.157")._refuse_if_loader_unreachable("worker", [entry])
+
+    def test_an_operator_list_refuses_as_before(self, monkeypatch):
+        monkeypatch.setenv(MANDATORY_MCPS_ENV, "")
+        with pytest.raises(AcpToolSurfaceBindingError):
+            self._rt("0.66.157")._refuse_if_loader_unreachable(
+                "worker", [{"id": "worker", "tools": ["@srv"]}]
+            )

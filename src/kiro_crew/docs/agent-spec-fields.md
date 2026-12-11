@@ -1386,13 +1386,14 @@ On KAS with Tool Search on, an agent whose `tools` does not grant `tool_search`
 defers its MCP tools too: KAS gives every session its own loader (`load_resource`,
 `tool_load`, `tool_call`) whatever `tools` names, so the model can still load and
 call each one. What stays in every request: each tool you name one by one
-(`@server/tool`), `mcp_server_wait`, every tool of a Connection server, and the
-agent's job tools. Every granted tool stays loaded instead, as before, when your
+(`@server/tool`), `mcp_server_wait`, every tool Crew already knows of a Connection
+server Crew signs in to for you, and the agent's job tools. Every granted tool stays loaded instead, as before, when your
 `excludedTools` takes the loader away (an entry matching one of those three tools
 or their tags `read`, `@builtin`, `@mcp-disclosure`, such as `read`, `@builtin` or
 `tool_*`), when a sub-agent your `availableAgents` names does, when the operator set
-`ASBX_KIRO_MANDATORY_MCPS`, or when Crew cannot tell that the engine gives the
-loader (`acp/kas_engine_loader.py`).
+`ASBX_KIRO_MANDATORY_MCPS`, when your `permissions` deny the `mcp` (or `all`)
+capability, or when Crew cannot tell that the engine gives the loader
+(`acp/kas_engine_loader.py`).
 Crew's own specs, Bot service agents, an app's agents (their
 containment is the app framework's), project-checkout specs and Crew's derived
 copies are left alone. Templates with a saved capability record, under any name,

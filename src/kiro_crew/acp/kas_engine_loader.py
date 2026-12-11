@@ -23,7 +23,11 @@ of these hold, and otherwise every granted tool stays loaded as before:
   leaves every loader tool;
 - every sub-agent its ``availableAgents`` registers on the process leaves the
   loader too (:func:`targets_keep_engine_loader`), since ``neverDefer`` is set
-  once for the whole process.
+  once for the whole process;
+- its ``permissions`` deny no MCP call by capability (:func:`denies_mcp`): the
+  engine hides a pinned tool such a rule denies, but a deferred one is still
+  listed in the loader's catalogue, and that a call to it is then refused was not
+  run.
 
 Process sharing (``chat_runtime_sharing.agent_pins_tool_surface``) keeps reading
 the spec's own grant: it cannot know which engine a founder process runs, so a
@@ -40,6 +44,8 @@ from kiro_crew.agent_sdk.tool_search import (
     engine_loader_never_defer_ids,
     job_tool_ids,
     kas_engine_loader_survives,
+    kas_never_defer_ids,
+    one_by_one_ids,
     spec_grants_tool_search,
 )
 
@@ -49,6 +55,7 @@ __all__ = [
     "ENGINE_LOADER_MIN_ENGINE_VERSION",
     "connection_servers",
     "defers_behind_engine_loader",
+    "denies_mcp",
     "engine_gives_loader",
     "kas_exclusions",
     "never_defer_ids",
@@ -102,6 +109,24 @@ def kas_exclusions(spec: object) -> list[str]:
     return _kas_mcp_wildcard(expand_kiro_cli_tool_exclusions(entries))
 
 
+def denies_mcp(spec: object) -> bool:
+    """Whether *spec*'s ``permissions`` hold a ``deny`` rule on capability ``mcp`` or
+    ``all``, read as a rule list or a ``{"rules": [...]}`` block. A rule list that
+    cannot be read counts as one that does."""
+    permissions = spec.get("permissions") if isinstance(spec, dict) else None
+    if permissions is None:
+        return False
+    rules = permissions.get("rules", []) if isinstance(permissions, dict) else permissions
+    if not isinstance(rules, list):
+        return True
+    for rule in rules:
+        if not isinstance(rule, dict):
+            return True
+        if rule.get("effect") == "deny" and rule.get("capability") in ("mcp", "all"):
+            return True
+    return False
+
+
 def spec_keeps_engine_loader(spec: object) -> bool:
     """Whether a user-level *spec* leaves KAS's loader tools once projected."""
     return isinstance(spec, dict) and kas_engine_loader_survives(kas_exclusions(spec))
@@ -149,6 +174,7 @@ def defers_behind_engine_loader(
         and engine_gives_loader(harness)
         and operator_mandatory_mcps() is None
         and spec_keeps_engine_loader(spec)
+        and not denies_mcp(spec)
         and targets_keep_engine_loader(agent, spec, work_dir)
     )
 
@@ -178,7 +204,7 @@ def connection_servers(spec: dict[str, Any], backend: str) -> frozenset[str]:
 
 def never_defer_ids(
     agent: str | None,
-    spec: dict[str, Any],
+    spec: dict[str, Any] | None,
     added: Iterable[str],
     backend: str,
     server_tools: Callable[[str], Iterable[str] | None],
@@ -195,7 +221,7 @@ def never_defer_ids(
         engine_loader_never_defer_ids(
             spec,
             server_tools,
-            connection_servers=connection_servers(spec, backend),
+            connection_servers=connection_servers(spec, backend) if spec else frozenset(),
             added_servers=added,
         )
     )
@@ -204,21 +230,61 @@ def never_defer_ids(
 
 
 def session_reaches_deferred_tools(
-    active_agent: str, kas_agents: Iterable[Any], harness: object
+    active_agent: str,
+    kas_agents: Iterable[Any],
+    harness: object,
+    never_defer: Iterable[str] = (),
 ) -> bool:
     """Whether a session can load what a deferring KAS process defers.
 
     True when the session's own projected entry grants ``tool_search``, as before.
-    Else, on an engine known to give the loader (:func:`engine_gives_loader`),
-    when the session's own entry and every sub-agent registered beside it in the
-    batch leave the loader tools (their ``excludedTools`` is already KAS's).
+    Else only on an engine known to give the loader (:func:`engine_gives_loader`)
+    with no operator ``ASBX_KIRO_MANDATORY_MCPS``, when the session's own entry and
+    every sub-agent registered beside it in the batch leave the loader tools (their
+    ``excludedTools`` is already KAS's), none of them denies MCP by capability, and
+    what this session must keep loaded is on the process's *never_defer* list: its
+    one-by-one picks and the tools Crew holds names for of each Connection server
+    it reaches (:func:`_session_keeps`). ``neverDefer`` was set at spawn from another
+    spec, or from this one before it changed, so a session that needs more is
+    refused and gets a runtime of its own. Blocking when the session reaches a
+    Connection server: reads the probe cache.
     """
+    from kiro_crew.acp.harness._common import operator_mandatory_mcps  # noqa: PLC0415
+
     entries = [a for a in kas_agents if isinstance(a, dict)]
     own = [a for a in entries if a.get("id") == active_agent]
     if any(spec_grants_tool_search(a) for a in own):
         return True
-    return (
-        bool(own)
-        and engine_gives_loader(harness)
-        and all(kas_engine_loader_survives(a.get("excludedTools")) for a in entries)
-    )
+    if not (own and engine_gives_loader(harness) and operator_mandatory_mcps() is None):
+        return False
+    if not all(
+        kas_engine_loader_survives(a.get("excludedTools")) and not denies_mcp(a) for a in entries
+    ):
+        return False
+    listed = {i for i in never_defer if isinstance(i, str)}
+    return all(_session_keeps(a) <= listed for a in own)
+
+
+def _session_keeps(entry: dict[str, Any]) -> set[str]:
+    """The ids a session of projected *entry* needs on ``neverDefer``: its one-by-one
+    picks, and every tool Crew holds a name for of a server it reaches that a
+    Connection bridge serves (``crew_oauth_proxy.serves_connection``, registered by
+    this session's projection). A Connection server Crew holds no names for cannot be
+    listed at spawn either, so it adds nothing here."""
+    from kiro_crew.connections.crew_oauth_proxy import serves_connection  # noqa: PLC0415
+
+    keeps = set(one_by_one_ids(entry))
+    servers = entry.get("mcpServers")
+    names = set(servers) if isinstance(servers, dict) else set()
+    tools = entry.get("tools")
+    for ref in tools if isinstance(tools, list) else ():
+        if isinstance(ref, str) and ref.startswith("@") and "/" not in ref:
+            names.add(ref[1:])
+    bridged = {n for n in names if isinstance(n, str) and n and serves_connection(n)}
+    if bridged:
+        from kiro_crew.acp.runtime_spawn_launch import _known_server_tool_names  # noqa: PLC0415
+
+        for tool_id in kas_never_defer_ids(entry, _known_server_tool_names):
+            if tool_id.partition("::")[0] in bridged:
+                keeps.add(tool_id)
+    return keeps

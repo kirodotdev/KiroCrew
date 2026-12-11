@@ -22,7 +22,7 @@ takes a different road to each:
   it: for a spec that grants no ``tool_search``, and for any spec while Tool
   Search is turned off, it lists every MCP tool the spec can call in
   ``neverDefer`` (:func:`kas_never_defer_ids`), so those tools stay direct. ``enabled`` still goes out -- true only when the spec grants the
-  loader, an explicit false otherwise -- for a host that does read it.
+  loader (or keeps KAS's own, below), an explicit false otherwise -- for a host that does read it.
 
   The pair KAS injects is its own: it gives every session ``load_resource``,
   ``tool_load`` and ``tool_call`` whatever ``tools`` names, and only
@@ -93,6 +93,7 @@ __all__ = [
     "kas_client_meta_settings",
     "kas_engine_loader_survives",
     "kas_never_defer_ids",
+    "one_by_one_ids",
     "resume_takes_tool_search_replay",
     "spec_grants_tool_search",
     "with_client_meta_settings",
@@ -480,6 +481,18 @@ def engine_loader_never_defer_ids(
     The agent's job tools (:func:`job_tool_ids`) are the caller's to add.
     """
     ids = set(_declared_ids(_MCP_LOADING, spec))
+    ids.update(one_by_one_ids(spec))
+    if connection_servers:
+        for tool_id in kas_never_defer_ids(spec, server_tools, added_servers=added_servers):
+            if tool_id.partition(_KAS_TOOL_ID_SEPARATOR)[0] in connection_servers:
+                ids.add(tool_id)
+    return sorted(ids)
+
+
+def one_by_one_ids(spec: dict[str, Any] | None) -> list[str]:
+    """The MCP tools *spec*'s ``tools`` names one by one (``@server/tool``, no glob),
+    as ``neverDefer`` ids, sorted."""
+    ids: set[str] = set()
     raw = spec.get("tools") if isinstance(spec, dict) else None
     for entry in raw if isinstance(raw, list) else ():
         if not isinstance(entry, str) or not entry.startswith("@") or entry == "@builtin":
@@ -487,10 +500,6 @@ def engine_loader_never_defer_ids(
         server, sep, tool = entry[1:].partition("/")
         if server and server != "builtin" and sep and tool and not any(ch in tool for ch in "*?["):
             ids.add(f"{server}{_KAS_TOOL_ID_SEPARATOR}{tool}")
-    if connection_servers:
-        for tool_id in kas_never_defer_ids(spec, server_tools, added_servers=added_servers):
-            if tool_id.partition(_KAS_TOOL_ID_SEPARATOR)[0] in connection_servers:
-                ids.add(tool_id)
     return sorted(ids)
 
 
@@ -515,7 +524,8 @@ def kas_client_meta_settings(
     Empty when no toggle value was threaded in (``settings is None``): the
     channel stays open and says nothing. Otherwise the ``toolSearch`` entry is
     ALWAYS present with an explicit ``enabled`` -- true only when the operator
-    turned it on AND the agent's spec grants the loader.
+    turned it on AND the session can load a deferred tool (*loader_granted*: the
+    spec grants the loader, or keeps KAS's own, ``acp.kas_engine_loader``).
     An unset key would leave the decision to whatever the host defaults to.
 
     ``neverDefer`` carries *never_defer*, the caller's list of what stays direct,
