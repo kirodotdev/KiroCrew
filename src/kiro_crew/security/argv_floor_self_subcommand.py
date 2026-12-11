@@ -54,6 +54,15 @@ def _is_self_service_uninstall(text_lower: str) -> bool:
     return _matches_self_subcommand(text_lower, ("service", "uninstall"))
 
 
+def _is_self_service_disable(text_lower: str) -> bool:
+    """``kirocrew service disable`` behind interposed shell dressing.
+
+    It stops the gateway's service and keeps it from starting at boot or login,
+    so it belongs with the stop family, beside ``service uninstall``.
+    """
+    return _matches_self_subcommand(text_lower, ("service", "disable"))
+
+
 def _is_self_skills_authority_retire(text_lower: str) -> bool:
     """``kirocrew skills authority-retire`` behind interposed shell dressing."""
     return _matches_self_subcommand(text_lower, ("skills", "authority-retire"))

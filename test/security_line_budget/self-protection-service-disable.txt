@@ -1,0 +1,2 @@
++19
+The self-protection-service-disable floor: kirocrew service disable stops this gateway and keeps it down at boot or login, so an agent shell is refused it like stop and service uninstall. One matcher, its floor wiring, its exports and its refusal text.

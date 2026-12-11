@@ -230,6 +230,7 @@ class TestTheUserStopMark:
         monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)  # this home's
         monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: True)
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
+        monkeypatch.setattr(cli_server.service_controller, "unit_home_refusal", lambda home: None)
         assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == rc
         disable.assert_called_once()
         assert mark.exists() == (earlier or kept)
@@ -257,6 +258,7 @@ class TestTheUserStopMark:
         monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)  # this home's
         monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: True)
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
+        monkeypatch.setattr(cli_server.service_controller, "unit_home_refusal", lambda home: None)
         with pytest.raises(KeyboardInterrupt):
             cli_server._service_cmd(SimpleNamespace(service_action="disable"))
         assert mark.exists() == (earlier or stop_sent)
@@ -318,6 +320,7 @@ class TestTheUserStopMark:
         from kiro_crew import cli_server
 
         monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
+        monkeypatch.setattr(cli_server.service_controller, "unit_home_refusal", lambda home: None)
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: 5476)
         monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)
         monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: False)

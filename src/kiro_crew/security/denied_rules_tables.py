@@ -180,6 +180,7 @@ _SELF_PROTECTION_UNGATED_FLOOR_IDS: frozenset[str] = frozenset(
         "self-protection-gateway-restart",
         "self-protection-stop",
         "self-protection-service-uninstall",
+        "self-protection-service-disable",
         "self-protection-service-manager",
         "self-protection-cloud",
         "self-protection-skills-authority-retire",
@@ -250,6 +251,13 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "floor has no catalog row and no opt-out. A person can stop the gateway "
         "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
         "kirocrew CLI in their own terminal."
+    ),
+    "self-protection-service-disable": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommands stop this gateway's service and keep it from "
+        "starting at boot or login. This floor has no catalog row and no opt-out. A person "
+        "can stop the gateway themselves: Quit in the Kiro Crew desktop app, or run the "
+        "service disable command of the kirocrew CLI in their own terminal."
     ),
     "self-protection-service-manager": (
         "Matched structurally on the command's argv: a service manager (systemctl or "
