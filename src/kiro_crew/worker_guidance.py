@@ -477,13 +477,18 @@ def resolve_for_dispatch(
     :class:`GuidanceRefused`: the preview is off, the agent is not the stock worker,
     the name is not allowed in this chat, or no usable file has that name.
     """
-    if requested is not None and not enabled():
-        raise GuidanceRefused(CODE_PREVIEW_OFF, _PREVIEW_OFF_MESSAGE)
     if not enabled():
+        if requested is not None:
+            raise GuidanceRefused(CODE_PREVIEW_OFF, _PREVIEW_OFF_MESSAGE)
         return None
     is_worker = agent == WORKER_AGENT and agent_kind in ("", "template")
     settings = effective_settings(slot_key)
-    name = requested if requested is not None else (settings.default if is_worker else "")
+    if requested is not None:
+        name = requested
+    elif is_worker:
+        name = settings.default
+    else:
+        name = ""
     if not name:
         return None
     if not is_worker:
