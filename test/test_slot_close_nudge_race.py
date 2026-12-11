@@ -158,7 +158,9 @@ async def test_loop_is_retired_before_the_persist_begins(tmp_path, monkeypatch) 
 
     monkeypatch.setattr(handlers, "_retire_slot_nudge_loop", _retire)
     monkeypatch.setattr(handlers, "save_slot_off_loop", _persist)
-    state.sessions.remove = AsyncMock(side_effect=lambda *_a: order.append("session_teardown"))
+    state.sessions.remove = AsyncMock(
+        side_effect=lambda *_a, **_k: order.append("session_teardown")
+    )
 
     resp = await handlers.api_chat_slot_delete(_Req(state, NAME))
 

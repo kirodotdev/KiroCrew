@@ -55,7 +55,7 @@ class FakeSessionManager:
     def __init__(self):
         self.removed: list[str] = []
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         self.removed.append(key)
 
     def set_slack_link(self, *args):

@@ -6,9 +6,11 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from test_unused_start_is_not_resumed import _manager_with, _stored_sid
 
 from kiro_crew import session_environment as se_runtime
 from kiro_crew.config import session_environments as se
+from kiro_crew.session import FirstTurnState
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +118,7 @@ class _Sessions:
     def has_session(self, key):
         return key in self.registered
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         self.registered.discard(key)
 
 
@@ -157,12 +159,18 @@ def test_a_default_bind_stops_a_local_prewarm_still_starting(env):
     assert se_runtime.session_runs_remotely(key) is True
 
 
-def test_a_default_bind_removes_a_runtime_its_prewarm_registered(env):
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
+def test_a_default_bind_removes_a_runtime_its_prewarm_registered(env, first_turn, sid_after):
+    """Only a start no turn prompted also loses its resume pointer."""
     handlers, _ = env
     key = "dashboard:chat-1"
 
     async def run():
-        sessions = _Sessions({key})
+        sessions = _manager_with(first_turn, key)
 
         async def finished():
             return None
@@ -173,7 +181,8 @@ def test_a_default_bind_removes_a_runtime_its_prewarm_registered(env):
         return await handlers.apply_default_environment(slot, sessions), sessions
 
     bound, sessions = asyncio.run(run())
-    assert bound is True and sessions.registered == set()
+    assert bound is True and not sessions.has_session(key)
+    assert _stored_sid(sessions, key) == sid_after
     assert _choice(key) == "dev"
 
 

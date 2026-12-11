@@ -34,9 +34,11 @@ from slack_handler_coverage_helpers import (  # noqa: F401 -- fixtures are reque
     sessions_fixture,
     slack_fixture,
 )
+from test_unused_start_is_not_resumed import _manager_with, _stored_sid
 
 from kiro_crew.cron import CronJob, CronSchedule, CronStoreBusy
 from kiro_crew.messaging import commands as mc
+from kiro_crew.session import FirstTurnState
 from kiro_crew.slack import handler as h
 from kiro_crew.task_models import Project, Task, TaskStatus
 from kiro_crew.task_reporter import build_status
@@ -358,7 +360,7 @@ class TestAgentCommand:
     async def test_switch_persists_and_drops_session(self, slack, sessions, owner, agents_dir):
         await _slash("!agent demo", slack, sessions)
         assert h._get_default_agent() == "demo"
-        sessions.remove.assert_awaited_once_with("t1")
+        sessions.remove.assert_awaited_once_with("t1", forget_unused_start=True)
         assert "Switched to agent" in _texts(slack)
 
     @pytest.mark.asyncio
@@ -449,6 +451,27 @@ class TestProjectCommand:
         assert "Agents found" in body and "local" in body
         assert h._thread_projects["t1"] == str(Path(tmp_path).resolve())
         log.update_metadata.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command", ["!agent demo", "!agent off", "!ta demo", "!ta off", "!project off", "!project DIR"]
+)
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
+async def test_a_switch_command_forgets_only_an_unused_start(
+    slack, sessions, owner, agents_dir, tmp_path, command, first_turn, sid_after
+):
+    manager = _manager_with(first_turn, "t1")
+    sessions.remove = manager.remove
+
+    await _slash(command.replace("DIR", str(tmp_path)), slack, sessions)
+
+    assert "t1" not in manager._sessions
+    assert _stored_sid(manager, "t1") == sid_after
 
 
 # !dashboard / !link-to-dashboard / !allowlist / !title
