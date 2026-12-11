@@ -1372,6 +1372,13 @@ def test_the_default_agent_gets_no_unread_steering_notice(agents_dir, notices, p
     assert not any(_UNREAD_STEERING in t for t in notices)
 
 
+@pytest.mark.parametrize("agent", ["kirocrew-team-lead", "kirocrew-conductor"])
+def test_an_agent_crew_ships_gets_no_unread_steering_notice(agent, agents_dir, notices, project):
+    _write_spec(agents_dir, agent, resources=["file://.kiro/steering/**/*.md"])
+    _prepare(_in(ACP_BACKEND_CLAUDE, project), agent, is_new=True)
+    assert not any(_UNREAD_STEERING in t for t in notices)
+
+
 def test_the_unread_steering_notice_counts_entries_past_three(agents_dir, notices, project):
     _write_spec(agents_dir, "a1", resources=[f"file://s{i}.md" for i in range(5)])
     _prepare(_in(ACP_BACKEND_CODEX, project), "a1", is_new=True)

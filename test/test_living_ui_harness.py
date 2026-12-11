@@ -833,6 +833,17 @@ def test_writes_a_dashboard_preview_and_names_each_push(
     assert captured.err == ""
 
 
+#: Runs a script with this tree's ``src/`` first on the path. ``-I`` drops
+#: ``PYTHONPATH``, so an isolated child would otherwise import whatever
+#: ``kiro_crew`` the venv installed, perhaps another checkout's.
+_RUN_FROM_TREE = (
+    "import runpy, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "sys.argv = sys.argv[2:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+)
+
+
 def test_the_dashboard_mode_reruns_under_the_runtime_python(
     harness: Any,
     tmp_path: Path,
@@ -853,7 +864,9 @@ def test_the_dashboard_mode_reruns_under_the_runtime_python(
 
     def bounded(command: list[str], **kwargs: Any) -> int:
         started.append((command, kwargs["env"].get("LIVING_UI_HARNESS_REEXEC")))
-        return real_call(command, timeout=60, cwd=str(tmp_path), **kwargs)
+        # Same flags, but the child frames the page with this tree's dashboard_frame.
+        tree = [*command[:3], "-c", _RUN_FROM_TREE, str(ROOT / "src"), *command[3:]]
+        return real_call(tree, timeout=60, cwd=str(tmp_path), **kwargs)
 
     monkeypatch.setattr(harness.subprocess, "call", bounded)
     monkeypatch.delenv("LIVING_UI_HARNESS_REEXEC", raising=False)

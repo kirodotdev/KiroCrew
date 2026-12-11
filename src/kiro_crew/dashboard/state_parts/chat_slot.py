@@ -72,6 +72,7 @@ class _ChatSlot:
         "trigger_skills",
         "context_withheld",
         "app_agent_owner",
+        "reply_language",
         "session_title_notice",
         "_model_withheld",
         "_model_withheld_for",
@@ -145,6 +146,7 @@ class _ChatSlot:
         "_title_task",
         "_fork_title_spent",
         "_summary_in_flight",
+        "_summary_pass_owed",
         "_summary_turn_mark",
         "_summary_turn_generation",
         "_detail_render_lock",
@@ -201,6 +203,7 @@ class _ChatSlot:
         "_stop_escalated_card_id",
         "_pending_reset_history_key",
         "_pending_reset_clears_cwd",
+        "_pending_reset_project_only",
         "_pending_discard_conversation_key",
         "_pending_discard_from_wake",
         "_pending_discard_drops_plan",
@@ -474,6 +477,7 @@ class _ChatSlot:
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
     app_agent_owner: str
+    reply_language: str
     session_title_notice: dict[str, str] | None
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -505,6 +509,7 @@ class _ChatSlot:
     _title_retry_pending: bool
     _fork_title_spent: bool
     _summary_in_flight: bool
+    _summary_pass_owed: bool
     _detail_render_lock: asyncio.Lock
     _live_thinking: LiveThinking
     _summary_turn_mark: int
@@ -546,6 +551,7 @@ class _ChatSlot:
     _project_hooks_last_shown: dict[str, Any]
     _pending_reset_history_key: str | None
     _pending_reset_clears_cwd: bool
+    _pending_reset_project_only: bool
     _pending_discard_conversation_key: str | None
     _pending_discard_from_wake: bool
     _pending_discard_drops_plan: bool

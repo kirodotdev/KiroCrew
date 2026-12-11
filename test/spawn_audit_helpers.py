@@ -695,10 +695,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # reaches either argv. `_run_tool` runs `lipo -create`/`lipo -archs` for
         # `make_universal_node`, called only by packaging/build-desktop.sh at build
         # time: the paths are the installed Node and the other arch's sha256-pinned
-        # Node, both under the build's own staging root.
+        # Node, both under the build's own staging root. `_store_source_one_byte` runs
+        # the same probed Node with `--check` on a temp file it wrote in the staging
+        # tree, from a pinned-sha256 source.
         "acp/kas_bundle.py::_open_tar",
         "acp/kas_bundle.py::_probe_node",
         "acp/kas_bundle.py::_run_tool",
+        "acp/kas_bundle.py::_store_source_one_byte",
         # The registry loopback site (Crew's own MCP servers on a KAS session under
         # an MCP registry). `_Bridge.start` runs one session's recorded launch of
         # a Crew control-plane server: only a `KIROCREW_BIN_MCP_SERVERS` name is
@@ -1106,6 +1109,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "frontend.py::_npm_build_and_stage_locked",
         "frontend.py::build_frontend_async",
         "frontend.py::build_frontend_sync",
+        # The gateway's opt-2 bytecode fill for the ``-OO`` chat servers: the
+        # install's own interpreter (its console script's shebang) running a fixed
+        # ``-c`` compileall program over the interpreter's stdlib/site-packages and
+        # the installed package directory. No argv, path or env value is agent input.
+        "opt2_pycache.py::_fill",
         # _write_build_source_fingerprint stamps the built bundle's source
         # identity beside static/dist, with two read-only spawns:
         # `<git> -C <root> status --porcelain -- website` and
@@ -1228,11 +1236,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `--`. Must NOT be sandboxed: it reads the real checkout's git metadata.
         # It does carry `git_neutralizer_env()`, so repo config cannot make these
         # reads exec a program (`core.fsmonitor` and friends are pinned).
+        # Its `check-attr -z --stdin filter diff`, fed the tracked path list on
+        # stdin, reads attributes and runs no driver. With the nested probe's
+        # `run=` set, every git goes through that runner instead (the backend
+        # SDK's sandboxed one).
         "platform/update_governance.py::_git_probe",
-        # Same trusted (or caller's) git, fixed argv `check-attr -z --stdin filter
-        # diff` fed the tracked path list on stdin: reads attributes, runs no
-        # driver, the probe's env. Same classification as `_git_probe`.
-        "platform/update_governance.py::_bound_driver_names",
         # `git config --system|--global --includes -z --get-all safe.directory`,
         # run so `git_command_env` can forward those values after it stops git
         # reading the home's config files. Fixed list-argv (no shell=True), no
@@ -1436,6 +1444,9 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Sandboxing it would also be circular: it CONFIGURES the cgroup
         # containment that agent spawns are wrapped in.
         "sandbox_slice.py::_ensure_agent_slice_memory_high",
+        # Fixed `systemd-run --user --scope -p OOMPolicy=continue <true>` from
+        # trusted system dirs; nothing agent-influenced.
+        "sandbox_slice.py::probe_scope_oom_policy",
         # The chokepoint wrapper itself. It spawns whatever argv it is handed, so
         # it cannot route on its own behalf — its CALLERS are the ones this audit
         # holds to sandboxed_spawn_argv / wrap_argv, and they still appear here

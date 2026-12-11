@@ -1410,9 +1410,9 @@ def test_handle_schema_matches_all_producer_key_sets():
     obtainable = up_keys | status_keys | wrapper_keys
 
     assert _door_required_fields() <= obtainable
-    # `build` is the status document's own (the checkout's build state); the harness
-    # reads only `health` from it.
-    assert status_keys - up_keys == {"health", "build"}
+    # `build` and `backend_present` are the status document's own (the checkout's build
+    # state, the backend gate's answer); the harness reads only `health` from it.
+    assert status_keys - up_keys == {"health", "build", "backend_present"}
     assert {"base_url", "token"}.isdisjoint(status_keys)
     assert wrapper_keys == {"ok"}
 

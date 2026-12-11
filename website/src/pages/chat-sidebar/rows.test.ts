@@ -98,7 +98,7 @@ function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowSce
   }
 }
 
-const AT: RowPlacement = { scope: 'list', navScope: 'list', holdContainer: 'tree:root', dividerNext: null, orderStamp: 0, rowAnimEnabled: true }
+const AT: RowPlacement = { scope: 'list', navScope: 'list', holdContainer: 'tree:root', dividerNext: null, rowAnimEnabled: true }
 const keys = (rows: Slot[]) => rows.map(s => s.peer_id ? `${s.peer_id}:${s.key}` : s.key)
 
 // ── peer isolation ───────────────────────────────────────────────────────────
@@ -1163,8 +1163,12 @@ describe('row views compare by value', () => {
     expect(sameRowView(before, after)).toBe(true)
   })
 
-  it('a moved paint position is a different row, so the layout spring re-renders it', () => {
-    expect(sameRowView(rows.views(scene()).view(a, AT), rows.views(scene()).view(a, { ...AT, orderStamp: 1 }))).toBe(false)
+  it('a moved paint position alone leaves the view equal (RowOrderPulse measures it)', () => {
+    expect(sameRowView(rows.views(scene()).view(a, AT), rows.views(scene()).view(a, { ...AT }))).toBe(true)
+  })
+
+  it('leaving the projection window is a different row', () => {
+    expect(sameRowView(rows.views(scene()).view(a, AT), rows.views(scene()).view(a, { ...AT, rowAnimEnabled: false }))).toBe(false)
   })
 
   it('shares the one shell object, and a new shell is a different row for every row', () => {

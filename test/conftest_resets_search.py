@@ -37,6 +37,27 @@ def _reset_search_shown_text_memo():
 
 
 @per_test_guard
+def _fresh_moving_picture_reads():
+    """Forget which pictures the chat search found moving, before and after each test.
+
+    ``dashboard.chat_history_search._moves_at`` is an ``lru_cache`` keyed on a
+    picture's path, time and size, so one test's answer for a ``tmp_path`` file
+    would be reused by a later test that writes the same path in the same tick.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.chat_history_search")
+        if module is not None:
+            module._moves_at.cache_clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_chat_search_cache_stores():
     """Start each test with no chat history search cache store open.
 

@@ -1354,7 +1354,6 @@
       "api.repairKiroPrerequisiteSpecs"
     ],
     "src/test/KiroSignInCard.sources.test.tsx": [
-      "api.kasBundleStatus",
       "api.kasLoginPoll",
       "kasLoginSources",
       "kasLoginStatus"

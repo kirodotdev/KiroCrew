@@ -11,6 +11,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import type { ComposerLockedBody, PublicPrincipal, TypingLease } from './sharedCrew'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export function isComposerLocked(body: unknown): body is ComposerLockedBody {
   if (!body || typeof body !== 'object') return false
@@ -64,3 +65,4 @@ export function resetTypingLeaseForTests(): void {
   refused.clear()
   emit()
 }
+registerModuleStateReset(resetTypingLeaseForTests)

@@ -491,15 +491,18 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
     least every ``_TIMER_POLL_SECS``, picking up externally-added jobs by
     design. ``register_app_crons_with_service`` applies the same trust gate and
     command/script vetting as the gateway paths and is idempotent (jobs already
-    present by name are skipped). Returns the newly registered job names.
+    present by name are skipped). Returns the newly registered job names; each
+    entry it refused is printed to stderr with its reason, as a gateway enable's
+    warnings are.
     """
     svc = CronService(base_dir=config_dir())
     svc._load()
+    refused: list[str] = []
     try:
         # register_app_crons_with_service is async (routes through the async
         # CronSDK mutators). The CLI is a loop-less process, so drive it with a
         # one-shot event loop. No scheduler is running here, so nothing is armed.
-        registered = asyncio.run(register_app_crons_with_service(app_name, svc))
+        registered = asyncio.run(register_app_crons_with_service(app_name, svc, refused))
         sel().log_api_access(
             caller="cli",
             operation="app_crons_register",
@@ -517,6 +520,8 @@ def _register_app_crons_to_scheduler(app_name: str) -> list[str]:
         raise
     if registered:
         print(f"  registered {len(registered)} cron job(s) with scheduler")
+    for line in refused:
+        print(f"⚠️  {safe_terminal_line(line)}", file=sys.stderr)
     return registered
 
 

@@ -154,6 +154,7 @@ async def test_activity_locates_ids_in_the_overview_without_reading_node_tiles(e
         memory_graph_activity._located_frame, name, "recall", ["user.n0", "user.n29"]
     )
     assert frame["layout"] == overview["layout"]
+    assert frame["ids"] == [_gid(env, name, "user.n0"), _gid(env, name, "user.n29")]
     assert set(frame["clusters"]) == {_gid(env, name, "user.n0"), _gid(env, name, "user.n29")}
     assert set(frame["clusters"].values()) <= {c["id"] for c in overview["clusters"]}
     assert frame["store"] == ("" if name == "default" else name)

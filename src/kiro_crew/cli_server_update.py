@@ -427,7 +427,6 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # transport setup (`_fetch_env`, below).
     _git_env = git_command_env()
 
-    # Detect current branch
     try:
         branch_result = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
@@ -812,22 +811,22 @@ def _update(force: bool = False, release: str | None = None) -> None:
 
     _snapshot_memory_or_exit()
     print(f"  🔄 git reset --hard {upstream} ({target[:12]})…")
-    try:
-        result = subprocess.run(
-            ["git", "reset", "--hard", target],
-            cwd=proj,
-            env=_git_env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=10,
-            **UTF8_TEXT,
-        )
-    except subprocess.TimeoutExpired as exc:
-        logging.getLogger("kiro_crew.cli_server").warning(
-            "git reset timed out after %ss during update", exc.timeout
-        )
-        print(f"  ❌ git reset timed out after {exc.timeout}s")
-        sys.exit(1)
+    # No timeout. A timeout's kill lands mid-checkout: git has removed the old
+    # revision's files but not yet written the new ones, so HEAD stays put,
+    # `.git/index.lock` stays behind, and the package fails to import, so
+    # this command cannot even start again to repair it. The env pins and the
+    # driver refusal above leave the reset none of the repository's programs
+    # to run, so it waits only on the disk; one that stalls there is the
+    # operator's to interrupt with Ctrl-C, which git handles by releasing its
+    # lock.
+    result = subprocess.run(
+        ["git", "reset", "--hard", target],
+        cwd=proj,
+        env=_git_env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        **UTF8_TEXT,
+    )
     if result.returncode != 0:
         print(f"  ❌ git reset failed:\n{result.stderr.strip()}")
         sys.exit(1)

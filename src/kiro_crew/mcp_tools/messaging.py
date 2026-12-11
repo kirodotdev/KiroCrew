@@ -265,8 +265,10 @@ def send_message(name: str, args: dict[str, Any]) -> str:
     # dashboard notification, and its target may be a room rather than a DM, so it
     # cannot borrow the DM-leg's "DM + notification" string below (that leg always
     # notifies first and only ever targets the owner's DM). Report what actually
-    # happened, keyed off the pair this call sent.
-    if payload.get("channel_type"):
+    # happened, keyed off the pair this call sent. ``channel_type`` alone is the
+    # session's own conversation (or, beside ``session="origin"``, the fallback
+    # behind the origin chat): the route's ``delivered_to`` below names that one.
+    if payload.get("channel_type") and payload.get("target_id"):
         parts = resp.get("parts", 1)
         suffix = "" if parts == 1 else f" ({parts} parts)"
         return f"Message sent to {payload['channel_type']} target {payload.get('target_id', '')}{suffix}."
@@ -740,12 +742,12 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     )
     if d.get("error"):
         return f"Error: {d['error']}"
-    # Native channel delivery first: when the caller's session is linked to a
-    # non-Slack conversation with a document-capable transport (a Telegram
-    # chat today), the file belongs THERE — the user who asked for it is
-    # reading that surface, and the dashboard card is the fallback, not the
-    # delivery. The endpoint resolves the destination exclusively from the
-    # caller's session map entry (this tool cannot name a conversation) and
+    # Native channel delivery first: when the caller's session is linked to, or
+    # reads in, a non-Slack conversation with a document-capable transport,
+    # the file belongs THERE — the user who asked for it is reading that
+    # surface, and the dashboard card is the fallback, not the delivery. The
+    # endpoint resolves the destination only from what the gateway holds for
+    # the caller (this tool cannot name a conversation) and
     # answers ``delivered: false`` for every "no destination here" case — in
     # which case the Slack leg below runs exactly as it always has.
     #

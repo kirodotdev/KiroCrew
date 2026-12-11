@@ -1774,7 +1774,11 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The local-token mint in `token-sources.js`
+two failed runs still give `null`. The Windows owner probe
+(`probeGatewayPortOwner`) reads the listener the same way
+(`winListenPidsRetrying`), because the restart hand-over's successor check and
+the host-capability IPC gate refuse when it answers `unknown`; two failed runs
+still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
 of 5 s, which reject with how the last one failed, and on macOS and Linux it is
 this snapshot.
@@ -2336,8 +2340,9 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `KIROCREW_DESKTOP_GATEWAY=1` is how a gateway knows the desktop app hosts it:
   `gateway-supervisor.js` sets it on the gateway child it spawns (and the
   Windows smoke script sets it for the same reason), the gateway's boot-time
-  apply and the signed-out LTS sign-in refusal
-  (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`) both read it. It is not a user
+  apply and the LTS sign-in screen (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`:
+  shown in the app's window, then exit 79 so the app starts the gateway
+  again) both read it. It is not a user
   setting; do not export it by hand, because a gateway that carries it applies
   nothing at boot and waits for the app.
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the

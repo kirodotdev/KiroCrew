@@ -480,7 +480,6 @@ async def _do_deploy(
                 findings, byte_size = await asyncio.to_thread(_scan_tree, staged_src)
                 src_dir = str(staged_src)
             except Exception:
-                # Cleanup staging on error
                 await asyncio.to_thread(shutil.rmtree, str(staged_path), True)
                 raise
 

@@ -154,6 +154,7 @@ from kiro_crew.context_management import kept_answer, summarize_result
 from kiro_crew.cron import (
     _AUTO_PAUSE_THRESHOLD,
     _SUBPROC_CLEANUP_ALLOWANCE_SECS,
+    _TIMER_POLL_SECS,
     CronJob,
     CronService,
     CronStoreBusy,
@@ -171,6 +172,7 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     effective_job_approval_mode,
 )
 from kiro_crew.cron_service.grant_resurface import resurface_stale_grant
+from kiro_crew.cron_service.schedule import jitter_bound
 from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.dashboard import cautious_boot, start_dashboard, token_secret
 from kiro_crew.dashboard.bind_refresh import bind_refused_exit_code
@@ -302,9 +304,12 @@ from kiro_crew.hooks import (
 from kiro_crew.kiro_cli import PATH_ONLY_INSTALL_NOTE, is_bundled_kiro_cli, pin_kiro_cli
 from kiro_crew.learn import LessonStore
 from kiro_crew.llm_helpers import (
+    FALLBACK_CANDIDATE_ATTEMPTS,
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
     SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
     TOOL_ACTIVITY_ATTR,
+    TURN_FALLBACK_ATTR,
+    FallbackState,
     PromptBusyExhaustedError,
     RefusalHopText,
     ToolApprovalPolicy,
@@ -312,6 +317,7 @@ from kiro_crew.llm_helpers import (
     acp_error_is_session_not_found,
     acp_error_is_transient,
     acp_error_needs_sign_in,
+    advance_fallback_after_activity,
     annotate_model_fallback,
     append_fallback_story,
     configured_fallback_chain,
@@ -357,6 +363,7 @@ from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     open_turn_crew_log,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
     stop_reason_landed,
 )
@@ -548,6 +555,7 @@ from kiro_crew.slack.gateway_runtime.cron_dispatch import (
     _cron_turn_reloads,
     _cron_unclaimed_released_key,
     _defer_cron_before_dispatch,
+    _posttoken_fallback_state,
     _pre_create_cron_slot,
     _vet_at_claim_then,
     claim_vet_bound,
@@ -558,6 +566,7 @@ from kiro_crew.slack.gateway_runtime.cron_failure import (
     _log_held_alert,
     _no_sound_bell,
     _scrubbed,
+    _sign_in_wait_slack,
     _threshold_reached_note,
 )
 from kiro_crew.slack.gateway_runtime.cron_fire import (
@@ -845,6 +854,7 @@ class GatewayOrchestrator:
     _batch_progress: dict[str, dict]
     _cron_injecting: dict[str, int]
     _cron_runs_holding: set[asyncio.Task[Any]]
+    _cron_fires_in_flight: set[asyncio.Task[Any]]
     _inline_parked: dict[Any, list[_ParkedCompletion]]
     _inline_tasks: set[asyncio.Task[Any]]
     _running_script_ids: set[str]

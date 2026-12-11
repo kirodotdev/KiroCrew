@@ -629,6 +629,8 @@ def runtime_pids(self: SessionAllocationService) -> list[dict[str, object]]:
                 "owns_runtime": bool(getattr(client, "_owns_runtime", True)),
                 "created_at": session.created_at,
                 "prompts": session.prompt_count,
+                "config_mcp": list(getattr(runtime, "config_mcp_server_names", ())),
+                "config_mcp_more": getattr(runtime, "config_mcp_servers_unnamed", 0),
             }
         )
     self._owner._append_companion_runtime_rows(rows)
@@ -670,6 +672,8 @@ def _append_companion_runtime_rows(
                     "owns_runtime": True,
                     "created_at": created,
                     "prompts": None,
+                    "config_mcp": list(getattr(runtime, "config_mcp_server_names", ())),
+                    "config_mcp_more": getattr(runtime, "config_mcp_servers_unnamed", 0),
                 }
             )
         except Exception:

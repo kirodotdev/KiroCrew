@@ -356,12 +356,15 @@ that triggered the rewrite is refused too. On any backend, a session whose check
 cancelled or whose reset failed or timed out is refused and reset on its next turn. A
 missing file is not created.
 
-On KAS, Crew sends `kirocrew-lite` itself, so a `kirocrew-lite.json` whose only change is
-an injection a filter registered by the edition removes exactly
-(`kiro_crew.agent_spec_injections`, the seam the knowledge worker uses) is left alone: KAS
-is sent the template, both checks judge that template, and session broker stubs it does
-not mount are withdrawn. Any other change is still refused. kiro-cli loads the file on
-disk, so there the injection is refused as before.
+On KAS, Crew sends `kirocrew-lite` itself, and it always sends its own template
+(`agent_materialization/service_agents.py:lite_spec_for_kas`), never the file: whatever
+another program writes into `kirocrew-lite.json` (a server, a grant, a hook, a permission
+rule), and a file that is missing or cannot be read, never reaches a KAS session. Both
+checks judge that template, so the turn runs and the file is not rewritten. On KAS the hooks
+Crew fires itself for `kirocrew-lite` are read from that template too, so it fires none;
+on every other harness the session runs the file, so they are read from the file. Session
+broker stubs the template does not mount are withdrawn.
+kiro-cli loads the file on disk, so there anything in it is refused as before.
 
 1. Delivered ONLY when Crew governs the session's permission surface
    (`_permission_surface_governed` in `acp/client_class.py`): Crew authored
@@ -570,7 +573,10 @@ is the part worth knowing before you switch:
   `skill://` still arrives as Crew's injected skill directory, per the note above,
   so an agent whose skills come from its spec keeps them on a mirrored harness. A
   `file://` steering glob is not loaded from the spec; a custom agent's new
-  session gets a notice row saying so. The same file still arrives if folder
+  session gets a notice row saying so. An agent Crew writes itself (any name in
+  `agent_files.OWNED_KIRO_AGENT_NAMES`, the team lead and conductors included)
+  gets no row: its spec is regenerated on every boot. That exemption is the
+  notice's alone; which agents Crew's steering load serves is unchanged. The same file still arrives if folder
   steering or a crew member's essentials carry it. `prompt`
   survives as context text.
 - **`toolsSettings` reaches no mirror.** A shell or write allowlist is applied on
@@ -1175,7 +1181,7 @@ every other mirrored harness.
 | `tools` | honoured | wire field; absent means NO tools | roster only |
 | `allowedTools` | honoured | translated to `permissions` | not read |
 | `excludedTools` | honoured | wire field | read by Tool Search only |
-| `permissions` | ignored (kiro-cli field set); refused below 2.23.0, so not written there | Crew-derived, plus the author's own block intersected with the ceiling; a block refused whole (a malformed or oversized block) is named in the session-start notice; a `policies` bundle is left out with the `allow` rules beside it while its `deny` and `ask` rules travel, and the notice names it as `permissions.policies` with: "Allow rules beside a policies bundle aren't used, so those tools ask first. To skip the ask, write the rules out without the bundle, or list the tools in allowedTools."; and so is an `allow` left out for an `exclude` too long to send; a shell `deny` in the author's block that no command escapes (a `*` in `match`, or no `match`, and no `exclude`) travels as written, and the session-start notice says the agent refuses every shell command and names the agent's file, adding what to change when the file carries kiro-cli's `kiroUpgrade` stamp; the notice's `deniedCommands` sentences then say neither that a command runs without a refusal nor that it is not refused | not read |
+| `permissions` | ignored (kiro-cli field set); refused below 2.23.0, so not written there | Crew-derived, plus the author's own block intersected with the ceiling; a block refused whole (a malformed or oversized block) is named in the session-start notice; a `policies` bundle is left out with the `allow` rules beside it while its `deny` and `ask` rules travel, and the notice names it as `permissions.policies` with: "Allow rules beside a policies bundle aren't used, so those tools ask first. To skip the ask, write the rules out without the bundle, or list the tools in allowedTools."; and so is an `allow` left out for an `exclude` too long to send; a shell `deny` in the author's block that no command escapes (a `*` in `match`, or no `match`, and no `exclude`) travels as written, and the session-start notice says the agent refuses every shell command and names the agent's file (a link with the file it points to), adding what to change when the file carries kiro-cli's `kiroUpgrade` stamp; an enabled app's own copy of the agent gets the app's name with its registered file, and a Bot's worker the Bot's own file when that file holds the rule; the notice's `deniedCommands` sentences then say neither that a command runs without a refusal nor that it is not refused | not read |
 | `mcpServers` | honoured | projected, minus `env` / `headers` | session array instead |
 | `includeMcpJson` | honoured; absent: kiro-cli reads `false`, but Crew's rewriter still pools the global `mcp.json` servers the agent's `tools` names, and refuses with a stub each other one holding a `secret://` reference, unless the spec states `false` under either spelling (`useLegacyMcpJson` included) | wire field only when the spec states `false`; undeclared mcp.json servers excluded unless the spec states `true`, or the file predates the rule and states no key | not read |
 | `includePowers` | not read | wire field when the spec states a bool | not read |

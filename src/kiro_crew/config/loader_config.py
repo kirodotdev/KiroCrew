@@ -91,6 +91,7 @@ from kiro_crew.config.sections import (
     BrowserConfig,
     ChannelConfig,
     ComputerUseConfig,
+    CronConfig,
     CronHistoryConfig,
     DashboardConfig,
     DecisionsConfig,
@@ -172,6 +173,10 @@ class KiroCrewConfig:
     messaging: MessagingConfig = field(
         default_factory=MessagingConfig,
         metadata=_meta("Messaging", "Channel-neutral messaging transport settings."),
+    )
+    cron: CronConfig = field(
+        default_factory=CronConfig,
+        metadata=_meta("Cron", "Scheduled job notices."),
     )
     cron_history: CronHistoryConfig = field(
         default_factory=CronHistoryConfig,
@@ -831,6 +836,7 @@ class KiroCrewConfig:
             "power": asdict(self.power),
             "resource_limits": asdict(self.resource_limits),
             "messaging": asdict(self.messaging),
+            "cron": asdict(self.cron),
             "cron_history": asdict(self.cron_history),
             "knowledge": asdict(self.knowledge),
             "heartbeat": asdict(self.heartbeat),
@@ -971,7 +977,7 @@ class KiroCrewConfig:
         # as undeclared and is exactly right: the document this call creates should
         # not contain the key at all.
         # ``agent.kas_bundle`` is stripped the same way: undeclared, it resolves
-        # to ``False`` and a packaged build prefers the engine per spawn
+        # to ``False`` and the build prefers the engine per spawn
         # (``acp.kas_build_default``); writing the ``False`` would turn that off.
         strip_undeclared_resolved_defaults(d)
         # Same rule for ``telemetry.enabled``: its absence is load-bearing too.
@@ -1099,7 +1105,6 @@ class KiroCrewConfig:
                 model = data.get("model", "")
                 if model:
                     return model
-        # Bundled defaults.json
         bundled = config_package_dir() / "defaults.json"
         if bundled.is_file():
             try:

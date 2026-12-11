@@ -81,7 +81,6 @@ import io
 import logging
 import os
 import socket
-import ssl
 import stat
 import time
 import urllib.error
@@ -92,7 +91,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew._ssl_compat import _ssl_context_has_ca_trust
+from kiro_crew._ssl_compat import _ssl_context_has_ca_trust, ssl
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, replace_with_retry
 
 logger = logging.getLogger(__name__)
@@ -1058,18 +1057,19 @@ def download_to(
         cause = network_failure_cause(exc)
         if cause:
             return False, f"{_ERROR_PREFIX} from {redact_url(url)}: {cause}"
-        if installing:
-            # A local rename refusal (a Windows hold outlasting the retry, a directory
-            # at the name) would otherwise read as the host's fault and log nothing.
-            # The errno and winerror are numbers, so the record still carries no
-            # exception text.
-            logger.warning(
-                "%s install rename failed (errno=%s winerror=%s) for %s",
-                label,
-                getattr(exc, "errno", None),
-                getattr(exc, "winerror", None),
-                redact_url(url),
-            )
+        # The returned type cannot tell a refused install rename (a Windows hold
+        # outlasting the retry, a directory at the name) from a refused transfer (a
+        # PermissionError from the body read), so the log names the step. The type,
+        # errno and winerror carry no exception text.
+        logger.warning(
+            "%s %s failed (errno=%s winerror=%s type=%s) for %s",
+            label,
+            "install rename" if installing else "transfer",
+            getattr(exc, "errno", None),
+            getattr(exc, "winerror", None),
+            type(exc).__name__,
+            redact_url(url),
+        )
         return False, f"{_ERROR_PREFIX}: {type(exc).__name__} from {redact_url(url)}"
     except Exception as exc:
         # A resumable partial is KEPT on a transport failure — that is the whole

@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.refresh_coalesce import RefreshCoalescer
     from kiro_crew.dashboard.state_parts.slot_turns import _ConsumedMergeCard
+    from kiro_crew.dashboard.state_parts.slots_push import _LineageSent
     from kiro_crew.messaging.transport import MessagingTransport
     from kiro_crew.power import SleepInhibitor
     from kiro_crew.slack.outbound import PostedOptions
@@ -196,9 +197,8 @@ class DashboardState:
     _folders_lock: LoopBoundLock
     _folders_generation: int
     _tags_generation: int
-    #: Set lazily by ``push_lineage_patch``: key -> (parent, lineage_pending, crew
-    #: stamps, mate stamps).
-    _lineage_sent: dict[str, tuple[Any, bool, tuple[str, bool], tuple[str, str]]]
+    #: Set lazily by ``push_lineage_patch``.
+    _lineage_sent: dict[str, _LineageSent]
 
     # Class-level defaults, NOT just __init__ assignments. push_slots_update and
     # _persist_open_slots read these on every call, and a partially-constructed
@@ -436,7 +436,7 @@ class DashboardState:
         )
         self.cloud_launch_sync: bool = False  # tests set True to run launches inline
         self.cloud_launch_reaped: bool = False  # orphan reap is once per process
-        self.cloud_launch_lock: Any = None  # asyncio.Lock serializing launch creation
+        self.cloud_launch_lock: LoopBoundLock | None = None  # serializes launch creation
         self.cloud_launch_reap_lock: Any = None  # held across the once-per-process reap
         # MCP gateway control plane — wired by GatewayOrchestrator AFTER
         # dashboard init (the broker starts before dashboard_state exists).
@@ -713,6 +713,9 @@ class DashboardState:
         self.resource_pressure_notifier = ResourcePressureNotifier(
             self.notification_bus, fall_watch=True
         )
+        # The pre-warm hold (``dashboard.prewarm_pressure.PrewarmHold``), set when
+        # the pressure sample is wired; None means pre-warms are not held.
+        self.prewarm_hold: Any = None
         # The opt-in weekly repeated-failures note, checked from the heartbeat.
         self.repeated_failures_notifier = RepeatedFailuresNotifier()
         # Channel turn-ceiling producer. Registered HERE, once, beside the bus it

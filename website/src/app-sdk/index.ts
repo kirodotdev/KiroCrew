@@ -11,10 +11,13 @@
  */
 import {
   useEffect,
+  useMemo,
   useRef,
   useCallback,
   type ReactNode,
+  type RefCallback,
 } from 'react'
+import { appTargetRef } from '../guide/appTargets'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 // The identity layer this module composes with its own scoped-API layer. Kept in
 // a separate file so a surface that needs identity WITHOUT a sandbox — every
@@ -31,6 +34,7 @@ import { AppQueryClientProvider } from './appQueryClient'
 import { useCtx, AppScopedApiProvider, type AppApi, type AppApiError, type AppInfo, type AppUpdate } from './scopedApi'
 import type { SlotPush } from './slotPush'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft, type ChatLaunchMemoryMode } from './chatLaunch'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 // Re-exported as TYPES: the barrel<->vendor-stub parity gate counts value
 // exports, and a type vanishes at runtime, so an app author keeps these names
 // without the stub needing an entry it could not provide.
@@ -239,6 +243,12 @@ export function checkSubscribeAllowed(event: string, allowed: string[]): Subscri
 /** app+event pairs already reported as own-slot-only, to keep the console useful. */
 const ownOnlyLogged = new Set<string>()
 
+/** Test seam: no own-slot-only notice logged yet, as at load. */
+function __resetOwnOnlyLogForTests(): void {
+  ownOnlyLogged.clear()
+}
+registerModuleStateReset(__resetOwnOnlyLogForTests)
+
 export function useAppEvents(event: string, callback: (data: unknown) => void): void {
   const { subscribe, info } = useCtx()
   const cbRef = useRef(callback)
@@ -311,6 +321,18 @@ export function useTheme(): AppTheme {
 /** App metadata. */
 export function useAppInfo(): AppInfo {
   return useCtx().info
+}
+
+/**
+ * Mark a control on this app's page that a guide may point at: put the ref it
+ * returns on the control. *id* is one your manifest declares in
+ * `contributes.guideTargets`; the app name comes from the host, so a page can
+ * mark only its own app's controls. An id that is not one of the grammar's
+ * returns `undefined` and marks nothing (level 80).
+ */
+export function useGuideTarget(id: string): RefCallback<HTMLElement> | undefined {
+  const name = useCtx().info.name
+  return useMemo(() => appTargetRef(name, id), [name, id])
 }
 
 /** Navigate to a KiroCrew route (host-controlled). */

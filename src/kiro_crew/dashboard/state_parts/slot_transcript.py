@@ -118,9 +118,14 @@ _QUESTION_RETIRING_ROLES = frozenset({"user"})
 #: Roles that carry an inbound PROMPT -- the rows that ask this session to do
 #: something, as opposed to the rows produced while it works. ``user`` is a human
 #: send from any surface; ``inject`` is automation delivering a cron notification
-#: or a subagent completion event. They rank a session by when its work was
-#: requested while the answer is still streaming (``to_dict``'s ``last_turn_ts``).
-_PROMPT_ROLES = frozenset({"user", "inject"})
+#: or an app or resource wake; ``nudge`` opens an auto-nudge cycle or a monitor
+#: wake, and ``subagent`` a finished sub-agent's wake of its parent. They rank a
+#: session by when its work was requested while the answer is still streaming
+#: (``to_dict``'s ``last_turn_ts``), so a wake turn ranks by the row that opened it.
+#: The same set as ``slot_persistence.turn_marker._LOCAL_TURN_PROMPT_ROLES``, the
+#: roles that open a local turn; importing it here would close an import cycle
+#: (that module imports ``dashboard.state``), so a test pins the two equal.
+_PROMPT_ROLES = frozenset({"user", "inject", "nudge", "subagent"})
 
 
 # [OPTIONS: a | b | c] — the marker ends a LINE here, so use the MULTILINE/

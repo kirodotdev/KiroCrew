@@ -407,7 +407,10 @@ class TelegramDispatcher:
         # Telegram and Discord cannot drift on the lock discipline.
         self._queue: ReceiptQueue = ReceiptQueue()
         self._session_resume: TelegramSessionResume = TelegramSessionResume(
-            sessions, conv_log, self._allowed
+            sessions,
+            conv_log,
+            self._allowed,
+            owner_user_id=getattr(getattr(cfg, "telegram", None), "owner_user_id", 0),
         )
         # Full route identity -> (lock, queued deciders). A Topic is independent from
         # every sibling Topic in the same supergroup, while one route serializes
@@ -516,7 +519,7 @@ class TelegramDispatcher:
         else:
             self._allowed.clear()
             self._allowed.update(ids)
-            self._session_resume.reconfigure(self._allowed)
+            self._session_resume.reconfigure(self._allowed, getattr(section, "owner_user_id", 0))
         if self.transport is not None:
             self.transport.reconfigure(section)
 

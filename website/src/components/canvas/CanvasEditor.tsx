@@ -52,6 +52,7 @@ import {
   SIDES, connectorRoute, movedSegment, pointBox, segmentDrag, sideAnchor, sideNear, type SegmentDrag, type Side,
 } from './connectorGeometry'
 import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 type Tool = 'select' | 'hand' | 'connector' | ShapeKind
 
@@ -178,6 +179,11 @@ const RECT_RADIUS = 16
  * pictures where supported, see `clipForCanvas`); it never leaves the page.
  */
 let canvasClipboard: { clip: CanvasClip; from: string | undefined } | null = null
+/** Test seam: nothing copied yet, as at load. */
+function __resetCanvasClipboardForTests(): void {
+  canvasClipboard = null
+}
+registerModuleStateReset(__resetCanvasClipboardForTests)
 
 /** Below this zoom the connect dots are hidden: you are surveying the canvas, not wiring shapes. */
 const MIN_CONNECT_ZOOM = 0.5

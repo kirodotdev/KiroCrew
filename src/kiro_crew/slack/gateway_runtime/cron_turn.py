@@ -79,6 +79,7 @@ if TYPE_CHECKING:
         read_turn_model,
         rearm_reinjection,
         record_interaction_event,
+        reinjection_landed,
         rollback_skill_bodies,
         run_in_embed_pool,
         settle_turn,
@@ -156,6 +157,9 @@ async def _cron_run_single(
     # on_complete, as on the sequence's path (``cron_turn_sequence.py``).
     _needs_reinjection = False
     _turn_landed = False
+    # Whether its context is in the conversation, which a capped turn also
+    # counts as (``reinjection_landed``); the re-arms read it.
+    _reinjection_landed = False
     # Whether this run's stream returned. Once it has, a re-run's later error (its
     # delivery) is its own, and the frame that re-ran it charges it as such.
     _turn_returned = False
@@ -515,6 +519,7 @@ async def _cron_run_single(
         # finally must NOT restore the re-injection flag -- only for a
         # succeeded stop reason.
         _turn_landed = stop_reason_landed(_turn_stop["reason"])
+        _reinjection_landed = reinjection_landed(_turn_stop["reason"])
         # A turn the engine stopped early returns its text as an answer; the run
         # failed. Its text stays the result, after the reason.
         _stopped_early = _cron_stopped_early(
@@ -680,6 +685,14 @@ async def _cron_run_single(
                 ),
             )
             job._acp_retried = True  # type: ignore[attr-defined]
+            # Hold the key from the release below until the retry is done. A sub-agent
+            # completion waiting on it would otherwise claim it after the reset, find
+            # no session, start one with none of the job's agent, folder, model or
+            # env, and leave its result to the bell. The retry runs in this task, so
+            # its own claims pass the gap; every other claim waits for it.
+            _open_gap = getattr(self.sessions, "open_replay_gap", None)
+            if callable(_open_gap):
+                _open_gap(session_key)
             try:
                 if _acquired:
                     self.sessions.release(session_key)
@@ -722,6 +735,9 @@ async def _cron_run_single(
                 job._acp_retried = False  # type: ignore[attr-defined]
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
+                _close_gap = getattr(self.sessions, "close_replay_gap", None)
+                if callable(_close_gap):
+                    _close_gap(session_key)
         # ── Transient backend errors: retry the whole callback with ──
         # backoff instead of counting a failure. stream_and_collect's
         # in-stream retry only covers errors raised INSIDE the prompt
@@ -783,7 +799,7 @@ async def _cron_run_single(
                 self.sessions,
                 session_key,
                 consumed=_needs_reinjection,
-                landed=_turn_landed,
+                landed=_reinjection_landed,
             )
             # Same reason, for the build-time skill-body dedup: this
             # attempt recorded its injected bodies as sent, but a
@@ -851,7 +867,7 @@ async def _cron_run_single(
             self.sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=_turn_compaction["completed"],
         )
         rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)

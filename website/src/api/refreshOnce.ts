@@ -17,7 +17,7 @@
  * visible in the browser console, not only from server-side rotation counts.
  */
 
-import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { registerModuleStateReset, settleInThisTest } from '../lib/moduleStateReset'
 
 export interface RefreshResult {
   ok: boolean
@@ -34,10 +34,11 @@ export function refreshOnce(): Promise<RefreshResult> {
     let ok = false
     let body: unknown = null
     try {
-      const resp = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' })
+      // Fenced: an answer a test reset made stale never arrives, so it logs and settles nothing.
+      const resp = await settleInThisTest(fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' }))
       status = resp.status
       ok = resp.ok
-      try { body = await resp.json() } catch { /* no / invalid JSON body */ }
+      try { body = await settleInThisTest(resp.json()) } catch { /* no / invalid JSON body */ }
       if (ok) {
         // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
         console.info('[refresh] /api/auth/refresh -> 200 (session rotated)')

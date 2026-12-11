@@ -690,7 +690,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_failure_alert_is_duplicate",
             "method",
-            "(self, job: 'CronJob', failure_hash: 'str') -> 'bool'",
+            "(self, job: 'CronJob', failure_hash: 'str', *, slack: 'float' = 0.0) -> 'bool'",
         ),
         ("_slack_safe_fenced", "method", "(self, text: 'str') -> 'str'"),
         (

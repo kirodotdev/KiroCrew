@@ -41,6 +41,7 @@ import { useGuide, useViewedSlot, type GuideView } from './GuideContext'
 import { guidePageLabel } from './guidePageLabel'
 import { finishedKeyFor } from './GuideOfferCard'
 import { isGuideLinkSlot } from './guideLinkHref'
+import { useGuideTitleVars } from './useGuideTitleVars'
 import { clearFrozenPicks, factVerdict, freezePick, isGuideTargetVisible, offStepRoute, pickMade, resolveGuideTarget, resolveStepTarget, useGuideStepTracker, type GuideRect } from './useGuideStepTracker'
 import { GUIDE_PREDICATE_TEXT_KEYS, GUIDE_PREDICATE_TICK_MS, GUIDE_SELECTION_TEXT_KEYS, isRuntimePredicate, selectedName, useUnmetPredicates } from './guidePredicates'
 import GuideMateNote from './GuideMateNote'
@@ -1084,6 +1085,7 @@ export default function GuideLayer() {
   const ctx = useGuide()
   const reduceMotion = !!useReducedMotion()
   const view = ctx?.view ?? null
+  const titleVars = useGuideTitleVars(view?.action)
   const tracking = !!view && view.ownedHere && !view.needsEnter && !view.leftStep && view.guide.status === 'active' && !!view.step
   // A missing target is watched for, not tracked: once the human is back on
   // the step's page and it shows again, the gateway resumes the same step.
@@ -1349,7 +1351,7 @@ export default function GuideLayer() {
       </>
     )
   } else if (view) {
-    const title = view.action ? t(view.action.titleKey, view.action.titleVars) : t('components.guideLayer.title_generic')
+    const title = view.action ? t(view.action.titleKey, titleVars) : t('components.guideLayer.title_generic')
     const g = view.guide
     if (!view.resolved.ok) {
       body = (

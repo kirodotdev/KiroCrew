@@ -291,3 +291,20 @@ class TestTheArmRecordIsReadOnlyToAgents:
 
         assert security.is_sensitive_write_path(path) is True
         assert security.is_sensitive_path(path) is False
+
+
+def test_an_unattended_arm_never_stamps_over_an_arm_that_stands() -> None:
+    # The overnight restart's arm: a person's arm of the same version keeps its
+    # stamp, so the night's take-back (disarm by its own stamp) cannot drop it.
+    mine = update_next_start.arm("1.2.0")
+    assert update_next_start.arm_if_unarmed("1.2.0") is None
+    assert update_next_start.arm_if_unarmed("1.3.0") is None
+    assert update_next_start.read().armed_at == mine.armed_at
+    assert update_next_start.read().armed_version == "1.2.0"
+
+
+def test_an_unattended_arm_arms_when_nothing_is_armed() -> None:
+    state = update_next_start.arm_if_unarmed("1.2.0")
+    assert state is not None and update_next_start.read().armed_at == state.armed_at
+    with pytest.raises(ValueError):
+        update_next_start.arm_if_unarmed(" ")

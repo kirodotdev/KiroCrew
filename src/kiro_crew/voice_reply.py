@@ -1262,32 +1262,15 @@ async def _synthesize_polly(
                 # timeout — and a caller cancellation (client disconnect)
                 # arrives here as CancelledError, as do interpreter-exit
                 # signals such as KeyboardInterrupt — but none of them
-                # terminate the child: kill it explicitly to avoid a hung
-                # ``aws polly`` process consuming resources after we exit.
-                # Temp-file discard is owned by the ``finally`` invariant
-                # below.
+                # terminate the child: kill its whole tree explicitly (a
+                # Windows ``aws.cmd`` launcher's CLI child holds the pipes) to
+                # avoid a hung ``aws polly`` process consuming resources after
+                # we exit. Temp-file discard is owned by the ``finally``
+                # invariant below.
                 timed_out = isinstance(exc, asyncio.TimeoutError)
                 if timed_out:
                     logger.error("Polly timed out after 30s; killing subprocess")
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-                # Reap via communicate(), not wait(): wait_for already
-                # cancelled the pipe readers, so a killed child blocked on a
-                # full PIPE would never be drained and wait() would hang.
-                try:
-                    await proc.communicate()
-                except Exception:
-                    logger.debug("polly wait after kill failed", exc_info=True)
-                except BaseException:
-                    # A repeat cancellation can land on the reap await. When we
-                    # are already propagating (non-timeout path) swallow it so
-                    # the ORIGINAL exception is the one that propagates; on the
-                    # timeout path it is a genuinely new cancellation, so let
-                    # it out.
-                    if timed_out:
-                        raise
+                await _kill_and_reap(proc, timed_out=timed_out)
                 if not timed_out:
                     raise  # cancellation/interrupt must propagate to the caller
                 return None

@@ -316,6 +316,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/lessons"),
         ("DELETE", "/api/lessons"),
         ("PATCH", "/api/lessons"),
+        ("PUT", "/api/lessons/trigger"),
         # cron reads and folders
         ("GET", "/api/crons"),
         ("GET", "/api/crons/history"),

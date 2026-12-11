@@ -480,6 +480,7 @@ class TestControlFrameBytes:
             "pid",
             "start_time",
             "gateway_path",
+            "opt2_launch",
         ]
         assert writer.writes[0] == _line(pong)
 

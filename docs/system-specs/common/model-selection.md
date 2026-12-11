@@ -1131,8 +1131,12 @@ its own once the cache refreshes with a list that carries it.
   a throttle or refusal fallback serves the chat (whether or not the chat keeps a
   model of its own), queues the reset a model pick queues, so a
   live session started on the old value restarts at the chat's next turn and
-  never during one. A closed chat has its line patched, and a tab still open on
-  it (a workflow result tab) is cleared as an open chat is. A
+  never during one. A change of the Bot's effort queues it for a chat with no
+  effort of its own too (none, or only a queued pick), since that chat's live
+  session runs the Bot's old level. A save that also changes the Bot's harness
+  reloads the open chat onto the new level, and that reload counts as the
+  effort's follow. A closed chat has its line patched, and a
+  tab still open on it (a workflow result tab) is cleared as an open chat is. A
   pick made in the chat afterwards wins until the next save. Only that Bot's
   `mode="member"` slots and the tabs on their line change: other chats, the sessions
   the Bot dispatches and a save of `worker_model` or `worker_reasoning_effort`

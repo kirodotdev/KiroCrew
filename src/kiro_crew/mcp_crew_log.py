@@ -592,6 +592,15 @@ def _projection(args: dict[str, Any], caller_key: str) -> str:
             payload if isinstance(payload, dict) else {},
             fallback=f"no {name!r} projection for {unit!r}",
         )
+    if payload.get("seq") == 0:
+        # A unit with no log folds to seq 0 just as an empty log does. The page
+        # route tells the two apart, so its ``unknown_unit`` is the answer here too.
+        page = _get(
+            f"/api/crew-log/units/{quote(unit, safe='')}/page?from=1&to=1",
+            session_key=caller_key,
+        )
+        if isinstance(page, dict) and page.get("code") == "unknown_unit":
+            return _proxy_error(page, fallback=f"no crew log for {unit!r}")
     return redact(json.dumps({"unit": unit, **payload}, indent=2, ensure_ascii=False))
 
 

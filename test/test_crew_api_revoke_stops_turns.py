@@ -12,7 +12,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from test_crew_api_response_cancel import _allow, _approval, _approval_read, _running
+from test_crew_api_response_cancel import (
+    _allow,
+    _approval,
+    _approval_read,
+    _compacting,
+    _running,
+)
 from test_crew_api_responses import _hermetic_home  # noqa: F401  (autouse: its own data home)
 from test_crew_api_responses import AS_OWNER
 from test_crew_api_responses import client as _responses_client
@@ -51,6 +57,17 @@ async def test_revoking_a_grant_stops_the_turn_it_runs(client, grants) -> None:
     assert (await running.answer())["status"] == "cancelled"
     assert len(running.stops) == 1
     assert client.app[STORE_KEY].live == {}
+
+
+@pytest.mark.asyncio
+async def test_revoking_a_grant_stops_the_turn_while_its_session_compacts(client, grants) -> None:
+    """A cooperative stop is declined while the session compacts: the revoke's is forced."""
+    running = await _running(client)
+    running.slot._app = f"{APP_CREDENTIAL_APP_PREFIX}{GRANT}"
+    asked = _compacting(client)
+    assert (await _revoke(client, GRANT))[0] == 200
+    assert [call["force"] for call in asked] == [True]
+    assert (await running.answer())["status"] == "cancelled"
 
 
 @pytest.mark.asyncio

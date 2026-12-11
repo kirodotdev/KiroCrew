@@ -54,6 +54,8 @@ from kiro_crew.apps.routes_install import _resync_app_crons_after_update
 from kiro_crew.apps.routes_lifecycle import (
     _announce_app_ui_changed,
     _app_may_run_after_install,
+    _get_app_or_refuse,
+    _record_damaged_error,
     _register_app_off_loop,
     _reinstall_from_registry,
     _rerun_on_enable_after_update,
@@ -447,7 +449,7 @@ async def handle_registry_install(request: web.Request) -> web.Response:
         # Read before the install writes the app: an app already installed makes
         # this install an update, which takes the app down to replace its files and
         # whose rewritten crons must reach the scheduler.
-        prior = await asyncio.to_thread(get_app, name)
+        prior = await _get_app_or_refuse(name)
         was_installed = prior is not None
         before = await permissions_waiting_note.snapshot(name)
         if was_installed:
@@ -499,9 +501,10 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 # (see handle_update_app). A fresh install is disabled, and
                 # enabling it registers the crons.
                 state = request.app.get("state")
-                await _resync_app_crons_after_update(
+                if refused := await _resync_app_crons_after_update(
                     getattr(state, "crons", None) if state else None, result["name"], "dashboard"
-                )
+                ):
+                    result["warnings"] = refused
             # Spawn the backend now so apps with a server are reachable immediately —
             # without this the backend only starts on the next gateway reboot (via
             # start_enabled_app_backends), leaving the app's UI with "no reachable
@@ -649,8 +652,14 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     async def _locked_install() -> dict[str, Any]:
         nonlocal reach_open_chats, app_updated, was_update, before
         async with app_lifecycle_lock(name):
-            # Read before the install, as in handle_registry_install.
-            prior = await asyncio.to_thread(get_app, name)
+            # Read before the install, as in handle_registry_install. Local: the
+            # error would otherwise become a name the routes facade serves.
+            from kiro_crew.apps.manager import InstalledRecordShapeError
+
+            try:
+                prior = await asyncio.to_thread(get_app, name)
+            except InstalledRecordShapeError as exc:
+                return {"ok": False, "name": name, **_record_damaged_error(name, exc)}
             was_installed = prior is not None
             before = await permissions_waiting_note.snapshot(name)
             if was_installed:
@@ -671,11 +680,12 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     if was_installed:
                         # An update, as in handle_registry_install.
                         state = request.app.get("state")
-                        await _resync_app_crons_after_update(
+                        if refused := await _resync_app_crons_after_update(
                             getattr(state, "crons", None) if state else None,
                             r["name"],
                             "dashboard",
-                        )
+                        ):
+                            r["warnings"] = refused
                     # Spawn the backend immediately (see handle_registry_install) so
                     # the app is reachable without a gateway reboot. No-op for
                     # backend-less apps.

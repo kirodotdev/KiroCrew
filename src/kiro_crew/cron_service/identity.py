@@ -413,8 +413,11 @@ def cron_session_key_is_stable(job: CronJob) -> bool:
     key only for a persistent job. The key's shape cannot answer it, because a
     persistent sequence step's ``cron:<job_id>:<agent>`` and a stateless run's
     ``cron:<job_id>:<run_id>`` both have three segments.
+
+    A script job is stable whatever its ``persistent_session``: its launcher
+    (``cron_script.run_script_sandboxed``) always presents ``cron:<job_id>``.
     """
-    return job.persistent_session
+    return job.persistent_session or bool(job.script)
 
 
 def resolve_cron_memory(job: CronJob, *, validate_memory_files: bool = True) -> tuple[str, str]:

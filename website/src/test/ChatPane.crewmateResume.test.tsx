@@ -130,7 +130,9 @@ describe("a mate's chat after a turn ends on a transient model error", () => {
 
     const resume = await view.findByTestId('composer-continue')
     expect(resume).toHaveTextContent('Resume')
-    expect(view.getByTestId('error-card-continue')).toBeInTheDocument()
+    // The composer offers Resume from the slot's rows at once; the error row
+    // mounts in a later render, once the transcript has placed its window.
+    expect(await view.findByTestId('error-card-continue')).toBeInTheDocument()
     expect(view.getByTestId('error-card')).toHaveTextContent('Bedrock is throttling requests.')
 
     fireEvent.click(resume)
@@ -157,7 +159,7 @@ describe("a mate's chat after a turn ends on a transient model error", () => {
     ])
 
     await view.findByTestId('composer-continue')
-    expect(view.getByTestId('error-card-continue')).toBeInTheDocument()
+    expect(await view.findByTestId('error-card-continue')).toBeInTheDocument()
     expect(view.queryByText(/auto-nudge/)).toBeNull()
   })
 
@@ -165,7 +167,7 @@ describe("a mate's chat after a turn ends on a transient model error", () => {
     const view = renderPane([row(0, 'user', 'Check the nightly build'), row(1, 'assistant', 'On it.'), row(2, 'user', 'Status?'), errorRow(3)], { crewmate: false })
 
     await view.findByTestId('composer-continue')
-    expect(view.getByTestId('error-card-continue')).toBeInTheDocument()
+    expect(await view.findByTestId('error-card-continue')).toBeInTheDocument()
   })
 
   it('offers nothing while the mate is working again', async () => {

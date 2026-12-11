@@ -43,7 +43,7 @@ from dataclasses import replace
 from typing import Callable
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import floors
+from kiro_crew.computer_use import app_identity, floors
 from kiro_crew.computer_use import index as snapshot_index
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use.backend import ComputerUseBackend, get_shared_backend
@@ -144,6 +144,16 @@ class ComputerUseService:
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY permission hints. Never a gate — see :class:`PermissionProbe`."""
         return self.backend.probe_permissions()
+
+    def anchor_verifier(self) -> app_identity.AnchorVerifier:
+        """The identity check one tool call hands every ``policy.check_app`` it makes.
+
+        Built once per dispatch. It asks the driver's ``verify_anchor`` lazily, only
+        when an ``allowed_apps`` entry matched, memoizes the answer per program file for
+        this call alone, and turns any failure into a refusal
+        (:func:`app_identity.dispatch_verifier`).
+        """
+        return app_identity.dispatch_verifier(lambda app: self.backend.verify_anchor(app))
 
     # ── observation ──
 

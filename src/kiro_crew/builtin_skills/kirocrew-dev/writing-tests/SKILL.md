@@ -72,8 +72,9 @@ Work down this list. Each item is a real leak that has happened here.
 
 ### 1a. Temp directories — register the destruction in the SAME scope
 
-Prefer `tmp_path`. If you need `mkdtemp()`, register cleanup with `addCleanup` on the
-**next line** — never an `rmtree` in `tearDown`, because `unittest` skips `tearDown`
+Use `tmp_path` or `tmp_path_factory.mktemp()`: semgrep's `kirocrew.test-shared-tmp-dir`
+refuses a bare `mkdtemp()` in tests. In a unittest class, an autouse fixture method sets
+`self.root = tmp_path / "..."`. Never an `rmtree` in `tearDown`, because `unittest` skips `tearDown`
 entirely when `setUp` raises, so that shape leaks on exactly the failing runs nobody
 watches. The before/after example is in testing-conventions.md § Rules.
 
