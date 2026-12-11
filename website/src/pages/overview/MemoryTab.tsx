@@ -28,7 +28,7 @@ import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
 import MemoryFailuresCard from './MemoryFailuresCard'
 import MemberMemoryPanel from './MemberMemoryPanel'
-import MemoryPageShell from './memoryPage/MemoryPageShell'
+import MemoryPageShell, { type MemoryPageTab } from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
 import { MemoryCopyView, MemoryStoreOpenContext } from './memoryPage/MemoryCopyTo'
 import { MEMORY_PAGE_POLL_MS, useReturnCount } from './memoryPage/useReturnCount'
@@ -246,6 +246,20 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
   const [pendingStore, setPendingStore] = useState<string | null>(null)
+  // The tab on screen, kept above the keyed panels so another store opens on it.
+  // Null until a tab shows; any link that lands from outside resets it, so the
+  // link's tab wins: a new `focus`, a new lesson, or a store this page did not
+  // pick (its own pick sets `store` before the URL follows). The linked store is
+  // taken in this same render, so the outgoing store's frame never renders
+  // with the reset and reports its own tab back.
+  const [keptTab, setKeptTab] = useState<MemoryPageTab | null>(null)
+  const [linked, setLinked] = useState({ focus, focusLessonKey, selectedStore })
+  if (linked.focus !== focus || linked.focusLessonKey !== focusLessonKey || linked.selectedStore !== selectedStore) {
+    setLinked({ focus, focusLessonKey, selectedStore })
+    const linkedStore = selectedStore === undefined || selectedStore === linked.selectedStore ? store : selectedStore === 'default' ? '' : selectedStore
+    if (linked.focus !== focus || (focusLessonKey && focusLessonKey !== linked.focusLessonKey) || linkedStore !== store) setKeptTab(null)
+    if (linkedStore !== store) setStore(linkedStore)
+  }
   const selected = stores.data?.stores.find(s => s.name === store)
   // Content may already be cached while its catalog is still loading. Never
   // turn a private directory name into a member identity, or expose actions
@@ -275,7 +289,7 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   const switcherLine = <MemoryStoreUsersRow store={store} />
   // One view of this store's copies for both its tabs; another store starts a new one.
   return <MemoryStoreOpenContext.Provider value={choose}><MemoryCopyView key={store}>
-    {store ? identityReady ? <MemberMemoryPanel key={store} store={store} summary={selected!} switcher={switcher} switcherLine={switcherLine} notices={notices} onDirtyChange={setDirty} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} focusLessonKey={store === landingStore.current && focus === MEMORY_FOCUS_LESSONS ? focusLessonKey ?? undefined : undefined} /> : <div className="space-y-4">{/* No switcher until the owner loads: it would name the store by its directory. */}<Card>
+    {store ? identityReady ? <MemberMemoryPanel key={store} store={store} summary={selected!} switcher={switcher} switcherLine={switcherLine} notices={notices} onDirtyChange={setDirty} keptTab={keptTab} onTabChange={setKeptTab} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} focusLessonKey={store === landingStore.current && focus === MEMORY_FOCUS_LESSONS ? focusLessonKey ?? undefined : undefined} /> : <div className="space-y-4">{/* No switcher until the owner loads: it would name the store by its directory. */}<Card>
       {stores.isPending && !queryReadFailed(stores) ? <div role="status" aria-busy="true" className="flex min-w-0 items-center gap-3">
         <Skeleton className="h-12 w-12 shrink-0 motion-reduce:animate-none" />
         <div className="min-w-0 flex-1 space-y-2">
@@ -296,7 +310,7 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
           }}>{i18nT('pages.kiroCrewAgentsPage.open_crew_manager')}</Btn>
         </div>
       </>}
-    </Card></div> : <GlobalMemoryTab switcher={switcher} switcherLine={switcherLine} notices={notices} refreshTrigger={trigger} onDirtyChange={setDirty} focusLessons={focus === MEMORY_FOCUS_LESSONS} focusLessonKey={store === landingStore.current ? focusLessonKey ?? undefined : undefined} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} focusSettings={focus === MEMORY_FOCUS_SETTINGS} />}
+    </Card></div> : <GlobalMemoryTab switcher={switcher} switcherLine={switcherLine} notices={notices} refreshTrigger={trigger} onDirtyChange={setDirty} keptTab={keptTab} onTabChange={setKeptTab} focusLessons={focus === MEMORY_FOCUS_LESSONS} focusLessonKey={store === landingStore.current ? focusLessonKey ?? undefined : undefined} focusFailures={focus === MEMORY_FOCUS_FAILURES} focusGraph={focus === MEMORY_FOCUS_GRAPH} focusSettings={focus === MEMORY_FOCUS_SETTINGS} />}
     {pendingStore !== null && <Modal open title={i18nT('memoryV2.discard_title')} onClose={() => setPendingStore(null)}><div className="flex flex-col gap-3">
       <p className="text-[13px]">{i18nT('memoryV2.discard_explanation')}</p>
       <div className="flex flex-wrap gap-2">
@@ -307,7 +321,7 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
   </MemoryCopyView></MemoryStoreOpenContext.Provider>
 }
 
-function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDirtyChange, focusLessons = false, focusLessonKey, focusFailures = false, focusGraph = false, focusSettings = false }: { switcher: ReactNode; switcherLine: ReactNode; notices: ReactNode; refreshTrigger: number; onDirtyChange?: (dirty: boolean) => void; focusLessons?: boolean; focusLessonKey?: string; focusFailures?: boolean; focusGraph?: boolean; focusSettings?: boolean }) {
+function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDirtyChange, keptTab = null, onTabChange, focusLessons = false, focusLessonKey, focusFailures = false, focusGraph = false, focusSettings = false }: { switcher: ReactNode; switcherLine: ReactNode; notices: ReactNode; refreshTrigger: number; onDirtyChange?: (dirty: boolean) => void; keptTab?: MemoryPageTab | null; onTabChange?: (tab: MemoryPageTab) => void; focusLessons?: boolean; focusLessonKey?: string; focusFailures?: boolean; focusGraph?: boolean; focusSettings?: boolean }) {
   const queryClient = useQueryClient()
   // The failed-session link leaves this tab; through the same guard as the
   // outer tab's exits, since the drafts held here are what the guard protects.
@@ -799,7 +813,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   }
   const globalLabel = i18nT('memoryPage.global_memory')
   return (<>
-    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories'} canCreate canRecall onCreated={() => { void showLessons('load') }}
+    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
       memories={controls => <>
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}
