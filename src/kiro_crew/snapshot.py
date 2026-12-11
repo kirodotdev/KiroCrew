@@ -1712,8 +1712,9 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                 _audit("state_restore_rejected", f"reason=masks_record_failed detail={exc}")
                 print(f"❌ Could not install an app's credential-masks record: {exc}")
                 print(
-                    "   Nothing was restored; your app data is unchanged. Leave app-data out "
-                    "with --components to restore the rest."
+                    "   Nothing was restored; your app data is unchanged (masks records "
+                    "already added stay). Leave app-data out with --components to restore "
+                    "the rest."
                 )
                 return 1
         # Contained here rather than allowed to propagate: a refusal is a decision

@@ -109,7 +109,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -297,15 +297,21 @@ def valid_entries(value: object, *, kind: DeclarationKind = CREDENTIAL_MASKS) ->
     """
     if not isinstance(value, list) or len(value) > MAX_ENTRIES:
         return ()
-    entries = list(
-        dict.fromkeys(e for e in value if isinstance(e, str) and entry_error(e, kind=kind) is None)
+    return _without_covered(
+        e for e in value if isinstance(e, str) and entry_error(e, kind=kind) is None
     )
-    directories = {entry_path(e) for e in entries if is_directory_entry(e)}
-    # An entry an overlapping directory entry already covers is dropped; the directory
-    # stays, so the whole tree is still masked.
+
+
+def _without_covered(entries: Iterable[str]) -> tuple[str, ...]:
+    """*entries* deduplicated in order, less each one an overlapping directory entry covers.
+
+    The directory stays, so the whole tree is still masked.
+    """
+    unique = list(dict.fromkeys(entries))
+    directories = {entry_path(e) for e in unique if is_directory_entry(e)}
     return tuple(
         e
-        for e in entries
+        for e in unique
         if is_directory_entry(e)
         or not any(e == d or e.startswith(d + ENTRY_SEPARATOR) for d in directories)
     )
@@ -934,9 +940,10 @@ def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> b
         # written over it would narrow that fence, so it stays as it is.
         logger.warning("app %s: kept its unreadable %s as it is", app, live_record)
         return False
-    # `valid_entries` drops an entry a directory entry now covers, so the union reads
-    # cleanly; past the entry cap it declares nothing, so the restore refuses instead.
-    merged = list(valid_entries([*live, *incoming]))
+    # Both sides are valid already, so the union drops duplicates and any entry a
+    # directory entry now covers, and only then meets the entry cap: past it a record
+    # declares nothing, so the restore refuses instead.
+    merged = list(_without_covered((*live, *incoming)))
     if not merged or declaration_errors(merged):
         raise OSError(
             f"{app}'s credential masks here and in the bundle together exceed "

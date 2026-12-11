@@ -503,6 +503,43 @@ def test_a_restore_refuses_a_merged_masks_record_past_the_entry_cap(tmp_path, mo
     assert not (dst / "apps" / "tracker" / "data").exists()
 
 
+def test_a_restore_onto_the_same_masks_counts_each_entry_once(tmp_path, monkeypatch):
+    """Twenty masks here and the same twenty in the bundle are twenty, not forty."""
+    entries = [f"b{i}.json" for i in range(20)]
+    _source(tmp_path, monkeypatch)
+    _write_masks(tmp_path / "source", *entries)
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    dst = _home(tmp_path, monkeypatch, "target")
+    (dst / "apps").mkdir(exist_ok=True)
+    _write_masks(dst, *entries)
+
+    assert _restore(bundle, "replace", "app-data") == 0
+
+    record = json.loads((dst / _MASKS_RECORD).read_text(encoding="utf-8"))
+    assert record["credentialMasks"] == entries
+
+
+def test_a_bundle_directory_mask_absorbs_the_entries_it_covers_before_the_cap(
+    tmp_path, monkeypatch
+):
+    """Thirty-two files here under the bundle's `secrets/` merge into that one entry."""
+    _source(tmp_path, monkeypatch)
+    _write_masks(tmp_path / "source", "secrets/")
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    dst = _home(tmp_path, monkeypatch, "target")
+    (dst / "apps").mkdir(exist_ok=True)
+    _write_masks(dst, *(f"secrets/k{i}.json" for i in range(32)))
+
+    assert _restore(bundle, "replace", "app-data") == 0
+
+    record = json.loads((dst / _MASKS_RECORD).read_text(encoding="utf-8"))
+    assert record["credentialMasks"] == ["secrets/"]
+
+
 def test_a_restore_without_app_data_installs_no_masks_record(tmp_path, monkeypatch):
     bundle = _bundle_with_masks(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "target")
