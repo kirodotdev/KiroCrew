@@ -608,8 +608,8 @@ and the three Linux formats come from one backend tree packaged three times.
 The published, signed apps ([prebuilt downloads](../../README.md#app-downloads))
 update themselves, and the gateway bundled inside them, through the
 app's own updater. By default a new release downloads in the background and
-installs shortly after midnight in your time zone (on macOS and a Linux AppImage;
-on Windows and from a .deb or .rpm it waits for your quit), or the next time you
+installs shortly after midnight in your time zone (on macOS, Windows and a Linux
+AppImage; from a .deb or .rpm it waits for your quit), or the next time you
 quit the app, whichever comes first; chats that were running pick up where they stopped
 (by default closing the window only hides it to the tray, and the first time it
 does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background

@@ -379,7 +379,13 @@ order. The overnight update (`update_overnight`) restarts this way while turns
 run, so this record is what carries its work across the restart. It leaves out the session of one
 `POST /v1/responses` request (a `resp-` name that also carries the route's
 card-exempt mark): its caller is gone after the restart, so the turn is not
-resumed. With no running chat it removes an
+resumed. Which slots are cut and which of them resume is one function,
+`cut_slots`, which the overnight update's count of work nothing resumes reads
+too. It records only the chats the next start can resume
+(`chat_resume_all.restart_can_resume`, the fixed half of the resume's own
+filter, with `RESTART_RESUME_MODES`), so an incognito or temporary chat, an
+app's chat, a relay archive or a cron run's row is left out of the record and
+counted as lost work. With no running chat it removes an
 earlier file instead, so a record never outlives the restart that wrote it.
 The next dashboard boot, once ready, reads and deletes that file before acting,
 so it tries once and never loops. A file older than 30 minutes belongs to a

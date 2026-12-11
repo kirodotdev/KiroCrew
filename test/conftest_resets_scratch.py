@@ -64,6 +64,7 @@ def _fresh_update_ownership(_floor_monkeypatch):
     _floor_monkeypatch.setattr(update_ownership, "_deferred_restart_until", None)
     _floor_monkeypatch.setattr(update_ownership, "_restart_refusal", None)
     _floor_monkeypatch.setattr(update_ownership, "_refusal_probe_clears", True)
+    _floor_monkeypatch.setattr(update_ownership, "_restart_commits", 0, raising=False)
     from kiro_crew import update_restart_ready
 
     # The "restart to use it" note is process-wide too: one test's staged update
