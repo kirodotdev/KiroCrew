@@ -209,6 +209,41 @@ async def test_a_stuck_append_is_bounded_by_the_hooks_timeout(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_stalled_appends_leave_the_hook_hop_pool_free(tmp_path, monkeypatch) -> None:
+    import asyncio
+    import threading
+
+    from kiro_crew import hook_fire_timing, shell_audit_record
+    from kiro_crew.hooks import run_script_hook
+
+    release = threading.Event()
+
+    def _stuck(*_a, **_k):
+        release.wait(2 * FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(shell_audit_record, "append_shell_audit_record", _stuck)
+    _key, _index, entry = _bundled_entry()
+    # One more stalled append than the hop pool has workers.
+    hooks = [
+        _spec_hook(entry["command"], bundled=True)
+        for _ in range(hook_fire_timing._MAX_HOOK_HOP_WORKERS + 1)
+    ]
+    for hook in hooks:
+        hook.timeout = 1  # flake-ok: the bound under test; the stuck append never returns before it
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*(run_script_hook(h, "", {"x": 1}) for h in hooks)),
+            FALLBACK_TIMEOUT_SECS,
+        )
+        assert [r.error for r in results] == ["Timed out after 1s"] * len(hooks)
+        # The stalled appends hold only the audit pool: another hook's hop still runs.
+        probe = hook_fire_timing.HookFireTiming("other", "PreToolUse").hop("probe", lambda: "ran")
+        assert await asyncio.wait_for(probe, FALLBACK_TIMEOUT_SECS) == "ran"
+    finally:
+        release.set()
+
+
+@pytest.mark.asyncio
 async def test_the_same_command_as_a_persons_hook_still_runs_sandboxed(tmp_path, monkeypatch):
     from kiro_crew import sandbox
     from kiro_crew.hooks import run_script_hook

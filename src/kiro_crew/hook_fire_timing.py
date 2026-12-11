@@ -52,8 +52,16 @@ _MAX_HOOK_HOP_WORKERS = 8
 #: sessions' prepares from queueing behind each other.
 _MAX_HOOK_PREPARE_WORKERS = 8
 
+#: The bundled audit hook's in-gateway append is one ``O_APPEND`` write, so two
+#: workers keep healthy appends from queueing. Its own pool because a write stalled
+#: on the data home's filesystem cannot be cancelled and keeps its worker: stalled
+#: appends then hold only these workers, never the hop pool every hook's governance
+#: checks run on.
+_MAX_AUDIT_APPEND_WORKERS = 2
+
 _pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads, no per-test data
 _prepare_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
+_audit_pool: ThreadPoolExecutor | None = None  # process-cache-ok: worker threads only
 _pool_lock = threading.Lock()
 
 
@@ -87,6 +95,16 @@ def hook_prepare_executor() -> ThreadPoolExecutor:
     delays a hop.
     """
     return _lazy_pool("_prepare_pool", _MAX_HOOK_PREPARE_WORKERS, "mc-hookprep")
+
+
+def hook_audit_executor() -> ThreadPoolExecutor:
+    """Return the process-wide pool for the bundled audit hook's in-gateway append.
+
+    Threads are named ``mc-hookaudit``. Kept off :func:`hook_hop_executor` so an
+    append stalled on a stuck filesystem never takes a worker the governance and
+    deny-list hops of other hooks need.
+    """
+    return _lazy_pool("_audit_pool", _MAX_AUDIT_APPEND_WORKERS, "mc-hookaudit")
 
 
 def _gc_collections() -> list[int]:
@@ -152,15 +170,24 @@ class HookFireTiming:
     def end(phase: FirePhase) -> None:
         phase.ended = time.perf_counter()
 
-    async def hop(self, name: str, fn: Callable[..., _T], /, *args: Any) -> _T:
-        """Run ``fn(*args)`` on :func:`hook_hop_executor`, timed as the phase *name*.
+    async def hop(
+        self,
+        name: str,
+        fn: Callable[..., _T],
+        /,
+        *args: Any,
+        executor: ThreadPoolExecutor | None = None,
+    ) -> _T:
+        """Run ``fn(*args)`` on *executor* (:func:`hook_hop_executor` when omitted),
+        timed as the phase *name*.
 
         Like ``asyncio.to_thread``, the call runs in a copy of the caller's context.
         """
         phase = self.begin(name)
         try:
             bound = functools.partial(copy_context().run, phase.worker(fn), *args)
-            return await asyncio.get_running_loop().run_in_executor(hook_hop_executor(), bound)
+            pool = executor if executor is not None else hook_hop_executor()
+            return await asyncio.get_running_loop().run_in_executor(pool, bound)
         finally:
             self.end(phase)
 
