@@ -142,9 +142,11 @@ def build_bundle(
             )
         # It IS ours, so the older content rules still apply: they catch a staging directory
         # this build made and something else then wrote into.
+        # ``any_name``: this tree is about to be deleted, not read into a bundle, so a member
+        # whose name is not valid UTF-8 is sorted here like any other and purged below.
         residue = sorted(
             p.relative_to(staging).as_posix()
-            for p in _pinned._walk_no_reparse(staging)
+            for p in _pinned._walk_no_reparse(staging, any_name=True)
             if p.relative_to(staging).parts[0] not in _STAGING_OWNED_TOP_LEVEL
             or _staging._is_shape_this_build_never_writes(p)
         )
