@@ -29,7 +29,7 @@ export function GraphPeek({ title, topic, text, waiting, onExpand, onClose }: {
       <Btn className="min-h-11 shrink-0" onClick={onExpand}>{t('memoryPage.graph_details')} <ChevronDown className="lucide-inline" aria-hidden="true" /></Btn>
       <IconButton aria-label={t('components.modal.close')} className={`${THUMB} shrink-0`} onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
     </div>
-    {/* Read out as it changes: the tap leaves the focus on the canvas, and this is what it opened. */}
+    {/* A tap on another memory changes this text in place and is read out; the tap leaves the focus on the canvas. */}
     <p aria-live="polite" className="m-0 line-clamp-3 min-h-0 whitespace-pre-wrap break-words pr-1.5 text-[14px] leading-5 text-text [overflow-wrap:anywhere]">{text}</p>
   </section>
 }

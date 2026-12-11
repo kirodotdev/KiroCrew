@@ -730,13 +730,42 @@ describe('a phone shows a tapped memory in a small card above the canvas', () =>
     const card = await peek()
     await within(card).findByText('aa the whole memory')
     expect(screen.queryByRole('dialog')).toBeNull()
-    fireEvent.click(within(card).getByRole('button', { name: /Details/ }))
+    // Pressed as a person does: the button has the focus when it opens the sheet.
+    const details = within(card).getByRole('button', { name: /Details/ })
+    act(() => details.focus())
+    fireEvent.click(details)
     const sheet = await screen.findByRole('dialog')
     expect(within(sheet).getByRole('button', { name: 'Edit' })).toBeTruthy()
-    expect(screen.queryByTestId('memory-graph-peek')).toBeNull()
     fireEvent.click(within(sheet).getAllByRole('button', { name: 'Close' })[0])
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(await within(await peek()).findByText('aa the whole memory')).toBeTruthy()
+    // The sheet's close gives the focus back to the Details that opened it.
+    await waitFor(() => expect(document.activeElement).toBe(within(screen.getByTestId('memory-graph-peek')).getByRole('button', { name: /Details/ })))
+  })
+
+  it('goes back to the small card on Escape in the sheet, and a second Escape ends the open', async () => {
+    asPhone()
+    renderTab()
+    const g = await drawn()
+    tap(g, 'aa')
+    fireEvent.click(within(await peek()).getByRole('button', { name: /Details/ }))
+    await screen.findByRole('dialog')
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByTestId('memory-graph-peek')).toBeTruthy()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-peek')).toBeNull())
+  })
+
+  it('opens a memory pressed in the sheet\'s list in the sheet too', async () => {
+    asPhone()
+    renderTab()
+    const g = await drawn()
+    tap(g, 'aa')
+    fireEvent.click(within(await peek()).getByRole('button', { name: /Details/ }))
+    const list = await within(await screen.findByRole('dialog')).findByTestId('memory-graph-connected')
+    fireEvent.click(await within(list).findByRole('button', { name: /dd/ }))
+    expect(await within(await screen.findByRole('dialog')).findByText('dd the whole memory')).toBeTruthy()
   })
 
   it('closes from its own close button, and the search and controls come back as they were', async () => {
