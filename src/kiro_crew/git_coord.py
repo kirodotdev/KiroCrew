@@ -26,6 +26,7 @@ from kiro_crew.sandbox import (
     sandboxed_spawn_argv,
     sandboxed_spawn_argv_async,
 )
+from kiro_crew.task_models import TaskStatus
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import Project, Task
@@ -157,16 +158,25 @@ async def commit_step(run: Project, step: Task) -> str:
 
     No-op (returns "") when the run has no git workspace, or when ``work_dir``
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
+    A commit that raises sets ``step.uncommitted_work`` while the worktree
+    holds changes. ``git add -A`` stages all that git does not ignore, so a
+    commit that succeeds, or finds nothing to commit, clears every mark.
     """
     if not _git_runs_in_own_worktree(run):
         return ""
-    await _git(run.work_dir, "add", "-A")
-    head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
-    idx_tree = (await _git(run.work_dir, "write-tree")).strip()
+    try:
+        await _git(run.work_dir, "add", "-A")
+        head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
+        idx_tree = (await _git(run.work_dir, "write-tree")).strip()
+        if head_tree != idx_tree:
+            await _git(run.work_dir, "commit", "-m", f"step {step.index}: {step.title}")
+    except Exception:
+        step.uncommitted_work = await _worktree_has_changes(run)
+        raise
+    for task in run.tasks:
+        task.uncommitted_work = False
     if head_tree == idx_tree:
         return ""
-    msg = f"step {step.index}: {step.title}"
-    await _git(run.work_dir, "commit", "-m", msg)
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
     run.commit_hashes.append(sha)
     return sha
@@ -289,9 +299,40 @@ async def get_step_diff(run: Project) -> str:
         return ""
 
 
+async def _worktree_has_changes(run: Project) -> bool:
+    """True when ``git status --porcelain`` in the run's worktree lists a change.
+
+    A status that cannot be read counts as a change: keeping the worktree costs
+    a folder, removing it could delete a step's work.
+    """
+    try:
+        status = await _git(run.work_dir, "status", "--porcelain", errors="replace")
+    except Exception:
+        logger.warning("could not read the status of %s", run.work_dir, exc_info=True)
+        return True
+    return bool(status.strip())
+
+
+def keeps_worktree(run: Project) -> bool:
+    """True when the run's worktree holds a passed step's work that no commit took.
+
+    :func:`finalize` keeps such a worktree, and the completion notice
+    (``task_reporter.format_completion_summary``) names it as the folder.
+    """
+    return bool(run.worktree_path) and any(
+        task.status is TaskStatus.PASSED and task.uncommitted_work for task in run.tasks
+    )
+
+
 async def finalize(run: Project) -> str:
-    """Clean up worktree if used. Return branch name."""
-    if run.worktree_path:
+    """Clean up worktree if used, unless :func:`keeps_worktree`. Return branch name."""
+    if keeps_worktree(run):
+        logger.warning(
+            "run %s: keeping its worktree %s, which holds a passed step's uncommitted work",
+            run.task_id,
+            run.worktree_path,
+        )
+    elif run.worktree_path:
         try:
             await _git(run.repo_root, "worktree", "remove", run.worktree_path, "--force")
         except Exception:

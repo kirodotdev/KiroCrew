@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Awaitable, Callable, Protocol, Union, cast
 
+from kiro_crew import git_coord
 from kiro_crew.safety_override import safety_override
 from kiro_crew.security import redact_exfiltration_urls
 from kiro_crew.task_models import (
@@ -352,11 +353,18 @@ def format_completion_summary(run: Project) -> str:
         lines.append(f"{run.replan_count} replan(s)")
     # A git run works in its own worktree, which the run removes as it ends
     # (git_coord.finalize, after this notice); its work stays on the branch in the
-    # repository the worktree came from, so that is the folder to name.
+    # repository the worktree came from, so that is the folder to name. A worktree
+    # that holds a passed step's uncommitted work is kept instead, and the work is
+    # only there (git_coord.keeps_worktree, which finalize asks too).
     own_worktree = bool(run.worktree_path and run.branch_name and run.repo_root)
-    lines.append(f"Folder: `{run.repo_root if own_worktree else run.work_dir}`")
-    if run.branch_name:
-        lines.append(f"Branch: `{run.branch_name}`")
+    if git_coord.keeps_worktree(run):
+        lines.append(f"Folder: `{run.worktree_path}`")
+        lines.append("Not committed: a step's commit failed, so its work is only in this folder")
+        lines.append(f"Branch: `{run.branch_name}` (checked out in that folder)")
+    else:
+        lines.append(f"Folder: `{run.repo_root if own_worktree else run.work_dir}`")
+        if run.branch_name:
+            lines.append(f"Branch: `{run.branch_name}`")
     task_list = "\n".join(
         f"  {TASK_STATUS_ICONS.get(t.status, 'Failed')} {t.title}" for t in run.tasks
     )

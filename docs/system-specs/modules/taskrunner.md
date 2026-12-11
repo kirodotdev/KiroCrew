@@ -446,6 +446,7 @@ class Task:
     verification: str = ""  # VerificationStatus value; "" until a verdict exists (see Test verification)
     resume_hint: str = ""  # "resume, do not restart" after a death that may have run the prompt
     superseded: bool = False  # a revised plan replaced it; execute_plan and retry_from_task never reset it
+    uncommitted_work: bool = False  # its commit failed while the worktree held changes; the next commit clears it; persisted when True
     requires_approval: bool = False
     force_approval: bool = False  # blocks even in YOLO mode
     status_file: str = ""  # where the step reports its own outcome (see Declared step status)
@@ -1139,7 +1140,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
 | Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
-| Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends), full step list |
+| Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends; a worktree `finalize` keeps for uncommitted work (§ Git Coordination, Finalize) is named instead, with a `Not committed:` line and the branch marked as checked out there), full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
 | Session reset | Watchdog: cancelling stalled task | Minutes + resetting |
@@ -1230,7 +1231,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 - **Revert on failure (git runs)**: `git reset --hard HEAD~1` when review fails, before retry.
 - **State summary**: `git log --oneline` + `git diff --stat` is injected when git coordination is active.
 - **Review diff**: the step's diff (`git_coord.get_step_diff`, capped at 8000 characters) feeds the independent review session; only a non-git run or a step whose commit failed uses the generic review prompt.
-- **Finalize**: an owned worktree is cleaned up when the run exits, except when a gateway stop cut the run short (§ Crash Recovery): that worktree is kept for the resume.
+- **Finalize**: an owned worktree is cleaned up when the run exits, except when a gateway stop cut the run short (§ Crash Recovery): that worktree is kept for the resume. A worktree that holds a passed step's uncommitted work is kept too (`git_coord.keeps_worktree`, which the completion notice asks as well): a step whose commit failed (a `pre-commit` hook that exits non-zero, for one) while `git status --porcelain` in the worktree listed a change carries `Task.uncommitted_work` (set by `commit_step`; a status that cannot be read counts as a change), and that step passed. The run's next commit that succeeds or finds nothing to commit clears the mark on every step, since `git add -A` stages every change git does not ignore. Nothing else keeps a worktree: a step that is not passed when the run ends (failed, or paused on an ask, also after one of its own commits failed) leaves its edits to go with it, and so does a file git ignores.
 - **Review chat**: once the worktree is gone (`git_coord.workspace_is_valid` fails), the review `POST /api/taskrunner/{task_id}/to-chat` opens names the repository and the run's branch instead, says the branch is not checked out there, and tells the agent to work in a separate worktree of it and remove that worktree when done, so a retry can add the run's own again. A worktree still in place (a retried run keeps it) is named as before.
 - **Resume recovery**: a retry — and a restart of a run that already had a
   worktree — validates the saved worktree's path, repository,
