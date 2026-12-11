@@ -21,6 +21,8 @@ def _forget_spawn_call_receipts():
         if module is not None:
             module._receipts.clear()
             module._calls.clear()
+            module._dropped_replies = 0
+            module._dropped_calls = 0
 
     clear()
     try:

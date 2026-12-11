@@ -425,6 +425,40 @@ def test_reports_are_bounded_and_each_is_taken_once() -> None:
     assert spawn_call_receipts.take([keys[1]]) == set(), "a report was taken twice"
 
 
+def test_dropped_reports_are_counted_and_said_once_by_the_release_that_misses_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from kiro_crew import spawn_call_receipts
+
+    texts = [f"reply {i}" for i in range(spawn_call_receipts.RECEIPTS_CAP + 2)]
+    for i, text in enumerate(texts):
+        spawn_call_receipts.note_terminal("s", f"c{i}", text)
+    with caplog.at_level("WARNING", logger="kiro_crew.spawn_call_receipts"):
+        assert spawn_call_receipts.take([_key(texts[-1], "s")]) == {_key(texts[-1], "s")}
+        assert caplog.records == [], "a release that missed nothing reported a drop"
+        assert spawn_call_receipts.take([_key(texts[0], "s")]) == set()
+        assert spawn_call_receipts.take([_key(texts[1], "s")]) == set()
+
+    (record,) = caplog.records
+    assert "2 report(s) and 2 call record(s) dropped at the 1024 cap" in record.getMessage()
+
+
+def test_call_records_past_the_cap_do_not_report_a_reply_drop(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every reply was taken; only old call records fell off. A later miss is not
+    the cap's, so nothing is said about drops."""
+    from kiro_crew import spawn_call_receipts
+
+    for i in range(spawn_call_receipts.RECEIPTS_CAP + 1):
+        spawn_call_receipts.note_terminal("s", f"c{i}", f"reply {i}")
+        spawn_call_receipts.take([_key(f"reply {i}", "s")])
+    with caplog.at_level("WARNING", logger="kiro_crew.spawn_call_receipts"):
+        assert spawn_call_receipts.take([_key("never noted", "s")]) == set()
+
+    assert caplog.records == []
+
+
 @pytest.mark.parametrize(
     ("session", "call"), [("", "c"), ("s" * 129, "c"), ("s", ""), ("s", "c" * 129)]
 )

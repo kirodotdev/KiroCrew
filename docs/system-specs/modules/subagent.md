@@ -5072,7 +5072,8 @@ when the parent's own call already returned every member it carries:
   (`rawOutput.items[].Json`, before redaction and the display cut). Any other
   ending reports nothing, and a second report of the same call (`toolCallId`)
   that differs voids it. Reports are process-wide, at most 1,024, the oldest
-  dropped first. The call is not matched by its ACP `toolCallId`: kiro-cli (3.8.1)
+  dropped first; each drop is counted, and the first release that then misses a
+  report logs the count once. The call is not matched by its ACP `toolCallId`: kiro-cli (3.8.1)
   sends the MCP request's `_meta.progressToken` as a request-scoped token
   unrelated to that id (`1` in the observed call).
   When the attempt ends, its release (`_settle_inline`) takes the report of each
