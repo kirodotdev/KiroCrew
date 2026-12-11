@@ -30,7 +30,7 @@
  * Registration is module-load, like every other frontend seam (see
  * `extensions.ts`); registering later is not reactive.
  */
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import { ExternalLink, MoreHorizontal } from 'lucide-react'
 import type { Artifact } from '../../types'
 import { reportSeamCollision } from '../../apps/seamCollision'
@@ -109,8 +109,8 @@ export function ArtifactActionDetails({ artifact, surface }: ArtifactActionProps
   return (
     <>
       {CONTRIBUTIONS.map((c) => c.detail && (
+        <DetailSlot key={c.id} surface={surface}>
         <ErrorBoundary
-          key={c.id}
           scope={`artifact-actions-detail:${c.id}`}
           fallback={surface === 'list'
             // The hand-off is on: a list entry holds no unsaved input.
@@ -121,9 +121,18 @@ export function ArtifactActionDetails({ artifact, surface }: ArtifactActionProps
         >
           <c.detail artifact={artifact} surface={surface} />
         </ErrorBoundary>
+        </DetailSlot>
       ))}
     </>
   )
+}
+
+/** A list entry is one stretched open button; `relative z-10` lifts a detail
+ *  line above it and the click stays here, so a link or button in the line
+ *  (or the fallback's hand-off) works instead of opening the entry. */
+function DetailSlot({ surface, children }: { surface: ArtifactActionSurface; children: ReactNode }) {
+  if (surface !== 'list') return <>{children}</>
+  return <span role="presentation" className="relative z-10 block" onClick={(e) => e.stopPropagation()}>{children}</span>
 }
 
 /**

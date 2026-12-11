@@ -95,7 +95,17 @@ describe('Artifact action seam', () => {
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const row = (await screen.findByText('Example detail: launch-notes on list', {}, LIBRARY_MS)).closest('li') as HTMLElement
     // The broken detail's notice hands off: a list entry holds no draft.
-    expect(within(row).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
+    const handoff = within(row).getByRole('button', { name: 'Ask the agent' })
+    // A detail line sits above the row's stretched open button and keeps its
+    // clicks, so its own controls work instead of opening the entry.
+    for (const el of [within(row).getByText('Example detail: launch-notes on list'), handoff]) {
+      expect(el.closest('.relative.z-10')).not.toBeNull()
+      const escaped = vi.fn()
+      document.addEventListener('click', escaped)
+      fireEvent.click(el.closest('[role="presentation"]') as HTMLElement)
+      document.removeEventListener('click', escaped)
+      expect(escaped).not.toHaveBeenCalled()
+    }
     await pickFromEntryMenu(row)
     await waitFor(() => expect(picked).toHaveBeenCalledWith('launch-notes', 'list'))
   })
