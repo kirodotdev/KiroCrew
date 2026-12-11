@@ -59,6 +59,9 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # and an unowned key would carry the stale "template" forward forever.
         "agent_kind",
         "crew_mode_agent",
+        # Slot-owned so a fixed setting's clear (``reply_language.turn_language``)
+        # reaches disk and a later Auto judges the chat again.
+        "reply_language",
         # The app-owned agent binding (see _ChatSlot.app_agent_owner). Slot-owned so a
         # session that carries none clears it instead of inheriting a stale one.
         "app_agent_owner",

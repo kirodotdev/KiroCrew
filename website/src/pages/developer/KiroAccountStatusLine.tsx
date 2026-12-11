@@ -9,7 +9,7 @@ import { SettingsLink } from '../../components/SettingsLink'
 import { i18nT } from '../../i18n/t'
 import { useSignedInAccount } from './kiroSignedInAccount'
 import { KIRO_SIGN_IN_TARGET } from './kiroSignInLink'
-import { ApiKeyIgnoredText, SignInStoreUnreadableErrors, sourcesNotice, useKiroSignInSources, useObservedEngineStatus } from './KiroSignInSources'
+import { ApiKeyIgnoredText, SignInStoreUnreadableErrors, useKiroSignInSources, useObservedEngineStatus } from './KiroSignInSources'
 import { signInLapsed } from './kiroSignInState'
 
 /**
@@ -25,7 +25,7 @@ export function KiroAccountStatusLine() {
   const { data: status } = useQuery({ queryKey: ['kas-login'], queryFn: api.kasLoginStatus })
   const account = useSignedInAccount()
   // KAS also runs on a kiro-cli login when Crew holds none: that is working,
-  // not "Not signed in" (the card's `using_kiro_cli` notice, same read).
+  // not "Not signed in" (same read as the card).
   // A sources read that failed, or a store it could not read, is said as the
   // card says it (ErrorNotice), never folded into "Not signed in".
   const { data: sources, error: sourcesError } = useKiroSignInSources()
@@ -33,13 +33,12 @@ export function KiroAccountStatusLine() {
   const engine = useObservedEngineStatus()
   let text: string | null = null
   if (status && !status.authenticated) {
-    const notice = sourcesNotice(sources)
     // On the Kiro CLI harness this row is still Kiro Agent's, so it reads only the
-    // relay fact. The card's notice there describes the Kiro CLI login, which can
-    // read unknown (a moved data home) while the relay still runs on it.
+    // relay fact. `active` there describes the Kiro CLI login, which can read
+    // unknown (a moved data home) while the relay still runs on it.
     const kasOnKiroCli = sources?.kiro_cli_harness
       ? sources.relay_runs_on_kiro_cli === true
-      : notice === 'using_kiro_cli'
+      : sources?.active === 'kiro_cli'
     if (kasOnKiroCli) text = i18nT('pages.developer.kiroSignInCard.using_kiro_cli_title')
     // The built-in engine signs in with the host's key: working, as above.
     else if (engine?.api_key_in_use === true) text = i18nT('pages.developer.kiroSignInCard.api_key_in_use_title')

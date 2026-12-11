@@ -3,9 +3,11 @@ import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import type { GraphNodeRow } from '../../../api/client/memory'
 import { byCluster, lightEnd, spread, RISE_MS, FADE_MS, type Light } from './graphActivity'
 import type { LitMatch } from './graphLight'
+import { PHI } from './graphView'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS, SEARCH_PULSE_MS, SEARCH_RISE_MS, SEARCH_SPREAD_MS, dimAt, packSearch, planSearch, sameMatches, type SearchPlan } from './graphSearchLight'
 export const LIT_GROWTH = 0.12
-export const LINK_BOW = 0.15
+/** How far a link bows, as a share of its length (cosmos.gl `curvedLinkControlPointDistance`): PHI to the minus fourth, 0.146. */
+export const LINK_BOW = PHI ** -4
 export const MEMORY_ACTIVITY_EVENT = 'mc:memory-activity'
 /** Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs);
  *  `ink` is the dots' opacity for the zoom, which the tab sets with the camera. */
@@ -63,7 +65,7 @@ export class ActivityRunner {
     this.queue.clear(); this.clearLights()
     // Without motion a lit search shows its end state; one already leaving ends.
     if (this.search) { if (this.searchExit !== null) this.endSearch(); else this.settleSearch() }
-    const g = this.deps.graph(); if (g) draw(g)
+    const g = this.deps.graph(); if (g) queueDraw(g)
   }
   /**
    * Light a search's matches (null clears it). The light spreads by rank while
@@ -210,14 +212,14 @@ export class ActivityRunner {
     const searchMoving = !!this.search && (now < this.searchEnd || this.lastDraw < this.searchEnd)
     const active = lit || now < this.end || searchMoving, g = this.deps.graph()
     // Lit marks change every frame: cosmos.gl draws them, unless the camera already does.
-    if (g && (active || this.lights.size) && now - this.deps.movedAt() >= 150) { this.lastDraw = now; draw(g) }
+    if (g && (active || this.lights.size) && now - this.deps.movedAt() >= 150) { this.lastDraw = now; queueDraw(g) }
     if (!active) this.lights.clear()
     // Once the last light and the search's last pulse are done and nothing is queued, no frame is asked for.
     if (active || this.queue.size) this.schedule()
   }
 }
 /** Queue a draw without forcing cosmos.gl to collect GPU picking synchronously. */
-function draw(g: CosmosGraph) {
+export function queueDraw(g: CosmosGraph) {
   const own = (g as unknown as { requestRender?: () => void }).requestRender
   if (own) own.call(g); else g.renderOneFrame()
 }

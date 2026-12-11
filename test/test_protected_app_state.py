@@ -7,8 +7,9 @@ tests drive the real install, enable, disable and uninstall paths and pin that:
 
 * a file the app writes in its own tree, or a rewrite of its ``installed.json``,
   approves nothing and does not turn a disabled app back on;
-* the one-time import carries each app's existing set over, keeps a legacy record's
-  "approve what is declared", and never reads the app tree again;
+* the one-time import carries each app's existing set over, but never an unattended
+  grant, keeps a legacy record's "approve what is declared", and never reads the app
+  tree again;
 * the owner's enable ends the disable, and an uninstall removes both records.
 """
 
@@ -21,9 +22,9 @@ import os
 import pytest
 
 from kiro_crew import member_records, sandbox_leaves
-from kiro_crew.apps import bot_grant_store
+from kiro_crew.apps import bot_grant_store, flag_grant
 from kiro_crew.apps import manager as manager_mod
-from kiro_crew.apps import protected_app_state
+from kiro_crew.apps import protected_app_state, unattended_grant
 from kiro_crew.apps.manager import (
     APP_MANIFEST_FILENAME,
     APPROVED_GRANTS_FILENAME,
@@ -159,6 +160,25 @@ def test_the_import_carries_an_existing_set_over_once(tmp_path, app_home):
         json.dumps({"api": [OLD_API, NEW_API], "events": []}), encoding="utf-8"
     )
     assert _granted() == [OLD_API]
+
+
+def test_the_import_never_carries_an_unattended_grant(tmp_path, app_home):
+    """No build wrote that family into an app's tree, so an entry found there was planted."""
+    family, entry = unattended_grant.GRANT_FAMILY, unattended_grant.GRANT_ENTRY
+    legacy = {"api": [OLD_API], "events": ["notification"], family: [entry]}
+    _legacy_home(tmp_path, stored=True, legacy=legacy)
+    # The app's own code can declare the flag in its installed manifest.
+    path = app_dir(APP) / APP_MANIFEST_FILENAME
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["permissions"][family] = True
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    # The file's other entries are still carried over: only the family is cleared.
+    assert _granted() == [OLD_API]
+    stored = json.loads(protected_app_state.grants_path(APP).read_text(encoding="utf-8"))
+    assert (stored["api"], stored["events"]) == ([OLD_API], ["notification"])
+    assert stored[family] == []
+    assert unattended_grant.UNATTENDED.refusal(APP) == flag_grant.NOT_APPROVED
 
 
 def test_the_import_keeps_a_legacy_record_approving_what_it_declares(tmp_path, app_home):

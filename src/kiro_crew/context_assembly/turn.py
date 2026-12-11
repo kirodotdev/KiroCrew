@@ -110,6 +110,7 @@ def post_compaction_parts(
     query_text: str = "",
     steering_off: frozenset[str] = frozenset(),
     soul_voice: bool = False,
+    auto_language: str = "",
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -184,6 +185,7 @@ def post_compaction_parts(
         _sections._build_response_preferences_section(
             load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
             soul_voice=soul_voice,
+            auto_language=auto_language,
         )
         if _sections._response_preferences_apply(session_key or "", runtime_source)
         else ""

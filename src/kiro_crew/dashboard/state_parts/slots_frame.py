@@ -152,6 +152,62 @@ def _published_queued_by_slot(subs: "SubagentManager | None") -> dict[str, int]:
     return by_slot
 
 
+def _running_by_slot(subs: "SubagentManager | None") -> frozenset[str]:
+    """The slots whose ``subagents_running_routed`` a running child sets.
+
+    Routed as the Subagents panel's frames are: ``subagent_event_slot`` of the
+    child's ``root_session_key``, else its parent. So a cron tab whose stateless or
+    agent-sequence runs (``cron:<job>:<run>``) have children running reads as
+    running, and a nested child (parent ``subagent:<id>``) counts on the chat it
+    descends from. A manager that offers no list (a test double) reads as none;
+    each row still asks ``running_agents_for`` its own key.
+
+    Only what the row SHOWS reads this set. ``subagents_running`` stays the
+    exact-key probe, because the Resume all count and the server's gates
+    (``chat_resume_all.collect_interrupted_idle``, Continue's attached-sub-agents
+    refusal) ask that one, and the button's count must equal the press's total.
+    """
+    running = getattr(subs, "running", None) if subs else None
+    if not isinstance(running, list):
+        return frozenset()
+    # circular import: chat_utils imports this module at load time.
+    from kiro_crew.dashboard.chat_utils import subagent_event_slot
+
+    return frozenset(
+        subagent_event_slot(origin)
+        for agent in running
+        if isinstance(
+            origin := getattr(agent, "root_session_key", "")
+            or getattr(agent, "parent_session_key", ""),
+            str,
+        )
+        and origin
+    )
+
+
+def _subagent_row_fields(
+    s: "_ChatSlot",
+    subs: "SubagentManager | None",
+    running_by_slot: frozenset[str],
+    queued_by_slot: dict[str, int],
+    session_key: str,
+) -> dict[str, Any]:
+    """*s*'s sub-agent fields, the same in the full frame and the sub-agent patch.
+
+    ``subagents_running`` is the exact-key probe the server's gates ask;
+    ``subagents_running_routed`` adds the children :func:`_running_by_slot` routes
+    to the tab; ``subagents_queued`` is the published depth routed the same way.
+    *session_key* is ``effective_session_key(s)``; the caller imports that once per
+    pass, since an import here would cost facade reads on every row.
+    """
+    running = bool(subs and subs.running_agents_for(session_key))
+    return {
+        "subagents_running": running,
+        "subagents_running_routed": running or s.key in running_by_slot,
+        "subagents_queued": queued_by_slot.get(s.key, 0),
+    }
+
+
 def _published_queued_reason_by_slot(subs: "SubagentManager | None") -> dict[str, dict]:
     """Each slot's ``subagents_queued_reason``: the wait label of the newest
     labelled frame routed to it, so a client that missed that frame (a reload)
@@ -1044,8 +1100,8 @@ def serialize_slots(
 ) -> list:
     """Serialize slots, optionally including owner-only provider status.
 
-    ``subagents_running`` and ``subagents_queued`` remain available to every
-    authenticated caller.
+    ``subagents_running``, ``subagents_running_routed`` and ``subagents_queued``
+    remain available to every authenticated caller.
     Credential-backed ``ci`` and ``state`` fields are omitted unless an
     authenticated owner boundary explicitly opts in — EXCEPT a link whose
     repository is known public, which any authenticated dashboard user
@@ -1147,6 +1203,7 @@ def _build_rows(
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     queued_by_slot = _published_queued_by_slot(subs)
     queued_reason_by_slot = _published_queued_reason_by_slot(subs)
+    running_by_slot = _running_by_slot(subs)
     # ``slack.show_in_session_list`` off: Slack-born rows carry the list filter's stamp.
     stamp_slack = slack_row_stamper()
     # Per-slot row memos for this pass; their global key parts are read here,
@@ -1164,10 +1221,11 @@ def _build_rows(
                 include_check_status=include_check_status,
                 dashboard_user=dashboard_user,
             )
-            d["subagents_running"] = bool(
-                subs and subs.running_agents_for(effective_session_key(s))
+            d.update(
+                _subagent_row_fields(
+                    s, subs, running_by_slot, queued_by_slot, effective_session_key(s)
+                )
             )
-            d["subagents_queued"] = queued_by_slot.get(s.key, 0)
             if d["subagents_queued"] and s.key in queued_reason_by_slot:
                 d["subagents_queued_reason"] = queued_reason_by_slot[s.key]
             if stamp_slack is not None:

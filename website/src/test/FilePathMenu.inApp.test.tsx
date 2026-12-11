@@ -452,6 +452,21 @@ async function rightClickChip(container: HTMLElement, kind: 'file' | 'dir') {
   })
 }
 
+describe('path chip hint names the gateway platform', () => {
+  it('a file chip on a macOS gateway hints Shift+click reveals in Finder', async () => {
+    stubKind('file')
+    platformEnv.value = 'darwin'
+    brandingEnv.directLocal = true
+    const { container } = render(<MarkdownRenderer content={`\`${FILE}\``} onFileOpen={vi.fn()} />)
+    const chip = await waitFor(() => {
+      const c = container.querySelector('code[data-path-kind="file"]')
+      expect(c).not.toBeNull()
+      return c!
+    })
+    expect(chip.getAttribute('title')).toContain(i18nT('components.markdownRenderer.click_to_open_shift_click_to_reveal_in_finder'))
+  })
+})
+
 describe('path chip menu threads the renderer handlers', () => {
   it('a remote file chip opens itself in the side panel, keeping its cited line', async () => {
     stubKind('file')

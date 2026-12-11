@@ -362,6 +362,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.read", UNSTABLE),
     # Machine owner only; writes the owner's yolo_ack.json record.
     ("PUT", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.set", UNSTABLE),
+    # The owner or a Shared Crew teammate (dashboard/handlers/yolo_off.py); an app token
+    # and every internal-auth caller get 403. Ends YOLO for every session.
+    ("POST", "/api/chat/yolo-off"): RouteAccess("chat.yolo.turn_off", UNSTABLE),
     # Owner dashboard only (dashboard/handlers/title_prompt.py); built-in prompt text,
     # reads no conversation and writes nothing.
     ("GET", "/api/chat/title-prompt"): RouteAccess("chat.title_prompt.read", UNSTABLE),

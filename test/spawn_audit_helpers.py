@@ -1106,6 +1106,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "frontend.py::_npm_build_and_stage_locked",
         "frontend.py::build_frontend_async",
         "frontend.py::build_frontend_sync",
+        # The gateway's opt-2 bytecode fill for the ``-OO`` chat servers: the
+        # install's own interpreter (its console script's shebang) running a fixed
+        # ``-c`` compileall program over the interpreter's stdlib/site-packages and
+        # the installed package directory. No argv, path or env value is agent input.
+        "opt2_pycache.py::_fill",
         # _write_build_source_fingerprint stamps the built bundle's source
         # identity beside static/dist, with two read-only spawns:
         # `<git> -C <root> status --porcelain -- website` and

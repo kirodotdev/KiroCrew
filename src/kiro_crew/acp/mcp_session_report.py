@@ -125,7 +125,8 @@ NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 #: projection (``kas_agents_mcp_servers._project_mcp_servers`` and the worker stub
 #: withdrawal, ``harness.kas_spec_projection.withdrawn_worker_stubs``) and of the
 #: session array an array harness is handed (``session_mcp.session_mcp_servers``
-#: *withheld_out*, and the codex mirror's per-tool withhold).
+#: *withheld_out*, the codex mirror's per-tool withhold, and the claude mirror's
+#: whole-array withhold).
 WITHHELD_REGISTRY = "registry"
 WITHHELD_SWITCHED_OFF = "switched_off"
 WITHHELD_FEATURE_OFF = "feature_off"
@@ -136,6 +137,9 @@ WITHHELD_NO_TRANSPORT = "no_transport"
 #: A tool of the server is switched off, and this harness has no way to refuse one
 #: tool, so the whole server is withheld.
 WITHHELD_TOOL_LIMIT = "tool_limit"
+#: Kiro Crew does not govern the session's ``.claude/settings.local.json``, so the
+#: claude mirror withholds the whole array.
+WITHHELD_SETTINGS_UNGOVERNED = "settings_ungoverned"
 WITHHELD_REASONS = frozenset(
     {
         WITHHELD_REGISTRY,
@@ -145,6 +149,7 @@ WITHHELD_REASONS = frozenset(
         WITHHELD_STUB_WITHDRAWN,
         WITHHELD_NO_TRANSPORT,
         WITHHELD_TOOL_LIMIT,
+        WITHHELD_SETTINGS_UNGOVERNED,
     }
 )
 

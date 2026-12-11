@@ -331,7 +331,7 @@ test('a standing rebuild reports vectors, open invalidation and deferred stores 
   // UI language joins a list (`Intl.ListFormat`, en: "A, B, and C" / "A and B").
   const clauses = [vectors ? vectorClause : '', invalidation ? invalidationClause : '', deferred ? deferredClause : ''].filter(Boolean)
   const expected = new Intl.ListFormat('en', { type: 'conjunction', style: 'long' }).format(clauses)
-  await expect(line).toHaveText(`The rebuild after the model change is still in progress across all memory stores: ${expected}.`)
+  await expect(line).toHaveText(`The memory vector rebuild is still in progress across all memory stores: ${expected}.`)
   if (!invalidation) await expect(line).not.toContainText('open store')
   await expect(line).not.toContainText(/\b0 /)
   await expect(line).toHaveAttribute('role', 'status')

@@ -407,7 +407,20 @@ def relaunch_first(running: str) -> str:
         return ""
     if not _wheel_installs():
         return ""
-    return version if wheel_apply.relaunch_before_apply() else ""
+    if not wheel_apply.relaunch_before_apply():
+        return ""
+    # The scheduler leaves a build that would detach the sandbox's userns
+    # AppArmor profile to the operator (``update_apply``); the night must not
+    # arm it either, or the boot apply would promote it unattended.
+    from kiro_crew.platform.wheel_engine import WheelUpdateError
+
+    try:
+        if wheel_apply.userns_reattach_needed(version):
+            return ""
+    except WheelUpdateError:
+        # A version no tree can be named for: nothing to arm.
+        return ""
+    return version
 
 
 def _wheel_installs() -> bool:

@@ -580,6 +580,8 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     yoloAck: () => fetch('/api/chat/yolo-ack').then(j) as Promise<{ acknowledged: boolean }>,
     /** Record (or, with `false`, clear) the owner's YOLO confirmation acknowledgement; a browser's own `mc-yolo-ack` is untouched. */
     setYoloAck: (acknowledged: boolean) => put('/api/chat/yolo-ack', { acknowledged }).then(j) as Promise<{ acknowledged: boolean }>,
+    /** End YOLO for every session; each chat keeps its own Normal, Reads or Trust. */
+    chatYoloOff: () => post('/api/chat/yolo-off').then(j) as Promise<{ ok: boolean }>,
     /** Owner only. */
     titlePrompt: () => fetch('/api/chat/title-prompt').then(j) as Promise<TitlePrompt>,
     generateTitle: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/generate-title').then(j),

@@ -7,7 +7,8 @@ the turn time limit are clamped to their ranges, the dismissed source links are
 re-validated and capped, a retired mode comes back as plain chat, the model and
 effort are canonicalised and re-validated, a fork child's parent key and fork
 point are bounded, the app-agent binding is held to its ``<app>/<agent>`` shape, and
-a remote-executor marker is kept even beside a broken binding (fail closed).
+a remote-executor marker is kept even beside a broken binding (fail closed), and
+a persisted link naming another transcript is refused and audited.
 ``metadata_codec``'s field table calls these from its readers;
 ``channel_slots`` and the History resume reach the model restore through it too.
 """
@@ -413,6 +414,29 @@ def first_row_time(log: Any, key: str, meta: Mapping[str, Any]) -> str:
         return "" if bucket else datetime.fromtimestamp(seconds, timezone.utc).isoformat()
     except (OSError, TypeError, ValueError, OverflowError, RecursionError):
         return ""
+
+
+def _refuse_foreign_link(history_key: str, link: str) -> None:
+    logger.warning(
+        "Leaving %s unbound: its persisted linked_session_key %r names another transcript",
+        history_key,
+        link,
+    )
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    try:
+        cp.sel().log_governance_decision(
+            session_key=history_key,
+            tool_name="chat:adopt_persisted_binding",
+            scope="chat.linked_session_key",
+            item=link,
+            outcome="denied",
+            rule="own_linked_session_key",
+            layer="hydration",
+            reason="the persisted binding names another transcript",
+        )
+    except Exception:
+        logger.debug("persisted-binding refusal audit failed", exc_info=True)
 
 
 def _restore_app_agent_owner(slot: _ChatSlot, meta: Mapping[str, Any]) -> None:

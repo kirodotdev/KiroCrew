@@ -67,6 +67,7 @@ from kiro_crew.dashboard import (  # noqa: F401
     slot_retention,
     tailnet,
     tailnet_serve,
+    watchdog_reasons,
 )
 from kiro_crew.dashboard.agent_ipc import (  # noqa: F401
     AGENT_SOCKET_HOLDER_KEY,
@@ -280,6 +281,7 @@ from kiro_crew.dashboard.server_runtime.heartbeat import (  # noqa: F401
     _open_loop_watchdog,
     _register_watchdog_shutdown,
     _report_prior_crash_dump,
+    _spawn_watchdog_reasons,
     _start_loop_heartbeat,
 )
 from kiro_crew.dashboard.server_runtime.inherited_trust import (  # noqa: F401
@@ -496,6 +498,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # n
 from kiro_crew.security.argv_floor import warm_own_host_names  # noqa: F401
 from kiro_crew.sel import sel, sel_is_warm, warm_sel_singleton  # noqa: F401
 from kiro_crew.sel_request_provenance import bind_request_forwarded  # noqa: F401
+from kiro_crew.session_memory_guard_hold import TreeHold  # noqa: F401
 from kiro_crew.skill_usage import register_skill_read_observer
 from kiro_crew.skills import (  # noqa: F401
     SkillsLoader,
@@ -1761,6 +1764,9 @@ async def start_dashboard(
         state.memory_startup_task = schedule_memory_preparation(state)
 
     await _restore_dashboard_sessions(state, cfg)
+    # Tell, once, why the loop watchdog held or ended the previous gateway: after the
+    # restore, so the chats the records name have their slots again.
+    _spawn_watchdog_reasons(state)
 
     # Crew Mode's start pass (learn closed roots, move roots onto a conductor an
     # update changed) and its retry of busy roots, now that the restore has rebuilt

@@ -203,6 +203,15 @@ def build_bundle(
             f"the staging path {staging} was claimed by another build in progress. "
             f"One build owns a given --out at a time; re-run once the other finishes."
         )
+    except OSError as exc:
+        # Any other failure of the create (a parent this user cannot write to, a read-only
+        # mount, a full disk) leaves no staging tree either: the staging path was never made.
+        raise ExportRefused(
+            f"cannot create the staging path {staging} ({exc.strerror or exc}). It is derived "
+            f"from --out by appending '.staging', so the directory holding --out must accept "
+            f"a new entry. No staging tree was created. Make that directory writable, or "
+            f"point --out elsewhere."
+        ) from exc
     # Retain a no-follow descriptor on the staging tree THIS build just created. Every write
     # into staging below resolves its leaf relative to this descriptor rather than by
     # re-walking ``staging`` from its path string, so a swap of ``staging`` for another

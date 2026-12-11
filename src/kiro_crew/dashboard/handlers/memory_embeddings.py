@@ -16,6 +16,7 @@ import asyncio
 import importlib
 import logging
 import os
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -653,8 +654,53 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "size_bytes": size_bytes, "status": "applying"})
 
 
+def _unopened_store_rebuilt(name: str, generation: str, cfg: object) -> bool:
+    """True when *name*'s own file shows it rebuilt for *generation*.
+
+    The file is read only, never opened as a store or created. It must record
+    this request and the active vector space and hold no live row without a
+    vector; anything else, or any error, leaves the store deferred.
+    """
+    from kiro_crew._sqlite_compat import sqlite3
+    from kiro_crew.embeddings import default_embedding_space_signature
+    from kiro_crew.memory_startup import require_memory_ready
+    from kiro_crew.memory_stores import owned_store_path, require_memory_store
+    from kiro_crew.sqlite_uri import read_only_uri
+    from kiro_crew.vector_memory_runtime.embedding_repair import _EMBED_SIG_KEY
+
+    try:
+        require_memory_ready(name)
+        require_memory_store(name, config=cfg)
+        path = owned_store_path(name)
+        if path is None or not path.is_file():
+            return False
+        with closing(sqlite3.connect(read_only_uri(path), uri=True)) as db:
+            meta = dict(
+                db.execute(
+                    "SELECT key, value FROM memory_meta WHERE key IN (?, ?)",
+                    ("embedding_rebuild_generation", _EMBED_SIG_KEY),
+                ).fetchall()
+            )
+            space = meta.get(_EMBED_SIG_KEY) or default_embedding_space_signature()
+            if (
+                meta.get("embedding_rebuild_generation") != generation
+                or space != active_embedding_space_signature()
+            ):
+                return False
+            row = db.execute(
+                "SELECT EXISTS (SELECT 1 FROM semantic_memory"
+                " WHERE is_deleted = 0 AND embedding IS NULL)"
+                " OR EXISTS (SELECT 1 FROM episodic_memories"
+                " WHERE is_deleted = 0 AND embedding IS NULL)"
+            ).fetchone()
+    except Exception:
+        logger.debug("memory store %r: rebuild state unreadable; deferred", name, exc_info=True)
+        return False
+    return not row[0]
+
+
 def _embedding_repair_status(state: object, generation: str) -> dict[str, object]:
-    """Inspect open handles only; closed or unreadable stores remain deferred."""
+    """Inspect open handles; an unopened store counts only from its own file."""
     from kiro_crew.context import cached_vector_store_entries
     from kiro_crew.memory_stores import active_store_names, require_memory_store
 
@@ -683,7 +729,7 @@ def _embedding_repair_status(state: object, generation: str) -> dict[str, object
         for name in names:
             store = handles.get(name)
             if store is None:
-                deferred += 1
+                deferred += int(not _unopened_store_rebuilt(name, generation, cfg))
                 continue
             try:
                 require_memory_store(name, config=cfg)

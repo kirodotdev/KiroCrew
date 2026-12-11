@@ -3321,6 +3321,17 @@ about the code. Each is a hermeticity gap, and each has one fix:
   spawns and waits for overrides `server_bind` to call `socketserver.TCPServer.server_bind`
   and set `server_name` from the address it already has, as the stand-in in
   `test_decisions_local_runtime_real_spawn.py` and `plumb_cpu.py` do.
+- **Whether a reset is acted on is the receiving host's call.** macOS acts on a TCP
+  reset only when it owes the sender no acknowledgement. For bytes the receiving
+  application has not read yet, it holds the acknowledgement back for about 100 ms,
+  and a reset that arrives in that time is dropped: the receiving side stays
+  connected, with no error and nothing to read, until it next sends something.
+  `test_git_going_away_while_waiting_for_credit_sends_cancel` reset its client the
+  moment it had the proxy's frames, while the uploader could still be reading the last
+  chunk, and on a macOS runner the `cancel` it waits for never came. A test that resets
+  a connection to play a peer that went away first waits on a signal that the reader
+  has read everything that peer sent (there, the uploader parked on credit): reading
+  the bytes is what sends the acknowledgement.
 - **The board scrubber asks DNS for this machine's names.** It takes them out of every
   code-channel and Conductor-thread board row. `board.model._host_names` reads them once
   per process, and its `socket.getfqdn` is a reverse DNS lookup, so unpinned, the first
@@ -5469,6 +5480,37 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   ([PR #37965](https://github.com/kirodotdev/KiroCrew/pull/37965)). Widening
   `PX_TOLERANCE`, the quiet window or a timeout would have shipped both. Measured with 6
   of 8 cores busy: 10 of 30 red after the first fix, 30 of 30 green after the second.
+
+- **Received is nothing yet: the route is still loading.** `member-memory.spec.ts` went to
+  `/settings/memory` and found no `Memory for Global memory` tab list within 5 s. The
+  failure video shows the app frame with an empty pane, and the page wrote no wrong value.
+  A fresh browser context loads that route only after `load`, through two lazy chunks
+  (`SettingsPage`, then `MemoryTab`), about 140 requests in all. That took about 1 s on an
+  idle host and passed 5 s with every core busy. The first assertion after `goto` was
+  timing the whole cold load against the default 5 s. Wait for the first request that
+  only the loaded route sends, armed before `goto`, with a bound sized for a cold load:
+
+  ```ts
+  // WRONG: the default 5 s covers `load`, two lazy chunks and the first data read
+  await page.goto('/settings/memory')
+  await expect(page.getByRole('tablist', { name: 'Memory for Global memory' })).toBeVisible()
+
+  // RIGHT: on this route only MemoryTab's cards read the store list, so its answer
+  // means both chunks mounted and the picker has its data. Arm it right before a
+  // full `goto`: the bot editor reads the same list, and a wait armed earlier
+  // could take that page's answer instead
+  const storeListRead = page.waitForResponse(r =>
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/memory/stores',
+  { timeout: 20000 })
+  await page.goto('/settings/memory')
+  await (await storeListRead).finished()
+  await expect(page.getByRole('tablist', { name: 'Memory for Global memory' })).toBeVisible()
+  ```
+
+  Before you take this shape, prove it: log the page's requests and the time the element
+  appears. Here the tab list appeared 150 ms after the 5 s deadline, with no error and no
+  request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
+  `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
 
 To check a fix, run the spec through the harness gateway (`test/test_playwright_e2e.py`) with
 `--repeat-each=30 --retries=0` and expect 30 of 30. A spec that stays green idle can still

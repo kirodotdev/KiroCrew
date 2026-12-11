@@ -713,6 +713,39 @@ def _expand_dollar_skills(
     return expanded, len(names)
 
 
+async def _turn_reply_language(turn: _ChatTurn, is_synthetic: bool) -> str:
+    """The stored reply language this turn names under Auto, or ``""``.
+
+    Only a request the chat's own person typed is judged (not a wake, a worker
+    report, a nudge, a recovery or another producer's turn), and only while the
+    slot holds no value. The result is kept on the slot, which is saved with it.
+    """
+    from kiro_crew import reply_language
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    slot = turn.slot
+    stored = getattr(slot, "reply_language", "")
+    real_request = bool(turn._directive_user_origin and not is_synthetic and not turn._turn_actor)
+    sample = (
+        "".join(
+            text for source, text in segments_of(turn.user_typed_message) if source == SOURCE_USER
+        )
+        if real_request and not turn._text_injected and not stored
+        else None
+    )
+    try:
+        cfg = await asyncio.to_thread(
+            load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
+        )
+    except Exception:
+        logger.debug("config unreadable for the reply language", exc_info=True)
+        return ""
+    stored, injected = await asyncio.to_thread(reply_language.turn_language, stored, sample, cfg)
+    slot.reply_language = stored
+    return injected
+
+
 async def _turn_build_prompt(turn: _ChatTurn) -> None:
     """Build the prompt the turn sends: a slash command's, the context builder's or the bare message."""
     _trusted_prompt_tail: str | None
@@ -1286,6 +1319,13 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             and not turn._directive_channel_origin
             and _session_auto_approves(state, slot)
         )
+        # Under Auto, the chat's reply language is judged once, from the first
+        # request the person typed that has enough words, and named every turn
+        # after, wakes and worker reports included (kiro_crew.reply_language).
+        _auto_reply_language = await _turn_reply_language(turn, _is_synthetic)
+        _reply_language_kwargs: dict[str, Any] = (
+            {"auto_reply_language": _auto_reply_language} if _auto_reply_language else {}
+        )
         # A Slack message the linked-thread route handed over names its sender on
         # its row: the turn carries the ``[CURRENT USER]`` line a Slack turn carries.
         from kiro_crew.slack.sender_label import label_of
@@ -1359,6 +1399,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
                 **({"auto_approves": True} if _auto_approves else {}),
+                **_reply_language_kwargs,
                 **_slack_user_kwargs,
             )
             turn.full_message = full_message

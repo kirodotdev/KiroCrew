@@ -1477,6 +1477,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _pem_open_label,
         _pem_state_before,
     )
+    from kiro_crew.cron_session_rows import muted_apps_from_config, session_state_rows  # noqa: F401
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401

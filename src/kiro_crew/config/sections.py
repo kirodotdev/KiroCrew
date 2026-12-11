@@ -552,6 +552,7 @@ from kiro_crew.config.service_sections import (  # noqa: F401
     DEFAULT_MAX_PARALLEL_STEPS,
     DEFAULT_RUNTIME_CEILING_SECS,
     MAX_RUNTIME_CEILING_SECS,
+    CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
     MessagingConfig,

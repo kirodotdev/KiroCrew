@@ -264,10 +264,9 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
     tag has no row -- a store condition, not a human's reservation) and
     ``unknown_tag:<id>``. A no-op
     (the session already carries exactly the requested state/labels) is audited
-    as ``no_op`` but answers with the current tag list ("No change. ...") — the
-    documented READ path.
-    On success the result includes the session's RESULTING tag names — this is
-    also the agent's tag READ path.
+    as ``no_op`` but answers with the current tag list ("No change. ...").
+    On success the result includes the session's RESULTING tag names. Both land
+    on the dashboard's tool row only; the model reads its tags from [BOARD].
     """
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
     from kiro_crew.dashboard.chat_tag_grants import has_grant_row, refresh_cache, store_degraded
@@ -483,8 +482,8 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
             _remove(_resolve(requested)["id"])  # type: ignore[index]
 
         if new_tags == current:
-            # The documented READ path: a no-op change is how a caller asks
-            # for its current tags, so answer with them instead of a bare
+            # A no-op change answers with the current tags (shown on the
+            # dashboard's tool row) instead of a bare
             # error (the doc promises this and the code once
             # returned "Error: no_op" without the list). Still audited as
             # no mutation.
@@ -576,7 +575,7 @@ async def _apply_chat_tag(state: Any, slot: Any, session_key: str, args: dict[st
     _push(state)
     _sel_self_tag("allowed", ",".join(slot.tags))
 
-    # Resulting tag NAMES for the model (the READ path). Fall back to ids for
+    # Resulting tag NAMES for the dashboard's tool row. Fall back to ids for
     # any tag whose vocabulary entry lacks a name. String ids only: a
     # malformed (e.g. list-valued) ``id`` loaded from tags.json is unhashable
     # and would raise here AFTER the mutation committed, reporting failure on
@@ -809,8 +808,8 @@ async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
     if not project:
         # With no project directory the card has no repository to branch, so
         # its first button is "Start in new chat" (FollowUpCard.tsx gates on
-        # projectDir): a plain new chat with no worktree. This confirmation is
-        # the model's only window into that, so it can describe the card the
+        # projectDir): a plain new chat with no worktree. This text lands on
+        # the dashboard's tool row only, so it names the card the
         # user actually sees — an app's worker slots, for one, may be created
         # unscoped.
         return (

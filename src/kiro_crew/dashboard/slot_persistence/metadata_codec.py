@@ -549,6 +549,14 @@ def _read_crew_mode_agent(r: _Read) -> None:
         r.slot.crew_mode_agent = value
 
 
+def _read_reply_language(r: _Read) -> None:
+    # The language the chat judged under Auto. Only a value the detector stores is
+    # taken: the line is agent-writable, and this value names the reply language.
+    from kiro_crew.reply_language import stored_code
+
+    r.slot.reply_language = stored_code(r.meta.get("reply_language"))
+
+
 def _read_app_agent_owner(r: _Read) -> None:
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
@@ -886,29 +894,6 @@ def _read_forked_from(r: _Read) -> None:
     cp._restore_fork_lineage(r.slot, r.meta)
 
 
-def _refuse_foreign_link(history_key: str, link: str) -> None:
-    logger.warning(
-        "Leaving %s unbound: its persisted linked_session_key %r names another transcript",
-        history_key,
-        link,
-    )
-    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
-
-    try:
-        cp.sel().log_governance_decision(
-            session_key=history_key,
-            tool_name="chat:adopt_persisted_binding",
-            scope="chat.linked_session_key",
-            item=link,
-            outcome="denied",
-            rule="own_linked_session_key",
-            layer="hydration",
-            reason="the persisted binding names another transcript",
-        )
-    except Exception:
-        logger.debug("persisted-binding refusal audit failed", exc_info=True)
-
-
 # The line is agent-writable and the client draws a marker from these values, so a
 # value outside the bound reads back as none.
 def _read_fork_point(r: _Read) -> None:
@@ -923,13 +908,15 @@ def _read_linked_session_key(r: _Read) -> None:
     # Rebinds the slot to the session its conversation runs on; skipped, the
     # slot would answer from a dashboard-only session and the channel thread
     # would stop seeing its replies.
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
     slot, meta, purpose = r.slot, r.meta, r.purpose
     history_key = (
         purpose.history_key if isinstance(purpose, Recent) else slot_transcript_key(purpose.name)
     )
     link = own_linked_session_key(meta, history_key)
     if meta.get("linked_session_key") and not link:
-        _refuse_foreign_link(history_key, str(meta["linked_session_key"]))
+        cp._refuse_foreign_link(history_key, str(meta["linked_session_key"]))
     if link:
         slot.linked_session_key = link
     elif isinstance(purpose, Recent):
@@ -1159,6 +1146,14 @@ FIELDS: tuple[Field, ...] = (
         line=_truthy(lambda s: s.app_agent_owner),
         merge=_always(lambda s: s.app_agent_owner),
         read=_read_app_agent_owner,
+    ),
+    Field(
+        "reply_language",
+        _ALL,
+        attr="reply_language",
+        line=_truthy(lambda s: s.reply_language),
+        merge=_always(lambda s: s.reply_language),
+        read=_read_reply_language,
     ),
     Field(
         "project",
@@ -1678,6 +1673,7 @@ LINE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "reply_language",
     "session_title_notice",
     "project",
     "project_picked",
@@ -1755,6 +1751,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "reply_language",
     "session_title_notice",
     "project",
     "project_picked",

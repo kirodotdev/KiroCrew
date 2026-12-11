@@ -29,6 +29,7 @@ import { closeActivityPanel, pendingQuestionFor } from '../../../store/chatSlice
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { i18nT } from '../../../i18n/t'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import { CrewStatusDot } from '../../../components/crew/CrewModeMarks'
 import CrewApprovalCards, { crewApprovalRequests } from '../../../components/crew/CrewApprovalCards'
 import { crewRouteNotServed, crewSubDispatcher, crewWorkerGroup, mergeCrewWorkers, searchCrewWorkers } from '../../../lib/crewWorkers'
@@ -233,12 +234,23 @@ export function crewRowOpen(choices: Readonly<Record<string, boolean>>, n: CrewT
   return choices[n.w.key] ?? (n.depth === 0 || onPath)
 }
 
-/** First sentence of a long text, for one-line headers. */
+/** First sentence of a long text, for one-line headers. Remembered per text:
+ *  the panel asks again for every board item on every live update, and a
+ *  summary rarely changes. Dropped whole past `FIRST_SENTENCE_CACHE_MAX`. */
 export function firstSentence(text: string): string {
-  const t = (text || '').replace(/\s+/g, ' ').trim()
+  const key = text || ''
+  const cached = firstSentenceCache.get(key)
+  if (cached !== undefined) return cached
+  const t = key.replace(/\s+/g, ' ').trim()
   const m = t.match(/^(.+?[.!?。！？])(\s|$)/)
-  return (m ? m[1] : t)
+  const sentence = m ? m[1] : t
+  if (firstSentenceCache.size >= FIRST_SENTENCE_CACHE_MAX) firstSentenceCache.clear()
+  firstSentenceCache.set(key, sentence)
+  return sentence
 }
+const FIRST_SENTENCE_CACHE_MAX = 2000
+const firstSentenceCache = new Map<string, string>()
+registerModuleStateReset(() => firstSentenceCache.clear())
 
 /** "Done when": ONE checkable sentence from the items' acceptance. A single
  *  machine-checkable kind (PRs merged, PR checks, files) names it, with the

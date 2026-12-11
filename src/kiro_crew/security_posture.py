@@ -403,6 +403,12 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # may commit beside their evals. No transport and no audience: the file is
         # on the operator's own disk and the command prints only counts and the path.
         "eval/capture.py",
+        # Capture-side the same way: `kirocrew eval run --keep-run-logs` scrubs each
+        # kiro-cli log and session file, usage row and gateway log of a run as it
+        # WRITES the owner-only copy under the operator's own --out. No transport
+        # and no audience: the files stay on the operator's disk, and the flag is off
+        # unless they pass it.
+        "eval/tasks.py",
         # Internal coordinator partitions behind the single registered subagent
         # output boundary, ``subagent_parts/run_output.py``.  They redact lifecycle
         # payloads before handing them to facade-owned event/completion callbacks,

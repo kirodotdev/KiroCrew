@@ -136,6 +136,7 @@
             "read_epoch": null,
             "links": [],
             "subagents_running": false,
+            "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
             "crew_mode_root": false
@@ -410,6 +411,7 @@
             "read_epoch": null,
             "links": [],
             "subagents_running": false,
+            "subagents_running_routed": false,
             "subagents_queued": 0,
             "parent": null,
             "crew_mode_root": false

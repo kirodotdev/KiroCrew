@@ -2,7 +2,8 @@
 provenance, consume veto, allowances and clocks), the Stop signal it reads live, the session's
 Stop count, the directive provenance a channel steer can narrow and the start priority of its
 cold start (``_turn_start_priority``); and the hand-back of what the turn held on its slot
-when it ends (``_turn_release_handles``: the live handles and the batch latch;
+when it ends (``_turn_release_handles``: the live handles, the batch latch and the state
+of a retry cycle that ends with the turn;
 ``_turn_flush_file_changes``: the file changes)."""
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
         _retain_terminal_native,
     )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
+    from kiro_crew.dashboard.chat_turn.queue_drain import _RECOVERY_TURN_META_KEY
     from kiro_crew.dashboard.chat_turn.recovery import (
         _rearm_turn_episode,
         _refresh_genuine_turn_allowances,
@@ -1103,7 +1105,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
 
 
 async def _turn_release_handles(turn: _ChatTurn) -> None:
-    """Hand back the turn's hold on its slot: the live handles and the batch latch."""
+    """Hand back the turn's hold on its slot: the live handles, the batch latch and
+    the state of a retry cycle that ends with the turn."""
     _native_card_output = turn._native_card_output
     _native_tracker = turn._native_tracker
     slot = turn.slot
@@ -1146,6 +1149,27 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         slot._native_subagent_output = {}
     slot._batch_rejected = False
     slot._batch_rejected_cause = ""
+    # A top-level turn ends its retry cycle unless a retry still waits to continue it
+    # (an entry ``_queue_recovery`` queued with a kind, on the queue or among the
+    # reports a Stop holds; a kindless one is a person's message put back), or it is a
+    # turn that did not land and queued nothing (a tool call written as text, a
+    # promise-only notice), whose counters the landed reset keeps too. A cancel reaches
+    # none of the exits that reset the cycle's state, so it is reset here.
+    if (
+        turn._prompt_depth == 0
+        and not (turn._noticed_leak or turn._recovering_promise)
+        and not any(
+            item.get("kind")
+            and isinstance(item.get("meta"), dict)
+            and _RECOVERY_TURN_META_KEY in item["meta"]
+            for item in (*slot._queue, *slot._held_reports)
+        )
+    ):
+        slot._transient_5xx_retries = 0
+        slot._infra_retries = 0
+        slot._turn_retries = {}
+        slot._fallback_candidate_idx = 0
+        slot._fallback_walked = []
     # Stash the hang-attribution snapshot BEFORE dropping the client ref:
     # if this turn was cut by the dashboard ceiling (_bounded_turn), the
     # done-callback (finish_turn_task) runs AFTER _run_chat's finally, when

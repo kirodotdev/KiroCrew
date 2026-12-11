@@ -19,12 +19,20 @@ Each assertion fails on main, where the classification module does not exist.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from kiro_crew.dashboard.instance_pane_route_class import _ALLOW, _DENY_CREDENTIAL
+from kiro_crew.dashboard.instance_pane_route_class import (
+    _ALLOW,
+    _DENY_CREDENTIAL,
+    _DENY_LISTED,
+    OWNER_ONLY_READS,
+    is_credential_route,
+    is_owner_only_read,
+)
 
 Route = tuple[str, str]
 
@@ -457,8 +465,6 @@ def test_no_route_the_kiro_relay_holds_local_is_relayable() -> None:
     """The Kiro relay refuses every remote caller the routes that mint, return or
     store a credential outliving the session (``is_local_credential_path``). A pane
     capability is a shorter-lived bearer still, so none of those may be ALLOW."""
-    import re
-
     from kiro_crew.dashboard.kiro_relay.limits import is_local_credential_path
 
     def concrete(path: str) -> str:
@@ -531,3 +537,84 @@ def test_a_relayed_pane_keeps_only_chat_writes() -> None:
     ):
         assert bot_admin in _DENY_CREDENTIAL, bot_admin
         assert bot_admin not in _ALLOW, bot_admin
+
+
+# ── the listed set without a router (``ctx.pods.api``) ──
+
+
+def _instantiated(canonical: str) -> str:
+    return re.sub(r"\{[^{}]*\}", "x", canonical)
+
+
+def test_the_router_free_match_names_every_listed_route_and_no_allowed_one() -> None:
+    """Every listed credential route is matched, and no route of the pane surface is."""
+    for method, canonical in _DENY_LISTED:
+        assert is_credential_route(method, _instantiated(canonical)), (method, canonical)
+    for method, canonical in _ALLOW - {r for r in _ALLOW if r[0] == "*"}:
+        assert not is_credential_route(method, _instantiated(canonical)), (method, canonical)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/auth/mobile-link"),
+        ("POST", "/api/auth/mobile%2Dlink"),
+        ("POST", "/api/auth/mobile%252Dlink"),
+        ("POST", "/api/x/../auth/./mobile-link"),
+        ("POST", "/api//auth/mobile-link/"),
+        ("POST", "/API/Auth/Mobile-Link"),
+        ("POST", "/api\\auth\\mobile-link"),
+        ("POST", "/api/auth/mobile-link?next=/x#frag"),
+        ("HEAD", "/api/secrets"),
+        ("get", "/api/ws/terminal/one/two"),
+    ],
+)
+def test_every_spelling_a_server_may_route_as_a_listed_route_matches(
+    method: str, path: str
+) -> None:
+    assert is_credential_route(method, path)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/status"),
+        ("GET", "/api/crons"),
+        ("POST", "/api/chat"),
+        ("GET", "/api/auth/mobile-link"),
+        ("POST", "/api/auth/mobile-link-x"),
+    ],
+)
+def test_a_route_outside_the_listed_set_does_not_match(method: str, path: str) -> None:
+    assert not is_credential_route(method, path)
+
+
+# ── the owner-only reads (``ctx.pods.api``) ──
+
+
+def test_every_owner_only_read_is_a_pane_get_outside_the_listed_set() -> None:
+    """Each owner-only read is one the relayed pane keeps (a GET in ALLOW), so naming it
+    narrows only the router-free caller and never the pane."""
+    assert OWNER_ONLY_READS
+    for route in OWNER_ONLY_READS:
+        assert route[0] == "GET", route
+        assert route in _ALLOW, route
+        assert route not in _DENY_LISTED, route
+
+
+def test_the_owner_only_match_names_every_entry_in_every_spelling() -> None:
+    for method, canonical in OWNER_ONLY_READS:
+        path = _instantiated(canonical)
+        for spelled in (path, path.upper(), path + "/", path + "?a=b", "/api/x/.." + path[4:]):
+            assert is_owner_only_read(method, spelled), spelled
+            assert is_owner_only_read("HEAD", spelled), spelled
+            assert is_owner_only_read("get", spelled), spelled
+        assert not is_owner_only_read("POST", path), canonical
+        assert not is_credential_route("GET", path), canonical
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/status", "/api/sessions", "/api/kas-bundle", "/api/config/kirocrew-x"]
+)
+def test_an_ordinary_read_is_not_owner_only(path: str) -> None:
+    assert not is_owner_only_read("GET", path)

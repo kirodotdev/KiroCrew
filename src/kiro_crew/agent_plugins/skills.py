@@ -31,6 +31,18 @@ _SKILL_NAME_ENDS = frozenset(string.ascii_lowercase + string.digits)
 _SKILL_NAME_CHARS = _SKILL_NAME_ENDS | frozenset("-")
 _MAX_SKILL_NAME_CHARS = 64
 _FENCE = "---"
+# What reading one frontmatter block can raise: the loader's own refusals, the
+# ValueError of a malformed scalar, RecursionError, and the KeyError, IndexError,
+# AttributeError or OverflowError PyYAML's constructors raise for a bad explicit
+# tag such as ``!!bool maybe`` or ``!!int ""`` and for an oversized base-60 float.
+_FRONTMATTER_ERRORS = (
+    yaml.YAMLError,
+    ValueError,
+    RecursionError,
+    LookupError,
+    AttributeError,
+    ArithmeticError,
+)
 
 
 class _SkillError(Exception):
@@ -83,7 +95,7 @@ def frontmatter_name(text: str) -> str | None:
         return None
     try:
         meta = _load_yaml(block)
-    except (yaml.YAMLError, ValueError, RecursionError):
+    except _FRONTMATTER_ERRORS:
         return None
     name = meta.get("name") if isinstance(meta, dict) else None
     return name if isinstance(name, str) else None
@@ -157,7 +169,7 @@ def _load_skill(folder: str, skill_file: str, root_real: str) -> Skill:
         raise _SkillError("SKILL.md has no frontmatter")
     try:
         meta = _load_yaml(block)
-    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+    except _FRONTMATTER_ERRORS as exc:
         # The constructors raise a bare ValueError for a malformed scalar such as
         # an impossible timestamp; the loader refuses deep nesting as a YAMLError.
         raise _SkillError("SKILL.md frontmatter is not valid YAML") from exc

@@ -811,17 +811,35 @@ async def apply_approval_mode(
         state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
     )
 
+    await finish_approval_change(state)
+    # A Kiro Workflows step that asked under a chat's previous mode is judged
+    # again, and approved only in a chat whose own held calls the sweep above
+    # approved.
+    from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
+
+    await recheck_step_approvals(swept)
+    return web.json_response({"ok": True, "mode": mode})
+
+
+async def finish_approval_change(state: DashboardState) -> None:
+    """The closing steps every approval change runs once its grants are written.
+
+    Re-derives each session's approval policy from what its slots hold, waits
+    for the kept-grant records to reach the disk (a refusal raises the not-saved
+    safety notice), then pushes the slot list. Shared by :func:`apply_approval_mode`
+    and the YOLO card's turn-off (``handlers/yolo_off.py``).
+    """
     # Propagate trust/yolo to session approval policies so subagents inherit.
     #
-    # Keyed by ``effective_session_key`` — the SAME derivation every grant above
-    # and the approval-card grants in ``api_chat_slot_approve`` use — because a
+    # Keyed by ``effective_session_key`` — the SAME derivation every grant a mode change
+    # writes and the approval-card grants in ``api_chat_slot_approve`` use — because a
     # grant and its revoke must address one key. A channel-surfaced or cron-born
     # slot runs its turns under ``linked_session_key``, which is what
     # ``messaging.approval.TextApprovalDecider.trusted()`` reads, so keying by
     # the slot name writes a session nobody consults and leaves the live one
     # holding whatever it was last granted: an un-revokable auto-approve.
-    # Safe as a per-slot write ONLY because both branches above apply their change
-    # to every slot sharing a session, so two slots addressing one key always agree
+    # Safe as a per-slot write ONLY because every caller applies its change to
+    # every slot sharing a session, so two slots addressing one key always agree
     # by the time this runs and iteration order cannot pick a winner.
     for slot in state._slots.values():
         yolo = safety_override().is_active() and state.yolo_reaches(slot)
@@ -834,14 +852,7 @@ async def apply_approval_mode(
         state.notify(
             "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
         )
-    # A Kiro Workflows step that asked under a chat's previous mode is judged
-    # again, and approved only in a chat whose own held calls the sweep above
-    # approved.
-    from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
-
-    await recheck_step_approvals(swept)
     state.push_slots_update()
-    return web.json_response({"ok": True, "mode": mode})
 
 
 def _strict_native_owner(

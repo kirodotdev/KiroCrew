@@ -15,14 +15,24 @@ import logging
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import session_memory_guard, session_memory_guard_oom
+from kiro_crew import session_memory_guard, session_memory_guard_hold, session_memory_guard_oom
 from kiro_crew.dashboard.chat_compaction_notice import deliver_channel_text
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.resource_status import POSTURE_CRITICAL, POSTURE_TIGHT
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
+
+
+def _publish_guard_inputs(sessions: Any, status: Any) -> None:
+    """Keep the guard's lines, and while memory is tight or critical its inputs, for
+    the loop watchdog's off-loop step (``session_memory_guard_hold``). On the loop."""
+    lines = (float(status.pressure_gb), float(status.critical_gb))
+    tight = status.decision_posture in (POSTURE_TIGHT, POSTURE_CRITICAL)
+    inputs = session_memory_guard_hold.inputs_of(sessions) if tight and lines[1] > 0 else None
+    session_memory_guard_hold.publish(inputs, lines=lines)
 
 
 def wire_memory_guard(self: DashboardState) -> None:
@@ -36,6 +46,7 @@ def wire_memory_guard(self: DashboardState) -> None:
         notifier.kernel_oom = lambda kills, unnamed: session_memory_guard_oom.request(
             sessions, kills, unnamed
         )
+        notifier.guard_inputs = lambda status: _publish_guard_inputs(sessions, status)
 
     tasks: set[asyncio.Task[Any]] = set()
 

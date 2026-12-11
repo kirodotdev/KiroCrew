@@ -17,6 +17,7 @@ import { isEmbeddedPane } from '../lib/embedded'
 import { nativeNotificationPermitted } from '../lib/nativeNotify'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { isWindowAway } from './windowAway'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** localStorage key holding the opt-in. Absent — or anything but `'1'` —
  *  means off, so a corrupt or half-written value degrades to the default
@@ -42,6 +43,7 @@ let readHostOptIn: () => boolean = () => false
 export function setChatCompleteHostReader(reader: (() => boolean) | null): void {
   readHostOptIn = reader ?? (() => false)
 }
+registerModuleStateReset(() => setChatCompleteHostReader(null))
 
 /** Whether the user opted in. Default OFF: a background-heavy user would
  *  otherwise get one toast per concurrent completion the first time they

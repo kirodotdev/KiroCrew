@@ -7,6 +7,7 @@ import { i18nT } from '../../i18n/t'
 import { BANNER_AUTO_HIDE_MS } from '../../hooks/notificationBanner'
 import { noticeRow, noticeTitle } from './copy'
 import { openMilestonesPanel, postMilestoneEvent, useMilestones } from './useMilestones'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** Notice ids this page load has already shown, so a re-read before the
  *  server records `notice_shown` cannot show the same one twice. */
@@ -14,6 +15,7 @@ const shownThisLoad = new Set<string>()
 
 /** Test seam: forget what this load has shown. */
 export function __resetMilestoneNotices(): void { shownThisLoad.clear() }
+registerModuleStateReset(__resetMilestoneNotices)
 
 interface Notice { text: string; focusId: string | null }
 

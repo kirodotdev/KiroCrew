@@ -262,7 +262,7 @@ class _Sessions:
     def get_session_for_thread(self, thread_ts):
         return self.thread_owner
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         self._log.add("sessions.remove", key=key)
 
     async def discard_conversation(self, key):

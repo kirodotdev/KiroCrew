@@ -6311,7 +6311,8 @@ withheld from the session was recorded with (the report's `withheld` key,
 `McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
 in an MCP config, its url is not https, removed by the worker's latest
 settings, its feature is off, it has no command or url, one of its tools is
-switched off and this harness cannot switch off one tool), and the host's own registry drop and a
+switched off and this harness cannot switch off one tool, the worker's folder has a
+`.claude/settings.local.json` Kiro Crew does not govern), and the host's own registry drop and a
 switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
 `unusable_line`, `dispatch.worker_unusable`; a server with no record is never
 named; names

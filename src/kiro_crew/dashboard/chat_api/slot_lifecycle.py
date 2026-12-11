@@ -1296,7 +1296,9 @@ async def _close_slot(
     try:
         if _slot_still_ours(state, name, slot):
             await _timed_close_stage(
-                name, "session teardown", state.sessions.remove(_history_key_for(name))
+                name,
+                "session teardown",
+                state.sessions.remove(_history_key_for(name), forget_unused_start=True),
             )
             # Stop the archived session's remote workspace and keep it for retention:
             # background, best effort, a no-op without one. Inside the identity check,
@@ -1906,7 +1908,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
             continue
         # Session cleanup is best-effort — history is already written.
         try:
-            await state.sessions.remove(_history_key_for(name))
+            await state.sessions.remove(_history_key_for(name), forget_unused_start=True)
         except Exception:
             logger.warning("Cleanup: session remove failed for %s", name, exc_info=True)
         else:

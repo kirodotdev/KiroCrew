@@ -309,6 +309,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     apply_approval_mode,
     bare_approval_decide_allowed,
     deny_session_approval_caller,
+    finish_approval_change,
 )
 from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
     PreviousChatCarry,

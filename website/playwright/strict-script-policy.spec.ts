@@ -234,8 +234,6 @@ const EXPECTED: Record<string, string[]> = {
     'srcdoc script-src-elem https://cdn.jsdelivr.net',
     'srcdoc script-src-elem inline',
   ],
-  // Mochi's renderer/WidgetFrame.tsx: the same widget document, as srcdoc in the panel.
-  'Mochi widget': ['srcdoc script-src-elem https://cdn.jsdelivr.net', 'srcdoc script-src-elem inline'],
   // Mochi's openWidgetExternal(): the blob: page carries no script of its own; the
   // widget document inside it inherits through it.
   'Mochi widget pop-out': ['srcdoc script-src-elem https://cdn.jsdelivr.net', 'srcdoc script-src-elem inline'],
@@ -372,10 +370,13 @@ test('a Mochi widget and its pop-out run under the strict script policy', async 
     json: { messages: [{ role: 'assistant', content: WIDGET_MESSAGE, ts: MESSAGE_TS }] },
   }))
   await page.goto('/app-windows/mochi/panel.html')
-  await expect(page.frameLocator(`iframe[title="${WIDGET_TITLE}"]`).locator('#probe-widget'))
+  // In the panel the widget is a served /sandbox-doc/ document: it inherits nothing.
+  await expect(page.frameLocator(`iframe[title="${WIDGET_TITLE}"][src*="/sandbox-doc/"]`).locator('#probe-widget'))
     .toHaveText('Probe widget ran', { timeout: 15_000 })
-  const inPanel = await settleAll([page, ...framesAt(page, 'about:srcdoc')], seen)
-  expect(summarize(inPanel), JSON.stringify(inPanel, null, 2)).toEqual(EXPECTED['Mochi widget'])
+  const served = page.frames().filter((frame) => frame.url().includes('/sandbox-doc/'))
+  expect(served.length, 'the panel widget is a served document').toBeGreaterThan(0)
+  const inPanel = await settleAll([page, ...served, ...framesAt(page, 'about:srcdoc')], seen)
+  expect(summarize(inPanel), JSON.stringify(inPanel, null, 2)).toEqual([])
   seen.length = 0
   const popupOpened = context.waitForEvent('page')
   await page.getByRole('button', { name: 'Open in browser' }).click()

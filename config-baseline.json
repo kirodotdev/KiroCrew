@@ -3124,6 +3124,36 @@
       "defaultValue": "steer"
     },
     {
+      "path": "cron",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Cron",
+      "help": "Scheduled job notices.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "sign_in_notice": true
+      }
+    },
+    {
+      "path": "cron.sign_in_notice",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Sign-in notice for held runs",
+      "help": "Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. Only an edition whose tools sign in with the host's credential holds a run.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "cron_history",
       "kind": "core",
       "type": "object",
@@ -10482,6 +10512,7 @@
         "enabled": false,
         "bot_token": "",
         "allowed_user_ids": [],
+        "owner_id": "",
         "allowed_thread_ids": [],
         "allowed_channel_ids": [],
         "auto_thread": true,
@@ -10553,6 +10584,22 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "discord.owner_id",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "discord"
+      ],
+      "label": "Owner ID",
+      "help": "Discord user ID (snowflake) of the Crew's owner, the one allowed user who may run owner-only commands such as !sessions and !bot. It must also be in allowed_user_ids: this setting admits nobody. Empty = the only allowed user when exactly one is listed, otherwise nobody.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "discord.allowed_thread_ids",

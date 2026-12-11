@@ -338,6 +338,9 @@ class AcpClient:
         # ``(server, reason code)`` for each spec server the array leaves out, recorded
         # on the MCP report by ``_begin_session_report``. Cleared on reset with the array.
         self._mcp_withheld: tuple[tuple[str, str], ...] = ()
+        # The servers of an array withheld whole because the worker's settings lag its
+        # spec, recorded as failed by ``_begin_session_report``. Cleared with the array.
+        self._mcp_lag_dropped: tuple[PrunedServer, ...] = ()
         # Tool ids the projection asks the harness itself to deny
         # (``SessionProjection.harness_deny_rules``), seeded by the opencode routing.
         self._session_harness_deny_rules: tuple[str, ...] = ()

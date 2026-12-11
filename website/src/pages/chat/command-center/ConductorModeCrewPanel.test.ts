@@ -3,11 +3,11 @@
  * lines, the milestone state rule, the Recap rule (the session summary only when
  * it is about goal progress, else the milestone sentence) and the List's tree depth.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import type { CrewWorker } from '../../../types'
 import type { WorkBoardItem } from '../../../api/crewBoard'
 import type { SessionSummary } from '../../../types/sessionSummary'
-import { CREW_BOARD_EXPANDED_KEY, conductorModeRecap, crewAncestors, crewRowOpen, crewTree, doneWhen, goalDoneWhen, goalScope, goalSentence, latestChange, milestoneSentence, milestoneState, personAsks, readCrewBoardExpanded, summaryRecap, visibleCrewRows, type CrewTreeNode } from './ConductorModeCrewPanel'
+import { CREW_BOARD_EXPANDED_KEY, conductorModeRecap, crewAncestors, crewRowOpen, crewTree, doneWhen, firstSentence, goalDoneWhen, goalScope, goalSentence, latestChange, milestoneSentence, milestoneState, personAsks, readCrewBoardExpanded, summaryRecap, visibleCrewRows, type CrewTreeNode } from './ConductorModeCrewPanel'
 
 const item = (over: Partial<WorkBoardItem>): WorkBoardItem => ({
   schema: 1, item_id: 'it_1', title: 'Menu', acceptance: { kind: 'human_approval' }, state: 'open', verdict: null,
@@ -26,6 +26,35 @@ const worker = (key: string, by: string): CrewWorker => ({
 const summary = (line: string): SessionSummary => ({
   enabled: true, stale: false, constraints: [], generated_at: 1, user_turns: 3, last_activity: null,
   intents: [{ title: 'Launch', initial_intent: '', progress: [line], next_steps: [], ranges: [[1, 3]], status: 'active', verified: null, state: 'in-progress', last_touched_turn: 3, origin_turn: 1 }],
+})
+
+describe('firstSentence', () => {
+  it('answers a repeat of a text the same as its first ask', () => {
+    const text = 'Ran the  tests.\nAll green now.'
+    expect(firstSentence(text)).toBe('Ran the tests.')
+    expect(firstSentence(text)).toBe('Ran the tests.')
+    expect(firstSentence('  no stop here  ')).toBe('no stop here')
+    expect(firstSentence('')).toBe('')
+  })
+
+  it('does not normalize a text it has already answered', () => {
+    const text = 'Seen   once. Then more.'
+    expect(firstSentence(text)).toBe('Seen once.')
+    const replace = vi.spyOn(String.prototype, 'replace')
+    try {
+      expect(firstSentence(text)).toBe('Seen once.')
+      expect(replace).not.toHaveBeenCalled()
+      expect(firstSentence('A new  one. Yes.')).toBe('A new one.')
+      expect(replace).toHaveBeenCalled()
+    } finally {
+      replace.mockRestore()
+    }
+  })
+
+  it('keeps answering past the cache bound', () => {
+    for (let i = 0; i < 2100; i++) expect(firstSentence(`Item ${i}. More.`)).toBe(`Item ${i}.`)
+    expect(firstSentence('Item 5. More.')).toBe('Item 5.')
+  })
 })
 
 describe('Overview', () => {

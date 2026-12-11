@@ -417,13 +417,18 @@ class TestTheSweep:
         assert await released_sessions.sweep(manager, ACP_BACKEND_KAS) == 1
 
         send.assert_awaited_once_with(
-            METHOD_KAS_SESSION_DELETE, {"sessionId": _SID}, timeout=_TERMINATE_TIMEOUT
+            METHOD_KAS_SESSION_DELETE,
+            {"sessionId": _SID},
+            timeout=released_sessions._DELETE_TIMEOUT_SECS,
         )
+        assert released_sessions._DELETE_TIMEOUT_SECS > _TERMINATE_TIMEOUT
         assert [e["session_id"] for e in _entries()] == [later]
         assert handle.destroyed is True
 
     @pytest.mark.asyncio
-    async def test_a_failed_delete_keeps_the_entry_for_the_next_tick(self, tmp_path, monkeypatch):
+    async def test_a_failed_delete_is_tried_again_after_the_retry_delay(
+        self, tmp_path, monkeypatch
+    ):
         released_sessions.schedule(_SID, backend=ACP_BACKEND_KAS, delay_secs=0)
         runtime = _runtime(tmp_path, ACP_BACKEND_KAS)
         monkeypatch.setattr(runtime, "_send_and_await", AsyncMock(side_effect=RuntimeError("no")))
@@ -431,8 +436,49 @@ class TestTheSweep:
 
         assert await released_sessions.sweep(manager, ACP_BACKEND_KAS) == 0
 
-        assert [e["session_id"] for e in _entries()] == [_SID]
+        [entry] = _entries()
+        assert entry["session_id"] == _SID
+        assert entry["delete_at"] == _NOW + released_sessions._RETRY_AFTER_SECS
         assert handle.destroyed is True
+
+    @pytest.mark.asyncio
+    async def test_a_dead_background_runtime_postpones_nothing(self, tmp_path):
+        released_sessions.schedule(_SID, backend=ACP_BACKEND_KAS, delay_secs=0)
+        runtime = _runtime(tmp_path, ACP_BACKEND_KAS)
+        runtime._dead = True
+        manager, _handle = _manager(runtime)
+
+        assert await released_sessions.sweep(manager, ACP_BACKEND_KAS) == 0
+
+        [entry] = _entries()
+        assert entry["delete_at"] == _NOW
+
+    @pytest.mark.asyncio
+    async def test_a_delete_that_times_out_lets_the_next_tick_try_the_rest(
+        self, tmp_path, monkeypatch
+    ):
+        """A delete that times out does not keep its place at the head of the line,
+        so the entries behind it are sent on the next ticks."""
+        sids = [f"sess_4d7e9f20-6b1a-4c3d-8e5f-{i:06d}abcdef" for i in range(4)]
+        for i, sid in enumerate(sids):
+            released_sessions.schedule(sid, backend=ACP_BACKEND_KAS, delay_secs=0, now=_NOW - 9 + i)
+        clock = [0.0]
+        monkeypatch.setattr(released_sessions, "_monotonic", lambda: clock[0])
+        runtime = _runtime(tmp_path, ACP_BACKEND_KAS)
+        sent: list[str] = []
+
+        async def unanswered(_method, params, **_k):
+            sent.append(params["sessionId"])
+            clock[0] += released_sessions._SWEEP_BUDGET_SECS
+            raise asyncio.TimeoutError
+
+        monkeypatch.setattr(runtime, "_send_and_await", AsyncMock(side_effect=unanswered))
+        manager, _handle = _manager(runtime)
+
+        for _tick in sids:
+            await released_sessions.sweep(manager, ACP_BACKEND_KAS)
+
+        assert sent == sids
 
     @pytest.mark.asyncio
     async def test_another_backend_leaves_the_entries_waiting(self, tmp_path):
@@ -494,8 +540,10 @@ class TestTheSweep:
         monkeypatch.setattr(released_sessions, "_monotonic", lambda: clock[0])
         runtime = _runtime(tmp_path, ACP_BACKEND_KAS)
 
+        step = _TERMINATE_TIMEOUT
+
         async def unanswered(*_a, **_k):
-            clock[0] += _TERMINATE_TIMEOUT
+            clock[0] += step
             raise asyncio.TimeoutError
 
         send = AsyncMock(side_effect=unanswered)
@@ -505,7 +553,7 @@ class TestTheSweep:
         assert await released_sessions.sweep(manager, ACP_BACKEND_KAS) == 0
 
         budget = released_sessions._SWEEP_BUDGET_SECS
-        assert send.await_count == math.ceil(budget / _TERMINATE_TIMEOUT)
+        assert send.await_count == math.ceil(budget / step)
         assert len(_entries()) == released_sessions._SWEEP_BATCH
         assert handle.destroyed is True
 

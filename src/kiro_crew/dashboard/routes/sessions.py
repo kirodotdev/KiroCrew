@@ -15,7 +15,7 @@ from kiro_crew.dashboard import chat, chat_voice, handlers, openai_compat
 from kiro_crew.dashboard.handlers import chat_elicitation
 from kiro_crew.dashboard.handlers import debug as debug_handlers
 from kiro_crew.dashboard.handlers import session_environments as session_environment_handlers
-from kiro_crew.dashboard.handlers import slot_question, title_prompt, yolo_ack
+from kiro_crew.dashboard.handlers import slot_question, title_prompt, yolo_ack, yolo_off
 
 
 def register(app: web.Application) -> None:
@@ -90,6 +90,8 @@ def register(app: web.Application) -> None:
     # fresh browser profile still skips it. Machine owner only, on both verbs.
     app.router.add_get("/api/chat/yolo-ack", yolo_ack.api_yolo_ack_get)
     app.router.add_put("/api/chat/yolo-ack", yolo_ack.api_yolo_ack_put)
+    # Settings > Security's Turn off: ends YOLO for every session, leaves each chat's mode.
+    app.router.add_post("/api/chat/yolo-off", yolo_off.api_chat_yolo_off)
     app.router.add_post("/api/chat/nav/resolve-links", chat.api_chat_nav_resolve_links)
     # The built-in title prompt the Title instructions setting edits; machine owner only.
     app.router.add_get("/api/chat/title-prompt", title_prompt.api_chat_title_prompt)

@@ -7,6 +7,7 @@ import { i18nT } from '../../i18n/t'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { decode } from './BrowserLiveCardCanvas'
 import { scrollDirection, toPercent, type Recording, type ReplayEvent, type ReplayFrame } from '../../hooks/useBrowserLive.replay'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * The big view's picture while it replays: one `<canvas>` that paints the
@@ -69,6 +70,12 @@ export function PictureBox({ ratio, children, testId }: { ratio: number; childre
 
 const imageCache = new Map<string, HTMLImageElement>()
 const imageLoading = new Map<string, Promise<HTMLImageElement>>()
+/** Test seam: no frame loaded or loading, as at load. */
+function __resetReplayImagesForTests(): void {
+  imageCache.clear()
+  imageLoading.clear()
+}
+registerModuleStateReset(__resetReplayImagesForTests)
 const IMAGE_CACHE_MAX = 120
 
 /** One request per URL: callers share the pending load, and a failed load is forgotten so a retry fetches again. */
