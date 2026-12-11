@@ -16,7 +16,8 @@ from __future__ import annotations
 import errno
 import os
 import pathlib
-from typing import Iterator
+import stat
+from typing import Callable, Iterator
 
 import pytest
 
@@ -69,12 +70,22 @@ def setup(tmp_path: pathlib.Path) -> _Setup:
 
 
 @pytest.fixture
-def readonly(tmp_path: pathlib.Path) -> Iterator[list[pathlib.Path]]:
-    """Directories to restore to 0o755 when the test ends, so ``tmp_path`` can be removed."""
-    held: list[pathlib.Path] = []
-    yield held
-    for directory in held:
-        os.chmod(directory, 0o755)
+def readonly() -> Iterator[Callable[[pathlib.Path], None]]:
+    """Clear a directory's write bits; its own mode is put back when the test ends.
+
+    The mode ``stat`` reported is restored, not a literal, so the test re-grants nothing
+    the directory did not have, and ``tmp_path`` can be removed.
+    """
+    held: list[tuple[pathlib.Path, int]] = []
+
+    def _deny_writes(directory: pathlib.Path) -> None:
+        original = stat.S_IMODE(os.stat(directory).st_mode)
+        held.append((directory, original))
+        os.chmod(directory, original & ~0o222)
+
+    yield _deny_writes
+    for directory, original in held:
+        os.chmod(directory, original)
 
 
 def _tree(root: pathlib.Path) -> dict[str, bytes]:
@@ -99,13 +110,12 @@ def _refusal_line(capsys: pytest.CaptureFixture[str]) -> str:
 def test_a_parent_that_cannot_be_written_refuses_the_build(
     setup: _Setup,
     tmp_path: pathlib.Path,
-    readonly: list[pathlib.Path],
+    readonly: Callable[[pathlib.Path], None],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     parent = tmp_path / "locked"
     parent.mkdir()
-    os.chmod(parent, 0o555)
-    readonly.append(parent)
+    readonly(parent)
 
     assert setup.build(parent / "bundle") == 2
 
@@ -178,13 +188,12 @@ def _assert_previous_bundle_untouched(
 def test_a_previous_bundle_that_cannot_be_moved_refuses_the_rebuild(
     setup: _Setup,
     tmp_path: pathlib.Path,
-    readonly: list[pathlib.Path],
+    readonly: Callable[[pathlib.Path], None],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     out, tree, report = _first_build(setup, tmp_path)
     capsys.readouterr()
-    os.chmod(out, 0o555)
-    readonly.append(out)
+    readonly(out)
 
     assert setup.build(out) == 2
 
