@@ -29,6 +29,7 @@ from kiro_crew.sandbox import (
     detect_backend,
     wrap_argv,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # Several tests of this suite spawn real child interpreters (subprocess.run([sys.executable,
 # ...])); every part of it pins itself to the same dedicated xdist worker so concurrent
@@ -298,7 +299,7 @@ class TestBuildSeatbeltProfile:
                 ["/usr/bin/sandbox-exec", "-p", profile, *cmd],
                 capture_output=True,
                 check=False,
-                timeout=60,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         moved = run("/bin/mv", str(home / ".config"), str(home / ".config2"))
