@@ -35,6 +35,8 @@ _WAV = b"RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00"
 _MP3 = b"ID3\x03\x00\x00\x00\x00\x00\x00frames"
 _OGG = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00"
 _PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+#: A UTF-8 byte-order mark, as the three bytes a tool writes at the start of a file.
+_BOM = b"\xef\xbb\xbf"
 #: One byte over the cue cap. Any parametrize that uses it MUST give the case a
 #: short explicit id: pytest otherwise bakes the whole 700 KB base64 string into
 #: the node id, and on Windows pytest exports the node id as the
@@ -226,6 +228,54 @@ class TestReadingSounds:
         secret.write_text(_b64(_WAV), "utf-8")
         (pack / "d.wav").symlink_to(secret)
         assert _store(tmp_path).pack_sounds("cue-pack") == {}
+
+
+class TestAPackFileSavedWithAByteOrderMark:
+    """A hand-edited pack file may start with a UTF-8 byte-order mark.
+
+    Windows PowerShell 5.1's ``Out-File -Encoding utf8`` writes one, and so do
+    some editors. The mark is not content: kept on the front of the text as
+    U+FEFF, it makes the base64 decode refuse a valid cue, and the pack silently
+    loses that sound. The pack-file read drops ONE leading mark, so every reader
+    behind it sees the text a file saved without the mark gives.
+    """
+
+    def test_a_cue_saved_with_a_bom_is_listed_and_served(self, tmp_path):
+        pack = _write_pack(tmp_path, sounds={"working": "cue.mp3"})
+        (pack / "cue.mp3").write_bytes(_BOM + _b64(_MP3).encode("ascii"))
+        store = _store(tmp_path)
+        assert store.pack_sounds("cue-pack") == {"working": True}
+        assert store.pack_sound("cue-pack", "working") == (_MP3, "audio/mpeg")
+
+    def test_the_read_gives_the_same_text_with_and_without_the_mark(self, tmp_path):
+        pack = _write_pack(tmp_path, files={"plain.mp3": _b64(_MP3)})
+        (pack / "bom.mp3").write_bytes(_BOM + _b64(_MP3).encode("ascii"))
+        store = _store(tmp_path)
+        marked = store._read_pack_file(pack, "bom.mp3")
+        assert marked is not None
+        assert not marked.startswith("\ufeff")
+        assert marked == store._read_pack_file(pack, "plain.mp3") == _b64(_MP3)
+
+    def test_only_the_first_mark_is_dropped(self, tmp_path):
+        """A second mark is content the file really carries, so it stays."""
+        pack = _write_pack(tmp_path)
+        (pack / "twice.mp3").write_bytes(_BOM + _BOM + _b64(_MP3).encode("ascii"))
+        assert _store(tmp_path)._read_pack_file(pack, "twice.mp3") == "\ufeff" + _b64(_MP3)
+
+    def test_art_saved_with_a_bom_reaches_the_detail_without_it(self, tmp_path):
+        pack = _write_pack(tmp_path)
+        (pack / "idle.svg").write_bytes(_BOM + b"<svg/>")
+        detail = _store(tmp_path).pack_detail("cue-pack")
+        assert detail is not None
+        assert detail["animations"]["idle"]["content"] == "<svg/>"
+
+    def test_a_cue_saved_with_a_bom_survives_an_export(self, tmp_path):
+        pack = _write_pack(tmp_path, sounds={"done": "d.wav"})
+        (pack / "d.wav").write_bytes(_BOM + _b64(_WAV).encode("ascii"))
+        bundle = export_bundle(_store(tmp_path), "cue-pack")
+        assert bundle is not None
+        assert bundle["manifest"]["sounds"] == {"done": "d.wav"}
+        assert bundle["files"]["d.wav"] == _b64(_WAV)
 
 
 class TestDetailAdvertisesSounds:
