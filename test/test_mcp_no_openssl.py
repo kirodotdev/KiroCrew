@@ -376,8 +376,12 @@ class _PolicyServer:
                 self.handshake_errors.append(str(exc))
                 self._refused.set()
                 continue
-            except ConnectionError:
-                continue  # the client went away mid-handshake
+            except ConnectionError as exc:
+                # A client that refuses the certificate sends its alert and resets the
+                # connection; on Windows the reset can discard the unread alert first.
+                self.handshake_errors.append(f"reset during the handshake ({exc!r})")
+                self._refused.set()
+                continue
             except OSError:
                 return  # the listener was closed
             with conn:
