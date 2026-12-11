@@ -507,7 +507,9 @@ class TestTheWalk:
 
             return call
 
-        monkeypatch.setattr(ffi, "automation", lambda: ctypes.c_void_p(0x8))
+        monkeypatch.setattr(
+            ffi, "held_automation", lambda: contextlib.nullcontext(ctypes.c_void_p(0x8))
+        )
         monkeypatch.setattr(ffi, "vcall", vcall)
         ffi.create_cache_request(scope=ffi.TreeScope_Children)
         assert ffi.UIA_IsScrollPatternAvailablePropertyId == 30034

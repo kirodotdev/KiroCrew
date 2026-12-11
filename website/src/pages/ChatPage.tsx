@@ -87,6 +87,7 @@ export { shouldAutoFillOlder } from './chat/page/transcriptPaging'
 import { claimAppAutoOpen } from '../hooks/usePanelTabs'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { usePinnedScrollOrigin } from '../hooks/usePinnedScrollOrigin'
+import { usePreventFileDropNavigation } from '../hooks/usePreventFileDropNavigation'
 import { usePromptAbove } from '../api/promptAbove'
 import { PROMPT_ABOVE_IDX } from '../utils/pinnedPrompt'
 
@@ -381,22 +382,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const { rect: projectBtnRect, anchorTo: anchorProjectBtn } = useAnchoredTriggerRect(projectPickerOpen)
 
-  // Prevent Chrome from navigating to dropped files.
-  // Must be on document to catch drops anywhere on the page.
-  useEffect(() => {
-    const preventNav = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
-        e.preventDefault()
-        e.dataTransfer.dropEffect = 'copy'
-      }
-    }
-    document.addEventListener('dragover', preventNav)
-    document.addEventListener('drop', preventNav)
-    return () => {
-      document.removeEventListener('dragover', preventNav)
-      document.removeEventListener('drop', preventNav)
-    }
-  }, [])
+  usePreventFileDropNavigation()
 
   const pendingDirs = useStagedFolderRefs(composerDraft)
   // Live persistence of every staged resource, then the composer-key advance,

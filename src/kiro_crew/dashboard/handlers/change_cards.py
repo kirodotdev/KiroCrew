@@ -1310,9 +1310,12 @@ async def change_card_middleware(
         if 200 <= resp.status < 300:
             _record_memory(route, route_match_info(request), body, before, "via settings page")
         return resp
+    from kiro_crew.dashboard.handlers.agent_capabilities import one_catalog_walk
+
     resp_status = 0
     try:
-        resp = await _run_card_step(request, handler, route, card_id)
+        with one_catalog_walk():
+            resp = await _run_card_step(request, handler, route, card_id)
         resp_status = resp.status
         return resp
     finally:

@@ -212,7 +212,14 @@ def com(monkeypatch: pytest.MonkeyPatch) -> _FakeCom:
     monkeypatch.setattr(ffi, "vcall", fake.vcall)
     monkeypatch.setattr(ffi, "cached_prop", fake.cached_prop)
     monkeypatch.setattr(ffi, "create_cache_request", fake.cache_request)
-    monkeypatch.setattr(ffi, "automation", lambda: fake.client)
+
+    @contextmanager
+    def held_client() -> Iterator[ctypes.c_void_p]:
+        ffi.add_ref(fake.client)
+        with ffi.owned(fake.client):
+            yield fake.client
+
+    monkeypatch.setattr(ffi, "held_automation", held_client)
     monkeypatch.setattr(ffi, "dpi_awareness_scope", scope)
     monkeypatch.setattr(ffi, "_libraries", no_native_library)
     return fake

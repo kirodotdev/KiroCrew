@@ -258,6 +258,14 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   sure, reinstall it from
   [AWS's install page](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
   first, then run the command. `kirocrew cloud doctor` reports the same.
+- **"Ask the administrator of the computer that runs Kiro Crew to stop other
+  accounts from changing `<folder>` …"** The plugin is installed and passes the
+  check, but its folder fails the folder check, or holds another refused program,
+  so the gateway leaves that folder off the `PATH` it gives the `aws` and `ssh`
+  programs it starts. Session Manager connects fail until the folder's owner or
+  permissions are fixed; that is the administrator's change, so no command is
+  offered. The doctor, launch and connect subcommands of the cloud CLI print the
+  same warning and go on.
 - **"Your AWS credentials were not checked. Found at `<path>`, but … will not
   run it: `<reason>`."** The same check refused the `aws` binary at the path the row names,
   so the credentials row says why instead of "not found", and reinstalling the CLI
