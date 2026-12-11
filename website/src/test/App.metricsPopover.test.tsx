@@ -501,7 +501,10 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     const card = await screen.findByRole('dialog', { name: 'System metrics' })
     const line = within(card).getByTestId('metrics-card-fetch-failed')
     expect(line.textContent).toBe('The last metrics update failed')
+    // A minor ErrorNotice: read politely, muted, and nothing to press.
+    expect(line.getAttribute('role')).toBe('status')
     expect(line.classList.contains('text-muted')).toBe(true)
+    expect(line.querySelector('button')).toBeNull()
     expect(card.querySelector('[role="alert"]')).toBeNull()
     expect(within(card).queryByRole('button', { name: 'Ask the agent' })).toBeNull()
     expect(localStorage.getItem('mc-topbar-metrics')).toBe('1')

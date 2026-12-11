@@ -6,6 +6,7 @@ import { api } from '../../api/client'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useHoverIntent } from '../../hooks/useHoverIntent'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import ErrorNotice from '../../components/ErrorNotice'
 import HoverTip from '../../components/HoverTip'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { metricColor } from '../../utils/metricColor'
@@ -460,11 +461,17 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
           </>
         )
       })()}
-      {/* A muted line, not an error box: the read fails only when the
-          gateway is unreachable (the connection dot already shows it, and an
-          agent goes through the same gateway) or when one collection raises,
-          which the next poll recovers. */}
-      {metricsCardOpen && sysMetricsError && <div className="text-[10px] text-muted" data-testid="metrics-card-fetch-failed">{i18nT('app.metrics_card_fetch_failed')}</div>}
+      {/* `minor`: muted, read politely, and with nothing to press, so the
+          hover card stays a tooltip. */}
+      {metricsCardOpen && sysMetricsError && (
+        <ErrorNotice
+          variant="inline"
+          impact="minor"
+          noHandoffReason="The read fails only when the gateway is unreachable, which an agent cannot reach either, or once, which the next 30-second poll recovers."
+          message={i18nT('app.metrics_card_fetch_failed')}
+          testId="metrics-card-fetch-failed"
+        />
+      )}
     </div>
   }</OverlayPortal>
 }
