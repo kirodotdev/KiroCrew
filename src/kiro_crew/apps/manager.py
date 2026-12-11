@@ -293,6 +293,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _APP_DELETE_USES_DIR_FD,
         _UNINSTALL_RETRY_HINT,
         _app_entry_exists_at,
+        _back_up_own_skills,
         _count_uninstall,
         _drop_trust_grant,
         _has_trust_grant,

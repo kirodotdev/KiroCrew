@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
+from kiro_crew.security import redact
 
 if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
@@ -133,6 +134,11 @@ def grant_refusal(app_name: str) -> str:
         return NOT_ENABLED
 
 
+def _redacted(value: object) -> str:
+    """*value* through the exfiltration-URL then the credential pass; ``""`` if not text."""
+    return redact(value) if isinstance(value, str) else ""
+
+
 def content_hash(content: str) -> str:
     """The sha256 hex digest of *content* as UTF-8: the ``hash`` and ``base_hash`` an app sees."""
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -209,7 +215,7 @@ def validate_content(slug: str, content: Any) -> str:
         )
     if not meta.get("description", "").strip():
         raise AppSkillError("description_required", 422, "frontmatter must carry a description")
-    if SkillsLoader._redact_text(content) != content:
+    if _redacted(content) != content:
         raise AppSkillError(
             "skill_content_has_credentials",
             422,
@@ -524,8 +530,8 @@ class AppSkillStore:
                 "app": self.app,
                 "kind": kind,
                 "target": name if kind == "update" else "",
-                "description": self.loader._redact_text(str(meta.get("description") or "")),
-                "triggers": self.loader._redact_text(str(meta.get("triggers") or "")),
+                "description": _redacted(str(meta.get("description") or "")),
+                "triggers": _redacted(str(meta.get("triggers") or "")),
             }
         )
 
@@ -652,8 +658,8 @@ class AppSkillStore:
         return {
             "slug": pending_id(self.app, slug),
             "name": self.live_name(slug),
-            "description": self.loader._redact_text(meta.get("description", "")),
-            "triggers": self.loader._redact_text(meta.get("triggers", "")),
+            "description": _redacted(meta.get("description", "")),
+            "triggers": _redacted(meta.get("triggers", "")),
             "has_scripts": False,
             "created_at": (
                 record.get("created_at", "") if isinstance(record.get("created_at"), str) else ""
@@ -673,7 +679,7 @@ class AppSkillStore:
         if row is None or pending is None:
             return None
         text = pending[0]
-        shown = self.loader._redact_text(text)
+        shown = _redacted(text)
         detail: dict[str, Any] = {
             **row,
             "content": shown,
@@ -683,7 +689,7 @@ class AppSkillStore:
         }
         if row["kind"] == "update":
             live = self._live(slug)
-            live_body = self.loader._redact_text(live.content) if live is not None else ""
+            live_body = _redacted(live.content) if live is not None else ""
             diff = "".join(
                 difflib.unified_diff(
                     live_body.splitlines(keepends=True),
@@ -716,7 +722,7 @@ class AppSkillStore:
         text = pending[0]
         if content_hash(text) != seen_sha256:
             raise PendingApprovalRefused("content_changed")
-        if self.loader._redact_text(text) != text:
+        if _redacted(text) != text:
             # Written into the folder by something other than the app's route (which
             # refuses such text): the owner reviewed a redacted view, so the raw
             # bytes are not what they approved.

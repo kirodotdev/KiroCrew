@@ -676,6 +676,14 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "before an approved candidate is promoted to the live skills dir.",
     ),
     (
+        "App-written skill pending rows / detail",
+        "apps/app_owned_skills.py",
+        'A skill an app wrote for the person (`permissions.skills: "own"`) is '
+        "redacted in the owner's pending-queue row and detail read before the "
+        "dashboard skills API returns it; content a redaction would change is "
+        "refused at write and again at approve. Both passes run (`security.redact`).",
+    ),
+    (
         "Diagnostics support bundle",
         "diagnostics.py",
         "The redacted zip built by `kirocrew doctor --bundle` and Settings › About › "

@@ -48,9 +48,9 @@ def loader(tmp_path: Path) -> SkillsLoader:
 
 
 @pytest.fixture(autouse=True)
-def installed(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+def installed(_floor_monkeypatch: pytest.MonkeyPatch) -> set[str]:
     apps = {APP, OTHER}
-    monkeypatch.setattr(store_mod, "_is_installed", lambda name: name in apps)
+    _floor_monkeypatch.setattr(store_mod, "_is_installed", lambda name: name in apps)
     return apps
 
 
@@ -779,10 +779,10 @@ def test_an_uninstall_leaves_a_user_folder_the_app_never_wrote(loader: SkillsLoa
 def test_the_uninstall_hook_backs_up_from_the_data_homes_skills(
     loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch, rows: _Sel
 ) -> None:
-    from kiro_crew.apps import bridges_sources, manager_uninstall
+    from kiro_crew.apps import bridges, manager, manager_uninstall
 
-    monkeypatch.setattr(bridges_sources, "_skills_dir", lambda: loader._dir)
-    monkeypatch.setattr(manager_uninstall, "sel", lambda: rows)
+    monkeypatch.setattr(bridges, "_skills_dir", lambda: loader._dir)
+    monkeypatch.setattr(manager, "sel", lambda: rows)
     store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
     _approve(loader, APP, "weekly")
     manager_uninstall._back_up_own_skills(APP)
@@ -796,16 +796,16 @@ def test_a_packaged_user_skill_never_replaces_the_apps_written_skills(
 ) -> None:
     # An update that drops the permission and ships ``skills/user`` (a narrowing,
     # so no consent) must not wipe what the owner approved.
-    from kiro_crew.apps import bridges_skills
+    from kiro_crew.apps import bridges, bridges_skills
 
     store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
     _approve(loader, APP, "weekly")
     app_root = tmp_path / "apps" / APP
     (app_root / "skills" / "user").mkdir(parents=True)
     (app_root / "skills" / "user" / "SKILL.md").write_text(_body("user"), "utf-8")
-    monkeypatch.setattr(bridges_skills, "_skills_dir", lambda: loader._dir)
-    monkeypatch.setattr(bridges_skills, "_write_app_skill_links", lambda: None)
-    monkeypatch.setattr(bridges_skills, "sel", lambda: rows)
+    monkeypatch.setattr(bridges, "_skills_dir", lambda: loader._dir)
+    monkeypatch.setattr(bridges, "_write_app_skill_links", lambda: None)
+    monkeypatch.setattr(bridges, "sel", lambda: rows)
     manifest = SimpleNamespace(skills=["skills/user"])
     assert bridges_skills._register_skills(APP, manifest, app_root) == []  # type: ignore[arg-type]
     assert (loader._dir / APP / "user" / "weekly" / "SKILL.md").read_text("utf-8") == _body(
@@ -816,11 +816,11 @@ def test_a_packaged_user_skill_never_replaces_the_apps_written_skills(
 def test_the_staged_notice_names_the_app_and_the_kind(
     loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew import skills_auto_model
+    from kiro_crew import skills
     from kiro_crew.dashboard.server_runtime.skill_learning import _pending_skill_notification
 
     seen: list[dict[str, Any]] = []
-    monkeypatch.setattr(skills_auto_model, "_emit_pending_staged", seen.append)
+    monkeypatch.setattr(skills, "_emit_pending_staged", seen.append)
     store = store_mod.AppSkillStore(loader, APP)
     created = store.create("weekly", _body("weekly"))
     _approve(loader, APP, "weekly")

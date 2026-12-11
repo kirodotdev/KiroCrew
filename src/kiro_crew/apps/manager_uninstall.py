@@ -225,7 +225,7 @@ def _back_up_own_skills(name: str) -> None:
     the app is gone either way, and a failure is logged.
     """
     from kiro_crew.apps import app_owned_skills
-    from kiro_crew.apps.bridges_sources import _skills_dir
+    from kiro_crew.apps.bridges import _skills_dir
 
     try:
         root = _skills_dir()

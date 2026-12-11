@@ -51,9 +51,7 @@ _MAX_BODY_BYTES = store_mod.MAX_CONTENT_BYTES * 3 + 4096
 
 
 def _app_claim(request: web.Request) -> str:
-    from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (  # noqa: PLC0415
-        creating_app,
-    )
+    from kiro_crew.dashboard.handlers.artifacts import creating_app  # noqa: PLC0415
 
     return creating_app(request)
 
@@ -106,7 +104,7 @@ async def _read_json(request: web.Request) -> dict[str, Any]:
 
 def _run_locked(request: web.Request, app: str, fn: Callable[[Any], Any]) -> Any:
     """Run *fn(store)* under the skill write lock: every SKILL.md writer takes it."""
-    from kiro_crew.dashboard.handlers._shared_workspace import _get_skills  # noqa: PLC0415
+    from kiro_crew.dashboard.handlers._shared import _get_skills  # noqa: PLC0415
     from kiro_crew.dashboard.handlers.prompts_skill_edits import (  # noqa: PLC0415
         _SKILL_WRITE_LOCK,
     )
@@ -145,7 +143,11 @@ async def _handle(
         _audit(app, operation, "error", request.get(_AUDIT_SLUG_KEY, slug), "internal_error")
         return _refused("internal_error", "The skill could not be changed.", 500)
     _audit(app, operation, "allowed", request.get(_AUDIT_SLUG_KEY, slug))
-    return web.json_response(payload, status=status)
+    # Each action answers 200 or 201 (a create); a literal status keeps the success
+    # path out of the error-code contract's computed-status bucket.
+    if status == 201:
+        return web.json_response(payload, status=201)
+    return web.json_response(payload)
 
 
 async def _list(request: web.Request, app: str, _slug: str) -> tuple[int, Any]:

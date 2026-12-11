@@ -20,6 +20,7 @@ DELETE /api/apps/issue-radar/repos
 DELETE /api/apps/ops-mission-control/ledger
 DELETE /api/apps/ops-mission-control/providers/{provider_id}/secret
 DELETE /api/apps/{name}/artifacts/{slug}
+DELETE /api/apps/{name}/skills/{slug}
 DELETE /api/chat/pins/by-query
 DELETE /api/connected-computers/local/grants/{grant_id}
 DELETE /api/connection-proxy
@@ -143,6 +144,7 @@ GET /api/apps/{app}/_jobs/active
 GET /api/apps/{app}/_jobs/recent
 GET /api/apps/{app}/_jobs/{run_id}
 GET /api/apps/{name}/config
+GET /api/apps/{name}/skills
 GET /api/autonudge/session-monitor
 GET /api/browser/live/{session}/recordings/{turn_id}
 GET /api/browser/live/{session}/recordings/{turn_id}/frames/{frame}
@@ -396,6 +398,8 @@ POST /api/apps/{name}/_sel
 POST /api/apps/{name}/dev
 POST /api/apps/{name}/frames/{point}/{point_id}
 POST /api/apps/{name}/kiro/{operation}
+POST /api/apps/{name}/skills
+POST /api/apps/{name}/skills/{slug}/enabled
 POST /api/apps/{name}/token
 POST /api/ask-question
 POST /api/auth/logout
@@ -596,6 +600,7 @@ PUT /api/apps/ops-mission-control/providers/{provider_id}/config
 PUT /api/apps/ops-mission-control/providers/{provider_id}/secret
 PUT /api/apps/ops-mission-control/settings
 PUT /api/apps/{name}/config
+PUT /api/apps/{name}/skills/{slug}
 PUT /api/deploy/config
 PUT /api/deploy/profiles/{name}
 PUT /api/gateway/live-target/removal-lease
