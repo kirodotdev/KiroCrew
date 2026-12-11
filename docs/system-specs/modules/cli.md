@@ -3252,7 +3252,15 @@ Without `--when-idle`, `restart` behaves as below.
      - Windows: the `Win32_Process.CommandLine` string from the system PowerShell
        (`process_command_line`, 10-second timeout), split with `shlex` in non-POSIX
        mode, the way `kirocrew stop` splits a listener's command line. The pid
-       usually comes from the run record, because the lock hides the stamp.
+       usually comes from the run record, because the lock hides the stamp. A
+       read that answers `""` logs `process command line unread: pid=<pid>
+       reason=<reason> elapsed_ms=<ms>` once per pid and reason
+       (`process_command_line_log`): WARNING for `no_powershell`, `timeout`,
+       `exit_nonzero`, `spawn_error` and `decode_error`, DEBUG for
+       `empty_output` (a gone process). It never carries the command line.
+       Each reason remembers at most 1024 pids, so gone processes never use up a
+       failure's budget; past a reason's cap, the 1st, 2nd, 4th, 8th, ... unlogged
+       read still writes its line with `unlogged_past_cap=<n>`.
 
      The read is not retried: no retry count exists for this probe. The first
      `gateway` element is the subcommand, since every launch shape (`kirocrew`,
