@@ -16,7 +16,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.computer_use import dispatch_pool
 from kiro_crew.dashboard.handlers import computer_use_setup as setup_api
+from kiro_crew.testing.wait import await_until, default_timeout
 
 pytestmark = pytest.mark.asyncio
 
@@ -66,6 +68,8 @@ class FakeSetup:
         self.status: object = _doc()
         self.result: object = _doc()
         self.actions: list[str] = []
+        #: The thread each action ran on, by action.
+        self.threads: dict[str, str] = {}
         self.status_error: BaseException | None = None
         self.action_error: BaseException | None = None
         self.release = threading.Event()
@@ -78,7 +82,8 @@ class FakeSetup:
 
     def run_setup_action(self, action: str) -> object:
         self.actions.append(action)
-        self.release.wait(5)
+        self.threads[action] = threading.current_thread().name
+        self.release.wait(default_timeout())
         if self.action_error is not None:
             raise self.action_error
         return self.result
@@ -243,6 +248,59 @@ async def test_a_slow_action_answers_with_current_status(fake: FakeSetup, monkey
     fake.release.set()
 
 
+@pytest.mark.parametrize("action", setup_api.SETUP_ACTIONS)
+async def test_only_the_desktop_check_runs_on_the_dispatch_pool(
+    fake: FakeSetup, action: str
+) -> None:
+    async with TestClient(TestServer(_owner_app())) as client:
+        response = await client.post("/api/computer-use/setup", json={"action": action})
+        assert response.status == 200
+    on_pool = fake.threads[action].startswith(dispatch_pool.THREAD_NAME_PREFIX)
+    assert on_pool is (action == "verify")
+
+
+async def test_a_desktop_check_asked_for_while_stopping_is_refused(
+    fake: FakeSetup, monkeypatch
+) -> None:
+    stopping = type(dispatch_pool.shutdown_event)()
+    stopping.set()
+    monkeypatch.setattr(dispatch_pool, "shutdown_event", stopping)
+    async with TestClient(TestServer(_owner_app())) as client:
+        response = await client.post("/api/computer-use/setup", json={"action": "verify"})
+        assert response.status == 200
+        body = await response.json()
+    # The check never started: no driver was asked and nothing was recorded.
+    assert fake.actions == []
+    assert body["state"] == "temporarily_unavailable"
+    assert body["user_action"] == setup_api.STOPPING_TEXT
+    assert body["problem"] == {
+        "code": "action_failed",
+        "message": setup_api.STOPPING_TEXT,
+        "recoverable": True,
+    }
+
+
+async def test_a_running_desktop_check_holds_the_slot(fake: FakeSetup, monkeypatch) -> None:
+    monkeypatch.setitem(
+        setup_api.ACTION_TIMEOUT_SECS,
+        "verify",
+        0.05,  # flake-ok: the check blocks on a gate opened after the response; the bound is the trigger
+    )
+    fake.release.clear()
+    fake.status = _doc("validating")
+    async with TestClient(TestServer(_owner_app())) as client:
+        first = await client.post("/api/computer-use/setup", json={"action": "verify"})
+        assert (await first.json())["state"] == "validating"
+        again = await client.post("/api/computer-use/setup", json={"action": "verify"})
+        assert (await again.json())["state"] == "validating"
+        assert fake.actions == ["verify"]
+        fake.release.set()
+        slot = setup_api._inflight
+        assert slot is not None
+        await await_until(slot, what="the running desktop check")
+    assert fake.actions == ["verify"]
+
+
 async def test_a_wedged_status_read_is_temporarily_unavailable(
     fake: FakeSetup, monkeypatch
 ) -> None:
@@ -252,7 +310,7 @@ async def test_a_wedged_status_read_is_temporarily_unavailable(
         "STATUS_TIMEOUT_SECS",
         0.05,  # flake-ok: the read blocks on a gate opened after the response; the bound is the trigger
     )
-    fake.get_setup_status = lambda: gate.wait(5) or _doc()  # type: ignore[method-assign]
+    fake.get_setup_status = lambda: gate.wait(default_timeout()) or _doc()  # type: ignore[method-assign]
     sys.modules[setup_api.SETUP_MODULE].get_setup_status = fake.get_setup_status  # type: ignore[attr-defined]
     try:
         async with TestClient(TestServer(_owner_app())) as client:
@@ -350,8 +408,9 @@ async def test_undocumented_keys_and_values_are_dropped(fake: FakeSetup) -> None
 async def test_a_native_verify_step_reaches_the_browser_as_not_applicable(
     fake: FakeSetup, state: str, ready_status: str
 ) -> None:
-    # The native driver runs no desktop check: shaping must keep that, never
-    # turn it into a pending check the rail would show as still to run.
+    # The built-in macOS and Windows drivers run no desktop check: shaping must
+    # keep that, never turn it into a pending check the rail would show as still
+    # to run.
     steps = [
         {"id": "verify", "status": "not_applicable"},
         {"id": "ready", "status": ready_status},

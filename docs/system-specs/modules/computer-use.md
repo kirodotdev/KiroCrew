@@ -816,7 +816,9 @@ and `policy.check_app` honours an entry that matched by name only when the drive
   resolved target, the launch probe, the resolved launch identity, the launched window
   and the `computer_list_apps` filter. `app_identity.dispatch_verifier` asks the driver
   once per program file for that call alone and turns an exception or a malformed answer
-  into a refusal. An empty list, or a name outside it, asks nothing.
+  into a refusal. An empty list, or a name outside it, asks nothing. The built-in Linux
+  driver's desktop check is not a tool call, so `desktop_check.run` builds its own the
+  same way, from the backend, once per run.
 - **Windows, built-in driver.** The program file is the one the kernel recorded when the
   process was created (`QueryFullProcessImageNameW`), not the module name the process
   reports about itself, and the entry must also match that file's name or stem. The
@@ -1624,7 +1626,15 @@ front, or keyboard focus. The rule is the same for every driver.
   `SendInput` has no per-process route, and so does the native Linux driver's
   XTEST route, since X11 sends keys only to the focused window. On macOS they take
   it only when the target app is frontmost: `AXFocused` in a background app moves
-  that app's own focus and not the operator's.
+  that app's own focus and not the operator's. The native Linux driver also takes
+  it on an element-addressed left click on a text field, on every route (`x`, `wx`
+  and `wa`): AT-SPI has no press for a text field, so the click calls `GrabFocus`,
+  and GTK 3 also raises and activates the field's window. A right click asks for
+  the field's menu instead and a middle click is refused, so neither takes focus
+  this way. That press is disclosed the
+  same way, per call through `DriverResult.took_focus`: `NOTE_FOCUS_TAKEN` once a
+  fresh read shows the field focused, `NOTE_FOCUS_MAY_HAVE_MOVED` on the refusal
+  when it does not.
 
 Nothing gives disclosed state back. Putting the pointer back would close the hover UI
 that `global` exists to reach before the refresh walk can show it. Giving focus back
@@ -2159,18 +2169,37 @@ capture (a frame withheld for `WITHHELD_NO_WINDOW` is still unannounced). The re
 maps
 the code through
 `IMAGE_OMITTED_NOTES` to `BLANK_FRAME_NOTE`, `MINIMIZED_WINDOW_NOTE` or
-`CAPTURE_FAILED_NOTE` where the other notes go. The field carries a code and never the
+`CAPTURE_FAILED_NOTE` where the other notes go. One code is stamped where no capture
+ran: routes `wa` and `wx` of the native Linux driver have no verified capture route,
+so every snapshot there carries `OMITTED_NO_CAPTURE_ROUTE`, whatever the window
+holds and whether an image was asked for (`linux_wayland.snapshot` for a frame on
+route `wa` or `wx`, `LinuxBackend.snapshot`'s X lane for an X client on route `wx`),
+rendered as `NO_CAPTURE_ROUTE_NOTE`. The field carries a code and never the
 text: the note is appended after the redaction pass, so every line that can appear there
 must be one `render` owns, and an unrecognised code falls back to the generic failure
 note rather than to silence or to the stamped string. The note appears after the secure
 and truncated notes (which keep precedence, so each note's "the tree above is complete"
 holds by construction), only when the walk requested an image, and only when no image is
-attached. The blank-frame note states only what the gate measured, not a diagnosis: a
+attached. `OMITTED_NO_CAPTURE_ROUTE` is the exception and comes before both: no capture
+runs on that session whatever the window holds, so neither a password field (an
+unproven GTK 4 or Qt text field counts as one) nor a larger tree budget is the reason,
+and naming either would send the model to close a dialog or re-walk for a picture that
+never comes. A walk that asked for no image (`screenshot: false`, or a refresh walk)
+gets no image note, except that the secure note shows whatever was asked: on a
+session with no capture route the no-capture note takes its place there too, so
+routes `wa` and `wx` (X clients and frames alike) say the same thing with and
+without `screenshot: false`. Route `x` has a capture route and stamps no code, so a
+secure field there keeps the secure note, which is the reason no picture would come.
+After a cut-off walk it is `NO_CAPTURE_ROUTE_CUT_NOTE`, which leaves out
+that the tree is complete. The blank-frame note states only what the gate measured, not a diagnosis: a
 uniform frame is what a swapchain surface produces, and also what an unprobed minimized
 window or an empty window produces. The notes carry no path and no pixel data, and there
 is still no `BitBlt` fallback. Pinned by
 `test_computer_use_snapshot.py::TestADroppedCaptureSaysWhy` (render, including the
-unknown-code fallback), `test_computer_use_capture_windows.py::TestCaptureSnapshotImageEndToEnd`
+unknown-code fallback, and the no-capture note in the secure note's place with no
+image asked for), the unproven-field cases of `test_computer_use_linux_wayland.py` and
+`test_computer_use_linux_xwayland.py` (routes `wa`, `wx` and `x`, each with and
+without `screenshot: false`), `test_computer_use_capture_windows.py::TestCaptureSnapshotImageEndToEnd`
 (each Windows exit), the degradation cases in `test_computer_use_capture.py` (macOS),
 `TestScreenshotSpoolNamesAreUnique::test_a_spool_failure_still_degrades_to_a_tree_only_result`
 (the spool) and `test_computer_use_floors.py::TestCaptureFloor` (the seam stamp, a
@@ -2265,7 +2294,10 @@ The gateway is async and the native work is blocking, so every dispatch is
 offloaded once, onto computer use's own pool:
 `await run_dispatch(fn, refuse)` (`computer_use/dispatch_pool.py`) submits `fn` to
 `dispatch_executor()`. Both `tools.dispatch` and the gateway handler's
-`_dispatch_off_loop` use it, with `tools.refuse_while_stopping` as `refuse`.
+`_dispatch_off_loop` use it, with `tools.refuse_while_stopping` as `refuse`. The
+setup handler's `verify` (the desktop check) uses it too, with its own refusal
+(`computer_use_setup.STOPPING_TEXT` in a `temporarily_unavailable` document): a
+check is not a tool call, so it writes no tool-invocation row.
 
 A native call into another program cannot be cancelled once it starts, so a hung
 target holds its worker until it answers. On macOS that is at most
@@ -2597,7 +2629,7 @@ values.**
 |---|---|
 | macOS | Supported. ApplicationServices AX + CoreGraphics + ImageIO via ctypes. The upstream driver is not offered on macOS yet: `driver: upstream` there selects an `UnsupportedBackend` (`backend.MACOS_UPSTREAM_REASON`) and setup reports `unsupported`; `auto` and `native` are the native driver. |
 | Windows | **Full tool set.** UIAutomationCore over raw ctypes COM (no `comtypes`) + `PrintWindow`/GDI+. Element-addressed actions go through UIA control patterns: the pointer does not move, no keystroke is sent and the driver writes no focus, but the app can still take keyboard focus and the foreground in response (an `Invoke` on a background Edge window did), and the result reports such a take only where the driver makes one (a keyboard verb's focus step), because it does not read the foreground after a pattern call; the pointer and keyboard routes exist but are opt-in by name, because Windows has no per-process input delivery. A right or middle click by element refuses and names `global`. A left single or double `auto` click at a point presses the control UI Automation's hit test finds on top there, once the cached snapshot confirms it by role, title and frame, or refuses, and never moves the pointer. A scroll on an element that does not scroll moves its nearest scrolling container and names it. See [The Windows driver](#the-windows-driver). `auto` stays on this driver even with the upstream one installed; only `driver: upstream` in the owner-only `computer_use.json` selects the upstream driver ([The upstream driver](#the-upstream-driver)), which delivers in the background only and refuses `global`. |
-| Linux | **Upstream driver** (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)). X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. `driver: native` selects Kiro Crew's own X11 driver (`linux_driver.LinuxBackend`, see [The native Linux driver](#the-native-linux-driver)); Wayland and Xwayland refuse it with `unsupported_session`. |
+| Linux | **Upstream driver** (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)). X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. `driver: native` selects Kiro Crew's own driver (`linux_driver.LinuxBackend`, see [The native Linux driver](#the-native-linux-driver)): X11, and a Wayland desktop observed only: the accessibility tree of native Wayland windows with no `DISPLAY` (route `wa`), and of X clients and native Wayland windows listed together on Xwayland or with a local `DISPLAY` (route `wx`), each with `observe_tree` only, no capture and no raw input. |
 
 Every unimplemented path **refuses rather than raises**, mirroring how
 `dashboard/handlers/terminal.py` handles the Windows PTY, and names what is
@@ -2621,9 +2653,10 @@ behind the same seam. No upstream code ships in the wheel.
   (not the record) before executing it. Upstream's own installers, `update`,
   `connect`, `mcp-config`, `skills`, `autostart` and install telemetry never run.
 - **Environment** (`env.py`): built from an allowlist (display, session bus, locale,
-  Windows system dirs, toolkit a11y switches). Telemetry and the update check are
-  forced off, the permission mode is pinned to `standard`, and both upstream homes
-  point at `<data-home>/computer-use/home`.
+  Windows system dirs, toolkit a11y switches only with a value that keeps the bridge
+  on, never `NO_AT_BRIDGE`). Telemetry and
+  the update check are forced off, the permission mode is pinned to `standard`, and
+  both upstream homes point at `<data-home>/computer-use/home`.
 - **Supervisor** (`supervisor.py`): one `cua-driver mcp` stdio child per gateway, a
   closed allowlist of 13 upstream tools (network, installer, script, browser,
   clipboard, recording and launch tools are unreachable), one call at a time, a
@@ -2646,8 +2679,9 @@ behind the same seam. No upstream code ships in the wheel.
   click (a drag and an element action have no alternative); an effect other
   than `confirmed` is reported as unverified and `none` as not done. Launch uses Kiro
   Crew's own catalogs through `run_launch` (Linux: `launch_linux.py`,
-  root-owned `.desktop` entries in system directories only), never upstream's
-  `launch_app`.
+  root-owned `.desktop` entries in system directories only, started with
+  `launch_linux.spawn_env`'s environment like the built-in driver's launch), never
+  upstream's `launch_app`.
 - **Secure fields**: Linux `password text`, or a text entry offering no copy/cut
   action (a GTK 4 password entry reports a plain `text box`); Windows treats every `Edit` as secure unless Kiro Crew's own
   UIA walk proves the window has no password field, because the upstream tree does
@@ -2677,8 +2711,9 @@ behind the same seam. No upstream code ships in the wheel.
   `feat/computer-use-upstream-driver-macos-preview`.
 - **Install dir protection**: `<data-home>/computer-use/` is a READONLY crew-home
   leaf and a protected path, like the keystone and the Browser Harness prefix, so a
-  sandboxed process cannot replace the driver, rewrite its record or edit setup
-  progress.
+  sandboxed process cannot replace the driver, rewrite its record, edit setup
+  progress or write a pass into the built-in Linux driver's desktop check record
+  (`desktop-check.json`).
 - **Selection** (`backend.select_default_backend`): the keystone's `driver` key
   (`auto` / `native` / `upstream`). Linux `auto` is upstream; Linux `native` is the built-in X11 driver; Windows `auto` and
   `native` are the native driver, and only `upstream` (set in the owner-only
@@ -2694,8 +2729,10 @@ The floors in `computer_use/floors.py` run from `service.py` for every backend:
 screenshot suppression (secure element, truncated walk, unknown window), secure
 values dropped, the live-view frame emitted once after the spool, pointer
 confinement to the window bounds (fail closed when unknown; native drivers keep
-their own hit test via `confines_points_natively`), keystrokes only to an addressed
-element, and name-only launch queries (`floors.check_launch_query`, in
+their own hit test via `confines_points_natively`, which the native Linux driver
+also sets on route `wa`, and on `wx` under a Wayland variable, where it refuses every
+point itself), keystrokes only to an
+addressed element, and name-only launch queries (`floors.check_launch_query`, in
 `service.launch_app` before any backend is called). The self-window title
 preference (`floors.representative_window`) is the one rule the drivers apply,
 because only a driver knows whether its input goes to a process or to one window:
@@ -3611,20 +3648,31 @@ that is on screen.
 ### The native Linux driver
 
 `linux_driver.LinuxBackend` is Kiro Crew's own Linux driver: X11 for windows, input
-and capture, AT-SPI for controls, in plain Python over `struct` and sockets (no
-ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
+and capture, AT-SPI for controls, and a Wayland desktop observed only: AT-SPI for the
+windows too with no `DISPLAY` (route `wa`), and X clients listed through the X server
+beside those windows on Xwayland or with a local `DISPLAY` (route `wx`), in plain
+Python over `struct` and sockets (no ctypes, no libX11, no libdbus; the one library it
+uses is Pillow, for the JPEG).
 
 - **Selection.** Only `driver: native` in the keystone selects it; `auto` keeps
   the open-source driver on Linux and `policy.resolve_click_method` is unchanged.
   A `linux_driver` that will not import degrades to an `UnsupportedBackend` with
   `DRIVER_IMPORT_REASON`, as on macOS and Windows.
-- **Sessions** (`linux_session`). The checks run cheapest first and the
-  environment checks never connect: `WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland`,
-  then `DISPLAY` (missing or malformed, a TCP form, a socket path form), then a
-  running `Xwayland` of this user that names the display, then the connection,
-  the `XWAYLAND` extension, the `Xwayland` scan again, and the owner proof. Wayland,
-  Xwayland, a network display, a path display, an unprovable owner and a missing
-  AT-SPI bus are `unsupported_session`; a missing, malformed or unreachable display,
+- **Sessions** (`linux_session`). The session's kind (its `DISPLAY` and whether
+  it is Wayland) comes from `desktop_session.env_facts`, the one place that reads
+  it from the environment. `linux_session` reads no variable itself; it hands the
+  environment on only to the X transport, which connects to `DISPLAY` with the
+  `XAUTHORITY` cookie, and to the bus probe. For a gateway started as a service
+  that environment carries the display and cookie `x11_discovery` found (see
+  below). The checks run cheapest first and
+  the environment checks never connect: a missing `DISPLAY` (route `wa` under
+  W, else `no_desktop_session`), then a malformed, TCP or socket path `DISPLAY`,
+  then `WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland`, which proves route `wx` at
+  once, then a running `Xwayland` of this user that names the display, then the
+  connection, the `XWAYLAND` extension, the `Xwayland` scan again, and the owner
+  proof, which every X connection runs, a `wx` one too. A network display, a path
+  display, an unprovable owner and a missing AT-SPI bus are `unsupported_session`;
+  a missing, malformed or unreachable display,
   a refused cookie and a timeout are `no_desktop_session`. The `Xwayland` scan
   reads each process's kernel name first and its command line only when that
   name is `Xwayland` or unreadable, since a command-line read waits on the
@@ -3633,22 +3681,187 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
   `setup.PROBLEM_UNSUPPORTED_SESSION` and `setup.PROBLEM_NO_DESKTOP_SESSION`, and a
   pin test holds them equal.
+- **Routes** (the route classifier, `SessionVerdict.route`). Two signals decide the
+  route, and each only ever turns a route off. W is `WAYLAND_DISPLAY` set or
+  `XDG_SESSION_TYPE=wayland`. XW is a `DISPLAY` served by Xwayland, shown by the
+  `/proc` scan above or by a bounded `QueryExtension("XWAYLAND")`; the query runs
+  only when W is false, so a status read on a Wayland session never connects to
+  the X socket, where a connect can start an on-demand Xwayland. A scan that
+  stopped at its cap or deadline is no verdict: route `none`. Capabilities come
+  from `linux_session.capabilities`, which claims raw input on route `x` alone:
+
+  | Route | When | What the built-in driver does |
+  |---|---|---|
+  | `x` | a local `DISPLAY`, no W, no XW | Supported once the owner proof holds and the live `org.a11y.Bus` probe answers. The tree, capture, posted input, and `foreground_input` when the server has XTEST (each focus take is disclosed in the result, and setup lists `LIMIT_FOREGROUND_INPUT`) |
+  | `wx` | W or XW, with a local `DISPLAY` | Supported once the live `org.a11y.Bus` probe answers, else `unsupported_session` (`R_ATSPI`); under XW the owner proof holds first. `observe_tree` alone: X clients come from the X server and other windows are AT-SPI frames, elements act through accessibility, and nothing captures or sends raw input (see route `wx` below) |
+  | `wa` | W, no `DISPLAY` | Supported once the live `org.a11y.Bus` probe answers, else `unsupported_session` (`R_ATSPI`). `observe_tree` alone: windows are AT-SPI frames, elements act through accessibility, and nothing captures or sends raw input (see route `wa` below) |
+  | `none` | no display, a display Kiro Crew does not use, a check that did not finish | The typed refusal of that check, every capability false |
+
+  A `DISPLAY` in a network, socket path or malformed form gets the same typed
+  refusal with or without W (`R_TCP`, `R_PATH`, `R_MALFORMED`) and route `none`,
+  with the session's kind (`wayland` under W): Kiro Crew uses no such server on
+  either, so the nested-X sentence, which says to restart without the Wayland
+  variables, would lead only to that same refusal.
+
+  Every text of route `wa` or `wx` starts with one limitation sentence, the same
+  on every compositor (`LIMIT_WAYLAND`). `R_WAYLAND`, the text of route `wa`, adds
+  the one step that lifts it, logging in with an X11 session, which the guide's
+  Wayland troubleshooting entry names too (a pin reads both); a supported `wa`
+  session lists `R_WAYLAND` first among its limitations, and `connect` refuses with it,
+  since there is no X server to connect to. A supported `wx` session lists one text
+  first: under W, `R_WAYLAND_DISPLAY` adds the nested-X sentence (a `DISPLAY`
+  that is not Xwayland, such as a nested Xvfb, gains input once Kiro Crew starts
+  without the Wayland variables; an Xwayland one is still caught by XW), and under
+  XW alone `R_XWAYLAND` names the display as Xwayland. Both point at `driver: auto`, whose
+  open-source driver captures Xwayland apps, for as long as Linux `auto` selects
+  that driver, and a pin test fails once it does not. A `wa` session whose bus does
+  not answer refuses with the missing-bus reason and no such pointer, because that
+  driver refuses a session with no `DISPLAY` too. No text offers a setting that
+  makes the built-in driver send raw input or capture on a Wayland desktop.
+
+  Every `R_*` and `LIMIT_*` text of `linux_session` can reach a setup document, and
+  the setup handler cuts a string past its `MAX_TEXT` with no mark, so each fits
+  that cap with the longest value each placeholder takes: a `DISPLAY` or an
+  exception's name cut by `_shown`, which every text that repeats one goes through,
+  and a server's text cut by `x11_wire`. `test_every_setup_text_fits_the_dashboard_cap`
+  formats them all that way, reads the owner-proof texts from `x11_windows`, and
+  fails on a placeholder it has no longest value for. `_shown` keeps printable
+  ASCII, writes every other character and a backslash as its Python escape, and
+  ends a value it cuts at 64 characters with `...`, never inside an escape, so a
+  refusal names the value it judged: a `DISPLAY` of `:0` and a carriage return is
+  refused as `:0\r`, never as the `:0` the same text asks for.
+- **Route `wa`** (`linux_wayland`). A Wayland session with no `DISPLAY` has no X
+  server, and nothing asks the compositor anything: the AT-SPI bus is the whole
+  view. `LinuxBackend` picks this lane by route (`linux_session.env_route`, which
+  reads the environment alone and opens nothing), so
+  `backend.select_default_backend` stays the one platform branch. A window is a
+  showing top-level child (`atspi_tree.TOPLEVEL_ROLES`: a frame, window, dialog,
+  alert or file chooser, or a filler, which is how Qt reports a plain top-level
+  `QWidget` that is neither a main window nor a dialog) of an
+  application on the registry, read through the walk API
+  (`AtspiClient.applications`, `scan`, `walk`), at most 32 per application
+  (`MAX_FRAMES_PER_APP`). Until the first accessible application starts the
+  registry, the bus answers its name with `NameHasNoOwner` (this client never starts
+  it), and `applications` reads that as no application, so the listing is empty on
+  `wa` and holds the X windows on `wx` instead of failing, and an X window's snapshot
+  gets its route's no-tree reason. A desktop shell's own process is not read, by the program
+  file `launch_linux.exe_name` reads (`DESKTOP_SHELL_PROGRAMS`: `gnome-shell`, whose
+  stage is a showing `ROLE_WINDOW` holding the top bar and the overview,
+  `mutter-x11-frames`, the GTK 4 process that draws each X client's title bar as a
+  frame titled like the client, `plasmashell`, whose panels and desktop Qt reports
+  as frames, and `kwin_wayland`). Those surfaces are the session's furniture, which
+  route `x` never lists either (override-redirect, dock, desktop and window-manager
+  frame windows), and the desktop check would otherwise read the shell instead of
+  an app. Another shell's surfaces are listed, and GNOME and KDE on Wayland are
+  proof rows no host has run yet. An application that hangs or whose root is
+  defunct is left out and the rest are listed; a listing that reaches its deadline
+  fails rather than come back short, since past it every app reads as hung. The
+  title is the frame's
+  name (at most 512 characters), so the built-in title denial and the self-window
+  rule refuse a Kiro Crew tab by the words the frame shows; a process is shown by
+  its active frame, then a titled one, and a denied title wins as everywhere. The
+  app's name is its accessible application's name, or its program file
+  (`launch_linux.exe_name`) when that is empty, and its bundle id is its Flatpak id
+  or that program file. The Flatpak id is read only from a regular `.flatpak-info`,
+  since a FIFO in a process's own root would park the listing under the shared
+  AT-SPI lock. No D-Bus name or object path reaches the model: each frame gets a
+  positive integer from `WindowIds`, one table per backend, shared with route
+  `wx`'s X windows, that keeps at most `MAX_WINDOW_IDS` (1,024) windows, each by
+  refs whose paths `MAX_REF_PATH_CHARS` bounds, drops the
+  one listed longest ago, and never issues an id twice, so a dropped or stale id
+  names nothing. A call re-reads the frame its
+  id names under the same pid and refuses when it is gone (`_ERR_NO_WINDOW`).
+  Element frames are measured from the frame's own extents, which Mutter reports at
+  (0, 0); with none, no element gets a frame. The snapshot claims no window origin
+  (`window_bounds` is `None`), and every snapshot carries
+  `OMITTED_NO_CAPTURE_ROUTE`, a screenshot asked for or not. Element verbs act as on X11 through `atspi_actions`: a
+  press, `set_value`, `scroll`, `perform_action`, and typing into a text field
+  through `InsertText`. Every verb that needs raw input (a coordinate click or drag,
+  a `global` click, an element click only the pointer could deliver (a middle click,
+  or a right click on an element with no menu action), a key press, and typing with
+  no element or into a control without `EditableText`) gets the one refusal
+  `_ERR_NO_RAW_INPUT`, which names `element_index` and never sends the model back to
+  `computer_get_state`. `confines_points_natively` is true on this route, and on
+  `wx` under a Wayland variable, so the service never asks for window bounds the
+  session cannot give. A launch finds the new frame by its program file as on X11
+  and waits for no tree, since a listed frame is one.
+- **Route `wx`** (`linux_wayland.list_observed`, `LinuxBackend._input_session`).
+  Xwayland, or a Wayland session with a local `DISPLAY`, runs the X11 lane observed
+  only. Each call opens its X connection through `linux_session.connect`, which
+  proves the owner as on route `x` and gives the connection its route
+  (`X11Session.route`); under W the environment proves `wx` and neither Xwayland
+  check runs. The listing is every X window the owner proof admits, topmost first,
+  then the AT-SPI frames of every application whose pid owns none (`skip_pids`) and
+  that is no desktop shell, as on route `wa`, so one process is listed once: an X
+  client is its X window, and its own frames are that window's tree. An X client
+  with no application on the bus (Tk, Java without its accessibility bridge, Wine)
+  is still listed by its X window. Both kinds take
+  their ids from the one `WindowIds` table (`XWindowKey` for an X window,
+  `FrameKey` for a frame), so no xid reaches the model, and a call resolves its id
+  back to that window under the same pid (`linux_wayland.x_window_of`) or refuses.
+  One listing issues at most `MAX_WINDOW_IDS`. A frame's id snapshots as on route
+  `wa`. An X window's snapshot finds and walks its frame as on route `x`, and every
+  snapshot carries `OMITTED_NO_CAPTURE_ROUTE`, an image asked for or not: no
+  `GetImage` is sent.
+  A window with no frame refuses with `_ERR_NO_TREE_OBSERVED`, or for a Flatpak app
+  `_ERR_FLATPAK_OBSERVED`, which say that nothing else reaches the window there
+  instead of offering the coordinate clicks route `x` posts; one whose process
+  switched its bridge off names the switch, as on route `x` (see "An app that
+  switched its bridge off" below). Element verbs act
+  through AT-SPI as on route `x`. Every verb that sends raw input opens its X
+  connection through `_input_session`, which closes it and refuses with
+  `_ERR_NO_RAW_INPUT` on any route but `x` before anything is sent, so no
+  `SendEvent`, XTEST or uinput input reaches an Xwayland client; under W the same
+  refusal comes before any connection, as on route `wa`. A launch matches the new
+  window by its program file in the same listing and waits for the tree of an X
+  window only. `window_bounds` reads an X window's bounds; a frame has none.
+
+  **Capture waits for the pixel check.** No real machine has shown that `GetImage`
+  on Xwayland returns only the named client's pixels: a rootless Xwayland can hand
+  back black, stale or another window's content where a Wayland window overlaps
+  the client. So no capture path runs on `wx`, and `screenshot` and
+  `window_capture` stay false there. Turning capture on needs the pixel-check proof
+  row: on headless Mutter, headless Weston and `xwfb-run`, an `xterm` or `xeyes` X
+  client overlapped by a GTK 4 Wayland window is captured, the PNG is saved and
+  compared against a solid fill colour, and only a capture holding the client's own
+  pixels on every one of them lifts the gate. Until then the honest answer is
+  `no_capture_route`.
+
+  Residuals of this route. With XW and no Wayland variable the environment cannot
+  show `wx`, so a middle click, a right click with no menu action, and typing with
+  no element, and a key press with no element, get the route `x` texts, and the
+  follow-up they suggest gets
+  `_ERR_NO_RAW_INPUT`; there `confines_points_natively` is false, so a coordinate
+  gesture on a frame's window refuses as unconfined, since a frame has no bounds. A
+  call under W connects to the X server, which can start an on-demand Xwayland; a
+  status read never does, so under W an X server that does not answer, or an owner it
+  cannot prove, shows only as the first call's refusal, and that refusal holds for
+  every listing, launch and snapshot, a native Wayland window's too, since each one
+  opens the X connection first. A Flatpak app's frames carry the proxy's pid, so a
+  Flatpak X client can be listed both by its X window and as a frame under that
+  pid. The pid join for Tk, Java without its bridge, Wine and Flatpak apps, and the
+  frame extents of an X client on Xwayland, are proof rows no host has run yet.
 - **Connections.** One X connection per dispatch, opened by the call and closed
   before it returns; no X state outlives it. The socket is the abstract
   `\0/tmp/.X11-unix/X<n>` name, then the path, as libxcb tries them; the cookie is
-  the one libxcb would pick from the session's authority file, and it is never
-  logged or put in an error. Any local user can bind an abstract name the X server
+  the one libxcb would pick from the session's authority file (for a gateway started
+  as a service, the file the search below chose), and it is never logged or put in
+  an error. Any local user can bind an abstract name the X server
   has not, so the abstract socket is kept only when `SO_PEERCRED`
   (`platform_compat.unix_socket_peer_uid`) says its listener runs as this uid or
-  root; any other listener, or one whose uid cannot be read, is closed before a
+  root and, for this uid, `desktop_peer.socket_refusal` finds nothing against it
+  (a process the agent's sandbox started can bind the name too). Both checks run in
+  `x11_wire.connect_socket` on the socket the session then uses, before its first
+  byte. Any other listener, or one whose uid cannot be read, is closed before a
   byte is sent, so the cookie never reaches it, and the path is tried; when nothing
   listens there either, the refusal says the abstract socket belongs to another user
-  (`x11_wire.X11ForeignSocket`, `linux_session.R_FOREIGN_SOCKET`). The path is
-  not checked: the root-owned sticky `/tmp/.X11-unix` keeps a running display's
-  socket from being replaced, and a server another account runs stays reachable
-  there. `dbus_client.connect` reads the same uid and refuses a bus socket of
-  another user before its SASL line, failing that address rather than trying its
-  next entry. Each request is bounded by 2 s inside a 30 s dispatch deadline, and a
+  (`x11_wire.X11ForeignSocket`, `linux_session.R_FOREIGN_SOCKET`), or why it was not
+  used (`x11_wire.X11RefusedSocket`, `linux_session.R_REFUSED_SOCKET`). The path is
+  not checked: the root-owned sticky `/tmp/.X11-unix` keeps another user from
+  replacing a running display's socket, and a server another account runs, or one a
+  container's backend cannot read the namespace of, stays reachable there.
+  `dbus_client.connect` reads the same uid and refuses a bus socket of another user
+  before its SASL line, failing that address rather than trying its next entry. Each request is bounded by 2 s inside a 30 s dispatch deadline, and a
   timed-out or dropped connection is closed with nothing re-sent. The AT-SPI
   connection is one shared client behind one lock (a call waits at most 25 s for
   it, then refuses, and a driver close that cannot wait leaves the call holding it
@@ -3656,6 +3869,268 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   bus fails the call and is reopened by the next one. Under it, no auto-start, no
   `Properties.GetAll`, no re-send and a reply bounded before it is built are
   [The D-Bus client](#the-d-bus-client)'s guarantees.
+- **A gateway started as a service** (`x11_discovery`). A gateway the desktop
+  login did not start (a systemd unit, the installed Linux service) inherits no
+  `DISPLAY` or `XAUTHORITY`. When the gateway's own environment names no display
+  server (no `DISPLAY` and no `WAYLAND_DISPLAY`), `x11_discovery.session_env` puts
+  a small overlay on top of it: `DISPLAY`, `XAUTHORITY`, and `WAYLAND_DISPLAY` when
+  the user's login exported one. Beside an X display that variable makes the route
+  `wx`, which only turns raw input off; with no X display it is the Wayland desktop
+  itself, route `wa`. That name is a socket in the runtime directory, the
+  environment's `XDG_RUNTIME_DIR`, else `/run/user/<uid>`
+  (`service.common.session_runtime_dir`), so when the environment names no
+  `XDG_RUNTIME_DIR` the overlay carries the directory the compositor was checked in,
+  and an app launched with the overlay reaches that compositor; one the environment
+  names is kept. `LinuxBackend._environ` and `linux_session.setup_session_info` hand that
+  mapping to `classify`, `connect`, the bus probe and launched apps; nothing writes
+  `os.environ`, and an injected environment is used as it is. The display is the
+  session `platform_compat._user_manager_desktop_session` reads from the user's
+  systemd manager (checked values, and a display only while its socket exists),
+  else an X server of this uid: a process whose program, and its kernel name when
+  that can be read, are in `X_SERVER_NAMES` (X.Org, Xwayland, Xvfb, Xvnc,
+  Xtigervnc, Xdcv, Xephyr) and whose command line names `:N`, with
+  `/tmp/.X11-unix/X<N>` present. A socket counts only
+  through such a process, so a second user's X server is never chosen, and a server
+  started with `-displayfd` alone (GDM's Xorg) names no display and is found only
+  through the user manager. `:1` comes before `:0`, then the rest by number, since
+  a virtual desktop (DCV, VNC) usually takes `:1` beside a console session's `:0`.
+  The cookie follows a fixed order: the first file that holds an MIT-MAGIC-COOKIE-1 for
+  that display among `XAUTHORITY` from the gateway's environment, the user
+  manager's `XAUTHORITY`, a DCV session's `/run/user/<uid>/dcv/*.xauth` (at most 64
+  directory entries read), `~/.Xauthority`, and the absolute `-auth` file on the
+  command line of this user's X server for that display. When none holds one the
+  overlay has no `XAUTHORITY` and the connection goes ahead with no auth. A cookie
+  is read only to see that a file holds one; it is never kept or logged, and the
+  overlay names only the file. A found display is classified like any other: a
+  network display gets `R_TCP`, and an Xwayland one route `wx`, observed with no
+  raw input. The /proc scan is `linux_session.server_argvs`, the Xwayland check's
+  scan too, bounded by `MAX_PROC_SCAN` and the classify deadline
+  (`CLASSIFY_DEADLINE_SECS`), and a scan that stopped finds nothing. A search that
+  fails leaves the environment as it was, so the refusal is `R_NO_DISPLAY`. The
+  search runs on each read of the environment, so one call can scan /proc more
+  than once; the user manager's answer is kept for 30 s. No host has run GDM's
+  rootless Xorg or a DCV session yet, so those two sources are proof rows.
+  Every local display from either source is used only when
+  `desktop_peer.x_display_refusal` finds nothing against its X server (see "Never
+  a display or bus the sandbox started" below), and the user manager's
+  `WAYLAND_DISPLAY` only when `desktop_peer.wayland_display_refusal` finds nothing
+  against the compositor at `<runtime dir>/<name>`. A refused user-manager
+  display gives way to the /proc scan, and a refused display there to the next in
+  the order above; each number is asked once per search. A display that accepts no
+  connection leaves the environment as it was, so the refusal is `R_NO_DISPLAY`.
+  When a display or compositor was found and refused for where its server was
+  started, and none was used, `session_env` returns the environment as a
+  `desktop_session.DiscoveredEnv` holding the first such reason, and the refusal is
+  `R_DISPLAY_REFUSED`, which names it instead of an unset `DISPLAY` and says no
+  desktop display was used, since the server refused may be the compositor alone.
+- **Finding the AT-SPI bus** (`atspi_bus`). `open_client` finds the a11y bus and
+  connects to it; `bus_state` tells `classify` and setup whether it answers. Both
+  walk the same candidates in the same order. `AT_SPI_BUS_ADDRESS` in the
+  environment is used as it is. Otherwise the first candidate that answers wins.
+  First come the session buses `dbus_client.session_bus_addresses` names
+  (`DBUS_SESSION_BUS_ADDRESS`, `$XDG_RUNTIME_DIR/bus`, `/run/user/<uid>/bus`),
+  each asked `org.a11y.Bus.GetAddress` only once `NameHasOwner` says the name has
+  an owner, so the bus launcher is never started. Then come the buses named in the
+  exec-time environment of this user's own processes, for a gateway started over
+  ssh or as a unit with none of those, such as one whose desktop's user bus listens
+  at a private path. Last comes the X root window's `AT_SPI_BUS` property, which
+  names the a11y bus itself. The /proc scan reads at most `MAX_PROC_SCAN` entries
+  and stops at the deadline. It reads a process only while its entry belongs to
+  this uid, checked again once the read is done, so a pid another user took over in
+  between is dropped. It asks
+  `at-spi-bus-launcher` first (`launch_linux.exe_name`), then the session leaders,
+  then the rest, each oldest first (`platform_compat.read_proc_stat`), so the
+  desktop's own processes come before any started after them. Each environment is
+  read through `bounded_read` up to 128 KiB (`MAX_ENVIRON_BYTES`), and a variable
+  the cap cuts is not taken. A read of another process's environment waits on that
+  process's memory lock, which a busy process can hold, so it runs on a thread of
+  its own (`_read_environ`): a caller waits for it at most 0.5 s
+  (`ENVIRON_READ_SECS`) and never past its deadline, then takes that environment as
+  unreadable and goes on to the next process; a caller asking for a file whose read
+  is still running waits on that read; and while 4 reads (`MAX_ENVIRON_READS`)
+  still run, no other environment is read, so a stuck process costs at most that
+  many threads, and neither a status read nor a driver call waits on it. Only `AT_SPI_BUS_ADDRESS`, which comes first, and
+  `DBUS_SESSION_BUS_ADDRESS` are kept, the first entry of each deciding, and only a
+  printable ASCII value of at most 1,024 bytes (`MAX_ADDRESS_BYTES`). The root
+  property is read only through the X connection the call already holds: a
+  snapshot of an X window, route `wx`'s listing, a launch waiting for its tree, and
+  a status read that connected to the X server pass theirs, so asking never
+  connects to an X server, and a status read under W never reads it. Its
+  atom is looked up, never created, and the value is taken only as an 8-bit
+  `STRING` that fits in 1,024 bytes. A candidate that does not connect, or a
+  session bus where `org.a11y.Bus` has no owner, gives way to the next; a session
+  bus that connects and then times out or drops ends the search (`bus_state`
+  reports it as not answering). Every address is handed to `dbus_client.connect`
+  as an argument, which checks the peer's uid. Both also hand it
+  `desktop_peer.socket_refusal`, which `dbus_client.connect` asks about the
+  connected socket before its first byte, for the a11y bus whatever named it (a
+  process's environment, the root window and the owner of `org.a11y.Bus` on a
+  session bus are all other processes) and for a session bus a process's
+  environment named. `bus_state` walks the candidates as `open_client` does, so a
+  session bus whose `org.a11y.Bus` has an owner is reachable only once the a11y bus
+  its `GetAddress` names connects and is not refused; that connection is closed
+  with no call sent. A refused bus is closed with nothing sent and gives way to the
+  next candidate, as one that does not connect (see "Never a display or bus the
+  sandbox started" below). The first candidate that answered decides what a
+  failure says: when it was refused, the call's error is
+  `atspi_bus.ERR_ATSPI_REFUSED`, `bus_state` is `BUS_REFUSED` and setup says
+  `linux_session.R_ATSPI_REFUSED`, each naming why; when it was a session bus
+  with no running a11y bus, they say that. Nothing writes `os.environ`, and no address or
+  other environment content is logged, kept, or put in an error or a status
+  detail. Residuals: any process of this uid outside the sandbox can name a bus in
+  its own environment or set the root property. A planted
+  address is reached only once the environment, the runtime path, the launcher
+  and every process ranked before it have failed, and a process that calls
+  `setsid` ranks with the session leaders; a client opened with no X connection (an
+  element verb on a client a snapshot did not open) skips the root property; and
+  an app the driver launches gets only the bus addresses the gateway's own
+  environment names (`launch_linux.spawn_env`), not the bus found here. A gateway
+  over ssh, a dbus-broker user bus and the launcher's root property are proof
+  rows no host has run yet.
+- **Never a display or bus the sandbox started** (`desktop_peer`). The backend
+  runs in the gateway: the agent's MCP server only forwards each call
+  (`mcp_computer`), and `dashboard.handlers.computer_use` runs
+  `tools.dispatch_tool` on computer use's own dispatch threads (`dispatch_pool`);
+  `kirocrew computer` runs the same dispatch in its own process
+  (`computer_use.cli`). The user namespace of that process is ours. The agent's
+  sandbox is a user namespace the launcher nests below the gateway's, mapping the
+  one uid to itself (`sandbox_launcher_program`), so a server the agent starts
+  there runs as this uid and passes every uid check above. A server reached
+  through what another process names is therefore judged by its listener: the
+  kernel's `SO_PEERCRED` on the connected socket
+  (`platform_compat.unix_socket_peer_credentials`) gives the listener's pid and
+  uid. A listener of another uid is used with no namespace read: the sandbox maps
+  no other uid, and each connection's own uid check stands. For this uid,
+  `desktop_peer.socket_refusal` reads the listener's namespace through the socket
+  (`unix_listener.namespace_relation`), never by its pid number alone: the kernel
+  keeps reporting the number after the listener has ended, while a child it handed
+  the socket to keeps it open, and another process can then be given the number.
+  Where the kernel has `SO_PEERPIDFD` (Linux 6.5), the socket hands out a pidfd for
+  the listener (`platform_compat.unix_socket_peer_pidfd`) and the namespace is read
+  pinned by it, so an ended listener reads as unknown and so does a number another
+  process took. On an older kernel the process at the number must show that it is
+  the listener: it holds the listening socket the connection reached, or a child of
+  it in our namespace does (a launcher that hands its socket to the bus it starts
+  and closes its own copy, as `at-spi-bus-launcher` does for dbus-broker). The
+  listening socket is found through the kernel's socket diagnostics
+  (`NETLINK_SOCK_DIAG`): the listener whose queue holds the connection, or, once it
+  is accepted, the one listener with the server end's name and socket file. That
+  proof is asked inside the pin of the read. `platform_compat.user_namespace_relation`
+  opens `/proc/<pid>/ns/user` with the process pinned (that pidfd, or one
+  `pidfd_open` gives where the kernel has it, and its start time from
+  `/proc/<pid>/stat` either way) and walks the namespace's parents with
+  `NS_GET_PARENT`, at most `USER_NAMESPACE_WALK_LIMIT` (32) levels: ours is `SAME`
+  and used, one whose walk reaches ours is `DESCENDANT` and refused, and one where
+  the kernel ends the walk with `EPERM` (an ancestor of ours, or another branch)
+  is `OUTSIDE` and used. The kernel opens another process's namespace only for a
+  caller allowed to ptrace it (`proc_ns_get_link` in `fs/proc/namespaces.c` asks
+  `ptrace_may_access`, and fails with `EACCES`). For a process of the caller's uid
+  that needs `CAP_SYS_PTRACE` over the namespace its memory belongs to when it is
+  not dumpable (`__ptrace_may_access` in `kernel/ptrace.c`), and over its
+  credentials' namespace unless that is the caller's own and the process holds no
+  capability the caller lacks (`cap_ptrace_access_check` in
+  `security/commoncap.c`). An unprivileged backend holds every capability in each
+  namespace its uid made below its own (user_namespaces(7), `cap_capable`), so a
+  process whose memory belongs to a namespace the sandbox made, as a process the
+  sandbox runs has once its exec there, is always opened. Where the open fails with
+  `EACCES` or `EPERM`, `user_namespace_relation` reads `/proc/<pid>/uid_map` inside
+  the same pin instead: the kernel opens it with no ptrace check of its own
+  (`proc_id_map_open` in `fs/proc/base.c`; a `/proc` mounted with `hidepid=` puts
+  every entry of a process behind that check for a reader outside the mount's `gid=`
+  group, `proc_pid_permission`, so there the map is not read and the listener is
+  refused) and shows the map of the process's credentials' namespace, each lower id
+  as the reader's namespace numbers it, or as that namespace's parent does when the
+  map is of the reader's own namespace and it has a parent, which is how
+  `/proc/self/uid_map` reads below the initial namespace (`uid_m_show` in
+  `kernel/user_namespace.c`). A map byte-identical to our own `/proc/self/uid_map`
+  is `SAME_MAP` and used: a listener in our namespace that is not dumpable or holds
+  file capabilities, such as `kwin_wayland` or `gnome-shell` installed with
+  `cap_sys_nice`, which on Mutter and KWin also listens on the Xwayland sockets it
+  hands the X server with `-listenfd`. A map of exactly one extent counting
+  4294967295 uids is `OUTSIDE` and used: the initial namespace, as a backend inside
+  a rootless container that shares the host's desktop and session bus (toolbox,
+  distrobox) reads the host's servers. Every other map, an unreadable one and any
+  other errno are refused, since a failed open alone proves nothing: a process
+  whose namespace is below ours becomes unreadable once its memory belongs to a
+  namespace above it, as an exec of a binary it cannot read leaves it
+  (`would_dump` in `fs/exec.c`), or as a process that entered a namespace with no
+  exec and then stopped being dumpable is. A namespace below ours shows neither
+  shape unless ours maps one uid to itself, or a writer holding `CAP_SETUID` over
+  ours gave it, or a namespace between it and ours, more than one of our uids:
+  without that capability a map is one uid with count 1 (`new_idmap_permitted` in
+  `kernel/user_namespace.c`), which is all the sandbox writes; a namespace maps only
+  ids its parent maps; and a count of 4294967295 needs a parent that maps every uid
+  in one extent (`map_id_range_down`). Two shapes cannot be told apart, and a
+  listener there that the kernel will not open reads as `SAME_MAP` and is used: a
+  backend that itself runs in a namespace mapping its one uid to itself, as the
+  sandbox maps it, reads one below its own that maps the uid the same way; and a
+  writer holding `CAP_SETUID` over ours, such as root in a container the backend
+  runs in, can copy our map into a namespace below ours, as it could start a server
+  of this uid in ours. A walk past the limit, a listener that
+  ended, a pid number another process holds, a listener that cannot be told from
+  that process, and a socket the kernel gives no credentials for are refused. On a
+  kernel without `SO_PEERPIDFD` the proof reads the process's descriptors, which
+  the kernel shows only to a reader allowed to ptrace it (`proc_fd_access_allowed`
+  in `fs/proc/base.c`), and those of a process that is not dumpable belong to the
+  root of the namespace its memory belongs to (`task_dump_owner` in
+  `fs/proc/base.c`), which the sandbox does not map. So there a listener whose
+  namespace cannot be opened is never proven the listener and is refused, and a
+  sandboxed one that is not dumpable is refused as one whose origin cannot be
+  read: both map shapes are used only from Linux 6.5, or where a child of the
+  listener in our namespace holds the socket (`test_desktop_peer_real_userns.py`
+  shows each shape on a real kernel). The
+  checks cover both
+  `x11_discovery` sources, the user manager's `WAYLAND_DISPLAY`, and the bus
+  candidates above. Nothing is sent to a refused X server, compositor or bus: each
+  check runs on the connected socket before its first byte, in
+  `x11_wire.connect_socket` for an X server's abstract name, in
+  `dbus_client.connect` for a bus, and in `desktop_peer` for a probe. Off Linux
+  nothing is checked. Why a server was skipped is logged at debug level, with no
+  environment content, and a refusal a user sees names why (`R_REFUSED_SOCKET`,
+  `R_DISPLAY_REFUSED`, `R_ATSPI_REFUSED`).
+  Residuals: on a kernel without `SO_PEERPIDFD`, a backend inside a rootless
+  container that shares the host's desktop and session bus refuses a host display,
+  a host compositor and the host's a11y bus of its uid, the last even when its own
+  environment's session bus names it, and a listener of this uid in our namespace
+  that is not dumpable or holds file capabilities is refused too unless a child of
+  it here holds the socket, so the user manager's `WAYLAND_DISPLAY` is left out
+  there; on a `/proc` mounted with `hidepid=` that the backend's groups do not
+  exempt, a listener the kernel will not open is refused on any kernel, its uid map
+  unread; a backend inside a container whose host servers run in a namespace other
+  than the initial one refuses them on any kernel; and the two shapes above that
+  read as ours are used. An X display's path socket is not judged in the session's
+  own connection, only by the discovery probe, which is a connection of its own: a
+  process of this uid that replaced the socket file of a server with no abstract
+  name, or of one whose abstract name was refused, is reached unjudged by the
+  gateway's own `DISPLAY`, and for a found display when it did so between the probe
+  and the session's connection. On a kernel without `SO_PEERPIDFD`, a process in
+  our namespace given an ended listener's number that holds the listening socket
+  too (one the listener passed it to) is taken for the listener. A
+  server the agent asks a host service to start (`systemd-run --user` over the
+  session bus) runs in the host's namespace and is used; the session buses this
+  process's own environment and runtime path name are not checked;
+  `kirocrew computer` run inside the sandbox takes the sandbox's namespace as its
+  own, and a server there is one that command could reach anyway; and under a Wayland
+  variable the X check connects to the X socket, which can start an on-demand
+  Xwayland. Pinned by `test_computer_use_desktop_peer.py` (the rule, its named
+  places, and real sockets of this process), `test_computer_use_unix_listener.py`
+  (the diagnostics reply, the search for the listening socket and the proof, built
+  byte by byte, and real sockets and a child holding one on Linux),
+  `test_platform_compat_user_namespace.py` (the walk, each uid map shape and errno
+  of a refused open, the pin around the map read, a held pidfd, the proof and the
+  credentials), the sandbox cases of `test_computer_use_x11_discovery.py`,
+  `test_computer_use_atspi_bus.py`, `test_computer_use_x11_wire.py` and
+  `test_dbus_client.py` (a refused socket gets no byte), and
+  `test_desktop_peer_real_userns.py` (a listener inside the real sandbox refused
+  through both discovery sources, dumpable or not; a namespace two levels down
+  refused; a listener of ours that is not dumpable used by its map, and one that
+  hands its socket to a dumpable child here used on any kernel; one below ours
+  whose memory stayed in ours refused by its map; ours read as the initial
+  namespace, and a sibling's as the asker's own map, from a namespace of its own
+  with one uid; the one-uid shape the map cannot tell apart; and, as pid 1 of a
+  pid namespace of its own, a listener that ended refused while its number is free
+  and once a process in ours took it, with and without `SO_PEERPIDFD`; run by the
+  namespace-sandbox CI job).
 - **Owner proof** (`x11_windows`). X-Resource 1.2 must report this process's own
   pid for its own connection before any other pid is trusted. A window is listed
   only when X-Resource names exactly one pid for its client, never for resource
@@ -3677,7 +4152,36 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   Each node keeps only what the app cannot inflate: a `GetState` reply longer than
   the two words of an `AtspiStateSet` (`atspi_tree.STATE_WORDS`) is unreadable, as
   a failed read is, and of the interface names only those the driver tests for
-  (`atspi_tree.KNOWN_INTERFACES`) are kept.
+  (`atspi_tree.KNOWN_INTERFACES`) are kept. A ref is made only from an object path
+  of at most 1,024 characters (`atspi_tree.MAX_REF_PATH_CHARS`), the bus name being
+  at most 255 by the D-Bus grammar, so the remembered walks and the window-id
+  table hold bounded refs; a longer path is left out as a malformed one is: a
+  walk that met one is truncated, and a listing leaves out the app or frame.
+- **An app that switched its bridge off** (`atspi_bus.bridge_switched_off`). When
+  no application on the bus has the window's pid (`atspi_tree.AtspiNoApplication`,
+  an `AtspiNoFrame` that `find_frame` raises before any frame is read), the
+  snapshot reads that one process's exec-time environment for `NO_AT_BRIDGE`
+  alone, through the bus scan's reader: up to 128 KiB (a variable the cap cuts is
+  not taken, and the first entry decides), only while the entry belongs to this
+  uid (checked before the read and again after it), and only before the call's
+  deadline. When the value reads as 1 the way the ATK bridge reads it (C `atoi`:
+  `1`, `01` and `+1` do; `0`, `10` and an empty value do not), the route's no-tree
+  reason (`ERR_NO_FRAME` on `x`, `_ERR_NO_TREE_OBSERVED` on `wx`) is followed by
+  `_ERR_BRIDGE_OFF`'s sentence: the app was started with `NO_AT_BRIDGE` set, which
+  turns an app's accessibility bridge off, and reading it needs the app closed and
+  started again, with `computer_launch_app` or with the variable unset. It says
+  what the switch does and never claims it is the cause. Every other window keeps
+  its reason, and nothing is read for it: an app on the bus with no matching
+  frame, a Flatpak window (whose pid the proxy hides), and a GTK 4 app, which
+  reads no such switch and publishes its tree. Another user's process, a value
+  that leaves the bridge on and an unreadable environment keep the route's reason
+  too. No environment content is logged, kept or returned. An app
+  `computer_launch_app` starts never carries the switch (see Launching), so that
+  call is a way to read such an app once it is closed. The read runs under the
+  shared AT-SPI lock, through the bus scan's time-bounded reader, so a process that
+  holds its memory lock keeps the lock for at most `ENVIRON_READ_SECS` and its
+  window keeps the route's reason. Residual: gedit and a GTK 4 app started with the
+  switch are proof rows no host has run yet.
 - **GTK 4 geometry.** GTK 4 answers a screen-relative `GetExtents` with (0, 0)
   from 4.10 and with its window coordinates before, so a GTK 4 walk
   (`atspi_tree.extents_are_window_relative`) reads `COORD_WINDOW`. Those measure
@@ -3688,10 +4192,23 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   less the shadow, within 2 px (`snapshot_linux.FRAME_SIZE_SLACK_PX`), or every
   frame of that snapshot is withheld rather than guessed.
 - **Launching.** `launch_app` resolves only through the root-owned `.desktop`
-  catalog and passes the launched app the desktop allowlist of
-  `desktop_env.desktop_env` (display, session bus, locale, accessibility
+  catalog and passes the launched app `launch_linux.spawn_env`: the desktop
+  allowlist of `desktop_env.desktop_env` (display, a gateway started as a
+  service's found one included, session bus, locale, accessibility
   switches and `GSK_RENDERER`, without which a GTK 4 app on a server with no
-  OpenGL aborts before it maps), with `PATH` set to the system path. The launched
+  OpenGL aborts before it maps), with `PATH` set to the system path, and that
+  environment alone (`spawn_detached` has no inherited default). `NO_AT_BRIDGE`
+  is never in it: it only ever turns an app's accessibility bridge off, and a
+  host built on Chromium sets it for itself, so a gateway such a host starts
+  carries it. `GTK_A11Y` and `GNOME_ACCESSIBILITY` are in it only as `atspi` and
+  `1` (`desktop_env.BRIDGE_ON_VALUES`): GTK 4 reads `none` as no backend and
+  `test` as one on no bus, and Firefox reads `0` as accessibility off, so any
+  other value is left out and the app keeps its own default. The downloaded
+  driver's Linux launch goes through the same
+  `spawn_env`, and that driver's child environment (`driver_runtime/env.py`)
+  through the same allowlist, so neither passes it on. Residual: a gateway
+  started with the switch set, from a shell or from the desktop app, is a proof
+  row no host has run yet. The launched
   window is matched on its executable name AND a program file only root can have
   written (`linux_driver_apps.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
   the one the entry calls the program by or, for an entry that starts its program
@@ -3791,11 +4308,11 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   once focus has been asked for, every later refusal or error of that call reports
   `None`, including the refusal for a focus the window did not keep
   (`x11_input.ERR_WINDOW_FOCUS`), and once the focus is seen to hold it reports
-  `True`, on a success too (`linux_driver_keys._Moves`). A click on a text field
-  reports it the same way, and its result says only that the field's window may
-  have come to the front. A `global` click or drag reports `moved_pointer` on a
-  refusal once its first XTEST motion is out, and no result words a pointer move
-  itself. Each verb runs in the shared `backend.run_guarded`;
+  `True`, on a success too (`linux_driver_keys._Moves`). A left click on a text
+  field by its element reports it the same way, and its result says only that the
+  field's window may have come to the front. A `global` click or drag reports
+  `moved_pointer` on a refusal once its first XTEST motion is out, and no result
+  words a pointer move itself. Each verb runs in the shared `backend.run_guarded`;
   `linux_driver_texts._named` first raises an X11 or D-Bus failure as the refusal
   `failure_text` words, which never repeats the exception's message and is not
   logged, since a D-Bus error can carry an app's reply. Any other exception reaches
@@ -3821,7 +4338,7 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   (`x11_input.ERR_UNMAPPED_GLYPH`), never as Shift and the US key. A written
   `shift+2` names the `2` key and stays Shift+2 on every layout, as `shift+i`
   stays Shift and the `i` key.
-- **Capture** (`x11_capture`). In order: a hidden or unmapped window is
+- **Capture** (`x11_capture`, route `x` alone). In order: a hidden or unmapped window is
   `minimized`, a window any other toplevel overlaps is `obscured` (GetImage would
   return that window's pixels). That includes the app's own dialogs and menus: a
   dialog can show what the main window must not, so the screenshot waits until
@@ -3849,7 +4366,8 @@ ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
   GTK 4 frames of one size are told apart by title only, and otherwise refuse as
   ambiguous. A Flatpak app reaches the accessibility bus through
   `xdg-dbus-proxy`, so its bus pid is the proxy's and its tree is never paired
-  with its window (`_ERR_FLATPAK_NO_FRAME`); its coordinate clicks still work.
+  with its window (`_ERR_FLATPAK_NO_FRAME`, and on route `wx`
+  `_ERR_FLATPAK_OBSERVED`); on route `x` its coordinate clicks still work.
   The launch catalog reads only system Flatpak installs, and `flatpak run`
   prefers a user install of the same id, whose program is the user's own file,
   so that launch is not confirmed. With `fs.protected_hardlinks=0`, which is not
@@ -3924,8 +4442,14 @@ things:
   else (the PUT's order), then a non-owner gets the shared `owner_only` refusal.
   The POST is a mutating method, so the dashboard CSRF barrier applies to it like
   every other one; it is not in `CSRF_EXEMPT_EXACT_METHODS`.
-- **How long.** Each call runs on the bounded subprocess pool under a deadline
-  (`STATUS_TIMEOUT_SECS`, `ACTION_TIMEOUT_SECS`). Past an action's deadline the
+- **How long.** Each call runs on a bounded pool under a deadline
+  (`STATUS_TIMEOUT_SECS`, `ACTION_TIMEOUT_SECS`). `verify`, the desktop check,
+  reads the desktop through a driver, so it runs on computer use's own dispatch
+  pool through `run_dispatch` (see Threading), and once Kiro Crew is stopping it
+  starts none: the answer is `temporarily_unavailable` with the problem
+  `action_failed` and `STOPPING_TEXT` ("Kiro Crew is stopping, so the desktop
+  check was not started ..."), and nothing is checked or recorded. Every other
+  call runs on the bounded subprocess pool. Past an action's deadline the
   response is the current status (an install that outlasts its 30 s reads
   `installing`, and the dialog polls from there). A pool thread cannot be
   cancelled, so the handler keeps the running action in one slot and a second
@@ -3964,11 +4488,22 @@ driver** button; macOS `driver: upstream`
 (`unsupported_platform`) shows the same button. The `use_builtin_driver` action
 sets the keystone's `driver` back to `auto` (the built-in driver there) and
 uninstalls nothing; on Linux, where `auto` is the open-source driver, it does nothing.
-Native Linux walks `ready` alone, like the other built-in drivers (its `verify`
-step is `not_applicable`, see below), and its session comes from
-`linux_session.setup_session_info`: Wayland and Xwayland read `unsupported`
-(`unsupported_session`), a missing `DISPLAY` reads `temporarily_unavailable`
-(`no_desktop_session`).
+Native Linux walks `verify`, `ready` (its desktop check, see below), and its
+session comes from `linux_session.setup_session_info`: once the bus answers, a
+plain X11 session (route `x`) lists `LIMIT_FOREGROUND_INPUT` when its server has
+XTEST, saying that keys go to the focused window and so move keyboard focus into
+the app, and that a model-named `global` click or drag moves the real pointer,
+and `LIMIT_NO_XTEST` in its place when it has none; a
+Wayland session with no `DISPLAY` (route `wa`) is supported with `observe_tree`
+alone and `R_WAYLAND` as its limitation, and Xwayland or a Wayland session with a
+local `DISPLAY` (route `wx`) is supported with `observe_tree` alone and
+`R_WAYLAND_DISPLAY` under W, or `R_XWAYLAND` under XW alone, as its limitation; a
+network or socket path `DISPLAY`
+with or without W reads `unsupported` (`unsupported_session`) with every capability
+false, a missing
+`DISPLAY` with no Wayland signal or a malformed one reads
+`temporarily_unavailable` (`no_desktop_session`), and the document shows
+`linux_session.capabilities` as they are.
 
 The setup document carries no grant readings at all: the native macOS driver's
 walk is `ready` alone (see below), and nothing in the setup read calls
@@ -3995,26 +4530,89 @@ session and the driver), or posts `verify` after a failed desktop check.
 
 None of the actions turns the feature on. The intro's Turn on Computer Use is the existing
 keystone PUT (`{"enabled": true}`), and `ready` is the setup module's verdict.
-On the upstream driver it requires both the keystone and a passed verify.
+On the upstream driver and on the built-in Linux driver it requires both the
+keystone and a passed desktop check.
 
-**The built-in driver runs no desktop check yet, and setup never claims one.**
-On the native driver `ready` means only that the keystone is on and the desktop
+**On the built-in Linux driver `ready` means a passed desktop check for this
+desktop on this version of Kiro Crew.** There `verify` runs
+`desktop_check.run` over the shared backend and the keystone's
+`load_policy_config()`, and `check_record` keeps the outcome:
+
+- The check lists the apps with a window (`list_apps`) and takes, in the
+  listing's order, the first `MAX_CHECK_WINDOWS` (4) that `policy.check_app`
+  permits (`pick_targets`), so an app the floor or the operator's lists deny,
+  and Kiro Crew's own window (the self-window rule, `dashboard.bot_name`
+  included), are skipped, and on routes `wa` and `wx` a desktop shell is never
+  listed. It hands `check_app` the same identity check a tool call does, built
+  from the backend's `verify_anchor`, so an `allowed_apps` entry that matched by
+  name counts only when the driver vouches for the window. It reads them in turn,
+  and the first whose tree reads with at least one control decides the check: a
+  window with no tree, or an empty one, says nothing about the desktop (an X client
+  with no accessibility bridge, such as Tk, Java, Wine or `xeyes`, publishes none),
+  so the next one is read, and when none of them reads the first one's failure is
+  the outcome. Each read is one bounded `snapshot`, so the cap bounds the check's
+  time. It reads a window's
+  tree with one `snapshot` that also asks for the capture at
+  `MIN_SCREENSHOT_MAX_PX`, runs `floors.harden_snapshot` over it as for an agent's
+  read, and only measures the capture: an encoded image with both sides above
+  zero, which the driver's blank-frame gate (`OMITTED_BLANK_FRAME`) already
+  refused when the frame had no distinct pixels.
+  The image is never stored or returned, nothing is clicked, typed or pointed at,
+  and the record is the only file written. A session whose `capabilities` claim no
+  `screenshot` (routes `wa` and `wx`) asks for no capture (`capture=False`,
+  `TREE_REQUEST`): the check passes on the tree, so a window the capture floor
+  would withhold (a password field, a truncated tree) does not fail it there, and
+  its detail says no capture was taken; a driver that answers a requested capture
+  with `no_capture_route` counts the same. A listing that failed, no permitted
+  window, no readable tree among the windows read, and every other capture that
+  brought no image on the window that decided fail it, with a detail naming which (`CAPTURE_REASONS` names each
+  `OMITTED_*` code and each floor that withheld the image). On route `x` the
+  listing runs from the top of the stack, and a window another one covers, Kiro
+  Crew's own included, fails as `OMITTED_OBSCURED`. The app's name and the driver's own
+  sentence pass `policy.redact_result` (the sentence is also capped) before a
+  detail repeats them.
+- The record is `<data-home>/computer-use/desktop-check.json`, beside
+  `setup-state.json` in the `computer-use` leaf, which is READONLY in the agent's
+  sandbox (`security/paths_lists.py`), so the agent can read it and cannot write a
+  pass. It is a bounded map (`MAX_ENTRIES`, 8; past it the oldest entry is
+  dropped), each entry keyed by the platform's identity and Kiro Crew's version
+  (`kiro_crew.__version__`) and holding `passed`, the time and a short `detail`
+  (`MAX_DETAIL_CHARS`). The identity is `SessionInfo.check_identity`, which
+  `linux_session.setup_session_info` fills for a supported session with the route,
+  the X server's vendor, the display and the uid; macOS and Windows supply none.
+  It is written atomically (a temp file, then a replace) and read through
+  `bounded_read` (`MAX_RECORD_BYTES`); a missing, unreadable, corrupt or oversized
+  file, and any malformed entry, reads as no record.
+- `build_status` gets the record for the current identity and version (`check`).
+  With none the state is `not_configured` with `verify` current ("Run the desktop
+  check."); while the check runs it is `validating`; a failed one is `error` with
+  `verify` failed and the problem `verify_failed` carrying the detail; a passed one
+  goes on to the keystone, as on the upstream driver (`disabled` with `ready`
+  current while it is off, otherwise `ready`). A record for another desktop or
+  another version does not count, so a new display, X server, route or user, or an
+  upgrade of Kiro Crew, asks for the check again.
+- `reset` leaves the record in place: it removes the open-source driver's
+  install, which the built-in driver has none of, so the dialog's error view offers
+  no Reset on the built-in driver, only Check again, which posts `verify`.
+
+**The built-in macOS and Windows drivers run no desktop check yet, and setup never
+claims one.** There `ready` means only that the keystone is on and the desktop
 session is supported; the macOS grants show on the card, from the config route's
 probe. So:
 
-- the native walk keeps the `verify` id with the status `not_applicable` in
+- their walk keeps the `verify` id with the status `not_applicable` in
   every outcome (`ready` and `disabled` included), and the `ready` pass in
   `build_status` never marks a `not_applicable` step done;
 - a native failure (no built-in driver on this OS, no desktop session, a session
-  it cannot use) marks `ready` failed;
+  it cannot use) marks `ready` failed, on Linux too;
 - `driver.healthy` reads the upstream install, its check and its supervisor
-  only, so it is false on the native driver, even beside a leftover upstream
+  only, so it is false on every native driver, even beside a leftover upstream
   install;
-- the `verify` and `restart_driver` actions act on the upstream driver only. On
-  the effective native driver they return the document and never build the
-  supervisor, so a direct POST cannot start a leftover upstream install. The card
-  offers neither there, and the dialog's rail hides a `not_applicable` step, so
-  the native rail shows Ready alone.
+- the `restart_driver` action acts on the upstream driver only, and so does
+  `verify` outside native Linux. On the effective native driver they return the
+  document and never build the supervisor, so a direct POST cannot start a
+  leftover upstream install. The card offers neither on macOS and Windows, and the
+  dialog's rail hides a `not_applicable` step, so their rail shows Ready alone.
 
 The UI is three pieces under `website/src/pages/settings/`:
 
@@ -4023,7 +4621,9 @@ The UI is three pieces under `website/src/pages/settings/`:
   as `temporarily_unavailable`, get their own views rather than "The driver is not
   answering"; on macOS the no-desktop view has no body of its own and the problem
   notice carries the backend's reason; `unsupported` always reads as unsupported),
-  `readinessFor(doc, permissions)` derives the card's badge, `stepsFor` falls back to the platform's
+  `readinessFor(doc, permissions)` derives the card's badge, `runsDesktopCheck(doc)`
+  says whether the driver has a desktop check to run (the open-source driver and
+  the built-in Linux driver), `stepsFor` falls back to the platform's
   walk (macOS: ready alone, since its only driver is the built-in one, which has
   no install step and no desktop check yet; Windows and Linux: install, session,
   verify, ready, never a permission step),
@@ -4037,12 +4637,19 @@ The UI is three pieces under `website/src/pages/settings/`:
   spinner runs forever; the Ready view renders only for `state == "ready"`.
   Focus moves to the new
   view's heading on every view change, and the step rail marks the current step
-  with `aria-current="step"`.
+  with `aria-current="step"`. A Wayland session gets one note chosen by
+  `driver.kind`: the downloaded driver's says the desktop may ask to approve
+  screen sharing, and the built-in driver's says it never captures a window or
+  sends keystrokes or clicks at a point there, so no such prompt appears. The
+  verify view's body is also chosen by `driver.kind`: the built-in Linux driver's
+  (`verify_body_native`) says it reads only a window it may use, that its picture
+  is measured and never kept, and that on Wayland it takes none.
 - `ComputerUseSetupStatus.tsx`: the Settings card. Readiness, OS support, driver,
   the two permissions (macOS, from the config payload's `permissions` prop), the
   desktop session (Windows, Linux), the backend's limitations, one primary action
   (Set up / Continue setup, none while the page is locked by policy, where every
-  setup step is refused), Restart driver, and a folded diagnostics list of wire
+  setup step is refused), Restart driver, Run check (once ready or after a failed
+  check, where `runsDesktopCheck` holds), and a folded diagnostics list of wire
   values.
 
 The chat entry point is `pages/chat/ComputerUseSetupLink.tsx`: a finished
@@ -4566,27 +5173,34 @@ runner's display.
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -a` (pinned absolute) with no document and no arguments |
-| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, and the detached spawn |
-| `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist |
-| `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the Linux session's kind from the environment (`env_facts`), the macOS console and Windows Session 0 checks, and `detect`, which asks the driver in use for its Linux claim |
-| `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |
+| `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, and the program file and Flatpak id a running pid is named by |
+| `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist that never holds `NO_AT_BRIDGE` and copies a switch that can also turn the bridge off only with the value that keeps it on (`BRIDGE_ON_VALUES`) |
+| `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the five named capabilities a session claims (`capability_flags`), the Linux session's kind from the environment (`env_facts`), the macOS console check, the Windows session check over `windows_desktop`'s facts (`detect_windows`), and `detect`, which asks the driver in use for its Linux claim |
+| `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, the lane it picks by route, the X connection a raw-input verb must open (`_input_session`), `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |
 | `computer_use/linux_driver_texts.py` | Every result, refusal and note text of the Linux driver, and how a failure is worded without its message (`failure_text`, `_named`) |
 | `computer_use/linux_driver_apps.py` | Listing, resolving and launching apps, the launched window matched on a root-owned program file (`exe_is_trusted`), the bounded wait for its tree, and the dispatch and launch deadlines |
 | `computer_use/linux_driver_keys.py` | Typing and key presses, the verified X and AT-SPI focus they take first, and what one call moved of focus and the real pointer (`_Moves`) |
 | `computer_use/linux_driver_pointer.py` | Element presses, posted and `global` clicks and drags, and the X coordinate range check |
 | `computer_use/linux_driver_elements.py` | `set_value`, `scroll` and `perform_action` over AT-SPI |
-| `computer_use/linux_session.py` | Which Linux sessions the native driver works on, the typed refusal for each other one, and the setup session info |
+| `computer_use/linux_session.py` | Which Linux sessions the native driver works on: the Xwayland signals over `desktop_session`'s environment facts, the bounded /proc scan for this user's X server processes (`server_argvs`), the session's route, the route each X connection proved (`X11Session.route`), the capabilities each route claims, the typed refusal for each other session, and the setup session info |
+| `computer_use/linux_wayland.py` | Routes `wa` and `wx`: native Wayland windows as AT-SPI frames, the one bounded window-id table for frames and `wx`'s X windows (`WindowIds`), the frame listing, `wx`'s listing of X windows and frames together (`list_observed`), and the window-relative snapshot with no capture |
 | `computer_use/x11_wire.py` | The X11 protocol client: DISPLAY parsing, the cookie, the local socket, the handshake and the bounded requests the driver sends |
+| `computer_use/x11_discovery.py` | The display and cookie of this user's desktop for a gateway whose environment names no display server (a service): the user manager's session, else this user's X server found in /proc, the cookie file in its fixed order, and the overlay `session_env` puts on the environment without writing `os.environ` |
+| `computer_use/desktop_peer.py` | Whether a display or bus another process names may be used: the listener's `SO_PEERCRED` credentials, another uid used with no namespace read, and for this uid a user namespace below ours, or one that cannot be read or told from the process now at its pid number, refused (`socket_refusal`, which `x11_wire.connect_socket` and `dbus_client.connect` ask before a socket's first byte); the X display and Wayland socket checks discovery runs (`x_display_refusal`, `wayland_display_refusal`) |
+| `computer_use/unix_listener.py` | Which process listened on the unix socket a connection reached, and its user namespace (`namespace_relation`): pinned by the listener's `SO_PEERPIDFD` pidfd, or on an older kernel proven by the process at the pid number holding the listening socket, found through `NETLINK_SOCK_DIAG` (`listening_inode`), itself or through a child in our namespace |
 | `computer_use/x11_windows.py` | The X11 window list with the X-Resource owner proof, stacking, point ownership and the obscured check |
 | `computer_use/x11_capture.py` | Window screenshots over GetImage, the omitted reasons, and the Pillow JPEG encode |
 | `computer_use/x11_input.py` | XTEST pointer and keyboard input, posted pointer events, the keymap, held-modifier checks and verified focus |
-| `computer_use/atspi_tree.py` | The AT-SPI client: finding the bus and the frame, the bounded walk, live node reads and the secure rule |
+| `computer_use/atspi_bus.py` | Finding the AT-SPI bus: the environment, the runtime path, this user's processes' environments and the X root window's `AT_SPI_BUS`, in order, the client opened on it (`open_client`) and the bus state setup reports (`bus_state`); and whether an app's own process was started with `NO_AT_BRIDGE` set (`bridge_switched_off`), through the same bounded environment reader |
+| `computer_use/atspi_tree.py` | The AT-SPI client: finding the frame, the bounded walk, live node reads and the secure rule |
 | `computer_use/atspi_actions.py` | Element actions over AT-SPI: the live re-check, action ladders, focus, text insertion, values and scrolling |
-| `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and one X window into a `Snapshot` and the `WalkRefs` an action re-checks |
+| `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and its window (an X window, or a route `wa` frame) into a `Snapshot` and the `WalkRefs` an action re-checks |
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
 | `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |
 | `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend, and the self-window rule the drivers apply per process |
 | `computer_use/setup.py` | The setup state machine: `get_setup_status()` / `run_setup_action()` over install, session and the non-destructive check |
+| `computer_use/desktop_check.py` | The built-in driver's desktop check, platform-free over the backend seam: one permitted window's tree and one measure-only capture |
+| `computer_use/check_record.py` | The desktop check's record, platform-free: a bounded map per platform identity and Kiro Crew version in `desktop-check.json`, written atomically, read bounded |
 | `computer_use/driver_runtime/pin.py` | The upstream driver pin: version, archive and binary digests per (os, arch) |
 | `computer_use/driver_runtime/install.py` | Download, verify, safe extraction, install record, start-time verification |
 | `computer_use/driver_runtime/env.py` | The driver child's environment: `desktop_env`'s allowlist, its own home, and telemetry and update checks forced off |
@@ -4617,7 +5231,7 @@ runner's display.
 | `mcp_computer.py` | The thin stdio shim (`kirocrew mcp-computer`) |
 | `testing/fake_computer_use.py` | `FakeComputerUseBackend`, shipped in the wheel |
 | `dashboard/handlers/computer_use.py` | `/api/computer-use/{config,invoke,frame}` |
-| `dashboard/handlers/computer_use_setup.py` | `/api/computer-use/setup` (GET, POST): gate, deadline, document shaping |
+| `dashboard/handlers/computer_use_setup.py` | `/api/computer-use/setup` (GET, POST): gate, deadline (`verify` on the dispatch pool), document shaping |
 | `website/src/pages/settings/ComputerUsePanel.tsx` | Settings → Computer Use |
 | `website/src/pages/settings/ComputerUseSetupStatus.tsx` | the Setup card on that page |
 | `website/src/pages/settings/ComputerUseSetupDialog.tsx` | the first-use setup dialog |

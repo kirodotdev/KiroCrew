@@ -8,8 +8,6 @@ bound the client set, so every deadline here is exact and nothing sleeps.
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 from computer_use_atspi_fake import (
     ACC,
@@ -31,7 +29,13 @@ from computer_use_atspi_fake import (
 
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use.atspi_tree import AtspiClient, Ref
-from kiro_crew.dbus_client import BUS_NAME, Call, DBusConnectError, DBusConnectionLost, DBusTimeout
+from kiro_crew.dbus_client import (
+    BUS_NAME,
+    Call,
+    DBusConnectionLost,
+    DBusRemoteError,
+    DBusTimeout,
+)
 from kiro_crew.testing.clock import ManualClock
 
 APP = ":1.20"
@@ -39,8 +43,6 @@ PID = 4242
 FRAME = "/org/a11y/atspi/accessible/1"
 START = 1000.0
 DEADLINE = START + at.WALK_DEADLINE_SECS
-SESSION = "unix:path=/run/user/1000/bus"
-A11Y = "unix:path=/run/user/1000/at-spi/bus,guid=0123"
 
 
 @pytest.fixture
@@ -233,188 +235,6 @@ def test_secure_verdict(
 
 
 # ---------------------------------------------------------------------------
-# Finding the bus
-# ---------------------------------------------------------------------------
-
-
-class Connector:
-    """A ``connect`` that hands out fakes by address and records what was asked."""
-
-    def __init__(self, buses: dict[str, FakeAtspiBus]) -> None:
-        self.buses = buses
-        self.asked: list[str] = []
-
-    def __call__(self, address: str, *, uid: int | None, deadline: float, clock: object) -> Any:
-        self.asked.append(address)
-        bus = self.buses.get(address)
-        if bus is None:
-            raise DBusConnectError("nothing listens there")
-        return bus
-
-
-ENV = {"DBUS_SESSION_BUS_ADDRESS": SESSION}
-
-
-def test_explicit_address_is_used_without_the_session_bus(
-    deadline: float, clock: ManualClock
-) -> None:
-    connect = Connector({})
-    address = at.discover_address(
-        {"AT_SPI_BUS_ADDRESS": A11Y}, uid=1000, deadline=deadline, connect=connect
-    )
-    assert address == A11Y
-    assert connect.asked == []
-
-
-def test_address_comes_from_get_address_on_an_owned_bus(
-    deadline: float, clock: ManualClock
-) -> None:
-    session = FakeAtspiBus(clock=clock)
-    connect = Connector({SESSION: session})
-    address = at.discover_address(
-        ENV, uid=1000, deadline=deadline, clock=clock.monotonic, connect=connect
-    )
-    assert address == A11Y
-    assert [c[3] for c in session.calls] == ["NameHasOwner", "GetAddress"]
-    assert session.closed
-
-
-def test_an_unowned_bus_is_never_asked_for_its_address(deadline: float, clock: ManualClock) -> None:
-    session = FakeAtspiBus(clock=clock, a11y_owned=False, a11y_activatable=True)
-    with pytest.raises(at.AtspiUnavailable) as raised:
-        at.discover_address(ENV, uid=1000, deadline=deadline, connect=Connector({SESSION: session}))
-    assert str(raised.value) == at.ERR_ATSPI_NOT_RUNNING
-    assert [c[3] for c in session.calls] == ["NameHasOwner"]
-    assert session.closed
-
-
-@pytest.mark.parametrize("address", ["", None])
-def test_a_failing_get_address_is_unavailable(
-    deadline: float, clock: ManualClock, address: str | None
-) -> None:
-    session = FakeAtspiBus(clock=clock, a11y_address=address)
-    with pytest.raises(at.AtspiUnavailable):
-        at.discover_address(ENV, uid=1000, deadline=deadline, connect=Connector({SESSION: session}))
-    assert [c[3] for c in session.calls] == ["NameHasOwner", "GetAddress"]
-    assert session.closed
-
-
-def test_a_later_session_candidate_is_tried(deadline: float, clock: ManualClock) -> None:
-    session = FakeAtspiBus(clock=clock)
-    fallback = "unix:path=/run/user/1000/bus"
-    env = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nowhere/bus"}
-    connect = Connector({fallback: session})
-    assert at.discover_address(env, uid=1000, deadline=deadline, connect=connect) == A11Y
-    assert connect.asked == ["unix:path=/nowhere/bus", fallback]
-
-
-def test_no_session_bus_is_unavailable(deadline: float) -> None:
-    with pytest.raises(at.AtspiUnavailable):
-        at.discover_address(ENV, uid=None, deadline=deadline, connect=Connector({}))
-
-
-def test_a_hung_session_bus_times_out_and_is_closed(
-    deadline: float, soon: float, clock: ManualClock
-) -> None:
-    session = FakeAtspiBus(clock=clock)
-    session.hang_members = {"NameHasOwner"}
-    with pytest.raises(DBusTimeout):
-        at.discover_address(
-            ENV,
-            uid=1000,
-            deadline=soon,
-            clock=clock.monotonic,
-            connect=Connector({SESSION: session}),
-        )
-    assert session.closed
-    assert clock.monotonic() == soon
-
-
-def test_bus_state_reads_is_enabled_and_never_writes_it(
-    deadline: float, clock: ManualClock
-) -> None:
-    session = FakeAtspiBus(clock=clock, is_enabled=False)
-    state = at.bus_state(ENV, uid=1000, deadline=deadline, connect=Connector({SESSION: session}))
-    assert state == at.BusState(at.BUS_REACHABLE, False, "running")
-    assert [c[3] for c in session.calls] == ["NameHasOwner", "Get"]
-    assert session.violations == []
-    assert session.closed
-
-
-def test_bus_state_with_an_unreadable_is_enabled(deadline: float, clock: ManualClock) -> None:
-    session = FakeAtspiBus(clock=clock, is_enabled=None)
-    state = at.bus_state(ENV, uid=1000, deadline=deadline, connect=Connector({SESSION: session}))
-    assert (state.state, state.enabled) == (at.BUS_REACHABLE, None)
-
-
-def test_bus_state_activatable_does_not_start_the_bus(deadline: float, clock: ManualClock) -> None:
-    session = FakeAtspiBus(clock=clock, a11y_owned=False, a11y_activatable=True)
-    state = at.bus_state(ENV, uid=1000, deadline=deadline, connect=Connector({SESSION: session}))
-    assert state.state == at.BUS_ACTIVATABLE
-    assert [c[3] for c in session.calls] == ["NameHasOwner", "ListActivatableNames"]
-
-
-def test_bus_state_not_running(deadline: float, clock: ManualClock) -> None:
-    session = FakeAtspiBus(clock=clock, a11y_owned=False)
-    state = at.bus_state(ENV, uid=1000, deadline=deadline, connect=Connector({SESSION: session}))
-    assert state.state == at.BUS_NOT_RUNNING
-
-
-def test_bus_state_never_raises_on_a_hung_session(
-    deadline: float, soon: float, clock: ManualClock
-) -> None:
-    session = FakeAtspiBus(clock=clock)
-    session.hang_members = {"NameHasOwner"}
-    state = at.bus_state(
-        ENV,
-        uid=1000,
-        deadline=soon,
-        clock=clock.monotonic,
-        connect=Connector({SESSION: session}),
-    )
-    assert state.state == at.BUS_NOT_RUNNING
-    assert "local.Timeout" in state.detail
-    assert session.closed
-
-
-def test_bus_state_without_a_session_bus(deadline: float) -> None:
-    state = at.bus_state(ENV, uid=None, deadline=deadline, connect=Connector({}))
-    assert state.state == at.BUS_NO_SESSION
-
-
-def test_bus_state_with_an_explicit_address(deadline: float, clock: ManualClock) -> None:
-    a11y = FakeAtspiBus(clock=clock)
-    env = {"AT_SPI_BUS_ADDRESS": A11Y}
-    reached = at.bus_state(env, uid=1000, deadline=deadline, connect=Connector({A11Y: a11y}))
-    assert reached.state == at.BUS_REACHABLE
-    assert a11y.closed
-    missing = at.bus_state(env, uid=1000, deadline=deadline, connect=Connector({}))
-    assert missing.state == at.BUS_NOT_RUNNING
-
-
-def test_open_connects_to_the_discovered_bus(deadline: float, clock: ManualClock) -> None:
-    session = FakeAtspiBus(clock=clock)
-    a11y = FakeAtspiBus([make_app(APP, PID, [FRAME], {FRAME: frame([])})], clock=clock)
-    connect = Connector({SESSION: session, A11Y: a11y})
-    client = AtspiClient.open(
-        ENV, uid=1000, deadline=deadline, clock=clock.monotonic, connect=connect
-    )
-    assert connect.asked == [SESSION, A11Y]
-    assert client.applications(deadline=deadline) == ((Ref(APP, at.ROOT_PATH), PID),)
-    assert client.clock == clock.monotonic
-    client.close()
-    assert client.closed
-
-
-def test_open_with_an_unreachable_a11y_bus_is_unavailable(
-    deadline: float, clock: ManualClock
-) -> None:
-    session = FakeAtspiBus(clock=clock)
-    with pytest.raises(at.AtspiUnavailable):
-        AtspiClient.open(ENV, uid=1000, deadline=deadline, connect=Connector({SESSION: session}))
-
-
-# ---------------------------------------------------------------------------
 # The registry and frames
 # ---------------------------------------------------------------------------
 
@@ -462,6 +282,33 @@ def test_toolkit_fields_are_clipped(deadline: float, clock: ManualClock) -> None
     _, client = setup(clock, {FRAME: frame([])}, toolkit=("G" * 500, "3." + "9" * 500))
     name, version = client.toolkit(APP, deadline=deadline)
     assert len(name) == len(version) == at.TOOLKIT_FIELD_LIMIT
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["org.freedesktop.DBus.Error.NameHasNoOwner", "org.freedesktop.DBus.Error.ServiceUnknown"],
+)
+def test_no_application_is_registered_while_nothing_has_started_the_registry(
+    deadline: float, clock: ManualClock, name: str
+) -> None:
+    # The first accessible application starts the registry, and this client never
+    # does: before then the bus says the name has no owner.
+    bus = FakeAtspiBus([make_app(":1.20", 10, [FRAME], {FRAME: frame([])})], clock=clock)
+    bus.registry_override = DBusRemoteError(name)
+    client = AtspiClient(bus, clock=clock.monotonic)
+    assert client.applications(deadline=deadline) == ()
+    with pytest.raises(at.AtspiNoApplication):
+        client.find_frame(10, "Calculator", (100, 100, 400, 500), deadline=deadline)
+
+
+def test_any_other_refusal_of_the_registry_listing_still_fails(
+    deadline: float, clock: ManualClock
+) -> None:
+    bus = FakeAtspiBus([], clock=clock)
+    bus.registry_override = DBusRemoteError("org.freedesktop.DBus.Error.AccessDenied")
+    client = AtspiClient(bus, clock=clock.monotonic)
+    with pytest.raises(DBusRemoteError):
+        client.applications(deadline=deadline)
 
 
 def frames_app(clock: ManualClock, objects: dict, frames: list) -> AtspiClient:
@@ -539,6 +386,17 @@ def test_find_frame_skips_defunct_and_non_toplevel_children(
     assert client.find_frame(PID, "Calc", (900, 900, 5, 5), deadline=deadline) == Ref(APP, "/f2")
 
 
+def test_find_frame_takes_a_qt_top_level_widget_reported_as_a_filler(
+    deadline: float, clock: ManualClock
+) -> None:
+    # Qt reports a plain top-level QWidget, neither a main window nor a dialog, so.
+    widget = FakeAccessible(role=at.ROLE_FILLER, name="Qt Fixture", extents=(0, 0, 400, 300))
+    client = frames_app(clock, {"/w": widget}, ["/w"])
+    assert client.find_frame(PID, "Qt Fixture", (0, 0, 400, 300), deadline=deadline) == Ref(
+        APP, "/w"
+    )
+
+
 def test_find_frame_takes_a_lone_frame_without_extents(deadline: float, clock: ManualClock) -> None:
     client = frames_app(clock, {"/f1": frame([], name="X", interfaces=[ACC])}, ["/f1"])
     assert client.find_frame(PID, "Y", (0, 0, 10, 10), deadline=deadline) == Ref(APP, "/f1")
@@ -553,13 +411,18 @@ def test_find_frame_refuses_frames_that_do_not_overlap(deadline: float, clock: M
     with pytest.raises(at.AtspiNoFrame) as raised:
         client.find_frame(PID, "C", (900, 900, 5, 5), deadline=deadline, app_label="gedit")
     assert str(raised.value) == at.ERR_NO_FRAME.format(app="gedit")
+    # The pid has an application, so this is not the no-application case.
+    assert not isinstance(raised.value, at.AtspiNoApplication)
 
 
 def test_find_frame_for_a_pid_with_no_application(deadline: float, clock: ManualClock) -> None:
     client = frames_app(clock, {"/f1": frame([])}, ["/f1"])
-    with pytest.raises(at.AtspiNoFrame) as raised:
+    with pytest.raises(at.AtspiNoApplication) as raised:
         client.find_frame(PID + 1, "Calc", (0, 0, 1, 1), deadline=deadline)
     assert at.DEFAULT_APP_LABEL in str(raised.value)
+    # Every caller that catches a missing frame still catches it, in the same words.
+    assert isinstance(raised.value, at.AtspiNoFrame)
+    assert str(raised.value) == str(at.AtspiNoFrame())
 
 
 def test_find_frame_on_a_hung_app_is_unresponsive_and_bounded(
@@ -923,6 +786,33 @@ def test_a_malformed_child_reference_truncates(clock: ManualClock) -> None:
     assert [n.ref.path for n in result.nodes][:2] == [FRAME, "/a"]
 
 
+def test_a_child_whose_path_is_past_the_cap_truncates_and_is_never_read(
+    clock: ManualClock,
+) -> None:
+    # A kept ref holds its path for as long as a window id or a remembered walk names it.
+    objects = calculator()
+    over = "/" + "o" * at.MAX_REF_PATH_CHARS
+    at_cap = "/" + "c" * (at.MAX_REF_PATH_CHARS - 1)
+    objects[over] = button("Over")
+    objects[at_cap] = button("At cap")
+    objects[FRAME].children += [over, at_cap]
+    bus, client = setup(clock, objects)
+    result = walk(client)
+    assert result.truncated
+    paths = [n.ref.path for n in result.nodes]
+    assert at_cap in paths
+    assert over not in paths
+    assert bus.calls_to(over) == []
+
+
+def test_an_application_whose_root_path_is_past_the_cap_is_left_out(
+    deadline: float, clock: ManualClock
+) -> None:
+    bus, client = setup(clock, calculator())
+    bus.registry_extra.append((APP, "/" + "r" * at.MAX_REF_PATH_CHARS))
+    assert client.applications(deadline=deadline) == ((Ref(APP, at.ROOT_PATH), PID),)
+
+
 def test_a_null_child_is_skipped_quietly(clock: ManualClock) -> None:
     objects = calculator()
     objects[FRAME].children += [("", at.NULL_PATH), (APP, at.NULL_PATH)]
@@ -1136,4 +1026,3 @@ def test_clean_text_blanks_controls_placeholders_and_private_use() -> None:
 def test_error_texts_carry_the_label_only() -> None:
     assert "gedit" in str(at.AtspiAppUnresponsive("gedit"))
     assert at.DEFAULT_APP_LABEL in str(at.AtspiNoFrame())
-    assert str(at.AtspiUnavailable()) == at.ERR_ATSPI_NOT_RUNNING

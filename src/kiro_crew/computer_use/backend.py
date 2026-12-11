@@ -330,9 +330,11 @@ class ComputerUseBackend(abc.ABC):
         return None
 
     #: True when the driver itself refuses a point another window owns, with an
-    #: occlusion-aware OS hit test (the native macOS and Windows drivers). Every
-    #: other backend is held by the service to :meth:`window_bounds`, and refused
-    #: when it reports none: the default is the fail-closed one.
+    #: occlusion-aware OS hit test (the native macOS and Windows drivers), or by
+    #: refusing every point (the native Linux driver on a Wayland session with no
+    #: X server). Every other backend is held by the service to
+    #: :meth:`window_bounds`, and refused when it reports none: the default is the
+    #: fail-closed one.
     confines_points_natively: bool = False
 
     #: The roles a coordinate ``auto`` click may press BY ELEMENT: the dispatcher

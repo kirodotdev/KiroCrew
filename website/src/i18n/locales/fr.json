@@ -17507,6 +17507,7 @@
         "restart_action": "Redémarrer le pilote",
         "verify_title": "Vérifier que tout fonctionne",
         "verify_body": "{{productName}} liste tes fenêtres, lit les contrôles de l’une d’elles et prend une image. La vérification ne clique et ne tape rien.",
+        "verify_body_native": "{{productName}} liste tes fenêtres, lit les commandes d’une fenêtre qu’il a le droit d’utiliser et en prend une capture, qui est seulement mesurée et jamais conservée. Sur un bureau Wayland, il ne prend aucune capture. La vérification ne clique et ne tape rien.",
         "verify_action": "Lancer la vérification",
         "verify_running": "Vérification en cours…",
         "ready_title": "Computer Use est prêt",

@@ -4,8 +4,12 @@
 to find the display, the session bus, the user's locale and the system's own
 directories. :func:`desktop_env` copies only those, so an application Kiro Crew
 launches gets them and never the gateway's secrets: cloud credentials, proxy
-settings and tokens are absent by construction. The downloaded driver's child
-environment starts from the same allowlist (``driver_runtime/env.py``).
+settings and tokens are absent by construction, and so is ``NO_AT_BRIDGE``, which
+would start the app with its accessibility bridge off. A toolkit switch that can
+also turn the bridge off is copied only with the value that keeps it on
+(:data:`BRIDGE_ON_VALUES`). The downloaded driver's child environment starts from
+the same allowlist (``driver_runtime/env.py``), and both Linux launch paths go
+through :func:`launch_linux.spawn_env`.
 """
 
 from __future__ import annotations
@@ -37,10 +41,10 @@ ALLOWED_NAMES: frozenset[str] = frozenset(
         "DESKTOP_SESSION",
         "DBUS_SESSION_BUS_ADDRESS",
         "AT_SPI_BUS_ADDRESS",
-        # Toolkit switches that keep an app's accessibility bridge on.
-        "GTK_A11Y",
-        "NO_AT_BRIDGE",
-        "GNOME_ACCESSIBILITY",
+        # Toolkit switches that keep an app's accessibility bridge on whatever their
+        # value. NO_AT_BRIDGE is never copied: it only ever turns the bridge off, and a
+        # host built on Chromium sets it for itself, so a gateway such a host starts
+        # inherits it. The switches that can turn it off too are in BRIDGE_ON_VALUES.
         "QT_ACCESSIBILITY",
         "QT_LINUX_ACCESSIBILITY_ALWAYS_ON",
         # The GTK 4 renderer the session chose. Where OpenGL is missing (Xvfb with no
@@ -77,9 +81,18 @@ ALLOWED_NAMES: frozenset[str] = frozenset(
 #: Prefixes copied from the gateway's environment (locale categories).
 ALLOWED_PREFIXES: tuple[str, ...] = ("LC_",)
 
+#: Toolkit switches copied only with the one value that keeps an app's accessibility
+#: bridge on. Any other value would start the app with no tree for the driver to read:
+#: GTK 4 takes ``GTK_A11Y=none`` as no backend and ``test`` as one that reaches no bus,
+#: and Firefox takes ``GNOME_ACCESSIBILITY=0`` as accessibility off. Left out, the app
+#: keeps its own default: GTK 4 uses AT-SPI, and Firefox asks the accessibility bus.
+BRIDGE_ON_VALUES: Mapping[str, str] = {"GTK_A11Y": "atspi", "GNOME_ACCESSIBILITY": "1"}
 
-def _allowed(name: str, *, case_insensitive: bool) -> bool:
+
+def _allowed(name: str, value: str, *, case_insensitive: bool) -> bool:
     key = name.upper() if case_insensitive else name
+    if key in BRIDGE_ON_VALUES:
+        return value == BRIDGE_ON_VALUES[key]
     return key in ALLOWED_NAMES or key.startswith(ALLOWED_PREFIXES)
 
 
@@ -89,16 +102,18 @@ def desktop_env(
     """The allowlisted desktop basics alone, for an application Kiro Crew launches.
 
     A launched app gets the display, session bus and locale, never the gateway's
-    secrets. *case_insensitive* defaults to the host's convention (Windows
-    environment names are not case-sensitive, so ``Path`` must match ``PATH``).
+    secrets or a switch that turns its accessibility bridge off. *case_insensitive*
+    defaults to the host's convention (Windows environment names are not
+    case-sensitive, so ``Path`` must match ``PATH``).
     """
     if case_insensitive is None:
         case_insensitive = os.name == "nt"
-    return {k: v for k, v in base.items() if _allowed(k, case_insensitive=case_insensitive)}
+    return {k: v for k, v in base.items() if _allowed(k, v, case_insensitive=case_insensitive)}
 
 
 __all__ = [
     "ALLOWED_NAMES",
     "ALLOWED_PREFIXES",
+    "BRIDGE_ON_VALUES",
     "desktop_env",
 ]

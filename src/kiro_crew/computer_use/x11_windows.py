@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from kiro_crew.bounded_read import bounded_read
+from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.x11_wire import PropertyReply, X11Connection, X11RequestError
 
@@ -78,7 +79,6 @@ _MAX_PID = (1 << 31) - 1
 #: /proc/<pid>/status is a couple of kilobytes; comm is at most 16 bytes.
 _STATUS_BYTES = 16 * 1024
 _COMM_BYTES = 64
-_DELETED_SUFFIX = " (deleted)"
 _NSPID_PREFIX = "NSpid:"
 
 Rect = tuple[int, int, int, int]
@@ -297,16 +297,6 @@ def _proc_text(proc_root: str, pid: int, name: str) -> str:
     except OSError:
         return ""
     return data.decode("utf-8", errors="replace").strip()
-
-
-def _exe_name(proc_root: str, pid: int) -> str:
-    try:
-        target = os.readlink(os.path.join(proc_root, str(pid), "exe"))
-    except OSError:
-        return ""
-    if target.endswith(_DELETED_SUFFIX):
-        target = target[: -len(_DELETED_SUFFIX)]
-    return os.path.basename(target)
 
 
 # Geometry and stacking.
@@ -609,7 +599,7 @@ def _read_window(
         wm_instance=instance,
         wm_class=klass,
         comm=_proc_text(proc_root, pid, "comm"),
-        exe_name=_exe_name(proc_root, pid),
+        exe_name=launch_linux.exe_name(pid, proc_root=proc_root),
         flatpak_id=flatpak_id(pid),
         bounds=client_bounds(conn, xid),
         viewable=viewable,
@@ -634,8 +624,6 @@ def list_windows(
     "these are all the apps".
     """
     if flatpak_id is None:
-        from kiro_crew.computer_use import launch_linux
-
         flatpak_id = functools.partial(launch_linux.flatpak_app_id, proc_root=proc_root)
     host = socket.gethostname() if hostname is None else hostname
     atoms = _Atoms(conn)

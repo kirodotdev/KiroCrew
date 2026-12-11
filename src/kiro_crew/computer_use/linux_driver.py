@@ -2,13 +2,26 @@
 
 Selected only by ``driver: native`` in the keystone; ``auto`` keeps the
 open-source driver on Linux. It works on a plain X11 session with the AT-SPI bus
-running, and refuses everything else with the reason ``linux_session`` gives.
+running, and on a Wayland session in observe-only mode: with no X server (route
+``wa``) ``linux_wayland`` reads each window as an AT-SPI frame, and with Xwayland or
+a ``DISPLAY`` (route ``wx``) it lists X clients through the X server beside those
+frames. There it reads trees and acts on elements only, captures nothing, and
+gives every verb that needs raw input one refusal. It refuses every other session
+with the reason ``linux_session`` gives. A gateway started as a service, whose
+environment names no display server, finds this user's own display and cookie
+through ``x11_discovery``, and ``atspi_bus`` finds the accessibility bus when the
+environment names none that answers. Each member picks its lane by route, so
+``backend.select_default_backend`` stays the one platform branch.
 
 How each verb is delivered, and what it never does:
 
 * **Controls go through AT-SPI.** Reading the tree, pressing a control, typing
   into a text field and setting a value run inside the target app through its
-  accessibility bridge. The operator's pointer and keyboard focus do not move.
+  accessibility bridge, so the operator's pointer does not move. Keyboard focus
+  stays put too, except on a left click on a text field by its element, on every
+  route: AT-SPI has no press for one, so the click takes focus instead
+  (``GrabFocus``, which GTK 3 answers by raising the field's window) and reports
+  it (``DriverResult.took_focus``).
 * **A coordinate click or drag is posted** to the app's own X window
   (``SendEvent``), so the pointer does not move either. X11 cannot confirm a
   posted event arrived, and some toolkits ignore posted events, so the result
@@ -18,6 +31,9 @@ How each verb is delivered, and what it never does:
 * **Keystrokes XTest must deliver take keyboard focus first** and verify it.
   A refused background route never falls back to one that moves focus or the
   pointer.
+* **Raw input runs on route ``x`` alone.** A verb about to send it opens its X
+  connection through :meth:`LinuxBackend._input_session`, which refuses every
+  other route before anything is sent.
 
 The driver reports a focus take or a pointer move (``DriverResult.took_focus``,
 ``DriverResult.moved_pointer``) and never words either: ``service`` adds the one
@@ -61,6 +77,7 @@ import sys as _sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
@@ -74,21 +91,27 @@ from kiro_crew.computer_use.backend import ComputerUseBackend
 from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.linux_driver_apps import (
     DISPATCH_DEADLINE_SECS,
+    _app_ref,
     _bounds,
     exe_is_trusted,
 )
 from kiro_crew.computer_use.linux_driver_texts import (
     _ERR_ATSPI_BUSY,
+    _ERR_BRIDGE_OFF,
     _ERR_CAPS_LOCK,
     _ERR_FLATPAK_NO_FRAME,
+    _ERR_FLATPAK_OBSERVED,
     _ERR_HELD,
+    _ERR_NO_RAW_INPUT,
     _ERR_NO_RECENT_TREE,
+    _ERR_NO_TREE_OBSERVED,
     _ERR_NO_WINDOW,
     _ERR_STATUS,
     _label,
     _named,
 )
 from kiro_crew.computer_use.types import (
+    OMITTED_NO_CAPTURE_ROUTE,
     PERMISSION_UNSUPPORTED,
     PLATFORM_LINUX,
     AppRef,
@@ -102,7 +125,8 @@ from kiro_crew.computer_use.types import (
 
 if TYPE_CHECKING:
     from kiro_crew.computer_use.atspi_tree import AtspiClient, Node, Ref, WalkRefs
-    from kiro_crew.computer_use.linux_session import X11Session
+    from kiro_crew.computer_use.linux_session import Route, X11Session
+    from kiro_crew.computer_use.linux_wayland import Listed, WindowIds
     from kiro_crew.computer_use.x11_windows import X11Window
     from kiro_crew.computer_use.x11_wire import X11Connection
 
@@ -137,8 +161,6 @@ _MEMBER_OWNERS = frozenset(
 class LinuxBackend(ComputerUseBackend):
     """The X11 and AT-SPI driver behind ``driver: native`` on Linux."""
 
-    confines_points_natively = False
-
     def __init__(
         self,
         *,
@@ -166,6 +188,9 @@ class LinuxBackend(ComputerUseBackend):
         #: that call closes the connection when it lets the lock go.
         self._close_pending = False
         self._local = threading.local()
+        #: Routes ``wa`` and ``wx``'s window ids, made on first use under their own lock.
+        self._ids_lock = threading.Lock()
+        self._window_ids: WindowIds | None = None
 
     # -- plumbing ----------------------------------------------------------------
 
@@ -174,10 +199,63 @@ class LinuxBackend(ComputerUseBackend):
         return PLATFORM_LINUX
 
     def _environ(self) -> Mapping[str, str]:
-        return os.environ if self._env is None else self._env
+        """The environment the session checks, the buses and launched apps read.
+
+        An injected one as it is. Otherwise ``os.environ``, which is only read; when it
+        names no display server, as in a gateway started as a service,
+        ``x11_discovery`` puts the display and cookie of this user's desktop on top.
+        """
+        if self._env is not None:
+            return self._env
+        from kiro_crew.computer_use import linux_session, x11_discovery
+
+        return x11_discovery.session_env(
+            os.environ,
+            deadline=self._clock() + linux_session.CLASSIFY_DEADLINE_SECS,
+            clock=self._clock,
+            proc_root=self._proc_root,
+        )
 
     def _deadline(self) -> float:
         return self._clock() + DISPATCH_DEADLINE_SECS
+
+    # A read-only property where the seam declares a class attribute: the answer is the
+    # session's route, and nothing ever assigns it on a driver.
+    @property
+    def confines_points_natively(self) -> bool:  # type: ignore[override]
+        """True where the environment alone shows a route with no raw input.
+
+        That is route ``wa``, and ``wx`` under a Wayland variable: every coordinate
+        gesture gets the raw-input refusal before a window is looked up, and a
+        frame has no screen position to hold a point to. Elsewhere, Xwayland found
+        by its server included, the service holds points to :meth:`window_bounds`.
+        """
+        try:
+            return self._raw_input_off()
+        except Exception:  # noqa: BLE001 - the service reads this outside every guard
+            return False
+
+    def _env_route(self) -> Route | None:
+        from kiro_crew.computer_use import linux_session
+
+        return linux_session.env_route(self._environ())
+
+    def _frames_lane(self) -> bool:
+        """Whether this is route ``wa``: windows are AT-SPI frames and there is no X server."""
+        from kiro_crew.computer_use import linux_session
+
+        return self._env_route() == linux_session.ROUTE_WA
+
+    def _raw_input_off(self) -> bool:
+        """Whether the environment alone shows a route with no raw input: ``wa``, or ``wx``.
+
+        Xwayland with no Wayland variable shows only once its server answers, so a
+        verb about to send input also opens its connection through
+        :meth:`_input_session`.
+        """
+        from kiro_crew.computer_use import linux_session
+
+        return self._env_route() in (linux_session.ROUTE_WA, linux_session.ROUTE_WX)
 
     def _session(self, deadline: float) -> X11Session:
         """One proven X connection; a refused session raises its own refusal."""
@@ -190,6 +268,20 @@ class LinuxBackend(ComputerUseBackend):
             self._environ(), deadline=deadline, clock=self._clock, proc_root=self._proc_root
         )
 
+    def _input_session(self, deadline: float) -> X11Session:
+        """:meth:`_session` for a verb about to send raw input, which route ``x`` alone takes.
+
+        Any other route gets the one raw-input refusal, with the connection closed
+        and nothing sent on it.
+        """
+        from kiro_crew.computer_use import linux_session
+
+        sess = self._session(deadline)
+        if sess.route != linux_session.ROUTE_X:
+            sess.close()
+            raise ComputerUseError(_ERR_NO_RAW_INPUT)
+        return sess
+
     def _list(self, sess: X11Session) -> tuple[X11Window, ...]:
         from kiro_crew.computer_use import x11_windows
 
@@ -198,40 +290,81 @@ class LinuxBackend(ComputerUseBackend):
         )
 
     def _window(self, sess: X11Session, app: AppRef) -> X11Window:
-        """The window *app* names, by its xid and its owner's pid, or a refusal.
+        """The X window *app* names, by its xid and its owner's pid, or a refusal.
 
-        Never another window of the same app: the policy cleared the window it was
-        shown, and a dialog that took its place was never checked.
+        On route ``x`` the window id is the xid; on ``wx`` it is the one id table's,
+        which names the xid. Never another window of the same app: the policy
+        cleared the window it was shown, and a dialog that took its place was never
+        checked.
         """
+        from kiro_crew.computer_use import linux_session, linux_wayland
+
+        xid = app.window_id
+        if sess.route != linux_session.ROUTE_X:
+            xid = linux_wayland.x_window_of(self._ids(), app)
         for win in self._list(sess):
-            if win.xid == app.window_id and win.pid == app.pid:
+            if win.xid == xid and win.pid == app.pid:
                 return win
         raise ComputerUseError(_ERR_NO_WINDOW.format(app=_label(app)))
+
+    def _find_frame(
+        self, client: AtspiClient, sess: X11Session, win: X11Window, *, deadline: float, label: str
+    ) -> Ref:
+        """*win*'s AT-SPI frame, or ``AtspiNoFrame``."""
+        from kiro_crew.computer_use import x11_windows
+
+        return client.find_frame(
+            win.pid,
+            win.title,
+            win.bounds,
+            deadline=deadline,
+            app_label=label,
+            drawn=x11_windows.drawn_bounds(sess.conn, win),
+        )
 
     def _frame(
         self, client: AtspiClient, sess: X11Session, win: X11Window, *, deadline: float, label: str
     ) -> Ref:
-        """*win*'s AT-SPI frame; a Flatpak app's missing frame says why it is missing."""
-        from kiro_crew.computer_use import x11_windows
-        from kiro_crew.computer_use.atspi_tree import AtspiNoFrame
+        """*win*'s AT-SPI frame; a missing one is refused in the words of its route.
+
+        A Flatpak app's says why it is missing. On route ``wx`` nothing else reaches
+        the window, so every missing frame says that instead of offering the
+        coordinate clicks route ``x`` posts. When no application on the bus has the
+        window's pid and that process was started with ``NO_AT_BRIDGE`` set, the
+        reason names the switch; only that variable of that one process of this user
+        is read (``atspi_bus.bridge_switched_off``).
+        """
+        from kiro_crew import platform_compat
+        from kiro_crew.computer_use import atspi_bus, linux_session
+        from kiro_crew.computer_use.atspi_tree import AtspiNoApplication, AtspiNoFrame
 
         try:
-            return client.find_frame(
-                win.pid,
-                win.title,
-                win.bounds,
-                deadline=deadline,
-                app_label=label,
-                drawn=x11_windows.drawn_bounds(sess.conn, win),
-            )
-        except AtspiNoFrame:
+            return self._find_frame(client, sess, win, deadline=deadline, label=label)
+        except AtspiNoFrame as exc:
+            plain = sess.route == linux_session.ROUTE_X
             if win.flatpak_id:
-                raise ComputerUseError(_ERR_FLATPAK_NO_FRAME.format(app=label)) from None
-            raise
+                text = _ERR_FLATPAK_NO_FRAME if plain else _ERR_FLATPAK_OBSERVED
+                raise ComputerUseError(text.format(app=label)) from None
+            reason = str(exc) if plain else _ERR_NO_TREE_OBSERVED.format(app=label)
+            if isinstance(exc, AtspiNoApplication) and atspi_bus.bridge_switched_off(
+                win.pid,
+                uid=platform_compat.effective_uid(),
+                deadline=deadline,
+                clock=self._clock,
+                proc_root=self._proc_root,
+            ):
+                reason = _ERR_BRIDGE_OFF.format(reason=reason, app=label)
+            raise ComputerUseError(reason) from None
 
     @contextlib.contextmanager
-    def _client(self, deadline: float) -> Iterator[AtspiClient]:
-        """The shared AT-SPI client, held under the one lock for the whole block."""
+    def _client(
+        self, deadline: float, x_conn: X11Connection | None = None
+    ) -> Iterator[AtspiClient]:
+        """The shared AT-SPI client, held under the one lock for the whole block.
+
+        *x_conn* is the call's own X connection, when it opened one: a client opened
+        here may find the bus through that server's root window.
+        """
         wait = min(ATSPI_LOCK_WAIT_SECS, max(0.0, deadline - self._clock()))
         if not self._atspi_lock.acquire(timeout=wait):
             raise ComputerUseError(_ERR_ATSPI_BUSY)
@@ -239,7 +372,7 @@ class LinuxBackend(ComputerUseBackend):
             from kiro_crew.dbus_client import DBusConnectionLost
 
             if self._atspi is None or self._atspi.closed:
-                self._atspi = self._open_client(deadline)
+                self._atspi = self._open_client(deadline, x_conn)
             try:
                 yield self._atspi
             except DBusConnectionLost:
@@ -251,19 +384,21 @@ class LinuxBackend(ComputerUseBackend):
                 self._drop_client()
             self._atspi_lock.release()
 
-    def _open_client(self, deadline: float) -> AtspiClient:
+    def _open_client(self, deadline: float, x_conn: X11Connection | None) -> AtspiClient:
         from kiro_crew import platform_compat
 
         opener = self._open_atspi
         if opener is None:
-            from kiro_crew.computer_use.atspi_tree import AtspiClient
+            from kiro_crew.computer_use import atspi_bus
 
-            opener = AtspiClient.open
+            opener = atspi_bus.open_client
         return opener(
             self._environ(),
             uid=platform_compat.effective_uid(),
             deadline=deadline,
             clock=self._clock,
+            proc_root=self._proc_root,
+            x_conn=x_conn,
         )
 
     def _drop_client(self) -> None:
@@ -274,6 +409,55 @@ class LinuxBackend(ComputerUseBackend):
                 client.close()
             except Exception as exc:  # noqa: BLE001 - closing must not fail a call
                 logger.debug("closing the AT-SPI connection failed (%s)", type(exc).__name__)
+
+    def _ids(self) -> WindowIds:
+        """This backend's one window-id table for routes ``wa`` and ``wx``."""
+        with self._ids_lock:
+            if self._window_ids is None:
+                from kiro_crew.computer_use import linux_wayland
+
+                self._window_ids = linux_wayland.WindowIds()
+            return self._window_ids
+
+    def _listed_frames(self, deadline: float) -> list[Listed]:
+        """Route ``wa``'s windows: every application's showing top-level frames."""
+        from kiro_crew.computer_use import linux_wayland
+
+        with self._client(deadline) as client:
+            return linux_wayland.list_frames(
+                client,
+                self._ids(),
+                deadline=deadline,
+                clock=self._clock,
+                proc_root=self._proc_root,
+            )
+
+    def _observed(self, sess: X11Session, deadline: float) -> list[Listed]:
+        """Route ``wx``'s windows: the X clients *sess* lists, then the frames of the rest."""
+        from kiro_crew.computer_use import linux_wayland
+
+        x_windows = [
+            linux_wayland.Listed(_app_ref(win), win.exe_name, win.flatpak_id)
+            for win in self._list(sess)
+        ]
+        with self._client(deadline, sess.conn) as client:
+            return linux_wayland.list_observed(
+                client,
+                self._ids(),
+                x_windows,
+                deadline=deadline,
+                clock=self._clock,
+                proc_root=self._proc_root,
+            )
+
+    def _live_frame(self, client: AtspiClient, app: AppRef, *, deadline: float) -> Ref:
+        """The frame *app*'s window id names on route ``wa`` or ``wx``, or a refusal once gone."""
+        from kiro_crew.computer_use import linux_wayland
+
+        frame = linux_wayland.live_frame(client, self._ids(), app, deadline=deadline)
+        if frame is None:
+            raise ComputerUseError(_ERR_NO_WINDOW.format(app=_label(app)))
+        return frame
 
     def _walks(self) -> dict[str, WalkRefs]:
         walks = getattr(self._local, "walks", None)
@@ -376,7 +560,15 @@ class LinuxBackend(ComputerUseBackend):
 
     def snapshot(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
         def run() -> DriverResult:
-            from kiro_crew.computer_use import snapshot_linux, x11_capture, x11_windows
+            if self._frames_lane():
+                return self._frame_snapshot(app, req)
+            from kiro_crew.computer_use import (
+                linux_session,
+                linux_wayland,
+                snapshot_linux,
+                x11_capture,
+                x11_windows,
+            )
             from kiro_crew.computer_use.atspi_tree import (
                 WALK_DEADLINE_SECS,
                 extents_are_window_relative,
@@ -385,8 +577,12 @@ class LinuxBackend(ComputerUseBackend):
             deadline = self._deadline()
             label = _label(app)
             with self._session(deadline) as sess:
+                plain = sess.route == linux_session.ROUTE_X
+                if not plain and not linux_wayland.x_window_of(self._ids(), app):
+                    # A frame's id, or one that names nothing, which the frame lane refuses.
+                    return self._frame_snapshot(app, req)
                 win = self._window(sess, app)
-                with self._client(deadline) as client:
+                with self._client(deadline, sess.conn) as client:
                     frame = self._frame(client, sess, win, deadline=deadline, label=label)
                     walk = client.walk(
                         frame,
@@ -402,7 +598,12 @@ class LinuxBackend(ComputerUseBackend):
                 snap, refs = snapshot_linux.build_snapshot(
                     app, win, walk, req, captured_at=self._clock(), frame_extents=frame_extents
                 )
-                if req.want_image and floors.screenshot_permitted(snap):
+                if not plain:
+                    # No real machine has shown that an X client's pixels on
+                    # Xwayland hold only its own window, so none are read, whatever
+                    # the window holds and whatever was asked.
+                    snap = replace(snap, image_omitted=OMITTED_NO_CAPTURE_ROUTE)
+                elif req.want_image and floors.screenshot_permitted(snap):
                     capture = x11_capture.capture_window(
                         sess.conn, win, max_px=req.image_max_px, quality=req.image_quality
                     )
@@ -411,6 +612,25 @@ class LinuxBackend(ComputerUseBackend):
             return DriverResult(ok=True, snapshot=snap)
 
         return _guarded("snapshot", _named("snapshot", run))
+
+    def _frame_snapshot(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
+        """:meth:`snapshot` of a frame on route ``wa`` or ``wx``: its tree, and no pixels."""
+        from kiro_crew.computer_use import linux_wayland
+
+        deadline = self._deadline()
+        with self._client(deadline) as client:
+            frame = self._live_frame(client, app, deadline=deadline)
+            snap, refs = linux_wayland.snapshot(
+                client,
+                frame,
+                app,
+                req,
+                deadline=deadline,
+                clock=self._clock,
+                app_label=_label(app),
+            )
+        self._remember(refs)
+        return DriverResult(ok=True, snapshot=snap)
 
     def window_bounds(self, app: AppRef) -> tuple[float, float, float, float] | None:
         try:
@@ -507,7 +727,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_TOOLKIT_CHARS,
         LAUNCH_TREE_POLL_SECS,
         LAUNCH_TREE_WAIT_SECS,
-        _app_ref,
         _find_in,
         _per_process,
         _toolkit_label,

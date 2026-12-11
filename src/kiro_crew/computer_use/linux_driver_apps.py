@@ -2,7 +2,9 @@
 
 The ``LinuxBackend`` members here are bound in its one class body in ``linux_driver``,
 the import path, which serves every other name as ``linux_driver.<name>`` (see
-:mod:`kiro_crew._facade_mirror`). The launched program is judged by the file it runs,
+:mod:`kiro_crew._facade_mirror`). The windows are X11 windows; on route ``wa`` the
+AT-SPI frames ``linux_wayland`` lists; and on route ``wx`` both, each process listed
+once, under the one id table. The launched program is judged by the file it runs,
 never by a name a process can set (:func:`exe_is_trusted`).
 """
 
@@ -60,14 +62,14 @@ def _app_ref(win: X11Window) -> AppRef:
     )
 
 
-def _per_process(windows: Sequence[X11Window]) -> list[AppRef]:
-    """One app per pid, in stacking order, each through ``floors.representative_window``.
+def _per_process(windows: Sequence[AppRef]) -> list[AppRef]:
+    """One app per pid, in listing order, each through ``floors.representative_window``.
 
     The dashboard's name is read once for the whole listing, not once per process.
     """
     grouped: dict[int, list[AppRef]] = {}
     for win in windows:
-        grouped.setdefault(win.pid, []).append(_app_ref(win))
+        grouped.setdefault(win.pid, []).append(win)
     if not grouped:
         return []
     bot_name = enable_state.dashboard_bot_name()
@@ -125,8 +127,14 @@ def exe_is_trusted(exe_link: str) -> bool:
 
 
 def _apps(self: LinuxBackend, deadline: float) -> list[AppRef]:
+    from kiro_crew.computer_use import linux_session
+
+    if self._frames_lane():
+        return _per_process([frame.app for frame in self._listed_frames(deadline)])
     with self._session(deadline) as sess:
-        return _per_process(self._list(sess))
+        if sess.route != linux_session.ROUTE_X:
+            return _per_process([listed.app for listed in self._observed(sess, deadline)])
+        return _per_process([_app_ref(win) for win in self._list(sess)])
 
 
 def list_apps(self: LinuxBackend) -> DriverResult:
@@ -147,11 +155,15 @@ def resolve_app(self: LinuxBackend, query: str) -> DriverResult:
 
 
 def _find_launched(
-    self: LinuxBackend, sess: X11Session, who: LaunchIdentity, target: str
+    self: LinuxBackend,
+    listed: Sequence[tuple[AppRef, str, str]],
+    who: LaunchIdentity,
+    target: str,
 ) -> AppRef | None:
     """The window of the app a launch resolved to, by its executable or Flatpak id.
 
-    The executable may carry either name: the one the entry calls it by
+    *listed* is each window with its owner's executable name and Flatpak id. The
+    executable may carry either name: the one the entry calls it by
     (``who.key``), or, for a program started directly, the vetted file's own
     name, which is what ``/proc`` reports when the entry's name is a link.
 
@@ -169,10 +181,10 @@ def _find_launched(
     if not keys:
         return None
     hits = [
-        win
-        for win in self._list(sess)
-        if keys & {win.exe_name.casefold(), win.flatpak_id.casefold()}
-        and self._exe_trusted(os.path.join(self._proc_root, str(win.pid), "exe"))
+        app
+        for app, exe_name, flatpak_id in listed
+        if keys & {exe_name.casefold(), flatpak_id.casefold()}
+        and self._exe_trusted(os.path.join(self._proc_root, str(app.pid), "exe"))
     ]
     apps = _per_process(hits)
     if not apps:
@@ -189,32 +201,69 @@ def launch_app(
 ) -> DriverResult:
     # ``service.launch_app`` has already refused a query that is not a name.
     def run() -> DriverResult:
-        from kiro_crew.computer_use import desktop_env, launch_linux
+        from kiro_crew.computer_use import launch_linux
 
-        env = self._environ()
-        # A fixed system PATH, never the gateway's: a bare name inside a
-        # root-owned launcher must not resolve to a file the agent wrote.
-        spawn_env = {**desktop_env.desktop_env(env), "PATH": launch_linux.SYSTEM_PATH}
+        spawn_env = launch_linux.spawn_env(self._environ())
         deadline = self._clock() + LAUNCH_WINDOW_TIMEOUT_SECS + DISPATCH_DEADLINE_SECS
-        with self._session(deadline) as sess:
-            vetted: list[str] = []
+        vetted: list[str] = []
 
-            def identity(target: str, display: str) -> LaunchIdentity:
-                vetted.append(target)
-                return launch_linux.target_identity(target, display)
+        def identity(target: str, display: str) -> LaunchIdentity:
+            vetted.append(target)
+            return launch_linux.target_identity(target, display)
 
-            result = run_launch(
+        def launch(
+            find: Callable[[str], AppRef | None],
+            find_launched: Callable[[LaunchIdentity], AppRef | None],
+        ) -> DriverResult:
+            return run_launch(
                 query,
                 resolve=launch_linux.resolve_target,
                 identity=identity,
-                find=lambda name: _find_in(_per_process(self._list(sess)), name),
-                find_launched=lambda who: self._find_launched(sess, who, vetted[-1]),
+                find=find,
+                find_launched=find_launched,
                 spawn=lambda target: launch_linux.spawn_detached(target, spawn_env),
                 permit=permit,
                 refuse_launched=refuse_launched,
             )
-            if result.ok and result.app is not None:
-                self._await_tree(sess, result.app, deadline)
+
+        if self._frames_lane():
+            # A listed frame is the window's tree itself, so there is none to wait for.
+            return launch(
+                lambda name: _find_in(self._apps(deadline), name),
+                lambda who: self._find_launched(self._listed_frames(deadline), who, vetted[-1]),
+            )
+        from kiro_crew.computer_use import linux_session, linux_wayland
+
+        with self._session(deadline) as sess:
+            plain = sess.route == linux_session.ROUTE_X
+            if plain:
+                result = launch(
+                    lambda name: _find_in(
+                        _per_process([_app_ref(w) for w in self._list(sess)]), name
+                    ),
+                    lambda who: self._find_launched(
+                        [(_app_ref(w), w.exe_name, w.flatpak_id) for w in self._list(sess)],
+                        who,
+                        vetted[-1],
+                    ),
+                )
+            else:
+                result = launch(
+                    lambda name: _find_in(
+                        _per_process([w.app for w in self._observed(sess, deadline)]), name
+                    ),
+                    lambda who: self._find_launched(
+                        self._observed(sess, deadline), who, vetted[-1]
+                    ),
+                )
+            app = result.app
+            # Only an X window's tree is looked up after it maps; a frame is its own tree.
+            if (
+                result.ok
+                and app is not None
+                and (plain or linux_wayland.x_window_of(self._ids(), app))
+            ):
+                self._await_tree(sess, app, deadline)
             return result
 
     return _guarded("launch_app", _named("launch_app", run))
@@ -224,7 +273,8 @@ def _await_tree(self: LinuxBackend, sess: X11Session, app: AppRef, deadline: flo
     """Wait a bounded time for a just-launched window's accessibility frame.
 
     The launch result is the same either way. An app that never publishes a
-    tree costs this wait once, at launch, and its snapshot then says so.
+    tree costs this wait once, at launch, and its snapshot then says so. A Flatpak
+    app's frame is never tied to its window, so it is not waited for.
     """
     from kiro_crew.computer_use.atspi_tree import AtspiNoFrame
 
@@ -232,10 +282,12 @@ def _await_tree(self: LinuxBackend, sess: X11Session, app: AppRef, deadline: flo
     label = _label(app)
     try:
         win = self._window(sess, app)
+        if win.flatpak_id:
+            return
         while True:
             try:
-                with self._client(until) as client:
-                    self._frame(client, sess, win, deadline=until, label=label)
+                with self._client(until, sess.conn) as client:
+                    self._find_frame(client, sess, win, deadline=until, label=label)
                 return
             except AtspiNoFrame:
                 if self._clock() + LAUNCH_TREE_POLL_SECS >= until:

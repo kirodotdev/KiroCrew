@@ -34,6 +34,16 @@ _ERR_NO_WINDOW = (
 _ERR_ATSPI_BUSY = (
     "another computer-use call is still reading the accessibility tree; try again in a moment"
 )
+#: The one refusal routes ``wa`` and ``wx`` give every verb that needs raw input. It
+#: names element_index and never computer_get_state: the snapshot the model holds
+#: already has the indices, and another one would only lead back to this refusal.
+_ERR_NO_RAW_INPUT = (
+    "on this Wayland desktop Kiro Crew sends no raw input, so coordinate clicks, drags, "
+    "key presses and typing outside a text field are not available. Address a control "
+    "by its element_index instead: computer_click presses it, computer_type_text and "
+    "computer_set_value write into a text field, and computer_scroll and "
+    "computer_perform_action act on it"
+)
 _ERR_NO_RECENT_TREE = (
     "there is no recent tree of {app} to resolve element {index} against. Call "
     "computer_get_state first"
@@ -97,6 +107,27 @@ _ERR_FLATPAK_NO_FRAME = (
     "{app} runs in a Flatpak sandbox, which reaches the accessibility bus through a proxy "
     "process, so Kiro Crew cannot tie its accessibility tree to its window. It cannot be "
     "read or captured; coordinate clicks still work"
+)
+#: Route ``wx``: an X window whose tree cannot be read. Nothing else reaches it there,
+#: since the route captures nothing and sends no raw input.
+_ERR_NO_TREE_OBSERVED = (
+    "{app} publishes no accessibility tree for this window, so Kiro Crew cannot read its "
+    "controls or prove it has no password field. On this Wayland desktop Kiro Crew "
+    "captures no window and sends no raw input, so it cannot use this window"
+)
+_ERR_FLATPAK_OBSERVED = (
+    "{app} runs in a Flatpak sandbox, which reaches the accessibility bus through a proxy "
+    "process, so Kiro Crew cannot tie its accessibility tree to its window. On this "
+    "Wayland desktop Kiro Crew captures no window and sends no raw input, so it cannot "
+    "use this window"
+)
+#: A route's no-tree ``reason`` with the switch named: no application on the bus has
+#: the window's pid, and that process was started with ``NO_AT_BRIDGE`` set. It says
+#: what the switch does and never claims it is the cause.
+_ERR_BRIDGE_OFF = (
+    "{reason}. {app} was started with NO_AT_BRIDGE set in its environment, which "
+    "turns an app's accessibility bridge off. To read it, close it, then start it "
+    "with computer_launch_app or with NO_AT_BRIDGE unset"
 )
 _RESULT_POSTED_DRAG = "dragged from ({x0}, {y0}) to ({x1}, {y1}){shape} by posted X events"
 _RESULT_GLOBAL_DRAG = "dragged from ({x0}, {y0}) to ({x1}, {y1}){shape}"

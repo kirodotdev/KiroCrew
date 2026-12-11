@@ -9,6 +9,7 @@ import {
   SETUP_POLL_MS,
   SETUP_STATES,
   readinessFor,
+  runsDesktopCheck,
   setupPollInterval,
   stepsFor,
   viewFor,
@@ -51,6 +52,15 @@ describe('computerUseSetup', () => {
     expect(viewFor(setupDoc('temporarily_unavailable', { platform: 'unknown', session: { kind: 'none' } }))).toBe('unavailable')
     // Unsupported never comes from a missing session: no native Linux driver is not a desktop problem.
     expect(viewFor(setupDoc('unsupported', { platform: 'linux', session: { kind: 'none' }, driver: { kind: 'native' } }))).toBe('unsupported')
+  })
+
+  it('runs a desktop check on the open-source driver and the built-in Linux driver only', () => {
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'windows' }))).toBe(true)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'linux' }))).toBe(true)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'linux', driver: { kind: 'native' } }))).toBe(true)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'macos', driver: { kind: 'native' } }))).toBe(false)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'windows', driver: { kind: 'native' } }))).toBe(false)
+    expect(runsDesktopCheck(setupDoc('error', { platform: 'linux', driver: { kind: 'none' } }))).toBe(false)
   })
 
   it('only the ready state maps to the ready view', () => {

@@ -1,10 +1,9 @@
 """The AT-SPI 2 tree of one X11 window, read over D-Bus with :mod:`kiro_crew.dbus_client`.
 
-AT-SPI is a D-Bus protocol on its own bus. That bus's address comes from
-``org.a11y.Bus.GetAddress`` on the session bus (or ``AT_SPI_BUS_ADDRESS``), and every
-application that exports a tree is a connection on it. This module finds that bus,
-lists the applications on its registry, matches an X window to its AT-SPI frame, and
-walks the frame breadth-first.
+AT-SPI is a D-Bus protocol on its own bus, and every application that exports a tree
+is a connection on it. :mod:`kiro_crew.computer_use.atspi_bus` finds that bus and
+opens a client on it. This module lists the applications on its registry, matches an
+X window to its AT-SPI frame, and walks the frame breadth-first.
 
 Rules that hold in every call here:
 
@@ -39,13 +38,12 @@ Linux backend serializes every use behind its one lock.
 
 from __future__ import annotations
 
-import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from kiro_crew import dbus_client, dbus_wire
+from kiro_crew import dbus_wire
 from kiro_crew.computer_use.types import MAX_TEXT_LIMIT, ComputerUseError
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
@@ -53,22 +51,15 @@ from kiro_crew.dbus_client import (
     BUS_PATH,
     PROPERTIES_INTERFACE,
     Call,
-    DBusConnection,
     DBusError,
     DBusRemoteError,
     DBusTimeout,
 )
 
-logger = logging.getLogger(__name__)
-
 # ---------------------------------------------------------------------------
 # Names on the buses
 # ---------------------------------------------------------------------------
 
-ATSPI_BUS_NAME = "org.a11y.Bus"
-ATSPI_BUS_PATH = "/org/a11y/bus"
-ATSPI_BUS_IFACE = "org.a11y.Bus"
-ATSPI_STATUS_IFACE = "org.a11y.Status"
 REGISTRY_NAME = "org.a11y.atspi.Registry"
 ROOT_PATH = "/org/a11y/atspi/accessible/root"
 NULL_PATH = "/org/a11y/atspi/null"
@@ -123,6 +114,10 @@ MANAGED_CHILD_LIMIT = 64
 PIPELINE_CHUNK = 64
 #: Applications read off the registry; a desktop with more is not one we drive.
 MAX_APPLICATIONS = 512
+#: The longest object path a ref is made with. The paths toolkits publish are far
+#: shorter, and a ref keeps its path as long as a window id or a remembered walk
+#: names it, so a longer one is left out the way a malformed one is.
+MAX_REF_PATH_CHARS = 1024
 #: The longest name kept: one past the largest text limit, so a cut stays visible.
 NAME_LIMIT = MAX_TEXT_LIMIT + 1
 #: How much of the union of a frame's extents and its window both must cover for the
@@ -247,8 +242,10 @@ ROLE_PUSH_BUTTON_MENU = 129
 ROLE_SWITCH = 130
 
 #: Roles a window's own accessible can have; a registry root's children are these.
+#: Qt reports a top-level widget that is neither a main window nor a dialog (a plain
+#: ``QWidget``) as a filler.
 TOPLEVEL_ROLES: frozenset[int] = frozenset(
-    {ROLE_FRAME, ROLE_WINDOW, ROLE_DIALOG, ROLE_ALERT, ROLE_FILE_CHOOSER}
+    {ROLE_FRAME, ROLE_WINDOW, ROLE_DIALOG, ROLE_ALERT, ROLE_FILE_CHOOSER, ROLE_FILLER}
 )
 #: Structural wrappers a snapshot may drop when they carry nothing of their own.
 ELIDABLE_ROLES: frozenset[int] = frozenset(
@@ -326,10 +323,6 @@ SECURE_UNPROVEN = "unproven text"
 # Texts
 # ---------------------------------------------------------------------------
 
-ERR_ATSPI_NOT_RUNNING = (
-    "the accessibility (AT-SPI) bus is not running in this session, so no app's controls "
-    "can be read. Log in to a desktop session that starts it, or start at-spi-bus-launcher"
-)
 ERR_NO_FRAME = (
     "{app} publishes no accessibility tree for this window, so Kiro Crew cannot read its "
     "controls or prove it has no password field. It cannot be read or captured; coordinate "
@@ -346,6 +339,11 @@ ERR_APP_UNRESPONSIVE = (
 )
 ERR_ELEMENT_GONE_GENERIC = "the element is no longer in the application's tree"
 
+#: What the bus answers for a name nothing owns. The registry's name has no owner
+#: until the first accessible application starts it, and this client never starts it.
+_NO_OWNER_ERRORS: frozenset[str] = frozenset(
+    {"org.freedesktop.DBus.Error.NameHasNoOwner", "org.freedesktop.DBus.Error.ServiceUnknown"}
+)
 #: Error names that mean the object or its application is gone, not that one call failed.
 _GONE_ERRORS: frozenset[str] = frozenset(
     {
@@ -371,13 +369,6 @@ _BLANKED = {
 # ---------------------------------------------------------------------------
 
 
-class AtspiUnavailable(ComputerUseError):
-    """The a11y bus is not running, or not reachable, in this session."""
-
-    def __init__(self) -> None:
-        super().__init__(ERR_ATSPI_NOT_RUNNING)
-
-
 class _AppError(ComputerUseError):
     template: ClassVar[str] = ""
 
@@ -390,6 +381,10 @@ class AtspiNoFrame(_AppError):
     """No AT-SPI frame of the window's pid matches the window."""
 
     template = ERR_NO_FRAME
+
+
+class AtspiNoApplication(AtspiNoFrame):
+    """No application on the bus has the window's pid, so its process publishes no tree."""
 
 
 class AtspiFrameAmbiguous(_AppError):
@@ -485,23 +480,6 @@ class WalkRefs:
     captured_at: float
 
 
-@dataclass(frozen=True)
-class BusState:
-    """The a11y bus as setup reports it. ``detail`` is a short phrase, never a reply body."""
-
-    state: str
-    enabled: bool | None
-    detail: str
-
-
-BUS_REACHABLE = "reachable"
-BUS_NOT_RUNNING = "not_running"
-BUS_ACTIVATABLE = "activatable"
-BUS_NO_SESSION = "no_session_bus"
-
-Connect = Callable[..., DBusConnection]
-
-
 # ---------------------------------------------------------------------------
 # Decoding replies (every reply is untrusted input)
 # ---------------------------------------------------------------------------
@@ -575,13 +553,15 @@ def _valid_ref(bus: Any, path: Any) -> Ref | None:
 
     A malformed name would make the next batch fail to encode, which raises before
     anything is sent and would end the whole walk, so it is left out here instead.
-    The null object is null whatever bus it names: Qt's bridge sends it with an
-    empty one.
+    So is a path longer than :data:`MAX_REF_PATH_CHARS`. The null object is null
+    whatever bus it names: Qt's bridge sends it with an empty one.
     """
     if not isinstance(bus, str) or not isinstance(path, str):
         return None
     if path == NULL_PATH:
         return Ref("", NULL_PATH)
+    if len(path) > MAX_REF_PATH_CHARS:
+        return None
     try:
         dbus_wire.validate_bus_name(bus)
         dbus_wire.validate_object_path(path)
@@ -729,123 +709,6 @@ def secure_verdict(
 
 
 # ---------------------------------------------------------------------------
-# Finding the bus
-# ---------------------------------------------------------------------------
-
-
-def _session_connections(
-    env: Mapping[str, str],
-    *,
-    uid: int | None,
-    deadline: float,
-    clock: Callable[[], float],
-    connect: Connect,
-) -> DBusConnection | None:
-    """The first session-bus candidate that connects, or ``None``."""
-    for candidate in dbus_client.session_bus_addresses(env, uid=uid):
-        try:
-            return connect(candidate, uid=uid, deadline=deadline, clock=clock)
-        except DBusError as exc:
-            logger.debug("session bus candidate skipped: %s", exc.name)
-    return None
-
-
-def _name_has_owner(session: DBusConnection, name: str, *, deadline: float) -> bool:
-    reply = session.call(
-        BUS_NAME, BUS_PATH, BUS_INTERFACE, "NameHasOwner", "s", (name,), deadline=deadline
-    )
-    return len(reply) == 1 and reply[0] is True
-
-
-def discover_address(
-    env: Mapping[str, str],
-    *,
-    uid: int | None,
-    deadline: float,
-    clock: Callable[[], float] = time.monotonic,
-    connect: Connect = dbus_client.connect,
-) -> str:
-    """The a11y bus address: ``AT_SPI_BUS_ADDRESS``, else ``GetAddress`` on the session bus.
-
-    ``GetAddress`` is sent only when ``org.a11y.Bus`` already has an owner, so asking
-    never starts the bus launcher. The session connection is closed before returning.
-    Raises :class:`AtspiUnavailable`; a session-bus timeout or drop propagates.
-    """
-    explicit = env.get("AT_SPI_BUS_ADDRESS", "")
-    if explicit:
-        return explicit
-    session = _session_connections(env, uid=uid, deadline=deadline, clock=clock, connect=connect)
-    if session is None:
-        raise AtspiUnavailable()
-    try:
-        if not _name_has_owner(session, ATSPI_BUS_NAME, deadline=deadline):
-            raise AtspiUnavailable()
-        try:
-            reply = session.call(
-                ATSPI_BUS_NAME, ATSPI_BUS_PATH, ATSPI_BUS_IFACE, "GetAddress", deadline=deadline
-            )
-        except DBusRemoteError:
-            raise AtspiUnavailable() from None
-        address = reply[0] if len(reply) == 1 and isinstance(reply[0], str) else ""
-        if not address:
-            raise AtspiUnavailable()
-        return address
-    finally:
-        session.close()
-
-
-def bus_state(
-    env: Mapping[str, str],
-    *,
-    uid: int | None,
-    deadline: float,
-    clock: Callable[[], float] = time.monotonic,
-    connect: Connect = dbus_client.connect,
-) -> BusState:
-    """The a11y bus's state for setup. Never raises a D-Bus error, and never starts the bus.
-
-    With ``AT_SPI_BUS_ADDRESS`` set, the bus is reachable when a connection there
-    authenticates. Otherwise the session bus says: an owned ``org.a11y.Bus`` is
-    reachable (and ``IsEnabled`` is read, never written), an activatable one starts on
-    first use, and anything else is not running.
-    """
-    explicit = env.get("AT_SPI_BUS_ADDRESS", "")
-    if explicit:
-        try:
-            connect(explicit, uid=uid, deadline=deadline, clock=clock).close()
-        except DBusError:
-            return BusState(BUS_NOT_RUNNING, None, "AT_SPI_BUS_ADDRESS does not answer")
-        return BusState(BUS_REACHABLE, None, "AT_SPI_BUS_ADDRESS")
-    session = _session_connections(env, uid=uid, deadline=deadline, clock=clock, connect=connect)
-    if session is None:
-        return BusState(BUS_NO_SESSION, None, "no session bus")
-    try:
-        if _name_has_owner(session, ATSPI_BUS_NAME, deadline=deadline):
-            return BusState(BUS_REACHABLE, _is_enabled(session, deadline=deadline), "running")
-        reply = session.call(
-            BUS_NAME, BUS_PATH, BUS_INTERFACE, "ListActivatableNames", deadline=deadline
-        )
-        names = reply[0] if len(reply) == 1 and isinstance(reply[0], list) else []
-        if ATSPI_BUS_NAME in names:
-            return BusState(BUS_ACTIVATABLE, None, "starts on first use")
-        return BusState(BUS_NOT_RUNNING, None, "not running")
-    except DBusError as exc:
-        return BusState(BUS_NOT_RUNNING, None, f"the session bus did not answer ({exc.name})")
-    finally:
-        session.close()
-
-
-def _is_enabled(session: DBusConnection, *, deadline: float) -> bool | None:
-    try:
-        value = session.get_property(
-            ATSPI_BUS_NAME, ATSPI_BUS_PATH, ATSPI_STATUS_IFACE, "IsEnabled", deadline=deadline
-        )
-    except DBusError:
-        return None
-    return value if isinstance(value, bool) else None
-
-
-# ---------------------------------------------------------------------------
 # The client
 # ---------------------------------------------------------------------------
 
@@ -910,24 +773,6 @@ class AtspiClient:
     def __init__(self, conn: Any, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._conn = conn
         self._clock = clock
-
-    @classmethod
-    def open(
-        cls,
-        env: Mapping[str, str],
-        *,
-        uid: int | None,
-        deadline: float,
-        clock: Callable[[], float] = time.monotonic,
-        connect: Connect = dbus_client.connect,
-    ) -> AtspiClient:
-        """Find the a11y bus and connect to it. Raises :class:`AtspiUnavailable`."""
-        address = discover_address(env, uid=uid, deadline=deadline, clock=clock, connect=connect)
-        try:
-            conn = connect(address, uid=uid, deadline=deadline, clock=clock)
-        except (dbus_client.DBusAddressError, dbus_client.DBusConnectError):
-            raise AtspiUnavailable() from None
-        return cls(conn, clock=clock)
 
     @property
     def clock(self) -> Callable[[], float]:
@@ -1018,11 +863,17 @@ class AtspiClient:
 
         The pid is the a11y bus daemon's ``GetConnectionUnixProcessID``, which comes
         from the kernel. An application whose pid cannot be read is left out, so it can
-        never be matched to a window.
+        never be matched to a window. A registry nothing has started yet means no
+        application has registered, so there are none.
         """
-        reply = self.call(
-            Ref(REGISTRY_NAME, ROOT_PATH), IFACE_ACCESSIBLE, "GetChildren", deadline=deadline
-        )
+        try:
+            reply = self.call(
+                Ref(REGISTRY_NAME, ROOT_PATH), IFACE_ACCESSIBLE, "GetChildren", deadline=deadline
+            )
+        except DBusRemoteError as exc:
+            if exc.name in _NO_OWNER_ERRORS:
+                return ()
+            raise
         listed = _ref_list(reply) or []
         roots: list[Ref] = []
         for ref in listed[:MAX_APPLICATIONS]:
@@ -1082,11 +933,12 @@ class AtspiClient:
         toolkit that reads extents in window coordinates (GTK 4) reports no screen
         position, so only the sizes are compared there. Two equal best matches raise
         :class:`AtspiFrameAmbiguous`. A lone frame with unreadable extents is taken.
-        Anything else raises :class:`AtspiNoFrame`.
+        Anything else raises :class:`AtspiNoFrame`, as its subclass
+        :class:`AtspiNoApplication` when no application has ``pid``.
         """
         apps = [ref for ref, owner in self.applications(deadline=deadline) if owner == pid]
         if not apps:
-            raise AtspiNoFrame(app_label)
+            raise AtspiNoApplication(app_label)
         listings = self.batch(
             [_call(app, IFACE_ACCESSIBLE, "GetChildren") for app in apps], deadline=deadline
         )

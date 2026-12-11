@@ -119,6 +119,13 @@ export function stepsFor(doc: ComputerUseSetupDoc): ComputerUseSetupStep[] {
   return ids.map(id => ({ id, status: 'pending' }))
 }
 
+/** Whether the document's driver runs a desktop check (Run check): the
+ *  open-source driver, and the built-in driver on Linux. The built-in macOS and
+ *  Windows drivers run none yet, so their verify step does not apply. */
+export function runsDesktopCheck(doc: ComputerUseSetupDoc): boolean {
+  return doc.driver.kind === 'upstream' || (doc.driver.kind === 'native' && doc.platform === 'linux')
+}
+
 /** Catalog key for a step's label. A flat record of literal keys so the i18n
  *  key checker can resolve every one. The `session` step has one label on every
  *  platform. */

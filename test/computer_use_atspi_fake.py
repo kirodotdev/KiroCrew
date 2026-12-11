@@ -31,11 +31,13 @@ real client refuses one unsent), and a ``call_many`` with more calls in flight t
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
-from kiro_crew import dbus_wire
+from kiro_crew import dbus_wire, platform_compat
+from kiro_crew.computer_use import atspi_bus as ab
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
@@ -200,8 +202,12 @@ class FakeAtspiBus:
         a11y_address: str | None = "unix:path=/run/user/1000/at-spi/bus,guid=0123",
         is_enabled: bool | None = True,
         registry_extra: Sequence[tuple[str, str]] = (),
+        peer: tuple[int, int] | None | Literal["self"] = "self",
     ) -> None:
         self.apps = {app.bus: app for app in apps}
+        #: The bus listener's credentials as ``SO_PEERCRED`` gives them
+        #: (:meth:`listener_credentials`): ``"self"`` is this process's pid and uid.
+        self.peer = peer
         self.clock = clock
         self.a11y_owned = a11y_owned
         self.a11y_activatable = a11y_activatable
@@ -220,6 +226,12 @@ class FakeAtspiBus:
         #: Every banned call that was attempted.
         self.violations: list[str] = []
         self._closed = False
+
+    def listener_credentials(self) -> tuple[int, int] | None:
+        """``(pid, uid)`` of the process that listens on this bus, or none."""
+        if self.peer == "self":
+            return os.getpid(), platform_compat.effective_uid() or 0
+        return self.peer
 
     # -- the DBusConnection surface ------------------------------------------
 
@@ -329,7 +341,7 @@ class FakeAtspiBus:
             call.interface == PROPERTIES_INTERFACE
             and call.member == "Set"
             and call.args
-            and call.args[0] == at.ATSPI_STATUS_IFACE
+            and call.args[0] == ab.ATSPI_STATUS_IFACE
         ):
             self._ban("org.a11y.Status was written")
         self.calls.append(
@@ -354,7 +366,7 @@ class FakeAtspiBus:
     def _answer(self, call: Call) -> Any:
         if call.destination == BUS_NAME:
             return self._daemon(call)
-        if call.destination == at.ATSPI_BUS_NAME:
+        if call.destination == ab.ATSPI_BUS_NAME:
             return self._a11y_bus(call)
         if call.destination == at.REGISTRY_NAME:
             if call.path == at.ROOT_PATH and call.member == "GetChildren":
@@ -386,9 +398,9 @@ class FakeAtspiBus:
                 return DBusRemoteError(NAME_HAS_NO_OWNER)
             return ("u", (app.pid,))
         if call.member == "NameHasOwner":
-            return ("b", (call.args[0] == at.ATSPI_BUS_NAME and self.a11y_owned,))
+            return ("b", (call.args[0] == ab.ATSPI_BUS_NAME and self.a11y_owned,))
         if call.member == "ListActivatableNames":
-            names = [BUS_NAME] + ([at.ATSPI_BUS_NAME] if self.a11y_activatable else [])
+            names = [BUS_NAME] + ([ab.ATSPI_BUS_NAME] if self.a11y_activatable else [])
             return ("as", (names,))
         return DBusRemoteError(UNKNOWN_METHOD)
 
@@ -400,7 +412,7 @@ class FakeAtspiBus:
                 return DBusRemoteError(FAILED)
             return ("s", (self.a11y_address,))
         if call.interface == PROPERTIES_INTERFACE and call.member == "Get":
-            if tuple(call.args) == (at.ATSPI_STATUS_IFACE, "IsEnabled"):
+            if tuple(call.args) == (ab.ATSPI_STATUS_IFACE, "IsEnabled"):
                 if self.is_enabled is None:
                     return DBusRemoteError(FAILED)
                 return ("v", (dbus_wire.Variant("b", self.is_enabled),))

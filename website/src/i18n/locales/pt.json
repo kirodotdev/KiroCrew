@@ -17507,6 +17507,7 @@
         "restart_action": "Reiniciar o driver",
         "verify_title": "Verificar se funciona",
         "verify_body": "O {{productName}} lista suas janelas, lê os controles de uma delas e tira uma imagem. A verificação não clica nem digita.",
+        "verify_body_native": "O {{productName}} lista suas janelas, lê os controles de uma janela que pode usar e tira uma captura dela, que só é medida e nunca guardada. Em uma área de trabalho Wayland, ele não tira captura. A verificação não clica nem digita.",
         "verify_action": "Executar verificação",
         "verify_running": "Executando a verificação…",
         "ready_title": "O Computer Use está pronto",

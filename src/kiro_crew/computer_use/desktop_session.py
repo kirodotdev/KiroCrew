@@ -53,14 +53,19 @@ class SessionInfo:
     atspi: str = ATSPI_NOT_APPLICABLE
     capabilities: Mapping[str, bool] = field(default_factory=dict)
     limitations: tuple[str, ...] = ()
+    #: What a recorded desktop check is keyed by (``check_record``), as ``(name,
+    #: value)`` pairs. Empty where the driver runs no desktop check: macOS, Windows
+    #: and every session a driver cannot use.
+    check_identity: tuple[tuple[str, str], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"kind": self.kind, "detail": self.detail}
 
 
-def _caps(
+def capability_flags(
     *, tree: bool, shot: bool, background: bool, foreground: bool, window: bool
 ) -> dict[str, bool]:
+    """The five capabilities a session claims, each named, as the setup document shows them."""
     return {
         "observe_tree": tree,
         "screenshot": shot,
@@ -70,7 +75,7 @@ def _caps(
     }
 
 
-NO_CAPS = _caps(tree=False, shot=False, background=False, foreground=False, window=False)
+NO_CAPS = capability_flags(tree=False, shot=False, background=False, foreground=False, window=False)
 
 
 @dataclass(frozen=True)
@@ -83,6 +88,22 @@ class EnvFacts:
     wayland: bool
     #: The ``COMPOSITOR_*`` of a Wayland session, or ``""`` outside one.
     compositor: str
+    #: Why the display a search found for an environment with none was not used
+    #: (:class:`DiscoveredEnv`), or ``""``.
+    display_refused: str = ""
+
+
+class DiscoveredEnv(dict):  # type: ignore[type-arg]
+    """An environment a display search left with no display, and why it used none.
+
+    ``x11_discovery.session_env`` returns one when every display it found was refused,
+    so the refusal can name that instead of an unset ``DISPLAY``. Any other mapping is
+    read as one that says nothing more.
+    """
+
+    def __init__(self, env: Mapping[str, str], display_refused: str) -> None:
+        super().__init__(env)
+        self.display_refused = display_refused
 
 
 def _compositor(env: Mapping[str, str]) -> str:
@@ -117,6 +138,7 @@ def env_facts(env: Mapping[str, str]) -> EnvFacts:
         display=env.get("DISPLAY", ""),
         wayland=wayland,
         compositor=_compositor(env) if wayland else "",
+        display_refused=env.display_refused if isinstance(env, DiscoveredEnv) else "",
     )
 
 
@@ -143,7 +165,9 @@ def detect_windows(session_id: "int | None" = None) -> SessionInfo:
             kind=KIND_WINDOWS_INTERACTIVE,
             detail=f"interactive Windows session {sid}",
             supported=True,
-            capabilities=_caps(tree=True, shot=True, background=True, foreground=True, window=True),
+            capabilities=capability_flags(
+                tree=True, shot=True, background=True, foreground=True, window=True
+            ),
             limitations=(LIMIT_WINDOWS_BACKGROUND_SURFACES,),
         )
     if sid == 0:
@@ -175,7 +199,9 @@ def detect_macos(console_uid: "int | None" = None) -> SessionInfo:
         kind=KIND_AQUA,
         detail="macOS desktop session",
         supported=True,
-        capabilities=_caps(tree=True, shot=True, background=True, foreground=True, window=True),
+        capabilities=capability_flags(
+            tree=True, shot=True, background=True, foreground=True, window=True
+        ),
     )
 
 
@@ -214,8 +240,10 @@ __all__ = [
     "KIND_X11",
     "LIMIT_WINDOWS_BACKGROUND_SURFACES",
     "NO_CAPS",
+    "DiscoveredEnv",
     "EnvFacts",
     "SessionInfo",
+    "capability_flags",
     "detect",
     "detect_macos",
     "detect_windows",

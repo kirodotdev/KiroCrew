@@ -11,18 +11,22 @@ request may take, and shapes what goes back to the browser.
 
 Nothing here turns the feature on. The primary enable stays the keystone written by
 ``PUT /api/computer-use/config``, and the setup module decides ``ready``. On the
-upstream driver it needs both that enable and a passed verify. On the built-in
-driver it needs that enable and a supported desktop session, and no desktop check
-runs yet.
+upstream driver and on the built-in Linux driver it needs both that enable and a
+passed desktop check. On the built-in macOS and Windows drivers it needs that
+enable and a supported desktop session, and no desktop check runs there yet.
 
 Three properties the handler owns, because the setup module cannot:
 
-* **Bounded.** Each call runs on the bounded subprocess pool (the driver can
-  block on a wedged desktop) under a per-action deadline. When the deadline
-  passes the response is the current status instead, so the panel moves to
-  the state the slow action left behind (``installing``) and polls from there.
-  A thread cannot be cancelled, so a timed-out action keeps running; a second
-  POST while it runs does not start another one.
+* **Bounded.** Each call runs on a bounded pool under a per-action deadline. The
+  desktop check (``verify``) reads the desktop through a driver, so it runs on
+  computer use's own dispatch pool
+  (:func:`~kiro_crew.computer_use.dispatch_pool.run_dispatch`), and a gateway that
+  has begun to stop starts none: the answer is :data:`STOPPING_TEXT` and nothing is
+  checked or recorded. Every other call runs on the bounded subprocess pool. When
+  the deadline passes the response is the current status instead, so the panel
+  moves to the state the slow action left behind (``installing``) and polls from
+  there. A thread cannot be cancelled, so a timed-out action keeps running; a
+  second POST while it runs does not start another one.
 * **Never raises.** Any failure, including a missing or broken setup module,
   becomes a well-formed document in the ``error`` (or ``temporarily_unavailable``)
   state.
@@ -34,7 +38,7 @@ Three properties the handler owns, because the setup module cannot:
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
+import functools
 import importlib
 import logging
 import threading
@@ -42,6 +46,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.executors import subprocess_executor
 
 logger = logging.getLogger(__name__)
@@ -83,6 +88,14 @@ STATUS_TIMEOUT_SECS = 8.0
 #: response is then the current status (``installing``), and the panel polls.
 #: Actions that rewrite the keystone and so run under the shared config lock.
 _KEYSTONE_ACTIONS = frozenset({"use_builtin_driver"})
+#: Actions that read the desktop through a driver, on computer use's dispatch pool.
+_DESKTOP_ACTIONS = frozenset({"verify"})
+
+#: The answer to a desktop check asked for once Kiro Crew has begun to stop.
+STOPPING_TEXT = (
+    "Kiro Crew is stopping, so the desktop check was not started. Run it again once "
+    "Kiro Crew is running."
+)
 
 ACTION_TIMEOUT_SECS: dict[str, float] = {
     "install": 30.0,
@@ -141,7 +154,7 @@ MAX_STEPS = 8
 # its deadline is still in this slot until it finishes; a POST that arrives in
 # the meantime reads status instead of starting a second install.
 _inflight_lock = threading.Lock()
-_inflight: concurrent.futures.Future[Any] | None = None
+_inflight: "asyncio.Future[Any] | None" = None
 
 
 def _text(value: object, limit: int = MAX_TEXT) -> str:
@@ -262,19 +275,33 @@ def _action_sync(action: str) -> object:
     return _setup_module().run_setup_action(action)
 
 
-async def _await_bounded(future: concurrent.futures.Future[Any], timeout: float) -> object:
-    """Await a pool future for at most ``timeout`` seconds without cancelling it.
+def _refuse_while_stopping() -> dict[str, Any]:
+    """The document for a desktop check the gateway's stop kept from starting.
 
-    ``shield`` keeps the timeout from cancelling the wrapper: a thread cannot be
-    stopped, and a cancelled wrapper would only hide that it is still running.
+    Runs on the event loop, so it does no blocking work.
     """
-    return await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(future)), timeout)
+    return shape_document(
+        {
+            "state": "temporarily_unavailable",
+            "user_action": STOPPING_TEXT,
+            "problem": {"code": "action_failed", "message": STOPPING_TEXT, "recoverable": True},
+        }
+    )
+
+
+async def _await_bounded(future: "asyncio.Future[Any]", timeout: float) -> object:
+    """Await a running action for at most ``timeout`` seconds without cancelling it.
+
+    ``shield`` keeps the timeout from cancelling it: a thread cannot be stopped,
+    and a cancelled wrapper would only hide that it is still running.
+    """
+    return await asyncio.wait_for(asyncio.shield(future), timeout)
 
 
 async def read_status() -> dict[str, Any]:
     """The current setup document. Never raises."""
     try:
-        future = subprocess_executor().submit(_status_sync)
+        future = asyncio.wrap_future(subprocess_executor().submit(_status_sync))
         return shape_document(await _await_bounded(future, STATUS_TIMEOUT_SECS))
     except (asyncio.TimeoutError, TimeoutError):
         logger.warning("computer-use setup status timed out after %ss", STATUS_TIMEOUT_SECS)
@@ -287,13 +314,22 @@ async def read_status() -> dict[str, Any]:
         return _fallback("error", "Kiro Crew could not read the computer-use setup status.")
 
 
-def _start_action(action: str) -> concurrent.futures.Future[Any] | None:
-    """Submit ``action`` unless another one is still running; ``None`` when busy."""
+def _start_action(action: str) -> "asyncio.Future[Any] | None":
+    """Start ``action`` unless another one is still running; ``None`` when busy.
+
+    Called on the event loop. A desktop action goes to the dispatch pool, every
+    other one to the subprocess pool.
+    """
     global _inflight
     with _inflight_lock:
         if _inflight is not None and not _inflight.done():
             return None
-        _inflight = subprocess_executor().submit(_action_sync, action)
+        if action in _DESKTOP_ACTIONS:
+            _inflight = asyncio.ensure_future(
+                run_dispatch(functools.partial(_action_sync, action), _refuse_while_stopping)
+            )
+        else:
+            _inflight = asyncio.wrap_future(subprocess_executor().submit(_action_sync, action))
         return _inflight
 
 
@@ -320,7 +356,7 @@ async def run_action(action: str) -> dict[str, Any]:
             if keystone_future is None:
                 return await read_status()
             try:
-                return shape_document(await asyncio.wrap_future(keystone_future))
+                return shape_document(await keystone_future)
             except Exception:
                 logger.warning("computer-use setup action %s failed", action, exc_info=True)
                 return _fallback(

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 from pathlib import Path
 
 import pytest
 
-from kiro_crew.computer_use import launch_linux
+from kiro_crew.computer_use import desktop_env, launch_linux
 from kiro_crew.computer_use.types import (
     AmbiguousLaunchTarget,
     ComputerUseError,
@@ -191,6 +192,16 @@ def test_the_flatpak_app_id_is_read_from_the_process_sandbox(tmp_path: Path) -> 
     assert launch_linux.flatpak_app_id(999_999_999, proc_root=root) == ""
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are a POSIX shape")
+def test_a_fifo_at_the_flatpak_info_path_is_not_waited_on(tmp_path: Path) -> None:
+    # A process controls its own root, and the Wayland frame listing reads this for
+    # every app on the bus while it holds the shared accessibility connection.
+    sandbox = tmp_path / "42" / "root"
+    sandbox.mkdir(parents=True)
+    os.mkfifo(sandbox / ".flatpak-info")
+    assert launch_linux.flatpak_app_id(42, proc_root=str(tmp_path)) == ""
+
+
 def test_a_symlinked_program_runs_under_the_name_the_entry_gave(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -209,3 +220,100 @@ def test_a_symlinked_program_runs_under_the_name_the_entry_gave(
     monkeypatch.setattr(launch_linux.subprocess, "Popen", fake_popen)
     launch_linux.spawn_detached(target, env={})
     assert seen == {"argv": ["gvim", "-f"], "executable": "/usr/bin/vim.gtk3"}
+
+
+# The gateway's environment as a host built on Chromium starts it: that host sets
+# NO_AT_BRIDGE=1 for itself, so its children inherit it.
+GATEWAY_ENV = {
+    "PATH": "/opt/agent-writable/bin:/usr/bin",
+    "HOME": "/home/u",
+    "DISPLAY": ":1",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    "GTK_A11Y": "atspi",
+    "NO_AT_BRIDGE": "1",
+    "GATEWAY_TOKEN": "not-for-apps",
+}
+
+
+@pytest.mark.parametrize("case_insensitive", [False, True])
+def test_the_desktop_allowlist_never_carries_the_bridge_off_switch(
+    case_insensitive: bool,
+) -> None:
+    assert "NO_AT_BRIDGE" not in desktop_env.ALLOWED_NAMES
+    base = {**GATEWAY_ENV, "no_at_bridge": "1"} if case_insensitive else GATEWAY_ENV
+    env = desktop_env.desktop_env(base, case_insensitive=case_insensitive)
+    assert not {name.upper() for name in env} & {"NO_AT_BRIDGE", "GATEWAY_TOKEN"}
+    assert (env["DISPLAY"], env["GTK_A11Y"]) == (":1", "atspi")
+
+
+#: A toolkit switch's values that start an app with its bridge off or on no bus:
+#: GTK 4 reads GTK_A11Y (``none``, ``test``, another backend, an unknown name that
+#: falls back to the test backend), and Firefox reads GNOME_ACCESSIBILITY as a number.
+BRIDGE_OFF_VALUES = [
+    ("GTK_A11Y", "none"),
+    ("GTK_A11Y", "NONE"),
+    ("GTK_A11Y", "test"),
+    ("GTK_A11Y", "accesskit"),
+    ("GTK_A11Y", "atspi "),
+    ("GNOME_ACCESSIBILITY", "0"),
+    ("GNOME_ACCESSIBILITY", ""),
+    ("GNOME_ACCESSIBILITY", "no"),
+]
+
+
+@pytest.mark.parametrize("case_insensitive", [False, True])
+@pytest.mark.parametrize(("name", "value"), BRIDGE_OFF_VALUES)
+def test_a_toolkit_switch_reaches_an_app_only_with_the_value_that_keeps_its_bridge_on(
+    name: str, value: str, case_insensitive: bool
+) -> None:
+    spelled = name.lower() if case_insensitive else name
+    env = desktop_env.desktop_env(
+        {**GATEWAY_ENV, spelled: value}, case_insensitive=case_insensitive
+    )
+    assert spelled not in env
+    assert env["DISPLAY"] == ":1"
+    assert name not in launch_linux.spawn_env({**GATEWAY_ENV, name: value})
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("GTK_A11Y", "atspi"),
+        ("GNOME_ACCESSIBILITY", "1"),
+        ("QT_ACCESSIBILITY", "1"),
+        ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "0"),
+    ],
+)
+def test_a_toolkit_switch_that_keeps_the_bridge_on_is_copied(name: str, value: str) -> None:
+    base = {**GATEWAY_ENV, name: value}
+    assert desktop_env.desktop_env(base, case_insensitive=False)[name] == value
+    assert launch_linux.spawn_env(base)[name] == value
+
+
+def test_a_launched_app_gets_the_system_path_and_never_the_bridge_off_switch() -> None:
+    env = launch_linux.spawn_env(GATEWAY_ENV)
+    assert env == {
+        "PATH": launch_linux.SYSTEM_PATH,
+        "HOME": "/home/u",
+        "DISPLAY": ":1",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+        "GTK_A11Y": "atspi",
+    }
+
+
+def test_the_spawn_hands_the_app_its_launch_environment_and_nothing_inherited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict = {}
+
+    def fake_popen(argv, **kwargs):  # type: ignore[no-untyped-def]
+        seen.update(kwargs)
+
+    monkeypatch.setattr(launch_linux.subprocess, "Popen", fake_popen)
+    env = launch_linux.spawn_env(GATEWAY_ENV)
+    launch_linux.spawn_detached("/usr/bin/gedit\0gedit", env)
+    assert seen["env"] == env
+    assert "NO_AT_BRIDGE" not in seen["env"]
+    # No default that falls back to the gateway's own environment.
+    default = inspect.signature(launch_linux.spawn_detached).parameters["env"].default
+    assert default is inspect.Parameter.empty

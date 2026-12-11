@@ -17507,6 +17507,7 @@
         "restart_action": "Riavvia il driver",
         "verify_title": "Controlla che funzioni",
         "verify_body": "{{productName}} elenca le tue finestre, legge i controlli di una e scatta un’immagine. Il controllo non fa clic e non scrive.",
+        "verify_body_native": "{{productName}} elenca le tue finestre, legge i controlli di una finestra che può usare e ne cattura un’immagine, che viene solo misurata e mai conservata. Su un desktop Wayland non cattura alcuna immagine. Il controllo non fa clic e non scrive.",
         "verify_action": "Esegui controllo",
         "verify_running": "Controllo in corso…",
         "ready_title": "Computer Use è pronto",

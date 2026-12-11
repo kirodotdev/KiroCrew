@@ -1,34 +1,65 @@
 """Which desktop sessions Kiro Crew's built-in Linux driver works on, and why not.
 
-The driver works only on a plain X11 server it reaches through a local socket,
-with the accessibility (AT-SPI) bus running. Everything else gets a typed refusal
-with a sentence the user can act on:
+The session's kind (its ``DISPLAY`` and whether it is Wayland) comes from
+:func:`desktop_session.env_facts`, the one place that reads it from the
+environment. This module adds what only /proc or the X server can show, and gives
+every session a typed route. Each Wayland signal only ever turns a route off:
 
-* a Wayland session (``WAYLAND_DISPLAY`` set or ``XDG_SESSION_TYPE=wayland``) and
-  an Xwayland server are ``unsupported_session``: the driver's window, input and
-  capture model is X11's, and Xwayland shows only part of a Wayland desktop;
+* **W**: ``WAYLAND_DISPLAY`` is set, or ``XDG_SESSION_TYPE=wayland``;
+* **XW**: ``DISPLAY`` is served by Xwayland, shown by a running ``Xwayland`` of
+  this user that names the display, or by the server's ``XWAYLAND`` extension.
+  The extension is asked only when W is false, so a Wayland session never
+  touches the X socket for it, since a connection can start an on-demand Xwayland.
+
+The routes are ``x`` (plain X11: no W and no XW, the only route with raw X
+input), ``wx`` (W or XW, with a local ``DISPLAY``), ``wa`` (W with no ``DISPLAY``)
+and ``none``. ``x`` drives windows fully. ``wa`` has no X server, so the driver
+reads each window as an AT-SPI frame and acts on its controls only. ``wx``
+observes: X clients come from the X server with no raw input, and windows with no
+X window come from AT-SPI frames. Both are supported once the AT-SPI bus answers
+and claim the tree alone, and a status read under W never connects to the X
+server. :func:`env_route` tells a driver what the environment alone proves, and
+:func:`connect` gives each call's X connection the route it proved. No route but
+``x`` ever claims raw input or capture.
+
+Every other session gets a typed refusal with a sentence the user can act on:
+
 * a missing, malformed or unreachable ``DISPLAY`` is ``no_desktop_session``,
   which a user fixes by starting Kiro Crew inside the graphical session;
-* a display over the network, a server that cannot prove which process owns a
-  window, and a session without the AT-SPI bus are ``unsupported_session``.
+* a display over the network or by a socket path, a server that cannot prove
+  which process owns a window, and a session without the AT-SPI bus are
+  ``unsupported_session``.
+
+A ``DISPLAY`` that is not a local display gets the same refusal on a Wayland
+session as on X11: Kiro Crew does not use that server on either, so the advice
+for an X server nested in a Wayland session would only lead to the same refusal.
 
 The checks run in a fixed order so the cheapest one that can refuse runs first,
 and the environment checks alone never open a connection. The two codes equal
 ``setup.PROBLEM_UNSUPPORTED_SESSION`` and ``setup.PROBLEM_NO_DESKTOP_SESSION``.
+
+A gateway the desktop login did not start, such as a service, has none of those
+variables. ``x11_discovery`` finds that user's display and cookie, using this
+module's /proc scan (:func:`server_argvs`), and its answer reaches these checks as
+the environment, so a display it finds is classified like any other. The AT-SPI bus
+is ``atspi_bus``'s to find: it is asked with this module's /proc root and, while
+the X connection is open, that connection, whose root window can name the bus.
 """
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import math
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final, Literal, TypeVar
 
 from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read
-from kiro_crew.computer_use import atspi_tree, desktop_session
+from kiro_crew.computer_use import atspi_bus, desktop_session
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.types import PLATFORM_LINUX, REFUSAL_UNSUPPORTED, ComputerUseError
 from kiro_crew.computer_use.x11_windows import OwnerUnprovable, prove_owner_channel
@@ -36,39 +67,80 @@ from kiro_crew.computer_use.x11_windows import OwnerUnprovable, prove_owner_chan
 CODE_UNSUPPORTED_SESSION = "unsupported_session"
 CODE_NO_DESKTOP_SESSION = "no_desktop_session"
 
+#: Plain X11: no Wayland signal and not Xwayland. The tree, capture and raw X input.
+ROUTE_X: Final = "x"
+#: A Wayland signal or an Xwayland server, with ``DISPLAY`` set: observed, never raw input.
+ROUTE_WX: Final = "wx"
+#: A Wayland signal with no ``DISPLAY``: no X server, so windows are read as AT-SPI frames.
+ROUTE_WA: Final = "wa"
+#: No route: no display, a display Kiro Crew does not use, or a check that did not finish.
+ROUTE_NONE: Final = "none"
+Route = Literal["x", "wx", "wa", "none"]
+_T = TypeVar("_T")
+
 #: The whole classification for setup: the X handshake, three requests and the
 #: session-bus questions.
 CLASSIFY_DEADLINE_SECS = 3.0
-#: Numeric /proc entries read when looking for an Xwayland process. A scan that
-#: reaches this many proves nothing, so the display is refused.
+#: Numeric /proc entries read when looking for an X server process. A scan that
+#: reaches this many proves nothing: an Xwayland check refuses the display, and the
+#: search for a service-started gateway's display (``x11_discovery``) finds none.
 MAX_PROC_SCAN = 32768
 #: Bytes of one /proc/<pid>/cmdline read.
 MAX_CMDLINE_BYTES = 65536
 #: Bytes of one /proc/<pid>/comm read: the kernel's 15-character name and a newline.
 MAX_COMM_BYTES = 64
-#: Characters of DISPLAY a refusal repeats.
-_MAX_DISPLAY_CHARS = 64
-_XWAYLAND = b"Xwayland"
+#: Characters of an outside value (a DISPLAY, an exception's name) a reason or
+#: limitation repeats, through :func:`_shown`.
+_MAX_SHOWN_CHARS = 64
+#: How :func:`_shown` ends a value it cut.
+_CUT_MARK = "..."
+#: The program name an Xwayland server runs under, as :func:`server_argvs` matches it.
+_XWAYLAND = frozenset({b"Xwayland"})
 
 
 class ProcScanIncomplete(Exception):
-    """The Xwayland scan of /proc stopped at its cap or its deadline: no verdict."""
+    """A scan of /proc for X server processes stopped at its cap or its deadline: no verdict."""
 
 
 # ---------------------------------------------------------------------------
 # Reasons
 # ---------------------------------------------------------------------------
 
-R_WAYLAND = (
-    "Kiro Crew's built-in Linux driver needs an X11 desktop session, and this is a Wayland "
-    'session. Log in with an X11 session (for example "GNOME on Xorg" on the login '
-    "screen), or set the computer-use driver to auto to use the open-source driver, which "
-    "supports XWayland apps."
+# Each R_* and LIMIT_* text can reach a setup document, and the dashboard cuts a
+# string past ``computer_use_setup.MAX_TEXT`` with no mark. Every one fits that cap
+# with the longest value each placeholder takes: a DISPLAY or exception name cut by
+# :func:`_shown`, and a server's text cut by ``x11_wire``. A test formats them all
+# that way.
+
+#: The one Wayland limitation, the same sentence for every Wayland compositor.
+LIMIT_WAYLAND = (
+    "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or "
+    "clicks at a point and never captures a window."
 )
+#: Holds only while Linux ``auto`` selects the open-source driver, which a pin checks.
+_USE_AUTO = "Set the driver to auto to use the open-source driver, which captures Xwayland apps."
+#: The one step that lifts :data:`LIMIT_WAYLAND`; the guide's Wayland entry names it too.
+_USE_X11 = "Log in with an X11 session for keystrokes, clicks at a point and window capture."
+#: W with no ``DISPLAY``: the limitation and the step that lifts it. There is no X
+#: server, so :func:`connect` refuses with it, and a supported ``wa`` session lists
+#: it first among its limitations, since that session reads windows but sends no
+#: raw input.
+R_WAYLAND = LIMIT_WAYLAND + " " + _USE_X11
+#: Route ``wx`` by W, with a local ``DISPLAY``: a supported session's first
+#: limitation. That server may be one of its own, nested in the Wayland session.
+#: Started without the Wayland variables, Kiro Crew still finds Xwayland by XW, so
+#: only a server that is not Xwayland gains input.
+R_WAYLAND_DISPLAY = (
+    LIMIT_WAYLAND
+    + " If DISPLAY {display} is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and "
+    "XDG_SESSION_TYPE=wayland for input. " + _USE_AUTO
+)
+#: Route ``wx`` by XW: the X server itself is Xwayland, with no Wayland variable. A
+#: supported session's first limitation.
 R_XWAYLAND = (
-    "Kiro Crew's built-in Linux driver needs a plain X11 server, and DISPLAY {display} is "
-    "Xwayland on a Wayland desktop. Log in with an X11 session, or set the computer-use "
-    "driver to auto to use the open-source driver."
+    LIMIT_WAYLAND
+    + " DISPLAY {display} is Xwayland, the X server of a Wayland desktop. "
+    + _USE_AUTO
 )
 R_NO_DISPLAY = (
     "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your "
@@ -95,6 +167,19 @@ R_UNREACHABLE = (
     "could not reach the X server for DISPLAY {display}. Start Kiro Crew from inside your "
     "graphical session, or check that the X server is running."
 )
+R_REFUSED_SOCKET = (
+    "could not reach the X server for DISPLAY {display}: the server on its abstract "
+    "socket was not used because {why}, so Kiro Crew sent nothing there, and nothing is "
+    "listening at its path. Check that the X server of your session is running."
+)
+#: A gateway with no display of its own, where every display server a search found
+#: was refused: an X server, a Wayland compositor the user manager named, or both.
+R_DISPLAY_REFUSED = (
+    "no desktop display was used: the display server found was not used because {why}. "
+    "Kiro Crew drives only a display your desktop session started, outside the agent's "
+    "sandbox. Start Kiro Crew from inside your graphical session, so it sees DISPLAY or "
+    "WAYLAND_DISPLAY."
+)
 R_FOREIGN_SOCKET = (
     "could not reach the X server for DISPLAY {display}: its abstract socket belongs to "
     "another user, so Kiro Crew sent nothing there, and nothing is listening at its "
@@ -115,7 +200,8 @@ R_OWNER = (
     "({detail}), so Kiro Crew will not drive any window on it."
 )
 R_CHECK_FAILED = "the X server for DISPLAY {display} could not be checked ({error})."
-R_ATSPI = atspi_tree.ERR_ATSPI_NOT_RUNNING
+R_ATSPI = atspi_bus.ERR_ATSPI_NOT_RUNNING
+R_ATSPI_REFUSED = atspi_bus.ERR_ATSPI_REFUSED + "."
 
 LIMIT_ATSPI_OFF = (
     "desktop accessibility is turned off in this session, so some apps (Chromium and "
@@ -124,6 +210,15 @@ LIMIT_ATSPI_OFF = (
 LIMIT_NO_XTEST = (
     "the X server has no XTEST extension, so key presses, typing into controls that "
     "cannot take text directly, and global clicks are not available"
+)
+#: Route ``x`` with XTEST, in place of :data:`LIMIT_NO_XTEST`: what its
+#: ``foreground_input`` claim does to the operator's desktop. XTEST keys reach only
+#: the focused window, and nothing gives the focus or the pointer back.
+LIMIT_FOREGROUND_INPUT = (
+    "key presses, and typing into controls that cannot take text directly, go to the "
+    "focused window, so they move keyboard focus into the app first and leave it there; "
+    "a click or drag with the global method, which the agent has to name, moves the "
+    "real pointer"
 )
 
 _OWNER_DETAIL_REFUSED = "the X-Resource extension refused a request ({name})"
@@ -135,12 +230,17 @@ _OWNER_DETAIL_REFUSED = "the X-Resource extension refused a request ({name})"
 
 @dataclass(frozen=True)
 class SessionVerdict:
-    """What the session checks found. ``code`` is empty when the session is supported."""
+    """What the session checks found. ``code`` is empty when the session is supported.
+
+    ``route`` is the route the checks proved, or ``none`` when a refusal came
+    before the route was known.
+    """
 
     supported: bool
     code: str
     kind: str
     reason: str
+    route: Route = ROUTE_NONE
     display: str = ""
     vendor: str = ""
     atspi: str = desktop_session.ATSPI_NOT_APPLICABLE
@@ -166,11 +266,16 @@ class SessionRefused(ComputerUseError):
 
 @dataclass
 class X11Session:
-    """One proven X connection for one dispatch, with the X-Resource opcode it proved."""
+    """One proven X connection for one dispatch, with the X-Resource opcode it proved.
+
+    ``route`` is ``x`` or ``wx``, as :func:`connect` proved it. Only ``x`` may carry
+    raw input, so it has no default: a session that does not say is never one.
+    """
 
     conn: xw.X11Connection
     xres_opcode: int
     display: str
+    route: Route
 
     def close(self) -> None:
         self.conn.close()
@@ -183,8 +288,31 @@ class X11Session:
 
 
 def _shown(raw: str) -> str:
-    """DISPLAY as a refusal repeats it: printable ASCII only, and short."""
-    return "".join(ch for ch in raw[:_MAX_DISPLAY_CHARS] if ch.isascii() and ch.isprintable())
+    """*raw* as a reason or limitation repeats it: printable ASCII, at most
+    :data:`_MAX_SHOWN_CHARS` characters.
+
+    Every other character, and a backslash, is written as its Python escape, so the
+    text names the value that was judged: a refused ``:0\\r`` never reads as ``:0``.
+    A value cut short ends with :data:`_CUT_MARK`, and the cut never splits an escape.
+    """
+    pieces = [_escaped(ch) for ch in raw[: _MAX_SHOWN_CHARS + 1]]
+    text = "".join(pieces)
+    if len(text) <= _MAX_SHOWN_CHARS:
+        return text
+    room = _MAX_SHOWN_CHARS - len(_CUT_MARK)
+    kept: list[str] = []
+    for piece in pieces:
+        room -= len(piece)
+        if room < 0:
+            break
+        kept.append(piece)
+    return "".join(kept) + _CUT_MARK
+
+
+def _escaped(ch: str) -> str:
+    if ch != "\\" and ch.isascii() and ch.isprintable():
+        return ch
+    return ascii(ch)[1:-1]
 
 
 def _no_desktop(reason: str, display: str = "") -> SessionVerdict:
@@ -197,20 +325,17 @@ def _no_desktop(reason: str, display: str = "") -> SessionVerdict:
     )
 
 
-def _unsupported(reason: str, *, kind: str, display: str = "", **found: Any) -> SessionVerdict:
+def _unsupported(
+    reason: str, *, kind: str, route: Route = ROUTE_NONE, display: str = "", **found: Any
+) -> SessionVerdict:
     return SessionVerdict(
         supported=False,
         code=CODE_UNSUPPORTED_SESSION,
         kind=kind,
         reason=reason,
+        route=route,
         display=display,
         **found,
-    )
-
-
-def _xwayland_verdict(raw: str) -> SessionVerdict:
-    return _unsupported(
-        R_XWAYLAND.format(display=_shown(raw)), kind=desktop_session.KIND_WAYLAND, display=raw
     )
 
 
@@ -219,27 +344,54 @@ def _xwayland_verdict(raw: str) -> SessionVerdict:
 # ---------------------------------------------------------------------------
 
 
-def classify_env(env: Mapping[str, str]) -> SessionVerdict | None:
-    """The refusal the environment alone gives, or ``None`` to go on and connect."""
-    raw = env.get("DISPLAY", "")
-    if env.get("WAYLAND_DISPLAY", "") or env.get("XDG_SESSION_TYPE", "").lower() == "wayland":
-        return _unsupported(R_WAYLAND, kind=desktop_session.KIND_WAYLAND, display=raw)
-    if not raw:
-        return _no_desktop(R_NO_DISPLAY)
+def _display_verdict(raw: str, *, kind: str) -> SessionVerdict | None:
+    """The refusal a ``DISPLAY`` that is not a local display gets, or ``None``.
+
+    Only parses *raw*: a network, path or malformed form names no server this
+    computer's local socket reaches, so nothing connects to find that out.
+    """
     try:
         xw.parse_display(raw)
     except xw.X11DisplayError as exc:
         shown = _shown(raw)
         if exc.kind == xw.DISPLAY_TCP:
-            return _unsupported(
-                R_TCP.format(display=shown), kind=desktop_session.KIND_X11, display=raw
-            )
+            return _unsupported(R_TCP.format(display=shown), kind=kind, display=raw)
         if exc.kind == xw.DISPLAY_PATH:
-            return _unsupported(
-                R_PATH.format(display=shown), kind=desktop_session.KIND_X11, display=raw
-            )
+            return _unsupported(R_PATH.format(display=shown), kind=kind, display=raw)
         return _no_desktop(R_MALFORMED.format(display=shown), raw)
     return None
+
+
+def _env_verdict(facts: desktop_session.EnvFacts) -> SessionVerdict | None:
+    """The refusal the environment alone gives, or ``None`` to go on.
+
+    W with no ``DISPLAY`` is route ``wa``'s verdict: :func:`connect` refuses it,
+    since there is no X server, and :func:`classify` asks the bus for it.
+    """
+    raw = facts.display
+    if not raw:
+        if facts.wayland:
+            return _unsupported(R_WAYLAND, kind=desktop_session.KIND_WAYLAND, route=ROUTE_WA)
+        if facts.display_refused:
+            return _no_desktop(R_DISPLAY_REFUSED.format(why=facts.display_refused))
+        return _no_desktop(R_NO_DISPLAY)
+    kind = desktop_session.KIND_WAYLAND if facts.wayland else desktop_session.KIND_X11
+    return _display_verdict(raw, kind=kind)
+
+
+def env_route(env: Mapping[str, str]) -> Route | None:
+    """The route *env* alone proves, or ``None`` when it proves none.
+
+    ``wa`` is W with no ``DISPLAY``, and ``wx`` is W with a local ``DISPLAY``.
+    ``None`` is every other session: only the X server or /proc can tell ``x``
+    from ``wx`` there, or the environment refuses it. Reads only *env* and opens
+    nothing, so a driver can ask it on every call to pick its lane.
+    """
+    facts = desktop_session.env_facts(env)
+    refused = _env_verdict(facts)
+    if refused is not None:
+        return ROUTE_WA if refused.route == ROUTE_WA else None
+    return ROUTE_WX if facts.wayland else None
 
 
 def _cmdline(proc_dir: str) -> list[bytes]:
@@ -260,6 +412,56 @@ def _comm(proc_dir: str) -> bytes | None:
         return None
 
 
+def _process_uid(entry: os.DirEntry[str]) -> int | None:
+    """The uid that owns the /proc entry *entry*, or None when it cannot be read."""
+    try:
+        return entry.stat(follow_symlinks=False).st_uid
+    except OSError:
+        return None
+
+
+def server_argvs(
+    names: frozenset[bytes],
+    *,
+    proc_root: str = "/proc",
+    uid: int | None,
+    deadline: float = math.inf,
+    clock: Callable[[], float] = time.monotonic,
+) -> Generator[list[bytes], None, None]:
+    """The command line of each process of *uid* whose program is named in *names*.
+
+    Only *uid*'s processes count: another user's process says nothing about this
+    user's displays. With no *uid* (no POSIX ids here) every process counts. A
+    process counts when its kernel name is in *names* (or cannot be read) and the
+    first word of its command line names one of them too.
+
+    The command line is read only where the kernel name allows it: reading another
+    process's command line waits on its memory lock, which a busy process can hold,
+    and its name never does. A scan that reaches :data:`MAX_PROC_SCAN` entries or
+    *deadline* raises :class:`ProcScanIncomplete`.
+    """
+    try:
+        entries = os.scandir(proc_root)
+    except OSError:
+        return
+    scanned = 0
+    with entries:
+        for entry in entries:
+            if not (entry.name.isascii() and entry.name.isdecimal()):
+                continue
+            scanned += 1
+            if scanned > MAX_PROC_SCAN or clock() >= deadline:
+                raise ProcScanIncomplete()
+            if uid is not None and _process_uid(entry) != uid:
+                continue
+            comm = _comm(entry.path)
+            if comm is not None and comm not in names:
+                continue
+            argv = _cmdline(entry.path)
+            if argv and os.path.basename(argv[0]) in names:
+                yield argv
+
+
 def xwayland_names_display(
     number: int,
     *,
@@ -272,43 +474,17 @@ def xwayland_names_display(
 
     Xwayland identifies itself as an ordinary X.Org server, and on some versions
     answers no XWAYLAND extension query, so its command line is the other proof.
-    Only *uid*'s processes count: a Wayland compositor starts Xwayland as the
-    user, and another user's process says nothing about this display. With no
-    *uid* (no POSIX ids here) every process counts, which can only refuse more.
-
-    The command line is read only where the kernel name is ``Xwayland`` or cannot
-    be read: reading another process's command line waits on its memory lock,
-    which a busy process can hold, and its name never does. A scan that reaches
-    :data:`MAX_PROC_SCAN` entries or *deadline* raises :class:`ProcScanIncomplete`.
+    A Wayland compositor starts Xwayland as the user, so only *uid*'s processes
+    count (:func:`server_argvs`); with no *uid* every process does, which can only
+    refuse more. A scan that could not finish raises :class:`ProcScanIncomplete`.
     """
     wanted = f":{number}".encode("ascii")
-    try:
-        entries = os.scandir(proc_root)
-    except OSError:
-        return False
-    scanned = 0
-    with entries:
-        for entry in entries:
-            if not (entry.name.isascii() and entry.name.isdecimal()):
-                continue
-            scanned += 1
-            if scanned > MAX_PROC_SCAN or clock() >= deadline:
-                raise ProcScanIncomplete()
-            try:
-                if uid is not None and entry.stat(follow_symlinks=False).st_uid != uid:
-                    continue
-            except OSError:
-                continue
-            comm = _comm(entry.path)
-            if comm is not None and comm != _XWAYLAND:
-                continue
-            argv = _cmdline(entry.path)
-            if argv and os.path.basename(argv[0]) == _XWAYLAND and wanted in argv[1:]:
-                return True
-    return False
+    argvs = server_argvs(_XWAYLAND, proc_root=proc_root, uid=uid, deadline=deadline, clock=clock)
+    with contextlib.closing(argvs):
+        return any(wanted in argv[1:] for argv in argvs)
 
 
-def _refuse_xwayland(
+def _xwayland_by_proc(
     number: int,
     raw: str,
     *,
@@ -316,11 +492,11 @@ def _refuse_xwayland(
     uid: int | None,
     deadline: float,
     clock: Callable[[], float],
-) -> None:
-    """Raise :class:`SessionRefused` when /proc shows Xwayland on this display, or
-    when the scan could not finish."""
+) -> bool:
+    """Whether /proc shows Xwayland on this display. A scan that could not finish
+    raises :class:`SessionRefused`, since it proves neither route."""
     try:
-        found = xwayland_names_display(
+        return xwayland_names_display(
             number, proc_root=proc_root, uid=uid, deadline=deadline, clock=clock
         )
     except ProcScanIncomplete:
@@ -328,8 +504,6 @@ def _refuse_xwayland(
         raise SessionRefused(
             _unsupported(reason, kind=desktop_session.KIND_X11, display=raw)
         ) from None
-    if found:
-        raise SessionRefused(_xwayland_verdict(raw))
 
 
 def _open(
@@ -355,28 +529,25 @@ def _open(
         ) from None
     except xw.X11ForeignSocket:
         raise SessionRefused(_no_desktop(R_FOREIGN_SOCKET.format(display=shown), raw)) from None
+    except xw.X11RefusedSocket as exc:
+        reason = R_REFUSED_SOCKET.format(display=shown, why=exc.reason)
+        raise SessionRefused(_no_desktop(reason, raw)) from None
     except (xw.X11ConnectError, xw.X11ConnectionLost):
         raise SessionRefused(_no_desktop(R_UNREACHABLE.format(display=shown), raw)) from None
 
 
-def _prove(
-    conn: xw.X11Connection,
-    raw: str,
-    *,
-    proc_root: str,
-    uid: int | None,
-    own_pid: int | None,
-    number: int,
-    deadline: float,
-    clock: Callable[[], float],
-) -> int:
+def _kind_of(route: Route) -> str:
+    return desktop_session.KIND_WAYLAND if route == ROUTE_WX else desktop_session.KIND_X11
+
+
+def _asked(raw: str, route: Route, ask: Callable[[], _T]) -> _T:
+    """*ask*'s answer from the open server, or the typed refusal its failure is.
+
+    *route* is what is proven so far, which a refusal carries.
+    """
     shown = _shown(raw)
     try:
-        if conn.query_extension(xw.EXT_XWAYLAND).present:
-            raise SessionRefused(_xwayland_verdict(raw))
-        # Again after connecting: a compositor can start Xwayland on the first client.
-        _refuse_xwayland(number, raw, proc_root=proc_root, uid=uid, deadline=deadline, clock=clock)
-        return prove_owner_channel(conn, own_pid=own_pid)
+        return ask()
     except OwnerUnprovable as exc:
         detail = str(exc)
     except xw.X11RequestError as exc:
@@ -389,9 +560,32 @@ def _prove(
         raise SessionRefused(_no_desktop(R_UNREACHABLE.format(display=shown), raw)) from None
     raise SessionRefused(
         _unsupported(
-            R_OWNER.format(display=shown, detail=detail), kind=desktop_session.KIND_X11, display=raw
+            R_OWNER.format(display=shown, detail=detail),
+            kind=_kind_of(route),
+            route=route,
+            display=raw,
         )
     )
+
+
+def _server_route(
+    conn: xw.X11Connection,
+    raw: str,
+    number: int,
+    *,
+    proc_root: str,
+    uid: int | None,
+    deadline: float,
+    clock: Callable[[], float],
+) -> Route:
+    """``wx`` when the open server answers ``XWAYLAND`` or /proc now shows Xwayland, else ``x``."""
+    if conn.query_extension(xw.EXT_XWAYLAND).present:
+        return ROUTE_WX
+    # Again after connecting: a compositor can start Xwayland on the first client.
+    if _xwayland_by_proc(number, raw, proc_root=proc_root, uid=uid, deadline=deadline, clock=clock):
+        return ROUTE_WX
+    # Neither Wayland signal holds: plain X11, whatever the owner proof finds.
+    return ROUTE_X
 
 
 def connect(
@@ -404,36 +598,66 @@ def connect(
     own_pid: int | None = None,
     open_display: Callable[..., xw.X11Connection] = xw.open_display,
 ) -> X11Session:
-    """Open and prove one X connection, or raise :class:`SessionRefused`.
+    """Open and prove one X connection with its route, or raise :class:`SessionRefused`.
 
     Order: the environment, a running Xwayland that names this display, the
     connection, the XWAYLAND extension, the Xwayland process again, and the
-    X-Resource owner proof. Any refusal closes the connection first.
+    X-Resource owner proof. W proves route ``wx`` at once, so neither Xwayland
+    check runs under it. Any refusal closes the connection first. Only an ``x``
+    session may carry raw input, which each caller that sends any checks.
     """
-    refused = classify_env(env)
+    facts = desktop_session.env_facts(env)
+    refused = _env_verdict(facts)
     if refused is not None:
         raise SessionRefused(refused)
-    raw = env["DISPLAY"]
+    return _connect(
+        env,
+        facts.display,
+        wayland=facts.wayland,
+        deadline=deadline,
+        clock=clock,
+        proc_root=proc_root,
+        uid=uid,
+        own_pid=own_pid,
+        open_display=open_display,
+    )
+
+
+def _connect(
+    env: Mapping[str, str],
+    raw: str,
+    *,
+    wayland: bool,
+    deadline: float,
+    clock: Callable[[], float],
+    proc_root: str,
+    uid: int | None,
+    own_pid: int | None,
+    open_display: Callable[..., xw.X11Connection],
+) -> X11Session:
+    """:func:`connect` for a local *raw* ``DISPLAY`` the environment did not refuse."""
     number = xw.parse_display(raw).number
     if uid is None:
         uid = platform_compat.effective_uid()
-    _refuse_xwayland(number, raw, proc_root=proc_root, uid=uid, deadline=deadline, clock=clock)
+    xwayland = wayland or _xwayland_by_proc(
+        number, raw, proc_root=proc_root, uid=uid, deadline=deadline, clock=clock
+    )
     conn = _open(env, raw, deadline=deadline, clock=clock, open_display=open_display)
     try:
-        xres = _prove(
-            conn,
-            raw,
-            proc_root=proc_root,
-            uid=uid,
-            own_pid=own_pid,
-            number=number,
-            deadline=deadline,
-            clock=clock,
-        )
+        route: Route = ROUTE_WX
+        if not xwayland:
+            route = _asked(
+                raw,
+                ROUTE_NONE,
+                lambda: _server_route(
+                    conn, raw, number, proc_root=proc_root, uid=uid, deadline=deadline, clock=clock
+                ),
+            )
+        xres = _asked(raw, route, lambda: prove_owner_channel(conn, own_pid=own_pid))
     except BaseException:
         conn.close()
         raise
-    return X11Session(conn=conn, xres_opcode=xres, display=raw)
+    return X11Session(conn=conn, xres_opcode=xres, display=raw, route=route)
 
 
 def classify(
@@ -445,52 +669,121 @@ def classify(
     uid: int | None = None,
     own_pid: int | None = None,
     open_display: Callable[..., xw.X11Connection] = xw.open_display,
-    bus_state: Callable[..., atspi_tree.BusState] = atspi_tree.bus_state,
+    bus_state: Callable[..., atspi_bus.BusState] = atspi_bus.bus_state,
 ) -> SessionVerdict:
     """The whole verdict: the X server, then the AT-SPI bus. Never raises.
 
-    Nothing touches X when the environment alone refuses.
+    Nothing touches X when the environment alone refuses or proves a route, so a
+    status read under W never connects. The bus is asked once the route is known,
+    and on ``wa`` and ``wx`` it alone decides. It is asked with *proc_root*, and
+    while the X connection, when there is one, is still open, so the X root window
+    can name it too.
     """
-    refused = classify_env(env)
-    if refused is not None:
-        return refused
-    raw = env.get("DISPLAY", "")
+    facts = desktop_session.env_facts(env)
+    refused = _env_verdict(facts)
     if uid is None:
         uid = platform_compat.effective_uid()
-    try:
-        sess = connect(
-            env,
-            deadline=deadline,
-            clock=clock,
-            proc_root=proc_root,
-            uid=uid,
-            own_pid=own_pid,
-            open_display=open_display,
-        )
+    raw = facts.display
+    # W proves wa or wx from the environment alone; else the X server tells x from wx.
+    route: Route = ROUTE_WX
+    if refused is not None:
+        if refused.route != ROUTE_WA:
+            return refused
+        route = ROUTE_WA
+    elif not facts.wayland:
         try:
-            vendor = sess.conn.setup.vendor
-            xtest = sess.conn.query_extension(xw.EXT_XTEST).present
-        finally:
-            sess.close()
-    except SessionRefused as exc:
-        return exc.verdict
-    except xw.X11Timeout:
-        return _no_desktop(R_TIMEOUT.format(display=_shown(raw), secs=xw.REQUEST_TIMEOUT_SECS), raw)
-    except Exception as exc:  # noqa: BLE001 - setup must always get a verdict
-        return _no_desktop(
-            R_CHECK_FAILED.format(display=_shown(raw), error=type(exc).__name__), raw
-        )
+            with _connect(
+                env,
+                raw,
+                wayland=False,
+                deadline=deadline,
+                clock=clock,
+                proc_root=proc_root,
+                uid=uid,
+                own_pid=own_pid,
+                open_display=open_display,
+            ) as sess:
+                xtest = sess.route == ROUTE_X and sess.conn.query_extension(xw.EXT_XTEST).present
+                return _bus_verdict(
+                    env,
+                    sess.route,
+                    raw,
+                    vendor=sess.conn.setup.vendor,
+                    xtest=xtest,
+                    uid=uid,
+                    deadline=deadline,
+                    clock=clock,
+                    probe=functools.partial(bus_state, proc_root=proc_root, x_conn=sess.conn),
+                )
+        except SessionRefused as exc:
+            return exc.verdict
+        except xw.X11Timeout:
+            return _no_desktop(
+                R_TIMEOUT.format(display=_shown(raw), secs=xw.REQUEST_TIMEOUT_SECS), raw
+            )
+        except Exception as exc:  # noqa: BLE001 - setup must always get a verdict
+            return _no_desktop(
+                R_CHECK_FAILED.format(display=_shown(raw), error=_shown(type(exc).__name__)),
+                raw,
+            )
+    return _bus_verdict(
+        env,
+        route,
+        raw,
+        vendor="",
+        xtest=False,
+        uid=uid,
+        deadline=deadline,
+        clock=clock,
+        probe=functools.partial(bus_state, proc_root=proc_root),
+    )
+
+
+def _bus(
+    env: Mapping[str, str],
+    *,
+    uid: int | None,
+    deadline: float,
+    clock: Callable[[], float],
+    probe: Callable[..., atspi_bus.BusState],
+) -> tuple[str, bool | None]:
+    """The refusal when the AT-SPI bus does not answer (``""`` when it does), and whether
+    accessibility is on. Never raises."""
     try:
-        bus = bus_state(env, uid=uid, deadline=deadline, clock=clock)
-        reachable = bus.state == atspi_tree.BUS_REACHABLE
-        enabled = bus.enabled
+        bus = probe(env, uid=uid, deadline=deadline, clock=clock)
     except Exception:  # noqa: BLE001 - an unreadable bus is a missing bus
-        reachable, enabled = False, None
-    if not reachable:
+        return R_ATSPI, None
+    if bus.state == atspi_bus.BUS_REACHABLE:
+        return "", bus.enabled
+    if bus.state == atspi_bus.BUS_REFUSED:
+        return R_ATSPI_REFUSED.format(why=bus.detail), None
+    return R_ATSPI, None
+
+
+def _bus_verdict(
+    env: Mapping[str, str],
+    route: Route,
+    display: str,
+    *,
+    vendor: str,
+    xtest: bool,
+    uid: int | None,
+    deadline: float,
+    clock: Callable[[], float],
+    probe: Callable[..., atspi_bus.BusState],
+) -> SessionVerdict:
+    """The verdict once *route* is proven, which the AT-SPI bus decides. Never raises."""
+    if route != ROUTE_X:
+        return _wayland_verdict(
+            env, route, display, uid=uid, deadline=deadline, clock=clock, probe=probe
+        )
+    missing, enabled = _bus(env, uid=uid, deadline=deadline, clock=clock, probe=probe)
+    if missing:
         return _unsupported(
-            R_ATSPI,
+            missing,
             kind=desktop_session.KIND_X11,
-            display=raw,
+            route=ROUTE_X,
+            display=display,
             vendor=vendor,
             atspi=desktop_session.ATSPI_MISSING,
             xtest=xtest,
@@ -500,12 +793,69 @@ def classify(
         code="",
         kind=desktop_session.KIND_X11,
         reason="",
-        display=raw,
+        route=ROUTE_X,
+        display=display,
         vendor=vendor,
         atspi=desktop_session.ATSPI_REACHABLE,
         atspi_enabled=enabled,
         xtest=xtest,
     )
+
+
+def _wayland_verdict(
+    env: Mapping[str, str],
+    route: Route,
+    display: str,
+    *,
+    uid: int | None,
+    deadline: float,
+    clock: Callable[[], float],
+    probe: Callable[..., atspi_bus.BusState],
+) -> SessionVerdict:
+    """Routes ``wa`` and ``wx``: no raw input, so the AT-SPI bus alone decides."""
+    missing, enabled = _bus(env, uid=uid, deadline=deadline, clock=clock, probe=probe)
+    if missing:
+        return _unsupported(
+            missing,
+            kind=desktop_session.KIND_WAYLAND,
+            route=route,
+            display=display,
+            atspi=desktop_session.ATSPI_MISSING,
+        )
+    return SessionVerdict(
+        supported=True,
+        code="",
+        kind=desktop_session.KIND_WAYLAND,
+        reason="",
+        route=route,
+        display=display,
+        atspi=desktop_session.ATSPI_REACHABLE,
+        atspi_enabled=enabled,
+    )
+
+
+def capabilities(verdict: SessionVerdict) -> dict[str, bool]:
+    """What *verdict* lets the built-in driver claim, with every capability named.
+
+    A supported plain X11 session (route ``x``) claims the tree, capture and input;
+    a supported ``wa`` or ``wx`` session claims the tree alone, since its windows
+    are acted on by element only and no capture path runs for them. No route but
+    ``x`` ever claims ``background_input`` or ``foreground_input``, since on W or XW
+    the driver sends no raw input. ``foreground_input`` is the XTEST route, whose
+    focus take the result discloses and :data:`LIMIT_FOREGROUND_INPUT` names in setup.
+    """
+    caps = dict(desktop_session.NO_CAPS)
+    if verdict.supported and verdict.route in (ROUTE_WA, ROUTE_WX):
+        caps.update(observe_tree=True)
+    if verdict.supported and verdict.route == ROUTE_X:
+        caps.update(
+            observe_tree=True,
+            screenshot=True,
+            background_input=True,
+            foreground_input=verdict.xtest,
+            window_capture=True,
+        )
+    return caps
 
 
 def _detail(verdict: SessionVerdict) -> str:
@@ -526,35 +876,62 @@ def setup_session_info(
 ) -> desktop_session.SessionInfo:
     """The session as the setup document reports it for the built-in Linux driver.
 
-    *env* defaults to ``os.environ``, which is only read. *inject* reaches
-    :func:`classify` (``proc_root``, ``uid``, ``open_display``, ``bus_state``).
+    *env* defaults to ``os.environ``, which is only read. When that names no display
+    server, ``x11_discovery.session_env`` adds the display and cookie of the user's
+    own desktop, as the driver does, within the same deadline. *inject* reaches
+    :func:`classify` (``proc_root``, ``uid``, ``open_display``, ``bus_state``), and its
+    ``proc_root`` and ``uid`` reach the discovery too.
+
+    A supported session's ``check_identity`` names the desktop a passed desktop
+    check holds for: the route, the X server's vendor, the display and the uid.
     """
-    verdict = classify(
-        os.environ if env is None else env,
-        deadline=clock() + CLASSIFY_DEADLINE_SECS,
-        clock=clock,
-        **inject,
-    )
+    deadline = clock() + CLASSIFY_DEADLINE_SECS
+    uid = inject.pop("uid", None)
+    if uid is None:
+        uid = platform_compat.effective_uid()
+    if env is None:
+        # Imported here: x11_discovery builds on this module's /proc scan.
+        from kiro_crew.computer_use import x11_discovery
+
+        environ = x11_discovery.session_env(
+            os.environ,
+            deadline=deadline,
+            clock=clock,
+            proc_root=inject.get("proc_root", "/proc"),
+            uid=uid,
+        )
+    else:
+        environ = env
+    verdict = classify(environ, deadline=deadline, clock=clock, uid=uid, **inject)
     if verdict.supported:
         limits: list[str] = []
+        if verdict.route == ROUTE_WA:
+            limits.append(R_WAYLAND)
+        if verdict.route == ROUTE_WX:
+            # W names the session Wayland; with no Wayland variable the server was Xwayland.
+            wayland = desktop_session.env_facts(environ).wayland
+            limits.append(
+                (R_WAYLAND_DISPLAY if wayland else R_XWAYLAND).format(
+                    display=_shown(verdict.display)
+                )
+            )
         if verdict.atspi_enabled is False:
             limits.append(LIMIT_ATSPI_OFF)
-        if not verdict.xtest:
-            limits.append(LIMIT_NO_XTEST)
+        if verdict.route == ROUTE_X:
+            limits.append(LIMIT_FOREGROUND_INPUT if verdict.xtest else LIMIT_NO_XTEST)
         return desktop_session.SessionInfo(
-            kind=desktop_session.KIND_X11,
+            kind=verdict.kind,
             detail=_detail(verdict),
             supported=True,
             atspi=desktop_session.ATSPI_REACHABLE,
-            capabilities={
-                **desktop_session.NO_CAPS,
-                "observe_tree": True,
-                "screenshot": True,
-                "background_input": True,
-                "foreground_input": verdict.xtest,
-                "window_capture": True,
-            },
+            capabilities=capabilities(verdict),
             limitations=tuple(limits),
+            check_identity=(
+                ("route", verdict.route),
+                ("vendor", verdict.vendor),
+                ("display", verdict.display),
+                ("uid", "" if uid is None else str(uid)),
+            ),
         )
     kind = desktop_session.KIND_NONE if verdict.code == CODE_NO_DESKTOP_SESSION else verdict.kind
     return desktop_session.SessionInfo(
@@ -562,7 +939,7 @@ def setup_session_info(
         detail=_detail(verdict),
         supported=False,
         atspi=verdict.atspi,
-        capabilities=dict(desktop_session.NO_CAPS),
+        capabilities=capabilities(verdict),
         limitations=(verdict.reason,),
     )
 
@@ -572,18 +949,27 @@ __all__ = [
     "CODE_NO_DESKTOP_SESSION",
     "CODE_UNSUPPORTED_SESSION",
     "LIMIT_ATSPI_OFF",
+    "LIMIT_FOREGROUND_INPUT",
     "LIMIT_NO_XTEST",
+    "LIMIT_WAYLAND",
     "MAX_CMDLINE_BYTES",
     "MAX_COMM_BYTES",
     "MAX_PROC_SCAN",
     "ProcScanIncomplete",
+    "ROUTE_NONE",
+    "ROUTE_WA",
+    "ROUTE_WX",
+    "ROUTE_X",
+    "Route",
     "SessionRefused",
     "SessionVerdict",
     "X11Session",
+    "capabilities",
     "classify",
-    "classify_env",
     "connect",
+    "env_route",
     "refusal_text",
+    "server_argvs",
     "setup_session_info",
     "xwayland_names_display",
 ]

@@ -209,7 +209,7 @@ def test_a_planted_second_definition_is_reported(owner: str, planted: str, repor
 
 def test_a_member_defined_again_in_the_class_body_is_reported() -> None:
     sources = _family_sources()
-    anchor = "    confines_points_natively = False\n"
+    anchor = "    perform_action = _ld_elements.perform_action\n"
     assert anchor in sources[_FACADE]
     sources[_FACADE] = sources[_FACADE].replace(
         anchor,

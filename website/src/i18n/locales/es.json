@@ -17507,6 +17507,7 @@
         "restart_action": "Reiniciar el controlador",
         "verify_title": "Comprobar que funciona",
         "verify_body": "{{productName}} enumera tus ventanas, lee los controles de una y toma una imagen. La comprobación no hace clic ni escribe.",
+        "verify_body_native": "{{productName}} enumera tus ventanas, lee los controles de una ventana que puede usar y toma una captura de ella, que solo se mide y nunca se guarda. En un escritorio Wayland no toma ninguna captura. La comprobación no hace clic ni escribe.",
         "verify_action": "Ejecutar comprobación",
         "verify_running": "Ejecutando la comprobación…",
         "ready_title": "Computer Use está listo",

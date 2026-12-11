@@ -40,7 +40,7 @@ from kiro_crew.computer_use.desktop_session import (
     KIND_X11,
     NO_CAPS,
     SessionInfo,
-    _caps,
+    capability_flags,
 )
 
 _COMPOSITOR_LIMITS: dict[str, str] = {
@@ -132,7 +132,7 @@ def detect_linux(
             supported=atspi == ATSPI_REACHABLE,
             compositor=compositor,
             atspi=atspi,
-            capabilities=_caps(
+            capabilities=capability_flags(
                 tree=atspi == ATSPI_REACHABLE,
                 shot=True,
                 background=has_uinput,
@@ -149,7 +149,7 @@ def detect_linux(
             detail=f"X11 display {facts.display}",
             supported=atspi == ATSPI_REACHABLE,
             atspi=atspi,
-            capabilities=_caps(
+            capabilities=capability_flags(
                 tree=atspi == ATSPI_REACHABLE,
                 shot=True,
                 background=has_uinput,
@@ -168,8 +168,4 @@ def detect_linux(
     )
 
 
-__all__ = [
-    "LIMIT_NO_UINPUT",
-    "LIMIT_XWAYLAND_INPUT",
-    "detect_linux",
-]
+__all__ = ["detect_linux"]
