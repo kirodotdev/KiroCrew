@@ -1473,6 +1473,37 @@ You may call it from several components. The page stays while any of them passes
   `useAppInfo().active` to hold back anything else of yours that touches the page
   around it.
 
+## Claim Chat Links
+
+`useClaimChatLinks(claim)` lets your routed page show a chat itself when the person
+clicks a chat link (`/chat?sid=<key>`) in a hover card, for example in your own
+`ChatEmbed`, instead of the dashboard moving to `/chat`. It needs
+`APP_SDK_LEVEL >= 86` and no `permissions.api` entry of its own.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+const [shown, setShown] = useState<string | null>(null)
+const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
+  setShown(sessionKey)
+  return true          // handled: the dashboard stays on this page
+}) ?? false
+```
+
+- `claim` gets the link's session key, never its URL. Return `true` when you showed the
+  chat. Return anything else, or throw, and the link opens as it does today. Pass
+  `null` to stop claiming.
+- It returns whether the claim is registered. It is only on the routed page while it is
+  on screen: never on a side-panel tab, a startup module or a desktop window, and not
+  while a kept page is hidden (`useKeepAlive`). It ends when the page unmounts.
+- Only a card's links reach it, and only links the dashboard would open in place as a
+  chat. A middle or modified click, which asks for a new tab, skips it. The click checks
+  that guard every card link still run first, so a card cannot call it without the
+  person's own click.
+- Several components may call it. The newest registration is asked first; the first one
+  that returns `true` takes the link.
+- Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
+
 ## Session Title Ready
 
 A [`contributes.sessionCreateItems`](manifest-reference.md) row whose route answers

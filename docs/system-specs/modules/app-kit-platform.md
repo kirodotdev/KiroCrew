@@ -7391,6 +7391,30 @@ Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
 `website/src/guide/useGuideTitleVars.ts`, `website/src/components/AppHost.tsx`,
 `website/src/app-sdk/index.ts`.
 
+## 18p. A routed app page on screen may show a hover card's chat link itself
+
+`useClaimChatLinks(claim)` (level 86) registers `claim(sessionKey) => boolean` for a
+hover card's chat links. AppHost allows it only for the routed page while it is on
+screen (`ChatLinkClaimContext`: no `entry` override, so never a side-panel tab, a
+startup module or a desktop window, and `active`, so never a kept page while hidden).
+The registration ends when the page unmounts, hides or passes `null`.
+
+The card's link bridge (`LinkPreviewLayer`'s `useFrameLinkBridge`) passes
+`claimChatLink` as its `claim`, so the bridge's gesture and tie checks run first and a
+click that asks for a new tab never reaches it. `claimChatLink` takes only a link
+`resolveInternalNav` rebuilds as `/chat?sid=<key>` against the installed navigator's
+origins (`chatLinkSessionKey`) and hands claimants the parsed key, never the URL,
+newest registration first. A claimant that returns anything but `true`, or throws (a
+console warning), leaves the link to the bridge's next step, `openInternalLink`, so
+without a claim the link opens exactly as before. It moves no trust boundary: the page
+already runs in the dashboard document, which the scoped client does not isolate it
+from, and the key grants nothing by itself, since reading that chat still goes through
+the app's declared `permissions.api` paths.
+
+Code: `website/src/app-sdk/chatLinkClaims.ts`, `website/src/utils/internalNav.ts`
+(`chatLinkSessionKey`), `website/src/linkPreview/LinkPreviewLayer.tsx`,
+`website/src/components/AppHost.tsx`.
+
 ## 19. Spec Builder ships from its own repository
 
 Spec Builder (`spec-builder`) has left this repository: it installs from
@@ -9370,7 +9394,9 @@ level 82 adds the keyword `reap_group` on the backend SDK's `run_sandboxed_async
 kills the child's process group once the child exits normally too (§40);
 level 83 sets the app's name and its own data folder on every stdio MCP server its
 manifest declares (§40);
-level 84 adds the `chat.turn.completed` WebSocket frame (§13).
+level 84 adds the `chat.turn.completed` WebSocket frame (§13);
+level 86 adds the page SDK's `useClaimChatLinks`, which lets the routed page on screen
+show a hover card's chat link itself (§18p).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69, 77 and 81 have one name each and levels 70, 71 and 82 one keyword each, so an app that needs one

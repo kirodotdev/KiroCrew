@@ -280,5 +280,7 @@
  * Level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
  * the gateway takes, so a pick from it is not refused as stale; it no longer throws on a
  * row whose `content` is not a string or whose `variants` is not an array.
+ * Level 86 adds `useClaimChatLinks`: the routed page on screen takes a hover card's
+ * `/chat?sid=<key>` link as a session key and shows that chat itself.
  */
-export const APP_SDK_LEVEL = 85
+export const APP_SDK_LEVEL = 86
