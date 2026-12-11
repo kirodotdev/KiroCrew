@@ -8657,6 +8657,7 @@
       "min_product_version": "最小 {{productName}}: v{{version}}",
       "network_yes": "ネットワーク: はい",
       "hidden_sessions_desc": "アプリが自分専用として作成したチャットは、サイドバーやセッション一覧に表示されません。アプリのページから開いてください。その他のチャットは引き続きアプリの下に表示されます。非表示のチャットの承認や質問は引き続き届きます。",
+      "skills_own_desc": "独自のスキルを追加・変更します。新規または変更されたスキルは、スキルタブであなたの承認を待ちます。",
       "next": "次へ",
       "once_launched_the_app_will_automatically_connect": "起動後、アプリはこの {{productName}} インスタンスに自動的に接続され、アプリに表示されます。",
       "open_screenshot": "スクリーンショット {{n}} を開く",

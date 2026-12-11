@@ -8827,6 +8827,7 @@
       "min_product_version": "Min. {{productName}}: v{{version}}",
       "network_yes": "Netzwerk: ja",
       "hidden_sessions_desc": "Chats, die die App als eigene private Chats erstellt, bleiben aus deiner Seitenleiste und Sitzungsliste heraus; öffne sie auf der Seite der App. Die anderen Chats der App bleiben unter ihr aufgeführt. Freigaben und Fragen aus ausgeblendeten Chats erreichen dich weiterhin.",
+      "skills_own_desc": "Fügt eigene Skills hinzu und ändert sie. Jeder neue oder geänderte Skill wartet im Tab „Skills“ auf deine Freigabe.",
       "next": "Weiter",
       "once_launched_the_app_will_automatically_connect": "Nach dem Start verbindet sich die App automatisch mit dieser {{productName}}-Instanz und erscheint unter „Apps“.",
       "open_screenshot": "Screenshot {{n}} öffnen",

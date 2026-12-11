@@ -368,6 +368,16 @@ def _list_names(directory: Path) -> list[str]:
 class _Live:
     content: str
     enabled: bool
+    modified_at: str | None = None
+
+
+def _modified_iso(path: Path) -> str | None:
+    """*path*'s last change as an ISO time, read without following a link, or ``None``."""
+    try:
+        stamp = os.lstat(path).st_mtime
+    except OSError:
+        return None
+    return datetime.fromtimestamp(stamp, tz=timezone.utc).isoformat(timespec="seconds")
 
 
 class AppSkillStore:
@@ -410,10 +420,11 @@ class AppSkillStore:
         if _is_real_dir(skill_dir):
             text = _read_file(skill_dir / "SKILL.md", MAX_CONTENT_BYTES)
             if text is not None:
-                return _Live(text, True)
-        text = _read_file(self.ns / _DISABLED_DIR / f"{slug}.md", MAX_CONTENT_BYTES)
+                return _Live(text, True, _modified_iso(skill_dir / "SKILL.md"))
+        disabled = self.ns / _DISABLED_DIR / f"{slug}.md"
+        text = _read_file(disabled, MAX_CONTENT_BYTES)
         if text is not None:
-            return _Live(text, False)
+            return _Live(text, False, _modified_iso(disabled))
         return None
 
     def _pending(self, slug: str) -> tuple[str, dict[str, Any]] | None:
@@ -470,8 +481,10 @@ class AppSkillStore:
             status = STATUS_DISMISSED
         else:
             status = STATUS_LIVE
-        updated = (pending[1].get("created_at") if pending else None) or (
-            dismissed.get("dismissed_at") if dismissed else None
+        updated = (
+            (pending[1].get("created_at") if pending else None)
+            or (dismissed.get("dismissed_at") if dismissed else None)
+            or (live.modified_at if live else None)
         )
         return {
             "slug": slug,

@@ -8997,6 +8997,7 @@
       "min_product_version": "{{productName}} min : v{{version}}",
       "network_yes": "Réseau : oui",
       "hidden_sessions_desc": "Les discussions qu'elle crée comme ses propres discussions privées restent hors de ta barre latérale et de ta liste de sessions ; ouvre-les depuis la page de l'application. Ses autres discussions restent listées sous l'application. Les approbations et questions des discussions masquées te parviennent toujours.",
+      "skills_own_desc": "Ajoute et modifie ses propres skills. Chaque skill nouvelle ou modifiée attend ton approbation dans l’onglet Skills.",
       "next": "Suivant",
       "once_launched_the_app_will_automatically_connect": "Une fois lancée, l'application se connectera automatiquement à cette instance {{productName}} et apparaîtra dans Applications.",
       "open_screenshot": "Ouvrir la capture d’écran {{n}}",

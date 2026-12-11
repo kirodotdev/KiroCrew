@@ -3501,7 +3501,9 @@ Each answer is the skill as you see it:
 A create or a changed body is `pending` until the owner approves it in the Skills tab;
 until then the approved body (if any) stays what agents read. `live` turns `true` once a
 body was approved; `dismissed` means the owner dismissed your last change, and the live
-body is unchanged. Send the `hash` you last read as `base_hash`; a `409` `hash_mismatch`
+body is unchanged. `updatedAt` is when your last change was written, when the owner
+dismissed it, or, for a live skill with nothing waiting, when its approved body last
+changed. Send the `hash` you last read as `base_hash`; a `409` `hash_mismatch`
 means it changed since, so read it again. A `DELETE` answers `409` `app_skill_has_nested` when the person keeps skills of
 their own inside that skill's folder; nothing is removed. Turning a skill off or on needs no approval.
 Your agent's `skill://` mapping of `skills/<app>/*/SKILL.md` covers these skills, and they

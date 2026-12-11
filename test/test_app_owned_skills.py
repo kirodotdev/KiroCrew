@@ -132,6 +132,22 @@ def test_a_create_is_pending_and_outside_the_catalog_until_approved(loader: Skil
     assert entry["liveHash"] == entry["hash"]
 
 
+def test_a_live_skill_reports_when_its_body_last_changed(loader: SkillsLoader) -> None:
+    """With nothing waiting, ``updatedAt`` is the live body's file time, on or off."""
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    stamp = 1_796_000_000
+    os.utime(store.ns / "weekly" / "SKILL.md", (stamp, stamp))
+    entry = store.entry("weekly")
+    assert entry is not None and entry["updatedAt"] == "2026-11-30T00:53:20+00:00"
+
+    store.set_enabled("weekly", False)
+    os.utime(store.ns / ".disabled" / "weekly.md", (stamp + 60, stamp + 60))
+    entry = store.entry("weekly")
+    assert entry is not None and entry["updatedAt"] == "2026-11-30T00:54:20+00:00"
+
+
 def test_an_update_leaves_the_approved_body_live_until_approved(loader: SkillsLoader) -> None:
     store = store_mod.AppSkillStore(loader, APP)
     store.create("weekly", _body("weekly"))

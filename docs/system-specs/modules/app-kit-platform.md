@@ -2178,7 +2178,8 @@ liveHash, updatedAt}`: `status` is `pending` (a candidate waits), `dismissed` (t
 owner dismissed the last candidate; cleared by the app's next write) or `live`;
 `hash` is the sha256 of the head body (the candidate when one waits, else the live
 body) and is the `base_hash` the next `PUT` must send; `liveHash` is the approved
-body's, or `null`. One caller is admitted: an app token whose verified claim
+body's, or `null`; `updatedAt` is when the candidate was written, else when the owner
+dismissed it, else when the live body last changed on disk. One caller is admitted: an app token whose verified claim
 (`artifacts_parts.route_plumbing.creating_app`) is exactly `{name}`. The owner's
 dashboard and the internal secret get `404`. Another app's token is first refused
 `403 app_permission_not_declared` by the `permissions.api` scope gate

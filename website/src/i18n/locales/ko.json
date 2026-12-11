@@ -8657,6 +8657,7 @@
       "min_product_version": "최소 {{productName}}: v{{version}}",
       "network_yes": "네트워크: 예",
       "hidden_sessions_desc": "앱이 자체 비공개 채팅으로 만든 채팅은 사이드바와 세션 목록에 표시되지 않습니다. 앱 페이지에서 여세요. 다른 채팅은 계속 앱 아래에 표시됩니다. 숨겨진 채팅의 승인과 질문은 계속 전달됩니다.",
+      "skills_own_desc": "자체 스킬을 추가하고 변경합니다. 새로 추가되거나 변경된 스킬은 스킬 탭에서 승인을 기다립니다.",
       "next": "다음",
       "once_launched_the_app_will_automatically_connect": "실행되면 앱이 이 {{productName}} 인스턴스에 자동으로 연결되고 앱 목록에 나타납니다.",
       "open_screenshot": "스크린샷 {{n}} 열기",

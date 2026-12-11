@@ -8997,6 +8997,7 @@
       "min_product_version": "{{productName}} mín.: v{{version}}",
       "network_yes": "Rede: sim",
       "hidden_sessions_desc": "Os chats que ele cria como chats privados próprios ficam fora da sua barra lateral e da lista de sessões; abra-os pela página do app. Os outros chats dele continuam listados sob o app. Aprovações e perguntas dos chats ocultos continuam chegando até você.",
+      "skills_own_desc": "Adiciona e altera skills próprias. Cada skill nova ou alterada aguarda sua aprovação na aba Skills.",
       "next": "Próximo",
       "once_launched_the_app_will_automatically_connect": "Depois de iniciado, o app se conectará automaticamente a esta instância do {{productName}} e aparecerá em Apps.",
       "open_screenshot": "Abrir a captura de tela {{n}}",
