@@ -286,10 +286,16 @@ def test_MUTATION_a_concurrent_staging_claim_would_crash_without_the_translation
 ) -> None:
     """Remove the FileExistsError translation and the loser crashes with the raw error."""
     mod = load_build(
-        mutate=(
-            "    try:\n        staging.mkdir(parents=True)\n    except FileExistsError:",
-            "    if False:\n        staging.mkdir(parents=True)\n    elif True:\n        staging.mkdir(parents=True)\n    if False:",
-        )
+        mutate=[
+            (
+                "    try:\n        staging.mkdir(parents=True)\n    except FileExistsError:",
+                "    try:\n        staging.mkdir(parents=True)\n    except ZeroDivisionError:",
+            ),
+            (
+                "    except OSError as exc:\n        # Any other failure of the create",
+                "    except ZeroDivisionError as exc:\n        # Any other failure of the create",
+            ),
+        ]
     )
     home = make_crew(tmp_path / "home", skills={"faq": {"SKILL.md": "# FAQ\n"}})
     out = tmp_path / "work" / "bundle"
