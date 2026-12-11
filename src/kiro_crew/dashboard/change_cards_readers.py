@@ -1275,11 +1275,34 @@ def _theme_install_context(params: dict[str, Any], state: Any, slot_key: str) ->
     The result's ``slug``, ``level`` and ``digest`` are also what the press is
     held to: the install route reads them from this stored context and refuses
     (``409 changed_since_preview``) a staged pack that differs in any of them.
+
+    A preview reads the source (a local copy, an archive unpack, a server-side
+    clone), so it passes the install route's own admission first
+    (``capabilities.theme_install``, fail closed, the same SEL record): a policy
+    that bans theme installs refuses the card before any source is read.
     """
     from kiro_crew.dashboard.handlers.themes import (
+        _theme_install_admission,
         preview_theme_install,
         selected_theme_label,
     )
+
+    refused = _theme_install_admission()
+    if refused is not None:
+        # The route's 403 carries the governance reason, which names no
+        # capability ("policy denies: capability disabled"): the card's refusal
+        # leads with what is disabled and keeps that reason after it.
+        try:
+            why = json.loads(refused.text or "").get("error")
+        except (AttributeError, TypeError, ValueError):
+            why = None
+        why = why.strip()[:200] if isinstance(why, str) else ""
+        message = "theme installation disabled by policy"
+        if why.startswith("theme installation"):
+            message = why
+        elif why:
+            message = f"{message} ({why})"
+        raise catalog.CardCatalogError("theme_install_denied", message)
 
     result = preview_theme_install(params.get("source"))
     error = result.get("error")
