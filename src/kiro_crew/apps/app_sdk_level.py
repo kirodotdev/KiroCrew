@@ -594,6 +594,10 @@ that chat's ``chat_done``.
 Level 85 makes the dashboard's ``deriveFollowUpOptions(...).followUpNotes`` offer exactly
 the note chip ``note_offer_is_current`` takes, so an app that draws its own chip bar from it
 is not refused with ``option_action_stale``; the backend gains nothing at that level.
+
+Level 86 adds the page's ``useClaimChatLinks``: the routed page on screen takes a hover
+card's ``/chat?sid=<key>`` link as a session key and shows that chat itself; the backend
+gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 85
+APP_SDK_LEVEL = 86

@@ -214,6 +214,17 @@ export function wouldOpenInternalLink(href: string | null | undefined): boolean 
 }
 
 /**
+ * The session key of a chat link `openInternalLink(href)` would open in place
+ * (`/chat?sid=<key>`), or null for any other link, or when no navigator is installed.
+ */
+export function chatLinkSessionKey(href: string | null | undefined): string | null {
+  if (!handler) return null
+  const path = resolveInternalNav(href, handler.origins)
+  if (!path?.startsWith('/chat?')) return null
+  return new URLSearchParams(path.slice('/chat?'.length)).get('sid')
+}
+
+/**
  * Open `href` in place when it names a page this window can show. Returns true
  * when the link was handed to the navigator (the caller then cancels the
  * browser's own open), false when it was not, so the caller keeps its existing
