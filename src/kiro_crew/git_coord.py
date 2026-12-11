@@ -229,7 +229,7 @@ async def revert_step(run: Project) -> None:
         return
     for attempt in range(_REVERT_MAX_ATTEMPTS):
         try:
-            await _git(run.work_dir, "reset", "--hard", "HEAD~1")
+            await _git(run.work_dir, "reset", "--hard", "HEAD~1", "--")
             run.commit_hashes.pop()
             return
         except Exception as exc:
@@ -268,7 +268,7 @@ async def get_state_summary(run: Project) -> str:
             f"{run.base_branch}..HEAD",
             errors="replace",
         )
-        stat = await _git(run.work_dir, "diff", "--stat", run.base_branch, errors="replace")
+        stat = await _git(run.work_dir, "diff", "--stat", run.base_branch, "--", errors="replace")
     except Exception:
         return ""
     parts = []
@@ -284,7 +284,7 @@ async def get_step_diff(run: Project) -> str:
     if not _git_runs_in_own_worktree(run):
         return ""
     try:
-        return await _git(run.work_dir, "diff", "HEAD~1", errors="replace")
+        return await _git(run.work_dir, "diff", "HEAD~1", "--", errors="replace")
     except Exception:
         return ""
 

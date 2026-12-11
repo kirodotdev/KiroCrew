@@ -1774,7 +1774,11 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The local-token mint in `token-sources.js`
+two failed runs still give `null`. The Windows owner probe
+(`probeGatewayPortOwner`) reads the listener the same way
+(`winListenPidsRetrying`), because the restart hand-over's successor check and
+the host-capability IPC gate refuse when it answers `unknown`; two failed runs
+still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
 of 5 s, which reject with how the last one failed, and on macOS and Linux it is
 this snapshot.

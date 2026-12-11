@@ -1356,8 +1356,12 @@ to the conversation the next workflow reuse ends.
   exited by then, and the engine finds a record by its id from any process. At most 50
   records are sent per tick, and no further delete starts once the sweep has spent 15
   seconds on deletes (`_SWEEP_BUDGET_SECS`). The hooks after this one wait for the sweep,
-  so an engine that stops answering costs a tick about the budget, not one teardown
-  timeout per record; the check runs before each delete, once the background session is
+  so an engine that stops answering costs a tick about the budget plus one delete wait,
+  not one wait per record. Each delete waits up to 30 seconds (`_DELETE_TIMEOUT_SECS`),
+  longer than the teardown timeout, because the engine scans its whole store on each
+  delete and nobody waits on the sweep. A delete that fails moves its entry's due time
+  10 minutes on (`_RETRY_AFTER_SECS`), so the entries behind it are tried on the next
+  ticks; the sweep stops the batch once the background runtime is dead. The check runs before each delete, once the background session is
   acquired, so the delete in flight and that session's own setup and teardown come on top.
   A delete the engine refuses does not stop the rest of the batch. An entry is dropped
   only once the engine answered, and only if, checked just before the unlink, it still
@@ -2833,10 +2837,17 @@ against sweep completeness, and are torn down at `close_all`.
   such a turn emits no stall WARNING at all. This loop has its own timer and no
   dependency on any consumer. Considers only sessions whose semaphore is held
   (the only in-flight signal at this layer), reads `parked_for_secs()` /
-  `parked_since` / `awaiting_permission` duck-typed off `provider._handle` so any
-  transport growing those accessors is covered, and latches on the park's
-  monotonic start so a park outliving the tick is reported once rather than every
-  pass. **Detection only**, deliberately: a turn awaiting a human is excluded
+  `parked_since` / `awaiting_permission` duck-typed off the handle
+  `_watchdog_handle_of(provider)` finds (`provider._handle`, else
+  `provider._client._handle`, where a default Kiro chat keeps it; the lookup
+  takes a handle with `rebind_watchdog()`), so any transport growing those
+  accessors is covered, and latches on the park's monotonic start so a park outliving the
+  tick is reported once rather than every pass. A turn that is not parked is
+  judged on `first_event_wait_secs()` / `first_event_due_since` instead: the
+  time since its prompt went out with no event of its own back yet, which a
+  park cannot measure (nothing was handed to the consumer) and the in-band
+  model-wait arm may defer for up to its hard cap. So a silent engine gets the
+  same notice at the same threshold. **Detection only**, deliberately: a turn awaiting a human is excluded
   because `agent.tool_approval_timeout_secs` already bounds that wait; ending a
   live turn stays with the in-band path that owns the terminal-event seam and the
   non-lethal continue-nudge; and what the park is blocked on is not knowable from

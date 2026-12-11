@@ -35,6 +35,10 @@ export interface LaneSlotFields {
   /** The turn `running` names still waits in fair admission: in flight, not started. */
   admission_queued?: boolean
   subagents_running?: boolean
+  /** `subagents_running`, or a child the Subagents panel draws here: a cron
+   *  run's (`cron:<job>:<run>`) or a nested one. Read only through
+   *  {@link showsSubagentWork}. */
+  subagents_running_routed?: boolean
   queue_depth?: number
   /** Of those, the restored cards no drain starts: they wait for the person. */
   queue_held_depth?: number
@@ -96,9 +100,21 @@ export function hasLiveSessionWork(slot: LaneSlotFields, extras: LaneExtras = {}
 }
 
 /** {@link hasLiveSessionWork} for a place that SHOWS the session as working: a
- *  turn still waiting in fair admission is in flight, but not running. */
+ *  turn still waiting in fair admission is in flight, but not running, and the
+ *  children only {@link showsSubagentWork} names count unless the row is interrupted. */
 export function hasRunningWork(slot: LaneSlotFields, extras: LaneExtras = {}): boolean {
-  return turnRunning(slot) || hasOtherLiveWork(slot, extras)
+  // Routed children never show over an interruption, as in `inferLane`.
+  return turnRunning(slot) || hasOtherLiveWork(slot, extras) || (!slot.interrupted && showsSubagentWork(slot))
+}
+
+/** Whether the row SHOWS sub-agents running: `subagents_running_routed`, which adds
+ *  a cron run's (`cron:<job>:<run>`) and a nested child the Subagents panel draws
+ *  on this tab. An older gateway sends no such field, so its exact-key
+ *  `subagents_running` answers. Never read by a prediction of what the server
+ *  does (close, broadcast, Resume all): those keep the exact-key answer the
+ *  server's own gates give, through {@link hasLiveSessionWork}. */
+export function showsSubagentWork(slot: Pick<LaneSlotFields, 'subagents_running' | 'subagents_running_routed'> | undefined): boolean {
+  return !!(slot?.subagents_running_routed ?? slot?.subagents_running)
 }
 
 /** In flight only because its turn waits in fair admission: a reader of the
@@ -159,6 +175,9 @@ export function inferLane(slot: LaneSlotFields, extras: LaneExtras = {}): Sessio
   // An interrupted turn waits on the user only when no newer work supersedes
   // it. An armed goal loop does not supersede its own stalled turn.
   if (slot.interrupted) return 'waiting'
+  // Routed children (a cron run's, a nested one) show as work, but never over an
+  // interruption: Resume all still offers that row, so it stays in Waiting.
+  if (showsSubagentWork(slot)) return 'working'
   // An armed loop is work, except a conductor whose ledger work sits between
   // checks: nothing runs, and its row says Waiting.
   if (extras.goalLoopActive && !extras.crewOpenWork) return 'working'

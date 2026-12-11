@@ -209,13 +209,75 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
       expect(screen.queryByTestId('kiro-credits-card')).toBeNull()
     })
 
-    it('on KAS, Kiro Crew signed out and the usage read failing: the Credits card still reports the failure', async () => {
+    it('on KAS, nothing signed in to Kiro Crew and Kiro CLI signed in: the chooser, no Kiro CLI note or header, no Credits card', async () => {
       harness.value = 'kas'
       vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
-      renderAt('/settings/kiro-account')
+      // Sessions run on the Kiro CLI sign-in, whose balance the usage read returns.
+      vi.mocked(api.kasLoginSources).mockResolvedValue({
+        active: 'kiro_cli',
+        kiro_crew: { stored: false },
+        kiro_cli: { stored: true, email: 'cli-user@example.com', account_type: 'SocialGoogle' },
+        name_pending: false,
+        name_unreadable: false,
+        kiro_cli_harness: false,
+        relay_runs_on_kiro_cli: true,
+      })
+      vi.mocked(api.sessionsUsage).mockResolvedValue(reading as never)
+      try {
+        renderAt('/settings/kiro-account')
+        const hero = await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
+        await waitFor(() => expect(api.kasLoginSources).toHaveBeenCalled(), LAZY_TAB)
+        await waitFor(() => expect(api.sessionsUsage).toHaveBeenCalled(), LAZY_TAB)
+        await act(async () => {
+          await vi.mocked(api.kasLoginSources).mock.results.at(-1)?.value
+          await vi.mocked(api.sessionsUsage).mock.results.at(-1)?.value
+        })
+        expect(hero).not.toHaveAttribute('data-hero', 'kiro-cli')
+        expect(within(hero).getByRole('heading', { name: 'Sign in to Kiro' })).toBeInTheDocument()
+        expect(await screen.findByRole('button', { name: 'Continue with Google' }, LAZY_TAB)).toBeInTheDocument()
+        expect(screen.queryByTestId('kiro-sign-in-sources')).toBeNull()
+        expect(screen.queryByTestId('kiro-credits-card')).toBeNull()
+        const card = screen.getByTestId('kiro-sign-in-card')
+        expect(card).not.toHaveTextContent('Kiro CLI')
+        expect(card).not.toHaveTextContent('cli-user@example.com')
+      } finally {
+        vi.mocked(api.kasLoginSources).mockImplementation(() => new Promise(() => {}))
+      }
+    })
+
+    it('on KAS, nothing stored and the engine signing in with KIRO_API_KEY: the Credits card shows the key account reading', async () => {
+      harness.value = 'kas'
+      vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
+      vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { credits_plan: 100, credits_used: 10 } } as never)
+      const { qc } = renderAt('/settings/kiro-account')
+      act(() => { qc.setQueryData(['kas-bundle'], { api_key_in_use: true, api_key_ignored: false }) })
       await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
-      const card = await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)
-      expect(await within(card).findByText('Could not read your balance.', {}, LAZY_TAB)).toBeInTheDocument()
+      expect(await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)).toBeInTheDocument()
+    })
+
+    it('on KAS, signed in to Kiro Crew with Kiro CLI on another account: the Credits card, no Kiro CLI notice', async () => {
+      harness.value = 'kas'
+      vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus(signedIn))
+      vi.mocked(api.kasLoginSources).mockResolvedValue({
+        active: 'kiro_crew',
+        kiro_crew: { stored: true },
+        kiro_cli: { stored: true, email: 'cli-user@example.com', account_type: 'SocialGoogle' },
+        name_pending: false,
+        name_unreadable: false,
+        kiro_cli_harness: false,
+        relay_runs_on_kiro_cli: true,
+      })
+      vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { credits_plan: 100, credits_used: 10 } } as never)
+      try {
+        renderAt('/settings/kiro-account')
+        await screen.findByTestId('kiro-sign-in-summary', {}, LAZY_TAB)
+        expect(await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)).toBeInTheDocument()
+        await act(async () => { await vi.mocked(api.kasLoginSources).mock.results.at(-1)?.value })
+        expect(screen.queryByTestId('kiro-sign-in-sources')).toBeNull()
+        expect(screen.getByTestId('kiro-sign-in-card')).not.toHaveTextContent('Kiro CLI')
+      } finally {
+        vi.mocked(api.kasLoginSources).mockImplementation(() => new Promise(() => {}))
+      }
     })
 
     it('on kiro-cli, Kiro Crew signed out and the usage read failing: the Credits card shows its failure and Refresh', async () => {
@@ -227,11 +289,7 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
       expect(within(card).getByRole('button', { name: /^Refresh/ })).toBeInTheDocument()
     })
 
-    it.each([
-      ['kiro-cli', 'kiro'],
-      ['KAS', 'kas'],
-    ])('on %s, Kiro Crew signed out: a failed read then a Refresh outcome of none keeps the Credits card', async (_label, backend) => {
-      harness.value = backend
+    it('on kiro-cli, Kiro Crew signed out: a failed read then a Refresh outcome of none keeps the Credits card', async () => {
       vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
       const { qc } = renderAt('/settings/kiro-account')
       await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
@@ -257,6 +315,28 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
       }
     })
 
+    it('on KAS, nothing stored: a config read that failed and then answers takes the Credits card away', async () => {
+      harness.value = 'kas'
+      vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
+      vi.mocked(api.sessionsUsage).mockResolvedValue({ usage: { available: false, reason: 'none' } } as never)
+      vi.mocked(api.kirocrewConfig).mockImplementation(() => Promise.reject(new Error('config_read_failed')))
+      try {
+        const { qc } = renderAt('/settings/kiro-account')
+        await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
+        expect(await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)).toBeInTheDocument()
+        // The config answers, and the usage read now returns the Kiro CLI sign-in's balance.
+        vi.mocked(api.kirocrewConfig).mockImplementation(() => Promise.resolve({ agent: { acp_backend: 'kas' } }) as never)
+        vi.mocked(api.sessionsUsage).mockResolvedValue(reading as never)
+        act(() => {
+          void qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+          void qc.invalidateQueries({ queryKey: ['kiro-usage'] })
+        })
+        await waitFor(() => expect(screen.queryByTestId('kiro-credits-card')).toBeNull(), LAZY_TAB)
+      } finally {
+        vi.mocked(api.kirocrewConfig).mockImplementation(() => Promise.resolve({ agent: { acp_backend: harness.value } }) as never)
+      }
+    })
+
     it('on kiro-cli, Kiro Crew signed out and the credential refused: the Credits card shows', async () => {
       vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
       // parseKiroUsagePayload reads this as 'signin-rejected'.
@@ -268,7 +348,7 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
       expect(await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)).toBeInTheDocument()
     })
 
-    it('does not name the kiro-cli account in Credits when the header names it', async () => {
+    it('on kiro-cli, Kiro Crew signed out: the header names the kiro-cli account, its note shows, and Credits does not name it again', async () => {
       vi.mocked(api.kasLoginStatus).mockResolvedValue(crewStatus({}))
       vi.mocked(api.kasLoginSources).mockResolvedValue({
         active: 'kiro_cli',
@@ -276,6 +356,8 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
         kiro_cli: { stored: true, email: 'cli-user@example.com', account_type: 'SocialGoogle' },
         name_pending: false,
         name_unreadable: false,
+        kiro_cli_harness: true,
+        relay_runs_on_kiro_cli: true,
       })
       vi.mocked(api.sessionsUsage).mockResolvedValue(reading as never)
       try {
@@ -283,6 +365,7 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
         const hero = await screen.findByTestId('kiro-sign-in-hero', {}, LAZY_TAB)
         await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'kiro-cli'), LAZY_TAB)
         expect(within(hero).getByText('cli-user@example.com')).toBeInTheDocument()
+        expect(screen.getByTestId('kiro-sign-in-sources')).toHaveAttribute('data-notice', 'kiro_cli_harness')
         const card = await screen.findByTestId('kiro-credits-card', {}, LAZY_TAB)
         expect(within(card).queryByText('cli-user@example.com')).toBeNull()
         expect(within(card).queryByRole('button', { name: 'Show email' })).toBeNull()

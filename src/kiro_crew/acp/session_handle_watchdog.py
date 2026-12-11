@@ -12,7 +12,7 @@ Instance fields written: ``_awaiting_permission``, ``_consult_future``, ``_crew_
 ``_keepalive_parked``, ``_keepalive_ts``, ``_oracle``, ``_parked_since``,
 ``_parked_total``, ``_watchdog``, ``_working_logged_ts``.
 
-Instance fields read: ``_cancel_grace_secs``, ``_queue``, ``_runtime``, ``_session_id``,
+Instance fields read: ``_cancel_grace_secs``, ``_first_event_due_since``, ``_queue``, ``_runtime``, ``_session_id``,
 ``_tool_output_seen``, ``_turn_done``, ``last_prompt_stats``.
 """
 
@@ -340,6 +340,22 @@ def parked_for_secs(self: AcpSessionHandle) -> float:
         return 0.0
     # Clamped: a monotonic clock cannot go backwards, but a negative duration
     # leaking into a caller's threshold comparison would read as "not parked".
+    return max(0.0, time.monotonic() - since)
+
+
+def first_event_wait_secs(self: AcpSessionHandle) -> float:
+    """Seconds since this turn's prompt went out with no event of its own back; else 0.0.
+
+    The other half of what an outside observer needs. Before the first event
+    the consumer is not parked (nothing was handed to it), so
+    :func:`parked_for_secs` reads 0.0 however long the engine stays silent,
+    and the in-band model-wait arm may defer for up to its hard cap while
+    the oracle reads the runtime as working. The chat shows "Thinking..."
+    all that time.
+    """
+    since = getattr(self, "_first_event_due_since", None)
+    if since is None:
+        return 0.0
     return max(0.0, time.monotonic() - since)
 
 

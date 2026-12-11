@@ -3,6 +3,7 @@ import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
 import { shellBaseName } from './fenceShell'
 import type { Osc52CopyHandle } from '../lib/terminalOsc52'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * sessionId → shell-ready WebSocket. Each terminal tab owns one entry.
@@ -923,3 +924,14 @@ export function disposeTerminalConnection(sessionId: string): void {
   }
   if (listeners) for (const listener of listeners) listener.onFailure?.()
 }
+
+/** Test seam: the terminal off, with no connection, socket, ready waiter or held input,
+ *  as at load. A connection is released as a tab close releases it; a waiter is dropped,
+ *  not failed, so no callback of an earlier test runs in this one. */
+export function __resetTerminalRegistryForTests(): void {
+  readyListeners.clear()
+  for (const sessionId of [...conns.keys(), ...earlyInput.keys()]) disposeTerminalConnection(sessionId)
+  registry.clear()
+  _enabled = false
+}
+registerModuleStateReset(__resetTerminalRegistryForTests)

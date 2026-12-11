@@ -205,7 +205,7 @@ export const LOCATIONS = {
   'members.profile-tab': {
     kind: 'tab',
     terms: {
-      en: ["my crewmate's profile", 'what my crewmate is about', "the crewmate's memory and workspace", "my Bot's profile", 'what my Bot is about', "the Bot's memory and workspace"],
+      en: ["my crewmate's profile", 'what my crewmate is about', "the crewmate's memory and workspace", "my Bot's profile", 'what my Bot is about', "the Bot's memory and workspace", 'workspace in a bot crewmate chat', 'project in a bot crewmate chat'],
       'zh-CN': ['队友资料', '队友简介', '队友的记忆和工作区'],
     },
     placements: [{
@@ -293,11 +293,20 @@ export const LOCATIONS = {
   // model, the dashboard lock). The card opens from the header pill
   // (`members.edit`) on Sessions, so a guide walks: choose the crewmate, open
   // its card, its Profile tab, here.
+  // A bot's own chat draws no effort control and no context meter
+  // (CrewComposer): its page here holds the Reasoning effort row and the
+  // threshold at which its chats are summarized. The terms that answer for
+  // those name the bot twice ("bot crewmate ...") in four content words:
+  // find_ui answers any question that shares 60% of a term's words, so a
+  // shorter term with one bot word also answers the same question about an
+  // ordinary chat, or a question about the bot elsewhere ("which slack
+  // workspace is my bot in"). `members.permissions` and `members.profile-tab`
+  // carry terms built the same way.
   'members.settings': {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model'],
+      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model', 'bot crewmate reasoning effort', 'change the bot crewmate\'s effort', 'bot crewmate context window'],
       'zh-CN': ['队友设置', '队友的模型', '锁定仪表板布局'],
       ja: ['クルーメイトの設定'],
       ko: ['크루메이트 설정'],
@@ -323,7 +332,7 @@ export const LOCATIONS = {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ['crewmate permissions', 'what a crewmate may do', 'Bot permissions', 'what a Bot may do'],
+      en: ['crewmate permissions', 'what a crewmate may do', 'Bot permissions', 'what a Bot may do', 'bot crewmate approval mode'],
       'zh-CN': ['队友权限', '队友能做什么'],
       ja: ['クルーメイトの権限'],
       ko: ['크루메이트 권한'],

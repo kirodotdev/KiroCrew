@@ -32,6 +32,7 @@
  */
 import { LOCKED_FEATURE_PREVIEWS, controlLocked } from './editionLocks'
 import { safeGetItem, safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Fired on the window whenever a preview flag changes, so the nav rail updates
@@ -363,6 +364,7 @@ let persister: PreviewFlagPersister | null = null
 export function setPreviewFlagPersister(next: PreviewFlagPersister | null): void {
   persister = next
 }
+registerModuleStateReset(() => setPreviewFlagPersister(null))
 
 /**
  * Read a preview flag. Absent, unparseable, or storage-denied all mean OFF —

@@ -60,7 +60,8 @@
     "events": ["notification"],
     "network": true,
     "storage": true,
-    "members": true
+    "members": true,
+    "unattended": true
   },
   "dependencies": {
     "commands": ["git"],

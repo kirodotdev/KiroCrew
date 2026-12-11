@@ -97,11 +97,10 @@ async function expectNoWordOfKiroCli() {
   expect(card).not.toHaveTextContent(/cli-person@example\.org|person@example\.com/)
 }
 
-describe('KiroSignInCard on Kiro Agent: a sign-in stored in Kiro Crew is the only one named', () => {
+describe('KiroSignInCard on Kiro Agent: only the sign-in stored in Kiro Crew', () => {
   beforeEach(() => {
     kasLoginStatus.mockReset()
     kasLoginSources.mockReset()
-    vi.mocked(api.kasBundleStatus).mockReset().mockResolvedValue({ sign_in_moves_to_engine: true } as never)
     vi.mocked(api.kasLoginBeginDevice).mockReset().mockResolvedValue({
       login_id: 'switch-account',
       user_code: 'ABCD-EFGH',
@@ -143,6 +142,30 @@ describe('KiroSignInCard on Kiro Agent: a sign-in stored in Kiro Crew is the onl
     kasLoginSources.mockResolvedValue({ ...CREW_ON_COMPANY_SSO, ...answer } as KasLoginSources)
     renderWithProviders(<KiroSignInCard />)
     await screen.findByTestId('kiro-sign-in-summary')
+    await expectNoWordOfKiroCli()
+  })
+
+  it('no sign-in stored in Kiro Crew, Kiro CLI signed in, Kiro Agent harness: the plain Sign in to Kiro chooser', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    kasLoginSources.mockResolvedValue(ONLY_KIRO_CLI)
+    renderWithProviders(<KiroSignInCard />)
+    const hero = await screen.findByTestId('kiro-sign-in-hero')
+    await expectNoWordOfKiroCli()
+    // The signed-out header, never the Kiro CLI account's.
+    expect(hero).not.toHaveAttribute('data-hero', 'kiro-cli')
+    expect(within(hero).getByRole('heading', { name: 'Sign in to Kiro' })).toBeInTheDocument()
+    expect(within(hero).queryByTestId('kiro-sign-in-account')).toBeNull()
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['name still being read', { kiro_cli: { stored: true }, name_pending: true }],
+    ['name that could not be read', { kiro_cli: { stored: true }, name_unreadable: true }],
+  ])('no sign-in stored in Kiro Crew and a Kiro CLI %s: no Kiro CLI line either', async (_label, answer) => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    kasLoginSources.mockResolvedValue({ ...ONLY_KIRO_CLI, ...answer } as KasLoginSources)
+    renderWithProviders(<KiroSignInCard />)
+    await screen.findByTestId('kiro-sign-in-hero')
     await expectNoWordOfKiroCli()
   })
 
@@ -280,87 +303,6 @@ describe('KiroSignInCard on Kiro Agent: a sign-in stored in Kiro Crew is the onl
     if (authenticated) fireEvent.click(screen.getByRole('button', { name: 'Switch account' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with GitHub' }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
-  })
-})
-
-/**
- * The notice's last sentence sits behind two chained queries: the sources read
- * shows the Kiro CLI notice, which turns on the `kas-bundle` read the sentence
- * comes from. Each wait for it names its own ceiling instead of the 1 s default.
- */
-const CHAINED_QUERY_TIMEOUT = { timeout: 5_000 }
-
-describe('KiroSignInCard on Kiro Agent with nothing stored here: sessions on the Kiro CLI sign-in', () => {
-  beforeEach(() => {
-    kasLoginStatus.mockReset()
-    kasLoginSources.mockReset()
-    // Signing in here would not move chats to the built-in engine unless a test says so.
-    vi.mocked(api.kasBundleStatus).mockReset().mockResolvedValue({ sign_in_moves_to_engine: false } as never)
-    localStorage.removeItem(KIRO_ACCOUNT_EMAIL_HIDDEN_KEY)
-  })
-
-  const showEmails = () => localStorage.setItem(KIRO_ACCOUNT_EMAIL_HIDDEN_KEY, '0')
-
-  it('says sessions use the Kiro CLI sign-in and names the account', async () => {
-    showEmails()
-    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
-    kasLoginSources.mockResolvedValue(ONLY_KIRO_CLI)
-    renderWithProviders(<KiroSignInCard />)
-    const notice = await screen.findByTestId('kiro-sign-in-sources')
-    expect(notice).toHaveAttribute('data-notice', 'using_kiro_cli')
-    expect(notice).toHaveTextContent('Using your Kiro CLI sign-in')
-    expect(notice).toHaveTextContent(
-      'Kiro Agent runs as the account Kiro CLI is signed in to: person@example.com. You don\'t need to sign in here.',
-    )
-    // The chooser is still there for a person who wants another account.
-    expect(screen.getByTestId('kiro-sign-in-inline')).toBeInTheDocument()
-    await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalled(), CHAINED_QUERY_TIMEOUT)
-    expect(notice).toHaveTextContent(/If you sign in below, Kiro Agent uses that account instead\.$/)
-  })
-
-  it('signing in here moves new chats to the built-in engine: the notice says so', async () => {
-    showEmails()
-    vi.mocked(api.kasBundleStatus).mockResolvedValue({ sign_in_moves_to_engine: true } as never)
-    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
-    kasLoginSources.mockResolvedValue(ONLY_KIRO_CLI)
-    renderWithProviders(<KiroSignInCard />)
-    const notice = await screen.findByTestId('kiro-sign-in-sources')
-    await waitFor(() => expect(notice).toHaveTextContent(
-      'Kiro Agent runs as the account Kiro CLI is signed in to: person@example.com. You don\'t need to sign in here. '
-        + 'If you sign in below, Kiro Agent uses that account instead, and new chats move to the built-in engine.',
-    ), CHAINED_QUERY_TIMEOUT)
-  })
-
-  it('the header names the kiro-cli account, the choices show in place', async () => {
-    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
-    kasLoginSources.mockResolvedValue(ONLY_KIRO_CLI)
-    renderWithProviders(<KiroSignInCard />)
-    const hero = await screen.findByTestId('kiro-sign-in-hero')
-    await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'kiro-cli'))
-    // The account, blurred by default, with its eye toggle; never "Sign in to Kiro" as the title.
-    expect(within(hero).getByTestId('kiro-sign-in-account')).toHaveTextContent('person@example.com')
-    expect(within(hero).getByTestId('kiro-account-email-toggle')).toBeInTheDocument()
-    expect(within(hero).queryByRole('heading', { name: 'Sign in to Kiro' })).toBeNull()
-    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
-  })
-
-  it('with no name known: the header says so once', async () => {
-    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
-    kasLoginSources.mockResolvedValue({ ...ONLY_KIRO_CLI, kiro_cli: { stored: true } })
-    renderWithProviders(<KiroSignInCard />)
-    const hero = await screen.findByTestId('kiro-sign-in-hero')
-    await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'kiro-cli'))
-    expect(within(hero).getByRole('heading')).toHaveTextContent('Using your Kiro CLI sign-in')
-    expect(screen.getAllByText('Using your Kiro CLI sign-in')).toHaveLength(1)
-  })
-
-  it('hide e-mail on (the default): the notice names the account by its kind and portal', async () => {
-    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
-    kasLoginSources.mockResolvedValue(ONLY_KIRO_CLI)
-    renderWithProviders(<KiroSignInCard />)
-    const notice = await screen.findByTestId('kiro-sign-in-sources')
-    expect(notice).toHaveTextContent('signed in to: IAM Identity Center · example.awsapps.com.')
-    expect(notice).not.toHaveTextContent('person@example.com')
   })
 })
 
@@ -549,8 +491,8 @@ describe('sourcesNotice', () => {
     [undefined, null],
     [NONE, null],
     [{ ...NONE, active: 'unknown' as const }, null],
-    // Kiro Agent: sessions on the Kiro CLI sign-in say so; one stored here in use says nothing.
-    [ONLY_KIRO_CLI, 'using_kiro_cli'],
+    // Kiro Agent: nothing to say about kiro-cli's sign-in, whether sessions run on it or not.
+    [ONLY_KIRO_CLI, null],
     [CREW_ON_COMPANY_SSO, null],
     [{ ...CREW_ON_COMPANY_SSO, kiro_cli_harness: false }, null],
     // The Kiro CLI harness: only kiro-cli's sign-in counts.
