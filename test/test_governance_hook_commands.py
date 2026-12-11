@@ -168,6 +168,41 @@ def test_on_posix_a_home_that_a_shell_would_split_is_never_put_into_the_entry(ho
     assert _same_command("~/bin/relay", "~/bin/relay", home, windows=False)
 
 
+@pytest.mark.parametrize("home", [None, "", "relative/dir", "/home/u/", "/"])
+def test_only_a_plain_absolute_home_variable_is_read_for_tilde(
+    monkeypatch: pytest.MonkeyPatch, home: "str | None"
+) -> None:
+    if home is None:
+        monkeypatch.delenv("HOME", raising=False)
+    else:
+        monkeypatch.setenv("HOME", home)
+    match = _MATCHERS["exact"]
+    assert not match("~/ok.sh", "/home/u/ok.sh")
+    assert not match("/home/u/ok.sh", "~/ok.sh")
+    assert match("~/ok.sh", "~/ok.sh")
+    assert not match("~/ok.sh ", "~/ok.sh")
+
+
+def test_the_home_is_the_variable_itself_not_the_account_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.platform.governance_parts.matching import _home
+
+    monkeypatch.delenv("HOME", raising=False)
+    assert _home() == ""
+    monkeypatch.setenv("HOME", "/home/u")
+    assert _home() == "/home/u"
+
+
+def test_the_reported_command_is_allowed_with_a_plain_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.platform.governance_parts.matching import _same_command
+
+    written = "/home/u/.tools/bin/security-relay kiro-cli"
+    assert _same_command(written, PROVISIONED, "/home/u", windows=False)
+    monkeypatch.setenv("HOME", "/home/u")
+    assert _MATCHERS["exact"](written, PROVISIONED) is (os.name != "nt")
+
+
 def test_an_entry_left_as_written_is_named_once_in_the_log(caplog) -> None:
     from kiro_crew.platform.governance_parts.matching import _same_command, _warn_unexpanded
 
@@ -187,7 +222,7 @@ def test_an_entry_left_as_written_is_named_once_in_the_log(caplog) -> None:
         ("~/bin/relay --a", "~/bin/relay --a", True),
         ("/home/u/bin/relay --a", "~/bin/relay --a", True),
         ("~\\bin\\relay", "/home/u\\bin\\relay", False),
-        ("~ --a", "/home/u --a", True),
+        ("~ --a", "/home/u --a", False),
         ('"~/bin/relay" --a', '"/home/u/bin/relay" --a', False),
         ("/home/u/bin/relay", "/home/u/bin//relay", False),
         ("~user/bin/relay", "/home/user/bin/relay", False),
@@ -203,10 +238,10 @@ def test_on_posix_only_a_bare_leading_tilde_is_the_home_folder(
 
 def test_a_bare_tilde_word_is_the_home_folder_and_globs_are_plain(home: str) -> None:
     match = _MATCHERS["exact"]
-    posix = os.name != "nt"
-    assert match(home, "~") is posix
-    assert match(f"{home} hook", "~ hook") is posix
-    assert match("~ hook", f"{home} hook") is posix
+    # Only ~/ is read as the home folder; a bare ~ word stays as written.
+    assert not match(home, "~")
+    assert not match(f"{home} hook", "~ hook")
+    assert not match("~ hook", f"{home} hook")
     assert not match(home + "/x/bin/relay hook", "~/*/bin/relay hook")
     assert match("a*", "a*") and not match("ab", "a*") and not match("a", "[a]")
 

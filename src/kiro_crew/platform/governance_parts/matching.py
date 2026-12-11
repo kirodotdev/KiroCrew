@@ -90,41 +90,45 @@ def _match_command(item: str, pattern: str) -> bool:
 
 
 def _home() -> str:
-    """The home folder a leading ``~`` names: the asking process's, as the hook's shell reads it."""
-    return os.path.expanduser("~")
+    """The ``HOME`` text the hook's shell reads for a leading ``~``: the variable itself.
+
+    Never ``expanduser`` or the passwd entry, which fill in a home the shell may
+    not use (dash leaves ``~`` as written when ``HOME`` is unset or empty).
+    """
+    return os.environ.get("HOME", "")
 
 
 #: The characters ``/bin/sh`` splits words on and never runs.
 SHELL_BLANKS = " \t\n"
 
 
-#: A home folder whose text can stand in a command unquoted and still name one
-#: path: ASCII letters, digits, ``/``, ``.``, ``_`` and ``-``.
-_PLAIN_HOME = re.compile(r"[A-Za-z0-9/._-]+")
+#: A ``HOME`` whose text can stand in a command unquoted and still name one
+#: absolute path: it starts with ``/``, does not end with ``/``, and holds only
+#: ASCII letters, digits, ``/``, ``.``, ``_`` and ``-``.
+_PLAIN_HOME = re.compile(r"/[A-Za-z0-9/._-]*[A-Za-z0-9._-]")
 
 
 @functools.lru_cache(maxsize=64)
 def _warn_unexpanded(entry: str) -> None:
     """Say once per entry that its ``~`` was left as written."""
     logger.warning(
-        "commands entry %r: its leading ~ is not read as the home folder, because "
-        "the home folder's path holds a character a shell would split; "
+        "commands entry %r: its leading ~/ is not read as the home folder, because "
+        "HOME is not a plain absolute path (letters, digits, / . _ -, no trailing /); "
         "write the entry with the full path, as the hook's command spells it",
         entry,
     )
 
 
 def _expand_home(command: str, home: str) -> str:
-    """*command* with a bare leading ``~`` (``~``, ``~/...``, ``~ ...``) as the home folder.
+    """*command* with a leading ``~/`` as the home folder, when that names the same file.
 
-    Only where ``/bin/sh`` reads it so and the result names the same file: the
-    home folder's text must be :data:`_PLAIN_HOME`, since any other character
-    (a blank, a quote, ``&``, ``;``, ``$``) would make the written-out command
-    split differently from the ``~`` one. Any other text is returned as written.
+    ``/bin/sh`` reads ``~/`` as ``$HOME/``. The written-out command names the same
+    file only when *home* is :data:`_PLAIN_HOME`: unset, empty, relative or
+    ending in ``/`` it may expand otherwise or not at all, and any other
+    character (a blank, a quote, ``&``, ``;``, ``$``) would split the command
+    differently. Any other text is returned as written.
     """
-    if not (command == "~" or (command[:1] == "~" and command[1:2] in ("/", *SHELL_BLANKS))):
-        return command
-    if not _PLAIN_HOME.fullmatch(home):
+    if not command.startswith("~/") or not _PLAIN_HOME.fullmatch(home):
         return command
     return home + command[1:]
 
@@ -135,8 +139,9 @@ def _match_exact(item: str, pattern: str) -> bool:
     For a list that names one exact command, such as a script hook's: the item is
     the string the hook's shell runs, so any added word, separator, newline or
     substitution makes it a different string, and no side is ever respelled. On
-    POSIX the one rewrite is a bare leading ``~`` on either side, read as the home
-    folder when its text is plain (:func:`_expand_home`), as ``/bin/sh`` reads it.
+    POSIX the one rewrite is a leading ``~/`` on either side, read as ``$HOME/``
+    when ``HOME`` is a plain absolute path (:func:`_expand_home`), as ``/bin/sh``
+    reads it.
     On Windows nothing is rewritten: ``cmd /c`` expands no ``~``, so the entry must
     be written exactly as the hook's command is. Nothing is a glob here; ``*``,
     ``?`` and ``[`` match only themselves.
@@ -151,7 +156,7 @@ def _same_command(item: str, pattern: str, home: str, *, windows: bool) -> bool:
     if windows:
         return item == pattern
     listed = _expand_home(pattern, home)
-    if listed == pattern and pattern[:1] == "~" and _expand_home(pattern, "/") != pattern:
+    if listed == pattern and pattern.startswith("~/"):
         _warn_unexpanded(pattern)
     return _expand_home(item, home) == listed
 

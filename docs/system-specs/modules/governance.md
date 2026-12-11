@@ -2807,13 +2807,15 @@ read-your-writes should add it deliberately, with its own tests.
   `exact` matcher (`governance_parts.matching._match_exact`), where the item is
   the string the hook's shell runs. No side is ever respelled: separators, case,
   quotes and arguments are compared as written. On POSIX the one rewrite is a
-  bare leading `~` (`~`, `~/...`, `~ ...`) on either side, read as the home
-  folder (`matching._expand_home`, `matching._home`) as `/bin/sh` reads it, and
-  only when the home folder's text is ASCII letters, digits, `/`, `.`, `_` and
-  `-` (`_PLAIN_HOME`): any other character would make the written-out command
-  split differently, so the entry then stays as written and one warning names
-  it (`_warn_unexpanded`). On Windows nothing is rewritten: `cmd /c` expands no
-  `~`, so write the entry exactly as the hook's command is written. `~user`, `$HOME`, `%VAR%` and a quoted
+  leading `~/` on either side, read as `$HOME/` (`matching._expand_home`) as
+  `/bin/sh` reads it, with the `HOME` variable itself (`matching._home`, never
+  `expanduser` or the account entry), and only when `HOME` is a plain absolute
+  path (`_PLAIN_HOME`: starts with `/`, no trailing `/`, only ASCII letters,
+  digits, `/`, `.`, `_` and `-`). With any other `HOME` the entry stays as
+  written and one warning names it (`_warn_unexpanded`): `~/` is expanded only
+  for a plain absolute `HOME`, otherwise write the full path. On Windows nothing is rewritten:
+  `cmd /c` expands no `~`, so write the entry exactly as the hook's command is
+  written. `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
   another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The
