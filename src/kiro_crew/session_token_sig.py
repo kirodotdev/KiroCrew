@@ -363,7 +363,7 @@ def schedule_session_token_publish(token: str, session_key: str) -> None:
 
     ``rekey()`` is synchronous and is called from the event loop, while
     :func:`publish_session_token` is a key read plus an ``atomic_write`` — blocking
-    filesystem work that must not run there. This offloads it to the maintenance
+    filesystem work that must not run there. This offloads it to the identity
     executor when a loop is running (the same pool
     ``messaging.identity.publish_turn_identity`` uses for the pid mapping) and
     publishes inline when there is none, so a CLI or test context still gets the
@@ -395,9 +395,9 @@ def schedule_session_token_publish(token: str, session_key: str) -> None:
     # Imported here rather than at module scope: this module is imported by the
     # kirocrew-core stdio MCP server for VERIFICATION only, and that side must not
     # pay for the executor module's import graph.
-    from kiro_crew.executors import maintenance_executor
+    from kiro_crew.executors import identity_executor
 
-    loop.run_in_executor(maintenance_executor(), publish_session_token, token, session_key)
+    loop.run_in_executor(identity_executor(), publish_session_token, token, session_key)
 
 
 def verify_session_token(token: str) -> str:
