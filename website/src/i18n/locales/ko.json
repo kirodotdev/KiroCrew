@@ -20857,6 +20857,7 @@
     "field_created": "생성",
     "field_updated": "업데이트",
     "field_topic": "주제",
+    "connected_memories": "연결된 메모리",
     "topic_memories_other": "메모리 {{formatted}}개",
     "filters": "필터",
     "for_experiences": "{{group}} · 경험",

@@ -21843,6 +21843,7 @@
     "field_created": "Criada",
     "field_updated": "Atualizada",
     "field_topic": "Tema",
+    "connected_memories": "Memórias conectadas",
     "topic_memories_one": "{{formatted}} memória",
     "topic_memories_other": "{{formatted}} memórias",
     "topic_memories_many": "{{formatted}} memórias",

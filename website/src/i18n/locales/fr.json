@@ -21843,6 +21843,7 @@
     "field_created": "Créé",
     "field_updated": "Mis à jour",
     "field_topic": "Sujet",
+    "connected_memories": "Souvenirs liés",
     "topic_memories_one": "{{formatted}} souvenir",
     "topic_memories_other": "{{formatted}} souvenirs",
     "topic_memories_many": "{{formatted}} souvenirs",

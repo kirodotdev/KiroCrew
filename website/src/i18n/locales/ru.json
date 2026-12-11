@@ -22336,6 +22336,7 @@
     "field_created": "Создано",
     "field_updated": "Обновлено",
     "field_topic": "Тема",
+    "connected_memories": "Связанные записи памяти",
     "topic_memories_one": "{{formatted}} запись памяти",
     "topic_memories_few": "{{formatted}} записи памяти",
     "topic_memories_many": "{{formatted}} записей памяти",
