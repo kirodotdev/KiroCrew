@@ -115,7 +115,10 @@ def _runs_its_own_app_script(job: Any, mc: Path) -> bool:
         # that may never reach the link it should have followed.
         folder = module.parent.resolve(strict=True)
         target = module.resolve(strict=True)
-        crons = (mc / "crons").resolve()
+        crons = mc / "crons"
+        # A crons/ that is absent holds nothing the restore replaces. One that exists
+        # but cannot be resolved (a broken or looping link) is unknown, so not exempt.
+        crons = crons.resolve(strict=True) if os.path.lexists(crons) else crons.resolve()
         return all(p.is_relative_to(root) and not p.is_relative_to(crons) for p in (folder, target))
     except (ValueError, OSError, RuntimeError):
         return False

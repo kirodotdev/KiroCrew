@@ -553,6 +553,32 @@ def test_an_unreadable_live_script_refuses_the_restore_by_name(tmp_path, monkeyp
     assert "Could not read" in out and "digest.py" in out and "Permission denied" in out, out
 
 
+@pytest.mark.parametrize(
+    "crons",
+    ["absent", pytest.param("broken-link", marks=requires_symlinks),
+     pytest.param("looping-link", marks=requires_symlinks)],
+)
+def test_an_app_job_is_exempt_only_when_crons_is_absent_or_resolvable(
+    tmp_path, monkeypatch, crons
+):
+    from types import SimpleNamespace
+
+    from kiro_crew.snapshot_cron_scripts import _runs_its_own_app_script
+
+    home = _home(tmp_path, monkeypatch, "host")
+    script = home / "apps" / "x" / "job.py"
+    script.parent.mkdir(parents=True)
+    script.write_text(SCRIPT, encoding="utf-8")
+    link = home / "crons"
+    if crons == "broken-link":
+        link.symlink_to(tmp_path / "missing", target_is_directory=True)
+    elif crons == "looping-link":
+        link.symlink_to(link, target_is_directory=True)
+    job = SimpleNamespace(command="", script=f"{script}:run", created_by="app:x")
+
+    assert _runs_its_own_app_script(job, home) is (crons == "absent")
+
+
 @requires_symlinks
 def test_an_app_folder_linked_into_crons_is_not_exempt(tmp_path, monkeypatch):
     from kiro_crew.cron import CronService
