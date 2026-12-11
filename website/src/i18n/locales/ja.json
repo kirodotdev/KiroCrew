@@ -406,6 +406,7 @@
       "server_refused_with_status": "サーバーが拒否しました（HTTP {{status}}）。しばらくしてからもう一度お試しください。",
       "chat_message": "チャットメッセージ",
       "connection_lost": "このチャットとの接続が切れました。最後の更新を表示しています。",
+      "draft_hold_refused": "開いている下書きが多すぎます。入力中にアプリのメッセージがこのチャットに届くことがあります。",
       "message": "メッセージ…",
       "reconnect": "再接続",
       "send": "送信",

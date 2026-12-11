@@ -1504,6 +1504,53 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
 
+## Drafts
+
+An app send to `POST /api/chat` that sets `"hold_for_draft": true` is answered
+`409 {"code": "owner_drafting", "retry_after"}` while a person has an open draft in that
+session, and nothing is queued; retry after `retry_after` seconds. Without the field a
+send is never held.
+
+`ChatEmbed` reports its own composer for its `slotKey`, as the chat page does: open from
+the person's first edit until the draft is sent or emptied, and for at most 60 seconds
+after the last key press. It reports only while your page is shown. You write no code
+for it. When the Gateway is full and does not hold that draft, the embed tells the
+person above the composer that app messages may arrive while they type.
+
+`useDraftReport()` is for drafts your page keeps for sessions whose embed is not
+mounted, such as a queue of cards that each keep an unsent reply. It needs
+`APP_SDK_LEVEL >= 95` and no `permissions.api` entry.
+
+```tsx
+import { useEffect } from 'react'
+import * as sdk from '@kirocrew/app-sdk'
+
+const reportDraft = sdk.useDraftReport?.()
+const hasDraft = keptText.trim() !== ''
+useEffect(() => {
+  if (!reportDraft || !hasDraft) return
+  reportDraft(sessionKey, true)
+  return () => reportDraft(sessionKey, false)
+}, [reportDraft, sessionKey, hasDraft])
+```
+
+- Call it from an effect or an event handler, never while rendering: a render that
+  never commits would leave its hold with nothing to clear it.
+- A session you report open stays open, with no idle lapse, until you report it
+  `false`, the component that called the hook unmounts, or the tab's connection to the
+  Gateway closes. A reconnect reports it again.
+- Report `false` as soon as the person sends that reply or discards it. The Gateway
+  sets no time limit on a kept draft, so until you do, every `hold_for_draft` send to
+  that session, from any app, gets the 409. A sender should bound its retries and give
+  up or tell the person after a few.
+- You may hold several sessions at once, up to 64 per tab. A session the Gateway does
+  not have open holds nothing until it opens.
+- When the Gateway is full it does not hold a session you report open, and
+  `useDraftReport(onRefused)` calls `onRefused(sessionKey)`. Tell the person that sends
+  there will not wait. The tab sends that session again when you clear another kept
+  draft, report it open again, or the tab reconnects.
+- Only the session key and the open flag leave the browser, never the draft.
+
 ## Session Title Ready
 
 A [`contributes.sessionCreateItems`](manifest-reference.md) row whose route answers
@@ -4531,6 +4578,8 @@ an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, 
 for a call to your app's own MCP server;
 and level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
 names, which hides kiro-cli's own folders from a sandboxed child as well;
+and level 95 adds the page SDK's [`useDraftReport`](#drafts), and `ChatEmbed` reports
+its composer's draft;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

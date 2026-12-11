@@ -675,6 +675,12 @@ working directory in one of those folders must sit strictly inside the app's own
 ``data_dir``, a folder that is or holds the home directory refuses the spawn, and a value
 that is not a bool, or ``True`` without ``hide_data_home``, is refused before anything is
 prepared. It adds no reach: it only hides more.
+
+Level 95 adds the page's ``useDraftReport``: a page holds a draft it keeps for a session
+it is not showing, over the dashboard socket's content-free ``shared_crew.kept_draft``
+frame, so an app send with ``hold_for_draft`` waits until the page clears it or the
+socket closes. ``ChatEmbed`` also reports its composer's draft as the chat page does.
+It adds no backend SDK name and no permission.
 """
 
-APP_SDK_LEVEL = 94
+APP_SDK_LEVEL = 95

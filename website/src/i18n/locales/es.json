@@ -444,6 +444,7 @@
       "server_refused_with_status": "El servidor lo rechazó (HTTP {{status}}): inténtalo de nuevo en un momento.",
       "chat_message": "Mensaje de chat",
       "connection_lost": "Se perdió la conexión con este chat. Se muestra la última actualización.",
+      "draft_hold_refused": "Hay demasiados borradores abiertos. Pueden llegar mensajes de apps a este chat mientras escribes.",
       "message": "Mensaje…",
       "reconnect": "Reconectar",
       "send": "Enviar",
