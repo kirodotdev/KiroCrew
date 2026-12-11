@@ -428,9 +428,11 @@ export function useComposerSend({
     // isolated send that reports its own failure is a person's press (a
     // discussion card's Start, a follow-up Start): like a typed send it
     // releases a blocking question, or a queued send waits behind the parked
-    // turn until the question expires.
-    const askAtSend = isolated && !ownsFailureReport ? null : capturePendingAskId(store.getState().chat.pendingQuestions, entrySendSlot)
-    const stepsAtSend = captureBrowserStepsAtSend(entrySendSlot)
+    // turn until the question expires. The same holds for a browser step
+    // waiting on the chat's live view: an app's text does not end it.
+    const answersPending = !isolated || ownsFailureReport
+    const askAtSend = answersPending ? capturePendingAskId(store.getState().chat.pendingQuestions, entrySendSlot) : null
+    const stepsAtSend = answersPending ? captureBrowserStepsAtSend(entrySendSlot) : 0
     // Entry-time capture of the folder-suggestion card, ONLY when it was
     // actually on screen for this send: the card renders solely in this page's
     // composer band for the ACTIVE slot, so a targeted send into another slot —
