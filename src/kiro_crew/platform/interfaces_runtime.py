@@ -890,6 +890,146 @@ class SpeechProviderRegistry(Protocol):
         ...
 
 
+#: What a decision-model entry's ``check()`` answers (:class:`DecisionModelOffer`).
+#: Offered: the entry is listed and can be picked.
+DECISION_MODEL_OFFERED = "offered"
+#: Not available, shown: the entry is listed with its reason and cannot be picked.
+DECISION_MODEL_UNAVAILABLE = "unavailable"
+#: Not available, hidden: the entry is not listed at all.
+DECISION_MODEL_HIDDEN = "hidden"
+
+#: Where an entry sits in the Decision model list: above the built-in models, or
+#: after them and before "No model". Entries keep registration order within each.
+DECISION_MODEL_FIRST = "first"
+DECISION_MODEL_LAST = "last"
+
+
+@dataclass(frozen=True)
+class DecisionModelOffer:
+    """One answer of a :class:`DecisionModelEntry` ``check()``.
+
+    ``state`` is one of the three ``DECISION_MODEL_*`` states; anything else reads
+    as hidden. ``reason`` is the short line the list shows under an entry that is
+    not available. ``action`` is one step the owner can take about it; only a
+    sign-in step (:data:`PROVIDER_ACTION_LOGIN`) is defined, and taking it never
+    picks the entry.
+    """
+
+    state: str
+    reason: str = ""
+    action: Optional[ProviderAction] = None
+
+
+@dataclass(frozen=True)
+class DecisionCall:
+    """What core tells an entry's provider about the one decision it is asked.
+
+    Passed as the ``call=`` keyword of ``ask``, to a registered entry's provider
+    only. ``point`` is the decision point's name (``"skills.select"``), so a
+    provider can refuse or pause one kind of decision. ``time_left_s`` is what is
+    left of this decision's budget when ``ask`` is called: the configured
+    ``timeout_ms`` or a caller's shorter wait, less the time core already spent.
+    Core ends the decision at that limit whatever the provider does.
+    """
+
+    point: str
+    time_left_s: float
+
+
+class DecisionRefused(Exception):
+    """Raised by an entry's provider to refuse one decision: nothing was sent.
+
+    ``reason`` is one short word a reader can count: a lowercase slug of letters,
+    digits and ``-``, at most 32 characters (``"signed-out"``). Core writes it on
+    the decision row as ``error: "refused:<reason>"``, and anything that is not
+    such a slug as ``refused:unspecified``. A real failure stays ``error:
+    "provider"``, so the two can be counted apart. The decision then uses the
+    caller's built-in rule, as after any failure.
+    """
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class DecisionModelEntry:
+    """One decision model an edition adds to the Decision model list in Settings.
+
+    ``id`` is what the owner-only provider route takes as ``preset`` and the id a
+    fleet policy names in the ``providers`` allow list of ``capabilities.decisions``.
+    It is a lowercase slug and never a built-in id; boot refuses a context that
+    tries (``decision_models.validate_registry``). The route stores the address
+    ``edition://<id>``, which it builds itself, so the owner's consent is recorded
+    for this entry alone and no other model's consent is carried to it.
+
+    ``label`` and ``description`` are the entry's name and the line under it.
+    ``consent_text`` says what is sent and where; the list shows it before the pick
+    and while the entry is in use. ``policy_endpoint`` is the ``https://`` address of
+    the host a decision reaches: the ceiling's ``endpoints`` list is asked about that
+    host and its ``models`` list about ``model``. That host is the entry's alone: an
+    address written by hand that names it is never sent to, so a policy that allows
+    the host for the entry allows nothing else there. ``model`` is the id every
+    decision uses, whatever a config file says. It is a letter or digit, then
+    letters, digits, dots, dashes and underscores, 64 characters at most
+    (``decision_model_id.MODEL_ID_RE``, the rule the gate holds every model id to):
+    boot refuses any other, so no ``:`` and no ``/``. ``timeout_ms`` is at most
+    ``decision_models.MAX_TIMEOUT_MS``, the longest a built-in model takes.
+
+    ``provider(provider_config, model)`` builds the provider for one decision.
+    *model* is always this entry's ``model``. Core then awaits ``ask(state,
+    questions, call=DecisionCall(point, time_left_s))``, which returns every answer
+    or raises. **The provider is the gate on each decision.** It must refuse, by
+    raising :class:`DecisionRefused` with a reason word, whenever it does not know
+    that the entry is still allowed: the first decisions after a restart included,
+    because core does not run ``check`` at start. Core turns the refusal into the
+    built-in rule for that decision, writes the reason word on the decision row and
+    logs only the exception's class, so none of them carries decision text.
+
+    ``check`` says whether the entry is offered now. Core awaits it only on an
+    owner's action in the Decisions settings: when the owner opens them, picks this
+    entry or turns consent on for it. Never for a decision, never at start and
+    never for an entry the fleet policy refuses. It is bounded and fail-closed: a
+    check that raises, cancels itself or takes longer than
+    ``decision_models.CHECK_TIMEOUT_SECS`` reads as hidden. When two checks of one
+    entry overlap, the one that started last gives the answer. A not-available
+    answer stops the entry in this process until a later check answers offered, and
+    for at most ``decision_models.STOP_LAPSE_SECS`` (ten minutes): after that the
+    provider is the gate again, so one slow or failed check cannot keep a working
+    entry off. The loop rule on :class:`SttProvider` applies to ``check`` too.
+
+    WIRED through ``kiro_crew.decision_models``: ``GET`` and ``PUT
+    /api/decisions/provider``, ``PUT /api/decisions/consent``, ``provider.select``,
+    ``capability.provider_id`` and ``gate._consented_for``. v1 addition (no
+    ``CONTRACT_VERSION`` bump).
+    """
+
+    id: str
+    label: str
+    description: str
+    consent_text: str
+    policy_endpoint: str
+    model: str
+    provider: Callable[[Any, str], Any]
+    check: Callable[[], Awaitable[DecisionModelOffer]]
+    position: str = DECISION_MODEL_LAST
+    #: The ``provider.timeout_ms`` written when the entry is picked.
+    timeout_ms: int = 1000
+
+
+class DecisionModelRegistry(Protocol):
+    """The decision models an edition adds to the built-in ones.
+
+    ADD-only: an entry joins the built-in models and can never shadow one. Entries
+    come only from the composed context, never from config strings, so config can
+    SELECT a registered entry but cannot load code. The Default registers nothing,
+    so a standalone install has the same list, the same routes and the same
+    decisions as before the seam existed.
+    """
+
+    def entries(self) -> Tuple[DecisionModelEntry, ...]: ...
+
+
 class TelemetryProvider(Protocol):
     """Backend telemetry sink + the frontend RUM config blob.
 

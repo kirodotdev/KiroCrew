@@ -1216,6 +1216,62 @@ describe('Decisions preview card', () => {
     expect(screen.getByText(/^Sent to$/)).toBeInTheDocument()
   })
 
+  describe("an edition entry's address", () => {
+    // `edition://<id>` is what the config holds for a model an edition added. It is no
+    // web address and names no host, so the line names the entry as the list does.
+    const ADDRESS = 'edition://acme'
+    const ACME = {
+      id: 'acme',
+      label: 'Acme decision model',
+      description: 'The Acme model, hosted by Acme.',
+      consent_text: 'Decision text is sent to decide.acme.example.',
+      position: 'first',
+      available: true,
+      reason: '',
+      action: null,
+    }
+    const sentTo = () => screen.getByTestId('decisions-sent-to').textContent
+
+    it("names the entry by its label, not by the address the config holds", async () => {
+      stubGateway(consentOf(true, { configured_endpoint: ADDRESS, endpoint: ADDRESS }))
+      stubHostedProvider({
+        active: 'acme',
+        configured_endpoint: ADDRESS,
+        saved_entry: 'acme',
+        entries: [ACME],
+        provider_permitted: { jev: true, sagemaker: true, acme: true },
+      })
+      renderSection()
+      await waitFor(() => expect(sentTo()).toBe('Sent to Acme decision model'))
+      expect(screen.queryByText(ADDRESS, { exact: true })).toBeNull()
+    })
+
+    it('keeps the stored address when no entry is listed for it', async () => {
+      // No edition registers the id (a hand-written address, or the edition is gone):
+      // the gateway lists no entry and reads the address as `custom`. The address is
+      // the one fact the page has, so it stands, and nothing is named that is not there.
+      stubGateway(consentOf(false, { configured_endpoint: ADDRESS, endpoint: '', permits: false }))
+      const read = stubHostedProvider({ active: 'custom', configured_endpoint: ADDRESS })
+      renderSection()
+      await waitFor(() => expect(read).toHaveBeenCalled())
+      await waitFor(() => expect(sentTo()).toBe(`Sent to ${ADDRESS}`))
+    })
+
+    it('does not borrow the label of an entry with another id', async () => {
+      stubGateway(consentOf(false, { configured_endpoint: 'edition://acme-2', endpoint: '', permits: false }))
+      const read = stubHostedProvider({
+        active: 'custom',
+        configured_endpoint: 'edition://acme-2',
+        entries: [ACME],
+        provider_permitted: { jev: true, sagemaker: true, acme: true },
+      })
+      renderSection()
+      await waitFor(() => expect(read).toHaveBeenCalled())
+      await screen.findByTestId('decisions-provider-edition-entry-acme', {}, HOSTED_KEY_DRAWS)
+      expect(sentTo()).toBe('Sent to edition://acme-2')
+    })
+  })
+
   it('says nothing is sent when the config moved the address out from under consent', async () => {
     // The redirected-config state: the switch reads on, the gate refuses, and
     // the card must not let those two disagree silently.

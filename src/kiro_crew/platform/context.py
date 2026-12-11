@@ -45,6 +45,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         CloudInstancePolicyProvider,
         CredentialPolicy,
         DashboardContributor,
+        DecisionModelRegistry,
         DeniedRuleProvider,
         EmbeddingSource,
         ExternalAccessPolicy,
@@ -371,6 +372,10 @@ class PlatformContext:
     # The edition's checks behind ``kirocrew acceptance-check``. v1 addition (no
     # CONTRACT_VERSION bump).
     acceptance_checks: "AcceptanceCheckProvider"
+    # Decision models the edition adds to the Decision model list. ADD-only: an
+    # id colliding with a built-in model fails boot. Read by
+    # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
+    decision_models: "DecisionModelRegistry"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
@@ -718,6 +723,18 @@ PEEK_CALLERS: "dict[str, str]" = {
         "NARROW what is selectable, never route audio anywhere. It must peek: the STT "
         "half runs inside KiroCrewConfig.load(), and current_context() with nothing "
         "installed loads config, which would re-enter that load."
+    ),
+    "decision_models.py::registered": (
+        "no-context answer is 'no registered decision models', which is the "
+        "standalone answer: the built-in Decision model list. An edition:// address "
+        "then names no entry, and the gate never sends to one. That answer is used "
+        "for the list and for an entry's own address only. The rule that keeps a "
+        "hand-written address off an entry's host does not peek: "
+        "decision_models._claimed reads the entries through current_context() and "
+        "stops the address when that read fails, because 'no entries' there would "
+        "send to a host an entry claims. The peek stays for the entry's own address: "
+        "the gate asks on every decision that names one, and current_context() with "
+        "nothing installed loads config on each call on a host that is not standalone."
     ),
     "edition_locks.py::policy_permits": (
         "no-context answer is to fall through to current_context() and the full "
