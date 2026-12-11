@@ -247,6 +247,7 @@ from kiro_crew.crew_log.store_units import (  # noqa: F401
     unit_header_created_at,
     unit_header_slot,
     unit_ids,
+    unit_opened_minted,
     unit_opened_parent,
     unit_opened_previous,
     unit_opened_session_key,

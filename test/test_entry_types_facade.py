@@ -68,7 +68,7 @@ _DOCUMENTED = {
 _SCHEMA_DIGESTS: dict[str, str] = {
     "crew/dispatch": "5820b02abe6583c997f2cf40fb1465ff",
     "crew/report": "46b293a4663ad9dc56da3afe016b8844",
-    "session/opened": "f5a8c1c46170fdd92b16059a5c162dd9",
+    "session/opened": "708f4078e71453eda60a04ec05f1be3c",
     "session/class": "7524b2522063f07a57b88f8e09af6293",
     "session/closed": "784f51f52c17e90dfc2fb0ca24a14a55",
     "session/carried": "0e5c97335c12505d7a95181635222b62",

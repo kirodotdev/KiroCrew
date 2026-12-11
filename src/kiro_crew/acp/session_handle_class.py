@@ -409,6 +409,9 @@ class AcpSessionHandle:
         # that replayed turns. ``kas_record_retirement`` deletes the engine record of
         # a session that ends with it still False.
         self.holds_engine_state: bool = False
+        # The id the engine answered this handle's own ``session/new`` with; empty on a
+        # ``session/load`` handle. Read by ``kas_record_retirement.minted_session``.
+        self.minted_session_id: str = ""
         self.native_context_documents: dict[str, str] = {}
         self.native_context_documents_fit: Callable[[], bool] | None = None
         # Whether THIS session's array carries the member session-control entry.
