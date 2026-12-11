@@ -3321,6 +3321,17 @@ about the code. Each is a hermeticity gap, and each has one fix:
   spawns and waits for overrides `server_bind` to call `socketserver.TCPServer.server_bind`
   and set `server_name` from the address it already has, as the stand-in in
   `test_decisions_local_runtime_real_spawn.py` and `plumb_cpu.py` do.
+- **Whether a reset is acted on is the receiving host's call.** macOS acts on a TCP
+  reset only when it owes the sender no acknowledgement. For bytes the receiving
+  application has not read yet, it holds the acknowledgement back for about 100 ms,
+  and a reset that arrives in that time is dropped: the receiving side stays
+  connected, with no error and nothing to read, until it next sends something.
+  `test_git_going_away_while_waiting_for_credit_sends_cancel` reset its client the
+  moment it had the proxy's frames, while the uploader could still be reading the last
+  chunk, and on a macOS runner the `cancel` it waits for never came. A test that resets
+  a connection to play a peer that went away first waits on a signal that the reader
+  has read everything that peer sent (there, the uploader parked on credit): reading
+  the bytes is what sends the acknowledgement.
 - **The board scrubber asks DNS for this machine's names.** It takes them out of every
   code-channel and Conductor-thread board row. `board.model._host_names` reads them once
   per process, and its `socket.getfqdn` is a reverse DNS lookup, so unpinned, the first
