@@ -2524,6 +2524,8 @@ against sweep completeness, and are torn down at `close_all`.
   one is, and `remove_if_unclaimed` also keeps a pre-warm the hold names. A source
   that raises stops that sweep, which then expires nothing. The one installer is the dashboard's Kiro Workflows triggers
   (`kas_workflow_triggers.idle_held_sessions`, in learn-cron-dashboard.md).
+  The dashboard's idle chat sweep reads the same list and keeps those chats open
+  (`slot_retention.kas_run_held`).
   Tests: `test/test_session_idle_hold.py`. A listed key that
   no slot ever claimed, such as a cron job that runs without a tab, is reaped on
   neither axis, even after its job is deleted. The RSS recycle, when enabled, or

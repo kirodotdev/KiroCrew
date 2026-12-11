@@ -612,6 +612,12 @@ Such a chat's process does not expire on `session.timeout_secs`, and a pre-warm 
 turn has claimed is not removed by the pre-warm limit or eviction
 (`remove_if_unclaimed`) while it holds one; a run paused for any other reason, a
 finished one and one with no live process hold nothing.
+The idle chat sweep reads the same list (`slot_retention.kas_run_held`, in its
+selection and in its re-check before the close), so it never archives such a chat.
+The restart census counts each `running` run a live process here drives as one
+`workflow` holder, as it counts a running Crew engine run; a run paused on a person
+is not counted, since a restart stops no step of it and the boot pass reconnects it
+([slack-gateway.md](slack-gateway.md)).
 
 - `reattach(slot, runtime, session_id)` loads each of the chat's undriven runs on the
   chat's live process. A run KAS reconciled to paused with

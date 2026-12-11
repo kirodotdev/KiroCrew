@@ -125,6 +125,24 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
                 logger.warning("in-flight count: workflow listing failed", exc_info=True)
                 unreadable("workflows")
 
+    # A Kiro Workflows run a live Kiro Agent process of this gateway drives: the
+    # restart stops that process. As for the Crew engine, a run paused on a
+    # person is not counted.
+    from kiro_crew.kas_workflows import router as kas_router
+    from kiro_crew.kas_workflows import wire as kas_wire
+
+    router = getattr(kas_router, "_ROUTER", None)
+    if router is not None:
+        try:
+            held.extend(
+                Holder(work_holders.WORKFLOW)
+                for row in router.rows()
+                if row.get("driven") and row.get("status") == kas_wire.STATUS_RUNNING
+            )
+        except Exception:
+            logger.warning("in-flight count: Kiro Workflows run rows failed", exc_info=True)
+            unreadable("kas workflows")
+
     for session_key, task in list(self._session_tasks.items()):
         if not task.done():
             name = work_holders.session_name(session_key, slot_names)
