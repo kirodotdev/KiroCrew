@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from session_handle_helpers import bare_session_handle
 
 from kiro_crew import released_sessions, sandbox_launch_mark
 from kiro_crew.acp.runtime import AcpRuntime
@@ -102,6 +103,69 @@ class TestKas:
 
         assert _entries() == []
         assert "could not schedule the delete" in caplog.text
+
+
+class TestOwnRuntimeShutdownOnKas:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("memory_mode", ["incognito", "temporary"])
+    async def test_the_close_sends_no_delete_and_leaves_it_due_now(self, tmp_path, memory_mode):
+        """The delete outlasts the teardown timeout on a large store, so the close
+        does not wait on it; the runtime is killed and the sweep deletes it."""
+        runtime = _runtime(tmp_path, ACP_BACKEND_KAS)
+        send = AsyncMock(return_value={})
+        runtime._send_and_await = send  # type: ignore[method-assign]
+
+        async def _kill(**_kwargs) -> None:
+            runtime._dead = True
+            runtime._process = None  # type: ignore[assignment]
+
+        runtime.kill = AsyncMock(side_effect=_kill)  # type: ignore[method-assign]
+        handle = bare_session_handle(
+            _KAS_SID, runtime=runtime, memory_mode=memory_mode, keep_transcript=False
+        )
+        provider = AcpSessionProvider(handle, runtime, owns_runtime=True)
+        provider.memory_mode = memory_mode
+
+        await provider.shutdown()
+
+        runtime.kill.assert_awaited_once()
+        assert METHOD_KAS_SESSION_DELETE not in [c.args[0] for c in send.await_args_list]
+        assert [e.session_id for e in released_sessions.due()] == [_KAS_SID]
+
+    @pytest.mark.asyncio
+    async def test_an_entry_that_cannot_be_stored_sends_the_delete_before_the_kill(
+        self, tmp_path, monkeypatch
+    ):
+        """With no entry for the sweep, the delete goes on the live runtime first."""
+        runtime = _runtime(tmp_path, ACP_BACKEND_KAS)
+        order: list[str] = []
+
+        async def _send(method, *_a, **_k):
+            order.append(method)
+            return {}
+
+        async def _kill(**_kwargs) -> None:
+            order.append("kill")
+            runtime._dead = True
+            runtime._process = None  # type: ignore[assignment]
+
+        runtime._send_and_await = AsyncMock(side_effect=_send)  # type: ignore[method-assign]
+        runtime.kill = AsyncMock(side_effect=_kill)  # type: ignore[method-assign]
+
+        def _unwritable(*_a, **_k):
+            raise PermissionError("read-only data home")
+
+        monkeypatch.setattr(released_sessions, "schedule", _unwritable)
+        handle = bare_session_handle(
+            _KAS_SID, runtime=runtime, memory_mode="incognito", keep_transcript=False
+        )
+        provider = AcpSessionProvider(handle, runtime, owns_runtime=True)
+        provider.memory_mode = "incognito"
+
+        await provider.shutdown()
+
+        assert order == [METHOD_KAS_SESSION_DELETE, "kill"]
+        assert _entries() == []
 
 
 def _kas_acp_provider(tmp_path: Path, *, alive: bool) -> AcpProvider:
