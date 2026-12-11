@@ -231,6 +231,37 @@ describe('PromptInstructionsEditor', () => {
       await waitFor(() => expect(proceed).toHaveBeenCalledTimes(1))
     })
 
+    it('keeps the draft and does not finish the leave when the user cancels', async () => {
+      const { box } = renderEditor('Custom rules.')
+      fireEvent.change(box, { target: { value: 'Typed draft.' } })
+      const proceed = vi.fn()
+      act(() => {
+        leaveGuard.mock.calls.at(-1)?.[0](proceed)
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull())
+      expect(box.value).toBe('Typed draft.')
+      expect(staked()).toBe(true)
+      expect(proceed).not.toHaveBeenCalled()
+    })
+
+    it('ignores Discard while a save is in flight, so the draft being saved stays', async () => {
+      const { box, rerender } = renderEditor('Custom rules.')
+      fireEvent.change(box, { target: { value: 'Typed draft.' } })
+      const proceed = vi.fn()
+      act(() => {
+        leaveGuard.mock.calls.at(-1)?.[0](proceed)
+      })
+      const discard = await screen.findByRole('button', { name: 'Discard changes' })
+      act(() => {
+        rerender('Custom rules.', true) // a save of the draft is in flight
+      })
+      fireEvent.click(discard)
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Discard changes' })).toBeNull())
+      expect(box.value).toBe('Typed draft.')
+      expect(proceed).not.toHaveBeenCalled()
+    })
+
     it('Discard restores a saved value published while the dialog was open', async () => {
       const { box, rerender } = renderEditor('A rules.')
       fireEvent.change(box, { target: { value: 'Typed draft.' } })

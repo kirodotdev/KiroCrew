@@ -59,6 +59,10 @@ export function PromptInstructionsEditor({
   // value captured when the guard opened.
   const shownRef = useRef(shown)
   shownRef.current = shown
+  // Read when Discard is pressed, for the same reason: a save still in flight
+  // then stores the draft, so there is nothing left to discard.
+  const busyRef = useRef(busy)
+  busyRef.current = busy
   const [draft, setDraft] = useState(shown)
   const [syncedShown, setSyncedShown] = useState(shown)
   // True once the user changes the box, until a save they started succeeds. A
@@ -95,7 +99,7 @@ export function PromptInstructionsEditor({
       title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
       confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
     }).then(discard => {
-      if (!discard) return
+      if (!discard || busyRef.current) return
       setDraft(shownRef.current)
       setEdited(false)
       proceed?.()
