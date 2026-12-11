@@ -228,7 +228,7 @@ class TestHandshake:
         monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
 
     def _wire(
-        self, monkeypatch, spec, *, engine="0.66.157-node22.23.4", enabled=True, agent="aim-agent"
+        self, monkeypatch, spec, *, engine="0.66.157-node22.23.4", enabled=True, agent="my-agent"
     ):
         from kiro_crew.acp import kas_env_launch, kas_secret_storage, runtime_spawn_launch
 
@@ -247,7 +247,7 @@ class TestHandshake:
         caps = asyncio.run(runtime_spawn_launch._handshake_client_capabilities(rt))
         return rt, caps["_meta"]["kiro"]["settings"]["toolSearch"]
 
-    def _aim_spec(self, **extra):
+    def _hand_written_spec(self, **extra):
         return {
             "tools": ["read", "shell", "@srv", "@linear", "@other/pick", "@kirocrew-core"],
             "mcpServers": {"srv": {}, "linear": {"url": "https://example.invalid/mcp"}},
@@ -255,7 +255,7 @@ class TestHandshake:
         }
 
     def test_a_spec_with_no_loader_defers_on_an_engine_that_gives_one(self, monkeypatch):
-        _, wire = self._wire(monkeypatch, self._aim_spec())
+        _, wire = self._wire(monkeypatch, self._hand_written_spec())
         assert wire["enabled"] is True
         assert wire["neverDefer"] == [
             "kirocrew-core::mcp_server_wait",
@@ -268,24 +268,24 @@ class TestHandshake:
     def test_an_exclusion_that_removes_the_loader_keeps_every_tool_loaded(
         self, monkeypatch, excluded
     ):
-        _, wire = self._wire(monkeypatch, self._aim_spec(excludedTools=excluded))
+        _, wire = self._wire(monkeypatch, self._hand_written_spec(excludedTools=excluded))
         assert wire["enabled"] is False
         assert "srv::one" in wire["neverDefer"]
 
     @pytest.mark.parametrize("engine", ["", "0.66.103"])
     def test_an_unknown_or_older_engine_keeps_every_tool_loaded(self, monkeypatch, engine):
-        _, wire = self._wire(monkeypatch, self._aim_spec(), engine=engine)
+        _, wire = self._wire(monkeypatch, self._hand_written_spec(), engine=engine)
         assert wire["enabled"] is False
         assert "srv::one" in wire["neverDefer"]
 
     def test_tool_search_off_keeps_every_tool_loaded(self, monkeypatch):
-        _, wire = self._wire(monkeypatch, self._aim_spec(), enabled=False)
+        _, wire = self._wire(monkeypatch, self._hand_written_spec(), enabled=False)
         assert wire["enabled"] is False
         assert "srv::one" in wire["neverDefer"]
 
     def test_an_operator_list_keeps_every_tool_loaded(self, monkeypatch):
         monkeypatch.setenv(MANDATORY_MCPS_ENV, "")
-        _, wire = self._wire(monkeypatch, self._aim_spec())
+        _, wire = self._wire(monkeypatch, self._hand_written_spec())
         assert wire["enabled"] is False
         assert "srv::one" in wire["neverDefer"]
 
@@ -293,7 +293,7 @@ class TestHandshake:
         monkeypatch.setattr(
             kas_engine_loader, "targets_keep_engine_loader", lambda agent, spec, work_dir: False
         )
-        _, wire = self._wire(monkeypatch, self._aim_spec())
+        _, wire = self._wire(monkeypatch, self._hand_written_spec())
         assert wire["enabled"] is False
         assert "srv::one" in wire["neverDefer"]
 
@@ -303,14 +303,14 @@ class TestHandshake:
         monkeypatch.setattr(
             runtime_spawn_launch, "crew_added_servers", lambda agent, spec: ("kirocrew-core",)
         )
-        _, wire = self._wire(monkeypatch, self._aim_spec(), agent="mine")
+        _, wire = self._wire(monkeypatch, self._hand_written_spec(), agent="mine")
         assert wire["enabled"] is True
         assert "kirocrew-core::spawn_run" in wire["neverDefer"]
         assert "kirocrew-core::memory_recall" not in wire["neverDefer"]
         assert "srv::one" not in wire["neverDefer"]
 
     def test_a_capability_deny_keeps_every_tool_loaded(self, monkeypatch):
-        spec = self._aim_spec(permissions=[{"capability": "mcp", "effect": "deny"}])
+        spec = self._hand_written_spec(permissions=[{"capability": "mcp", "effect": "deny"}])
         _, wire = self._wire(monkeypatch, spec)
         assert wire["enabled"] is False
         assert "srv::one" in wire["neverDefer"]
@@ -318,10 +318,10 @@ class TestHandshake:
     def test_the_founder_s_own_session_is_not_refused(self, monkeypatch):
         """The founder's own session, projected: its loader survives on this engine and
         its pick is on the list the handshake sent."""
-        rt, wire = self._wire(monkeypatch, self._aim_spec())
-        entry = {"id": "aim-agent", "tools": ["read", "@srv", "@other/pick"]}
+        rt, wire = self._wire(monkeypatch, self._hand_written_spec())
+        entry = {"id": "my-agent", "tools": ["read", "@srv", "@other/pick"]}
         assert "other::pick" in wire["neverDefer"]
-        assert rt._refuse_if_loader_unreachable("aim-agent", [entry]) is None
+        assert rt._refuse_if_loader_unreachable("my-agent", [entry]) is None
 
 
 class TestSessionRefusal:
@@ -333,7 +333,7 @@ class TestSessionRefusal:
 
     def _rt(self, engine, never_defer=None):
         rt = object.__new__(AcpRuntime)
-        rt._agent = "aim"
+        rt._agent = "my-agent"
         wire = {"toolSearch": dict(self.ON["toolSearch"])}
         if never_defer is not None:
             wire["toolSearch"]["neverDefer"] = never_defer
