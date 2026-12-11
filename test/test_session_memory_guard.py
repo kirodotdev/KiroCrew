@@ -21,7 +21,12 @@ from typing import Any
 import pytest
 import spawn_test_helpers
 
-from kiro_crew import _process_group_supervisor, platform_compat, session_memory_guard
+from kiro_crew import (
+    _process_group_supervisor,
+    platform_compat,
+    session_memory_guard,
+    session_memory_guard_hold,
+)
 from kiro_crew.resource_status import (
     POSTURE_AMPLE,
     POSTURE_CRITICAL,
@@ -451,7 +456,8 @@ def two_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeManager, list[Can
 
     monkeypatch.setattr(session_memory_guard, "host_view", view_off_the_loop)
     # The pass protects its own process: give it the stand-in pid, not the worker's.
-    monkeypatch.setattr(session_memory_guard, "os", SimpleNamespace(getpid=lambda: GATEWAY))
+    # The one builder of the pass's inputs reads the pid there.
+    monkeypatch.setattr(session_memory_guard_hold, "os", SimpleNamespace(getpid=lambda: GATEWAY))
     stops: list[Candidate] = []
 
     def fake_stop(candidate: Candidate, protected: frozenset[int]) -> tuple[int, str]:

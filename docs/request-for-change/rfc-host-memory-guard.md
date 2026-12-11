@@ -542,6 +542,87 @@ daemon thread makes the budget's exit itself, net of the time it could not run
   liveness probe ends a silent gateway about a minute in regardless, so a later
   alarm there only loses the stack dump.
 
+The stall reading is PSI `full avg10` at or over 10, or free memory under the
+notifier's tight line (the guard's posture, tight or critical), so a host that
+runs short without a PSI reading holds too. Free memory is the notifier's own
+cgroup-clamped reading (`resource_status._read_posture_available_gb`), so a
+container short of its limit on an ample host counts, and an unreadable cgroup
+reads as unknown, not low. A stop is recorded even when the loop beats while
+the step runs, and an exit record is written only once the exit commits.
+
+**The watchdog steps in only once the guard has nothing left to stop.** On
+2026-12-10 a gateway exited on its own watchdog while tool processes were still
+filling the host. The guard runs on the event loop, so it cannot act while the
+loop is the thing that is silent. So when a silence that read a stall reaches
+its budget (net of pauses), the daemon thread asks the guard's off-loop step
+(`TreeHold.step`, `session_memory_guard_hold.py`) before it exits:
+
+| What the step finds | What the watchdog does |
+|---|---|
+| The guard's trigger holds (free under critical, or under tight with PSI >= 10) and a tree it would pick is left | Stops that one tree (the guard's `scan_host`, `pick`, pinned `stop`), writes a `hold` record, holds |
+| A stop just happened, or a tree would not end | Holds for `HOST_STALL_SETTLE_SECS` (10 s): freed memory must page the loop back in, and `avg10` takes about 10 s to fall |
+| Nothing left to stop (or the guard is off, not wired, or cannot stop trees here) and the settle is over | Exits with the stack dump and an `exit` record |
+| The loop beats | No exit; the records are told now |
+| Silence reaches the outer bound | Exits whatever is left |
+
+- The step reads only what the loop published (`publish`): every guard pass,
+  and every notifier sample (the lines always; the runtimes, spawn identities,
+  protected pids, sharers and binding reader while memory is tight or
+  critical). Both are built by one function, `session_memory_guard_hold.inputs_of`
+  (the pass reads it under the session manager's lock, `guard_inputs`), so the
+  step honours the same protected pids as the pass. Its trigger uses the
+  notifier's own `GUARD_PSI_FULL_AVG10`. With nothing published it stops nothing.
+- One tree per poll (5 s, plus up to the guard's 5 s TERM-to-KILL grace). A
+  tree tried once in a silence is not tried again and does not count as left,
+  so a tree that refuses to die cannot hold the gateway.
+- The outer bound is the budget plus `HOST_STALL_GRACE_MAX_SECS` (300 s) less
+  three polls (one of them for a step's own scan and stop), so the daemon thread writes its record and stack before the
+  kernel alarm, held at budget plus 300 s, can fire. 300 s keeps the value
+  #50219 chose for the alarm: at one stop per 5 to 10 s it lets the guard stop
+  30 or more trees, and on this host the kernel OOM killer had cleared each
+  stall within about five minutes (2026-12-10, 07:16 to 07:21). The bound
+  follows the alarm actually armed: while a paging deferral has moved that alarm
+  later (up to the budget plus `PAGING_GRACE_MAX_SECS`), the bound moves with it,
+  so the hold never ends a paging gateway sooner than main's deferral would.
+- A wedge that read no stall exits on its budget as before; the step is never
+  asked. A silence that read a stall only from tight free memory, where no step
+  found the guard's own trigger held and nothing was stopped (including a stall
+  reading that ended before any step ran), is recorded as a `wedge` too, so no
+  chat is told memory caused it.
+- The step records how old the loop's published inputs were
+  (`inputs_age_secs`), since it acts on the last snapshot taken before the loop
+  went silent; `left` lists every tier the guard picks from, including
+  `engine-child`.
+
+**Every hold and every exit leaves a reason** (`dashboard/watchdog_reasons.py`).
+Before each, the daemon thread appends one JSON line to
+`<data home>/diag/watchdog-reasons.jsonl` (in `diag/`, which every sandbox mode masks, written through `atomic_write.append_line` with `O_NOFOLLOW`, every byte or none, a torn tail started on a fresh line; owner-only, 16 KB per line, a longer record split into parts that lose no tree, 1 MB per
+file): time, event (`hold` or `exit`), why (`wedge`,
+`memory_stall_stopping`, `memory_stall_nothing_left`,
+`memory_stall_outer_bound`), budget, silence, seconds paused, PSI and free
+memory, why the guard did not act, the trees stopped, refused and left, the five
+heaviest at exit, their chats and items, and the live thread count. The loop
+thread's stack stays in the crash dump, where the exit writes it first
+(`_write_loop_stack`), since faulthandler lists only the newest 100 threads. Exits the kernel alarm makes (a
+desktop budget, or a daemon thread that could not run) write no record.
+
+The next boot (once the dashboard has restored its chats), and the first beat
+after a held silence, claim the file whole by one rename (serialized with every append, so no write lands in a claimed file), so each line is told
+once. Each record is logged. One silence's records are merged, and each chat
+that owned a named tree is told once per silence through the guard's own seam
+(`on_memory_guard_stop`): one notice in the chat, and for a bound worker's own
+tree one `question` report on the item it was bound to then (§4.4), which wakes
+its conductor. A wedge record is logged only.
+
+A paging deferral (the loop thread still faulting pages in) moves the exit past
+the budget, but not the guard's turn: a stalled silence past its own budget
+still steps, and the outer bound still holds.
+
+The hold stops only guard trees (§4.2). The 2026-12-10 memory was in `rg`
+processes that agent engines started under a probe script; a tree that holds an
+agent harness is never a guard tree, so for such a run the step finds nothing
+left and the watchdog exits on its budget as before, now with a reason record.
+
 ### 4.8 How the layers work together
 
 ```mermaid
@@ -564,8 +645,15 @@ flowchart TD
     L -- matches a member a pass saw --> N[Log line, notice in the chat, question report on its item]
     N --> O[Conductor wakes and serializes or shrinks work]
     K -. host stalls while it reclaims .-> P{Loop watchdog: loop silent}
-    P -- memory PSI full avg10 >= 10 --> Q[Kernel alarm held 300 s past budget; exit on budget the watchdog could see]
-    P -- no host stall --> R[Real wedge: exit on budget with a stack dump]
+    P -- PSI full avg10 >= 10 or memory tight --> Q[Kernel alarm held 300 s past budget]
+    Q --> S{At budget: guard tree left?}
+    S -- yes --> T[Watchdog thread stops one tree off the loop, writes a hold record]
+    T --> S
+    S -- no, settle over --> U[Exit with stack dump and exit record]
+    Q -- outer bound --> U
+    T -- loop beats --> V[No exit; records told now]
+    U --> W[Next boot: notice in each owning chat, question report on its item]
+    P -- no host stall --> R[Real wedge: exit on budget with a stack dump and a wedge record]
 ```
 
 | Layer | Trigger | Action | If it is missing |
@@ -792,6 +880,16 @@ The fall watch, kernel kills and the watchdog hold (§2.3):
     desktop-hosted gateway holds nothing; a real watchdog on a 3 s budget
     survives a 6 s `SIGSTOP` with the hold and dies on resume without it
     (`test_loop_stall_host_memory_hold.py`).
+20. Through a stall the watchdog holds while the guard step stops trees, and a
+    loop that recovers never exits; with nothing left it exits after the settle
+    with an `exit` record; with no tree at all it exits on the budget; a wedge
+    with no stall exits on the budget and asks the step nothing; the outer
+    bound exits whatever is left; a tree that refuses to die is tried once; a
+    desktop-hosted gateway holds nothing; the step acts only where the guard
+    would (guard off, PSI missing or low on a tight host, no inputs, a host that
+    cannot stop trees); delivery tells each owning chat once, reports only a
+    sole owner's item, and tells nothing on a second boot
+    (`test_loop_stall_guard_hold.py`).
 
 ## 9. Out of scope
 

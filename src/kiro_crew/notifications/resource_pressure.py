@@ -474,6 +474,9 @@ class ResourcePressureNotifier:
         # every sample, so idle pre-warmed sessions shrink with the posture between
         # chat signals. None until the gateway wires it.
         self.prewarm_pressure: Callable[[ResourceStatus], object] | None = None
+        # Publishes the guard's inputs for the loop watchdog's off-loop step, on the
+        # loop, every sample (``session_memory_guard_hold.publish``). None until wired.
+        self.guard_inputs: Callable[[ResourceStatus], None] | None = None
         # Free memory (GB) and worst disk free space (%) the next step is measured
         # from: the reading at the last posture wake, never raised by a recovery.
         self._worsen_ref: tuple[float, float | None] = (0.0, None)
@@ -593,6 +596,11 @@ class ResourcePressureNotifier:
                     self.prewarm_pressure(status)
                 except Exception:
                     logger.debug("pre-warm pressure hook failed", exc_info=True)
+            if self.guard_inputs is not None:
+                try:
+                    self.guard_inputs(status)
+                except Exception:
+                    logger.debug("memory guard inputs not published", exc_info=True)
             # While the memory cgroup is out of view the free figure does not show the
             # limit, so the stall is sampled at the heartbeat's cadence too: at 30 s a
             # stall can reach livelock between two samples.
