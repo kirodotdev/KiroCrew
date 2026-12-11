@@ -35,6 +35,8 @@ export interface ExploratoryTip {
   body: string
   /** What the dashboard must have for the tip to be usable here. */
   requires: string[]
+  /** The shortcut action whose live chord is shown after the body. */
+  shortcut?: string
 }
 
 /** True when every requirement is in `env`. An unknown key is never in `env`,

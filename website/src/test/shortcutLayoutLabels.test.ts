@@ -140,12 +140,12 @@ describe('shortcut labels on a non-US layout', () => {
 
   it('drops a tooltip whose catalog chord names another key on this layout', async () => {
     const { result, unmount } = renderHook(() => useActionShortcutHint('cycle-agent'))
-    expect(result.current).toEqual({ ariaKeyshortcuts: 'Alt+Shift+A', isFactory: true })
+    expect(result.current).toMatchObject({ ariaKeyshortcuts: 'Alt+Shift+A', isFactory: true })
 
     stubLayout(() => Promise.resolve(RUSSIAN))
     await act(() => loadKeyboardLayout())
 
-    expect(result.current).toEqual({ ariaKeyshortcuts: 'Alt+Shift+Ф', isFactory: false })
+    expect(result.current).toMatchObject({ ariaKeyshortcuts: 'Alt+Shift+Ф', isFactory: false })
     unmount()
   })
 

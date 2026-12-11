@@ -1,16 +1,18 @@
 {
-  "_comment": "Exploratory tips: one line each, shown beside the Thinking... row while a turn runs, never in the tip card above the composer. Copy follows the 'Proposed one-line tip' column of the exploratory bank in the Contextual learning in Kiro Crew plan (E01-E05, E07-E09, E12-E14), except E03 and E13, reworded to start from what is on screen; the words are otherwise the plan's. e15-stash-draft, for the prompt stash, is not from the plan. The markup follows the design: **bold** for the lead phrase and UI names, `code` for keys and commands. 'requires' names what the dashboard must have for the tip to be usable where it appears; the dashboard shows a tip only when it can confirm every key, and an unknown key hides the tip. Ids are distinct from tips_curated.json ids because dismissals share one store. Loaded by kiro_crew.tips_exploratory.load_exploratory_tips.",
+  "_comment": "Exploratory tips: one line each, shown beside the Thinking... row while a turn runs, never in the tip card above the composer. Copy follows the 'Proposed one-line tip' column of the exploratory bank in the Contextual learning in Kiro Crew plan (E01-E05, E07-E09, E12-E14), except E03 and E13, reworded to start from what is on screen; the words are otherwise the plan's. e15-stash-draft, for the prompt stash, is not from the plan. The markup follows the design: **bold** for the lead phrase and UI names, `code` for keys and commands. 'shortcut', when present, names the shortcut action whose live chord the dashboard shows as a keycap after the body (none when shortcuts are off or the action is unbound), so a body never spells a chord. 'requires' names what the dashboard must have for the tip to be usable where it appears; the dashboard shows a tip only when it can confirm every key, and an unknown key hides the tip. Ids are distinct from tips_curated.json ids because dismissals share one store. Loaded by kiro_crew.tips_exploratory.load_exploratory_tips.",
   "tips": [
     {
       "id": "e01-split-view",
-      "body": "**Two chats side by side?** Turn on **Split View**, then press `⌘D` or `Ctrl+D`.",
+      "body": "**Two chats side by side?** Turn on **Split View**.",
       "requires": ["desktop"],
+      "shortcut": "split-view",
       "source": "https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/data/tips_curated.json"
     },
     {
       "id": "e02-command-bar",
-      "body": "Press `⌘K` or `Ctrl+K` to open the **Command Bar**.",
+      "body": "Open the **Command Bar** to jump anywhere.",
       "requires": ["keyboard", "command_bar"],
+      "shortcut": "open-command-bar",
       "source": "https://kiro.dev/docs/crew/chat/"
     },
     {
@@ -23,12 +25,14 @@
       "id": "e04-terminal",
       "body": "**Need a shell?** Open **Terminal** in the navigation rail.",
       "requires": ["desktop", "terminal"],
+      "shortcut": "toggle-terminal",
       "source": "https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/data/tips_curated.json"
     },
     {
       "id": "e05-keyboard-shortcuts",
-      "body": "Press `⌥K` or `Alt+K` for **Keyboard Shortcuts**.",
+      "body": "Open **Keyboard Shortcuts** to see every key.",
       "requires": ["keyboard"],
+      "shortcut": "shortcuts-modal",
       "source": "https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/data/tips_curated.json"
     },
     {
@@ -63,14 +67,16 @@
     },
     {
       "id": "e14-focus-mode",
-      "body": "Hide distractions with **Focus mode** or `⌥⇧M` (`Alt+Shift+M`).",
+      "body": "Hide distractions with **Focus mode**.",
       "requires": ["focus_mode"],
+      "shortcut": "toggle-focus-mode",
       "source": "https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/data/tips_curated.json"
     },
     {
       "id": "e15-stash-draft",
-      "body": "**Halfway through a message?** Press `⌘S` or `Ctrl+S` to stash it, and again in an empty message input to bring it back.",
+      "body": "**Halfway through a message?** Stash it, and stash again in an empty message input to bring it back.",
       "requires": ["keyboard"],
+      "shortcut": "stash-prompt",
       "source": "https://github.com/kirodotdev/KiroCrew/blob/main/docs/feature-map/README.md"
     }
   ]

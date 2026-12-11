@@ -228,3 +228,16 @@ async def test_a_read_waits_for_a_dismissal_save_to_finish(tmp_path: Path) -> No
         cache.state.dismissed.remove(tip_id)
     body = await read
     assert tip_id in [t["id"] for t in body["tips"]]
+
+
+def test_shortcut_is_optional_and_must_be_an_action_id() -> None:
+    base = {
+        "id": "e99-x",
+        "body": "Open **X**.",
+        "requires": [],
+        "source": "https://example.com/x",
+    }
+    assert "shortcut" not in (_clean(base) or {"shortcut": 1})
+    assert (_clean({**base, "shortcut": "toggle-terminal"}) or {}).get("shortcut") == "toggle-terminal"
+    for bad in ("", "Ctrl+K", 5, ["a"], "x" * 65):
+        assert _clean({**base, "shortcut": bad}) is None

@@ -194,7 +194,7 @@ export function createFeatureDiscoveryEndpoints({ get, post, j, jfetch: fetch, j
     tipsAll: () => get('/api/tips/all').then(j) as Promise<{ tips: { id: string; title: string; body: string; action?: { kind: 'route'; label: string; route: string } | null }[] }>,
     /** The exploratory tips the thinking row may show: the shipped bank minus
      *  dismissed tips; empty when tips are off or opted out. Read-only. */
-    tipsExploratory: () => get('/api/tips/exploratory').then(j) as Promise<{ tips: { id: string; body: string; requires: string[] }[] }>,
+    tipsExploratory: () => get('/api/tips/exploratory').then(j) as Promise<{ tips: { id: string; body: string; requires: string[]; shortcut?: string }[] }>,
   }
 
   return { suggestions, featureVideos, tips, milestones }
