@@ -200,6 +200,60 @@ def test_each_command_decision_is_audited_by_the_hook_never_by_its_command(monke
         assert "s3cr3t" not in repr(row) and "0th3r" not in repr(row), row
 
 
+@pytest.mark.asyncio
+async def test_a_skills_only_hook_is_not_judged_by_the_commands_list(monkeypatch, tmp_path) -> None:
+    from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT, ScriptHookStore
+
+    store = ScriptHookStore(tmp_path)
+    store.create(
+        {
+            "name": "loader",
+            "event": HOOK_EVENT_USER_PROMPT_SUBMIT,
+            "command": "",
+            "skills": ["plain"],
+        }
+    )
+    _install(monkeypatch, _profile([LISTED]))
+    results = await store.fire(HOOK_EVENT_USER_PROMPT_SUBMIT, "hi", session_key="cron:job")
+    assert [r.stdout for r in results] == ["Load skills: $plain"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"command": None},
+        {"command": ""},
+        {"command": "   "},
+        {"command": "\t\n"},
+    ],
+    ids=["no-command-key", "command-null", "command-empty", "command-spaces", "command-blank"],
+)
+def test_a_hook_that_runs_no_command_asks_nothing_of_the_commands_list(
+    monkeypatch, fields: dict
+) -> None:
+    from kiro_crew.hook_event_governance import hook_refusal, hook_refusal_without_audit
+    from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT, ScriptHook
+
+    _install(monkeypatch, _profile([LISTED]))
+    hook = ScriptHook(
+        id="loader1", name="loader", event=HOOK_EVENT_USER_PROMPT_SUBMIT, skills=["plain"], **fields
+    )
+    assert hook_refusal("cron:job", hook) is None
+    assert hook_refusal_without_audit("cron:job", hook) is None
+
+
+def test_a_hook_with_a_command_and_skills_still_goes_through_the_list(monkeypatch) -> None:
+    from kiro_crew.hook_event_governance import hook_refusal
+    from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT, ScriptHook
+
+    _install(monkeypatch, _profile([LISTED]))
+    base = {"name": "loader", "event": HOOK_EVENT_USER_PROMPT_SUBMIT, "skills": ["plain"]}
+    assert hook_refusal("cron:job", ScriptHook(id="a", command=LISTED, **base)) is None
+    refused = hook_refusal("cron:job", ScriptHook(id="b", command="true", **base))
+    assert refused and f"{SCOPE}.scopes.commands" in refused
+
+
 def test_the_check_judges_the_command_the_caller_runs(monkeypatch) -> None:
     from kiro_crew.hook_event_governance import hook_refusal
 

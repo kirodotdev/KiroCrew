@@ -2818,7 +2818,9 @@ read-your-writes should add it deliberately, with its own tests.
   the command. Each command decision writes one audit row
   (`_audit_command_decision`): `commands:<hook name>`, the hook's event, the
   outcome and the rule and layer that decided, never the command, which can
-  carry a secret. An unnamed list permits every command. In
+  carry a secret. An unnamed list permits every command, and a hook with no
+  command (a skills-only hook, or a blank command) is not asked, as it runs
+  nothing; a hook with a command is asked whatever else it carries. In
   `deny` mode the list refuses only the exact strings it names, so it is an
   allow list in practice; it names a command from any hook source on any event,
   so an `events` list beside it keeps it to the events meant. Stated limits: the list

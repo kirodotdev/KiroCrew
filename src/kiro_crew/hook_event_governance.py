@@ -238,6 +238,10 @@ def _name_refusal(
         )
     if command is None:
         command = str(getattr(hook, "command", "") or "")
+    if not command.strip():
+        # A hook with no command (a skills-only hook, or one whose command is
+        # blank) runs nothing, so the commands list has nothing to judge.
+        return None
     return _command_refusal(command, name, ask)
 
 
