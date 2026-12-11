@@ -37,6 +37,11 @@ invented route registered as `/api/widgets/{name:.+}` is keyed as
 Registering a GET route registers a HEAD route beside it. That HEAD route takes the
 GET route's entry and needs none of its own.
 
+A built-in app labels the in-gateway routes it registers in its own
+`gateway_routes.ROUTE_ACCESS`, a dict shaped like `ROUTES`, so the core table names no
+app. `route_access.builtin_labels()` reads every built-in's table, and the label test
+checks the registered routes against both.
+
 The table sits apart from route registration for two reasons. One handler can serve
 two routes, so a label on the handler could not tell them apart. And registration runs
 on the gateway boot path, where a label must add no work.

@@ -447,6 +447,12 @@ def _checked_secrets_flag(value: bool) -> bool:
     return value
 
 
+def _checked_keep_flag(value: bool) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"keep_session_services must be a bool, not {type(value).__name__}")
+    return value
+
+
 def _caller_hidden(hidden: tuple[str, ...], data_home_secrets: bool) -> tuple[str, ...]:
     """*hidden*, plus the data home's secrets when asked, or a ``ValueError``.
 
@@ -690,6 +696,7 @@ def sandboxed_argv(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    keep_session_services: bool = False,
 ) -> SpawnPlan:
     """``(wrapped argv, scrubbed environment, cleanup path)`` for running *argv*.
 
@@ -738,12 +745,29 @@ def sandboxed_argv(
     directory, so here nothing else is open. Pass ``True`` or the app's context
     (``ctx``); see :mod:`~kiro_crew.apps.backend_sdk.data_home_mask` for the rules and
     refusals.
+
+    ``keep_session_services=True`` (seam level 93) is for a call that starts, stops or
+    reads pods as user units (``kirocrew pod up|down|restart|status|ls``): the child's
+    plan leaves the user service manager and the session buses reachable, which every
+    other sandboxed child loses. It adds no reach to a caller already inside a sandbox
+    (a spawned backend, an MCP server), whose child passes through the sandbox it is
+    in. Pass a bool.
     """
     checked = _checked_mode(mode)
+    _checked_keep_flag(keep_session_services)
     _platform.ensure_context()
     tier = _resolved_mode(checked)
     masks = _masks_for(extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home)
     with _prepare_refusals(masks):
+        if keep_session_services:
+            return sandbox.sandboxed_spawn_argv(
+                argv,
+                tier,
+                env=env,
+                strip_python_env=strip_python_env,
+                keep_session_services=True,
+                **masks.options(),
+            )
         return sandbox.sandboxed_spawn_argv(
             argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
         )
@@ -758,6 +782,7 @@ async def sandboxed_argv_async(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
+    keep_session_services: bool = False,
 ) -> SandboxedPlan:
     """:func:`sandboxed_argv` prepared off the event loop.
 
@@ -765,20 +790,32 @@ async def sandboxed_argv_async(
     filesystem work, so it runs on a worker thread and is shielded from
     cancellation, which would otherwise leave its cleanup path behind.
     *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* are checked and
-    resolved as :func:`sandboxed_argv` does it, off the loop.
+    resolved as :func:`sandboxed_argv` does it, off the loop, and so is
+    *keep_session_services*.
 
     The ``(argv, env, cleanup)`` tuple comes back as a ``SandboxedPlan`` (seam level 75),
     the one value :func:`~kiro_crew.apps.backend_sdk.limited_spawn.spawn_limited`
     starts, once and unchanged, under a resource-limit profile.
     """
     checked = _checked_mode(mode)
+    _checked_keep_flag(keep_session_services)
     await _platform.ensure_context_off_loop()
     tier = await _resolved_mode_off_loop(checked)
     masks = await _masks_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home)
     with _prepare_refusals(masks):
-        wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
-            argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
-        )
+        if keep_session_services:
+            wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
+                argv,
+                tier,
+                env=env,
+                strip_python_env=strip_python_env,
+                keep_session_services=True,
+                **masks.options(),
+            )
+        else:
+            wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
+                argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
+            )
     return limited_spawn.issue_sandboxed_plan(wrapped, scrubbed, cleanup)
 
 

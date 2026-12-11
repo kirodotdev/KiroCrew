@@ -1,11 +1,12 @@
 """Dev Fleet's wheel copy declares the host paths its page and its backend call.
 
-The page POSTs two routes the gateway serves under the app's namespace (Open with a
-pod token, Create a release worktree), Make live and Restart on the gateway's own
+The page POSTs routes the gateway serves under the app's namespace (Open with a pod
+token, Create a release worktree, the pod Up / Restart / Down buttons), Make live and Restart on the gateway's own
 routes (``POST /api/gateway/live-target/cutover``, ``POST /api/restart``), and reads
 the app list (``GET /api/apps``) for its backend-down banner. Its backend reads the
 pointer state and takes removal leases on core's live-target routes with its app
-token. The compiled built-in page called them as dashboard code; an adopted bundle
+token, and relays its service-manager reads through the app's ``pod-relay`` route,
+declared by its exact entry. The compiled built-in page called them as dashboard code; an adopted bundle
 calls through the scoped client, which refuses an undeclared path. So the wheel copy
 declares the two app routes as bare entries (neither has a child) and every host
 route by its exact entry: a bare ``/api/apps`` would also cover install, uninstall,
@@ -49,7 +50,12 @@ RETIRED_ROUTES = [
 GATEWAY_ROUTES = [
     "/api/apps/dev-fleet/pod-token",
     "/api/apps/dev-fleet/create-release-worktree",
+    "/api/apps/dev-fleet/pod-up",
+    "/api/apps/dev-fleet/pod-restart",
+    "/api/apps/dev-fleet/pod-down",
 ]
+#: The app's own in-gateway route its backend calls, by its exact entry.
+RELAY_ROUTE = "/api/apps/dev-fleet/pod-relay"
 #: The gateway's own routes, each by its exact entry.
 CORE_ROUTES = [
     "=/api/gateway/live-target/cutover",
@@ -66,11 +72,21 @@ POD_HOST_SIGN_IN_ROUTES = {
     ("POST", "/api/pods/host-sign-in/token"),
     ("POST", "/api/pods/host-sign-in/refused"),
 }
-HOST = GATEWAY_ROUTES + CORE_ROUTES + POD_HOST_SIGN_IN + ["=/api/apps"]
+HOST = (
+    GATEWAY_ROUTES
+    + [scope.EXACT_API_ENTRY_MARK + RELAY_ROUTE]
+    + CORE_ROUTES
+    + POD_HOST_SIGN_IN
+    + ["=/api/apps"]
+)
 #: Every host path the page calls (``website/src/apps/dev-fleet``).
 PAGE_CALLS = GATEWAY_ROUTES + ["/api/gateway/live-target/cutover", "/api/restart", "/api/apps"]
 #: Every host path the backend calls with its app token (``pointer_broker.py``).
-BACKEND_CALLS = ["/api/gateway/live-target", "/api/gateway/live-target/removal-lease"]
+BACKEND_CALLS = [
+    "/api/gateway/live-target",
+    "/api/gateway/live-target/removal-lease",
+    RELAY_ROUTE,
+]
 #: Neighbours of those paths no declaration names.
 UNDECLARED = [
     "/api/apps/install",
@@ -128,7 +144,7 @@ def _registered_paths() -> set[str]:
 
 def test_every_gateway_route_the_page_posts_is_a_registered_route():
     """Each declared route is one the gateway registers, so none names a typo."""
-    assert set(GATEWAY_ROUTES) <= _registered_paths()
+    assert set(GATEWAY_ROUTES) | {RELAY_ROUTE} <= _registered_paths()
 
 
 def test_the_retired_entries_are_served_by_no_route():

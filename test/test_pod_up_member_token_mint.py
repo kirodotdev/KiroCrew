@@ -307,18 +307,17 @@ def in_backend(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pod_up_in_the_backend_boots_no_token_and_skips_the_mint(
+async def test_pod_up_in_the_backend_is_refused_without_a_spawn_or_a_mint(
     monkeypatch, pod_up_stubs, in_backend
 ):
-    """The Up button's path: the pod boots, and no refused mint turns it into a failure.
+    """The sandboxed backend neither boots a pod nor mints for one.
 
-    Before the fix the backend minted after boot, the pod answered 403
-    member_owner_token_refused, and the button reported a pod that was actually up
-    as failed. The token now comes from the gateway's owner-only pod-token route.
+    It cannot reach the user service manager a pod runs under, so the Up button calls
+    the gateway's owner-only ``pod-up`` route, and the token comes from its
+    ``pod-token`` route. A stale caller of the backend's own route gets a named refusal.
     """
     run_cmd = AsyncMock(return_value=(0, '{"port": 7100, "token": ""}', ""))
     monkeypatch.setattr(worktree_ops.runtime, "_run_cmd", run_cmd)
-    monkeypatch.setattr(worktree_ops.runtime.rt, "active_names", lambda cfg: {"kc-wt-x"})
 
     def _no_backend_mint(*args):
         pytest.fail("the sandboxed backend must never mint a pod token")
@@ -327,8 +326,8 @@ async def test_pod_up_in_the_backend_boots_no_token_and_skips_the_mint(
 
     result = await worktree_ops._pod_up("kc-wt-x")
 
-    assert result == {"ok": True, "port": 7100, "token": ""}
-    assert "--no-token" in run_cmd.await_args.args[0]
+    assert result["ok"] is False and result["code"] == "wrong_process"
+    run_cmd.assert_not_awaited()
     pod_up_stubs.audit.log_api_access.assert_not_called()
 
 

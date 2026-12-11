@@ -125,7 +125,16 @@ def spawns(monkeypatch):
     """Count every command dev_fleet spawns; run it for real, unsandboxed."""
     calls: list[list[str]] = []
 
-    async def run_cmd(cmd, *, cwd=None, env=None, timeout=30, mode="standard", pre_spawn=None):
+    async def run_cmd(
+        cmd,
+        *,
+        cwd=None,
+        env=None,
+        timeout=30,
+        mode="standard",
+        pre_spawn=None,
+        keep_session_services=False,
+    ):
         calls.append(list(cmd))
         p = subprocess.run(
             cmd, cwd=cwd, env=_env(), capture_output=True, text=True, encoding="utf-8"

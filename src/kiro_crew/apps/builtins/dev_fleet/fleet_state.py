@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.apps.builtins.dev_fleet import git_facts, live, repository, runtime
+from kiro_crew.apps.builtins.dev_fleet import git_facts, live, repository, runtime, service_manager
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import is_link_or_junction
@@ -993,14 +993,12 @@ def _pod_resources_sync(cfg: Any, running_names: list[str]) -> dict[str, dict]:
         _POD_HOME_SIZE_CACHE.clear()
         return {}
     units = [runtime.rt.pod_unit(cfg, n) for n in running_names]
-    prop_args: list[str] = []
-    for prop in _POD_RES_PROPS:
-        prop_args.extend(["-p", prop])
     try:
-        cp = runtime.rt.systemctl("show", *units, *prop_args, timeout=10)
+        # Through the gateway in the sandboxed backend (``service_manager``).
+        shown = service_manager.show_units(cfg, running_names, _POD_RES_PROPS)
     except Exception:  # noqa: BLE001 — off-Linux (require_systemd) or probe error
         return {}
-    records = _parse_systemctl_records(cp.stdout or "")
+    records = _parse_systemctl_records(shown)
     now = time.monotonic()
     out: dict[str, dict] = {}
     # Match each record to its unit by the Id systemd echoes back, NOT by
@@ -1256,7 +1254,7 @@ def _orphan_count_sync(cfg: Any) -> int | None:
     clean" agrees with what a prune would actually reclaim.
     """
     try:
-        return len(runtime.rt.orphan_homes(cfg))
+        return len(service_manager.orphan_homes(cfg))
     except Exception:  # noqa: BLE001
         return None
 
@@ -1343,7 +1341,7 @@ async def _build_fleet() -> dict:
             # One point-in-time service-manager snapshot keeps every row
             # consistent and avoids repeating the same subprocess per worktree.
             active_pod_names = await loop.run_in_executor(
-                subprocess_executor(), runtime.rt.active_names, cfg
+                subprocess_executor(), service_manager.active_names, cfg
             )
         except Exception:  # noqa: BLE001
             pass
@@ -1408,7 +1406,7 @@ async def _build_fleet() -> dict:
                     # port. A foreign responder comes back as
                     # ``rt.HEALTH_FOREIGN`` and renders as unhealthy.
                     health = await loop.run_in_executor(
-                        subprocess_executor(), runtime.rt.health, cfg, name, port, 2
+                        subprocess_executor(), service_manager.health, cfg, name, port, 2
                     )
                 except Exception:  # noqa: BLE001
                     pass
@@ -1588,7 +1586,7 @@ async def _build_fleet() -> dict:
         "main_repo_inferred": repository.MAIN_REPO_INFERRED,
         "base_branch": repository.BASE_BRANCH,
         "build_pending": _build_pending(),
-        "gateway_service_active": await live._gateway_service_active(),
+        "gateway_service_active": await service_manager.gateway_service_active(),
         # Non-null while a cutover is staged but not yet running: the UI renders a
         # persistent pending-restart state from this, so the instruction outlives
         # the toast that announced it.
@@ -1614,7 +1612,7 @@ async def _build_fleet() -> dict:
         # behaviour was to hide Restart and Make live with no explanation, so a
         # macOS user saw a Pull+Build succeed with no way to apply it and
         # nothing on screen saying why. ``None`` when the service is drivable.
-        "gateway_service_reason": await live._gateway_service_reason(),
+        "gateway_service_reason": await service_manager.gateway_service_reason(),
         # Non-null when the backend answering this request is NOT the checkout
         # below. Reported for the same reason as gateway_service_reason: the
         # controls stay clickable and keep succeeding, so nothing else on screen
@@ -1690,7 +1688,9 @@ async def _worktree_detail(name: str) -> dict:
     if runtime._POD_AVAILABLE and cfg and not is_main:
         try:
             loop = asyncio.get_running_loop()
-            active = await loop.run_in_executor(subprocess_executor(), runtime.rt.active_names, cfg)
+            active = await loop.run_in_executor(
+                subprocess_executor(), service_manager.active_names, cfg
+            )
             pod_running = name in active
             if pod_running:
                 pod_port = await loop.run_in_executor(

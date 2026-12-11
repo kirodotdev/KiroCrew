@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from kiro_crew import github_runner, platform_compat
+from kiro_crew import gh_keyring_handoff, github_runner, platform_compat
 from kiro_crew.dashboard.source_providers import LOGGER_NAME, hosts, sanitize
 from kiro_crew.dashboard.source_providers.contract import SourceProviderError
 
@@ -794,6 +794,12 @@ async def _run_provider(
         # unless the ref is on a listed Enterprise host) instead of honoring a
         # configured default in gh's own config.
         base_env["GH_HOST"] = github_host
+        # The sandboxed child cannot reach the session bus, so a token gh keeps in
+        # the keyring for this host is read here and passed to it, the one secret
+        # the child could read through the bus before. Off the loop: a bus round trip.
+        base_env.update(
+            await asyncio.to_thread(gh_keyring_handoff.gh_keyring_token_env, github_host, base_env)
+        )
     else:
         # Pin the CLI to the host parse_source_url authorized for this URL, so a
         # self-managed default in glab config can't redirect the bare API paths

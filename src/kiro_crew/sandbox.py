@@ -287,6 +287,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         masked_credential_leaf_aliases,
     )
     from kiro_crew.sandbox_argv import (  # noqa: F401
+        _BUS_ADDRESS_ENV_KEYS,
         _DSH_GATE_ARTIFACT_PREFIX,
         _DSH_GATE_ARTIFACT_SUFFIXES,
         _DSH_PATCH_ARTIFACT_PREFIX,
@@ -301,6 +302,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _RUN_DIR_ARTIFACTS,
         _SANDBOX_ARTIFACT_PREFIX,
         _SEATBELT_PROFILE_SUFFIX,
+        _SESSION_SERVICE_DIR_LEAVES,
+        _SESSION_SERVICES_KEPT,
         _WINDOWS_MASK_PLAN_SUFFIX,
         _build_launcher_script,
         _build_seatbelt_profile,
@@ -312,10 +315,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _operator_layer_probes,
         _pinned_env_bin,
         _plan_cwd,
+        _precreate_service_dir,
         _resolve_agent_executable,
         _runtime_dir_is_durable,
         _sandbox_env_scrub_keys,
         _sandbox_env_unset_args,
+        _session_service_endpoints,
         _spawn_plan,
         _ssh_supports_accept_new,
         _unset_env_argv,
@@ -323,6 +328,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         namespace_argv,
         namespace_launcher_script_dir,
         sandbox_exec_argv,
+        session_services_kept,
     )
     from kiro_crew.sandbox_cgroup import (  # noqa: F401
         _CGROUP_DEFAULT_CPU_WEIGHT,

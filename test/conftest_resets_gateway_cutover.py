@@ -53,6 +53,12 @@ def _fresh_dev_fleet_service_reads(_floor_monkeypatch):
     pod_trust = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.pod_trust")
     if pod_trust is not None:
         _floor_monkeypatch.setattr(pod_trust, "_BASELINE_PENDING", False)
+    # A service-manager relay one test installed would send the next test's pod reads
+    # to a closed stub, as a left pointer provider would.
+    service_manager = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.service_manager")
+    if service_manager is not None:
+        _floor_monkeypatch.setattr(service_manager, "_relay", None)
+        _floor_monkeypatch.setattr(service_manager, "_gateway_facts", None)
 
 
 @per_test_guard
@@ -72,9 +78,10 @@ def _cutover_spawns_through_dev_fleet_seam(_floor_monkeypatch):
     if host_tools is None or runtime is None:
         return
 
-    async def _through_dev_fleet(cmd, *, timeout=30, env=None):
+    async def _through_dev_fleet(cmd, *, timeout=30, env=None, keep_session_services=False):
+        keep = {"keep_session_services": True} if keep_session_services else {}
         return await runtime._run_cmd(
-            list(cmd), timeout=timeout, env=None if env is None else dict(env)
+            list(cmd), timeout=timeout, env=None if env is None else dict(env), **keep
         )
 
     _floor_monkeypatch.setattr(host_tools, "run_tool", _through_dev_fleet)

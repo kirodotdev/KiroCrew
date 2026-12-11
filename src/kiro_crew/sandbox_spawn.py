@@ -29,6 +29,7 @@ from kiro_crew.sandbox_argv import (
     _LAUNCHER_INTERPRETER_FLAGS,
     _SANDBOX_ARTIFACT_PREFIX,
     _unset_env_argv,
+    session_services_kept,
 )
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
@@ -715,6 +716,7 @@ def sandboxed_spawn_argv(
     extra_writable_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
     is_kiro_cli: bool | None = None,
+    keep_session_services: bool = False,
 ) -> tuple[list[str], dict[str, str], str | None]:
     """Single chokepoint for agent-influenced subprocess spawns.
 
@@ -763,6 +765,13 @@ def sandboxed_spawn_argv(
             decision, asking for a tier the child cannot honour) and its own
             hand-rolled wrap+scrub+scope (and drift from the contract every other
             spawn gets). ``None`` keeps ``wrap_argv``'s own classification.
+        keep_session_services: True ONLY for a spawn that starts, stops or reads
+            pods as user units (Dev Fleet's ``kirocrew pod up|down|restart|status|ls``)
+            or the gateway's own unit (``gateway_cutover.host_tools.run_tool``'s
+            ``systemctl --user`` / ``systemd-run --user`` calls): its plan leaves the user service manager and the session buses reachable
+            and keeps the bus address it was handed (``sandbox_argv.session_services_kept``).
+            A call site names it; nothing about the argv grants it. Inside a sandbox the
+            spawn passes through the enclosing one, so it reaches nothing more there.
         first_party_fixed_argv: Threaded to :func:`wrap_argv`. True ONLY for
             spawns whose full argv is derived inside this package with zero
             agent/repo/user-config influence, or that run the ACP kiro-cli
@@ -775,36 +784,40 @@ def sandboxed_spawn_argv(
         pass *scrubbed_env* as the subprocess ``env=`` and unlink *cleanup_path*
         (a temp launcher/profile) after the child exits.
     """
-    if (
-        extra_hidden_dirs
-        or extra_visible_dirs
-        or extra_private_dirs
-        or extra_readonly_windows
-        or extra_expose_files
-        or extra_writable_dirs
-    ):
-        wrapped, cleanup = wrap_argv(
-            argv,
-            mode=mode,
-            strip_python_env=strip_python_env,
-            extra_hidden_dirs=extra_hidden_dirs,
-            extra_visible_dirs=extra_visible_dirs,
-            extra_private_dirs=extra_private_dirs,
-            extra_private_dir_ids=extra_private_dir_ids,
-            extra_readonly_windows=extra_readonly_windows,
-            extra_expose_files=extra_expose_files,
-            extra_writable_dirs=extra_writable_dirs,
-            first_party_fixed_argv=first_party_fixed_argv,
-            is_kiro_cli=is_kiro_cli,
-        )
-    else:
-        wrapped, cleanup = wrap_argv(
-            argv,
-            mode=mode,
-            strip_python_env=strip_python_env,
-            first_party_fixed_argv=first_party_fixed_argv,
-            is_kiro_cli=is_kiro_cli,
-        )
+    if not isinstance(keep_session_services, bool):
+        raise TypeError("keep_session_services must be a bool")
+    # Only a caller that starts or stops pods as user units asks for this, by name.
+    with session_services_kept(keep_session_services):
+        if (
+            extra_hidden_dirs
+            or extra_visible_dirs
+            or extra_private_dirs
+            or extra_readonly_windows
+            or extra_expose_files
+            or extra_writable_dirs
+        ):
+            wrapped, cleanup = wrap_argv(
+                argv,
+                mode=mode,
+                strip_python_env=strip_python_env,
+                extra_hidden_dirs=extra_hidden_dirs,
+                extra_visible_dirs=extra_visible_dirs,
+                extra_private_dirs=extra_private_dirs,
+                extra_private_dir_ids=extra_private_dir_ids,
+                extra_readonly_windows=extra_readonly_windows,
+                extra_expose_files=extra_expose_files,
+                extra_writable_dirs=extra_writable_dirs,
+                first_party_fixed_argv=first_party_fixed_argv,
+                is_kiro_cli=is_kiro_cli,
+            )
+        else:
+            wrapped, cleanup = wrap_argv(
+                argv,
+                mode=mode,
+                strip_python_env=strip_python_env,
+                first_party_fixed_argv=first_party_fixed_argv,
+                is_kiro_cli=is_kiro_cli,
+            )
     # ``wrap_argv`` only strips PYTHONPATH/PYTHONHOME inside the launcher script,
     # so on the fail-open path (no sandbox backend, opted-in unsandboxed exec) it
     # returns argv unmodified and the strip never happens. Apply the same strip
@@ -964,6 +977,7 @@ async def sandboxed_spawn_argv_async(
     extra_expose_files: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
+    keep_session_services: bool = False,
     executor: ThreadPoolExecutor | None = None,
     _prepare: Callable[..., tuple[list[str], dict[str, str], str | None]] | None = None,
 ) -> tuple[list[str], dict[str, str], str | None]:
@@ -996,6 +1010,8 @@ async def sandboxed_spawn_argv_async(
         options["extra_writable_dirs"] = extra_writable_dirs
     if first_party_fixed_argv:
         options["first_party_fixed_argv"] = True
+    if keep_session_services:
+        options["keep_session_services"] = True
     return await shielded_prepare_off_loop(
         functools.partial(
             sandboxed_spawn_argv if _prepare is None else _prepare,

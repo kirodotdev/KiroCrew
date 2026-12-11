@@ -50,7 +50,7 @@ class TestRegistration:
         expected = {(r.method, r.resource.canonical) for r in direct.router.routes()}
         assert expected <= mounted, sorted(expected - mounted)
 
-    def test_register_routes_mounts_exactly_the_two(self) -> None:
+    def test_register_routes_mounts_exactly_its_own(self) -> None:
         """No cutover, restart, pointer read or lease of its own: those are core's."""
         app = web.Application()
         gateway_routes.register_routes(app)
@@ -59,7 +59,11 @@ class TestRegistration:
         )
         assert mounted == [
             ("POST", "/api/apps/dev-fleet/create-release-worktree"),
+            ("POST", "/api/apps/dev-fleet/pod-down"),
+            ("POST", "/api/apps/dev-fleet/pod-relay"),
+            ("POST", "/api/apps/dev-fleet/pod-restart"),
             ("POST", "/api/apps/dev-fleet/pod-token"),
+            ("POST", "/api/apps/dev-fleet/pod-up"),
         ]
 
     def test_the_backend_no_longer_serves_the_pointer_routes(self) -> None:

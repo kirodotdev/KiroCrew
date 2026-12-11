@@ -45,6 +45,7 @@ from kiro_crew.apps.builtins.dev_fleet import (
     pointer_broker,
     repository,
     runtime,
+    service_manager,
     worktree_ops,
 )
 from kiro_crew.config.loader import KiroCrewConfig
@@ -290,6 +291,27 @@ def main() -> int:
         live.install_removal_lease_client(pointer_broker.unconfigured_lease_client(reason))
     app = create_app()
     if broker is not None:
+        # The service-manager reads and pinned teardowns go to the gateway too
+        # (``service_manager``). Installed on the server's own loop, where the
+        # broker's HTTP session lives; executor threads hand each call to it. Until
+        # then a call is refused, never run in this sandbox.
+        service_manager.install_relay(
+            service_manager.unconfigured_relay("the Dev Fleet backend is still starting")
+        )
+
+        # The gateway's own service state (Restart, Make live, the restart handshake)
+        # comes from its pointer read too, for the same reason.
+        service_manager.install_gateway_facts(broker.service_facts)
+
+        async def _install_relay(_app: web.Application) -> None:
+            assert broker is not None
+            service_manager.install_relay(
+                service_manager.thread_relay(broker.pod_relay, asyncio.get_running_loop())
+            )
+
+        # First, so the fleet refresher the startup hook launches already reads through it.
+        app.on_startup.insert(0, _install_relay)
+
         # Closed inside the server's own loop at shutdown (the session was created
         # there), so no unclosed-session warning and no second event loop.
         async def _close_broker(_app: web.Application) -> None:
@@ -306,6 +328,8 @@ def main() -> int:
         # and must not outlive the server it was installed for.
         live.install_pointer_provider(None)
         live.install_removal_lease_client(None)
+        service_manager.install_relay(None)
+        service_manager.install_gateway_facts(None)
     return 0
 
 
