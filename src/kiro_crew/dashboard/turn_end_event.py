@@ -101,22 +101,25 @@ def note_turn_closed(turn: _ChatTurn) -> None:
     turn.turn_exit.ended = ran_result(reason, terminal=terminal is not None)
 
 
-def announce_turn_end(state: DashboardState, slot: _ChatSlot, turn_exit: _TurnExit) -> None:
-    """Send the turn's ``chat.turn.completed`` frame, once, if it started."""
+def announce_turn_end(state: DashboardState, slot: _ChatSlot, turn_exit: _TurnExit) -> str | None:
+    """Send the turn's ``chat.turn.completed`` frame, once, if it started; the result
+    word it sent, else ``None``. The Crew API's event follows exactly these frames
+    (``crew_api_chat_turn_events``)."""
     result = turn_exit.ended
     if result == _ANNOUNCED:
-        return
+        return None
     turn_exit.ended = _ANNOUNCED
     if process_shutdown_requested(state.sessions) and not turn_exit.landed:
         # The shutdown ended it and skips its transcript save, so a read on the
         # frame could miss the reply; the restart reads it as interrupted.
-        return
+        return None
     if result is None and turn_exit.reached_provider:
         # It started (``_turn_dispatch_gates`` set this as it opened the crew-log
         # turn), but ``_run_chat``'s finally was cut short before the closer ran,
         # by CancelledError (cancelled) or another exception (failed).
         result = RESULT_FAILED if turn_exit.failed else RESULT_CANCELLED
     if result is None:
-        return
+        return None
     payload: dict[str, Any] = {"slot": slot.key, "turn": slot._turn_generation, "result": result}
     state.broadcast_ws(CHAT_TURN_COMPLETED, payload)
+    return result
