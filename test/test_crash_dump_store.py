@@ -1232,13 +1232,103 @@ def test_rotate_never_victimizes_foreign_domain_dumps(dumps_dir: Path) -> None:
     real = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20260710T000000Z{DUMP_SUFFIX}")
     os.utime(real, (1000, 1000))  # oldest — kept anyway: stacked evidence
 
-    removed = rotate_dumps(max_dumps=2, dumps_dir=dumps_dir, is_pid_alive=_live_pid)
-    # 3 files, cap 2 => excess computed as 2, but the foreign dump is excluded
-    # from the victim list: only the legacy header-only file is sacrificed.
+    removed = rotate_dumps(
+        max_dumps=2, dumps_dir=dumps_dir, is_pid_alive=_live_pid, now=lambda: 1001.0 + 60
+    )
+    # The foreign dump was written a minute ago, so it is neither counted nor a
+    # victim: 2 counted files, cap 2 => one goes, the legacy header-only file.
     assert removed == 1
     assert foreign.exists()
     assert not legacy.exists()
     assert real.exists()
+
+
+_OLD_HOST_DOMAIN = "old-host-name/pid:[4026531836]"
+_DAY = 24 * 3600.0
+
+
+def _create_foreign_stacked_dump(dumps_dir: Path, name: str, pid_domain: str) -> Path:
+    p = _create_stacked_dump(dumps_dir, name)
+    p.write_text(p.read_text().replace(f"@ {crash_dump_store._pid_domain()}", f"@ {pid_domain}"))
+    return p
+
+
+def test_rotate_ages_out_dumps_of_an_old_host_name_before_new_ones(dumps_dir: Path) -> None:
+    # After a host rename this machine's own old dumps name a domain that never
+    # runs again. Unchanged for over FOREIGN_DUMP_KEEP_SECS, they have no live
+    # owner and rotate like any other dead dump; the new host's newest
+    # evidence stays.
+    now = 100 * _DAY
+    old = []
+    for i in range(9):
+        p = _create_header_only_dump(
+            dumps_dir,
+            f"{DUMP_PREFIX}202611{i + 10:02d}T000000Z{DUMP_SUFFIX}",
+            pid_domain=_OLD_HOST_DOMAIN,
+        )
+        os.utime(p, (now - 30 * _DAY + i, now - 30 * _DAY + i))
+        old.append(p)
+    old_stacked = _create_foreign_stacked_dump(
+        dumps_dir, f"{DUMP_PREFIX}20261101T000000Z{DUMP_SUFFIX}", _OLD_HOST_DOMAIN
+    )
+    os.utime(old_stacked, (now - 40 * _DAY, now - 40 * _DAY))
+    new_stacked = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20261210T000000Z{DUMP_SUFFIX}")
+    os.utime(new_stacked, (now - 60, now - 60))
+
+    removed = rotate_dumps(
+        max_dumps=4, dumps_dir=dumps_dir, is_pid_alive=_dead_pid, now=lambda: now
+    )
+
+    # 11 dumps, cap 4 => 8 go: the 8 oldest old-name header-only dumps.
+    assert removed == 8
+    assert [p.exists() for p in old] == [False] * 8 + [True]
+    assert old_stacked.exists()  # stacked evidence goes only after header-only files
+    assert new_stacked.exists()
+
+
+def test_rotate_does_not_count_recent_foreign_dumps_against_this_host(dumps_dir: Path) -> None:
+    # A host renamed yesterday: its old-name dumps are still protected (an
+    # owner on another host sharing the data home would look the same), but
+    # they must not make this host's own fresh dumps the ones removed.
+    now = 100 * _DAY
+    for i in range(10):
+        p = _create_header_only_dump(
+            dumps_dir,
+            f"{DUMP_PREFIX}202612{i + 1:02d}T000000Z{DUMP_SUFFIX}",
+            pid_domain=_OLD_HOST_DOMAIN,
+        )
+        os.utime(p, (now - _DAY + i, now - _DAY + i))
+    mine = _create_stacked_dump(dumps_dir, f"{DUMP_PREFIX}20261211T000000Z{DUMP_SUFFIX}")
+    os.utime(mine, (now - 60, now - 60))
+
+    removed = rotate_dumps(dumps_dir=dumps_dir, is_pid_alive=_dead_pid, now=lambda: now)
+
+    assert removed == 0
+    assert mine.exists()
+    assert len(list(dumps_dir.glob(f"{DUMP_PREFIX}*{DUMP_SUFFIX}"))) == 11
+
+
+def test_rotate_keeps_foreign_dump_dated_ahead_of_this_clock(dumps_dir: Path) -> None:
+    # Guards _recent's future-mtime branch: a clock moved back makes another
+    # host's fresh dump look written in the future. A negative age is recent,
+    # so the dump stays protected.
+    now = 100 * _DAY
+    ahead = _create_header_only_dump(
+        dumps_dir, f"{DUMP_PREFIX}20261211T000000Z{DUMP_SUFFIX}", pid_domain=_OLD_HOST_DOMAIN
+    )
+    os.utime(ahead, (now + 30 * _DAY, now + 30 * _DAY))
+    legacy = _create_header_only_dump(
+        dumps_dir, f"{DUMP_PREFIX}20261210T000000Z{DUMP_SUFFIX}", pid_domain=""
+    )
+    os.utime(legacy, (now - 60, now - 60))
+
+    removed = rotate_dumps(
+        max_dumps=1, dumps_dir=dumps_dir, is_pid_alive=_dead_pid, now=lambda: now
+    )
+
+    assert removed == 1
+    assert ahead.exists()
+    assert not legacy.exists()
 
 
 def test_owner_alive_detects_pid_reuse_via_start_id(dumps_dir: Path) -> None:
