@@ -461,6 +461,10 @@ class DashboardState:
         # the caller never restarts or releases, and the release it started.
         self._restart_commit_hold: Any = None
         self._restart_commit_release_task: Any = None
+        # Set by POST /api/shutdown with ``{"restart": true}`` (the desktop app's
+        # relaunch): the graceful stop then records the chats it cuts as a planned
+        # restart, which the next start resumes on any build.
+        self._shutdown_is_restart = False
         # Read by POST /api/restart/when-idle and the restart confirm: the shared quiescence
         # census, ``(*, quiet_window_secs) -> Quiescence``. None until wired.
         self._quiescence_probe: Any = None

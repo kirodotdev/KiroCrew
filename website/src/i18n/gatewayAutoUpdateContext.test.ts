@@ -39,11 +39,11 @@ describe('gateway auto-update desktop context note', () => {
   })
 
   it('keeps the three facts the note gives', () => {
-    // Separate from the app, updates the gateway rather than the app, and the
-    // gateway never restarts by itself.
+    // Separate from the app, updates the gateway rather than the app, and when
+    // the switch is on the gateway restarts overnight (decision 2026-12-08).
     expect(english).toMatch(/installed separately from \{\{productName\}\}/)
     expect(english).toMatch(/not this app/)
-    expect(english).toMatch(/never restarts by itself/)
+    expect(english).toMatch(/restarts onto a ready update shortly after midnight/)
   })
 
   it('is present, with the product placeholder, in every catalog that carries it', () => {

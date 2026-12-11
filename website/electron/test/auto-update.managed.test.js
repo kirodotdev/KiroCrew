@@ -1290,9 +1290,8 @@ test("updatePrompts absent: no managed-lane push and no getInfo carries the key"
 
 
 // ---------------------------------------------------------------------------
-// Windows session-end notice. Windows shutdown, restart and sign-out emit
-// session-end on the window and never before-quit, so a found update gets a
-// notice there instead of an apply.
+// Windows session-end. Windows shutdown, restart and sign-out emit session-end
+// on the window and never before-quit; updates are silent, so nothing listens.
 // ---------------------------------------------------------------------------
 
 const { EventEmitter: SessionEndEmitter } = require("node:events");
@@ -1321,67 +1320,22 @@ function sessionEndRig({ osPlatform = "win32", pref = () => true, checkCode = 0 
   return { ...made, win, notices, result, ...spawned };
 }
 
-test("managed session-end on win32 shows one pending-update notice and runs no updateCommand", async (t) => {
-  const { deps, win, notices, commands, restore, appOnce } = sessionEndRig();
-  t.after(restore);
-  const u = initAutoUpdate(deps);
-  await u.check();
-  assert.strictEqual(win.listenerCount("session-end"), 1, "a found update must arm a session-end listener on the main window");
-  assert.ok(appOnce.some((r) => r.ev === "before-quit"), "before-quit stays armed beside it");
-  win.emit("session-end");
-  assert.deepStrictEqual(notices, [{
-    title: "Kiro Crew update ready",
-    body: "An update (version 9.9.9) was found but not installed, because Windows was closing. Quit Kiro Crew from the tray to install it.",
-  }]);
-  assert.deepStrictEqual(commands, ["pkgtool check kirocrew"], "session-end must never run the updateCommand");
-  assert.strictEqual(win.listenerCount("session-end"), 0, "the listener fires once");
-});
-
-for (const autoDownload of [true, false]) {
-  test(`managed session-end with an armed update names the next start (auto-download ${autoDownload ? "on" : "off"})`, async (t) => {
-    const { deps, win, notices, commands, restore } = sessionEndRig({ pref: () => autoDownload });
+// Updates are silent: a found or armed update arms no session-end notice, and
+// session end never runs the updateCommand.
+for (const armed of [false, true]) {
+  test(`managed session-end on win32 is silent and runs no updateCommand (${armed ? "armed" : "found"})`, async (t) => {
+    const { deps, win, notices, commands, restore, appOnce } = sessionEndRig();
     t.after(restore);
     const u = initAutoUpdate(deps);
     await u.check();
-    await u.install();
-    assert.strictEqual(win.listenerCount("session-end"), 1, "the arm keeps one session-end listener");
+    if (armed) await u.install();
+    assert.ok(appOnce.some((r) => r.ev === "before-quit"), "before-quit is armed: the next quit applies it");
+    assert.strictEqual(win.listenerCount("session-end"), 0, "no session-end notice is armed");
     win.emit("session-end");
-    assert.deepStrictEqual(notices, [{
-      title: "Kiro Crew update ready",
-      body: "An update (version 9.9.9) was not installed, because Windows was closing. Kiro Crew tries to install it when it next starts, or quit Kiro Crew from the tray to install it now.",
-    }]);
+    assert.deepStrictEqual(notices, [], "updates are silent: no OS notification");
     assert.deepStrictEqual(commands, ["pkgtool check kirocrew"], "session-end must never run the updateCommand");
-    assert.strictEqual(win.listenerCount("session-end"), 0, "the listener fires once");
   });
 }
-
-test("managed session-end: an armed update on a policy-governed install shows no notice", async (t) => {
-  const { deps, win, notices, commands, restore } = sessionEndRig();
-  t.after(restore);
-  let policyGoverned = false;
-  deps.isPolicyGoverned = () => policyGoverned;
-  const u = initAutoUpdate(deps);
-  await u.check();
-  await u.install();
-  assert.strictEqual(win.listenerCount("session-end"), 1, "precondition: armed while ungoverned");
-  policyGoverned = true;
-  win.emit("session-end");
-  assert.deepStrictEqual(notices, [], "a governed install must show no session-end notice");
-  assert.deepStrictEqual(commands, ["pkgtool check kirocrew"], "session-end must never run the updateCommand");
-});
-
-test("managed session-end: a later check that finds nothing removes the window listener", async (t) => {
-  const { deps, win, notices, result, restore } = sessionEndRig();
-  t.after(restore);
-  const u = initAutoUpdate(deps);
-  await u.check();
-  assert.strictEqual(win.listenerCount("session-end"), 1, "precondition: armed after a found update");
-  result.code = 1;
-  await u.check();
-  assert.strictEqual(win.listenerCount("session-end"), 0, "an up-to-date check must remove the listener");
-  win.emit("session-end");
-  assert.strictEqual(notices.length, 0);
-});
 
 for (const osPlatform of ["darwin", "linux"]) {
   test(`managed session-end: no listener is armed on ${osPlatform}`, async (t) => {
@@ -1400,17 +1354,5 @@ test("managed session-end: auto-download off at check time arms nothing", async 
   const u = initAutoUpdate(deps);
   await u.check();
   assert.strictEqual(win.listenerCount("session-end"), 0);
-});
-
-test("managed session-end: auto-download turned off before session end shows no notice", async (t) => {
-  let pref = true;
-  const { deps, win, notices, restore } = sessionEndRig({ pref: () => pref });
-  t.after(restore);
-  const u = initAutoUpdate(deps);
-  await u.check();
-  assert.strictEqual(win.listenerCount("session-end"), 1, "precondition: armed while auto-download was on");
-  pref = false;
-  win.emit("session-end");
-  assert.strictEqual(notices.length, 0, "a quit would not apply it, so the notice must not say it will");
 });
 

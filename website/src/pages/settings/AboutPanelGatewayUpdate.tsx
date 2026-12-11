@@ -21,6 +21,7 @@ import { i18nT } from '../../i18n/t'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useAppSelector, useAppStore } from '../../store'
 import { selectUpdateInstalling } from '../../components/UpdatePill'
+import { containerImageUpdateDue } from '../../utils/releaseVersion'
 import { InAppUpdateFlow, RestartGatewayButton, copyCommand, useInstalledAndWaiting } from './AboutPanelUpdateFlow'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import { useDialogFocusTrap } from '../../hooks/useDialogFocusTrap'
@@ -420,6 +421,9 @@ export function AboutPanelGatewayUpdates({
     : (gwStatusLatestDisplay || gwStatusLatest) !== runningVersion ? (gwStatusLatestDisplay || gwStatusLatest) : ''
   // The update a person armed (applies at the next start) and the error the last
   // boot-time apply left, from the status frame.
+  const imageVersion = useAppSelector(s => containerImageUpdateDue(s.dashboard.status) ? s.dashboard.status?.update_image_version || '' : '')
+  const imageCommand = useAppSelector(s => s.dashboard.status?.update_image_command) || ''
+  const imageUpdate = imageVersion ? { version: imageVersion, command: imageCommand } : null
   const armedVersion = useAppSelector(s => s.dashboard.status?.update_armed_version) || ''
   const pendingApplyError = useAppSelector(s => s.dashboard.status?.pending_apply_error) || ''
   // A restart brings in a new build: one is staged, or the served bundle is gone.
@@ -662,7 +666,7 @@ export function AboutPanelGatewayUpdates({
               <span className="text-ok text-[13px] flex items-center gap-1.5" data-testid="up-to-date"><CheckCircle2 size={13} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.you_re_on_the_latest_version')}</span>
             )
           )}
-          {gwCheck.isSuccess && newestIsLocal && !!gwUnavailableReason && gwImageVersion && (
+          {!imageUpdate && gwCheck.isSuccess && newestIsLocal && !!gwUnavailableReason && gwImageVersion && (
             <span className="text-sm text-muted flex items-center gap-1.5 flex-wrap" data-testid="container-image-available">
               <ArrowUp size={13} className="lucide-inline text-accent" aria-hidden />
               {i18nT('pages.settings.aboutPanel.update_check_image_available', { version: gwImageVersion })}
@@ -672,6 +676,17 @@ export function AboutPanelGatewayUpdates({
                 </a>
               )}
             </span>
+          )}
+          {/* A container below its minimum version, with an image that can be
+              pulled: the only place its pull command shows, since nothing pops up. */}
+          {imageUpdate && (
+            <div className="flex flex-col gap-1.5" data-testid="container-image-required">
+              <span className="text-sm text-muted flex items-center gap-1.5 flex-wrap">
+                <ArrowUp size={13} className="lucide-inline text-accent" aria-hidden />
+                {i18nT('pages.settings.aboutPanel.update_check_image_available', { version: imageUpdate.version })}
+              </span>
+              <CopyCommand><code>{imageUpdate.command}</code></CopyCommand>
+            </div>
           )}
           {gwCheck.isSuccess && newestIsLocal && !!gwUnavailableReason && (
             <span className="text-muted text-[13px] flex items-center gap-1.5" data-testid="check-not-applicable"><Package size={13} className="lucide-inline" /> {gwCheckErrorText(gwUnavailableReason)}</span>
