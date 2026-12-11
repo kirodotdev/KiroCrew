@@ -220,6 +220,26 @@ reads, when the provider's model string shows the session moved
 lands writes nothing. `test/test_model_fallback_swap_cancel.py` cancels at each await
 of the swap.
 
+A cancel ends the walk's cycle with no card and no requeue, so none of the exits that
+reset the cycle's state runs: the walk's position (`_fallback_candidate_idx`,
+`_fallback_walked`), the same-model budget the swap rewound (`_transient_5xx_retries`),
+the turn's re-send count (`_turn_retries`) and the L1 count the health panel shows
+(`_infra_retries`, which every no-requeue exit resets with the budget; the L1 ladder
+keeps its own attempts). Every top-level turn resets them as it
+hands back its slot (`turn_entry._turn_release_handles`), unless one of two things
+holds. A retry is still queued: an entry `_queue_recovery` queued with a kind (its meta
+carries `recoveryTurnId`), on the queue or among the reports a Stop holds, which the
+drain sends once the slot can run. That is the turn's own retry, or the walk's replay
+that a steer or a sub-agent completion runs ahead of and that is cut short; a retry
+another cycle queued keeps the state too. A kindless entry is a person's message put
+back and continues nothing. Or the turn did not land and queued nothing (a tool call
+written as text, a promise-only notice): the landed reset keeps those counters too. A
+turn that lands resets them whatever waits on the queue. So after a cancelled walk with
+nothing queued, the next turn gets the whole same-model ladder, its walk starts at the
+chain's first candidate, its card names only the candidates it tried, and the restore
+probe's index condition holds. `test/test_fallback_walk_after_cancel.py`
+cancels inside the swap, in the backoff after it and in the same-model backoff.
+
 `TestRunChatModelFallback` in `test/test_dashboard_chat.py` and
 `TestSlotProbeWrapsSharedRestoreBody` in `test/test_dashboard_chat_model_pick.py`,
 together with the restore tests in

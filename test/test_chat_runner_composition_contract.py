@@ -1378,11 +1378,13 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     r"slot\._infra_retries = 0": (
         "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/stop_recovery.py",
+        "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
     ),
     r"slot\._transient_5xx_retries = 0": (
         "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/stop_recovery.py",
+        "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
     ),
     r"\bmemory_store=": (
