@@ -841,9 +841,10 @@ class TestRestartEndpoint:
         release = threading.Event()
 
         def _blocks(value: object) -> object:
-            # Released once the handler answers. The bound only lets a tree without
-            # the deadline fail on the 200 it then answers instead of hanging.
-            release.wait(30)
+            # Released once the handler answers. A tree without the deadline never
+            # answers first, so the bound expires and the stuck check fails loudly.
+            if not release.wait(30):
+                raise AssertionError("the restart waited on its target check with no deadline")
             return value
 
         def _launcher() -> None:
