@@ -2992,26 +2992,26 @@ hints a desktop launch needs:
   begin with.
 - **Desktop hints copied on top**, each only when the gateway or its desktop
   session has it:
-  `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`,
+  `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
   `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`. When the gateway names no display
   and the desktop session above answered, each display, X cookie or desktop
   name that session names replaces the gateway's own, each value checked
   first; the session never supplies a bus address.
 
-The two user-bus locators, `XDG_RUNTIME_DIR` (from the allowlist) and
-`DBUS_SESSION_BUS_ADDRESS` (from the desktop hints), **reach the child** on this
-path. The sandbox's restore-then-drop of those two variables applies to spawns
-that go through `sandbox.sandboxed_spawn_argv`; `openCommand` does not. Keeping
-them is the stated policy: the standard tier
-does not keep an app's children off the user session bus. The launcher reaches
-it, and so do the app's backend and its lifecycle and install commands, which is
-the same documented residual the agent's own shell has (see
-[security.md § Sandbox Modes](../system-specs/modules/security.md#sandbox-modes)).
-Withholding the two variables would not change what the child can reach, since
-the bus socket itself stays visible to it. `XDG_RUNTIME_DIR` stays in any case:
-it is where the Wayland socket lives. `DBUS_SESSION_BUS_ADDRESS` is copied only
-when the gateway's own environment has one, so do not build a launcher that
-assumes it is set.
+The two user-bus locators do **not** reach the command on Linux. The spawn
+environment carries `XDG_RUNTIME_DIR` (from the allowlist) because
+`systemd-run`, which applies the cgroup ceiling, reads it before the sandbox
+starts, and it carries no `DBUS_SESSION_BUS_ADDRESS`. The namespace sandbox then
+drops every `DBUS_*` variable, `XDG_RUNTIME_DIR` and any variable whose value
+points into the user runtime directory, sets `DBUS_SESSION_BUS_ADDRESS` to the
+inert `disabled:`, and covers `/run/user/<uid>` (and `$XDG_RUNTIME_DIR`) with an
+empty directory before your command runs. Every sandboxed child gets the same,
+including the app's backend and its lifecycle and install commands
+([security.md § Sandbox Modes](../system-specs/modules/security.md#sandbox-modes)).
+So a launcher that needs the session bus, or a Wayland display (its socket lives
+in the runtime directory), fails on Linux. An X11 display (`DISPLAY`) still
+works unless its `XAUTHORITY` cookie file is in the runtime directory, as GDM
+puts it.
 
 Anything not listed above — the gateway's own model credentials, API keys you
 exported in the gateway's shell, `EDITOR`, `BROWSER`, custom `MYAPP_*`

@@ -319,6 +319,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _spawn_plan,
         _ssh_supports_accept_new,
         _unset_env_argv,
+        _user_runtime_roots,
         cleanup_stale_sandbox_profiles,
         namespace_argv,
         namespace_launcher_script_dir,
@@ -687,6 +688,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.sandbox_spawn import (  # noqa: F401
         _AWS_KEY_ENV_NAMES,
         _CGROUP_SCOPE_BUS_ENV_KEYS,
+        _INERT_BUS_ADDRESS,
         _NAMESPACE_LAUNCHERS,
         _NAMESPACE_LAUNCHERS_LOCK,
         _SPAWN_SCRUB_ENV_PREFIXES,

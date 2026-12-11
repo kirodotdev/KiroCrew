@@ -74,43 +74,24 @@ logger = logging.getLogger("kiro_crew.apps.routes")
 #: Variables an ``openCommand`` launcher needs in order to reach the running
 #: desktop session, copied through on top of the :func:`minimal_env` allowlist
 #: (which has none of them). Every name here is a LOCATION HINT -- a display
-#: number, an X authority file path, a bus address, a session flavour -- so
-#: copying them widens what the child can FIND, never what it can
-#: authenticate as. Enumerated rather than pattern-matched: a prefix rule over
-#: the parent environment is how a credential reaches an app-authored shell by
-#: accident. ``XDG_RUNTIME_DIR`` is absent because the allowlist already
-#: carries it.
+#: number, an X authority file path, a session flavour -- so copying them
+#: widens what the child can FIND, never what it can authenticate as.
+#: Enumerated rather than pattern-matched: a prefix rule over the parent
+#: environment is how a credential reaches an app-authored shell by accident.
 #:
-#: ``DBUS_SESSION_BUS_ADDRESS`` belongs here, and the child KEEPS it. Two
-#: things to know about that.
-#:
-#: This list decides it, not the sandbox. :func:`handle_open_app` wraps with
-#: ``wrap_argv`` + ``cgroup_scope_argv`` and spawns with an explicit ``env``
-#: built from ``scrub_env(minimal_env())`` plus these keys. The standard-mode
-#: credential scrub names neither locator, and ``cgroup_scope_argv`` only
-#: prepends the ``systemd-run`` wrapper. The restore-then-drop that
-#: ``sandbox._CGROUP_SCOPE_BUS_ENV_KEYS`` describes -- both locators put back
-#: after the scrub for ``systemd-run``'s own use, then removed again INSIDE
-#: the scope with an ``env -u`` shim -- happens only in
-#: ``sandbox.sandboxed_spawn_argv``, and this path does not call it. So the
-#: ``openCommand`` child holds ``XDG_RUNTIME_DIR`` (from the allowlist) and
-#: ``DBUS_SESSION_BUS_ADDRESS`` (from here) in every sandbox mode. The
-#: positive control in ``test/test_s29_spawn_env_regression.py`` pins the env
-#: and ``test/test_open_command_bus_locators.py`` pins the argv chain; change
-#: this comment and those tests together.
-#:
-#: Dropping the address alone would close no door. libdbus falls back to
-#: ``$XDG_RUNTIME_DIR/bus``, and ``XDG_RUNTIME_DIR`` is in ``minimal_env``'s
-#: allowlist because it is also where the Wayland socket lives -- so removing
-#: it to close the fallback would break every Wayland launch, which is the
-#: legitimate use this endpoint exists for. Whether a standard-mode
-#: ``openCommand`` child should hold a live user-bus address at all is a
-#: sandbox question, and not one this list settles.
+#: No bus address is here. The command comes from the app's own ``app.json``,
+#: which a sandboxed process can write, so this child is as untrusted as any
+#: other sandboxed one and gets no user bus: the namespace launcher drops every
+#: ``DBUS_*`` variable and ``XDG_RUNTIME_DIR`` and covers the runtime directory
+#: before the command runs (``sandbox_launcher_program.hide_user_runtime_roots``).
+#: ``XDG_RUNTIME_DIR`` still reaches the spawn env from the ``minimal_env``
+#: allowlist because ``systemd-run`` reads it before the launcher runs. An app
+#: that needs the session bus, or a Wayland display (its socket lives in the
+#: runtime directory), does not start from here on Linux; an X11 display does.
 _OPEN_COMMAND_DESKTOP_ENV_KEYS = (
     "DISPLAY",
     "WAYLAND_DISPLAY",
     "XAUTHORITY",
-    "DBUS_SESSION_BUS_ADDRESS",
     "XDG_SESSION_TYPE",
     "XDG_CURRENT_DESKTOP",
 )

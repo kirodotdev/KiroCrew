@@ -1,23 +1,19 @@
 """The ``openCommand`` spawn adds no bus-locator shim, and its docs match the code.
 
-The rationale comment on ``apps/routes_enable._OPEN_COMMAND_DESKTOP_ENV_KEYS`` describes
-how ``DBUS_SESSION_BUS_ADDRESS`` and ``XDG_RUNTIME_DIR`` fare on the
-``openCommand`` spawn. The sandbox has a restore-then-drop for exactly these two
-variables -- put back after the credential scrub for ``systemd-run``'s own use,
-then removed again inside the cgroup scope with an ``env -u`` shim -- but it lives
-in ``sandbox.sandboxed_spawn_argv``, via ``cgroup_scope_bus_env`` and
-``_unset_env_argv``, and this route never calls that function. It wraps with
-``wrap_argv_async`` + ``cgroup_scope_argv`` and spawns with an explicit ``env=``,
-so the child KEEPS both locators.
+The route wraps with ``wrap_argv_async`` + ``cgroup_scope_argv`` and spawns with an
+explicit ``env=``. It never calls ``sandbox.sandboxed_spawn_argv``, so no ``env -u``
+shim sits inside the cgroup scope: ``systemd-run`` keeps ``XDG_RUNTIME_DIR`` from the
+``minimal_env`` allowlist, which it needs to reach the user manager. The child does
+not: the namespace launcher drops every bus and runtime-dir locator and covers the
+runtime directory before the manifest's command execs. That half is pinned in
+``test_sandbox_user_runtime_dir_hidden.py``; the spawn env carrying no bus address is
+pinned in ``test_s29_spawn_env_regression.py``.
 
-That the locators reach the child's ``env`` is asserted by the positive control in
-``test_s29_spawn_env_regression.py`` (``DBUS_SESSION_BUS_ADDRESS`` through
-``DISPLAY_KEYS``, ``XDG_RUNTIME_DIR`` explicitly). This file drives the same
-harness and pins the other half of the comment: nothing between the manifest's
-shell command and the spawn primitive prepends an ``env -u`` shim, and the
-sandbox's bus-locator helper is never consulted. The remaining tests tie the two
-name lists the app-kit manifest reference spells out -- what ``scrub_env``
-removes, and the desktop hints -- to the production code on bytes.
+This file pins the argv chain: nothing between the manifest's shell command and the
+spawn primitive prepends a shim, and the sandbox's bus-locator helper is never
+consulted. The remaining tests tie the two name lists the app-kit manifest reference
+spells out -- what ``scrub_env`` removes, and the desktop hints -- to the production
+code on bytes.
 """
 
 from __future__ import annotations
@@ -95,7 +91,7 @@ def test_real_wrapper_scrub_never_names_a_bus_locator(
         f"sandbox level {sandbox_level!r} (strip_python_env={strip_python_env}, "
         f"forward_ssh_auth_sock={forward_ssh_auth_sock}) would `env -u` "
         f"{sorted(scrubbed & set(BUS_LOCATOR_KEYS))}: the real wrapper drops a bus "
-        f"locator the rationale comment says the openCommand child keeps"
+        f"locator; the launcher, not this env -u set, is what drops them for the child"
     )
 
 

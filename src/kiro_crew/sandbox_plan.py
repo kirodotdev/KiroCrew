@@ -284,6 +284,10 @@ class PlanHost:
     #: :func:`namespace_payload`. Default False so a host built from literals, and
     #: every non-namespace backend, takes the durable order.
     runtime_dir_durable: bool = False
+    #: Namespace only: every per-user runtime directory the launcher covers before it
+    #: execs the child -- ``/run/user/$UID``, then ``$XDG_RUNTIME_DIR`` when the gateway
+    #: names another. Empty refuses every namespace spawn (the launcher fails closed).
+    user_runtime_roots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -455,6 +459,9 @@ class ConfinementPlan:
     #: :attr:`PlanHost.mask_parent_pins`, which the namespace launcher binds over
     #: themselves after every mask. Always empty on the Seatbelt plan.
     mask_parent_pins: tuple[str, ...] = ()
+    #: :attr:`PlanHost.user_runtime_roots`, which the namespace launcher covers before
+    #: it execs the child. Always empty on the Seatbelt plan.
+    user_runtime_roots: tuple[str, ...] = ()
     #: The :attr:`windows` that are read-only (:attr:`SandboxRequest.extra_readonly_windows`):
     #: the namespace launcher remounts each one ``MS_RDONLY`` after binding it, and
     #: Seatbelt carves each one out of its mask's read deny only.
@@ -1422,6 +1429,7 @@ def _namespace_plan(
         unreadable_mask_leaves=tuple(sorted(host.unreadable_mask_leaves)),
         ssh_accept_new=host.ssh_accept_new,
         runtime_dir_durable=host.runtime_dir_durable,
+        user_runtime_roots=host.user_runtime_roots,
         uid=host.uid,
         gid=host.gid,
         identities=identities,
@@ -1717,6 +1725,7 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         ),
         "expose_files": [list(pair) for pair in plan.expose],
         "env_prefixes": list(plan.env_scrub_prefixes),
+        "user_runtime_roots": list(plan.user_runtime_roots),
         "ssh_dir": plan.ssh_dir,
         "ssh_known_hosts": plan.ssh_known_hosts,
         "hide_ssh": int(plan.hide_ssh),

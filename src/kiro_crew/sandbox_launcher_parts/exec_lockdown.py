@@ -17,6 +17,110 @@ import sys
 
 
 # -- the launcher program continues below this line --
+def _drop_bus_locators(launch):
+    """Drop every D-Bus and runtime-directory locator, then pin an inert bus address.
+
+    By name: every ``DBUS_*`` variable and ``XDG_RUNTIME_DIR``. By value: any variable
+    that mentions one of the runtime directories :func:`hide_user_runtime_roots` covers,
+    in any spelling :func:`_mentions_a_root` sees, is dropped whole. A search-path list
+    (``PATH``, a name ending in ``PATH`` or ``_DIRS``) instead loses only its entries
+    that mention or resolve into one, and keeps the rest, relative entries included.
+    Those directories are hidden, so the values lead nowhere, but a child should not be
+    told where they were either. The rule errs toward removing: a sibling such as
+    ``<root>+backup`` is removed too.
+
+    ``DBUS_SESSION_BUS_ADDRESS`` is then set to ``disabled:``: an explicit address no
+    client can connect to. With no address at all, libdbus, GDBus and godbus go looking
+    and then exec ``dbus-launch``, starting a private bus that outlives the child.
+    """
+    environ = launch.environ
+    named = list(launch.user_runtime_roots) + [environ.get("XDG_RUNTIME_DIR") or ""]
+    named = [r for r in named if isinstance(r, str) and os.path.isabs(r)]
+    roots = [_squash_slashes(os.path.normpath(r)).rstrip("/") for r in named]
+    roots = [r for r in roots if r]
+    cwd = _exec_cwd_base(launch)
+    home = environ.get("HOME") or ""
+
+    def _entry_hidden(entry):
+        # Where the child would resolve the entry: relative to its cwd, ``~`` to HOME.
+        resolved = entry
+        if resolved.startswith("~") and home:
+            resolved = home + resolved[1:]
+        resolved = _squash_slashes(os.path.normpath(os.path.join(cwd, resolved)))
+        inside = any(resolved == r or resolved.startswith(r + "/") for r in roots)
+        return inside or _mentions_a_root(entry, roots)
+
+    for key in list(environ):
+        value = environ[key]
+        if key.startswith("DBUS_") or key == "XDG_RUNTIME_DIR":
+            del environ[key]
+            continue
+        if key.endswith(("PATH", "_DIRS")):
+            entries = value.split(":")
+            kept = [e for e in entries if e == "" or not _entry_hidden(e)]
+            if kept == entries:
+                continue
+            if any(kept):
+                environ[key] = ":".join(kept)
+            else:
+                del environ[key]
+        elif _mentions_a_root(value, roots):
+            del environ[key]
+    environ["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+
+
+def _squash_slashes(text):
+    """*text* with every run of ``/`` made one."""
+    while "//" in text:
+        text = text.replace("//", "/")
+    return text
+
+
+def _percent_decoded(text):
+    """*text* with every ``%XX`` hex escape decoded, as D-Bus addresses and URLs allow."""
+    out, i = [], 0
+    while i < len(text):
+        pair = text[i + 1 : i + 3]
+        if text[i] == "%" and len(pair) == 2 and all(c in "0123456789abcdefABCDEF" for c in pair):
+            out.append(chr(int(pair, 16)))
+            i += 3
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def _mentions_a_root(text, roots):
+    """Whether *text* mentions any of *roots*, in any spelling this can see.
+
+    ``%XX`` escapes are decoded and slash runs folded first. Then a root counts when its
+    path, with or without the leading ``/`` (so a relative ``run/user/<uid>`` and one
+    inside ``-I/run/user/<uid>`` or a command line count), appears followed by ``/``, the
+    end or any character but a letter or digit; and when any ``/`` in *text* starts a
+    path that ``..`` and ``.`` steps normalise into one. Errs toward yes: a sibling such
+    as ``<root>+backup`` or a path that only contains the root's name counts as well.
+    """
+    text = _squash_slashes(_percent_decoded(text))
+    for root in roots:
+        needle = root.lstrip("/")
+        start = text.find(needle)
+        while start != -1:
+            after = text[start + len(needle) : start + len(needle) + 1]
+            if not after or not after.isalnum():
+                return True
+            start = text.find(needle, start + 1)
+    for start, char in enumerate(text):
+        if char != "/":
+            continue
+        end = start
+        while end < len(text) and not text[end].isspace() and text[end] not in ":;,=\"'":
+            end += 1
+        path = _squash_slashes(os.path.normpath(text[start:end]))
+        if any(path == r or path.startswith(r + "/") for r in roots):
+            return True
+    return False
+
+
 def scrub_env(launch):
     """Drop every credential variable and every temp path a seal made unwritable, then mark
     the environment as sandboxed.
@@ -29,6 +133,7 @@ def scrub_env(launch):
             if key.startswith(prefix):
                 del environ[key]
                 break
+    _drop_bus_locators(launch)
     _drop_sealed_temp_env(launch)
     # Mark the sandboxed tree so an in-sandbox wrap_argv knows OS isolation is already
     # active (a nested unshare is seccomp-denied), and record WHICH tier it was built

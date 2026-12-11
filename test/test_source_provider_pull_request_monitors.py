@@ -1739,13 +1739,14 @@ def test_provider_cli_env_resolves_a_real_user_bus_socket(monkeypatch, tmp_path,
         assert urllib.parse.unquote(address[len("unix:path=") :]) == os.fspath(bus)
 
 
-def test_explicit_session_bus_address_survives_both_spawn_paths(monkeypatch, tmp_path):
-    """The spawn chokepoint carries the caller's bus address into the child on both paths.
+def test_explicit_session_bus_address_reaches_the_scope_wrapper(monkeypatch, tmp_path):
+    """The caller's bus address survives the credential scrub and is never swapped.
 
-    Plain path: ``scrub_env`` drops credential prefixes only. Scope path:
-    ``cgroup_scope_bus_env`` fills only keys the caller left unset and reports only those
-    as injected, so the ``env -u`` shim inside the scope never names a key the caller set.
-    Checked for both values the builder can produce.
+    ``scrub_env`` drops credential prefixes only. On the scope path
+    ``cgroup_scope_bus_env`` fills only keys the caller left unset, so it never swaps in
+    the gateway's own address. Checked for both values the builder can produce. The
+    sandboxed CLI itself gets the inert address instead
+    (``test_sandbox_user_runtime_dir_hidden.py``).
     """
     monkeypatch.setenv("HOME", os.fspath(tmp_path / "home"))
     monkeypatch.setenv("XDG_RUNTIME_DIR", os.fspath(tmp_path / "run"))

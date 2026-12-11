@@ -473,6 +473,7 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "PYTHONPATH",
         "PYTHONHOME",
     ],
+    "user_runtime_roots": ["/run/user/4242"],
     "ssh_dir": "<ROOT>/op/.ssh",
     "ssh_known_hosts": "<ROOT>/op/.ssh/known_hosts",
     "hide_ssh": 1,

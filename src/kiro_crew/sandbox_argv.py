@@ -208,6 +208,22 @@ def _ssh_supports_accept_new() -> bool:
     return False
 
 
+def _user_runtime_roots(uid: int) -> tuple[str, ...]:
+    """The per-user runtime directories a namespace child must not reach.
+
+    ``/run/user/<uid>`` always, then this process's ``XDG_RUNTIME_DIR`` when it names
+    another. An absolute value is normalised; a relative one is passed through as set,
+    so the launcher refuses it rather than leaving that directory in view.
+    """
+    roots = [sandbox_plan.user_runtime_root(uid)]
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg:
+        xdg = os.path.normpath(xdg) if os.path.isabs(xdg) else xdg
+        if xdg not in roots:
+            roots.append(xdg)
+    return tuple(roots)
+
+
 def _runtime_dir_is_durable(runtime_dir: str) -> bool:
     """Whether *runtime_dir* (the plan's ``/run/user/$UID``) survives session churn.
 
@@ -876,6 +892,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         runtime_dir_durable=(
             _runtime_dir_is_durable(sandbox_plan.user_runtime_root(uid)) if namespace else False
         ),
+        user_runtime_roots=_user_runtime_roots(uid) if namespace else (),
     )
     # Call-time import, so the facade's census of this module's names is unchanged.
     import dataclasses

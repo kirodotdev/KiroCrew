@@ -12,6 +12,7 @@ import contextlib
 import functools
 import logging
 import os
+import stat
 import subprocess
 import sys
 import threading
@@ -29,6 +30,7 @@ from kiro_crew.sandbox_argv import (
     _LAUNCHER_INTERPRETER_FLAGS,
     _SANDBOX_ARTIFACT_PREFIX,
     _unset_env_argv,
+    _user_runtime_roots,
 )
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
@@ -775,6 +777,52 @@ def sandboxed_spawn_argv(
         pass *scrubbed_env* as the subprocess ``env=`` and unlink *cleanup_path*
         (a temp launcher/profile) after the child exits.
     """
+    # A runtime directory the CALLER names in *env* reaches neither the launcher's
+    # plan (built from this process's environment) nor the child (the locator is
+    # dropped below), so the launcher could not cover it. Mask it with the plan's
+    # own hidden-dir mechanism instead, with the directory's identity recorded now:
+    # the launcher then opens it no-follow and refuses when it is gone or is another
+    # directory at mask time, rather than skipping it. A name that is not a real
+    # directory, or an absent one this uid could create later, refuses here, as the
+    # launcher does for its own roots.
+    caller_runtime = env.get("XDG_RUNTIME_DIR") if env is not None else None
+    uid = platform_compat.effective_uid()
+    hidden_dir_ids: tuple[tuple[str, int, int], ...] = ()
+    if sys.platform.startswith("linux") and uid is not None and caller_runtime:
+        if os.path.isabs(caller_runtime):
+            caller_runtime = os.path.normpath(caller_runtime)
+            if caller_runtime not in _user_runtime_roots(uid):
+                blocked = (
+                    "sandbox: BLOCKED -- the spawn environment names XDG_RUNTIME_DIR "
+                    f"{caller_runtime}, which %s; leave it unset or point it at an "
+                    "existing directory"
+                )
+                try:
+                    info = os.lstat(caller_runtime)
+                except FileNotFoundError:
+                    info = None
+                if info is not None:
+                    if not stat.S_ISDIR(info.st_mode):
+                        raise RuntimeError(blocked % "is not a directory")
+                    hidden_dir_ids = ((caller_runtime, info.st_dev, info.st_ino),)
+                    extra_hidden_dirs = (*extra_hidden_dirs, caller_runtime)
+                else:
+                    # Creatable: root, or the nearest existing ancestor is this uid's
+                    # or writable by it; an unreadable ancestor counts as creatable.
+                    # Mirrors the launcher's ``_absent_root_is_safe``.
+                    ancestor = os.path.dirname(caller_runtime)
+                    while not os.path.lexists(ancestor):
+                        ancestor = os.path.dirname(ancestor)
+                    try:
+                        st = os.stat(ancestor)
+                        creatable = uid == 0 or st.st_uid == uid or os.access(ancestor, os.W_OK)
+                    except OSError:
+                        creatable = True
+                    if creatable:
+                        raise RuntimeError(
+                            blocked % "does not exist and this user could create later "
+                            "in the sandboxed child's view"
+                        )
     if (
         extra_hidden_dirs
         or extra_visible_dirs
@@ -788,6 +836,7 @@ def sandboxed_spawn_argv(
             mode=mode,
             strip_python_env=strip_python_env,
             extra_hidden_dirs=extra_hidden_dirs,
+            extra_hidden_dir_ids=hidden_dir_ids,
             extra_visible_dirs=extra_visible_dirs,
             extra_private_dirs=extra_private_dirs,
             extra_private_dir_ids=extra_private_dir_ids,
@@ -817,26 +866,41 @@ def sandboxed_spawn_argv(
     # scrub. Callers that pass a strict allowlist env (e.g. the source-provider
     # CLI) otherwise hand systemd-run an environment it cannot reach the bus
     # from and the spawn dies before exec'ing the real command.
-    patched, injected = cgroup_scope_bus_env(scrubbed)
-    if injected:
-        # The locators are the WRAPPER's capability, never the child's: a bus
-        # address in the sandboxed process is a sandbox escape (it can ask the
-        # user systemd manager to start a unit that runs outside the namespace).
-        # So they live only until systemd-run has used them — an ``env -u`` shim
-        # inside the scope drops them again before the real command execs. If no
-        # ``env`` binary is available we fail CLOSED: keep the scrubbed env, let
-        # the wrapper fail loudly, and never hand the child a live bus.
-        unset = _unset_env_argv(injected)
-        if unset is None:
+    patched, _injected = cgroup_scope_bus_env(scrubbed)
+    # The locators are the WRAPPER's capability, never the child's: a bus address in
+    # the sandboxed process is a sandbox escape (it can ask the user systemd manager to
+    # start a unit that runs outside the namespace). Every one the environment holds is
+    # dropped, not only those added just above: a gateway run as a systemd service has
+    # them in its own environment, and a caller may have pinned one
+    # (``github_runner.apply_session_bus_address``). The child is then handed the inert
+    # address instead, never none: a D-Bus client with no address goes looking and
+    # execs ``dbus-launch``, starting a private bus that outlives it. The namespace
+    # launcher drops them again and hides the runtime directory itself; on a spawn no
+    # launcher wraps, nothing hides the directory, so only the variables are withheld.
+    held = tuple(key for key in patched if key.startswith("DBUS_") or key == "XDG_RUNTIME_DIR")
+    scope_applies, _reason = _probe_cgroup_scope()
+    unset = _unset_env_argv(held) if scope_applies and held else None
+    if unset is not None:
+        # systemd-run still needs them, so they live only until it has used them: an
+        # ``env -u`` shim inside the scope drops them before the real command execs.
+        scrubbed = patched
+        wrapped = [*unset, f"DBUS_SESSION_BUS_ADDRESS={_INERT_BUS_ADDRESS}", *wrapped]
+    else:
+        if scope_applies and held:
+            # No ``env`` binary: fail CLOSED. The child gets no locator, so systemd-run
+            # fails loudly rather than leaking a user-bus address into the child.
             logger.warning(
                 "SECURITY: no `env` binary to drop %s inside the cgroup scope; "
                 "not forwarding the bus locators (systemd-run will fail rather "
                 "than leak a user-bus address into the sandboxed child).",
-                ", ".join(injected),
+                ", ".join(held),
             )
-        else:
-            scrubbed = patched
-            wrapped = [*unset, *wrapped]
+        for key in held:
+            scrubbed.pop(key, None)
+        if os.name != "nt":
+            # Windows has no D-Bus session bus to search for; leave the variable unset
+            # there, as ``github_runner.session_bus_address`` does.
+            scrubbed["DBUS_SESSION_BUS_ADDRESS"] = _INERT_BUS_ADDRESS
     # cgroup v2 scope (OUTERMOST layer): bound the spawned process tree with
     # pids.max + memory.max. Applied here so every sandboxed_spawn_argv caller
     # gets the fork-bomb / memory-DoS ceiling without threading it through each
@@ -1014,6 +1078,12 @@ async def sandboxed_spawn_argv_async(
 # of being added to any caller's env allowlist.
 _CGROUP_SCOPE_BUS_ENV_KEYS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 
+#: The bus address a sandboxed child is handed in place of a real one: a transport
+#: libdbus, GDBus, godbus and sd-bus all reject without connecting or autolaunching
+#: (``github_runner.INERT_SESSION_BUS_ADDRESS``; not imported, to keep this module's
+#: import graph as it was).
+_INERT_BUS_ADDRESS = "disabled:"
+
 
 def cgroup_scope_bus_env(env: dict[str, str]) -> tuple[dict[str, str], tuple[str, ...]]:
     """Return ``(env_with_bus_locators, keys_this_call_added)``.
@@ -1024,16 +1094,15 @@ def cgroup_scope_bus_env(env: dict[str, str]) -> tuple[dict[str, str], tuple[str
     key tuple is empty.
 
     Values are taken from the gateway's own environment and only fill keys the
-    caller left unset — an explicit value in *env* always wins and is NOT
-    reported as injected, so a caller that deliberately passes a bus address
-    keeps it end to end. The probe requires ``XDG_RUNTIME_DIR`` in
-    ``os.environ``, so whenever wrapping is applied at least that locator is
-    available to forward.
+    caller left unset — an explicit value in *env* wins and is NOT reported as
+    injected, so ``systemd-run`` sees what the caller passed. The probe requires
+    ``XDG_RUNTIME_DIR`` in ``os.environ``, so whenever wrapping is applied at least
+    that locator is available to forward.
 
-    The returned key tuple is what lets the caller drop exactly what it added
-    again *inside* the scope: the locators must reach ``systemd-run``, but must
-    not reach the sandboxed child — a live user-bus address there is enough to
-    ask the user systemd manager to start a unit that runs outside the sandbox.
+    Whatever this returns reaches ``systemd-run`` only: :func:`sandboxed_spawn_argv`
+    drops every bus locator again *inside* the scope, injected or not, and hands the
+    child the inert address — a live user-bus address in the child is enough to ask
+    the user systemd manager to start a unit that runs outside the sandbox.
 
     Without this, a caller that builds its child environment from a strict
     allowlist (``dashboard/handlers/source_providers.py`` is the live example)

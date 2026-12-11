@@ -88,6 +88,8 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "unreadable_masks": [],
         "strict_host_key_opt": "",
         "stand_in_roots": [],
+        # A root no test host has, so a stage driven here hides nothing by default.
+        "user_runtime_roots": ["/nonexistent-user-runtime-root"],
     }
     # Emitted only when the operator configured the read-only layer.
     optional = {"operator_readonly_dirs", "operator_writable_dirs"}

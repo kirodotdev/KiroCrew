@@ -1180,6 +1180,8 @@ class TestCgroupScopeBusEnv:
                 "XDG_RUNTIME_DIR",
                 "-u",
                 "DBUS_SESSION_BUS_ADDRESS",
+                # ... and gets the inert address instead, so no client autolaunches.
+                "DBUS_SESSION_BUS_ADDRESS=disabled:",
                 "gh",
                 "pr",
                 "view",
@@ -1210,7 +1212,9 @@ class TestCgroupScopeBusEnv:
             ):
                 argv, env, _cleanup = sb.sandboxed_spawn_argv(["gh"], env={"PATH": "/usr/bin:/bin"})
             assert "XDG_RUNTIME_DIR" not in env
-            assert "DBUS_SESSION_BUS_ADDRESS" not in env
+            # The inert address, never the live one: systemd-run cannot reach the bus
+            # through it, and the child cannot either.
+            assert env["DBUS_SESSION_BUS_ADDRESS"] == "disabled:"
             assert argv[argv.index("--") + 1 :] == ["gh"]
             assert any("SECURITY" in r.getMessage() for r in caplog.records)
         finally:

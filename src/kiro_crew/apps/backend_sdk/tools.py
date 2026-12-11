@@ -219,7 +219,10 @@ def apply_session_bus_address(env: dict[str, str]) -> dict[str, str]:
     is there (``$XDG_RUNTIME_DIR/bus``, then ``/run/user/<uid>/bus``) and to the inert
     ``disabled:`` address otherwise, replacing any value already in *env*, since an
     allowlist never carries it. On Windows, with no uid to derive a path from, the
-    variable is removed. *env* is changed in place and returned.
+    variable is removed. *env* is changed in place and returned. Inside a Linux
+    namespace sandbox the runtime directory is hidden, so a sandboxed backend always
+    gets ``disabled:`` and its provider CLI reads a file or environment login, not the
+    keyring.
 
     Call it on the environment you built (``minimal_env`` plus the CLI's own variables)
     right before the spawn. The address comes from this process's ``XDG_RUNTIME_DIR``
