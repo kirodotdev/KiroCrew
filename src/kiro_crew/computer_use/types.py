@@ -349,6 +349,10 @@ DRIVER_UPSTREAM = "upstream"
 DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
+#: Keep the screen awake while Computer Use acts. Owner-only and default off,
+#: because on macOS and Windows the hold also keeps the screen saver and the
+#: screen lock that follows it from starting.
+STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
 
 # ── Snapshot / tree budgets ──
 # Defaults are the shipped config.json values; the ``*_LIMIT`` ceilings are the

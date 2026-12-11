@@ -16552,7 +16552,10 @@
         "on_windows_keystrokes_take_your_keyboard_focus": "在 Windows 上，按键会占用你的键盘焦点，按坐标点击会移动你的真实光标。",
         "the_app_lists_in_computer_use_json_could_not_be": "无法读取 computer_use.json 中的应用列表，因此这里显示为空。在文件成为有效 JSON 之前，智能体会拒绝所有依赖这些列表的操作。",
         "your_chat_sessions_were_restarted_so_this_takes": "已重启你的聊天会话，让此设置立即生效。你的消息都还在。",
-        "your_chat_sessions_were_restarted": "你的聊天会话已重启。你的消息仍然保留。"
+        "your_chat_sessions_were_restarted": "你的聊天会话已重启。你的消息仍然保留。",
+        "keep_the_screen_awake_while_computer_use_runs": "Computer Use 运行时保持屏幕唤醒",
+        "keeps_the_display_on_while_the_agent_drives_your": "在智能体操作桌面时保持显示器开启，并在其最后一次操作后最多保持五分钟。",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "也会阻止屏幕保护程序和锁屏启动，包括组织在 Mac 上设置的锁屏。"
       },
       "computerUseSetup": {
         "dialog_title": "设置 Computer Use",

@@ -695,7 +695,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "Release every cached window state when you are finished driving "
                 "the desktop. Optional housekeeping — cached state also expires "
                 "on its own — but calling it makes the next turn start from a "
-                "fresh read instead of a refusal."
+                "fresh read instead of a refusal, and ends this session's hold "
+                "on the screen when Keep the screen awake is on."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },

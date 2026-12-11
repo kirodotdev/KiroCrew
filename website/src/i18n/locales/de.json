@@ -16998,7 +16998,10 @@
         "on_windows_keystrokes_take_your_keyboard_focus": "Unter Windows übernehmen Tastatureingaben deinen Tastaturfokus, und Klicks auf Koordinaten bewegen deinen echten Cursor.",
         "the_app_lists_in_computer_use_json_could_not_be": "Die App-Listen in computer_use.json konnten nicht gelesen werden und erscheinen hier leer. Der Agent verweigert jede Aktion, die sie braucht, bis die Datei gültiges JSON ist.",
         "your_chat_sessions_were_restarted_so_this_takes": "Deine Chat-Sitzungen wurden neu gestartet, damit dies sofort wirkt. Deine Nachrichten sind noch da.",
-        "your_chat_sessions_were_restarted": "Deine Chat-Sitzungen wurden neu gestartet. Deine Nachrichten sind noch da."
+        "your_chat_sessions_were_restarted": "Deine Chat-Sitzungen wurden neu gestartet. Deine Nachrichten sind noch da.",
+        "keep_the_screen_awake_while_computer_use_runs": "Bildschirm wach halten, während Computer Use läuft",
+        "keeps_the_display_on_while_the_agent_drives_your": "Hält den Bildschirm eingeschaltet, während der Agent deinen Desktop bedient, und bis zu fünf Minuten nach seiner letzten Aktion.",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Verhindert auch, dass Bildschirmschoner und Bildschirmsperre starten, auch eine, die deine Organisation auf einem Mac festlegt."
       },
       "computerUseSetup": {
         "dialog_title": "Computer Use einrichten",

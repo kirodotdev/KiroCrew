@@ -16998,7 +16998,10 @@
         "on_windows_keystrokes_take_your_keyboard_focus": "Windows पर कीस्ट्रोक तुम्हारे कीबोर्ड का फ़ोकस ले लेते हैं और कोऑर्डिनेट क्लिक तुम्हारा असली कर्सर हिलाते हैं।",
         "the_app_lists_in_computer_use_json_could_not_be": "computer_use.json की ऐप सूचियाँ पढ़ी नहीं जा सकीं, इसलिए यहाँ खाली दिखती हैं। फ़ाइल मान्य JSON होने तक एजेंट उन पर निर्भर हर क्रिया मना करता है।",
         "your_chat_sessions_were_restarted_so_this_takes": "इसे अभी लागू करने के लिए तुम्हारे चैट सेशन रीस्टार्ट किए गए। तुम्हारे संदेश अब भी वहीं हैं।",
-        "your_chat_sessions_were_restarted": "तुम्हारे चैट सत्र फिर से शुरू किए गए। तुम्हारे संदेश अब भी मौजूद हैं।"
+        "your_chat_sessions_were_restarted": "तुम्हारे चैट सत्र फिर से शुरू किए गए। तुम्हारे संदेश अब भी मौजूद हैं।",
+        "keep_the_screen_awake_while_computer_use_runs": "Computer Use चलते समय स्क्रीन जगाए रखो",
+        "keeps_the_display_on_while_the_agent_drives_your": "जब एजेंट तुम्हारा डेस्कटॉप चलाता है, तब और उसकी आखिरी कार्रवाई के बाद पाँच मिनट तक डिस्प्ले चालू रखता है।",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "यह स्क्रीन सेवर और स्क्रीन लॉक को भी शुरू होने से रोकता है, Mac पर तुम्हारे संगठन द्वारा सेट किया गया लॉक भी।"
       },
       "computerUseSetup": {
         "dialog_title": "Computer Use सेट अप करो",

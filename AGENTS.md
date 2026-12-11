@@ -197,10 +197,13 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   Do not re-add either until an app-scoped token path exists and Crew Tunnel uses
   it ([dashboard-token-auth](docs/system-specs/modules/dashboard-token-auth.md),
   "App backends mint through the local secret").
-- **Computer use is governed by one on/off row only**: the operator opt-in on the
+- **Computer use is governed by two on/off rows only**: the operator opt-in on the
   keystone `computer_use.json`, ANDed with `capabilities.computer_use`
   ([rfc-crew-lts-edition](docs/request-for-change/rfc-crew-lts-edition.md),
-  appendix "Desktop control"). Never add finer `computer_use.*` scopes, more
+  appendix "Desktop control"), for what it may do; and the keystone's
+  `keep_screen_awake`, ANDed with `capabilities.keep_screen_awake`, for the screen
+  hold alone (a maintainer's ruling on PR #49818, so an admin can forbid holding off
+  a managed screen lock). Never add finer `computer_use.*` scopes, more
   capability rows, approval ordinals or pointer permits. Its refusals run **in band** on
   `tools._dispatch`, never at the fail-OPEN `hooks` gate, because a pre-authorized
   tool can skip that gate. `click_method: "auto"` must NEVER resolve onto

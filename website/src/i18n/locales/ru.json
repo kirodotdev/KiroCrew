@@ -17890,7 +17890,10 @@
         "on_windows_keystrokes_take_your_keyboard_focus": "В Windows нажатия клавиш забирают фокус клавиатуры, а клики по координатам двигают твой настоящий курсор.",
         "the_app_lists_in_computer_use_json_could_not_be": "Не удалось прочитать списки приложений в computer_use.json, поэтому здесь они пусты. Пока файл не станет корректным JSON, агент отклоняет все действия, которым они нужны.",
         "your_chat_sessions_were_restarted_so_this_takes": "Сессии чатов перезапущены, чтобы изменение сразу вступило в силу. Твои сообщения на месте.",
-        "your_chat_sessions_were_restarted": "Твои сеансы чата перезапущены. Твои сообщения на месте."
+        "your_chat_sessions_were_restarted": "Твои сеансы чата перезапущены. Твои сообщения на месте.",
+        "keep_the_screen_awake_while_computer_use_runs": "Не гасить экран, пока работает Computer Use",
+        "keeps_the_display_on_while_the_agent_drives_your": "Не даёт экрану погаснуть, пока агент управляет твоим рабочим столом, и ещё до пяти минут после его последнего действия.",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Также не даёт запуститься заставке и блокировке экрана, включая блокировку, которую твоя организация задаёт на Mac."
       },
       "computerUseSetup": {
         "dialog_title": "Настройка Computer Use",

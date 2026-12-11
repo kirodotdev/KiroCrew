@@ -304,8 +304,9 @@ async def test_a_valid_denied_command_edit_applies_with_its_note_collapsed() -> 
         ({"allowed_apps": "Safari"}, "allowed_apps must be a list"),
         ({"extra_denied_apps": [1]}, "extra_denied_apps must be a list"),
         ({"enabled": "true"}, "enabled must be a boolean"),
+        ({"keep_screen_awake": "true"}, "keep_screen_awake must be a boolean"),
     ],
-    ids=["allowed_apps_not_list", "denied_apps_entry", "enabled_type"],
+    ids=["allowed_apps_not_list", "denied_apps_entry", "enabled_type", "keep_screen_awake_type"],
 )
 async def test_apply_runs_the_computer_use_put_validation(edited: dict, reason: str) -> None:
     await _assert_refused("computer_use.json", _doc(enabled=False), _doc(**edited), reason)

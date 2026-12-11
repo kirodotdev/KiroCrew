@@ -8231,7 +8231,9 @@
         "max_tree_nodes": "Max tree nodes",
         "retry": "Retry",
         "screenshot_width": "Screenshot width",
-        "show_cursor_motion": "Show cursor motion"
+        "show_cursor_motion": "Show cursor motion",
+        "keep_the_screen_awake_while_computer_use_runs": "Keep the screen awake while Computer Use runs",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac."
       },
       "computerUseSetup": {
         "dialog_title": "Set up Computer Use",

@@ -16552,7 +16552,10 @@
         "on_windows_keystrokes_take_your_keyboard_focus": "Windows では、キー入力がキーボードのフォーカスを取り、座標でのクリックが実際のカーソルを動かします。",
         "the_app_lists_in_computer_use_json_could_not_be": "computer_use.json のアプリ一覧を読み取れなかったため、ここでは空で表示されています。ファイルが有効な JSON になるまで、エージェントはそれに依存する操作をすべて拒否します。",
         "your_chat_sessions_were_restarted_so_this_takes": "すぐに反映されるよう、チャットセッションを再起動しました。メッセージはそのまま残っています。",
-        "your_chat_sessions_were_restarted": "チャットセッションを再起動しました。メッセージはそのまま残っています。"
+        "your_chat_sessions_were_restarted": "チャットセッションを再起動しました。メッセージはそのまま残っています。",
+        "keep_the_screen_awake_while_computer_use_runs": "コンピューター使用の実行中は画面をスリープさせない",
+        "keeps_the_display_on_while_the_agent_drives_your": "エージェントがデスクトップを操作している間と、最後の操作から最大 5 分間、ディスプレイをオンのままにします。",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "スクリーンセーバーと画面ロックの開始も防ぎます。Mac で組織が設定したロックも含みます。"
       },
       "computerUseSetup": {
         "dialog_title": "コンピューター使用を設定",

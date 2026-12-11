@@ -80,6 +80,7 @@ from kiro_crew.computer_use.types import (
     STATE_KEY_ALLOWED_APPS,
     STATE_KEY_ENABLED,
     STATE_KEY_EXTRA_DENIED_APPS,
+    STATE_KEY_KEEP_SCREEN_AWAKE,
     PolicyConfig,
     PolicyStateError,
 )
@@ -435,6 +436,10 @@ def _snapshot() -> dict[str, Any]:
         # offer a toggle that draws nothing on this platform.
         "cursor_motion": limits.cursor_motion,
         "cursor_motion_supported": platform_id == PLATFORM_MACOS,
+        "keep_screen_awake": enable_state.keep_screen_awake(state),
+        # A policy that pins ``capabilities.keep_screen_awake`` off: the toggle is
+        # shown locked and the PUT refuses turning it on.
+        "keep_screen_awake_locked_by_policy": enable_state.keep_screen_awake_locked_by_policy(),
         "allowed_apps": list(policy_cfg.allowed_apps),
         "extra_denied_apps": list(policy_cfg.extra_denied_apps),
         # Non-empty ONLY when the keystone's policy could not be parsed. The lists
@@ -442,9 +447,10 @@ def _snapshot() -> dict[str, Any]:
         # operator set no restriction — and the panel must be able to tell the two
         # apart rather than presenting a confidently empty allow-list.
         "policy_error": policy_error,
-        # ``locked_by_policy`` above is the only governance field: the one on/off
-        # ``capabilities.computer_use`` row (``enable_state.locked_by_policy``).
-        # Nothing finer is governed, so there is nothing else to grey out.
+        # ``locked_by_policy`` and ``keep_screen_awake_locked_by_policy`` above are
+        # the only governance fields: the on/off ``capabilities.computer_use`` and
+        # ``capabilities.keep_screen_awake`` rows. Nothing finer is governed, so
+        # there is nothing else to grey out.
         # The write boundary that DOES hold is the app-token gate on the PUT (an app
         # token can never write the keystone); see ``api_computer_use_config_save``.
         # Ceilings, so the panel's number inputs bound themselves from the server
@@ -490,7 +496,8 @@ class KeystoneFieldRefused(Exception):
 def keystone_patch(body: dict) -> dict[str, Any]:
     """The keystone fields of *body*, validated as the PUT stores them. Synchronous.
 
-    The one validation of ``enabled`` / ``allowed_apps`` / ``extra_denied_apps``:
+    The one validation of ``enabled`` / ``keep_screen_awake`` / ``allowed_apps`` /
+    ``extra_denied_apps``:
     the PUT runs it on its body, and the Settings review of a hand-edited
     ``computer_use.json`` (Settings > Security) runs it on the edited keys, so an
     edit cannot store what the PUT refuses. Raises :class:`KeystoneFieldRefused`.
@@ -504,6 +511,20 @@ def keystone_patch(body: dict) -> dict[str, Any]:
         if body["enabled"] and enable_state.locked_by_policy(audit_tool="computer_use_enable"):
             raise KeystoneFieldRefused("enabled=locked", LOCKED_BY_POLICY, "locked_by_policy", 409)
         patch[STATE_KEY_ENABLED] = body["enabled"]
+    if STATE_KEY_KEEP_SCREEN_AWAKE in body:
+        if not isinstance(body[STATE_KEY_KEEP_SCREEN_AWAKE], bool):
+            raise KeystoneFieldRefused(
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE}=bad_type",
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE} must be a boolean",
+                "invalid_field_type",
+            )
+        if body[STATE_KEY_KEEP_SCREEN_AWAKE] and enable_state.keep_screen_awake_locked_by_policy(
+            audit_tool="computer_use_keep_screen_awake"
+        ):
+            raise KeystoneFieldRefused(
+                f"{STATE_KEY_KEEP_SCREEN_AWAKE}=locked", LOCKED_BY_POLICY, "locked_by_policy", 409
+            )
+        patch[STATE_KEY_KEEP_SCREEN_AWAKE] = body[STATE_KEY_KEEP_SCREEN_AWAKE]
     for key in _APP_LIST_KEYS:
         if key not in body:
             continue
@@ -657,7 +678,8 @@ async def _refresh_app_agents() -> None:
 async def api_computer_use_config_save(request: web.Request) -> web.Response:
     """PUT /api/computer-use/config — write the enable (keystone) + limits (config).
 
-    Accepts any subset of ``{enabled, allowed_apps, extra_denied_apps}`` (keystone)
+    Accepts any subset of ``{enabled, keep_screen_awake, allowed_apps, extra_denied_apps}``
+    (keystone)
     and ``{max_tree_nodes, max_tree_depth, text_limit, attach_screenshot,
     screenshot_max_px, screenshot_jpeg_quality}`` (``config.json``). Returns the
     refreshed GET payload so the panel re-renders from server truth rather than
@@ -675,9 +697,11 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     desktop automation. Same guard as ``handlers/kiro_prerequisite.py`` and
     ``messaging_api/agent_push.py``'s notification push.
 
-    **The one governance refusal is ``409 locked_by_policy``** for ``enabled: true``
+    **The governance refusal is ``409 locked_by_policy``**, for ``enabled: true``
     while the ``capabilities.computer_use`` row keeps the feature off
-    (``enable_state.locked_by_policy``); nothing finer is governed — see
+    (``enable_state.locked_by_policy``) and for ``keep_screen_awake: true`` while
+    the ``capabilities.keep_screen_awake`` row keeps it off
+    (``enable_state.keep_screen_awake_locked_by_policy``); nothing finer is governed — see
     ``docs/system-specs/modules/governance.md``. Other outcomes: ``400`` for a malformed body or an
     out-of-range value, ``403`` for an app token (above), and ``500`` for a corrupt
     keystone or ``config.json``, which is left byte-identical rather than clobbered
@@ -773,7 +797,7 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
             status=400,
         )
 
-    # The only governance step is the ``locked_by_policy`` 409 in the validation
+    # The only governance steps are the ``locked_by_policy`` 409s in the validation
     # above. The write boundary that also holds is the app-token gate at the top.
 
     # ── Write ──
@@ -855,6 +879,8 @@ async def api_computer_use_config_save(request: web.Request) -> web.Response:
     resources = f"fields={fields}"
     if STATE_KEY_ENABLED in state_patch:
         resources = f"enabled={state_patch[STATE_KEY_ENABLED]} {resources}"
+    if STATE_KEY_KEEP_SCREEN_AWAKE in state_patch:
+        resources = f"keep_screen_awake={state_patch[STATE_KEY_KEEP_SCREEN_AWAKE]} {resources}"
     _audit(request, operation=OP_CONFIG_SAVE, outcome="ok", resources=resources)
 
     # Only on the ENABLE key, and only when it actually changed: the budget knobs
