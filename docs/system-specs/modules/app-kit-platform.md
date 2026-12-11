@@ -15908,7 +15908,10 @@ approved and enabled (`s3api create-bucket`, read again). The steps
 (`BucketOwnerEnforced`, ACLs off), default encryption (`AES256`), and last the tags
 `kirocrew:managed=true` and `kirocrew:drive=default`, which make the bucket
 discoverable. Every value in every argv is the gateway's, and the bucket name is the one
-the create ran with. Each step runs through `deploy.engine.run_aws` in the standard
+the create ran with. Every step also carries `--expected-bucket-owner` set to the consent
+ticket's account, the same pin `run` requires (`bucket_owner_required`), so a step on a
+bucket name another account holds by then fails at S3 and stops the run; a ticket with no
+account refuses the first step with `bucket_owner_required`, and nothing runs. Each step runs through `deploy.engine.run_aws` in the standard
 sandbox under the create's profile and region, and is a paid call: before it the app's
 grant for `create-bucket`, the ticket and the consent grant are checked, the live account
 is probed, and all three reads are made once more, as before every `run`, so a disable or
