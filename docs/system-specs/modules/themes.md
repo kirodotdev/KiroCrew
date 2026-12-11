@@ -335,8 +335,12 @@ unchanged. The option is set at construction and a theme change only swaps
    removes the slug's older record (it names the previous source); if it cannot
    be removed, or a real `.sources/` will not open (for example under
    `EMFILE`), the install is refused with `503 theme_source_record_stuck` and
-   the old pack and record are left as they were. A missing `.sources/`, or a
-   link or file in its place, counts as no record. Right after the swap it
+   the old pack and record are left as they were. The message says the theme
+   records directory is the cause; the gateway log names the directory, its
+   mode and whether this account owns it, since a directory that never opens
+   (mode `000`, another owner) refuses every install until it is fixed. A
+   missing `.sources/`, or a link or file in its place, counts as no record.
+   Right after the swap it
    writes where the pack came from to `~/.kiro/crew/themes/.sources/<slug>.json`
    (`dashboard/theme_sources.py`; file `0600`, directory owner-only): schema `1`, the `type` (`github`, `local` or `zip`),
    the `url` exactly as accepted or the resolved local `path`, the commit the
@@ -357,12 +361,19 @@ unchanged. The option is set at construction and a theme change only swaps
    leaves the old pack without a record too: it can lose Refresh, but no record
    ever names a source other than the installed pack's. A record whose fields
    have the wrong JSON type (a list as `type`, `true` as `schema`) reads as no
-   record. `GET /api/themes` gives every installed row `refreshable` and
-   `install_source.type`; the recorded `url` or `path` is added only for the
-   owner or a teammate (`is_owner_dashboard_request`, the same predicate the
-   theme write gate asks) and never for a request the pane relay forwarded, so
-   another dashboard session, a relayed pane, an app token or an internal
-   caller does not learn a folder path on the owner's machine.
+   record. **Who sees the recorded source.** The recorded `url` or `path`
+   reaches a caller only when it is the owner or a teammate
+   (`is_owner_dashboard_request`, the predicate the theme write gate asks) and
+   the request did not come through the pane relay (`_may_see_install_locator`).
+   The rule is the same for the list and for refresh. `GET /api/themes` gives
+   every installed row `refreshable` and `install_source.type`, and adds the
+   locator only for such a caller. Refresh, for any other caller (a relayed
+   pane, an app token, an internal caller), leaves `url` and `path` out of its
+   `refresh` block and replaces an install refusal that is not one of the
+   module's fixed messages (a source check can quote the path, a clone failure
+   the URL) with a fixed message, keeping its status and code. Install, detail
+   and delete never read the record, so they cannot echo it; install's errors
+   quote only the caller's own input.
    `DELETE` removes the record with the pack. A pack installed before records
    existed has none until it is installed again; nothing is migrated.
 
@@ -393,8 +404,11 @@ install, not a second path:
   theme_source_record_stuck`). Every refusal happens before the swap, so the
   old pack and its old record stay.
 - Success answers as install does, plus `refresh: {type, url | path,
-  previous_commit, commit, changed}`. `changed` compares commits when both are
-  known, else the snapshot digests; an unchanged source still re-installs.
+  previous_commit, commit, changed}`; `url` / `path` only for the owner or a
+  teammate, not through the pane relay (see "Who sees the recorded source"
+  above), and the same rule decides whether a refusal may quote the source.
+  `changed` compares commits when both are known, else the snapshot digests;
+  an unchanged source still re-installs.
 - The UI refetches the catalog and keeps the current selection. A list request
   landing between the swap's two renames can still miss the pack and reset the
   selection to the default; that window is the same one any reinstall has, and
