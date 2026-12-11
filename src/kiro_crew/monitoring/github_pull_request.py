@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import re
@@ -24,6 +23,7 @@ from kiro_crew.github_runner import (
 from kiro_crew.monitoring.github_provider_errors import (
     REASON_SHARED_COOLDOWN,
     classify_cli_error,
+    provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
 )
@@ -1825,35 +1825,6 @@ def _combine_provider_errors(
     return _reduce_provider_errors(present) if present else None
 
 
-def _transient_os_error(error: BaseException | None) -> bool:
-    """Classify bounded host-pressure and connection failures as retryable."""
-    return isinstance(error, OSError) and error.errno in {
-        errno.EAGAIN,
-        errno.EMFILE,
-        errno.ENFILE,
-        errno.ENOMEM,
-        errno.ECONNRESET,
-        errno.ETIMEDOUT,
-    }
-
-
-def _provider_exception_kind(error: BaseException) -> ProviderErrorKind:
-    """Map runner exceptions without letting supplemental reads erase primary facts."""
-    if isinstance(error, subprocess.TimeoutExpired):
-        return ProviderErrorKind.TRANSIENT
-    if isinstance(error, FileNotFoundError):
-        return ProviderErrorKind.SETUP
-    if isinstance(error, SetupError):
-        return (
-            ProviderErrorKind.TRANSIENT
-            if _transient_os_error(error.__cause__)
-            else ProviderErrorKind.SETUP
-        )
-    if _transient_os_error(error):
-        return ProviderErrorKind.TRANSIENT
-    return ProviderErrorKind.SETUP
-
-
 def _classified_failure(kind: ProviderErrorKind) -> _Failure:
     """Pair a classified kind with the reason code it is reported under."""
     return kind, _PROVIDER_ERROR_REASONS[kind]
@@ -1871,7 +1842,7 @@ def _resolver_refusal_reason(error: BaseException) -> str:
 def _exception_failure(error: BaseException) -> _Failure:
     """Classify a runner exception without letting it erase primary facts.
 
-    ``_provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
+    ``provider_exception_kind`` returns only TRANSIENT or SETUP, so the reason is
     derivable from the kind. The split is not cosmetic: TRANSIENT becomes
     RETRY_PROVIDER, but only until ``max_provider_errors`` (3 by default) is
     reached, after which it too retires the monitor; SETUP is not retryable at all
@@ -1880,7 +1851,7 @@ def _exception_failure(error: BaseException) -> _Failure:
     after the budget. If that classifier ever gains a third kind, this must gain
     the matching reason rather than stamping ``"provider_setup"`` on it.
     """
-    return _classified_failure(_provider_exception_kind(error))
+    return _classified_failure(provider_exception_kind(error))
 
 
 def _provider_error(
