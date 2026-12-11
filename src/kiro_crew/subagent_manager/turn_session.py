@@ -752,6 +752,7 @@ async def persist_spawn_records(
                 # a routed tier), and the effort.
                 pinned_model=info.model,
                 reasoning_effort=info.reasoning_effort,
+                **({"task_kind": info.task_kind} if info.task_kind else {}),
             )
             if _wrote:
                 break

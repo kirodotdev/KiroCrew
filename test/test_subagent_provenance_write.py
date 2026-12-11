@@ -143,11 +143,17 @@ async def test_provenance_written_once_before_the_spawn_event() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("effort", ["high", ""])
-async def test_provenance_write_records_the_runs_reasoning_effort(effort: str) -> None:
-    """The run's per-spawn reasoning effort rides the same write as
-    ``requested_model``, so a continuation after a gateway restart restores it
-    from state.json. A run spawned without one records ``""``."""
+@pytest.mark.parametrize(
+    ("effort", "task_kind"),
+    [("high", "coding"), ("", "")],
+    ids=["named-kind", "no-kind"],
+)
+async def test_provenance_write_records_the_runs_effort_and_task_kind(
+    effort: str, task_kind: str
+) -> None:
+    """The run's per-spawn reasoning effort and nonempty task kind ride the same
+    write as ``requested_model``, so a continuation after a gateway restart restores
+    them from state.json. A run spawned without either records only the empty effort."""
     sessions = _mock_sessions(served_model="model-served")
     manager = SubagentManager(
         sessions=sessions,
@@ -159,6 +165,7 @@ async def test_provenance_write_records_the_runs_reasoning_effort(effort: str) -
         id="prov02",
         task="provenance task",
         model="model-req",
+        task_kind=task_kind,
     )
     info.reasoning_effort = effort
     manager._log_spawned(info)
@@ -180,6 +187,10 @@ async def test_provenance_write_records_the_runs_reasoning_effort(effort: str) -
     assert len(prov_writes) == 1, f"expected one provenance write, got {prov_writes}"
     assert prov_writes[0]["requested_model"] == "model-req"
     assert prov_writes[0].get("reasoning_effort") == effort, prov_writes[0]
+    if task_kind:
+        assert prov_writes[0].get("task_kind") == task_kind, prov_writes[0]
+    else:
+        assert "task_kind" not in prov_writes[0], prov_writes[0]
 
 
 @pytest.mark.asyncio

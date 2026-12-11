@@ -1045,9 +1045,11 @@ class ContinuationCoordinator(ManagerComponent):
             )
             run_model = str(recorded_row.get("pinned_model") or "")
             run_effort = str(recorded_row.get("reasoning_effort") or "")
-            # ``task_kind`` is not in state.json, so an evicted run keeps the
-            # existing restart behavior documented in the subagent spec.
-            run_task_kind = ""
+            from kiro_crew.config.sections import TASK_KINDS
+
+            run_task_kind = str(recorded_row.get("task_kind") or "")
+            if run_task_kind not in TASK_KINDS:
+                run_task_kind = ""
         # Effort follows the model (rfc-worker-model-inheritance, rule 4): the
         # run's effort was chosen for the run's model, so a caller who names a
         # model gets that model's own effort resolution instead.

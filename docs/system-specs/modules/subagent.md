@@ -6614,9 +6614,10 @@ the owner's `agent.task_kind_models` / `agent.task_kind_efforts`; it never names
 model or level, and unpinned it changes nothing. Order and safety:
 [model-selection](../common/model-selection.md#per-task-kind-defaults-agenttask_kind_models-agenttask_kind_efforts).
 It is carried through the stagger queue (`queue_params`) and on `SubagentInfo`; a
-continuation of a live run inherits it, including when the caller names a model,
-so the owner's per-kind effort can still resolve for that model. It is not
-persisted in the run's `state.json`, so a continuation after a restart resolves
-without it. A dedicated session records the kind it cold-started with
+continuation inherits it, including after a gateway restart and when the caller
+names a model, so the owner's per-kind effort can still resolve for that model.
+A nonempty kind is persisted beside the run's model provenance in `state.json`;
+a recorded value outside the closed kind vocabulary is ignored. A dedicated
+session records the kind it cold-started with
 (`_Session.task_kind`) and `allocation_identity` carries it, so a reset or
 hard-stop successor and a compaction restart resolve the same kind's effort.
