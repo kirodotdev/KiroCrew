@@ -119,10 +119,13 @@ def _query(raw: Any) -> dict:
     """
     if not isinstance(raw, dict) or set(raw) - {"q", "kind", "filters", "meaning"}:
         raise MemoryEditError("Invalid memory filter.")
+    filters = raw.get("filters", {})
+    if not isinstance(filters, dict) or set(filters) - _FILTER_KEYS:
+        raise MemoryEditError("Invalid memory filter.")
     # A box over a search by meaning (the graph's box): only a copy of the box takes it,
     # resolved once to the ids the graph lights (memory_copy_source.plan).
     if "meaning" in raw and (
-        raw["meaning"] is not True or not raw.get("q") or "box" not in (raw.get("filters") or {})
+        raw["meaning"] is not True or not raw.get("q") or "box" not in filters
     ):
         raise MemoryEditError("Invalid memory filter.")
     query, kind = raw.get("q", ""), raw.get("kind", "all")
@@ -133,9 +136,6 @@ def _query(raw: Any) -> dict:
         or kind not in _KINDS
     ):
         raise MemoryEditError("Use a valid kind and a query up to 2000 characters.")
-    filters = raw.get("filters", {})
-    if not isinstance(filters, dict) or set(filters) - _FILTER_KEYS:
-        raise MemoryEditError("Invalid memory filter.")
     try:
         filters = memory_record_facets.parse_filters(filters)
     except memory_record_facets.FacetError as exc:
