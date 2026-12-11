@@ -633,6 +633,11 @@ async def _local_checkout(
             found = ""
         if found:
             env["SSH_AUTH_SOCK"] = found
+    else:
+        # The wrap did not keep the forward: the agent stays out of this step too,
+        # as it did when clone and checkout ran as one step.
+        env.pop("SSH_AUTH_SOCK", None)
+        env.pop("SSH_AGENT_PID", None)
     # The LFS smudge downloads objects, so it needs the operator's proxy and CA
     # variables when the transfer had them. Only a password-free proxy: one that
     # holds a credential stays off this step, as a filter driver inherits the env.
