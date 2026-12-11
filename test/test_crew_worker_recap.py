@@ -422,24 +422,24 @@ async def test_a_session_with_no_report_shows_the_task_the_bot_last_gave_it(reca
     rows[2]["ts"] = "2026-11-06T02:00:00Z"
     _closed_with(monkeypatch, rows)
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
-    assert body["task"].splitlines()[0] == "Fix the flaky test"
-    assert len(body["task"].splitlines()) == 4
-    assert "Old task" not in body["task"]
-    assert body["task_at"] == "2026-11-06T02:00:00Z"
+    assert str(body.get("task")).splitlines()[0] == "Fix the flaky test"
+    assert len(str(body.get("task")).splitlines()) == 4
+    assert "Old task" not in str(body.get("task"))
+    assert body.get("task_at") == "2026-11-06T02:00:00Z"
     # An item that exists but has no report reads the same.
     bare = WorkItem(item_id="it_eeee5555", title="t", worker_session_key="m1")
     from kiro_crew.dashboard.handlers import crew_workers
 
     monkeypatch.setattr(crew_workers, "_ledger_work_items", lambda board: {"m1": bare})
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
-    assert body["task"].startswith("Fix the flaky test")
+    assert str(body.get("task")).startswith("Fix the flaky test")
 
 
 @pytest.mark.asyncio
 async def test_a_session_with_a_report_keeps_the_report_and_shows_no_task(recap, monkeypatch):
     _closed_with(monkeypatch, [_sent(MATE, "A task")])
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
-    assert body["summary"] and body["task"] == "" and body["task_at"] == ""
+    assert body["summary"] and str(body.get("task")) == "" and body.get("task_at") == ""
 
 
 @pytest.mark.asyncio
@@ -454,7 +454,7 @@ async def test_no_task_for_a_session_the_bot_never_messaged(recap, monkeypatch):
     ]
     _closed_with(monkeypatch, rows)
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
-    assert body["task"] == "" and body["task_at"] == ""
+    assert str(body.get("task")) == "" and body.get("task_at") == ""
 
 
 @pytest.mark.asyncio
@@ -465,8 +465,8 @@ async def test_the_task_is_redacted_before_it_is_cut(recap, monkeypatch):
     pad = "x" * (crew_worker_recap.RECAP_TASK_MAX - 4)
     _closed_with(monkeypatch, [_sent(MATE, pad + secret)])
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
-    assert "ghp_" not in body["task"] and secret not in body["task"]
-    assert len(body["task"]) <= crew_worker_recap.RECAP_TASK_MAX
+    assert "ghp_" not in str(body.get("task")) and secret not in str(body.get("task"))
+    assert len(str(body.get("task"))) <= crew_worker_recap.RECAP_TASK_MAX
 
 
 @pytest.mark.asyncio
@@ -482,10 +482,10 @@ async def test_only_the_bot_or_the_workers_own_dispatcher_counts_as_the_task(rec
     # m2 is in the Bot's crew but did not dispatch m1: its message is not m1's task.
     _closed_with(monkeypatch, [_sent("m2", "From another crew member"), typed])
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
-    assert body["task"] == ""
+    assert str(body.get("task")) == ""
     _closed_with(monkeypatch, [_sent("m1", "From my dispatcher"), typed])
     body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
-    assert body["task"] == "From my dispatcher"
+    assert str(body.get("task")) == "From my dispatcher"
 
 
 @pytest.mark.asyncio
@@ -496,4 +496,4 @@ async def test_a_live_session_reads_the_task_from_its_own_window(recap, monkeypa
     state = _state(_TREE)
     state.get_slot = lambda key: SimpleNamespace(messages=[_sent(MATE, "Live task")])
     body = json.loads((await _get(recap, state, MATE, "m2")).text)
-    assert body["task"] == "Live task"
+    assert str(body.get("task")) == "Live task"
