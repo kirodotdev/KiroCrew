@@ -96,7 +96,7 @@ export function ArtifactActionMenuItems({ artifact, surface }: ArtifactActionPro
     <>
       {CONTRIBUTIONS.map((c) => c.menuItems && (
         // A broken contribution says so in the menu instead of vanishing.
-        <ErrorBoundary key={c.id} scope={`artifact-actions-menu:${c.id}`} fallback={(error) => <MenuItemsError error={error} />}>
+        <ErrorBoundary key={c.id} scope={`artifact-actions-menu:${c.id}`} fallback={(error) => <MenuItemsError error={error} surface={surface} />}>
           <c.menuItems artifact={artifact} surface={surface} />
         </ErrorBoundary>
       ))}
@@ -104,16 +104,18 @@ export function ArtifactActionMenuItems({ artifact, surface }: ArtifactActionPro
   )
 }
 
-/** A contribution's menu items failed to render: the notice in the menu, then
- *  its hand-off as a menu item. The hand-off is on: these menus hold no unsaved
- *  input (the viewer offers contributed items only outside edit mode). */
-function MenuItemsError({ error }: { error: Error }) {
+/** A contribution's menu items failed to render: the notice in the menu, then,
+ *  on a list entry, its hand-off as a menu item. */
+function MenuItemsError({ error, surface }: { error: Error; surface: ArtifactActionSurface }) {
   const id = useId()
   const message = error.message || error.name
   return (
     <>
       <ErrorNotice id={id} variant="inline" className="px-2 py-1.5" title={i18nT('components.errorBoundary.something_went_wrong')} message={message} messageClassName="sr-only" />
-      <ErrorNoticeMenuItem Item={DropdownMenuItem} message={message} describedBy={id} />
+      {/* The hand-off is on for a list entry, which holds no unsaved input.
+        * No hand-off: in the viewer an unsent comment draft or a board waiting
+        * to autosave would be lost when the hand-off leaves for chat. */}
+      {surface === 'list' && <ErrorNoticeMenuItem Item={DropdownMenuItem} message={message} describedBy={id} />}
     </>
   )
 }
@@ -136,8 +138,9 @@ export function ArtifactActionDetails({ artifact, surface, overOpenButton = surf
           fallback={(error) => surface === 'list'
             // The hand-off is on: a list entry holds no unsaved input.
             ? <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message || error.name} messageClassName="sr-only" askAgent />
-            // No hand-off: the viewer header also renders while the artifact is
-            // being edited, and leaving for chat would drop that unsaved buffer.
+            // No hand-off: the viewer can hold an unsaved edit buffer, an unsent
+            // comment draft or a board waiting to autosave, and leaving for chat
+            // would drop it.
             : <ErrorNotice variant="inline" title={i18nT('components.errorBoundary.something_went_wrong')} message={error.message || error.name} messageClassName="sr-only" />}
         >
           <c.detail artifact={artifact} surface={surface} />

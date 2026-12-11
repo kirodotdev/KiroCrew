@@ -152,7 +152,13 @@ describe('Artifact action seam', () => {
     // while an unsaved edit is open.
     expect(screen.getByText('Something went wrong')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Ask the agent' })).toBeNull()
-    fireEvent.click(await findMoreItem('Example action'))
+    const item = await findMoreItem('Example action')
+    // The broken contribution's notice is in the menu, but with no hand-off:
+    // the viewer may hold an unsent comment draft.
+    const menu = item.closest('[role="menu"]') as HTMLElement
+    expect(within(menu).getByText('Something went wrong')).toBeInTheDocument()
+    expect(within(menu).queryByRole('menuitem', { name: 'Ask the agent' })).toBeNull()
+    fireEvent.click(item)
     await waitFor(() => expect(picked).toHaveBeenCalledWith('launch-notes', 'viewer'))
   })
 
