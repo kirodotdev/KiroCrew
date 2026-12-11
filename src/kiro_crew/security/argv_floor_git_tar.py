@@ -1462,12 +1462,17 @@ def _frame_cannot_run_git_tar(source: str) -> bool:
     (``--body "use \\`x\\`"``), so reading each one costs the square of the body.
     Fail closed: any expansion keeps the frame, and a word is cut finer than the
     shell cuts it, quote and backslash splices removed (``gi''t``, ``g\\it``)."""
-    text = _shell_join_continuations(source)
-    text = _FRAME_ESCAPE_RE.sub(r"\1", text)
+    text = _FRAME_ESCAPE_RE.sub(r"\1", _shell_join_continuations(source))
     if _FRAME_EXPANSION_RE.search(text):
         return False
+    return not _frame_names_git_tar(source)
+
+
+def _frame_names_git_tar(source: str) -> bool:
+    """True if a word of frame *source* is, or globs to, git or tar (the one word scan)."""
+    text = _FRAME_ESCAPE_RE.sub(r"\1", _shell_join_continuations(source))
     words = _FRAME_VERB_WORD_RE.findall(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", text))
-    return not any(any(_git_tar_verbs(word)) for word in words)
+    return any(any(_git_tar_verbs(word)) for word in words)
 
 
 def _may_carry_case_distinct_names(text: str) -> bool:
@@ -1542,9 +1547,7 @@ def _frame_may_run_git_tar(source: str) -> bool:
     reads of a line disagree only a frame that can run git or tar loses anything to the
     lowered reading (an option word's written case), so an expansion counts only where
     it can build the program word.  An expansion in an argument alone does not."""
-    text = _FRAME_ESCAPE_RE.sub(r"\1", _shell_join_continuations(source))
-    words = _FRAME_VERB_WORD_RE.findall(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", text))
-    return any(any(_git_tar_verbs(word)) for word in words) or _expands_in_command_position(source)
+    return _frame_names_git_tar(source) or _expands_in_command_position(source)
 
 
 def _git_tar_verbs(word: str) -> "tuple[bool, bool]":
