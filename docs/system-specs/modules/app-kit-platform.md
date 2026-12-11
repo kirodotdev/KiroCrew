@@ -9857,7 +9857,8 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   `manager_install.update_app`). With no approval stored, the swap carries the
   entry as held (`_approved_grants_after_manifest_change` keeps only approved entries)
   and succeeds with it staged, so the adopted app's unattended tasks are refused
-  (`not_approved`) until the owner approves them. Only this family is held: a built-in
+  (`not_approved`) until the owner approves them. Only this family is held, and of
+  `hostData` the entries only the owner approves, by the same rule (§55): a built-in
   still approves its other explicit-only families by shipping, `members` and `slack`
   included, so on a built-in their approval is the copy's, not the owner's. The one-time
   import of an older build's set from the app's
@@ -10539,8 +10540,9 @@ held to it, since that copy keeps serving the app while E3 refuses the pin. Pinn
 **The row freezes the deleted copy for E9.** While a copy ships, `register_builtin_apps`
 rewrites the builtin-owned record from it at every start: its `app.json` copy and an
 approved set of everything the copy declares (`manager.builtin_approved_grants`, every
-staged family, explicit-only ones included, except an unattended grant, which keeps only
-the owner's stored approval, "Unattended tasks (level 44)"). Once the copy is gone
+staged family, explicit-only ones included, except an unattended grant and a `hostData`
+entry only the owner approves, each of which keeps only the owner's stored approval,
+"Unattended tasks (level 44)" and §55). Once the copy is gone
 nothing rewrites them, so a host that never booted the last release with the copy keeps
 an older, narrower record. The release that deletes a copy therefore adds `deletedCopy`
 to its
@@ -10797,12 +10799,17 @@ the swap carry the same families, `builtin_adoption_checks.ADOPTION_CARRIED_FAMI
 it is used. E9 runs on the same verified tree just before the swap, so a tree E9 passes is
 one the swap adopts. The swap stores only what the baseline's approval already covers
 (`_approved_grants_after_manifest_change`), so a carried entry stays unapproved until the
-owner approves it. The reason code stays `permission_widening`. Pinned by
+owner approves it. `hostData` is not a carried family: of it, both read one answer,
+`builtin_adoption_checks.held_outside_carried`, which carries held only the entries only
+the owner approves (`host_data_grants.OWNER_ONLY_ENTRIES`, §55), so any other held
+`hostData` entry refuses the adoption on both paths. The reason code stays
+`permission_widening`. Pinned by
 `test/test_builtin_adoption_widening_parity.py` (every flag of the list, the three named
 exceptions, and the real swap agreeing with E9 on each carried family while leaving its
 held entries unapproved), the `update_gated_flag` and `member_threads` cases of
 `test_a_pin_that_declares_more_than_the_frozen_copy_is_held_back`, and, on the record
-path of the shipped copies, `test/test_builtin_permission_parity.py`.
+path of the shipped copies, `test/test_builtin_permission_parity.py`; the `hostData`
+entries only the owner approves by `test/test_builtin_host_data_owner_only.py`.
 
 A `config.json` write refused because the file has a change made outside Kiro Crew
 pending review (`PendingEditBlocksSave`) is not a refusal of the pin: the outcome is
@@ -16809,9 +16816,16 @@ exactly one Security Event Log row however it leaves, caller `app:<name>`, sourc
 `app_context`, naming the operation and a count, never a profile name: the row is written
 by `host_data_grants.admitted` and nowhere else, as `allowed`, a denial with its reason, a
 mapped outcome (`not_found` for a missing artifact) or `error` with the exception's class.
-An adopted former built-in may declare only the entries its wheel copy declares (E9), so
-the AWS Control wheel copy declares the six it adopts with; `export.sessions.attachments`
-is not among them, and the app adopts it in its own repository.
+An adopted former built-in may declare only the entries its wheel copy declares, and
+beyond them only an entry only the owner approves (`host_data_grants.OWNER_ONLY_ENTRIES`:
+`export.sessions.attachments`). The adoption carries such an entry held
+(`builtin_adoption_checks.held_outside_carried`, which the adoption check and the swap
+both call), so the adopted app's call is refused `not_approved` until the owner approves
+the entry on the app's page, and any other held `hostData` entry still refuses the
+adoption. A built-in never approves such an entry by shipping it: its start keeps one only
+where the owner's stored approval holds it and the copy still declares it
+(`manager.builtin_approved_grants`), as for an unattended grant. Pinned by
+`test/test_builtin_host_data_owner_only.py`.
 
 **The profile registry (`ctx.aws_profiles`, `apps/aws_profiles_sdk.py`).** `awsProfiles.read`
 gives `registry()` (each entry's name, region and the AWS account id it was last verified
