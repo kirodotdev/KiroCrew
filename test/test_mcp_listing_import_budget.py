@@ -244,8 +244,12 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: (``security.argv_floor_self`` sits at the line cap), which ``argv_floor_self`` imports;
 #: the module count rose by that one file, which imports only ``ast``. The other servers had
 #: room.
+#: Raised by 1 for ``mcp-core`` (530 to 531): the line-cap split of
+#: ``browser_harness.ops`` moved the walker-source assembly into
+#: ``browser_harness.ops_walker``, which ``ops`` imports; the module count rose by that
+#: one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 530,
+    "mcp-core": 531,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

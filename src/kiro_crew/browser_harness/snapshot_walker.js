@@ -820,7 +820,7 @@
     return { unreadable: n, seen: seen, deep: deep };
   }
 
-  // -- the `read` op: the page's content as text --------------------------------
+  // -- the `read` op: the page's content as text or HTML ------------------------
 
   // The gateway pages the result; past this the page side stops, so a huge page
   // cannot make the worker's reply line unbounded.
@@ -1001,6 +1001,7 @@
   // read (cross-origin, or an `object` / `embed`) is counted, never read; so is
   // a root nested past the walk's depth, apart, in `deepRoots`.
   function readText(root) {
+    root = root || document.body || document.documentElement;
     var parts = [], size = 0;
     function add(node) {
       // Past the cap, not at it: one more root makes the content longer than the
@@ -1019,6 +1020,11 @@
     var scan = scanFrames(root, add);
     return { content: parts.join("\n\n"), skippedFrames: scan.unreadable - scan.deep, deepRoots: scan.deep };
   }
+
+  // The `read` op's html format: ops.py splices it in here for an html read only,
+  // so every other call's IPC line stays short. It replaces `readText` with
+  // `readHtml` on that walker, so `read` carries no html code of its own.
+  // @include snapshot_walker_html.js
 
   // App recipes (`browser_harness/recipes.py`). An embedded document takes input with
   // no top-document event, and a custom element with no readable shadow root may hide
@@ -1158,16 +1164,17 @@
       return result;
     },
 
-    // The page's text for the `read` op, scoped to `ref` when one is given.
-    // `skippedFrames` counts the frames left out, `deepRoots` the roots nested
-    // too deep to read.
+    // The page's content for the `read` op, scoped to `ref` when one is given:
+    // its text, or its html on the walker that carries the html half. ops.py
+    // still passes `format`, which this walker ignores. `skippedFrames` counts the
+    // frames left out, `deepRoots` the roots nested too deep to read. Kept short:
+    // every byte here rides on every walker call's IPC line.
     read: function (ref) {
       var root = null;
       if (ref) {
         root = lookup(ref);
         if (!root) return { ok: false, code: "ref_stale" };
       }
-      if (!root) root = document.body || document.documentElement;
       var read = readText(root);
       var out = { ok: true, url: String(location.href), title: String(document.title), skippedFrames: read.skippedFrames, deepRoots: read.deepRoots };
       var capped = read.content.length > READ_PAGE_CAP ? read.content.slice(0, READ_PAGE_CAP) : read.content;

@@ -58,10 +58,101 @@ customElements.define('x-label', XLabel);
 <div style="display:none"><button>Hidden away</button></div>
 </body></html>"""
 
+_INPUT_TYPES = (
+    "button",
+    "checkbox",
+    "color",
+    "date",
+    "datetime-local",
+    "email",
+    "file",
+    "hidden",
+    "image",
+    "month",
+    "number",
+    "password",
+    "radio",
+    "range",
+    "reset",
+    "search",
+    "submit",
+    "tel",
+    "text",
+    "time",
+    "url",
+    "week",
+)
+
+
+def _value_carriers(name: str) -> str:
+    inputs = "".join(
+        (
+            f'<input type="{input_type}" name="{name}" value="' f'{input_type.upper()}-LABEL">'
+            if input_type in {"button", "reset", "submit"}
+            else f'<input type="{input_type}" name="{name}" ' 'value="CONTROL-STATE-SENTINEL">'
+        )
+        for input_type in _INPUT_TYPES
+    )
+    option_label = (
+        f"SECRET-{name.upper()}-OPTION-LABEL"
+        if name.startswith("apiToken")
+        else "plain option label"
+    )
+    return (
+        inputs
+        + f'<textarea name="{name}">CONTROL-STATE-SENTINEL</textarea>'
+        + f'<select name="{name}"><optgroup value="CONTROL-STATE-SENTINEL">'
+        + f'<option value="CONTROL-STATE-SENTINEL">{option_label}</option></optgroup></select>'
+        + '<datalist><option value="CONTROL-STATE-SENTINEL">choice</option></datalist>'
+        + '<button value="CONTROL-STATE-SENTINEL">button label</button>'
+        + '<output value="CONTROL-STATE-SENTINEL">output label</output>'
+        + '<meter value="CONTROL-STATE-SENTINEL">meter label</meter>'
+        + '<progress value="CONTROL-STATE-SENTINEL">progress label</progress>'
+        + '<ol><li value="CONTROL-STATE-SENTINEL">item</li></ol>'
+        + '<data value="CONTROL-STATE-SENTINEL">data label</data>'
+        + f'<object><param name="{name}" value="CONTROL-STATE-SENTINEL"></object>'
+        + "".join(
+            f'<div role="{role}" name="{name}" value="CONTROL-STATE-SENTINEL" '
+            'aria-valuenow="CONTROL-STATE-SENTINEL" '
+            'aria-valuetext="CONTROL-STATE-SENTINEL">role label</div>'
+            for role in ("slider", "spinbutton", "combobox", "textbox")
+        )
+    )
+
+
+HTML_READ_PAGE = (
+    "<!doctype html><html><body><p>kept prose</p>"
+    + _value_carriers("quantity")
+    + _value_carriers("apiToken")
+    + "<template>"
+    + _value_carriers("quantity")
+    + _value_carriers("apiTokenTemplate")
+    + "</template>"
+    + "".join(
+        f'<{tag}><input value="RAW-TEXT-SENTINEL"></{tag}>'
+        for tag in (
+            "script",
+            "style",
+            "xmp",
+            "iframe",
+            "noembed",
+            "noframes",
+            "noscript",
+            "textarea",
+        )
+    )
+    + '<plaintext><input value="RAW-TEXT-SENTINEL"></plaintext></body></html>'
+)
+
 _LISTENING = re.compile(rb"DevTools listening on (ws://\S+)")
 
 
-async def _snapshot(binary: str, profile: Path) -> list[dict[str, Any]]:
+async def _evaluate(
+    binary: str,
+    profile: Path,
+    page: str,
+    expression: str,
+) -> Any:
     with unblocked_signals():
         proc = await asyncio.create_subprocess_exec(
             binary,
@@ -112,13 +203,13 @@ async def _snapshot(binary: str, profile: Path) -> list[dict[str, Any]]:
         frame = tree["frameTree"]["frame"]["id"]
         # Parses and runs the page's scripts before it answers, so the custom
         # elements are defined and upgraded by the time the walker runs.
-        await relay.send("Page.setDocumentContent", {"frameId": frame, "html": PAGE}, sid)
+        await relay.send("Page.setDocumentContent", {"frameId": frame, "html": page}, sid)
         out = await relay.send(
             "Runtime.evaluate",
-            {"expression": f"{ops.WALKER_SOURCE}.snapshot()", "returnByValue": True},
+            {"expression": expression, "returnByValue": True},
             sid,
         )
-        return out["result"]["value"]["nodes"]
+        return out["result"]["value"]
     finally:
         await relay.close()
         if proc.returncode is None:
@@ -126,6 +217,11 @@ async def _snapshot(binary: str, profile: Path) -> list[dict[str, Any]]:
         await asyncio.wait_for(proc.wait(), 30)
         if drain is not None:
             await drain
+
+
+async def _snapshot(binary: str, profile: Path) -> list[dict[str, Any]]:
+    value = await _evaluate(binary, profile, PAGE, f"{ops.WALKER_SOURCE}.snapshot()")
+    return value["nodes"]
 
 
 def test_a_slotted_web_component_dialog_and_its_buttons_are_in_the_snapshot(
@@ -152,3 +248,86 @@ def test_a_slotted_web_component_dialog_and_its_buttons_are_in_the_snapshot(
     # display: none still hides.
     assert "Hidden away" not in buttons
     assert all(n.get("ref") for n in nodes if n["role"] == "button")
+
+
+def test_html_read_blanks_control_state_and_raw_text_bodies(tmp_path: Path) -> None:
+    binary = os.environ.get(CHROMIUM_ENV, "")
+    if not binary:
+        pytest.skip(f"{CHROMIUM_ENV} is not set")
+    out = asyncio.run(
+        _evaluate(
+            binary,
+            tmp_path / "html-profile",
+            HTML_READ_PAGE,
+            f"{ops.WALKER_HTML_SOURCE}.read(null, 'html')",
+        )
+    )
+    assert out["ok"] is True
+    html = out["content"]
+    assert "CONTROL-STATE-SENTINEL" not in html
+    assert "RAW-TEXT-SENTINEL" not in html
+    assert "SECRET-APITOKEN-OPTION-LABEL" not in html
+    assert "SECRET-APITOKENTEMPLATE-OPTION-LABEL" not in html
+    assert 'value="SUBMIT-LABEL"' in html
+    assert 'value="RESET-LABEL"' in html
+    assert 'value="BUTTON-LABEL"' in html
+    assert "kept prose" in html
+    assert ">button label</button>" in html
+
+
+def test_html_read_scrubs_an_attribute_name_set_attribute_refuses(tmp_path: Path) -> None:
+    binary = os.environ.get(CHROMIUM_ENV, "")
+    if not binary:
+        pytest.skip(f"{CHROMIUM_ENV} is not set")
+    page = (
+        '<!doctype html><html><head><base href="https://site.example/app/"></head>'
+        '<body><div @keydown="ATTR-NAME-SECRET" '
+        '@click.prevent="/go?token=ATTR-URL-SECRET&amp;v=2">kept text</div>'
+        '<a href="https:\\\\alice:BS-1@files.example/report">a</a>'
+        '<a href="http://[::1?token=BAD-1">b</a>'
+        '<img data-src="//user:DSRC-1@cdn.example/a.png">'
+        '<div data-z="https://u:SP-4 PART@h.example/">z</div>'
+        '<div title="note: plain" data-next="/relative/page">k</div></body></html>'
+    )
+    out = asyncio.run(
+        _evaluate(
+            binary, tmp_path / "attr-profile", page, f"{ops.WALKER_HTML_SOURCE}.read(null, 'html')"
+        )
+    )
+    assert out["ok"] is True
+    html = out["content"]
+    assert "ATTR-NAME-SECRET" not in html
+    assert "ATTR-URL-SECRET" not in html
+    assert '@click.prevent="https://site.example/go?token=&amp;v="' in html
+    for secret in ("alice", "BS-1", "BAD-1", "user", "DSRC-1", "SP-4", "PART"):
+        assert secret not in html
+    assert 'href="https://files.example/report"' in html
+    assert '<a href="">b</a>' in html
+    assert 'data-src="https://cdn.example/a.png"' in html
+    assert 'data-z="https://h.example/"' in html
+    assert 'title="note: plain" data-next="/relative/page"' in html
+    assert "kept text" in html
+
+
+def test_html_read_of_a_frame_ref_resolves_against_the_frame_base_url(tmp_path: Path) -> None:
+    binary = os.environ.get(CHROMIUM_ENV, "")
+    if not binary:
+        pytest.skip(f"{CHROMIUM_ENV} is not set")
+    # The frame is written in place, so it is same-origin and ready before the
+    # walker runs, and its own <base> differs from the top page's.
+    page = (
+        '<!doctype html><html><head><base href="https://site.example/app/"></head>'
+        '<body><iframe id="f"></iframe><script>'
+        "var d = document.getElementById('f').contentDocument; d.open();"
+        'd.write(\'<base href="https://site.example/app/frame/">'
+        '<a href="next.html">frame link</a>\'); d.close();'
+        "</script></body></html>"
+    )
+    expression = (
+        f"(function () {{ var w = {ops.WALKER_HTML_SOURCE};"
+        " var n = w.snapshot().nodes.filter(function (x) { return x.name === 'frame link'; });"
+        " return n.length ? w.read(n[0].ref, 'html') : null; })()"
+    )
+    out = asyncio.run(_evaluate(binary, tmp_path / "frame-profile", page, expression))
+    assert out is not None, "the snapshot gave the frame's link no ref"
+    assert out["content"] == '<a href="https://site.example/app/frame/next.html">frame link</a>'
