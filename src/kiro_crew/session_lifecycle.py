@@ -475,6 +475,22 @@ class SessionLifecycleState:
     # it, and ``adopt_turn`` clears the record when the same task acquires the
     # successor itself (a replay), whose permit it then legitimately releases.
     orphaned_holders: dict[str, set[asyncio.Task[Any]]] = field(default_factory=dict)
+    # Canonical key -> the successor respawns a reset or a hard Stop started for
+    # it, while they run (``teardown._track_respawn``), a hard Stop's own task
+    # while its abort and reset run (``stop_turn``), and a rescuing reset's
+    # teardown scope from its pop until it creates the respawn
+    # (``_TeardownScope.fence_respawn``). ``remove`` and ``destroy`` mark the key's
+    # entries in ``closed_respawns`` in the lock hold of their pop (True once a
+    # ``destroy`` closed it): a respawn closed before it ran starts nothing, and
+    # one whose start was in flight ends the session it registered with the same
+    # verb instead of keeping a process for a closed chat.
+    respawns: dict[str, set[object]] = field(default_factory=dict)
+    closed_respawns: dict[object, bool] = field(default_factory=dict)
+    # A closed respawn's ending task -> the successor it may end
+    # (``turn_stop._end_closed_successor``): ``remove`` run by that task ends
+    # nothing unless the key still holds that session, checked in its pop's lock
+    # hold, so a close and a reopen that land first keep the reopened session.
+    successor_endings: dict[object, Any] = field(default_factory=dict)
 
 
 class _TeardownScope:
@@ -517,7 +533,7 @@ class _TeardownScope:
     pid.
     """
 
-    __slots__ = ("_table", "_key", "_session", "_on_pop")
+    __slots__ = ("_table", "_key", "_session", "_on_pop", "_fence")
 
     def __init__(
         self,
@@ -528,6 +544,7 @@ class _TeardownScope:
         self._key: str | None = None
         self._session: _SessionEntry | None = None
         self._on_pop = on_pop
+        self._fence: tuple[SessionLifecycleState, str] | None = None
 
     def note_pop(self, key: str, session: _SessionEntry) -> None:
         """Record the session ``reset`` is popping under *key*, in the same lock hold as the pop."""
@@ -543,8 +560,32 @@ class _TeardownScope:
         self._key = key
         self._session = session
 
+    def fence_respawn(self, state: SessionLifecycleState, key: str) -> None:
+        """Stand in for the respawn a rescuing reset creates after its teardown awaits.
+
+        Recorded under the canonical *key* in the pop's lock hold, so a ``remove`` or
+        ``destroy`` during those awaits marks this scope as it would the respawn.
+        """
+        state.respawns.setdefault(key, set()).add(self)
+        self._fence = (state, key)
+
+    def take_fence(self) -> bool:
+        """Drop the stand-in; True when a ``remove`` or ``destroy`` marked it."""
+        if self._fence is None:
+            return False
+        state, key = self._fence
+        self._fence = None
+        closed = state.closed_respawns.pop(self, None) is not None
+        entries = state.respawns.get(key)
+        if entries is not None:
+            entries.discard(self)
+            if not entries:
+                del state.respawns[key]
+        return closed
+
     def release(self) -> None:
         """Drop the entry this scope recorded; the entries other scopes hold are left alone."""
+        self.take_fence()
         if self._key is not None:
             entries = self._table.get(self._key)
             if entries is not None:
