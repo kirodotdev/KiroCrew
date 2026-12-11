@@ -34,7 +34,7 @@ def _bundle(tmp_path: Path, *members: tuple[str, bytes]) -> Path:
 
 
 def _carries(path: Path) -> bool:
-    # As `snapshot_main` does: the header scan walks the archive first, then the check runs.
+    # As `snapshot_main` does: the member list is loaded first, then the check runs.
     with tarfile.open(path) as tf:
         tf.getmembers()
         return snap._bundle_carries_data(tf)
