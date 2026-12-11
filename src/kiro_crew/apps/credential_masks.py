@@ -908,13 +908,23 @@ def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> b
     masked on this host before it lands, the app's own ``app.json`` there or not. Tightening
     only, like every record: the live record's entries stay and the bundle's are added after
     them; a live record that does not read cleanly is left as it is, since it already
-    fences the whole data folder. A bundle record that does not read cleanly adds nothing
-    (the data then rides as any app data does). True when the record was written. Raises ``OSError`` when it
-    cannot be written, so the caller refuses before any data moves.
+    fences the whole data folder. True when the record was written. Raises ``OSError``
+    when it cannot be written, or when the bundle's record is there but does not read
+    cleanly: on its source host that record fences the whole data folder, and the sandbox
+    masks no entry of it, so the data must not land without it. The caller refuses before
+    any data moves.
+
+    shortcut: the masks last until the app's install here rewrites the record from its own
+    ``app.json`` (:func:`remember_declaration`), as an update does; carry them past that
+    only if an install that declares fewer masks than the source ever needs to.
     """
     if not _APP_NAME_RE.fullmatch(app):
         return False
+    if not os.path.lexists(bundle_record):
+        return False
     incoming = _clean_declaration(bundle_record, app)
+    if incoming is None:
+        raise OSError(f"the bundle's credential-masks record for {app} does not read cleanly")
     if not incoming:
         return False
     live, clean = _read_declaration(live_record, app)

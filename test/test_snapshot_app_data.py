@@ -427,6 +427,24 @@ def test_a_restore_leaves_an_unreadable_live_masks_record_alone(tmp_path, monkey
     assert (dst / _MASKS_RECORD).read_text(encoding="utf-8") == "{not json"
 
 
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_a_bundle_masks_record_that_does_not_read_cleanly_refuses_the_restore(
+    tmp_path, monkeypatch, mode
+):
+    """On its source host that record fences the whole data folder; restoring the data
+    without any fence would leave its credentials open, so nothing is restored."""
+    _source(tmp_path, monkeypatch)
+    (tmp_path / "source" / _MASKS_RECORD).write_text("{not json", encoding="utf-8")
+    out = tmp_path / "out2"
+    assert snap.snapshot_main([str(out), *unpinnable_argv()]) == 0
+    bundle = next(out.glob("kirocrew-snapshot-*.tar.gz"))
+    dst = _home(tmp_path, monkeypatch, "target")
+
+    assert _restore(bundle, mode, "app-data") == 1
+
+    assert not (dst / "apps" / "tracker" / "data").exists()
+
+
 def test_a_restore_without_app_data_installs_no_masks_record(tmp_path, monkeypatch):
     bundle = _bundle_with_masks(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "target")

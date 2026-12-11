@@ -1696,14 +1696,18 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             try:
                 for tree in component_trees(APP_DATA):
                     rel = app_mask_record(tree)
+                    # Inside the loop: `test_each_trees_loop_is_guarded` requires it here.
                     if safe_tree_root(mc / APPS_DIR, what="destination root", home=mc) is None:
                         raise OSError(f"{APPS_DIR}/ does not resolve inside {mc}")
                     if adopt_restored_record(PurePosixPath(tree).parts[1], snap / rel, mc / rel):
                         print(f"  🔒 {_safe_name(rel)}")
             except OSError as exc:
                 _audit("state_restore_rejected", f"reason=masks_record_failed detail={exc}")
-                print(f"❌ Could not write an app's credential-masks record: {exc}")
-                print("   Nothing was restored; your app data is unchanged.")
+                print(f"❌ Could not install an app's credential-masks record: {exc}")
+                print(
+                    "   Nothing was restored; your app data is unchanged. Leave app-data out "
+                    "with --components to restore the rest."
+                )
                 return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
