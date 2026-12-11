@@ -36,11 +36,12 @@ import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
 import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
 import { NO_DIM, SELECTION_DIM_SHARE, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
-import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
+import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, ownLinesFrom, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
 import { useClickFocus } from './memoryGraph/useClickFocus'
 import { boxHoldsDot, checkReply, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
-import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
+import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, queueDraw, type ActivityFrame } from './memoryGraph/graphActivityRunner'
+import { LinkGrowth } from './memoryGraph/linkGrow'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
 import { useGoneCheck } from './memoryGraph/useGoneCheck'
 import { useNewPicture } from './memoryGraph/useNewPicture'
@@ -136,6 +137,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const [opened, setOpened] = useState<(Pick<GraphNodeRow, 'id' | 'ref' | 'record' | 'cluster'> & { at?: string }) | null>(null)
   /** The opened memory's focus on the canvas (clickFocus), set with `opened`; null while none is open. */
   const clickRef = useRef<ClickFocus | null>(null)
+  /** Its lines growing out of it on the open (linkGrow); the patched line shader reads it each draw. */
+  const [growth] = useState(() => new LinkGrowth(() => { const g = cosmosRef.current; if (g) queueDraw(g) }, () => motionRef.current.running))
   /** The opened detail's edit box is open: its typed text outlives a drop, a new build or a gone memory. */
   const editingRef = useRef(false)
   /** The one way a page event closes the opened detail: when `drops` says so, and never
@@ -582,12 +585,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const click = clickRef.current, clickAt = click ? shown.items.findIndex(x => x.id === click.id) : -1
     const drawn = withClickedLinks(links, shown.items, clickAt, click?.connected ?? [])
     linksRef.current = drawn
+    growth.from = clickAt; growth.firstOwn = ownLinesFrom(drawn, clickAt)
     const pairs = new Float32Array(drawn.length * 2), widths = new Float32Array(drawn.length)
     drawn.forEach((l, i) => { pairs[i * 2] = l.a; pairs[i * 2 + 1] = l.b; widths[i] = isClickedLink(l, clickAt) ? CLICKED_LINK.width : clickAt >= 0 ? REST_LINK_WIDTH : 1 })
     g.setLinks(pairs)
     g.setLinkWidths(widths)
     paintLinks()
-  }, [paintLinks])
+  }, [growth, paintLinks])
 
   /** Each shown memory's size factor for its kind; the zoom's dot size multiplies
    *  it on the GPU (scaleMarks). */
@@ -1135,6 +1139,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       attribution: '',
       // Read by the patched point shader each draw (scripts/cosmos-graph-activity.mjs).
       kcActivity: activity.uniforms,
+      kcGrow: growth,
       kcAfterDraw: () => {
         // The draw that just ran used the camera handed over last: the names move
         // onto it, in the same frame as the marks. The mount hands a
@@ -1366,7 +1371,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }).catch(err => { if (!disposed) setCanvasError(err) })
     return () => {
       disposed = true
-      teardown?.()
+      teardown?.(); growth.stop()
       if (animRef.current !== null) { cancelAnimationFrame(animRef.current); animRef.current = null }
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
       frameRef.current = null
@@ -1656,7 +1661,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const repaintFocus = useCallback(() => { if (cosmosRef.current) { pickLinks(); paint(); draw() } }, [pickLinks, paint, draw])
   /** A standing Select all's memories, which the canvas keeps in colour until the selection clears. */
   const pickIds = useMemo(() => (isIdPick(picked) ? new Set(picked.ids) : null), [picked])
-  const connected = useClickFocus({ openedId: opened?.id ?? null, dim: !lit && !picked && !selectPending && !box, pick: pickIds, rowOf, nameDot, focus: clickRef, repaint: repaintFocus })
+  // No canvas (WebGL failed): nothing to grow, and no frame loop to outlive the tab.
+  const growLines = useCallback((open: boolean) => { if (open && cosmosRef.current) growth.start(reducedRef.current); else growth.stop() }, [growth])
+  // Reduced motion turned on mid-growth: the lines are whole at once.
+  useEffect(() => { if (reduced) growth.stop() }, [reduced, growth])
+  const connected = useClickFocus({ openedId: opened?.id ?? null, dim: !lit && !picked && !selectPending && !box, pick: pickIds, rowOf, nameDot, focus: clickRef, repaint: repaintFocus, grow: growLines })
   /** The memory last opened from the card's list: its card takes the keyboard focus the pressed row had. */
   const pickedFromList = useRef<string | null>(null)
   // Any other open (a click on a dot, a close) is not from the list: its card leaves the focus where it is.
