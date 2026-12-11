@@ -1061,3 +1061,64 @@ describe('private member memory lifecycle', () => {
     expect(api.vectorEpisodicDelete).not.toHaveBeenCalled()
   })
 })
+
+describe('a store switch keeps the tab on screen', () => {
+  const shownTab = () => screen.getAllByRole('tab').find(tab => tab.getAttribute('aria-selected') === 'true')?.textContent
+  const pick = async (name: string) => {
+    fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
+    fireEvent.click(await screen.findByRole('option', { name }))
+  }
+
+  it('from one bot\'s store to another, without reading the Graph of a store nobody opened it on', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    await chooseWriter()
+    await screen.findByRole('tablist', { name: 'Memory for writer' })
+    expect(shownTab()).toBe('Recovery')
+    expect(await screen.findByRole('button', { name: /Back up now/i })).toBeVisible()
+    expect(api.memoryGraphOverview).not.toHaveBeenCalled()
+  })
+
+  it('from a bot\'s store to Global memory and back', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    await pick('Global memory')
+    await screen.findByRole('tablist', { name: 'Memory for Global memory' })
+    expect(shownTab()).toBe('Recovery')
+    pressMouse(screen.getByRole('tab', { name: 'Failures' }), { button: 0, ctrlKey: false })
+    await pick('reviewer')
+    await screen.findByRole('tablist', { name: 'Memory for reviewer' })
+    expect(shownTab()).toBe('Failures')
+    expect(screen.getByText(i18nT('memoryPage.failures_in_global'))).toBeVisible()
+  })
+
+  it('lets a deep link that lands later open its tab, and keeps that tab on the next switch', async () => {
+    const { rerender } = renderWithProviders(<MemoryTab refreshTrigger={0} selectedStore={MEMBER_STORE} />)
+    await loaded()
+    pressMouse(screen.getByRole('tab', { name: 'Recovery' }), { button: 0, ctrlKey: false })
+    rerender(<MemoryTab refreshTrigger={0} selectedStore={MEMBER_STORE} focus="failures" />)
+    await waitFor(() => expect(shownTab()).toBe('Failures'))
+    rerender(<MemoryTab refreshTrigger={0} selectedStore={OTHER_STORE} focus="failures" />)
+    await screen.findByRole('tablist', { name: 'Memory for writer' })
+    expect(shownTab()).toBe('Failures')
+  })
+
+  it('still drops an unsaved draft on a confirmed switch, and holds tab and draft when the person keeps editing', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await loaded()
+    await openProfile()
+    fireEvent.change(screen.getByDisplayValue(`Preferences for ${MEMBER_STORE}`), { target: { value: 'Unsaved member draft' } })
+    await chooseWriter()
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Discard changes' })).getByRole('button', { name: 'Keep editing' }))
+    expect(shownTab()).toBe('Profile')
+    expect(screen.getByDisplayValue('Unsaved member draft')).toBeVisible()
+    await chooseWriter()
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Discard changes' })).getByRole('button', { name: 'Discard changes' }))
+    await screen.findByRole('tablist', { name: 'Memory for writer' })
+    expect(shownTab()).toBe('Profile')
+    expect(await screen.findByDisplayValue(`Preferences for ${OTHER_STORE}`)).toBeVisible()
+    expect(screen.queryByDisplayValue('Unsaved member draft')).toBeNull()
+  })
+})
