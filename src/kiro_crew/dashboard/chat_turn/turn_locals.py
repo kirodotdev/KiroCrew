@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         _ChatSlot,
         _TurnExit,
     )
+    from kiro_crew.dashboard.chat_turn.dispatch_hooks import DispatchCall
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _TurnDiedNote
     from kiro_crew.dashboard.chat_turn.turn_stats import _FirstVisibleClock
     from kiro_crew.dashboard.deny_override import DenyOverrideOffer
@@ -256,6 +257,8 @@ class _ChatTurn:
     _engine_children: "bool | None"
     # The task each engine dispatch named, by its call id, for its approval card.
     _engine_dispatch_tasks: "dict[str, str]"
+    # Each KAS dispatch's hook input, name and posted mark, by its roster key.
+    _dispatch_calls: "dict[str, DispatchCall]"
     # The opaque key this turn's engine cards carry (``engine_subagent_cards.engine_turn_key``).
     _engine_turn_key: "str"
     _native_card_output: "dict[str, list[str]]"

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_runner import logger
+    from kiro_crew.dashboard.chat_runner import logger, pre_tool_input
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
         _reject_hook_blocked,
         _reject_hook_error,
@@ -112,7 +112,7 @@ async def _pre_tool_hooks_refused(
             turn,
             HOOK_EVENT_PRE_TOOL_USE,
             tool_name=validated_tool,
-            tool_input=hook_tool_input(event.raw_tool_params, event.tool_input),
+            tool_input=pre_tool_input(turn, event, validated_tool),
             tool_id=event.harness_tool_id,
             tool_identity=event.tool_name,
             mcp_server=event.mcp_server_name,

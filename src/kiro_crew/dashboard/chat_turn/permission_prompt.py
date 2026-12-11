@@ -38,7 +38,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_timeout_card,
 )
 from kiro_crew.deny_notice import host_reject_kwargs
-from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
+from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.readonly_bash import (
     command_invokes_git,
@@ -72,6 +72,7 @@ if TYPE_CHECKING:
         logger,
         pin_human_approval,
         post_linked_approval,
+        pre_tool_input,
         read_effective_agent,
         redact_credentials,
         redact_exfiltration_urls,
@@ -1074,7 +1075,7 @@ async def _on_permission_prompt(
         # runs, so those calls fire them here.
         pre_hook_results: list[str] = []
         if not turn._pre_tool_hooks_fired:
-            _parsed_input = hook_tool_input(event.raw_tool_params, event.tool_input)
+            _parsed_input = pre_tool_input(turn, event, validated_tool)
             try:
                 pre_hook_results = await _fire(
                     turn,

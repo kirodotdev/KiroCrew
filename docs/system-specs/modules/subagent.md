@@ -2194,6 +2194,15 @@ asker (0.66.117) leaves the card as it was, and only KAS writes either
 input, so no other harness's card gains one. Tests: `test_engine_subagent_approval_card.py`,
 `website/src/test/ChatInput.engineSubagentApproval.test.tsx`.
 
+**Hooks for a dispatch call.** The roster event of a dispatch frame carries two more
+keys on its own copy of the row, never on the stored row: `input` (the frame's
+`rawInput`, by reference) and, when the status closes the card, `finished` and the
+frame's `rawOutput` as `output` (`session_handle_native_children._dispatch_hook_carry`).
+Only the dashboard turn reads them (`chat_turn.dispatch_hooks`): the input waits in
+`turn._dispatch_calls` for the call's PreToolUse, and the first closing row of a call
+fires its PostToolUse. A dispatch the roster cap refused has no row and so no hook
+data. Tests: `test_kas_dispatch_hook_input.py`, `test_kas_dispatch_hooks_turn_loop.py`.
+
 ### Kiro Crew's own generated specs are not sub-agents
 
 Two kinds of spec Kiro Crew writes into the user-level agents directory — the

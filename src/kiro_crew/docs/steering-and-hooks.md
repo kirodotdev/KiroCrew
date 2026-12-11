@@ -338,6 +338,23 @@ tool output: `truncated` says whether it was cut, and `output_length` is the
 length of the text it was cut from, which is no more than about 8,000 for a tool
 result Kiro Crew reads over ACP.
 
+A KAS sub-agent call in a dashboard chat (`invoke_sub_agent`) fires both tool events
+too. Its `PreToolUse` carries the call's params in `tool_input` (`name`, `prompt`,
+`explanation`, `contextFiles`), redacted like any other call's. Its `PostToolUse` fires
+once, when the call closes, with the sub-agent's reply, or the reason it failed, in
+`tool_response`. A sub-agent reply is not held to the ACP result limit, so a Hooks
+page hook's `output_length` is the length of the whole redacted reply. An agent spec
+hook gets at most the first 30,000 characters of it, and its `output_length` is the
+length of that copy. The reply stays masked when the owner has turned credential
+redaction off. A prompt whose redacted text is not valid JSON gets no
+`tool_input`, as for any call. A turn keeps the params of at most 256 dispatches
+that have not closed, and none whose params, as the hook renders them, run past
+2,000,000 characters, so a call past that count, a call whose params are over that size,
+a call the roster cap refused, and a call whose permission request comes before its frame
+get no `tool_input`. An oversized call still gets its `PostToolUse`. A call name over
+512 characters reaches `PostToolUse` cut to 512 while `PreToolUse` got it whole, and a
+call id over 512 characters gives `PostToolUse` the dispatch tool's own id.
+
 In a dashboard chat, and on a channel turn that runs the Hooks page's hooks (your
 own conversation, such as a Slack 1:1 DM), `prompt` is your message, not the
 prompt Kiro Crew builds for the model: it has none of the agent prompt, rules,
