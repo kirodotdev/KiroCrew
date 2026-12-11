@@ -7753,4 +7753,7 @@ user-Stop arm and checked after it, with no warning, no failure callback or
 `CONTEXT_COMPACTIONS` count, and no recycle: the close owns the shutdown, and a
 recycle here would shut the same process down a second time. A key that holds a
 DIFFERENT session takes the ordinary failure arm, because that replacement did
-not reap the held session and `_restart_held` still must.
+not reap the held session and `_restart_held` still must; the claude arm
+(`keeps_session_across_compaction`), which recycles nothing, returns `"absent"`
+quietly for a closed OR replaced session (the key no longer holds the one it
+compacted), with no cooldown and no reinjection mark either.
