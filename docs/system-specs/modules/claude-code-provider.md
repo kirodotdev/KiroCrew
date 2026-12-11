@@ -1377,9 +1377,12 @@ background, the prompt's answer comes first, and the child's frames and its end
 arrive after, read as an agent-started turn
 (`test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl`).
 
-- `subagent_update` on the parent session: the child's `sessionId`, a `title` (the
-  agent type), a `description`, and a `state` (`running`, `requires_action`, or
-  `idle` with a `stopReason`);
+- `subagent_update` on the parent session: the child's `sessionId`, a `title` and a
+  `description` (below 0.99.1 the agent type and the task; from 0.99.1 the child's
+  name or task and, when it differs, the agent type, read by the reported version
+  against `CLAUDE_ACP_SUBAGENT_TITLE_IS_TASK_MIN_VERSION`; a title with no
+  description is then the agent type, and the prompt fills the task), and a `state` (`running`,
+  `requires_action`, or `idle` with a `stopReason`);
 - `session_message` on the child session: the prompt the child was handed, whose
   `messageId` is the Agent call's `toolCallId`;
 - the child's own `tool_call`, `tool_call_update` and `agent_message_chunk` frames
