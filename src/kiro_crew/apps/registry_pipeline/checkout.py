@@ -1590,7 +1590,7 @@ async def _git_clone_or_pull(
 
         log_lines.append(f"Cloning {_strip_git_target_userinfo(git_url)} (branch: {branch})...")
         _ensure_directory(dest.parent)
-        git_bin = _trusted_git()
+        git_bin = await asyncio.to_thread(_trusted_git)
         if not git_bin:
             return {
                 "ok": False,
