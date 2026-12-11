@@ -22,11 +22,12 @@ generated from the dashboard source rather than recalled. With ``area`` instead
 of ``query`` it lists one area of that index whole (``ui_index.browse_ui``,
 paged under the same byte cap), so a search miss can be answered by choosing
 the entry that means the question. Like ``search_docs`` it reads packaged files
-for its answer; it makes two bounded gateway calls, neither of which changes
-the static answer's content: which language the user's dashboard renders
-(``GET /api/guide/agent/language``), so labels are spelled as the screen
-spells them, and a live observation (``POST /api/guide/agent/observe``) that
-adds ``live`` per result.
+for its answer, with at most two bounded gateway calls: a live observation
+(``POST /api/guide/agent/observe``) that adds ``live`` per result and says
+which language the user's dashboard renders, so labels are spelled as the
+screen spells them, and, when no observation answered, that language on its
+own (``GET /api/guide/agent/language``), which for an app's own session also
+carries the app's declared guide targets.
 
 It also carries ``search_docs``: a read-only search and page read over the
 packaged user docs (``kiro_crew/docs/*.md``), so a how-to question ("how do I
@@ -86,7 +87,8 @@ from kiro_crew.mcp_guide_tool_list import (  # noqa: F401
 )
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import MCP_GUIDE_SCHEMAS, validate_tool_args
+from kiro_crew.validation_parts.field_engine import validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import MCP_GUIDE_SCHEMAS
 
 logger = logging.getLogger(__name__)
 
@@ -153,8 +155,8 @@ GUIDE_NOT_SHOWN_NOTE = (
 
 
 #: The instruction on every ``find_setting`` result. Some answers are not a
-#: Settings row (auto-approving one MCP tool on KAS is a ``permissions.yaml``
-#: rule), and the packaged docs say so where the registry cannot.
+#: Settings row (always allowing one MCP tool is a switch in MCP Servers and on
+#: its approval card), and the packaged docs say so where the registry cannot.
 _FIND_SETTING_NEXT = (
     "If no row here is what was asked, it may not be a setting: call search_docs "
     "with the same words before answering, and never suggest a config key from memory."
@@ -181,6 +183,13 @@ _PREVIEW_NOTE = (
 _NO_GUIDE_NOTE = (
     "None of these results has a guide: answer in words with its path from the "
     "result. Never say you can show, point at or guide to it, and never offer a card."
+)
+#: The instruction when the best match is a control the calling app declares on its
+#: own page that no guide may point at (the catalog refuses its label).
+_APP_CONTROL_NOTE = (
+    "The first result is a control on an app's page: answer in words with its "
+    "label and page. No guide or card is offered for it, so never say you can show, "
+    "point at or guide to it."
 )
 #: A messaging channel's Settings sub-page (Slack, Telegram, ...).
 _CHANNEL_SUB_PREFIX = "settings.sub.channels."
@@ -339,11 +348,11 @@ _MATCH_ORDER = (
 
 
 def _match_strength(r: dict[str, Any]) -> int:
+    """*r*'s rank in ``_MATCH_ORDER`` from 1, 0 for an unknown basis; a query
+    phrase ranks with a search term."""
     basis = str(r.get("match") or "")
     if basis in ("search_term", "query_phrase"):
         return 3
-    if basis == "phrase_overlap":
-        return 2
     return _MATCH_ORDER.index(basis) + 1 if basis in _MATCH_ORDER else 0
 
 
@@ -364,6 +373,8 @@ def _find_ui_next(d: dict[str, Any]) -> str | None:
     if not isinstance(results, list):
         return None
     rows = [r for r in results if isinstance(r, dict)]
+    if rows and rows[0].get("kind") == "app_control" and "guide_ref" not in rows[0]:
+        return _APP_CONTROL_NOTE
     flags = {
         str(req.get("setting_id"))
         for r in rows
@@ -679,7 +690,7 @@ def search_docs(query: str = "", page: str = "", offset: int = 0) -> dict[str, A
         df = sum(1 for *_rest, hits in matched if t in hits)
         rarity[t] = math.log(n / df) / math.log(n) if df and n > 1 else 1.0
     total_rarity = sum(rarity.values())
-    scored: list[tuple[int, str, str, list[str]]] = []
+    scored: list[tuple[int, str, str]] = []
     for name, text, lower, hits in matched:
         if not hits:
             continue
@@ -705,22 +716,28 @@ def search_docs(query: str = "", page: str = "", offset: int = 0) -> dict[str, A
             )
             n_whole = len(w.findall(lower))
             count += rarity[t] * (n_whole + 0.5 * (len(t.findall(lower)) - n_whole))
-        score = round(score * held) + min(round(count), 99)
-        lines = [
-            ln.strip()[:_DOCS_LINE_CHARS]
-            for ln in text.splitlines()
-            if ln.strip() and any(t.search(ln.lower()) for t in terms)
-        ]
-        lines.sort(key=lambda ln: -sum(1 for t in terms if t.search(ln.lower())))
-        scored.append((score, name, _doc_title(text, name), lines[:_DOCS_MAX_LINES]))
+        scored.append((round(score * held) + min(round(count), 99), name, text))
     # A tie goes to the shorter page name: it is the closer match.
     scored.sort(key=lambda r: (-r[0], len(r[1]), r[1]))
+    # The score reads neither the title nor the lines, so only the pages
+    # returned are split into lines for them.
     return {
         "results": [
-            {"page": name, "title": title, "lines": lines}
-            for _score, name, title, lines in scored[:_DOCS_MAX_RESULTS]
+            {"page": name, "title": _doc_title(text, name), "lines": _doc_lines(text, terms)}
+            for _score, name, text in scored[:_DOCS_MAX_RESULTS]
         ]
     }
+
+
+def _doc_lines(text: str, terms: list[re.Pattern[str]]) -> list[str]:
+    """*text*'s lines holding a query word, those holding the most first."""
+    lines = [
+        ln.strip()[:_DOCS_LINE_CHARS]
+        for ln in text.splitlines()
+        if ln.strip() and any(t.search(ln.lower()) for t in terms)
+    ]
+    lines.sort(key=lambda ln: -sum(1 for t in terms if t.search(ln.lower())))
+    return lines[:_DOCS_MAX_LINES]
 
 
 #: How long ``find_ui`` waits for the user's tab, end to end. The gateway
@@ -740,20 +757,136 @@ def _dashboard_ui_lang() -> str | None:
     """The language the caller's dashboard tab renders, or ``None`` when unknown.
 
     One bounded ask of the gateway (``GET /api/guide/agent/language``), fed by
-    the ``X-UI-Lang`` header of the user's own latest send in this chat. Never
-    fails the search: a refusal, no tab or a timeout leaves the labels in the
-    question's language, as before.
+    the ``X-UI-Lang`` header of the user's own latest send in this chat, else
+    the configured dashboard language. It never fails its caller: a refusal
+    or a timeout reads as ``None``.
+    """
+    return _ui_lang_of(_dashboard_language())
+
+
+def _ui_lang_of(answer: dict[str, Any]) -> str | None:
+    """The language a gateway answer names in ``ui_lang``, or ``None`` when it names none."""
+    tag = answer.get("ui_lang")
+    return tag if isinstance(tag, str) and tag else None
+
+
+def _dashboard_language() -> dict[str, Any]:
+    """The gateway's language answer for this session, or ``{}`` when it could not be asked.
+
+    Besides ``ui_lang`` it carries, for an app's own session, that app's
+    declared guide targets (:func:`_with_app_targets`).
     """
     sk, err = _strict_session_key()
     if err:
-        return None
+        return {}
     try:
         d = _get("/api/guide/agent/language", session_key=sk, timeout=_UI_LANG_WAIT_SECONDS)
     except Exception:  # a hint must never fail the search
         logger.debug("find_ui dashboard language lookup failed", exc_info=True)
-        return None
-    tag = d.get("ui_lang") if isinstance(d, dict) else None
-    return tag if isinstance(tag, str) and tag else None
+        return {}
+    return d if isinstance(d, dict) and not d.get("error") else {}
+
+
+def _with_app_targets(
+    d: dict[str, Any], answer: dict[str, Any], query: str, surface: str | None = None
+) -> dict[str, Any]:
+    """*d* with the declared app controls that match *query*.
+
+    *answer* is the gateway's language or observe answer, which carries
+    ``app_targets`` (``dashboard.handlers.guide._app_target_fields``): for an
+    app's own session (``app`` set) its own app's targets, put first; for the
+    person's session (``app`` empty) every enabled app's, put after the
+    dashboard's own results so an app's label never outranks them. A row offers
+    ``app.show`` as its guide_ref when the catalog would start it
+    (``guide_app_show.matching_targets``); otherwise ``_find_ui_next`` tells the
+    agent to answer in words. For an app's session it also drops every
+    guide_ref whose action that session may not start. When the gateway cut the
+    person's rows at its cap the result carries ``app_targets_truncated``.
+    """
+    app, rows = answer.get("app"), answer.get("app_targets")
+    if d.get("error") or not isinstance(rows, list):
+        return d
+    from kiro_crew.guide_app_show import APP_SESSION_ACTIONS, matching_targets
+
+    caller_app = app if isinstance(app, str) else ""
+    by_app: dict[str, dict[str, dict[str, str]]] = {}
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        name = str(r.get("app") or caller_app)
+        if name and (not caller_app or name == caller_app):
+            by_app.setdefault(name, {})[str(r["id"])] = {
+                "label": str(r.get("label") or ""),
+                "page": str(r.get("page") or ""),
+            }
+    terms = _query_terms(query)
+    # An app's own page is no dashboard surface: a search kept to one surface
+    # ("settings", "chat") gets none of the app's targets.
+    found = (
+        []
+        if surface
+        else [
+            row
+            for name, targets in by_app.items()
+            for row in matching_targets(name, targets, terms)
+        ]
+    )
+    results = d.get("results")
+    listed = results if isinstance(results, list) else []
+    kept = _startable_refs_only(listed, APP_SESSION_ACTIONS) if caller_app else listed
+    if answer.get("app_targets_truncated") is True and not surface:
+        # The gateway sent only the first apps' targets: a miss here is not proof.
+        d = {**d, "app_targets_truncated": True}
+    if not found:
+        return {**d, "results": kept} if isinstance(results, list) else d
+    if caller_app:
+        return {**d, "status": "ok", "ambiguous": False, "results": found + kept}
+    if not kept and len({row["app"] for row in found}) > 1:
+        return {**d, "status": "ok", "ambiguous": True, "tied": len(found), "results": found}
+    return {
+        **d,
+        "status": "ok",
+        "ambiguous": bool(kept) and d.get("ambiguous") is True,
+        "results": kept + found,
+    }
+
+
+def _startable_refs_only(rows: list[Any], allowed: frozenset[str]) -> list[Any]:
+    """*rows* without a guide_ref whose action is not in *allowed*.
+
+    An app's session may start only some actions: a guide_ref it would be
+    refused (``app_scoped_caller``) is not offered to it, whether the row came
+    from a search or from an area listing.
+    """
+    return [
+        (
+            {k: v for k, v in r.items() if k != "guide_ref"}
+            if isinstance(r, dict)
+            and isinstance(r.get("guide_ref"), dict)
+            and r["guide_ref"].get("action_id") not in allowed
+            else r
+        )
+        for r in rows
+    ]
+
+
+def _browse_for_caller(area: str, lang: str | None, offset: Any) -> dict[str, Any]:
+    """``find_ui``'s ``area`` listing, labelled in the dashboard's language.
+
+    The gateway's language answer also says whether the caller is an app's own
+    session; for one, the listing keeps only the guide_refs it may start, as a
+    search does (:func:`_with_app_targets`).
+    """
+    from kiro_crew.ui_index import browse_ui
+
+    answer = _dashboard_language()
+    d = browse_ui(area, lang, offset, label_lang=_ui_lang_of(answer))
+    app, entries = answer.get("app"), d.get("entries")
+    if d.get("error") or not isinstance(app, str) or not app or not isinstance(entries, list):
+        return d
+    from kiro_crew.guide_app_show import APP_SESSION_ACTIONS
+
+    return {**d, "entries": _startable_refs_only(entries, APP_SESSION_ACTIONS)}
 
 
 def _observable_ids(d: dict[str, Any]) -> list[str]:
@@ -809,15 +942,22 @@ def _find_with_live(query: str, lang: str | None, surface: str | None) -> dict[s
     reported. Only when no observation could be asked (no observable id, or
     the call failed) is the language asked for on its own.
     """
-    from kiro_crew.ui_index import find_ui
+    from kiro_crew.ui_index import find_ui, relabel
 
     probe = find_ui(query, lang, surface)
     ids = _observable_ids(probe)
     obs = _observe(ids)
-    tag = obs.get("ui_lang")
-    shown = (tag or None) if isinstance(tag, str) else _dashboard_ui_lang()
-    d = find_ui(query, lang, surface, label_lang=shown) if shown else probe
-    return _with_live(d, obs=obs)
+    # An app's own session is never observed, so it always asks here. Either
+    # answer carries the declared app targets this caller may be offered.
+    answer = {} if isinstance(obs.get("ui_lang"), str) else _dashboard_language()
+    shown = _ui_lang_of(obs) or _ui_lang_of(answer)
+    d = probe
+    if shown:
+        # Searched again only when the dashboard's language reads the question
+        # or writes the labels in another locale than the first search did.
+        same = relabel(probe, lang, shown)
+        d = same if same is not None else find_ui(query, lang, surface, label_lang=shown)
+    return _with_app_targets(_with_live(d, obs=obs), answer or obs, query, surface)
 
 
 def _with_live(d: dict[str, Any], *, obs: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -919,7 +1059,7 @@ def _blocker_for(
     scopes on its path that reported closed. A scope or predicate the tab did
     not know about (``unknown``) is never a blocker.
     """
-    if status in ("pointable", "offscreen"):
+    if status in _ON_SCREEN:
         return None
     gates = gates or {}
     unmet = [p for p in plan_predicates if predicate_states.get(p) == "unmet"]
@@ -969,8 +1109,6 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # caller identity. Only the optional live observation of a search's
         # results resolves the strict key, and a refusal there leaves every
         # result not_observed instead of failing the search.
-        from kiro_crew.ui_index import browse_ui
-
         query, area = (args.get("query") or "").strip(), (args.get("area") or "").strip()
         if bool(query) == bool(area):
             return "Error: pass `query` to search or `area` to browse (one of them, not both)"
@@ -981,8 +1119,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # Labels are spelled as the user's own dashboard shows them, whatever
         # language the question is in; ``lang`` only reads the question.
         if area:
-            shown = _dashboard_ui_lang()
-            d = browse_ui(area, args.get("lang") or None, args.get("offset") or 0, label_lang=shown)
+            d = _browse_for_caller(area, args.get("lang") or None, args.get("offset") or 0)
         else:
             d = _find_with_live(query, args.get("lang") or None, args.get("surface") or None)
             hint = _find_ui_next(d)

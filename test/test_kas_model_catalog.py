@@ -104,7 +104,8 @@ class TestTheMeasurement:
         resp = _bundle_session_new()
         assert "models" not in resp
         assert "availableModels" not in resp
-        assert catalog.catalog_rows_from_session(resp) == []
+        # From 0.66.157 the response carries the same select the update does.
+        assert [r["model_name"] for r in catalog.catalog_rows_from_session(resp)] == ["auto"]
         select = _bundle_model_select()
         assert "models" not in select
         rows = catalog.catalog_rows_from_session(select)
@@ -185,7 +186,7 @@ class TestRowShape:
             )
         assert [r["model_name"] for r in rows] == ["a"]
         # The over-long id is refused and SAID: a duplicate and a blank are not.
-        assert [r.getMessage() for r in caplog.records] == [
+        assert [r.getMessage() for r in caplog.records if r.name == catalog.logger.name] == [
             f"KAS model select refused 1 option(s): over {model_registry.ADVERTISED_MODELS_MAX_IDS} "
             f"ids or over {model_registry.ADVERTISED_MODEL_ID_MAX_CHARS} chars"
         ]
@@ -200,7 +201,7 @@ class TestRowShape:
     def test_a_clean_select_logs_nothing(self, caplog):
         with caplog.at_level(logging.WARNING, logger=catalog.logger.name):
             catalog.catalog_rows_from_session(_select([_option("auto"), _option("a")]))
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == catalog.logger.name] == []
 
     def test_text_fields_are_clamped(self):
         wide = "d" * (model_registry.ADVERTISED_MODEL_ID_MAX_CHARS * 2)
@@ -237,6 +238,20 @@ class TestRecording:
         catalog.record_catalog(_select([_option("auto")]), ACP_BACKEND_KAS, identity=_ID)
         assert catalog.record_catalog({"sessionId": "s"}, ACP_BACKEND_KAS, identity=_ID) is False
         assert _recorded() is not None
+
+    def test_an_auto_only_select_does_not_replace_the_accounts_models(self):
+        """A reopened chat on an engine whose model list has not landed answers
+        ``session/load`` with ``auto`` alone; the account's recorded list stays, and
+        an ``auto``-only select still records on a cold catalog or for another account."""
+        full = _select([_option("auto"), _option("m-1")])
+        auto_only = _select([_option("auto")])
+        assert catalog.record_catalog(full, ACP_BACKEND_KAS, identity=_ID) is True
+        assert catalog.record_catalog(auto_only, ACP_BACKEND_KAS, identity=_ID) is False
+        assert [r["model_name"] for r in _recorded() or []] == ["auto", "m-1"]
+        assert catalog.record_catalog(auto_only, ACP_BACKEND_KAS, identity="account-b") is True
+        assert catalog.recorded_catalog_snapshot("account-b") == [
+            {"model_id": "auto", "model_name": "auto", "display_name": "auto", "description": ""}
+        ]
 
     def test_the_reader_gets_a_copy(self):
         catalog.record_catalog(_select([_option("auto")]), ACP_BACKEND_KAS, identity=_ID)
@@ -362,7 +377,7 @@ class TestTheVaultIdentity:
 
         reads: list[str] = []
 
-        def _read() -> str:
+        def _read(*_a: object) -> str:
             reads.append("vault")
             return _ID
 
@@ -373,3 +388,14 @@ class TestTheVaultIdentity:
         kas = await KasHarness().session_extras("", work_dir=None)
         assert kas.vault_identity == _ID
         assert reads == ["vault"]
+
+
+class TestPickerRows:
+    def test_ergo_row_carries_the_static_context_window(self):
+        # The engine's select has no context window, so the KAS picker reads
+        # Ergo's 1M from the registry instead of leaving the meter blank.
+        from kiro_crew.dashboard.handlers.models_kas_bundle import _picker_row
+
+        row = _picker_row({"model_name": "amazon-ergo"})
+
+        assert row["context_window"] == 1_000_000

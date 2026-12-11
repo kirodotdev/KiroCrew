@@ -49,9 +49,7 @@ def _refusal(tid: str, field: str, value: Any) -> dashboard_agentic.WriteRefused
     return caught.value
 
 
-# -------------------------------------------------------------------------- #
 # the manifest declares a shape and the loader checks it
-# -------------------------------------------------------------------------- #
 
 
 class TestTheManifestShape:
@@ -141,9 +139,7 @@ class TestTheManifestShape:
             parse_manifest(raw)
 
 
-# -------------------------------------------------------------------------- #
 # the write is checked against the shape
-# -------------------------------------------------------------------------- #
 
 
 class TestTheWriteChecksTheShape:
@@ -235,9 +231,7 @@ class TestTheWriteChecksTheShape:
         assert entry["value"] == {"v": "ok"}
 
 
-# -------------------------------------------------------------------------- #
 # dashboard_fields: the shape, the current value, a summary per fold field
-# -------------------------------------------------------------------------- #
 
 
 class TestWhatDashboardFieldsReturns:
@@ -299,9 +293,7 @@ class TestWhatDashboardFieldsReturns:
         assert "Your mistake book" in text
 
 
-# -------------------------------------------------------------------------- #
 # the [DASHBOARD] block on the crewmate's turn
-# -------------------------------------------------------------------------- #
 
 
 class TestTheTurnBlock:
@@ -319,6 +311,17 @@ class TestTheTurnBlock:
         assert "Fields you write: ci, for_you, verdict." in block
         assert "mistake" not in block.lower(), "the mistake book stays behind dashboard_fields"
         assert len(block.splitlines()) <= 4
+
+    def test_with_the_crew_panel_off_the_block_names_the_page_and_no_field(self) -> None:
+        from kiro_crew.dashboard_templates import instance
+
+        # No Bot chat mounts kirocrew-panel then, so there is no dashboard_write to call.
+        instance.adopt("code-reviewer", "project-report")
+        with patch("kiro_crew.members.crew_panel_enabled", return_value=False):
+            block = dashboard_agentic.turn_block("code-reviewer", "code-reviewer")
+        assert "Your Dashboard tab shows template project-report" in block, block
+        assert "Fields you write" not in block
+        assert "Upkeep:" not in block
 
     def test_an_unadopted_crewmate_is_told_its_tab_shows_the_suggestions_page(self) -> None:
         # The website draws the suggestions page, not the generic default, for a

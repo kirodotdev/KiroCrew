@@ -286,6 +286,18 @@ class TestUndeclaredFileServers:
         lines = [r.getMessage() for r in caplog.records if "pooled stub" in r.getMessage()]
         assert lines and all("\n" not in line for line in lines)
 
+    def test_the_dropped_stubs_share_one_log_line(self, home, work, caplog):
+        names = [f"server-{i:02d}" for i in range(30)]
+        _write(home / "mcp.json", {"mcpServers": {name: {} for name in names}})
+        stamped = stamp_settings_mcp([_agent()], "a", work)
+        with caplog.at_level(logging.INFO, logger="kiro_crew.acp.kas_settings_mcp"):
+            assert without_excluded_stubs([{"name": n} for n in names], stamped) == []
+        lines = [r.getMessage() for r in caplog.records if "not sent" in r.getMessage()]
+        assert len(lines) == 1
+        line = lines[0]
+        assert line.startswith("30 pooled stub(s) not sent")
+        assert "server-00, server-01" in line and line.endswith("(+22 more)")
+
     def test_an_opted_in_agent_keeps_its_pooled_stubs(self, home, work):
         _write(home / "mcp.json", {"mcpServers": {"pooled": {}}})
         session = [{"name": "pooled"}]
@@ -341,6 +353,54 @@ class TestTimeout:
         out = _finish(_agent(mcpServers=servers), work)
         assert out["mcpServers"]["s"] == {"command": "x", "timeout": 5000}
         assert out["mcpServers"]["t"] == {"command": "y", "timeout": 90000}
+
+    @pytest.mark.parametrize("seconds", [60, 1, 999, 0, -5])
+    def test_a_timeout_under_a_second_gets_the_default(self, home, work, seconds):
+        # A file that works in kiro-cli can carry ``"timeout": 60`` (seconds, as
+        # other MCP clients write it); KAS reads it as 60 ms and the server never
+        # connects. kiro-cli's own default applies instead, 300 s for a remote one.
+        # The ``timeoutMs`` alias is held to the same floor.
+        servers = {
+            "s": {"command": "x", "timeout": seconds},
+            "r": {"url": "https://h", "timeout": seconds},
+            "t": {"command": "y", "timeout": seconds, "timeoutMs": 90_000},
+            "m": {"command": "x", "timeoutMs": seconds},
+            "u": {"url": "https://h", "timeoutMs": seconds},
+            "b": {"command": "y", "timeout": 5, "timeoutMs": seconds},
+        }
+        out = _finish(_agent(mcpServers=servers), work)["mcpServers"]
+        assert out["s"] == {"command": "x", "timeout": 120_000}
+        assert out["r"] == {"url": "https://h", "timeout": 300_000}
+        assert out["t"] == {"command": "y", "timeout": 90_000}
+        assert out["m"] == {"command": "x", "timeout": 120_000}
+        assert out["u"] == {"url": "https://h", "timeout": 300_000}
+        assert out["b"] == {"command": "y", "timeout": 120_000}
+
+    def test_an_unstamped_entry_gets_only_its_short_timeouts_replaced(self):
+        # A sub-agent target carries no stamp, so its block reaches KAS as written.
+        servers = {"s": {"command": "x", "timeout": 60}, "k": {"command": "y", "timeout": 5000}}
+        target = {"id": "t", "mcpServers": servers}
+        out = finish_settings_mcp(target)
+        assert out["mcpServers"] == {
+            "s": {"command": "x", "timeout": 120_000},
+            "k": {"command": "y", "timeout": 5000},
+        }
+        assert servers["s"]["timeout"] == 60, "the caller's entry is not mutated"
+        kept = {"id": "t", "mcpServers": {"k": servers["k"]}}
+        assert finish_settings_mcp(kept) is kept
+
+    def test_a_one_second_timeout_is_kept(self, home, work):
+        out = _finish(_agent(mcpServers={"s": {"command": "x", "timeout": 1000}}), work)
+        assert out["mcpServers"]["s"]["timeout"] == 1000
+
+    def test_a_one_second_timeout_ms_is_kept(self, home, work):
+        servers = {
+            "s": {"command": "x", "timeoutMs": 1000},
+            "t": {"command": "y", "timeoutMs": 90_000},
+        }
+        out = _finish(_agent(mcpServers=servers), work)["mcpServers"]
+        assert out["s"] == {"command": "x", "timeout": 1000}
+        assert out["t"] == {"command": "y", "timeout": 90_000}
 
     @pytest.mark.parametrize(
         ("init", "want"), [(300_000, 300_000), (900_000, 600_000), (10, 120_000)]

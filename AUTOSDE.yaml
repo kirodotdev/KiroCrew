@@ -85,8 +85,20 @@ custom-rules:
       - Auto-approve / YOLO mode: an AD-HOC activation (Slack command, dashboard
         picker, API) MUST auto-expire — either on a timed TTL capped at the
         SafetyOverride 24h ceiling, or, when the operator selects the
-        `until_shutdown` duration, when the process stops. Never persist an
-        ad-hoc grant across a restart. A grant the operator DECLARED in
+        `until_shutdown` duration, when the user stops Kiro Crew. An ad-hoc
+        YOLO grant and an owner's dashboard chat Trust / Trust reads are KEPT
+        across every exit the user did not choose (any restart, an update's
+        re-exec, a crash or kill, a host reboot, a SIGTERM nobody sent through
+        Kiro Crew) and end only on a stop the user chose, which writes the
+        user-stop mark first (decision
+        docs/decisions/2026-11-18-yolo-and-chat-trust-survive-every-exit-the-user-did-not-choose.md).
+        Persist such a grant ONLY through kept_grants.py: an HMAC-signed record
+        under the sandbox-HIDDEN `kept-grants` directory, never the transcript or
+        any agent-writable file; read fail-closed (unsigned, malformed or
+        tampered means no grant); restore only what the ceiling in force still
+        permits (approval_modes, yolo_max_seconds from the ORIGINAL activation,
+        session_mode_permitted), never extending a timed grant; and audit every
+        restore and every clear as the manual mode_change does. A grant the operator DECLARED in
         owner-only config (`agent.dangerously_skip_permissions`; the camelCase and legacy `yolo` spellings are also read) MAY
         persist without expiry and IS re-established at each startup: it is a
         standing instruction, is held in memory only (never written to disk), is
@@ -313,9 +325,9 @@ custom-rules:
       - `test/conftest.py` adds ~40 MORE autouse fixtures, and it applies ONLY to
         `test/`. Tests under `src/kiro_crew/apps/builtins/**/tests/` see the
         rootdir conftest plus that app's own
-        `tests/conftest.py` where one exists (`auto_improvement`,
-        `code_review_sage`, `spec_builder` have one; the other apps do not), and
-        `aws_control/crew/runtime/container_tests/` sees the rootdir conftest
+        `tests/conftest.py` where one exists (`auto_improvement` has one;
+        the other apps do not), and
+        `src/kiro_crew/crew_image/runtime/container_tests/` sees the rootdir conftest
         plus its own.
         So a test there gets the host floor -- which now includes the data home,
         the import-time `~/.kiro` bindings, the SEL dir, the subagent registry,
@@ -350,8 +362,7 @@ custom-rules:
       ENOSPC to every other process on the machine while 90% of the BYTES are
       still free, so it does not look like a disk problem. Use pytest's
       `tmp_path` (or `tmp_path_factory.mktemp`); in a `unittest.TestCase`, an
-      autouse fixture method that sets `self.root = tmp_path / ...`
-      (`test_issue_radar_deps.py::_per_test_dirs`). A `with
+      autouse fixture method that sets `self.root = tmp_path / ...`. A `with
       tempfile.TemporaryDirectory()` block is fine only when nothing it starts
       (a thread, a child, a store that mkdirs on read) can outlive the block.
       `semgrep/test-determinism.yaml`'s `kirocrew.test-shared-tmp-dir` refuses a
@@ -517,8 +528,19 @@ custom-rules:
           stand-in answers only where that check gives no verdict
           (testing-conventions § A host probe that asks a different program
           than the one under test).
+      14. (D1) A scripted event stream (`_set_stream`, `_async_iter`, a list
+          of events a fake client yields) whose events start a TASK in the
+          product, followed by an assertion on what that task did inside the
+          same turn, when the script ends the turn right after the event that
+          starts it. Production's next model step runs for seconds; the
+          script's runs in a few loop steps, so a task that hops a thread
+          loses on a slow runner (a held steer's boundary flush, #38449, red
+          on five macOS PRs). The script must wait on the task's own signal
+          before its next event, the way a real model step outlasts it
+          (testing-conventions § A scripted stream that ends at once races
+          any task its events start).
 
-      14. (D13) A test that lets the HOST answer what the code reads: a real tool
+      15. (D13) A test that lets the HOST answer what the code reads: a real tool
           found on the inherited `PATH` or in a fixed install directory (the
           operator's kiro-cli, a version-manager shim, a launcher), a command
           name in fixture data that production resolves with `shutil.which`
@@ -530,14 +552,14 @@ custom-rules:
           another. Pin the probe, give the test its own `HOME`, or spawn
           through the helper that fixes the trait (testing-conventions § What
           the host lends the suite, and must not).
-      15. A shell stand-in whose TERM/INT trap the test relies on, while the
+      16. A shell stand-in whose TERM/INT trap the test relies on, while the
           step it `wait`s on stays in the process group the test signals
           (`sleep 30 & wait $!` with no `set -m` / `setsid`). On macOS bash 3.2
           the step dies of the same signal and the shell can exit without
           running the trap. Also flag a stop of that stand-in bounded by a
           product grace constant instead of the suite's safety net
           (testing-conventions § Shell stand-ins that trap a group signal).
-      16. An assertion of WHICH check refused an input (`_denied_by(x) ==
+      17. An assertion of WHICH check refused an input (`_denied_by(x) ==
           "<rule-id>"`, `"<reason text>" in verdict`) where another check on
           the path could answer first: the test's name or comment says its
           point is only that the input is refused ("is refused", "without an
@@ -552,7 +574,7 @@ custom-rules:
           ordering of the checks, or a table whose rows each carry their
           expected rule at that rule's bound, is fine (testing-conventions §
           Refusal tests).
-      17. A probe of a crew log's kernel lock (`file_lock(..., wait=False)` on
+      18. A probe of a crew log's kernel lock (`file_lock(..., wait=False)` on
           a unit's `.lease`, or a helper that wraps one) made after
           `assert_drained()` / `emit.flush()` alone, with no `eager.drain()`
           before it. The eager folder writes savepoints under this process's
@@ -563,6 +585,20 @@ custom-rules:
           `_can_take_ownership` in `test/crew_log_emit_helpers.py`, which
           drain the folder first, or drain it yourself (testing-conventions §
           Filesystem tests).
+      19. A fabricated pid whose test stubs the kill call but not every read
+          that picks the kill path (`pgroup_of`, `pgroup_of_leader`,
+          `pgroup_exists`, `pid_exists`, `process_start_time`). Those reads
+          answer from the real process table, so when a real process owns the
+          number the code takes a path the test never stubbed and signals a
+          stranger (#42561, red on four macOS PRs). Stub the branch-picking
+          reads too and make the unstubbed killer raise (testing-conventions §
+          Liveness tests with fabricated PIDs).
+      20. Several threads that each `print()` a line to one pipe the test reads
+          line by line. `print` writes the text and the newline as two writes,
+          so lines interleave; `flush=True` does not help (#42788). Write each
+          line with one `os.write(fd, (line + "\n").encode())`
+          (testing-conventions § Lines that several threads print to one
+          pipe).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -585,6 +621,86 @@ custom-rules:
       replaced by a NAMED lost-run ceiling sized from a cited measurement. FLAG
       the rest on every path this rule covers (`a-ratchet-may-only-tighten`
       covers the same loosening under `test/`).
+
+  - id: a-cross-file-check-reruns-on-latest-main
+    blocking: false
+    file-patterns:
+      - "test/**/*.py"
+      - "scripts/**/*.py"
+      - ".github/*baseline*"
+      # Committed generator output and what the generators read
+      # (website/scripts/gen-settings-registry.mjs, gen-ui-index.mjs).
+      - "src/**/*.generated.json"
+      - "website/src/**/*.gen.ts"
+      - "website/scripts/gen-*.mjs"
+      - "website/scripts/settingsExtract.ts"
+      - "website/scripts/lib/ui-index*.mjs"
+      - "website/src/pages/settings/**"
+      - "website/src/pages/overview/PortabilityTab.tsx"
+      - "website/src/pages/developer/KasBundleCard.tsx"
+      - "website/src/pages/developer/KiroSignInCard.tsx"
+      - "website/src/pages/developer/OrchestratorMemoryToggle.tsx"
+      - "website/src/pages/chat/command-center/AutomaticCardSetting.tsx"
+      - "website/src/pages/connections/OAuthAppPanel.tsx"
+      - "website/src/components/commandPalette/**"
+      - "website/src/uiLocations/**"
+      - "website/src/App.tsx"
+      - "website/src/i18n/locales/*.json"
+      - "src/kiro_crew/apps/builtins/**/app.json"
+      # Product code an inventory test counts (test_typed_words_readers.py).
+      - "src/kiro_crew/**/*.py"
+    rule: |
+      When the diff adds or edits a cross-file check (a baseline, an
+      allowlist, a declared-sites list, a facade name list, a route label
+      list) or the data it compares, leave ONE non-blocking note: rebase onto
+      the latest `main` and let CI run again right before merge. Two PRs that
+      are each green can be red together, and git sees no conflict (#41913,
+      #41830, #43931). Never block on it: the diff cannot show whether the
+      branch was rebased (testing-conventions § Some cross-file checks must
+      stay exact).
+
+      The same note applies when the diff changes what a committed generated
+      file is built from, or the file itself:
+      - `src/kiro_crew/docs/settings-registry.generated.json`,
+        `src/kiro_crew/docs/ui-index.generated.json` or a `website/src/**/*.gen.ts`;
+      - a settings control in a panel `panelRoots` in
+        `website/scripts/settingsExtract.ts` lists (`website/src/pages/settings/**`
+        and the files named above), or `settingsManual.ts`, `settingsRoute.ts`,
+        `settingsTypes.ts`;
+      - a `<Route>` in `website/src/App.tsx`, a file under
+        `website/src/uiLocations/`, an i18n label those read, a built-in app's
+        `ui.pages`, or a `uiLocation(...)` / `data-ui-location` marker added
+        or moved in any `website/src` file.
+      The note says: rebase onto the latest `main`, run `npm run gen:settings`
+      then `npm run gen:ui` in `website/`, commit what changed, and let CI run
+      again. A branch cut before another settings or route change merged
+      leaves main's generated file stale, though both PRs were green
+      (#42608 and #37658 crossed #47580; fixed in #47844 and #48059).
+
+      In `src/kiro_crew/**/*.py`, leave the note only when an added or
+      removed line names a signal `test/test_typed_words_readers.py` counts
+      (its `SIGNALS`, `SOURCE_USER`, or a `_text_injected` / `text_injected`
+      / `TEXT_INJECTED_META_KEY` mark). The inventory landed while such a
+      change was open and main went red (fixed in cf5a3845d5, #47944).
+      Say nothing for other Python changes.
+
+  - id: a-shell-byte-filter-runs-in-the-c-locale
+    blocking: false
+    file-patterns:
+      - "**/*.sh"
+      - ".github/workflows/*.yml"
+      - ".github/actions/**"
+    rule: |
+      When an added or changed shell line pipes raw bytes (a `git cat-file`
+      blob, a `head -c` slice, a binary file) into `tr`, `sed`, `grep`, `awk`,
+      `cut` or `wc -m` without `LC_ALL=C` on that tool, leave ONE non-blocking
+      note: put `LC_ALL=C` in front of it. GNU tools read bytes in any locale,
+      but the macOS tools read the locale's charset, and in `en_US.UTF-8` they
+      stop with `Illegal byte sequence` at the first invalid byte. With
+      `|| true` or an unchecked pipe the result is silently empty (#48253:
+      every binary read as text on macOS, fixed in #48597). Say nothing when
+      the input is text the script itself wrote, or when the tool already runs
+      under `LC_ALL=C` (testing-conventions § Host tool dialects).
 
   - id: top-level-imports
     blocking: false
@@ -1017,6 +1133,71 @@ custom-rules:
       - Editing docs/decisions/README.md itself (index rows, rule wording).
       - A change to a label, placement or behaviour that no entry records.
 
+  - id: yolo-and-trust-stay-unbound
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/dashboard/grant_answers.py"
+      - "src/kiro_crew/dashboard/chat_turn/grant_override.py"
+      - "src/kiro_crew/dashboard/chat_turn/permission_prompt.py"
+      - "src/kiro_crew/dashboard/chat_turn/elicitation_prompt.py"
+      - "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
+      - "src/kiro_crew/dashboard/deny_override.py"
+      - "src/kiro_crew/dashboard/chat_api/slot_approval.py"
+      - "src/kiro_crew/dashboard/state_parts/chat_slot.py"
+      - "src/kiro_crew/dashboard/state_parts/slot_turns.py"
+      - "src/kiro_crew/safety_override*.py"
+      - "src/kiro_crew/acp/elicitation.py"
+      - "src/kiro_crew/security/denied_rules*.py"
+      - "src/kiro_crew/security/deny_waiver.py"
+      - "src/kiro_crew/hook_runtime/denied_commands.py"
+    rule: |
+      What a live YOLO and an owner-set "Trust all tools" allow is a recorded
+      maintainer decision:
+      docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md
+      (#49727), restated in #50546. On an
+      owner-sent dashboard turn either grant answers a deny-rule override card
+      and an MCP confirm-only ask with no card, every time, with no limit; only
+      the maintainer's held set (`grant_answers.HELD_FOR_A_PERSON_RULE_IDS` and
+      `HELD_FOR_A_PERSON_PREFIXES`) keeps its card. This rule exists so that a
+      later session or review round cannot add the limits back one reasonable
+      sounding condition at a time.
+
+      - FLAG a change that adds a new condition, card, held-list entry, scope
+        check, rate or count limit, session cap or extra approval, beyond
+        what the 2026-12-08 decision names, to what a live YOLO or an
+        owner-set Trust allows: in
+        `grant_answers.held_for_a_person`, `grant_answering`,
+        `is_confirm_only`, `elicitation_answered_by` or
+        `override_answered_by`, in `chat_turn/grant_override.py`, on the
+        `_yolo_covers` path in `chat_turn/permission_prompt.py`, or on the
+        slot's Trust owner marker (`_trust_owner_set`), unless the SAME pull
+        request adds a new maintainer decision entry under docs/decisions/
+        whose `Supersedes:` line names the 2026-12-08 entry above. A safety
+        argument, a review finding or "defence in depth" is not that entry.
+      - Review lanes: do NOT raise a finding that ASKS for such a limit (a
+        cap, a held rule, a card, a narrower scope) on a change that keeps
+        within the decision. Asking for one is outside what review decides.
+
+      Still findings (flag these as usual; they are defects, not limits):
+      - A grant that reaches a caller the decision does not name: a
+        non-owner, a turn the owner did not send, a card turn
+        (`_no_auto_approve`), a sub-agent's request, an app-, cron-, channel-
+        or Slack-bound slot, or a Trust the owner did not set.
+      - A grant that skips the re-judge with only the offered key waived,
+        PreToolUse hooks, the transport floor, a self-guard key or the
+        `deny_exception` / `auto_approved` audit rows.
+      - A grant that answers a held rule, a form that asks for values or a
+        URL ask.
+
+      Allowed (do NOT flag): removing a YOLO or Trust limit that the decision
+      does not record and that the list above does not name, fixes that keep
+      the recorded behaviour, tests, and the existing `agent.yolo_duration`
+      lifetime. Two limits are within the decision and also allowed: a held
+      rule id in a category the decision already holds (a whole-disk or home
+      wipe, mkfs, dd onto a device, a push the protected-branch rules refuse,
+      a reverse shell), and a scope check that closes a leak to a caller the
+      decision does not name (the first item under "Still findings").
+
   - id: recurring-defect-patterns
     blocking: false
     file-patterns:
@@ -1239,8 +1420,9 @@ custom-rules:
       `test/test_process_cache_floor_ratchet.py` enforces the common shape, but
       only in a CI run whose checkout already contains it (a PR whose last green
       run is older than the ratchet merges without meeting it), and only for an
-      empty container whose name contains `cache`, `stores` or `memo`. This
-      rule is the review-time check for every shape, read from the base commit.
+      empty container whose name contains `cache`, `stores` or `memo`, or a
+      module-level `None` a function rebinds through `global`. This rule is the
+      review-time check for every shape, read from the base commit.
 
       FLAG a name the diff ADDS at MODULE scope in `src/kiro_crew/` (outside
       `tests/` and `*_tests/` trees) only when ALL three hold:
@@ -1301,7 +1483,9 @@ custom-rules:
       - a name the diff MOVES or RENAMES whose reset moves with it in the same
         PR, and a name the diff only reads or deletes. A moved name listed in
         `test/process_cache_floor_baseline.txt` with no reset IS flagged: the
-        ratchet keys its baseline on `path::name`, so the move needs the reset;
+        ratchet keys its baseline on `path::name`, so the move needs the reset.
+        A first production READER of a name listed there with no reset IS
+        flagged too: the reader turns a leftover entry into an answer (D11);
       - code under `if __name__ == "__main__":` or a CLI entry that no test
         imports and calls.
       When unsure whether a value is per-test, say why in an advisory finding
@@ -1391,6 +1575,7 @@ custom-rules:
       - ".github/sync-io-in-async-fs-baseline.txt"
       - ".github/agent-sdk-boundary-baseline.txt"
       - ".github/docs-lint-baseline.txt"
+      - ".github/route-access-baseline.txt"
       - "website/src/i18n/untranslated-baseline.json"
       - "website/src/i18n/untranslated-strict-baseline.json"
       - "website/src/i18n/render-baseline.json"
@@ -1716,6 +1901,14 @@ custom-rules:
       FIELD of an item is bounded too. 4096 rows of an unbounded title is
       unbounded, and the cap's own comment will say the growth is refused.
 
+      Beyond the bounds required below, this rule asks for no cap. FLAG a missing
+      bound only when the finding names what runs out without it (memory, disk, a
+      hang, a leak, another program's crash).
+
+      At its limit, a bound keeps the rest working: page, split, or refuse only the
+      part that is over and say so. FLAG a bound that drops or denies everything
+      because one part was over, or that the person cannot see.
+
       Found in review here: the native-child roster capped its ROW COUNT at 4096
       and type-checked the id, while each row also retained a backend-authored
       name, title and status with no length bound at all — and a second structure
@@ -1862,6 +2055,37 @@ custom-rules:
       output, rows a dedicated card draws from structured meta, and assistant
       rows carrying the compaction card's own notice markers.
 
+  - id: a-route-declares-its-action-and-tier
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/dashboard/routes/**"
+      - "src/kiro_crew/dashboard/server_runtime/**/*.py"
+      - "src/kiro_crew/dashboard/route_access.py"
+      - "src/kiro_crew/**/routes*.py"
+      - ".github/route-access-baseline.txt"
+    rule: |
+      An HTTP route added to the gateway comes with a `RouteAccess(action,
+      tier)` entry in `ROUTES` in `kiro_crew.dashboard.route_access`
+      (docs/system-specs/modules/route-access.md).
+      `test/test_route_access_labels.py` decides whether an entry exists; this
+      rule judges whether it is right.
+
+      - FLAG a line added to `.github/route-access-baseline.txt`. The baseline
+        lists the routes that had no entry when the table arrived and only
+        shrinks; a new route gets an entry, not a baseline line.
+      - For each route this diff adds or re-paths, read the handler. FLAG an
+        action name that does not say what the handler does, and a `.read`
+        name on a handler that writes a file, starts a job or changes state,
+        whatever its HTTP method.
+      - FLAG a new route labelled `stable` or `preview` with no contract test
+        for its request and response in the diff, and a `/v1` route whose tier
+        disagrees with what docs/request-for-change/rfc-crew-api.md or its
+        OpenAPI file says about that route.
+
+      Allowed (do NOT flag): a route whose entry and handler agree; a baseline
+      line deleted because its route gained an entry or was removed; a diff
+      that touches these files and adds or re-paths no route.
+
   - id: a-wheel-install-job-pins-its-python
     blocking: false
     file-patterns:
@@ -1891,3 +2115,26 @@ custom-rules:
       Allowed (do NOT flag): stdlib-only steps that install nothing from this
       project; installs of unrelated tools (`pip install zizmor`); comment-only
       edits.
+  - id: a-test-size-is-not-checked-against-the-real-host
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      Product code that caps a value at a share of the host (the pod memory
+      cap is 80% of physical RAM, the pod CPU cap is one core per CPU, in
+      `src/kiro_crew/pod/limits.py`) refuses a fixed size on a small runner.
+      `test_pod_up_checkout.py` wrote `MEMORY=8G` and failed on every macOS
+      runner (about 7 GiB, cap 5734M), on six unrelated pull requests. See
+      "A size the product checks against the real host" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that writes a fixed memory size or CPU
+        quota and runs code that checks it against the host's RAM or CPU
+        count, when neither the test nor an autouse fixture it imports pins
+        that host size (`host_memory_cap_bytes`, `host_cpu_cap_percent`,
+        `platform_compat.host_total_mib`, `os.cpu_count`).
+
+      Allowed (do NOT flag): tests of the cap itself that set their own host
+      size; sizes below the floor a test expects to be refused; tests in
+      modules that already import `_isolate_pod_host_state` once it pins the
+      host size.

@@ -79,6 +79,19 @@ _AGENT_UNTRUSTED_TEXT_FIELDS = (
     "telegram_account",
 )
 
+# Agent-record fields that hold a LIST of free text, masked element by element: a
+# value the field mask would change is left out of the list rather than shown as the
+# sentinel, because a press on a conversation starter sends its text. Same ratchet as
+# the tuple above, over the ``list[str]`` fields.
+_AGENT_UNTRUSTED_TEXT_LIST_FIELDS = ("starters",)
+
+
+def _mask_agent_free_text_list(value: object) -> object:
+    """*value* with each item :func:`_mask_agent_free_text` would change left out."""
+    if not isinstance(value, list):
+        return _mask_agent_free_text(value)
+    return [item for item in value if _mask_agent_free_text(item) == item]
+
 
 def _mask_agent_free_text(value: object) -> object:
     """Render ONE agent-record free-text value for the config response.
@@ -253,6 +266,9 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
             for field_name in _AGENT_UNTRUSTED_TEXT_FIELDS:
                 if field_name in record:
                     record[field_name] = _mask_agent_free_text(record[field_name])
+            for field_name in _AGENT_UNTRUSTED_TEXT_LIST_FIELDS:
+                if field_name in record:
+                    record[field_name] = _mask_agent_free_text_list(record[field_name])
         if removed:
             if masked.get("default_agent") in removed:
                 masked["default_agent"] = _SENSITIVE_MASK
@@ -454,9 +470,6 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
             )
             _result["applied"] = applied
             _result["restart_required"] = restart_required
-            # This raw write bypasses save(), which is what drops retired keys;
-            # do it here so the load-time "dropped on the next save" holds.
-            _resolution.drop_retired_section_keys(data)
             return data
 
         try:
@@ -546,12 +559,24 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     *kas_in_use* (from :func:`_kas_in_use`) says whether any session here runs on
     KAS, Bots included, so the dashboard shows the Kiro sign-in wherever something
     signs in with it, not only on a KAS main harness. ``None`` leaves it out.
+
+    Where the security policy turns MCP registry mode on, ``agent.mcp_registry_mode``
+    reads ``true`` here, as every reader of the mode takes it; the stored value is
+    left as it is.
     """
     from kiro_crew.edition_locks import feature_previews, locked_controls
+    from kiro_crew.managed_env import settings as managed_env_settings
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
 
     body = _masked_config_dict(cfg)
+    agent = body.get("agent")
+    if isinstance(agent, dict) and registry_mode_set_by_policy():
+        agent["mcp_registry_mode"] = True
     if kas_in_use is not None:
         body["kas_in_use"] = kas_in_use
+    # Whether Settings offers the Kiro Managed Environments preview: only the boolean,
+    # never the sign-in values it is read from.
+    body["managed_env_available"] = managed_env_settings.available(cfg)
     dashboard = body.get("dashboard")
     if isinstance(dashboard, dict) and "feature_previews" in dashboard:
         # Unchanged on oss; {} in LTS, whatever the Debug tools lock does.

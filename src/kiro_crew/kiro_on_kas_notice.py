@@ -60,16 +60,35 @@ def kiro_selection_runs_on_kas() -> bool:
     return KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
 
 
+def kas_backend_offered() -> bool:
+    """Whether a spawn naming backend ``kas`` would be admitted on this host now.
+
+    The two reads ``POST /api/spawn`` admits a named backend by
+    (``dashboard.messaging_api.spawn._requested_backend``): selectable here, which a
+    policy that denies ``kas`` narrows, and installed with no restart pending. A mode
+    refusal names ``kas`` as the remedy only then. Blocking (the install probe, cached).
+    """
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS, selectable_backend_values
+    from kiro_crew.agent_sdk.backend_install import probe_backend, startable_now
+
+    if ACP_BACKEND_KAS not in selectable_backend_values():
+        return False
+    return startable_now(probe_backend(ACP_BACKEND_KAS))
+
+
 def kiro_cli_runs_on_kas() -> bool:
     """Whether a Kiro CLI pick would run on KAS here, whatever is stored. Blocking.
 
-    The remap's own conditions (``_read_backend_choice``): off the bundle route, and
-    :func:`~kiro_crew.acp_backends.kiro_cli_pick_backend` answers KAS.
+    Off the bundle route, and kiro-cli's help verdict names v3
+    (:func:`~kiro_crew.agent_sdk.backends.kiro_cli_listed_backend` answers KAS). The help
+    verdict, not the start check a saved pick then runs
+    (:func:`~kiro_crew.agent_sdk.backends.kiro_cli_pick_backend`): with no pick stored
+    nothing is started, and a refusal on record already takes KAS off this host.
     """
-    from kiro_crew.acp_backends import ACP_BACKEND_KAS, kiro_cli_pick_backend
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, kiro_cli_listed_backend
     from kiro_crew.config.loader_document import acp_backend_bundle_route
 
-    return not acp_backend_bundle_route() and kiro_cli_pick_backend() == ACP_BACKEND_KAS
+    return not acp_backend_bundle_route() and kiro_cli_listed_backend() == ACP_BACKEND_KAS
 
 
 def _claim() -> bool:
@@ -116,7 +135,14 @@ async def deliver_when_floor_lands(state: Any, floor: "asyncio.Future[Any] | Non
     if note is None:
         return False
     try:
-        state.notify(NOTE_KIND, note["title"], note["body"], url=note["url"], channel=NOTE_CHANNEL)
+        state.notify(
+            NOTE_KIND,
+            note["title"],
+            note["body"],
+            url=note["url"],
+            channel=NOTE_CHANNEL,
+            i18n={"id": "kiro_cli_on_kas"},
+        )
     except Exception:  # noqa: BLE001 - the claim is spent; the panel still shows the offer
         logger.warning("could not deliver the Kiro CLI on KAS notice", exc_info=True)
         return False

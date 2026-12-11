@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { screen, fireEvent, act } from '@testing-library/react'
+import { screen, fireEvent, act, within } from '@testing-library/react'
 import { i18next } from '../i18n/all'
 import { renderWithProviders, createTestStore } from './helpers'
 import { namedCeiling } from './namedCeiling'
-import OverviewPage from '../pages/OverviewPage'
+import OverviewPage, { kasAgentsSignedOut } from '../pages/OverviewPage'
 import { api } from '../api/client'
-import { KIRO_SIGN_IN_BACKEND } from '../pages/developer/kiroSignInLink'
+import type { KasBundleStatus, KasLoginStatus } from '../api/client'
+import { KIRO_SIGN_IN_BACKEND, KIRO_SIGN_IN_PATH } from '../pages/developer/kiroSignInLink'
+import { sseDisconnected } from '../store/dashboardSlice'
 import type { RootState } from '../store'
 
 // Mock the two drill-in surfaces to isolate the mission-control shell.
@@ -24,15 +26,12 @@ vi.mock('../hooks/useUptime', () => ({
 vi.mock('../api/client', () => ({
   api: {
     memorySettings: vi.fn().mockResolvedValue({ history_idle_hours: 3, history_max_days: 90, migrated: false }),
-    wakatimeStats: vi.fn().mockResolvedValue({
-      configured: true,
-      range: 'last_7_days',
-      stats: { total_seconds: 1800, total_seconds_including_other_language: 7200 },
-    }),
-    // Present only to be asserted NEVER called: the landing page must not read
-    // the Kiro sign-in status, let alone render its chooser.
+    // Read only on KAS, where the health line asks whether the agents can sign in.
     kasLoginStatus: vi.fn().mockResolvedValue({ authenticated: false }),
-    // The selected backend decides whether the sign-in signpost renders.
+    // Whether the gateway says a new chat needs Kiro Crew's own sign-in, read
+    // with an empty sign-in store.
+    kasBundleStatus: vi.fn().mockResolvedValue({ chat_needs_sign_in: false }),
+    // The selected backend decides whether the sign-in status is read.
     kirocrewConfig: vi.fn().mockResolvedValue({ agent: { acp_backend: 'kiro' } }),
   },
 }))
@@ -91,7 +90,11 @@ describe('OverviewPage — mission control', () => {
     renderWithProviders(<OverviewPage />, { store: statusStore() })
     expect(screen.getByText('All systems running')).toBeInTheDocument()
     expect(screen.getByText('Uptime')).toBeInTheDocument()
-    expect(screen.getByText('Sessions')).toBeInTheDocument()
+    expect(screen.getByText('Cron Jobs')).toBeInTheDocument()
+    // The four activity counts are not tiles: the Usage card carries today's activity.
+    for (const label of ['Sessions', 'Messages', 'Subagents', 'Lessons']) {
+      expect(screen.queryByText(label)).not.toBeInTheDocument()
+    }
     // The landing view has no sub-tab bar.
     expect(screen.queryByText('KiroCrew Config')).not.toBeInTheDocument()
     expect(screen.queryByText('Agent Config')).not.toBeInTheDocument()
@@ -112,12 +115,14 @@ describe('OverviewPage — mission control', () => {
     expect(screen.queryByText('All systems running')).not.toBeInTheDocument()
   })
 
-  it('renders usage and memory summary cards', async () => {
+  it('renders the usage summary card, and no Memory card: Memory is its own Settings entry', async () => {
     renderWithProviders(<OverviewPage />, { store: statusStore() })
     expect(screen.getByText('Usage')).toBeInTheDocument()
-    expect(screen.getByText('Memory')).toBeInTheDocument()
-    expect(await screen.findByText(/Summarizes chats into memory after 3h idle/)).toBeInTheDocument()
     expect(await screen.findByText(/Today:/)).toBeInTheDocument()
+    expect(screen.queryByText('Memory')).toBeNull()
+    // Usage is the one summary card: the WakaTime report has no card here.
+    expect(screen.queryByText('WakaTime')).toBeNull()
+    expect(screen.getAllByRole('button', { name: /View details/ })).toHaveLength(1)
   })
 
   it('reads the Today line as one phrase with plural counts and a formatted cost', async () => {
@@ -153,47 +158,44 @@ describe('OverviewPage — mission control', () => {
     }
   })
 
-  it('drills into Memory and back', async () => {
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    // Summary cards share the verb, in render order: Usage (0), WakaTime (1),
-    // Memory (2).
-    fireEvent.click(screen.getAllByRole('button', { name: /View details/ })[2])
-    expect(await screen.findByTestId('memory-tab')).toBeInTheDocument()
-    expect(screen.queryByText('All systems running')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Overview/ }))
-    expect(screen.getByText('All systems running')).toBeInTheDocument()
-    expect(screen.queryByTestId('memory-tab')).not.toBeInTheDocument()
-  })
-
-  it('lets a member drill-in own its title while keeping one back action', async () => {
-    renderWithProviders(<OverviewPage />, { store: statusStore(), route: '/settings/overview?view=memory&store=member-alice' })
-    expect(await screen.findByTestId('memory-tab')).toBeInTheDocument()
-    expect(screen.queryByText('Memory')).toBeNull()
-    expect(screen.getAllByRole('button', { name: /Overview/ })).toHaveLength(1)
-  })
-
   it('drills into Usage and back', () => {
     renderWithProviders(<OverviewPage />, { store: statusStore() })
     fireEvent.click(screen.getAllByRole('button', { name: /View details/ })[0])
     expect(screen.getByTestId('usage-tab')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Overview/ }))
+    // The drill-ins now open from the Usage tab, so the back row names it.
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }))
     expect(screen.queryByTestId('usage-tab')).not.toBeInTheDocument()
   })
 
-  it('shows the WakaTime summary total from the include-other field, not the classified-only total', async () => {
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    // Fixture: classified total_seconds=1800 (30m), include-other=7200 (2h).
-    // The card must read the include-other total so it matches the drill-in.
-    expect(await screen.findByText('2h')).toBeInTheDocument()
-    expect(screen.queryByText('30m')).not.toBeInTheDocument()
+  // The WakaTime report is reached by its link (Settings > Secrets), not from a card.
+  it('opens the WakaTime report from its link and goes back to Overview', () => {
+    renderWithProviders(<OverviewPage />, { store: statusStore(), route: '/settings/overview?view=wakatime' })
+    expect(screen.getByTestId('wakatime-tab')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }))
+    expect(screen.queryByTestId('wakatime-tab')).not.toBeInTheDocument()
+    expect(screen.getByText('All systems running')).toBeInTheDocument()
   })
 
-  it('drills into WakaTime and back', () => {
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    fireEvent.click(screen.getAllByRole('button', { name: /View details/ })[1])
+  // The Usage page draws the usage report itself, with no summary card to
+  // click through; its old `?view=usage` address draws the same page, with no
+  // back row that would lead to a smaller one.
+  it.each(['/settings/usage', '/settings/usage?view=usage'])('draws the usage report at %s without a click', route => {
+    renderWithProviders(<OverviewPage only="usage" />, { store: statusStore(), route })
+    expect(screen.getByTestId('usage-tab')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /View details/ })).not.toBeInTheDocument()
+    // The UsageTab stub has no buttons, so a "Usage" button here can only be
+    // the drill-in's back row.
+    expect(screen.queryByRole('button', { name: 'Usage' })).not.toBeInTheDocument()
+  })
+
+  // Secrets links the WakaTime report to /settings/usage?view=wakatime; it
+  // stays a drill-in whose back row returns to the Usage page.
+  it('opens the WakaTime drill-in on the Usage page and goes back to the report', () => {
+    renderWithProviders(<OverviewPage only="usage" />, { store: statusStore(), route: '/settings/usage?view=wakatime' })
     expect(screen.getByTestId('wakatime-tab')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /Overview/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }))
     expect(screen.queryByTestId('wakatime-tab')).not.toBeInTheDocument()
+    expect(screen.getByTestId('usage-tab')).toBeInTheDocument()
   })
 
   // Overview reads state and edits nothing, so it offers no apply/restart
@@ -205,7 +207,7 @@ describe('OverviewPage — mission control', () => {
     expect(screen.queryByRole('button', { name: /Restart/i })).not.toBeInTheDocument()
   })
 
-  // The region below the summary cards is empty in the stock build, and the
+  // The panel slot under the status is empty in the stock build, and the
   // panel seam is only worth anything if the page actually READS it — a
   // registry nothing renders is the failure this asserts against.
   it('renders nothing in the lower panel region until a panel is registered', () => {
@@ -219,19 +221,35 @@ describe('OverviewPage — mission control', () => {
       id: 'test:lower-panel',
       component: () => <div data-testid="edition-panel">registered</div>,
     })
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
+    const full = renderWithProviders(<OverviewPage />, { store: statusStore() })
+    expect(screen.getAllByTestId('edition-panel')).toHaveLength(1)
+    full.unmount()
+
+    // Nothing mounts the full page any more: Settings > About shows the
+    // status part, so the registered panel has to come with it, and only there.
+    const status = renderWithProviders(<OverviewPage only="status" />, { store: statusStore() })
     expect(screen.getByTestId('edition-panel')).toBeInTheDocument()
+    status.unmount()
+    for (const only of ['usage'] as const) {
+      const part = renderWithProviders(<OverviewPage only={only} />, { store: statusStore() })
+      expect(screen.queryByTestId('edition-panel')).not.toBeInTheDocument()
+      part.unmount()
+    }
   })
 
   // The Kiro sign-in card lives on its own Settings > Kiro account tab. On the
-  // landing page
-  // its provider chooser read as a required step to every user, first-run
-  // installs included. Asserted so it is not re-added: neither the card nor a
-  // read of its status belongs here.
-  it('hosts no Kiro sign-in card and never reads the sign-in status', async () => {
+  // landing page its provider chooser read as a required step to every user,
+  // first-run installs included. Asserted so it is not re-added. Off KAS the
+  // page does not read the sign-in status at all; on KAS only the health line
+  // does.
+  it('hosts no Kiro sign-in card, and off KAS never reads the sign-in status', async () => {
     const { api } = await import('../api/client')
+    vi.mocked(api.kasLoginStatus).mockClear()
+    vi.mocked(api.kirocrewConfig).mockResolvedValueOnce({ agent: { acp_backend: 'claude' } })
     renderWithProviders(<OverviewPage />, { store: statusStore() })
-    expect(await screen.findByText('Memory')).toBeInTheDocument()
+    // Tokens and cost join the Today line only once the config read has landed,
+    // the read that decides whether the health line asks for the sign-in.
+    expect(await screen.findByText('Today: 3 sessions · 42 messages · 63.3K tokens · $4.12')).toBeInTheDocument()
     expect(screen.queryByTestId('kiro-sign-in-card')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Continue with/ })).not.toBeInTheDocument()
     expect(api.kasLoginStatus).not.toHaveBeenCalled()
@@ -239,54 +257,100 @@ describe('OverviewPage — mission control', () => {
 
   it('carries no "sign-in moved" signpost either, whichever backend is selected', async () => {
     const { api } = await import('../api/client')
-    // The time-boxed pointer to the sign-in card is retired: the page
-    // neither renders it nor reads the backend to decide whether to.
+    // The time-boxed pointer to the sign-in card is retired, on every
+    // backend.
     const first = renderWithProviders(<OverviewPage />, { store: statusStore() })
-    expect(await screen.findByText('Memory')).toBeInTheDocument()
+    expect(await screen.findByText(/Today:/)).toBeInTheDocument()
     expect(screen.queryByTestId('kiro-sign-in-moved')).not.toBeInTheDocument()
     first.unmount()
 
     vi.mocked(api.kirocrewConfig).mockResolvedValueOnce({ agent: { acp_backend: KIRO_SIGN_IN_BACKEND } })
     renderWithProviders(<OverviewPage />, { store: statusStore() })
-    expect(await screen.findByText('Memory')).toBeInTheDocument()
+    expect(await screen.findByText(/Today:/)).toBeInTheDocument()
     expect(screen.queryByTestId('kiro-sign-in-moved')).not.toBeInTheDocument()
     expect(screen.queryByText(/sign-in moved/i)).not.toBeInTheDocument()
-    expect(api.kasLoginStatus).not.toHaveBeenCalled()
   })
 })
 
-// The Memory card line was five catalog fragments glued around two raw
-// numbers, so every language kept English word order and "1 days" (#32430).
-describe('OverviewPage — Memory card line', () => {
-  afterEach(async () => {
-    await act(async () => { await i18next.changeLanguage('en') })
+// On KAS with no working Kiro sign-in every reply fails asking for one, so the
+// health line must not read "All systems running" there.
+describe('OverviewPage — health line and the Kiro sign-in', () => {
+  const signedOut: KasLoginStatus = {
+    authenticated: false, provider: '', identity: '', transport: 'loopback', expires_at: null,
+    expired: false, has_refresh_token: false, refresh_rejected: false, usable: false,
+  }
+  const signedIn: KasLoginStatus = {
+    ...signedOut, authenticated: true, provider: 'Github', identity: 'social',
+    expires_at: '2026-11-15T00:00:00+00:00', has_refresh_token: true, usable: true,
+  }
+  afterEach(() => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kiro' } })
+    vi.mocked(api.kasLoginStatus).mockResolvedValue({ authenticated: false } as KasLoginStatus)
+    vi.mocked(api.kasBundleStatus).mockResolvedValue({ chat_needs_sign_in: false } as KasBundleStatus)
   })
 
-  it('reads as one sentence with a plural day count', async () => {
-    const { api } = await import('../api/client')
-    vi.mocked(api.memorySettings).mockResolvedValueOnce({ history_idle_hours: 2, history_max_days: 1, migrated: false })
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    expect(await screen.findByText('Summarizes chats into memory after 2h idle · keeps 1 day of history')).toBeInTheDocument()
+  const NEEDED = "Kiro sign-in needed: agents can't reply"
+  // The warning waits on three reads in turn: the config, then the sign-in
+  // status (KAS only), then the gateway's verdict on a new chat (empty store
+  // only).
+  const chain = () => namedCeiling('KAS_SIGN_IN_CHAIN', 5000)
+
+  /** A KAS gateway whose store holds `login` and which says whether a new chat needs Kiro Crew's own sign-in. */
+  function renderOnKas(login: KasLoginStatus, chatNeedsSignIn: boolean, connected = true) {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: KIRO_SIGN_IN_BACKEND } })
+    vi.mocked(api.kasLoginStatus).mockClear().mockResolvedValue(login)
+    vi.mocked(api.kasBundleStatus).mockClear().mockResolvedValue({ chat_needs_sign_in: chatNeedsSignIn } as KasBundleStatus)
+    return renderWithProviders(<OverviewPage />, { store: statusStore(connected) })
+  }
+
+  it('says the agents cannot reply, with a warning dot and the way to sign in', async () => {
+    renderOnKas(signedOut, true)
+    expect(await screen.findByText(NEEDED, {}, chain())).toBeInTheDocument()
+    expect(screen.queryByText('All systems running')).not.toBeInTheDocument()
+    expect(screen.getByTestId('overview-health-dot')).toHaveClass('bg-warn')
+    expect(screen.getByTestId('overview-health-dot')).not.toHaveClass('bg-ok')
+    const link = screen.getByTestId('overview-kiro-sign-in')
+    expect(link).toHaveAttribute('href', KIRO_SIGN_IN_PATH)
+    expect(within(link).getByText('Open sign-in settings')).toBeInTheDocument()
+    // On KAS the page reads the sign-in status once, for this line.
+    expect(api.kasLoginStatus).toHaveBeenCalledTimes(1)
   })
 
-  it('reads as one sentence once semantic memory is on', async () => {
-    const { api } = await import('../api/client')
-    vi.mocked(api.memorySettings).mockResolvedValueOnce({ history_idle_hours: 3, history_max_days: 90, migrated: true })
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    expect(await screen.findByText('Summarizes chats into memory after 3h idle · semantic memory active')).toBeInTheDocument()
+  it.each([
+    ['a working sign-in lands', ['kas-login'], signedIn],
+    ['the gateway says a new chat runs without it', ['kas-bundle'], { chat_needs_sign_in: false }],
+  ] as const)('turns green again once %s', async (_case, key, data) => {
+    const { queryClient } = renderOnKas(signedOut, true)
+    expect(await screen.findByText(NEEDED, {}, chain())).toBeInTheDocument()
+    act(() => { queryClient.setQueryData([...key], data) })
+    expect(await screen.findByText('All systems running')).toBeInTheDocument()
+    expect(screen.getByTestId('overview-health-dot')).toHaveClass('bg-ok')
+    expect(screen.queryByText(NEEDED)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('overview-kiro-sign-in')).not.toBeInTheDocument()
   })
 
-  it('follows the word order of the language, not English', async () => {
-    await act(async () => { await i18next.changeLanguage('ja') })
-    const { api } = await import('../api/client')
-    vi.mocked(api.memorySettings).mockResolvedValueOnce({ history_idle_hours: 3, history_max_days: 90, migrated: false })
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    expect(await screen.findByText('3 時間使われないとチャットをメモリに要約 · 90 日分の履歴を保持')).toBeInTheDocument()
+  it('lets the connection speak first once the socket drops', async () => {
+    const { store } = renderOnKas(signedOut, true)
+    expect(await screen.findByTestId('overview-kiro-sign-in', {}, chain())).toBeInTheDocument()
+    act(() => { store.dispatch(sseDisconnected(null)) })
+    expect(screen.getByText('Reconnecting…')).toBeInTheDocument()
+    expect(screen.queryByText(NEEDED)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('overview-kiro-sign-in')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['nothing stored, the gateway says a new chat needs Kiro Crew\'s own sign-in', true, signedOut, true],
+    ['nothing stored, a new chat runs on kiro-cli\'s relay, whose own login answers', false, signedOut, false],
+    ['nothing stored, a gateway that does not say', false, signedOut, undefined],
+    ['a working sign-in', false, signedIn, true],
+    ['a sign-in expired with nothing to renew it', true, { ...signedIn, expired: true, has_refresh_token: false, usable: false }, false],
+    ['a renewal Kiro refused, now expired', true, { ...signedIn, expired: true, refresh_rejected: true }, false],
+    ['Kiro refused the access token and its renewal before expiry', true, { ...signedIn, refresh_rejected: true }, false],
+  ] as const)('with %s, the agents cannot sign in: %s', (_case, expected, login, chatNeedsSignIn) => {
+    expect(kasAgentsSignedOut(login, chatNeedsSignIn)).toBe(expected)
   })
 })
 
-// The health line, the Usage card's no-usage note and the WakaTime line were
-// catalog fragments glued around a value in English order (#32431).
 describe('OverviewPage — whole-sentence lines', () => {
   afterEach(async () => {
     usageCaps.usageBilling = true
@@ -338,12 +402,6 @@ describe('OverviewPage — whole-sentence lines', () => {
     }
   })
 
-  it('keeps the WakaTime total styled inside its sentence', async () => {
-    renderWithProviders(<OverviewPage />, { store: statusStore() })
-    const total = await screen.findByText('2h')
-    expect(total).toHaveClass('font-mono')
-    expect(total.parentElement).toHaveTextContent(/^Last 7 days 2h$/)
-  })
 })
 
 // The status tiles printed the raw JS number, so Bengali read Latin digits
@@ -355,17 +413,22 @@ describe('OverviewPage — status tile counts', () => {
 
   it('writes the counts in the reader\'s digits and keeps an unknown count loading', async () => {
     await act(async () => { await i18next.changeLanguage('bn') })
-    const store = createTestStore({
+    const storeWith = (cronJobs: number | null) => createTestStore({
       dashboard: {
-        status: { uptime: '2h', sessions: 3, messages: 42, cron_jobs: 1, subagents: 0, lessons: null, version: '0.1.0' },
+        status: { uptime: '2h', sessions: 3, messages: 42, cron_jobs: cronJobs, subagents: 0, lessons: 5, version: '0.1.0' },
         connected: true,
         slots: [],
         refreshTrigger: 0,
       } as RootState['dashboard'],
     })
-    renderWithProviders(<OverviewPage />, { store })
-    // Uptime comes from the mocked hook; lessons is unknown, so it stays a skeleton.
-    expect(screen.getAllByTestId('stat-card-value').map(v => v.textContent)).toEqual(['2h 30m', '৩', '৪২', '১', '০'])
+    const known = renderWithProviders(<OverviewPage />, { store: storeWith(12) })
+    // Uptime comes from the mocked hook.
+    expect(screen.getAllByTestId('stat-card-value').map(v => v.textContent)).toEqual(['2h 30m', '১২'])
+    expect(screen.queryAllByTestId('stat-card-skeleton')).toHaveLength(0)
+    known.unmount()
+    // An unknown count stays a skeleton.
+    renderWithProviders(<OverviewPage />, { store: storeWith(null) })
+    expect(screen.getAllByTestId('stat-card-value').map(v => v.textContent)).toEqual(['2h 30m'])
     expect(screen.getAllByTestId('stat-card-skeleton')).toHaveLength(1)
   })
 })

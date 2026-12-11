@@ -838,7 +838,7 @@ async def test_an_export_carries_layer_b_on_explicit_opt_in(monkeypatch):
         lambda sid: {"sid": sid, "envelope": {}, "events": "{}"} if sid else None,
     )
     # The sensitive payload is available only to the dashboard operator.
-    monkeypatch.setattr(se, "is_host_owner_dashboard_request", lambda *_a, **_k: True)
+    monkeypatch.setattr(se, "owner_view_for_request", lambda *_a, **_k: True)
     # Standing permission ON...
     monkeypatch.setattr(se, "_export_layer_b_permitted", lambda: True)
 
@@ -869,7 +869,7 @@ async def test_an_export_withholds_layer_b_for_a_non_operator_caller(monkeypatch
         lambda sid: {"sid": sid, "envelope": {}, "events": "{}"} if sid else None,
     )
     monkeypatch.setattr(se, "_export_layer_b_permitted", lambda: True)
-    monkeypatch.setattr(se, "is_host_owner_dashboard_request", lambda *_a, **_k: False)
+    monkeypatch.setattr(se, "owner_view_for_request", lambda *_a, **_k: False)
 
     slot = _slot(MSGS, app="test-app")
     state = _state(MSGS, slots={"slot-1": slot})
@@ -1020,6 +1020,15 @@ def test_the_free_text_provenance_fields_are_redacted():
     assert "0123456789abcdefghijklmnopqrstuvwxyz" not in source["workspace"]
 
 
+def test_a_spaced_windows_profile_project_path_is_redacted_whole():
+    """The shared pass stops at a space, so on ``D:\\Users\\Jane Doe\\...`` it
+    would keep ``Doe\\source\\repos\\app``. ``project`` is one path, so it goes whole."""
+    source = build_source_record(project="D:\\Users\\Jane Doe\\source\\repos\\app")
+    assert source["project"] == "[redacted-path]"
+    # A plain name that is not a path is still kept verbatim.
+    assert build_source_record(project="my-project")["project"] == "my-project"
+
+
 @pytest.mark.asyncio
 async def test_an_oversized_session_exports_rather_than_being_refused(monkeypatch):
     """Export is never blocked by size — no producer-side reject preflight.
@@ -1161,7 +1170,7 @@ async def test_an_export_streams_layer_b_from_its_snapshot_and_removes_it(monkey
         "_read_layer_b",
         lambda sid: {"sid": sid, "envelope": {}, "events": st.LayerBEvents(snap)} if sid else None,
     )
-    monkeypatch.setattr(se, "is_host_owner_dashboard_request", lambda *_a, **_k: True)
+    monkeypatch.setattr(se, "owner_view_for_request", lambda *_a, **_k: True)
     monkeypatch.setattr(se, "_export_layer_b_permitted", lambda: True)
 
     slot = _slot(MSGS)
@@ -1372,7 +1381,7 @@ async def test_a_staging_failure_is_an_audited_coded_500_and_releases_the_snapsh
         "_read_layer_b",
         lambda sid: {"sid": sid, "envelope": {}, "events": st.LayerBEvents(snap)} if sid else None,
     )
-    monkeypatch.setattr(se, "is_host_owner_dashboard_request", lambda *_a, **_k: True)
+    monkeypatch.setattr(se, "owner_view_for_request", lambda *_a, **_k: True)
     monkeypatch.setattr(se, "_export_layer_b_permitted", lambda: True)
 
     def _full(_bundle):
@@ -1485,7 +1494,7 @@ async def test_the_markdown_export_never_reads_layer_b(monkeypatch):
 
     monkeypatch.setattr(st, "_resolve_layer_b_sid", lambda *_a, **_k: "a-real-sid")
     monkeypatch.setattr(st, "_read_layer_b", _spy)
-    monkeypatch.setattr(se, "is_host_owner_dashboard_request", lambda *_a, **_k: True)
+    monkeypatch.setattr(se, "owner_view_for_request", lambda *_a, **_k: True)
     monkeypatch.setattr(se, "_export_layer_b_permitted", lambda: True)
 
     slot = _slot(MSGS)

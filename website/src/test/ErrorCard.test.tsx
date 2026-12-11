@@ -16,6 +16,7 @@ import { ErrorCard, capabilityRefusal, isAuthRequired, isContextOverflow, isImag
 import type { ChatMessage } from '../types'
 import { FEATURE_REQUEST_FORM_URL } from '../prompts/featureRequest'
 import { i18nT } from '../i18n/t'
+import { fmtMessageTime } from '../pages/chat/messageTime'
 
 const setupMeta = (member = 'reviewer') => ({
   code: 'memory_unavailable',
@@ -919,24 +920,17 @@ describe('ErrorCard — turn hit its time limit', () => {
   })
 })
 
-describe('a Kiro Cloud reopen that started a new sandbox', () => {
-  it('renders as an error card with the localized sentence, not the wire text', () => {
-    render(<ErrorCard content="channel fallback text" meta={{ kind: 'cloud_session_replayed' }} />)
-    const card = screen.getByTestId('error-card')
-    expect(card).toHaveTextContent(i18nT('sessionEnvironments.kiroCloud.replayed'))
-    expect(card).toHaveTextContent("Files and changes from the earlier session aren't in it.")
-    expect(card).toHaveTextContent("The earlier session wasn't deleted and is still listed in Kiro Web (app.kiro.dev).")
-    expect(screen.queryByText('channel fallback text')).toBeNull()
-  })
-
-  it('says a chat moved onto a new sandbox, and that the earlier one was not deleted', () => {
-    // Edit & Resend, a reset or compaction dropped the cloud session's resume id.
-    render(<ErrorCard content="channel fallback text" meta={{ kind: 'cloud_session_replaced' }} />)
-    const card = screen.getByTestId('error-card')
-    expect(card).toHaveTextContent('This chat now runs on a new Kiro Cloud Sessions sandbox.')
-    expect(card).toHaveTextContent("The earlier sandbox wasn't deleted and is still listed in Kiro Web (app.kiro.dev).")
-    expect(screen.queryByText('channel fallback text')).toBeNull()
-  })
+describe('session-start notice rows', () => {
+  it.each(['cloud_session_replayed', 'cloud_session_replaced'])(
+    'shows a %s row an old Kiro Cloud Sessions chat kept with its stored text',
+    (kind) => {
+      // Kiro Cloud Sessions was removed; its rows still render, as the generic card.
+      const stored = 'This chat now runs on a new Kiro Cloud Sessions sandbox.'
+      render(<ErrorCard content={stored} meta={{ kind }} />)
+      expect(screen.getByTestId('error-card')).toHaveTextContent(stored)
+      cleanup()
+    },
+  )
 
   it('says a chat left an earlier run scratch folder, in the catalog sentence', () => {
     render(<ErrorCard content="channel fallback text" meta={{ kind: 'hidden_scratch_cwd_skipped' }} />)
@@ -949,5 +943,28 @@ describe('a Kiro Cloud reopen that started a new sandbox', () => {
   it('keeps the wire text for a kind it does not know', () => {
     render(<ErrorCard content="channel fallback text" meta={{ kind: 'toString' }} />)
     expect(screen.getByTestId('error-card')).toHaveTextContent('channel fallback text')
+  })
+})
+
+describe('a card that stands for a run of identical failures (#38910)', () => {
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it('says how many times it happened and when the newest did, and lists every attempt when expanded', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-18T21:00:00Z'))
+    const attempts = ['2026-11-18T20:50:00Z', '2026-11-18T20:55:00Z', '2026-11-18T20:59:00Z'].map(ts => ({ ts }))
+    render(<ErrorCard content="The agent could not start." attempts={attempts} onContinue={() => {}} />)
+    const toggle = screen.getByTestId('error-card-run-toggle')
+    expect(toggle).toHaveTextContent(i18nT('pages.chat.errorCard.repeated_in_a_row', { count: 3, time: fmtMessageTime('2026-11-18T20:59:00Z') }))
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('error-card-run-attempts')).toBeNull()
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const items = within(screen.getByTestId('error-card-run-attempts')).getAllByRole('listitem')
+    expect(items.map(li => li.textContent)).toEqual(attempts.map(a => fmtMessageTime(a.ts)))
+    expect(screen.getByTestId('error-card-continue')).toBeVisible()
   })
 })

@@ -395,7 +395,7 @@ async def test_client_auto_approve_preserves_reject_option_for_floor(tmp_path):
     )
     await client._handle_permission(allowed)
     assert _answers(client._send_response) == [
-        {"outcome": OUTCOME_SELECTED, "optionId": OPTION_ALLOW_ONCE}
+        {"outcome": OUTCOME_SELECTED, "optionId": "advertised-allow"}
     ]
 
 
@@ -599,6 +599,96 @@ async def test_transport_refusal_log_redacts_reason(
     assert reason not in output
     assert credential not in output
     assert "[REDACTED:" in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_transport_keeps_the_floor_reason_for_one_take(monkeypatch, tmp_path, make_transport):
+    """``approve_tool`` answers a floor refusal with a bare ``False``; the caller
+    that tallies an unattended run reads the rule here, once."""
+    floor = _floor_module()
+    assert floor is not None, "kiro_crew.permission_floor is missing"
+    reason = "Blocked: the rule that matched"
+    monkeypatch.setattr(floor, "refusal_for", lambda event: reason)
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(23, "ls"))
+
+    assert await transport.approve_tool(23) is False
+
+    assert transport.take_floor_refusal(23) == reason
+    assert transport.take_floor_refusal(23) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_an_approved_call_keeps_no_floor_reason(tmp_path, make_transport):
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(24, "ls"))
+
+    assert await transport.approve_tool(24) is not False
+
+    assert transport.take_floor_refusal(24) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_a_floor_reason_is_never_read_as_a_batch_guard_refusal(
+    monkeypatch, tmp_path, make_transport
+):
+    """Consumers that settle requests by cause read the guard's store to tell a
+    guard refusal from a floor one, so the floor keeps its reasons apart."""
+    floor = _floor_module()
+    assert floor is not None, "kiro_crew.permission_floor is missing"
+    monkeypatch.setattr(floor, "refusal_for", lambda event: "Blocked: the rule that matched")
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(25, "ls"))
+
+    assert await transport.approve_tool(25) is False
+
+    assert transport.take_batch_refusal(25) is None
+    assert transport.take_floor_refusal(25) == "Blocked: the rule that matched"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_transport",
+    [lambda tmp_path: _client(tmp_path), lambda tmp_path: _handle()],
+    ids=["client", "handle"],
+)
+async def test_a_kept_stall_reason_is_redacted_and_still_reads_as_a_stall(
+    monkeypatch, tmp_path, make_transport
+):
+    from kiro_crew.security import is_unverifiable_path_refusal
+    from kiro_crew.security.paths import UNVERIFIABLE_PATH_PREFIX
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    floor = _floor_module()
+    assert floor is not None, "kiro_crew.permission_floor is missing"
+    credential = github_classic()
+    stall = f"{UNVERIFIABLE_PATH_PREFIX} (symlink resolution did not complete in time). Path: '/w/{credential}'"
+    monkeypatch.setattr(floor, "refusal_for", lambda event: stall + " x" * 2000)
+    transport = make_transport(tmp_path)
+    _record(transport, _shell_event(26, "ls"))
+
+    assert await transport.approve_tool(26) is False
+
+    kept = transport.take_floor_refusal(26)
+    assert kept is not None
+    assert credential not in kept
+    assert len(kept) < len(stall) + 2000
+    assert is_unverifiable_path_refusal(kept)
 
 
 @pytest.mark.asyncio
@@ -833,18 +923,51 @@ async def test_resolve_permission_counts_transport_rejection_as_refused(monkeypa
     assert mechanism.startswith("always_deny"), mechanism
 
 
+@pytest.mark.asyncio
+async def test_resolve_permission_reports_the_floor_rule(monkeypatch):
+    """The decision and the audit row carry the rule the floor refused with, so an
+    unattended run can name it and tell a resolver stall from a match."""
+    from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
+
+    rule = "Blocked: the rule that matched"
+    kept = {"req-rule": rule}
+    provider = SimpleNamespace(
+        approve_tool=AsyncMock(return_value=False),
+        reject_tool=AsyncMock(),
+        take_floor_refusal=kept.pop,
+    )
+    audit = MagicMock()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
+    reasons: list[str] = []
+
+    await _resolve_permission(
+        provider,
+        _shell_event("req-rule", "ls -la"),
+        ToolApprovalPolicy.AUTO_APPROVE,
+        hooks=None,
+        session_key="test-session",
+        on_decision=lambda _outcome, _mech, why: reasons.append(why),
+    )
+
+    assert reasons == [rule]
+    assert audit.log_tool_invocation.call_args.kwargs.get("error") == rule
+
+
 _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
     {
         ("acp/client_permissions.py", "_handle_permission"): 1,
         ("apps/builtins/auto_improvement/spine/agent_runner.py", "_approve"): 1,
-        ("apps/builtins/code_review_sage/sage_lib/review_pool.py", "_send"): 1,
         ("channel.py", "_stream_task"): 4,
         ("cli_chat.py", "_answer_permission"): 1,
+        # A live grant's Allow once on an override offer: only for a verified,
+        # agent-own shell call (``deny_override.slot_may_override``).
+        ("dashboard/chat_turn/grant_override.py", "_answer_override_by_grant"): 1,
         ("dashboard/chat_turn/permission_prompt.py", "_on_permission_prompt"): 1,
         ("dashboard/chat_turn/tool_approval.py", "_decide_permission_request"): 6,
         ("dashboard/handlers/hooks.py", "_run_hook_inner"): 1,
         ("eval/runner.py", "_run_turn"): 2,
-        ("llm_helpers_parts/tool_approval.py", "_resolve_permission"): 2,
+        # ``_resolve_permission``'s one sender, for both of its approval branches.
+        ("llm_helpers_parts/tool_approval.py", "_approve"): 1,
         ("messaging/driver.py", "_drive"): 3,
         ("slack/handler_runtime/permission_ladder.py", "_answer_permission_request"): 4,
         ("slack/handler_runtime/permission_ladder.py", "handle_interaction"): 1,
@@ -855,7 +978,7 @@ _IDENTITY_GATED_APPROVAL_CALLERS = Counter(
 
 _TRANSPORT_ADAPTER_APPROVAL_CALLERS = Counter(
     {
-        ("acp/session_provider.py", "approve_tool"): 2,
+        ("acp/session_provider_permissions.py", "approve_tool"): 2,
         ("providers/acp.py", "approve_tool"): 2,
     }
 )
@@ -1302,9 +1425,9 @@ def test_an_identity_bearing_consultation_forwards_app(monkeypatch):
         )
 
     monkeypatch.setattr(hooks_mod.HookManager, "on_tool_call", _gate)
-    reason = floor.refusal_for(_shell_event(36, "ls"), app="code-review-sage", security_only=False)
+    reason = floor.refusal_for(_shell_event(36, "ls"), app="issue-radar", security_only=False)
     assert reason == "policy"
-    assert seen["app"] == "code-review-sage"
+    assert seen["app"] == "issue-radar"
 
 
 def test_an_identity_bearing_consultation_is_counted(monkeypatch):
@@ -1557,7 +1680,7 @@ async def test_channel_trusted_pattern_audits_the_transport_result(monkeypatch, 
     from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
     from kiro_crew.providers.base import EVENT_COMPLETE
 
-    async def _allow_name_grant(command):
+    async def _allow_name_grant(command, **_):
         return None
 
     monkeypatch.setattr(name_grant, "refusal_for_command_off_loop", _allow_name_grant)
@@ -1603,7 +1726,7 @@ async def test_channel_human_approval_audits_the_transport_result(monkeypatch, a
             agent._approval_future.set_result("trust")
 
     channel.post = AsyncMock(side_effect=_post)
-    monkeypatch.setattr(name_grant, "pin_human_approval", lambda command: None)
+    monkeypatch.setattr(name_grant, "pin_human_approval", lambda command, **_: None)
     order = []
     _record_channel_audit(monkeypatch, order)
     client = _channel_client(

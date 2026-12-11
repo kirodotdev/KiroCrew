@@ -11,6 +11,7 @@ const {
   forceStopPort,
   classifyPortOwner,
   isKirocrewCommand,
+  markUserStop,
 } = require("../gateway-stop");
 const { listenerSecretPath } = require("../local-token");
 
@@ -94,6 +95,118 @@ test("postShutdown sends the listener entry for the dialed address", async () =>
     assert.strictEqual(ok, true);
     assert.deepStrictEqual(seen, ["listener"], "the home-wide secret must not be sent");
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("postShutdown says user_stop only for a stop the user chose", async () => {
+  // A Quit the user chose ends the gateway's kept YOLO and chat trust; the stop
+  // before an update must keep them, so it sends no body at all.
+  const home = tmpHomeWithSecret("home-wide");
+  const bodies = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => { body += d; });
+    req.on("end", () => { bodies.push(body); res.writeHead(200); res.end('{"ok":true}'); });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  writeListenerSecret(home, port, "127.0.0.1", "listener");
+  try {
+    const backendUrl = `http://127.0.0.1:${port}`;
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, userStop: true }), true);
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home }), true);
+    // A stop before the app's own relaunch says so, so the chats it cuts resume.
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: true }), true);
+    assert.deepStrictEqual(bodies, ['{"user_stop":true}', "", '{"restart":true}']);
+  } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test("a Quit leaves the user-stop mark even when the gateway is only signalled", async () => {
+  // The signal fallback is not read as a user stop by the gateway, so the Quit's
+  // own mark is what ends the kept grants; the stop before an update leaves none.
+  for (const userStop of [true, false]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "kc-userstop-"));
+    const proc = spawnDummy();
+    await waitReady(proc);
+    try {
+      await stopGatewayGracefully(proc, {
+        backendUrl: "http://127.0.0.1:1",
+        kirocrewHome: home,
+        timeoutMs: 5000,
+        userStop,
+        postShutdownFn: async () => false,
+      });
+      const mark = path.join(home, "kept-grants", "user-stop");
+      assert.strictEqual(fs.existsSync(mark), userStop);
+      if (userStop) {
+        assert.strictEqual(JSON.parse(fs.readFileSync(mark, "utf8")).via, "desktop");
+        if (process.platform !== "win32") {
+          assert.strictEqual(fs.statSync(mark).mode & 0o777, 0o600);
+        }
+      }
+    } finally {
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+});
+
+test("the user-stop mark is synced, file then directory, so a power loss keeps it", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kc-userstop-sync-"));
+  const steps = [];
+  const fsSpy = {
+    ...fs,
+    fsyncSync: (fd) => {
+      steps.push(fs.fstatSync(fd).isDirectory() ? "sync dir" : "sync file");
+      return fs.fsyncSync(fd);
+    },
+    renameSync: (from, to) => {
+      steps.push("rename");
+      return fs.renameSync(from, to);
+    },
+  };
+  try {
+    assert.strictEqual(markUserStop({ kirocrewHome: home, fsMod: fsSpy }), true);
+    assert.strictEqual(fs.existsSync(path.join(home, "kept-grants", "user-stop")), true);
+    // Windows refuses to sync a directory, so there the file sync is the guarantee.
+    const expected = ["sync file", "rename", "sync dir"];
+    assert.deepStrictEqual(steps.slice(0, 2), expected.slice(0, 2));
+    if (process.platform !== "win32") assert.deepStrictEqual(steps, expected);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a Quit after the gateway child already exited still leaves the user-stop mark", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "kc-userstop-gone-"));
+  try {
+    const gone = { exitCode: 137, once: () => {} };
+    await stopGatewayGracefully(gone, { kirocrewHome: home, userStop: true });
+    assert.strictEqual(fs.existsSync(path.join(home, "kept-grants", "user-stop")), true);
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), "kc-userstop-gone-"));
+    await stopGatewayGracefully(gone, { kirocrewHome: other, userStop: false });
+    assert.strictEqual(fs.existsSync(path.join(other, "kept-grants", "user-stop")), false);
+    fs.rmSync(other, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("stopGatewayGracefully passes userStop through to postShutdown", async () => {
+  for (const userStop of [true, false]) {
+    const proc = spawnDummy();
+    await waitReady(proc);
+    const calls = [];
+    try {
+      await stopGatewayGracefully(proc, {
+        backendUrl: "http://127.0.0.1:1",
+        kirocrewHome: "/unused",
+        timeoutMs: 5000,
+        userStop,
+        postShutdownFn: async (opts) => { calls.push(opts); return false; },
+      });
+      assert.strictEqual(calls[0].userStop, userStop);
+    } finally { if (proc.exitCode === null) proc.kill("SIGKILL"); }
+  }
 });
 
 test("postShutdown never sends .local_secret when no listener entry is published", async () => {
@@ -295,6 +408,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
   // real tree: the point is WHICH call the fallback makes, and a test cannot
   // portably assert on grandchildren it did not create.
   const treeKills = [];
+  const logs = [];
   // Collect EVERY 'exit' listener: stopGatewayGracefully registers more than one
   // (the resolver plus the timer-clearing cleanup), so a mock that keeps only the
   // last one never resolves and the test hangs instead of failing.
@@ -315,6 +429,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
     postShutdownFn: async () => false,
     platform: "win32",
     killTreeFn: async (pid) => { treeKills.push(pid); proc._finish(); },
+    log: (line) => logs.push(line),
   });
   assert.deepStrictEqual(
     treeKills,
@@ -322,6 +437,7 @@ test("stopGatewayGracefully: the Windows fallback reaps the TREE, not just the g
     "on Windows a failed /api/shutdown must escalate to a TREE kill; a single-pid " +
       "kill frees the port but orphans every kiro-cli and MCP child"
   );
+  assert.deepStrictEqual(logs, [], "a tree kill that succeeds logs nothing");
 });
 
 test("stopGatewayGracefully: a REJECTED tree kill still falls back to killing the pid", async () => {
@@ -353,6 +469,42 @@ test("stopGatewayGracefully: a REJECTED tree kill still falls back to killing th
     ["SIGTERM"],
     "a refused tree kill must degrade to the single-pid kill, not to no kill at all"
   );
+});
+
+test("stopGatewayGracefully: a rejected tree kill logs its code, not its message, before the single-pid kill", async () => {
+  // Without the line, a kiro-cli or MCP child the single-pid kill left running
+  // cannot be matched to the stop that left it. The message is never logged: an
+  // exec error's carries taskkill's path and output.
+  const rejections = [
+    [Object.assign(new Error("Command failed: C:\\Windows\\System32\\taskkill.exe /T /F /PID 4242\nERROR: Access is denied."), { code: 1, signal: null }), "1"],
+    [Object.assign(new Error("spawn C:\\Windows\\System32\\taskkill.exe ENOENT"), { code: "ENOENT" }), "ENOENT"],
+    [Object.assign(new Error("Command failed: C:\\Windows\\System32\\taskkill.exe"), { code: null, signal: "SIGTERM", killed: true }), "SIGTERM"],
+    [new Error("Refusing taskkill for pid 4242: process identity changed"), "refused"],
+  ];
+  for (const [rejection, code] of rejections) {
+    const events = [];
+    const proc = {
+      pid: 4242,
+      exitCode: null,
+      signalCode: null,
+      _onExit: [],
+      kill(sig) { events.push(`kill ${sig}`); this.exitCode = 1; for (const fn of this._onExit) fn(); },
+      once(event, fn) { if (event === "exit") this._onExit.push(fn); },
+    };
+    await stopGatewayGracefully(proc, {
+      backendUrl: "http://127.0.0.1:1",
+      kirocrewHome: "/nope",
+      timeoutMs: 50,
+      postShutdownFn: async () => false,
+      platform: "win32",
+      killTreeFn: async () => { throw rejection; },
+      log: (line) => events.push(line),
+    });
+    assert.deepStrictEqual(events, [
+      `gateway tree kill failed for pid=4242: ${code}; falling back to a single-pid kill`,
+      "kill SIGTERM",
+    ]);
+  }
 });
 
 test("stopGatewayGracefully: does not resolve while the tree kill is still reaping", async () => {

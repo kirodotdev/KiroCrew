@@ -7,6 +7,7 @@ What is pinned:
   failure and a refusal, and names ``kirocrew kas install``;
 * the wheel route hands the wheel engine an engine step that runs the new tree's
   own interpreter with the apply's build context;
+* while the engine child runs, both routes' progress lines say how long it has run;
 * the engine step itself runs ``<new python> -I -P -m kiro_crew kas install
   --if-in-use`` through the update's one child spawn, and a nonzero exit is an
   :class:`EngineInstallError` carrying the child's redacted reason;
@@ -21,12 +22,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import threading
 from pathlib import Path
 
 import pytest
 
-from kiro_crew import dep_sync
+from kiro_crew import dep_sync, extras
 from kiro_crew.platform import release_apply, wheel_engine
 from kiro_crew.platform.release_apply import _install_engine as _real_install_engine
 from kiro_crew.platform.wheel_engine_contract import WheelUpdateError, _BuildContext
@@ -65,6 +67,17 @@ class TestGitRelease:
         assert order == ["code"]
         assert release_engine_installs == [(_PY, False)]
         assert (release_apply.ENGINE_STEP_MESSAGE, False) in messages
+
+    def test_a_running_engine_install_says_how_long_it_has_run(self, monkeypatch):
+        """The child's output goes to a file, so this line is all the terminal hears from it."""
+        monkeypatch.setattr(dep_sync, "sync_or_reinstall", lambda *a, **k: 0)
+        monkeypatch.setattr(release_apply, "_install_engine", lambda _py, ctx: ctx.progress(90))
+        messages: list[tuple[str, bool]] = []
+        assert release_apply.apply_release(_git(messages)) == 0
+        assert messages == [
+            (release_apply.ENGINE_STEP_MESSAGE, False),
+            ("Still running the KAS engine install: 1m30s so far", False),
+        ]
 
     @pytest.mark.parametrize(("trusted_path", "expected"), [("/usr/bin:/bin", True), (None, False)])
     def test_a_host_without_a_trusted_path_keeps_the_gateway_environment(
@@ -180,8 +193,56 @@ class TestWheelRelease:
         assert passed["trusted_env"] is False
         ctx = _BuildContext(trusted_env=False)
         passed["install_engine"](tmp_path / "crew-venv-9.9.9", ctx)
-        assert engine_calls == [(tmp_path / "crew-venv-9.9.9" / "bin" / "python3", ctx)]
-        assert progress == [release_apply.ENGINE_STEP_MESSAGE]
+        [(python, engine_ctx)] = engine_calls
+        assert python == tmp_path / "crew-venv-9.9.9" / "bin" / "python3"
+        # The apply's own context, plus the step's "still running" line.
+        assert dataclasses.replace(engine_ctx, progress=None) == ctx
+        engine_ctx.progress(30)
+        assert progress == [
+            release_apply.ENGINE_STEP_MESSAGE,
+            "Still running the KAS engine install: 0m30s so far",
+        ]
+
+    def test_the_update_names_a_package_the_new_tree_did_not_carry(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """The note reaches the progress line and the log, naming the stable link."""
+        running = tmp_path / "crew-venv-1.0.0"
+        promoted = tmp_path / "crew-venv-9.9.9"
+        for tree, names in ((running, ("faiss_cpu", "httpx")), (promoted, ("httpx",))):
+            for name in names:
+                info = tree / "lib" / "python3.12" / "site-packages" / f"{name}-1.0.dist-info"
+                info.mkdir(parents=True)
+                (info / "METADATA").write_text(
+                    f"Metadata-Version: 2.1\nName: {name.replace('_', '-')}\nVersion: 1.0\n",
+                    encoding="utf-8",
+                )
+        stable = tmp_path / "crew-venv-current"
+        monkeypatch.setattr(wheel_engine, "apply_wheel_update", lambda **_kw: promoted)
+        monkeypatch.setattr(release_apply, "_running_tree", lambda: running, raising=False)
+        monkeypatch.setattr(
+            wheel_engine,
+            "managed_venv_layout",
+            lambda: wheel_engine.ManagedVenvLayout(
+                legacy=tmp_path / "crew-venv", stable_link=stable
+            ),
+        )
+        progress: list[str] = []
+        release = release_apply.WheelRelease(
+            channel="stable",
+            feed_base="https://f",
+            artifact_base="https://a",
+            expected_version="9.9.9",
+            progress=progress.append,
+        )
+        with caplog.at_level("WARNING", logger=release_apply.__name__):
+            assert release_apply.apply_release(release) == promoted
+
+        command = extras.pip_install_command_for("faiss-cpu", python=str(stable / "bin" / "python"))
+        expected = f"Add faiss-cpu back with: {command}"
+        assert len(progress) == 1 and progress[0].startswith("Note: "), progress
+        assert progress[0].endswith(expected)
+        assert [r.getMessage() for r in caplog.records] == progress
 
     def test_a_bundle_route_engine_failure_never_promotes(self, monkeypatch, tmp_path):
         promoted: list[bool] = []

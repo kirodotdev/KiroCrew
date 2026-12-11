@@ -258,7 +258,9 @@ async def _git_facts(path: str) -> tuple[dict, tuple | None]:
     behind = snap["behind"].get(head[5:].strip()) if head.startswith("ref: ") else None
     if ent is not None and ent["local"] == local and behind is None:
         # A detached HEAD has no branch in the snapshot: count just this one.
-        out = await repository._git(path, "rev-list", "--count", f"HEAD..{remote}/{base}")
+        out = await repository._git(
+            path, "rev-list", "--count", f"HEAD..refs/remotes/{remote}/{base}"
+        )
         behind = int(out) if out and out.isdigit() else None
     if ent is not None and ent["local"] == local and behind is not None:
         await _refresh_dirty(path, ent, started)

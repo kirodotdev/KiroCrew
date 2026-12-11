@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 
 import kiro_crew.cron as cron_mod
 import kiro_crew.messaging.commands as mc
@@ -43,12 +44,10 @@ def _job(job_id: str = "j1", *, name: str = "nightly") -> CronJob:
     )
 
 
-# ──────────────────────────────────────────────────────────────────────
 # Keyword `cron remove <id>` -- the SHARED reply, reached through Slack's handler.
 # Exercised through `_handle_cron_command` so the caller attribution is tested
 # end to end (it threads Slack's `user_id` into the shared `caller`), with the
 # `sel` patch on the module that now emits the record.
-# ──────────────────────────────────────────────────────────────────────
 class TestSlackSingleRemoveAudit:
     @pytest.mark.asyncio
     async def test_remove_emits_sel_audit_with_caller(self):
@@ -106,11 +105,9 @@ class TestSlackSingleRemoveAudit:
         assert out is not None and "Removed cron job" in out
 
 
-# ──────────────────────────────────────────────────────────────────────
 # `cron remove all` (plural path) -- now the SHARED reply, so the audit covers
 # every channel rather than Slack's own copy of the command. Slack threads its
 # `user_id` through as `caller`; the patch target moves with the code.
-# ──────────────────────────────────────────────────────────────────────
 class TestSlackRemoveAllAudit:
     @pytest.mark.asyncio
     async def test_remove_all_emits_batch_audit(self):
@@ -180,9 +177,7 @@ class TestSlackRemoveAllAudit:
         assert "Removed 2 cron job(s)" in out
 
 
-# ──────────────────────────────────────────────────────────────────────
 # One-shot auto-removal: deferred drain + delete_after_run consume (``CronService``)
-# ──────────────────────────────────────────────────────────────────────
 class _SelRecorder:
     def __init__(self) -> None:
         self.events: list[dict] = []
@@ -320,9 +315,7 @@ class TestMergeJobResultOneShotAudit:
         ]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # One-shot auto-removal: gateway direct Done removal (slack/gateway_runtime/cron_exec.py)
-# ──────────────────────────────────────────────────────────────────────
 def _make_gw():
     from kiro_crew.slack.gateway import GatewayOrchestrator
 
@@ -382,6 +375,7 @@ async def _run_done_callback(
             return_value={"status": "done", "message": "all done"},
         ),
         patch("kiro_crew.slack.gateway.vet_job_at_fire_time", return_value=None),
+        inline_cron_gate_pool(),
         patch("kiro_crew.slack.gateway.sel", return_value=recorder),
     ):
 

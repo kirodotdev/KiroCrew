@@ -10,8 +10,8 @@
  *    renders a compact inline notice and leaves the chat untouched — it never
  *    unmounts anything but itself.
  * 2. **The session identity is the payload.** The control is handed
- *    `{ sessionKey, folderId, folderName, cwd }` — the grain apps mis-bind on
- *    today, and nothing more. That is the whole reason the slot exists: an app
+ *    `{ sessionKey, folderId, folderName, cwd }`, plus `member` in a Bot's own
+ *    thread — the grain apps mis-bind on today, and nothing more. That is the whole reason the slot exists: an app
  *    cannot discover the active session key from its own page. Fields no
  *    control has named a use for are deliberately absent, because this is a
  *    third-party contract and adding one later is cheaper than removing it.
@@ -26,7 +26,11 @@ import { useNavigate } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import ErrorNotice from './ErrorNotice'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { AppApiProvider } from '../app-sdk'
+import { importAppBundle } from './appBundleImport'
+import { appStartupRefusal } from './appStartupRefusal'
 import { i18nT } from '../i18n/t'
 import type { ResolvedSessionControl } from '../hooks/useSessionControls'
 import { withBase } from '@/lib/basePath'
@@ -48,6 +52,11 @@ export interface SessionControlContext {
   folderName?: string
   /** Working directory recorded for the session, when known. */
   cwd: string
+  /**
+   * The Bot whose own thread this chat is, by its display name, so a control
+   * can say who the user is talking to. Undefined in every other chat.
+   */
+  member?: { name: string }
 }
 
 export interface SessionControlHostProps {
@@ -137,12 +146,15 @@ export default function SessionControlHost({
   const LazyControl = useMemo(
     () =>
       lazy(() =>
-        import(/* @vite-ignore */ bundlePath).catch(err => {
+        importAppBundle<{ session: SessionControlContext; onClose: () => void }>(bundlePath).catch(async err => {
           // eslint-disable-next-line no-console -- surface bundle load failures for debugging
           console.error(
             `[SessionControl] failed to load ${control.appName}/${control.id} from ${bundlePath}:`,
             err
           )
+          // A changed file the app's startup approval no longer covers: show the
+          // gateway's remedy instead of the browser's bare import error.
+          const refusal = await appStartupRefusal(bundlePath)
           // Resolve with a component rather than rejecting: a rejected lazy
           // throws to the nearest boundary on every render attempt, and the
           // message here is more useful than a bare chunk-load error.
@@ -151,7 +163,7 @@ export default function SessionControlHost({
               <div className="p-3 w-[280px]">
                 <ErrorNotice
                   title={i18nT('components.sessionControlHost.could_not_load', { label: control.label })}
-                  message={String(err?.message || err)}
+                  message={refusal || String(err?.message || err)}
                   askAgent
                   messageClassName="break-all"
                 />
@@ -163,9 +175,30 @@ export default function SessionControlHost({
     [bundlePath, resetKey] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
-  // Close on outside click / Escape, matching the sibling pill popovers. Not
-  // while its Crew is hidden behind a remote one (components/overlayRoot): closing
-  // discards the draft, and those keys belong to the Crew in front.
+  // Close on Escape through the page-wide Escape stack (#25202), ranked with
+  // the sibling pill popovers (menu): the popover is the surface the user
+  // opened last, so one press closes only it, not also a flyout, a panel or a
+  // card under it. The stack stands the layer down while its Crew is hidden
+  // behind a remote one (components/overlayRoot): closing discards the draft,
+  // and those keys belong to the Crew in front.
+  useEscapeLayer(!!anchorRect, e => {
+    // A press from inside another dialog in front (a Modal the control
+    // opened) is that dialog's.
+    if (escapeFromAnotherDialog(e, popRef.current)) return 'yield'
+    // An open menu or listbox (the control's own) answers its Escape off the stack.
+    if (escapeFromOpenMenu(e)) return 'yield'
+    // An IME user presses Escape to cancel a composition candidate, not to
+    // dismiss the dialog — and closing here unmounts the control, discarding
+    // an unsaved draft with nothing to restore it. The latch owns that
+    // distinction (and the stopPropagation/preventDefault split that goes
+    // with declining a key), so a declined Escape must simply not close.
+    if (!imeLatch.claimKey(e)) return 'yield'
+    onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
+  // Close on outside click, matching the sibling pill popovers. Not while its
+  // Crew is hidden behind a remote one, for the same reason as Escape.
   const crewHidden = useLocalCrewHidden()
   useEffect(() => {
     if (crewHidden) return
@@ -177,23 +210,9 @@ export default function SessionControlHost({
       if (target?.closest?.('[data-session-control-chip]')) return
       if (popRef.current && !popRef.current.contains(e.target as Node)) onClose()
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      // An IME user presses Escape to cancel a composition candidate, not to
-      // dismiss the dialog — and closing here unmounts the control, discarding
-      // an unsaved draft with nothing to restore it. The latch owns that
-      // distinction (and the stopPropagation/preventDefault split that goes
-      // with declining a key), so a declined Escape must simply not close.
-      if (!imeLatch.claimKey(e)) return
-      onClose()
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [onClose, imeLatch, crewHidden])
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [onClose, crewHidden])
 
   const subscribeFn = useCallback((event: string, cb: (data: unknown) => void) => {
     const handler = (e: Event) => cb((e as CustomEvent).detail)
@@ -245,8 +264,9 @@ export default function SessionControlHost({
         // (`useKeyboardShortcuts.ts:763`, "Digits keep firing in inputs"), and a
         // slot switch unmounts this host — so Ctrl/Alt+digit while typing in a
         // control would switch chats and discard an unsaved draft with nothing to
-        // restore it. Isolate every key here EXCEPT Escape, which must still
-        // reach the document listener above that closes the popover.
+        // restore it. Isolate every key here EXCEPT Escape: the stack layer
+        // above answers it on document capture first, and an Escape it
+        // declined (IME, another dialog) must still reach its owner.
         //
         // This sits on the dialog rather than on the window handler because the
         // control's own key handlers are React descendants and therefore already

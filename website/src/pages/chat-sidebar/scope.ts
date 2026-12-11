@@ -34,6 +34,7 @@ import type { useResumeAll } from './resumeAll'
 import type { useSidebarReveal } from './reveal'
 import type { SidebarRows } from './rows'
 import type { useSearchMatches } from './search'
+import type { SearchScope } from './searchScope'
 import type { useSessionCleanup } from './sessionCleanup'
 import type { SessionSortError } from './sessionSort'
 import type { useSessionSources } from './sessionSources'
@@ -130,13 +131,17 @@ export interface ChatSidebarProps {
    *  incognito/temporary sessions or for the already-active session. */
   onDropSessionRef?: (ref: { key: string; title: string; messages?: number }) => void
   /** Whether staging a session reference has a composer to land in right now —
-   *  the same predicate `chatDropTarget` is gated on, passed through on its own
+   *  `chatDropTarget`'s gate outside Split View, passed through on its own
    *  because the row menu's "Reference in chat" item needs the boolean (the drop
    *  zone needs the element). False/omitted hides the menu item: an embed
    *  sessions list, split view, or no active slot has no composer, so the row
    *  would stage a reference nothing renders. The per-row incognito/temporary/
    *  self refusals are decided in the row from `sessionRefBlockReason`. */
   canStageSessionRef?: boolean
+  /** Split View only: show a session dropped on a pane (`leafId`) in that pane.
+   *  Set, the drag's targets in `chatDropTarget` are the panes, not the
+   *  composer; unset, Split View panes take no drop. */
+  onShowSessionInPane?: (leafId: string, key: string) => void
   /** Where a crew row's window opens, for a host with no chat pane of its
    *  own (embed/sessions). Omit to open it over this page's pane. */
   onOpenPeerSession?: (instanceId: string, key: string) => void
@@ -157,7 +162,9 @@ export type FolderModalTarget = { mode: 'create'; parentId: string } | { mode: '
 export interface SidebarScope {
   // Its props
   localSlots: ChatSidebarProps['slots']
-  activeSlot: ChatSidebarProps['activeSlot']
+  /** The open session while a session drag is in flight, else null: the chat-pane
+   *  drop zone refuses a reference to the open chat itself. */
+  dragOpenSlot: string | null
   history: ChatSidebarProps['history']
   historyHasMore: ChatSidebarProps['historyHasMore']
   defaultAgent: ChatSidebarProps['defaultAgent']
@@ -165,9 +172,8 @@ export interface SidebarScope {
   onSelectSlot: ChatSidebarProps['onSelectSlot']
   onOpenSlotInNewTab: ChatSidebarProps['onOpenSlotInNewTab']
   collapsible: ChatSidebarProps['collapsible']
-  chatDropTarget: ChatSidebarProps['chatDropTarget']
   onDropSessionRef: ChatSidebarProps['onDropSessionRef']
-  canStageSessionRef: ChatSidebarProps['canStageSessionRef']
+  onShowSessionInPane: ChatSidebarProps['onShowSessionInPane']
   staticRows: ChatSidebarProps['staticRows']
 
   // Its own state and what it derives
@@ -192,7 +198,12 @@ export interface SidebarScope {
   newChatMenuOpen: boolean
   setNewChatMenuOpen: SetState<boolean>
   slotFilter: string
+  /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
+   *  their chips so (the one trim; see `ChatSidebar`). */
+  slotSearchActive: boolean
   setSlotFilter: SetState<string>
+  /** "Search in this folder": the folder the session search keeps to (./searchScope). */
+  searchScope: SearchScope
   historyFilter: string
   setHistoryFilter: SetState<string>
   hasRemoteExecutedRow: boolean
@@ -218,6 +229,8 @@ export interface SidebarScope {
   setFolderCleanupOpen: SetState<boolean>
   /** Opens the folder cleanup on one folder's tree (folder ⋮ → "Close sessions and delete…"). */
   setFolderCleanupRoot: SetState<ChatFolder | null>
+  /** Opens the close-only panel on one folder's tree (folder ⋮ → "Close all sessions"); no folder is deleted. */
+  setFolderCloseAllRoot: SetState<ChatFolder | null>
   setManageTagsOpen: SetState<boolean>
   broadcastOpen: boolean
   setBroadcastOpen: SetState<boolean>
@@ -263,7 +276,8 @@ export interface SidebarScope {
   rowActions: React.ComponentProps<typeof SessionRow>['actions']
   tintAgents: AgentInfo[]
   rowViews: ReturnType<SidebarRows['views']>
-  isActiveRow: ReturnType<SidebarRows['views']>['isActive']
+  /** A code-channel worker that never folds under its conductor: the open one, or a pinned one. */
+  keepCrewWorkerShown: (worker: Slot) => boolean
 
   // The confirming callbacks (the native dialogs stay in ChatSidebar.tsx)
   clearClosedSessionsWithConfirm: () => Promise<void>
@@ -287,6 +301,7 @@ export interface SidebarScope {
   historySearchResults: ReturnType<typeof useSessionSources>['historySearchResults']
   historySearchFailed: ReturnType<typeof useSessionSources>['historySearchFailed']
   historySearchScan: ReturnType<typeof useSessionSources>['historySearchScan']
+  historySearchSemantic: ReturnType<typeof useSessionSources>['historySearchSemantic']
   instanceSessions: ReturnType<typeof useSessionSources>['instanceSessions']
   remoteSessionsError: ReturnType<typeof useSessionSources>['remoteSessionsError']
   selectInstance: ReturnType<typeof useSessionSources>['selectInstance']
@@ -422,6 +437,8 @@ export interface SidebarScope {
   // From `useBoardColumns`
   rawColumns: ReturnType<typeof useBoardColumns>['rawColumns']
   columnsFailed: ReturnType<typeof useBoardColumns>['columnsFailed']
+  columnsReady: ReturnType<typeof useBoardColumns>['columnsReady']
+  boardColumnsLoading: ReturnType<typeof useBoardColumns>['boardColumnsLoading']
   columnsError: ReturnType<typeof useBoardColumns>['columnsError']
   refetchColumns: ReturnType<typeof useBoardColumns>['refetchColumns']
   tagColumnsEnabled: ReturnType<typeof useBoardColumns>['tagColumnsEnabled']
@@ -572,6 +589,7 @@ export interface SidebarScope {
   createChatMutation: ReturnType<typeof useSessionCreate>['createChatMutation']
   createRemoteChatMutation: ReturnType<typeof useSessionCreate>['createRemoteChatMutation']
   createEphemeralChatMutation: ReturnType<typeof useSessionCreate>['createEphemeralChatMutation']
+  createAppSessionMutation: ReturnType<typeof useSessionCreate>['createAppSessionMutation']
 
   // From `useNavigate`
   navigate: ReturnType<typeof useNavigate>

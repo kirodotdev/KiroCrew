@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -32,9 +33,7 @@ from kiro_crew.apps.registry import (
 )
 from kiro_crew.testing.wait import finished
 
-# ---------------------------------------------------------------------------
 # The rewarm-age import guard
-# ---------------------------------------------------------------------------
 
 
 class TestRewarmAgeGuard:
@@ -56,9 +55,7 @@ class TestRewarmAgeGuard:
         store_art._check_rewarm_age(200.0, 100.0)
 
 
-# ---------------------------------------------------------------------------
 # A clone-LEVEL failure backs the row off instead of stalling every fetch
-# ---------------------------------------------------------------------------
 
 
 def _failing_fetch(monkeypatch, error="git fetch failed (exit 128)"):
@@ -306,9 +303,7 @@ class TestCloneFailureBackoff:
         assert record != _manifest_cache_path(entry)
 
 
-# ---------------------------------------------------------------------------
 # _REWARM_AGE is derived from the checker's return, and non-servable is not recorded
-# ---------------------------------------------------------------------------
 
 
 class TestRewarmAgeDerivation:
@@ -349,9 +344,7 @@ class TestNonServablePathIsSkippedNotRecorded:
         assert unobtainable == frozenset()
 
 
-# ---------------------------------------------------------------------------
 # The blob cache is swept on the manifest-GC schedule
-# ---------------------------------------------------------------------------
 
 
 def _blob_gc_cutoff() -> float:
@@ -546,7 +539,16 @@ class TestBlobCacheReclaim:
             def __exit__(self, *a):
                 self._it.close()
 
-        def _spy_scandir(arg):
+        # The worker's stdlib os: count only the sweeps' own scans. (os is a name the
+        # registry's owners share, and its facade keeps every holder on one object.)
+        sweeps = {
+            reg_mod._gc_blob_cache_sweep_fd.__code__,
+            reg_mod._gc_blob_cache_sweep_lstat.__code__,
+        }
+
+        def _spy_scandir(arg="."):
+            if sys._getframe(1).f_code not in sweeps:
+                return real_scandir(arg)
             return _CountingScandir(real_scandir(arg))
 
         monkeypatch.setattr(os, "scandir", _spy_scandir)
@@ -556,7 +558,7 @@ class TestBlobCacheReclaim:
         # fewer than its 50 children before the budget stopped it. (The ``for`` loop
         # pulls one entry past the budget before the in-body check fires, so ``touched``
         # sits a hair above the cap, never near the full listing.)
-        assert touched < 50, touched
+        assert 0 < touched < 50, touched
         assert touched <= reg_mod._BLOB_CACHE_GC_MAX_ENTRIES + 2, touched
 
     def test_a_chain_deeper_than_the_ceiling_is_left_alone(self, monkeypatch, caplog):

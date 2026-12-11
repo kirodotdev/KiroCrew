@@ -161,6 +161,17 @@ class Project:
     # The agent every session of this run opens with ("" = the default agent).
     # Kept per run and persisted: one runner serves every run of the gateway.
     agent: str = ""
+    # Whether each step gets the memory group (preferences, facts, history,
+    # episodes, memory index). On unless the starter withheld it; lessons and
+    # project context reach every step either way. ``memory_default`` marks a run
+    # the model's task_run started without naming include_memory: its steps follow
+    # agent.subagent_memory. Both persisted with the run.
+    include_memory: bool = True
+    memory_default: bool = False
+    # The folder of the chat that started this run, captured once at the start and
+    # persisted: the run's folder-scoped hooks follow it, whatever later happens to
+    # that chat. None when the start had no folder (a cron job, a projectless chat).
+    origin_project: str | None = None
     work_dir: str = ""
     last_task_time: float = 0.0
     branch_name: str = ""

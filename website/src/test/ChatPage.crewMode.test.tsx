@@ -14,7 +14,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import chatReducer, { appendMessage } from '../store/chatSlice'
-import dashboardReducer, { updateSlot } from '../store/dashboardSlice'
+import dashboardReducer, { sseStatus, updateSlot } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import { store as appStore, type RootState } from '../store'
@@ -39,6 +39,8 @@ const dashboardConfig = vi.hoisted(() => vi.fn().mockResolvedValue({}))
 // The worker list read; by default it fails, which the breadcrumb says with a notice.
 const crewWorkers = vi.hoisted(() => vi.fn((): Promise<unknown> => Promise.reject(new Error('no worker list'))))
 const sendChat = vi.hoisted(() => vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) })))
+// The native (macOS) screenshot; a test keeps it pending to model `screencapture -i`.
+const screenshot = vi.hoisted(() => vi.fn())
 vi.mock('../api/client', () => ({
   api: {
     createChatSlot,
@@ -47,6 +49,7 @@ vi.mock('../api/client', () => ({
     dashboardConfig,
     crewWorkers,
     sendChat,
+    screenshot,
     chatSlots: vi.fn().mockResolvedValue([]),
     chatSlotDetail: vi.fn(() => detail.hold
       ? new Promise(() => {})
@@ -74,14 +77,21 @@ vi.mock('../hooks/useVoiceInput', () => ({
   voiceInputSupported: false,
 }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
-const agentsState = vi.hoisted(() => ({ defaultAgent: 'default' }))
-vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: agentsState.defaultAgent }) }))
+// `choices`: the catalog rows, through the same conductor filter the real hook applies.
+const agentsState = vi.hoisted(() => ({ defaultAgent: 'default', choices: undefined as Array<{ name: string; selection_kind: string }> | undefined }))
+vi.mock('../hooks/useAgents', async () => {
+  const { withoutConductors } = await import('../lib/crewMode')
+  return { useAgents: () => ({ agents: [], defaultAgent: agentsState.defaultAgent, ...(agentsState.choices ? { choices: withoutConductors(agentsState.choices) } : {}) }) }
+})
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <span>{content}</span> }))
 vi.mock('../components/WelcomeView', () => ({ default: () => null }))
 vi.mock('../components/MarkdownPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../components/DetailPanel', () => ({ default: () => null }))
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }), emitSlotFocused: () => {}, endSplitPaneFocus: () => {} }))
+// A test gives one memory switch a sentinel timeout, to fire it by hand.
+const switchTimeout = vi.hoisted(() => vi.fn(() => 15_000))
+vi.mock('../utils/memorySwitchTimeout', () => ({ memorySwitchTimeoutMs: switchTimeout }))
 
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
@@ -89,8 +99,10 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPage from '../pages/ChatPage'
+import { api } from '../api/client'
 import { setCrewModeCatalog } from '../lib/crewMode'
 import { openCrewSession } from '../pages/chat/command-center/CrewWorkerList'
+import { __resetPanelTabs, panelStripOf } from '../hooks/usePanelTabs'
 // The surface registry is populated by module side effect, and only `App.tsx`
 // imports it in production -- so a harness that mounts ChatPage directly starts
 // with an EMPTY registry and every surface lookup misses. Import it here for the
@@ -98,6 +110,8 @@ import { openCrewSession } from '../pages/chat/command-center/CrewWorkerList'
 // sentence, which is what the unregistered-surface case below asserts.)
 import '../surfaces/builtins'
 import { turnOffCrewModeAsLts } from './crewModeOff'
+import { pressMouse } from './mousePress'
+import { isComposerSendHeld, takeComposerArrivals } from '../utils/composerSendHolds'
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -170,7 +184,7 @@ describe('Conductor mode on ChatPage', () => {
   // app: a gateway that runs Crew Mode on the shipped conductor. A test that
   // names another conductor set re-seeds it.
   beforeEach(() => setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']))
-  afterEach(() => { crewWorkers.mockReset(); crewWorkers.mockImplementation(() => Promise.reject(new Error('no worker list'))); agentsState.defaultAgent = 'default'; detail.running = false; detail.hold = false; localStorage.clear(); setCrewModeCatalog(undefined, undefined) })
+  afterEach(() => { crewWorkers.mockReset(); crewWorkers.mockImplementation(() => Promise.reject(new Error('no worker list'))); agentsState.defaultAgent = 'default'; agentsState.choices = undefined; detail.running = false; detail.hold = false; localStorage.clear(); __resetPanelTabs(); setCrewModeCatalog(undefined, undefined) })
 
   it('sits right of the memory chip on the welcome state', async () => {
     await renderWith({ messages: [] })
@@ -222,7 +236,7 @@ describe('Conductor mode on ChatPage', () => {
     expect(screen.getByRole('button', { name: 'Upload file' })).toBeInTheDocument()
     // The menu's closer is a bubble-phase document mousedown listener, so a
     // bolt that stopped mousedown at itself would leave the menu open.
-    fireEvent.mouseDown(screen.getByTestId('crew-mode-composer-chip'))
+    pressMouse(screen.getByTestId('crew-mode-composer-chip'))
     expect(plus).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('button', { name: 'Upload file' })).toBeNull()
   })
@@ -323,6 +337,145 @@ describe('Conductor mode on ChatPage', () => {
     expect(screen.getByTestId('crew-steer-composer')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Split right' })).toBeNull()
     dashboardConfig.mockResolvedValue({})
+  })
+
+  it('in Split View, the pane holding this new chat turns it on from its own chip, and its Board waits for the split to close', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    try {
+      const store = await renderWith({ messages: [] })
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const row = await screen.findByTestId('chat-pane-chip-row')
+      fireEvent.click(within(row).getByTestId('crew-mode-chip'))
+      await waitFor(() => expect(store.getState().dashboard.slots[0].agent).toBe('kirocrew-conductor'))
+      await waitFor(() => expect(within(screen.getByTestId('chat-pane-chip-row')).getByTestId('crew-mode-chip')).toHaveAttribute('aria-pressed', 'true'))
+      expect(store.getState().chat.activityOpen).toBe(false)
+      // Closing the empty pane leaves the split on this chat: its first entry outside it.
+      fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
+      await waitFor(() => expect(store.getState().chat.activityOpen).toBe(true))
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it('in Split View, the pane holding this new chat switches its memory mode in place, and the main chat follows it with its draft', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    createChatSlot.mockClear()
+    createChatSlot.mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'temporary' })
+    deleteChatSlot.mockClear()
+    try {
+      const store = await renderWith({ messages: [] })
+      // The main chat's own draft, kept apart from the pane's (empty) one while the split is open.
+      fireEvent.change(within(screen.getByTestId('composer-dock')).getByRole('textbox'), { target: { value: 'plan the release' } })
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const row = await screen.findByTestId('chat-pane-chip-row')
+      fireEvent.click(within(row).getByTestId('memory-mode-chip'))
+      fireEvent.click(screen.getByText('Temporary').closest('button')!)
+      // Past the lazy import of the switch module, the create and the switch.
+      await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), { timeout: 5000 })
+      expect(createChatSlot.mock.calls[0][4]).toBe('temporary')
+      expect(store.getState().chat.activeSlot).toBe('slot-b')
+      // The pane now shows the replacement, whose chip offers the way back.
+      await waitFor(() => expect(within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip')).toHaveTextContent('Temporary — switch to persistent mode'))
+      expect(screen.getByRole('button', { name: 'Close cell' })).toBeInTheDocument()
+      // Back in the single chat, the draft typed there before the split is on the replacement.
+      fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
+      await waitFor(() => expect(within(screen.getByTestId('composer-dock')).getByRole('textbox')).toHaveValue('plan the release'))
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it('in Split View, a native screenshot still running when the pane switches its memory mode lands in the replacement', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    createChatSlot.mockClear()
+    createChatSlot.mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'temporary' })
+    deleteChatSlot.mockClear()
+    let finishShot: (result: { path: string }) => void = () => {}
+    screenshot.mockImplementationOnce(() => new Promise(resolve => { finishShot = resolve }))
+    try {
+      const store = await renderWith({ messages: [] })
+      // macOS, where the attach menu offers the native `screencapture -i`.
+      await act(async () => { store.dispatch(sseStatus({ platform: 'darwin' } as never)) })
+      await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
+      await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
+      await waitFor(() => expect(screenshot).toHaveBeenCalled())
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const row = await screen.findByTestId('chat-pane-chip-row')
+      fireEvent.click(within(row).getByTestId('memory-mode-chip'))
+      fireEvent.click(screen.getByText('Temporary').closest('button')!)
+      await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), { timeout: 5000 })
+      await waitFor(() => expect(within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip')).toHaveTextContent('Temporary — switch to persistent mode'))
+      // The capture finishes after its session was replaced and deleted.
+      await act(async () => { finishShot({ path: '/shots/pane-switch.png' }) })
+      expect(await screen.findByRole('group', { name: '/shots/pane-switch.png' })).toBeInTheDocument()
+      expect(takeComposerArrivals('slot-a')).toEqual([])
+      expect(isComposerSendHeld('slot-a')).toBe(false)
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it("in Split View, a pane's timed-out memory switch settling after its retry handed over leaves a running native screenshot to the retry's replacement", async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    createChatSlot.mockClear()
+    createChatSlot
+      .mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'temporary' })
+      .mockResolvedValueOnce({ key: 'slot-c', messages: 0, running: false, memory_mode: 'temporary' })
+    deleteChatSlot.mockClear()
+    let finishShot: (result: { path: string }) => void = () => {}
+    screenshot.mockImplementationOnce(() => new Promise(resolve => { finishShot = resolve }))
+    // The first switch's timeout is captured and fired by hand once its switch is in flight.
+    const TIMEOUT_SENTINEL = 987_654
+    switchTimeout.mockReturnValueOnce(TIMEOUT_SENTINEL)
+    const realSetTimeout = window.setTimeout
+    let fireTimeout: () => void = () => {}
+    const timerSpy = vi.spyOn(window, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms === TIMEOUT_SENTINEL) { fireTimeout = fn; return 0 }
+      return realSetTimeout(fn, ms, ...rest)
+    }) as typeof window.setTimeout)
+    // The first switch's read of its replacement is held until the retry has handed over.
+    const detailRead = vi.mocked(api.chatSlotDetail)
+    const readDetail = detailRead.getMockImplementation()!
+    let releaseSwitch: () => void = () => {}
+    const switchHeld = new Promise<void>(resolve => { releaseSwitch = resolve })
+    detailRead.mockImplementation((key, ...rest) => key === 'slot-b' ? switchHeld.then(() => readDetail(key, ...rest)) : readDetail(key, ...rest))
+    let getState: { mockRestore: () => void } | undefined
+    try {
+      const store = await renderWith({ messages: [] })
+      // The pane's switch reads the app store, as on the page: this test's store, so it sees slot-a active.
+      getState = vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
+      await act(async () => { store.dispatch(sseStatus({ platform: 'darwin' } as never)) })
+      await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
+      await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
+      await waitFor(() => expect(screenshot).toHaveBeenCalled())
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const paneChip = () => within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip')
+      fireEvent.click(within(await screen.findByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip'))
+      fireEvent.click(within(screen.getByTestId('memory-mode-popover')).getByText('Temporary').closest('button')!)
+      // The main chat moves to slot-b at once; the pane still shows slot-a.
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-b'), { timeout: 5000 })
+      await act(async () => { fireTimeout() })
+      await waitFor(() => expect(screen.getByTestId('chat-pane-switch-error')).toHaveTextContent('taking too long'))
+      // Unlocked, the pane switches again, and this time hands over: slot-a is closed.
+      await waitFor(() => expect(paneChip()).not.toBeDisabled())
+      fireEvent.click(paneChip())
+      fireEvent.click(within(screen.getByTestId('memory-mode-popover')).getByText('Temporary').closest('button')!)
+      await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), { timeout: 5000 })
+      await waitFor(() => expect(paneChip()).toHaveTextContent('Temporary — switch to persistent mode'))
+      // Only now does the first switch settle.
+      await act(async () => { releaseSwitch() })
+      await waitFor(() => expect(store.getState().chat.slotSwitchRequestId).toBeNull())
+      await act(async () => { finishShot({ path: '/shots/pane-retry.png' }) })
+      expect(await screen.findByRole('group', { name: '/shots/pane-retry.png' })).toBeInTheDocument()
+      expect(takeComposerArrivals('slot-a')).toEqual([])
+      expect(isComposerSendHeld('slot-a')).toBe(false)
+    } finally {
+      detailRead.mockImplementation(readDetail)
+      timerSpy.mockRestore()
+      getState?.mockRestore()
+      switchTimeout.mockReset().mockReturnValue(15_000)
+      dashboardConfig.mockResolvedValue({})
+    }
   })
 
   it("a running worker's composer keeps the normal placeholder and shows no hint", async () => {
@@ -612,12 +765,14 @@ describe('Conductor mode on ChatPage', () => {
     expect(screen.queryByTestId('crew-mode-chip')).toBeNull()
   })
 
-  it('opens the side panel task board when turned on in a root chat', async () => {
+  it('opens the side panel on the Board, and no Dashboard tab, when turned on in a root chat', async () => {
     const store = await renderWith({ messages: [] })
     expect(store.getState().chat.activityOpen).toBe(false)
     fireEvent.click(screen.getByTestId('crew-mode-chip'))
     await waitFor(() => expect(store.getState().chat.activityOpen).toBe(true))
-    expect(await screen.findByTestId('command-center-panel', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(await screen.findByTestId('conductor-mode-crew-panel', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(panelStripOf('slot-a').ids).not.toContain('command-center')
+    expect(screen.queryByTestId('command-center-panel')).toBeNull()
   })
 
   it('turns on in a dispatched chat without opening a board it does not have', async () => {
@@ -647,7 +802,9 @@ describe('Conductor mode on ChatPage', () => {
     await renderWith({ messages: [{ role: 'user', content: 'hello' }] })
     const sw = screen.getByTestId('crew-mode-switch')
     expect(sw).toHaveAttribute('aria-pressed', 'false')
-    expect(sw).toHaveTextContent('Conductor mode')
+    // The bolt alone: the name is on the button, not in it.
+    expect(sw).toHaveAccessibleName('Conductor mode')
+    expect(sw.textContent).toBe('')
     const perm = screen.getByRole('button', { name: /^Approval mode:/ })
     expect(perm.nextElementSibling ?? perm.parentElement?.nextElementSibling).toBe(sw)
   })
@@ -800,12 +957,70 @@ describe('Conductor mode on ChatPage', () => {
     await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template' })
     expect(screen.queryByTestId('crew-mode-chip')).toBeNull()
     // The chat is still in Crew Mode: its welcome with the task board, and no
-    // memory-mode switch. Only the way off is gone.
+    // memory-mode switch. The agent picker, after the mark, is the way off.
     expect(screen.getByTestId('crew-mode-welcome')).toBeInTheDocument()
     expect(screen.getByTestId('crew-mode-open-board')).toBeInTheDocument()
     expect(screen.queryByTestId('memory-mode-chip')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Conductor mode', pressed: true })).toBeNull()
-    expect(screen.getByTestId('crew-mode-composer-chip').textContent).toBe('')
+    const mark = screen.getByTestId('crew-mode-composer-chip')
+    const picker = screen.getByRole('button', { name: /^Agent: kirocrew-conductor/ })
+    expect(mark.textContent).toBe('')
+    expect(mark.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  describe('with the conductor itself as the default agent', () => {
+    const rows = [
+      { name: 'kirocrew-conductor', selection_kind: 'template' },
+      { name: 'other-template', selection_kind: 'template' },
+      { name: 'helper-bot', selection_kind: 'member' },
+    ]
+    beforeEach(() => { agentsState.defaultAgent = 'kirocrew-conductor'; agentsState.choices = rows; chatSlotAgent.mockClear() })
+    const pickerRows = async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Agent: kirocrew-conductor/ }))
+      const list = await screen.findByRole('listbox', { name: 'Agent list' })
+      return within(list).getAllByRole('option').map(o => o.textContent ?? '')
+    }
+
+    it('keeps the agent picker on a new root, onto the other templates only, and picks in the template namespace', async () => {
+      const store = await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true })
+      const mark = screen.getByTestId('crew-mode-composer-chip')
+      expect(mark.compareDocumentPosition(screen.getByRole('button', { name: /^Agent: kirocrew-conductor/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      const options = await pickerRows()
+      expect(options.some(t => t.includes('other-template'))).toBe(true)
+      expect(options.some(t => t.includes('helper-bot') || t.includes('kirocrew-conductor'))).toBe(false)
+      fireEvent.click(screen.getByRole('option', { name: /other-template/ }))
+      await waitFor(() => expect(chatSlotAgent).toHaveBeenCalledWith('slot-a', 'other-template', 'template'))
+      await waitFor(() => expect(store.getState().dashboard.slots[0].agent).toBe('other-template'))
+    })
+
+    it('picks the one template drawn when Enter is pressed in a filter a Bot also matches', async () => {
+      await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true })
+      fireEvent.click(screen.getByRole('button', { name: /^Agent: kirocrew-conductor/ }))
+      const input = await screen.findByRole('textbox', { name: 'Filter agents' })
+      fireEvent.change(input, { target: { value: 'er' } })
+      const list = await screen.findByRole('listbox', { name: 'Agent list' })
+      expect(within(list).getAllByRole('option').map(o => o.textContent ?? '')).toEqual([expect.stringContaining('other-template')])
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(chatSlotAgent).toHaveBeenCalledWith('slot-a', 'other-template', 'template'))
+    })
+
+    it('offers no agent picker once the chat has a message, as the gateway locks it', async () => {
+      await renderWith({ messages: [{ role: 'user', content: 'hello' }], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true })
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull()
+      expect(screen.getByTestId('crew-mode-composer-chip')).toBeInTheDocument()
+    })
+
+    it('offers no agent picker while the transcript is still loading, since a sent message may be in it', async () => {
+      detail.hold = true
+      await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true, slotLoading: true })
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull()
+    })
+  })
+
+  it('hides the agent picker and offers the chip on a new conductor mode chat when the default agent is no conductor', async () => {
+    await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true })
+    expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Conductor mode', pressed: true })).toHaveAttribute('data-testid', 'crew-mode-chip')
   })
 
   it('is not offered on a legacy orchestrator-mode session', async () => {

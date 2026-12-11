@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { createTestStore, renderWithProviders } from './helpers'
 import AttentionCard, { RestoredQuestionNotice } from '../pages/chat/command-center/AttentionCard'
 import { api, ApiError } from '../api/client'
@@ -9,6 +9,10 @@ import { __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
 import { __resetForTests, loadDrafts } from '../utils/chatDrafts'
 import { registerMainComposer } from '../utils/composerRestore'
 import { i18nT } from '../i18n/t'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
+// At module scope: the first load of every catalog takes seconds, and more under
+// host load, which is too long to spend inside one test's timeout.
+import { i18next } from '../i18n/all'
 
 /** Jev's consent for `Auto` mode, set per test rather than fetched. */
 const jev = vi.hoisted(() => ({ consented: false }))
@@ -215,6 +219,15 @@ describe('task dashboard input routing', () => {
     expect(screen.getByText(/Approval required/)).toHaveTextContent('Permission mode: Normal')
   })
 
+  it('styles an edit diff line by line without changing a character of it', () => {
+    const diff = '--- /p/a.ts\n+++ /p/a.ts\n@@ -1 +1 @@\n-old\n+new'
+    const { container } = renderWithProviders(<AttentionCard item={{ ...approval, approval: { ...approval.approval!, tool: 'Replace in File', tool_input: diff } }} title="Worker" />)
+    const preview = container.querySelector('pre')!
+    expect(preview.textContent).toBe(diff)
+    expect(Array.from(preview.querySelectorAll('[data-diff-line]')).map(el => el.getAttribute('data-diff-line')))
+      .toEqual(['old-header', 'new-header', 'hunk', 'del', 'add'])
+  })
+
   it('locks a double click and keeps a failed approval retryable', async () => {
     let reject!: (error: Error) => void
     const approve = vi.spyOn(api, 'decideApproval').mockReturnValue(new Promise((_resolve, no) => { reject = no }))
@@ -396,6 +409,18 @@ describe('task dashboard input routing', () => {
     expect(dismiss).not.toHaveBeenCalled()
   })
 
+  it('speaks the answer it sends in the transcript showing that session, as a composer send is', async () => {
+    vi.spyOn(transport, 'sendTurn').mockResolvedValue({ status: 'dispatched', body: {} })
+    const thread = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'child', undefined, 0, { speaker: 'You', own: true }, true))
+    const [item] = buildCommandCenter({ root: 'child', slots: [{ key: 'child', messages: 2, running: false, has_options: true, options: ['Fix all 3', 'Keep it'] }],
+      subagents: {}, workflows: [], questions: [], approvals: [] }).attention
+    renderWithProviders(<AttentionCard item={item} title="Worker" />)
+    fireEvent.click(screen.getByText('Keep it'))
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    await screen.findByText('Your response was recorded.')
+    expect(thread.result.current.announcement).toBe('You: Keep it')
+  })
+
   it('says when options are left for the session, and keeps a card whose every option was withheld', () => {
     const card = (options: string[]) => {
       const [item] = buildCommandCenter({ root: 'child', slots: [{ key: 'child', messages: 2, running: false, has_options: true, options }],
@@ -417,7 +442,6 @@ describe('task dashboard input routing', () => {
   })
 
   it('keeps an in-progress options pick through a language switch', async () => {
-    const { i18next } = await import('../i18n/all')
     const [item] = buildCommandCenter({ root: 'child', slots: [{ key: 'child', messages: 2, running: false, has_options: true, options: ['Fix all 3', 'Keep it'] }],
       subagents: {}, workflows: [], questions: [], approvals: [] }).attention
     const view = renderWithProviders(<AttentionCard item={item} title="Worker" />)

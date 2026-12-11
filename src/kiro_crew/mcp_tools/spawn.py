@@ -36,11 +36,9 @@ from kiro_crew.mcp_tools.spawn_parts.listing import spawn_list, spawn_status
 from kiro_crew.mcp_tools.spawn_parts.session_memory import session_memory_lines
 from kiro_crew.mcp_tools.spawn_parts.wave import _SA_ERROR_MAX_CHARS, spawn_sub_agents
 from kiro_crew.spawn_label import normalize_spawn_label
-from kiro_crew.subagent import (  # noqa: F401 - the last two are read by spawn_parts.schemas
-    AGENT_INTERNAL_CODE,
-    AGENT_NOT_AVAILABLE_CODE,
-    AGENT_NOT_FOUND_CODE,
+from kiro_crew.subagent_standalone import (  # noqa: F401 - the last two are read by spawn_parts.schemas
     agent_matches_allowlist,
+    agent_refusal_codes,
     parent_spawn_allowlists,
     resolve_max_subagents,
 )
@@ -54,6 +52,9 @@ from kiro_crew.validation import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The refusal wire codes (plain strings), bound once as the facade import bound them.
+AGENT_INTERNAL_CODE, AGENT_NOT_AVAILABLE_CODE, AGENT_NOT_FOUND_CODE = agent_refusal_codes()
 
 #: Bound on one ``/api/spawn/lost`` report posted from a deferred's ``cancel()``
 #: or ``abandon()``, which the dispatch loop runs on its own thread: a gateway
@@ -209,7 +210,19 @@ class _SpawnRunStep(DeferredTool):
 
 def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     """Prepare a background batch; its deferred steps submit one task at a time."""
+    # The call's own arguments: validation fills an absent flag with its default
+    # true, so only the raw call can say which block the caller named.
+    raw = mcp_core.current_call_raw_args()
+    named_true = [g for g in ("memory", "lessons") if raw.get(f"include_{g}") is True]
+    # A call that names no include_memory leaves it to agent.subagent_memory, which
+    # the gateway reads (``memory_default``). A crew delegation runs on that
+    # member's own store, which the parent cannot brief from, so it keeps memory.
+    # A call reached with no tools/call in flight has no raw args: its own count.
+    memory_default = not isinstance(
+        (raw or (args if isinstance(args, dict) else {})).get("include_memory"), bool
+    )
     args = validate_tool_args(args, SPAWN_RUN_SCHEMA)
+    memory_default = memory_default and not (args.get("crew") or args.get("target_member"))
 
     tasks = args.get("tasks")
     task = args.get("task")
@@ -268,6 +281,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     agents_list = args.get("agents") or []
     max_turns = args.get("max_turns") or 0
     cwd = args.get("cwd") or ""
+    isolate = args.get("isolate") or ""
     model = args.get("model") or ""
     reasoning_effort = args.get("reasoning_effort") or ""
     backend = args.get("backend") or ""
@@ -389,6 +403,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["max_turns"] = max_turns
         if cwd:
             body["cwd"] = cwd
+        if isolate:
+            body["isolate"] = isolate
         if t_model:
             body["model"] = t_model
         if t_effort:
@@ -399,6 +415,9 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["label"] = t_label
         if t_light:
             body["light"] = True
+            # Only a light run reads a named true (agent.subagent_light_lean_context
+            # keeps that block); any other body stays as it was.
+            body.update({f"include_{g}": True for g in named_true})
         if keep:
             body["keep"] = True
         if silent:
@@ -407,6 +426,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["silent"] = True
         if not inc_memory:
             body["include_memory"] = False
+        elif memory_default:
+            body["memory_default"] = True
         if not inc_lessons:
             body["include_lessons"] = False
         if not inc_project:
@@ -417,8 +438,9 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         can_work = can_work and d.get("parent_work_supported") is True
         if d.get("error"):
             error_line = f"{t[:60]}: {d['error']}"
-            if d.get("install_command"):
-                error_line += f" (install: {d['install_command']})"
+            install = d.get("install_command") or d.get("install_instructions")
+            if install:
+                error_line += f" (install: {install})"
             error_line = error_line[:_SA_ERROR_MAX_CHARS]
             if d.get("transport_error"):
                 # The gateway may have accepted the spawn before the
@@ -961,15 +983,19 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why  # noqa: F401
+    from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note  # noqa: F401
     from kiro_crew.mcp_tools.spawn_parts.schemas import (  # noqa: F401
+        _BRIEF_LIMIT,
         _CORE,
         _MAX_ROSTER_NAMES,
         _SPAWN,
+        _TOOLLESS_MARK,
         _agent_roster_hint,
         _parent_allowlist_filter,
         _parent_template_for_roster,
+        _roster_with_tools_first,
         _subagent_reader,
+        _toolless_agent_names,
         schemas,
     )
     from kiro_crew.mcp_tools.spawn_parts.session_memory import (  # noqa: F401
@@ -993,7 +1019,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still served here
     from kiro_crew import subagent_standalone  # noqa: F401
-    from kiro_crew.agent_discovery import list_agents  # noqa: F401
+    from kiro_crew.agent_discovery import (  # noqa: F401
+        SCOPE_GLOBAL,
+        _kiro_agents_dir,
+        is_internal_agent_spec,
+        list_agents,
+        parsed_agent_specs,
+        spec_is_toolless,
+    )
+    from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING  # noqa: F401
     from kiro_crew.constants import (  # noqa: F401
         DEFAULT_SUBAGENT_MAX_TURNS,
         LEAKED_TOOL_CALL_NOTE,
@@ -1009,17 +1043,23 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # noqa: F401
     from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS  # noqa: F401
-    from kiro_crew.subagent import (  # noqa: F401
-        format_subagent_usage,
-        is_internal_agent_spec,
-        visible_agent_names,
+    from kiro_crew.subagent_ending import (  # noqa: F401
+        STOPPED_AS_IT_FINISHED,
+        STOPPED_BEFORE_COMPLETING,
     )
     from kiro_crew.subagent_read_collected import post_mark_collected  # noqa: F401
+    from kiro_crew.subagent_standalone import (  # noqa: F401
+        format_subagent_usage,
+        visible_agent_names,
+    )
     from kiro_crew.subagent_wait_reasons import queued_wait_text  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
+        MAX_LONG_STRING,
         MAX_MEDIUM_STRING,
         MAX_RESPONSE_LEN,
         MAX_SHORT_STRING,
+        SPAWN_STATUS_LIMIT_MAX,
+        SPAWN_STATUS_OFFSET_MAX,
         SPAWN_SUB_AGENTS_SCHEMA,
         sanitize_string,
     )

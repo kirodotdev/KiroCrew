@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Pencil, Circle, Pin, Locate, Link2, Hash, Check, MessagesSquare, Tag as TagIcon, X, Unlink, ExternalLink, Monitor, Undo2, RotateCw, PanelTop, Sparkles, Split, BellOff, Volume2, VolumeX } from 'lucide-react'
+import { Pencil, Circle, Pin, Locate, Link2, Hash, Check, MessagesSquare, Tag as TagIcon, X, Unlink, ExternalLink, Monitor, Undo2, RotateCw, PanelTop, Sparkles, Split, BellOff, Volume2, VolumeX, Eye, Download, ChevronRight } from 'lucide-react'
 import type { ChatFolder } from '../types'
 import FolderMoveSubmenu from './FolderMoveSubmenu'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
@@ -10,12 +10,12 @@ import ExportSessionItem from './ExportSessionItem'
 import ImportSessionItem from './ImportSessionItem'
 import CrewBoardMenuItem from './CrewBoardMenuItem'
 import SessionColorSwatches from './SessionColorSwatches'
-import SourceLinksSubmenu from './SourceLinksSubmenu'
+import SessionMenuSubgroup from './SessionMenuSubgroup'
 import { SessionTurnLimitSubmenu } from './SessionTurnLimitMenu'
 import OfflineMenuReason from './OfflineMenuReason'
 import LinkedSurfacesSection from './LinkedSurfacesSection'
-import { DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu'
-import { ContextMenuItem, ContextMenuSeparator } from './ui/context-menu'
+import { DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from './ui/dropdown-menu'
+import { ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from './ui/context-menu'
 import { muteFlagErrorKey } from '../store/dashboardSlice'
 import { useAppSelector } from '../store'
 import { selectSlotSubagentsActive } from '../store/chatSlice'
@@ -27,6 +27,7 @@ import { api } from '../api/client'
 import { useSessionActions } from '../hooks/useSessionActions'
 import { useCopyAck } from './FilePathMenu'
 import { useChatPopouts } from '../hooks/useChatPopouts'
+import { SessionRefStageContext } from './sessionRefStage'
 
 import { uiLocation } from '../uiLocations/uiLocation'
 import { i18nT } from '../i18n/t'
@@ -170,12 +171,14 @@ function useFailedUntilCopied(status: 'idle' | 'copied' | 'failed'): boolean {
  * the header. The generic actions read their live state at call time, so the
  * labels never drift from what the handlers do.
  *
- * Canonical order, five groups (each renders only if it has surviving items,
- * with dividers auto-collapsing between them):
+ * Canonical order, by what the person came to do (each group renders only if
+ * it has surviving items, with dividers auto-collapsing between them):
  *   [informational]  MCP servers ▸  (header only)
- *   [tab modifiers]  Rename · Mark read/unread · Pin · Move to folder ▸ · Tags…
- *   [nav / access]   Reveal in sidebar (header only) · Crew board (conductors only) · Pop out · Split down (header only) · Reference in chat (sidebar rows only) · Copy link · Copy Kiro Crew session ID · Send a copy ▸ · Export for import (JSON) · Export as readable Markdown · Connected surfaces
- *   [colour]         colour swatches
+ *   [organize]       Pin · Mark read/unread · Move to folder ▸ · Tags… · colour swatches
+ *   [settings]       Title ▸ (rename, generate title; a lone Rename when the surface has no generate) · Mute ▸ (this session, sessions it opens) · Turn time limit ▸
+ *   [open]           Reveal in sidebar (header only) · Open in tab · Fork · Crew board (conductors only) · Pop out · Split down (header only) · Reference in chat (sidebar rows only)
+ *   [take out]       Copy ▸ (link, session ID) · Send a copy ▸ · Export and import ▸ (JSON, Markdown, import file) · Connected surfaces · Show PR and Issue chips (only while this session's chips are off)
+ *   [runtime]        Reload session
  *   [close]          Close session
  */
 export default function SessionActionsMenu({
@@ -183,9 +186,12 @@ export default function SessionActionsMenu({
 }: SessionActionsMenuProps) {
   const Item = variant === 'context' ? ContextMenuItem : DropdownMenuItem
   const Separator = variant === 'context' ? ContextMenuSeparator : DropdownMenuSeparator
+  const Sub = variant === 'context' ? ContextMenuSub : DropdownMenuSub
+  const SubTrigger = variant === 'context' ? ContextMenuSubTrigger : DropdownMenuSubTrigger
+  const SubContent = variant === 'context' ? ContextMenuSubContent : DropdownMenuSubContent
 
   // Generic, surface-agnostic actions — one definition, wired straight to the store.
-  const { toggleRead, togglePin, toggleMutesOpened, toggleMuted, copyLink, move, reload, close } = useSessionActions(mode)
+  const { toggleRead, togglePin, toggleMutesOpened, toggleMuted, toggleSourceLinksOff, copyLink, move, reload, close } = useSessionActions(mode)
   // Popped-out window coordination (shared singleton — one channel for all menus).
   const { isPoppedOut, isSelfPopout, open: openPopout, focus: focusPopout, bringBack, returnSelfToMain } = useChatPopouts()
   // This menu also renders INSIDE a popout window (via the header). There the
@@ -196,6 +202,7 @@ export default function SessionActionsMenu({
   const poppedOut = !selfPopout && isPoppedOut(slotKey)
   const { open: openTagPopover } = useTagPopover()
   const newFolderMove = useNewFolderMove()
+  const canStageSessionRef = React.useContext(SessionRefStageContext)
 
   // Store-derived per-slot state: the canonical live source, matching exactly
   // what the action handlers read at call time (so a label never drifts from
@@ -216,6 +223,10 @@ export default function SessionActionsMenu({
   // and this is the only place that disagreement is said.
   const mutesOpenedError = useAppSelector(s => s.dashboard.slotMuteFlagError?.[muteFlagErrorKey('mutes_opened', slotKey)])
   const mutesOpenedErrorId = React.useId()
+  // The per-session chip switch, with the same store-backed failure notice.
+  const isSourceLinksOff = !!slot?.source_links_off
+  const sourceLinksOffError = useAppSelector(s => s.dashboard.slotMuteFlagError?.[muteFlagErrorKey('source_links_off', slotKey)])
+  const sourceLinksOffErrorId = React.useId()
   // "Copy Kiro Crew session ID" acknowledges a successful copy in place through
   // the shared copy-ack hook (the same one the file-path menu's Copy path uses):
   // the item reads "Copied" with a check, then returns to its label. A stale
@@ -292,24 +303,116 @@ export default function SessionActionsMenu({
   const groups = collapseGroups<React.ReactNode>([
     // Informational (header only) — generic slots injected by the caller.
     infoSlots ?? [],
-    // Modifiers to the tab itself
+    // Organizing: where the row sits in the sidebar and how it is found.
     [
-      onRename && (
-        <Item key="rename" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('components.sessionActionsMenu.rename'), onRename)} {...uiLocation('sessions.row-menu.rename')}>
+      <Item key="pin" {...offlineMenuRow(connected, i18nT('utils.offline.change_pin'), isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin'), () => togglePin(slotKey))} {...uiLocation('sessions.row-menu.pin')}>
+        <Pin size={13} className="shrink-0 text-muted" /> {isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin')}
+      </Item>,
+      <Item key="read" onSelect={() => toggleRead(slotKey)}>
+        <Circle size={13} className="shrink-0 text-muted" /> {isUnread ? i18nT('components.sessionActionsMenu.mark_as_read') : i18nT('components.sessionActionsMenu.mark_as_unread')}
+      </Item>,
+      // A chat inside a mate's folder stays there, and no chat moves into one.
+      movableFolders.length > 0 && !inMateFolder && (
+        <FolderMoveSubmenu
+          key="move"
+          variant={variant}
+          folders={movableFolders}
+          currentFolderId={currentFolderId}
+          onPick={(folderId) => { if (!connected) return; move(slotKey, folderId) }}
+          offlineVerb={i18nT('utils.offline.move_sessions')}
+          label={i18nT('components.sessionActionsMenu.move_to_folder')}
+          sortMode={folderSortMode}
+          onNewFolder={newFolderMove ? () => newFolderMove.open(slotKey) : undefined}
+          newFolderLabel={i18nT('components.sessionActionsMenu.new_folder')}
+        />
+      ),
+      // Under the row whose list it describes, and only with folders to list,
+      // and ONLY while the sidebar's banner is off screen -- on screen the banner
+      // says it once and this menu stays quiet. The rule's in-menu form
+      // (`errors-use-error-notice`): a PASSIVE notice carrying the server's own
+      // words, an `id`, and the hand-off as a sibling menu item the roving focus
+      // reaches (a button nested in an item is skipped), described by that id;
+      // the plain line under the notice says what the list is showing and that
+      // the read retries on its own.
+      movableFolders.length > 0 && !inMateFolder && folderOrderUnsaid && (
+        <React.Fragment key="folder-order-error">
+          {/* Bounded width: the notice is the menu's widest child when the
+              server string is long, and an unbounded inline-flex would stretch
+              the whole menu past the viewport. Inside a bounded block the
+              notice wraps onto lines (`flex-wrap`; the message span itself wraps
+              through `min-w-0` + `overflow-wrap: anywhere`). */}
+          <div className="max-w-[300px] px-2 py-1.5">
+            <ErrorNotice
+              id={folderOrderErrorId}
+              variant="inline"
+              className="flex-wrap"
+              title={i18nT('pages.chatSidebar.folder_order_unavailable')}
+              message={folderSortError}
+              messagePlacement="below"
+              testId="session-menu-folder-order-unavailable"
+            />
+            {/* The ONE line every notice of this failure carries (sidebar, pickers,
+                card alike -- two phrasings for one failure read as two failures);
+                without the sidebar pointer the job form and the Command Bar add,
+                because the hand-off is the very next item. */}
+            <p className="mt-0.5 text-[11px] text-muted italic whitespace-normal" data-testid="session-menu-folder-order-detail">
+              {i18nT('pages.chatSidebar.folder_order_unavailable_detail')}
+            </p>
+          </div>
+          <ErrorNoticeMenuItem
+            Item={Item}
+            message={folderSortError}
+            describedBy={folderOrderErrorId}
+          />
+          {/* Closes the error block: without a rule here "Ask the agent" and the
+              regular items below it read as one run, and the reader cannot tell
+              where the failure's reach ends. The notice stays attached to the
+              Move to folder row above it, whose list it explains. */}
+          <Separator />
+        </React.Fragment>
+      ),
+      <Item key="tags" onSelect={() => openTagPopover(slotKey)}>
+        <TagIcon size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.tags')}
+      </Item>,
+      // Colour sits beside Tags: both are ways to tell sessions apart.
+      <SessionColorSwatches key="color" slotKey={slotKey} colorIndex={colorIndex} colorHex={colorHex} onPicked={onColorPicked} />,
+    ],
+    // This session's own settings: its title, its sounds, its turn limit.
+    [
+      // Rename and the generated title both change the title, so with both
+      // present they share one second-level menu. The guide's rename location
+      // then sits on that menu's row: a guide points at it and the person
+      // finds Rename one step in.
+      onRename && onAutoTitle ? (
+        <Sub key="title">
+          <SubTrigger data-testid="session-menu-title" {...uiLocation('sessions.row-menu.rename')}>
+            <Pencil size={13} className="shrink-0 text-muted" />
+            <span className="flex-1">{i18nT('components.sessionActionsMenu.title_menu')}</span>
+            <ChevronRight size={12} className="text-muted" />
+          </SubTrigger>
+          <SubContent className="min-w-[220px]">
+            <Item key="rename" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('components.sessionActionsMenu.rename'), onRename)}>
+              <Pencil size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.rename')}
+            </Item>
+            <Item key="auto-title" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('pages.chatPage.auto_title'), onAutoTitle)}>
+              <Sparkles size={13} className="shrink-0 text-muted" /> {i18nT('pages.chatPage.auto_title')}
+            </Item>
+          </SubContent>
+        </Sub>
+      ) : onRename ? (
+        // A surface with no generate entry keeps Rename as a plain row. The
+        // guide's location is the sidebar's Title row above.
+        <Item key="rename" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('components.sessionActionsMenu.rename'), onRename)}>
           <Pencil size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.rename')}
         </Item>
-      ),
-      onAutoTitle && (
+      ) : onAutoTitle && (
         <Item key="auto-title" {...offlineMenuRow(connected, i18nT('utils.offline.rename_sessions'), i18nT('pages.chatPage.auto_title'), onAutoTitle)}>
           <Sparkles size={13} className="shrink-0 text-muted" /> {i18nT('pages.chatPage.auto_title')}
         </Item>
       ),
-      <Item key="read" onSelect={() => toggleRead(slotKey)}>
-        <Circle size={13} className="shrink-0 text-muted" /> {isUnread ? i18nT('components.sessionActionsMenu.mark_as_read') : i18nT('components.sessionActionsMenu.mark_as_unread')}
-      </Item>,
-      <Item key="pin" {...offlineMenuRow(connected, i18nT('utils.offline.change_pin'), isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin'), () => togglePin(slotKey))} {...uiLocation('sessions.row-menu.pin')}>
-        <Pin size={13} className="shrink-0 text-muted" /> {isPinned ? i18nT('components.sessionActionsMenu.unpin') : i18nT('components.sessionActionsMenu.pin')}
-      </Item>,
+      // The two mute toggles share one second-level menu: they are set rarely,
+      // and two top-level rows for them made the menu too long to scan.
+      <SessionMenuSubgroup key="notifications" variant={variant} icon={VolumeX} label={i18nT('components.sessionActionsMenu.mute_menu')} testId="session-menu-mute">{[
       // Per-row mute, keyed to THIS row's slotKey (not the active tab), so a
       // background session can be silenced while the user works elsewhere.
       <Item key="mute" {...offlineMenuRow(connected, i18nT('utils.offline.change_mute'), isMuted ? i18nT('components.sessionActionsMenu.unmute') : i18nT('components.sessionActionsMenu.mute'), () => toggleMuted(slotKey))}>
@@ -374,71 +477,12 @@ export default function SessionActionsMenu({
           <Separator />
         </React.Fragment>
       ),
-      // A chat inside a mate's folder stays there, and no chat moves into one.
-      movableFolders.length > 0 && !inMateFolder && (
-        <FolderMoveSubmenu
-          key="move"
-          variant={variant}
-          folders={movableFolders}
-          currentFolderId={currentFolderId}
-          onPick={(folderId) => { if (!connected) return; move(slotKey, folderId) }}
-          offlineVerb={i18nT('utils.offline.move_sessions')}
-          label={i18nT('components.sessionActionsMenu.move_to_folder')}
-          sortMode={folderSortMode}
-          onNewFolder={newFolderMove ? () => newFolderMove.open(slotKey) : undefined}
-          newFolderLabel={i18nT('components.sessionActionsMenu.new_folder')}
-        />
-      ),
-      // Under the row whose list it describes, and only with folders to list,
-      // and ONLY while the sidebar's banner is off screen -- on screen the banner
-      // says it once and this menu stays quiet. The rule's in-menu form
-      // (`errors-use-error-notice`): a PASSIVE notice carrying the server's own
-      // words, an `id`, and the hand-off as a sibling menu item the roving focus
-      // reaches (a button nested in an item is skipped), described by that id;
-      // the plain line under the notice says what the list is showing and that
-      // the read retries on its own.
-      movableFolders.length > 0 && !inMateFolder && folderOrderUnsaid && (
-        <React.Fragment key="folder-order-error">
-          {/* Bounded width: the notice is the menu's widest child when the
-              server string is long, and an unbounded inline-flex would stretch
-              the whole menu past the viewport. Inside a bounded block the
-              notice wraps onto lines (`flex-wrap`; the message span itself wraps
-              through `min-w-0` + `overflow-wrap: anywhere`). */}
-          <div className="max-w-[300px] px-2 py-1.5">
-            <ErrorNotice
-              id={folderOrderErrorId}
-              variant="inline"
-              className="flex-wrap"
-              title={i18nT('pages.chatSidebar.folder_order_unavailable')}
-              message={folderSortError}
-              messagePlacement="below"
-              testId="session-menu-folder-order-unavailable"
-            />
-            {/* The ONE line every notice of this failure carries (sidebar, pickers,
-                card alike -- two phrasings for one failure read as two failures);
-                without the sidebar pointer the job form and the Command Bar add,
-                because the hand-off is the very next item. */}
-            <p className="mt-0.5 text-[11px] text-muted italic whitespace-normal" data-testid="session-menu-folder-order-detail">
-              {i18nT('pages.chatSidebar.folder_order_unavailable_detail')}
-            </p>
-          </div>
-          <ErrorNoticeMenuItem
-            Item={Item}
-            message={folderSortError}
-            describedBy={folderOrderErrorId}
-          />
-          {/* Closes the error block: without a rule here "Ask the agent" and the
-              regular items below it read as one run, and the reader cannot tell
-              where the failure's reach ends. The notice stays attached to the
-              Move to folder row above it, whose list it explains. */}
-          <Separator />
-        </React.Fragment>
-      ),
-      <Item key="tags" onSelect={() => openTagPopover(slotKey)}>
-        <TagIcon size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.tags')}
-      </Item>,
+      ]}</SessionMenuSubgroup>,
+      // This session's own turn time limit: how long one of its turns may run
+      // before it is stopped, instead of the global Settings value.
+      <SessionTurnLimitSubmenu key="turn-limit" slotKey={slotKey} variant={variant} />,
     ],
-    // Navigation / access
+    // Opening this session somewhere else
     [
       onReveal && (
         <Item key="reveal" onSelect={onReveal}>
@@ -490,13 +534,19 @@ export default function SessionActionsMenu({
       layoutSlot,
       // Stage a reference to this session in the open chat's composer — the
       // menu form of dragging the row into the composer. Self-hiding: the
-      // caller passes the handler only when a reference can be staged right now
-      // (a composer exists, and this is not an incognito/temporary/self target).
-      onReferenceInChat && (
+      // caller passes the handler only when this session may be referenced
+      // (not an incognito/temporary/self target), and SessionRefStageContext
+      // says whether a composer exists to stage into.
+      onReferenceInChat && canStageSessionRef && (
         <Item key="reference-in-chat" onSelect={onReferenceInChat}>
           <MessagesSquare size={13} className="shrink-0 text-muted" /> {i18nT('components.sessionActionsMenu.reference_in_chat')}
         </Item>
       ),
+    ],
+    // Taking this session out: copy, send, export, linked surfaces.
+    [
+      // Copy link and Copy session ID share one second-level menu.
+      <SessionMenuSubgroup key="copy-group" variant={variant} icon={Link2} label={i18nT('components.sessionActionsMenu.copy')} testId="session-menu-copy">{[
       <Item
         key="copy"
         // Kept open on select, like the session-ID item below, so "Copied" or
@@ -544,6 +594,7 @@ export default function SessionActionsMenu({
         i18nT('components.sessionActionsMenu.copy_session_id_failed_detail'),
         'session-menu-copy-id-error',
       ),
+      ]}</SessionMenuSubgroup>,
       // Copy this session to another Kiro Crew instance. Sits in nav/access
       // rather than the tab-modifier group above because it changes nothing
       // about this tab — the peer gets its own copy under its own key.
@@ -562,6 +613,7 @@ export default function SessionActionsMenu({
       // the established export: this change adds a format, it does not re-rank
       // the existing one, and the Markdown row sits directly below it and
       // directly above the Install row that reads the JSON file back.
+      <SessionMenuSubgroup key="export-group" variant={variant} icon={Download} label={i18nT('components.sessionActionsMenu.export_and_import')} testId="session-menu-export">{[
       <ExportSessionItem
         key="export-file"
         slotKey={slotKey}
@@ -580,15 +632,39 @@ export default function SessionActionsMenu({
       // looking for "how do I get that file back in" looks where it came out.
       // Acts on no session -- it creates one -- so it takes no slotKey.
       <ImportSessionItem key="install-file" Item={Item} />,
+      ]}</SessionMenuSubgroup>,
       // Channel-neutral link state and actions — connected origins are read-only,
       // explicit mirrors can be reminded/stopped, and an otherwise-unlinked
       // dashboard session retains the existing Slack channel picker.
       <LinkedSurfacesSection key="links" slotKey={slotKey} variant={variant} />,
-      <SourceLinksSubmenu key="source-links" slotKey={slotKey} variant={variant} />,
-    ],
-    // Colour — its own section
-    [
-      <SessionColorSwatches key="color" slotKey={slotKey} colorIndex={colorIndex} colorHex={colorHex} onPicked={onColorPicked} />,
+      // The menu no longer offers hiding PR and Issue chips. A session already
+      // switched off keeps this one row, so its chips can still come back.
+      isSourceLinksOff && (
+        <Item key="source-links-off" {...offlineMenuRow(connected, i18nT('utils.offline.change_source_chips'), i18nT('components.sessionActionsMenu.show_source_chips'), () => toggleSourceLinksOff(slotKey))}>
+          <Eye size={13} className="shrink-0 text-muted" />
+          {' '}{i18nT('components.sessionActionsMenu.show_source_chips')}
+        </Item>
+      ),
+      sourceLinksOffError && (
+        <React.Fragment key="source-links-off-error">
+          <div className="max-w-[300px] px-2 py-1.5">
+            <ErrorNotice
+              id={sourceLinksOffErrorId}
+              variant="inline"
+              className="flex-wrap"
+              title={i18nT('components.sessionActionsMenu.show_source_chips_failed')}
+              message={sourceLinksOffError}
+              messagePlacement="below"
+              testId="session-menu-source-links-off-error"
+            />
+          </div>
+          <ErrorNoticeMenuItem
+            Item={Item}
+            message={sourceLinksOffError}
+            describedBy={sourceLinksOffErrorId}
+          />
+        </React.Fragment>
+      ),
     ],
     // Session runtime — relaunch the agent process in place so it picks up
     // MCP servers / agent-spec / env changes made after the session started.
@@ -599,10 +675,6 @@ export default function SessionActionsMenu({
     // data-[disabled]:pointer-events-none, so a hover `title` can never fire
     // there and the grey row would otherwise explain nothing.
     [
-      // This session's own turn time limit: how long one of its turns may run
-      // before it is stopped, instead of the global Settings value. Beside
-      // Reload because both are about how this session's agent runs.
-      <SessionTurnLimitSubmenu key="turn-limit" slotKey={slotKey} variant={variant} />,
       <Item
         key="reload"
         disabled={reloadBlocked}

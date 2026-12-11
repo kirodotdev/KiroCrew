@@ -40,6 +40,8 @@ import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 from macos_lane_helpers import verdict_script as _verdict_script
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -181,6 +183,9 @@ class TestTheMovedLaneIsTheSameLane:
         assert "-n auto" not in shard, "the mac shard is back on the memory budget (1 worker)"
         assert " -n 2 " in shard
         assert "--splits" not in runs, "pytest-split re-imports every shard's discards"
+        # Path-hash alone made shard 2 1.40x the mean shard on every nightly from
+        # 12-03 to 12-09 and one cancelled at the cap; the Linux pins even it out.
+        assert "--file-shard-pins scripts/ci_file_shard_pins.txt" in shard
 
     #: The concurrent ``macos-15`` job count this lane's ceiling was calibrated at, from
     #: the day it held 53 of the 56 in-progress macOS jobs and one shard waited 14 hours
@@ -307,9 +312,9 @@ class TestARedMacSuiteHoldsPublicationAndNeverABuild:
                 "publish-linux-rpm-arm64",
                 "publish-linux-rpm-x64",
                 "publish-windows-x64",
-                "sign-and-notarize",
-                "sign-and-notarize-arm64",
-                "sign-and-notarize-x64",
+                "publish-macos",
+                "publish-macos-arm64",
+                "publish-macos-x64",
             ]
         )
         # No build job may grow this `needs:`. Gating the builds is what blocked the
@@ -327,6 +332,12 @@ class TestARedMacSuiteHoldsPublicationAndNeverABuild:
                 "dependency-vulnerability-gate",
                 "pod-scenarios",
                 "process-leak-invariant",
+                # Sign + notarize write nothing public (the private signing
+                # bucket and this run's artifacts), so they run beside the
+                # builds; their publish-macos* halves carry the gate.
+                "sign-and-notarize",
+                "sign-and-notarize-arm64",
+                "sign-and-notarize-x64",
             ]
         )
 
@@ -441,6 +452,7 @@ class TestTheOnDemandLaneCannotBecomeAGate:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
             ).stdout.strip()
 
         git("init", "-q")
@@ -522,6 +534,24 @@ class TestTheOnDemandLaneCannotBecomeAGate:
             "test/test_theme_install.py",
         ):
             assert path in darwin, f"{path} must select the native macOS suite"
+
+    def test_ci_shell_scripts_select_the_lane_and_queue_past_the_ceiling(self) -> None:
+        """Tests run `.github/scripts/*.sh` on the host userland, so BSD tools see them.
+
+        The Dec 7 nightly broke on BSD `tr` in ``added-text-lines.sh``, which was on
+        neither list, and its PR's macOS run was skipped by the pool ceiling. Every
+        ``darwin_uncapped`` entry must also be on ``darwin``: the verdict step lifts
+        the ceiling on an uncapped hit without re-checking that `paths` is the reason.
+        """
+        steps = _load("macos-on-demand.yml")["jobs"]["decide"]["steps"]
+        filters = yaml.safe_load(
+            next(step["with"]["filters"] for step in steps if step.get("id") == "filter")
+        )
+        assert ".github/scripts/*.sh" in filters["darwin"]
+        assert ".github/scripts/*.sh" in filters["darwin_uncapped"]
+        assert set(filters["darwin_uncapped"]) <= set(filters["darwin"])
+        verdict = _verdict_step()
+        assert verdict["env"]["UNCAPPED_HIT"] == "${{ steps.filter.outputs.darwin_uncapped }}"
 
 
 class TestTheDecideJobsReadScope:

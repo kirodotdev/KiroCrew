@@ -18,16 +18,18 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from .denied_rules_catalog import BUILTIN_DENIED_RULES
+from .denied_rules_catalog import BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 
 if TYPE_CHECKING:
     from .denied_rules_catalog import DeniedCommandRule
 
 
-_RULES_BY_ID: dict[str, DeniedCommandRule] = {r.id: r for r in BUILTIN_DENIED_RULES}
+_RULES_BY_ID: dict[str, DeniedCommandRule] = {
+    r.id: r for r in (*BUILTIN_DENIED_RULES, *PIN_ONLY_DENIED_RULES)
+}
 
-# Reverse map (pattern → rule id) for SEL audit enrichment on a regex-tier match.
-_RULE_ID_BY_PATTERN: dict[str, str] = {r.pattern: r.id for r in BUILTIN_DENIED_RULES}
+# Reverse map includes pin-only rows for persisted governance and SEL enrichment.
+_RULE_ID_BY_PATTERN: dict[str, str] = {r.pattern: r.id for r in _RULES_BY_ID.values()}
 
 
 # ── Git-publish rule patterns are NOT evaluated in the Python regex tier ──
@@ -150,6 +152,7 @@ _SELF_PROTECTION_FLOOR_RULE_IDS: frozenset[str] = frozenset(
         "self-protection-kill",
         "self-protection-dev-mode-out-of-root-confirm",
         "sandbox-escape-ssh-self",
+        "sandbox-escape-git-tar-self",
     }
 )
 _SELF_PROTECTION_FLOOR_BY_ID: dict[str, str] = {
@@ -158,8 +161,8 @@ _SELF_PROTECTION_FLOOR_BY_ID: dict[str, str] = {
 _SELF_PROTECTION_FLOOR_PATTERNS: frozenset[str] = frozenset(_SELF_PROTECTION_FLOOR_BY_ID.values())
 
 # The self-management SUBCOMMAND floors named in this set -- restart, update,
-# gateway restart, cloud <destructive>, skills authority-retire -- have NO catalog row
-# and NO opt-out.  A regex
+# gateway restart, cloud <destructive>, skills authority-retire, cron remove -- have NO
+# catalog row and NO opt-out.  A regex
 # row (``.*kiro.?crew ... restart.*`` and siblings) opening with an unbounded any-run would
 # match the product name in a worktree path plus the verb word later, denying
 # ``ls ~/kirocrew-wt/restart.log``, and adds nothing to the structural predicate, which requires
@@ -175,8 +178,12 @@ _SELF_PROTECTION_UNGATED_FLOOR_IDS: frozenset[str] = frozenset(
         "self-protection-restart",
         "self-protection-update",
         "self-protection-gateway-restart",
+        "self-protection-stop",
+        "self-protection-service-uninstall",
+        "self-protection-service-manager",
         "self-protection-cloud",
         "self-protection-skills-authority-retire",
+        "self-protection-cron-remove",
     }
 )
 
@@ -229,6 +236,27 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "program and its leading subcommands restart the gateway server. This floor has "
         "no catalog row and no opt-out."
     ),
+    "self-protection-stop": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommand stops this gateway. This floor has no catalog "
+        "row and no opt-out. A person can stop the gateway themselves: Quit in the Kiro "
+        "Crew desktop app, or run the stop command of the kirocrew CLI in their own "
+        "terminal."
+    ),
+    "self-protection-service-uninstall": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommands stop and remove this gateway's service. This "
+        "floor has no catalog row and no opt-out. A person can stop the gateway "
+        "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
+        "kirocrew CLI in their own terminal."
+    ),
+    "self-protection-service-manager": (
+        "Matched structurally on the command's argv: a service manager (systemctl or "
+        "launchctl) is asked to stop, restart or remove this gateway's own service. This "
+        "floor has no catalog row and no opt-out. A person can stop the gateway "
+        "themselves: Quit in the Kiro Crew desktop app, or run the stop command of the "
+        "kirocrew CLI in their own terminal."
+    ),
     "self-protection-cloud": (
         "Matched structurally on the command's argv: the product CLI is the argv's own "
         "program and its leading subcommand is a destructive cloud lifecycle operation. "
@@ -239,6 +267,14 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "program and its leading subcommands retire the auto-skill authority. This "
         "stopped-installation recovery must run from the operator's own terminal, so "
         "this floor has no catalog row and no opt-out."
+    ),
+    "self-protection-cron-remove": (
+        "Matched structurally on the command's argv: the product CLI is the argv's own "
+        "program and its leading subcommands remove a scheduled job. The CLI removes any "
+        "chat's job, so an agent's shell may not run it: remove a job this chat owns with "
+        "the cron_remove or cron_remove_all tool, and any other job from the dashboard "
+        "Schedule page or the user's own terminal. This floor has no catalog row and no "
+        "opt-out."
     ),
     "self-protection-dev-mode-out-of-root-confirm": (
         "Matched structurally on the command's argv, not by the pattern text above: "
@@ -270,7 +306,31 @@ _SELF_PROTECTION_FLOOR_NOTES: dict[str, str] = {
         "port is part of the target, so a forwarded port on a loopback address (a container "
         "or VM behind `ssh -p 2222 localhost`) is denied like the host, since sshd here "
         "could listen on that port too. Operator recourse for container/VM workflows is "
-        "the per-rule toggle in Settings until a port-scoped exemption ships."
+        "the per-rule toggle in Settings until a port-scoped exemption ships. (4) WILDCARD: "
+        "a `*` word can be read as a possible ssh, and a later word that names this machine, "
+        "such as a bare `0` (0.0.0.0, read as this machine), as its target. A backtick span "
+        "is read this way even inside single quotes, so a cron schedule such as `0 3 * * 0` "
+        "in backticks is refused; in a schedule, write Sunday as `7`."
+    ),
+    "sandbox-escape-git-tar-self": (
+        "Matched structurally on the command's argv, not by the pattern text above: a git "
+        "or tar command opens an ssh transport to THIS machine or runs a command that dials "
+        "this host in place of the transport, which would re-enter the host outside the agent "
+        "sandbox the way `ssh localhost` does. Refused forms: a scp-like `host:path`, an "
+        "ssh/git+ssh/ssh+git URL, or (tar) a `host:file` whose host is this machine; and, "
+        "whose value dials this host, `git clone ext::<command>`, a `-c core.sshCommand=` "
+        "config or a `GIT_SSH`/`GIT_SSH_COMMAND` environment override, `tar --rsh-command`, "
+        "or an `--upload-pack`/`--receive-pack` program. Only this host's literal names and "
+        "addresses are refused, as a remote or as a host in one of those command values "
+        "(localhost, 127.0.0.0/8, ::1, and this host's own cached names/FQDN; an unquoted "
+        "glob host such as `local*` counts when it can match one, while a quoted glob, "
+        "`github*` or a refspec such as `*:*` is not a host); there is no "
+        "DNS lookup and no pending refusal, so a dotted remote such as github.com or a "
+        "ProxyJump bastion is never refused by this floor and retrying the same command "
+        "does not change the answer. "
+        "Local use is allowed: git add/commit/status/log/diff, git clone of a local path or "
+        "an http(s) URL, git fetch of a remote that is not this host, and tar of a local "
+        "archive."
     ),
 }
 

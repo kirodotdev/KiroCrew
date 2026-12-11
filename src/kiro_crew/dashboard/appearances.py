@@ -40,7 +40,7 @@ from typing import Literal
 
 from kiro_crew.appearance_packs import pack_id_key, safe_pack_id
 from kiro_crew.appearance_packs.lottie_safety import text_references_remote_asset
-from kiro_crew.appearance_packs.store import AppearanceStore
+from kiro_crew.appearance_packs.store import ART_CATEGORIES, AppearanceStore
 from kiro_crew.appearance_packs.transfer import import_bundle
 from kiro_crew.config.paths import data_home
 from kiro_crew.loop_lock import LoopBoundLock
@@ -94,11 +94,11 @@ async def crews_wearing(pack_id: str) -> list[str]:
     NFD spellings of one string as one name. So a crew wearing ``Aurora`` is
     wearing whatever ``DELETE .../aurora`` would remove there, and an exact
     comparison finds no wearer and lets the delete through. The store already
-    refuses case-colliding FILENAMES inside a pack on the same reasoning
-    (``save_pack``'s ``seen_casefolded``); this is the same rule one level up,
-    widened to normalization. On a strict filesystem the key can only
-    over-report a wearer (refusing a delete of ``aurora`` because ``Aurora`` is
-    worn), which costs one ``?force=1`` and never a pack.
+    refuses FILENAMES inside a pack that collide on this key, on the same
+    reasoning (``save_pack``'s ``seen_keys``); this is the same rule one level
+    up. On a strict filesystem the key can only over-report a wearer (refusing
+    a delete of ``aurora`` because ``Aurora`` is worn), which costs one
+    ``?force=1`` and never a pack.
 
     A fresh read of the config on every call; the lock discipline that makes
     the answer usable is the caller's -- see :func:`delete_pack_if_unworn`.
@@ -191,8 +191,6 @@ async def delete_pack_if_unworn(pack_id: str, *, force: bool = False) -> tuple[b
             return await _drained_to_thread(_check_then_delete)
 
 
-_SLOT_CATEGORIES = ("states", "moods", "random")
-
 #: Content type per slot format. The format is decided by the FILENAME the
 #: manifest references (``pack_detail`` does the same), never by the manifest's
 #: own ``meta.format``: a mixed pack stamps every slot with one format.
@@ -250,17 +248,18 @@ def slot_body(content: str, fmt: str) -> tuple[bytes, str] | None:
 def bundle_reference_error(payload: object) -> str | None:
     """Why a bundle would install a pack the slot route cannot serve, or None.
 
-    ``import_bundle`` validates every file the bundle CARRIES (name, suffix,
-    size) but never that the files the manifest REFERENCES are among them, so a
-    bundle naming ``idle.svg`` while shipping only ``other.svg`` installs a pack
-    whose every slot answers 404. Nothing pre-existing is harmed -- a colliding
-    id is refused, so the broken pack is always a new entry -- but the user is
-    handed a face that renders as nothing with a 200 that said it worked. Checked
-    here, before the write, on the same three category maps the detail reader
-    resolves and with the same decode predicate the slot route serves through
-    (:func:`slot_body`): a reference the reader would skip, or content the
-    route would 404, is a bundle the import refuses. Only REFERENCED files are
-    judged -- an extra carried file nothing points at can harm no slot.
+    ``import_bundle`` refuses a slot that names a file the bundle does not
+    carry, but it never asks whether that file is in a format the detail reader
+    draws or whether its content decodes, so a bundle whose ``idle.png`` is not
+    a PNG installs a pack whose idle slot answers 404. Nothing pre-existing is
+    harmed -- a colliding id is refused, so the broken pack is always a new
+    entry -- but the user is handed a face that renders as nothing with a 200
+    that said it worked. Checked here, before the write, on the same three
+    category maps the detail reader resolves and with the same decode predicate
+    the slot route serves through (:func:`slot_body`): a reference the reader
+    would skip, or content the route would 404, is a bundle the import refuses.
+    Only REFERENCED files are judged -- an extra carried file nothing points at
+    can harm no slot.
     """
     if not isinstance(payload, dict):
         return None  # import_bundle answers this one with its own message
@@ -271,10 +270,8 @@ def bundle_reference_error(payload: object) -> str | None:
     carried = {str(name) for name in files}
     # Two carried names that are one FILE on the filesystems the gateway runs
     # on: macOS and Windows fold case, and macOS also folds NFC/NFD spellings.
-    # ``save_pack`` refuses the case-collision itself, but it compares
-    # casefolded only, so a bundle carrying both spellings of one accented
-    # name wrote the second over the first and reported success with one
-    # slot's art gone. The same key the wearer guard compares pack ids on.
+    # Keyed on ``pack_id_key``, the key the wearer guard compares pack ids on;
+    # ``import_bundle`` and ``save_pack`` refuse such a pair on the same key.
     seen_keys: dict[str, str] = {}
     for name in sorted(carried):
         key = pack_id_key(name)
@@ -289,7 +286,7 @@ def bundle_reference_error(payload: object) -> str | None:
     # ``import_bundle`` already enforces on the whole payload.
     decodes: dict[str, bool] = {}
     expanded = 0
-    for category in _SLOT_CATEGORIES:
+    for category in ART_CATEGORIES:
         section = manifest.get(category)
         if section is None:
             continue
@@ -342,7 +339,7 @@ def bundle_remote_asset_warnings(payload: object) -> list[str]:
         return []
     warnings: list[str] = []
     judged: set[str] = set()
-    for category in _SLOT_CATEGORIES:
+    for category in ART_CATEGORIES:
         section = manifest.get(category)
         if not isinstance(section, dict):
             continue
@@ -396,7 +393,7 @@ def pack_slot_file(
     if manifest is None:
         return "no-pack"
     for candidate in SLOT_FALLBACKS.get(slot, (slot,)):
-        for category in _SLOT_CATEGORIES:
+        for category in ART_CATEGORIES:
             section = manifest.get(category)
             if not isinstance(section, dict):
                 continue
@@ -420,14 +417,13 @@ def pack_slot_file(
 async def import_pack(payload: object) -> dict:
     """Install a bundle into the crew library, serialized with every other mutation.
 
-    ``import_bundle`` checks ``pack_exists`` and then writes through a staging
-    directory named ``.tmp-<id>-<pid>`` — the SAME name for two requests in one
-    process. Two concurrent imports of one id therefore both passed the collision
-    check and then interleaved inside that one staging directory, so a
-    "successful" response could install one request's manifest over the other's
-    art. Holding the library lock across check-and-write makes the pair atomic,
-    and running under ``_drained_to_thread`` means a cancelled request cannot
-    release the lock with the write still in flight.
+    ``import_bundle`` checks ``pack_exists`` and only then writes, so two
+    concurrent imports of one id could both pass the collision check, and the
+    later write would overwrite the pack the earlier one installed while both
+    requests answered success. Holding the library lock across check-and-write
+    makes the pair atomic, so the second import finds the first's pack and is
+    refused, and running under ``_drained_to_thread`` means a cancelled request
+    cannot release the lock with the write still in flight.
     """
     from kiro_crew.dashboard.handlers.agents import _drained_to_thread
 

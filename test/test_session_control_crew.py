@@ -13,13 +13,15 @@ tunnel carrier. Pinned here:
   slot key never becomes a path;
 * a credential planted in a peer reply reaches the caller redacted;
 * a non-owner caller and a peer slot this caller did not dispatch are refused;
-* nearby inputs: unknown, ambiguous, disconnected and version-skewed crews.
+* nearby inputs: unknown, ambiguous and disconnected crews; a version-skewed crew
+  still dispatches, and a call it does not know names both versions.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -475,6 +477,8 @@ def test_after_a_restart_the_item_pair_still_fences_the_slot(env, monkeypatch):
     monkeypatch.setattr(remote_ingest, "holds_peer_slot", never)
     status, body = _call(env, "send", crew="lab", target=target, message="again")
     assert (status, body["code"]) == (403, "crew_target_not_dispatched")
+    # The refusal names the restart and the path that survives one.
+    assert "restarts" in body["error"] and "work_item=" in body["error"]
 
     async def only_target(board, inst, slot):
         return (inst, slot) == (INSTANCE, target)
@@ -486,6 +490,145 @@ def test_after_a_restart_the_item_pair_still_fences_the_slot(env, monkeypatch):
 def test_a_crew_create_refuses_local_only_fields(env):
     status, body = _call(env, "create", crew="lab", folder_id="f1")
     assert (status, body["code"]) == (400, "crew_field_unsupported")
+    assert env.peer.calls == []
+
+
+_REQUEST_ID = "0123456789abcdef0123456789abcdef"
+
+
+def test_a_crew_create_resent_after_its_reply_was_lost_opens_one_crew_session(env):
+    """The tool resends a create whose reply was lost under the same id; the hub
+    answers the resend from the first reply and keeps the id to itself."""
+    env.peer.reply("POST", "api/chat/slots", 200, {"key": "chat-77"})
+    keyed = {"crew": "lab", "request_id": _REQUEST_ID, "request_attempt": 0}
+    first = _call(env, "create", **keyed)
+    resent = _call(env, "create", **{**keyed, "request_attempt": 1})
+    assert first[0] == 200, first
+    assert (first[1]["replay"], resent[1]["replay"]) == ("first", "replayed")
+    (opened,) = [c for c in env.peer.calls if c["path"] == "api/chat/slots"]
+    assert "request_id" not in opened["body"] and "request_attempt" not in opened["body"]
+
+
+def test_a_crew_send_resent_after_its_reply_was_lost_delivers_once(env):
+    target = _create(env)
+    env.peer.calls.clear()
+    keyed = {"crew": "lab", "target": target, "message": "go", "request_id": _REQUEST_ID}
+    first = _call(env, "send", **keyed)
+    resent = _call(env, "send", **keyed)
+    assert first[0] == 200, first
+    assert resent[1]["replay"] == "replayed"
+    assert [c["path"] for c in env.peer.calls if c["method"] == "POST"] == ["api/chat"]
+
+
+def test_a_crew_replay_passes_the_crew_callers_gate_again(env):
+    """A caller the crew= gate now refuses gets no kept reply, and nothing reruns."""
+    target = _create(env)
+    env.peer.calls.clear()
+    keyed = {"crew": "lab", "target": target, "message": "go", "request_id": _REQUEST_ID}
+    assert _call(env, "send", **keyed)[0] == 200
+    env.caller.agent = "some-other-agent"
+    status, body = _call(env, "send", **keyed)
+    assert (status, body["code"]) == (403, "conductor_mode_only")
+    assert "replay" not in body
+    assert [c["path"] for c in env.peer.calls if c["method"] == "POST"] == ["api/chat"]
+
+
+@pytest.mark.parametrize(
+    ("switch", "code"),
+    [
+        ((crew, "remote_dispatch_enabled"), REMOTE_DISPATCH_DISABLED),
+        ((sc, "session_control_enabled"), "session_control_disabled"),
+    ],
+    ids=["remote_dispatch", "session_control"],
+)
+def test_a_crew_resend_after_a_switch_is_turned_off_is_refused(env, monkeypatch, switch, code):
+    """The resend is refused as a new request would be, not answered from the kept reply."""
+    target = _create(env)
+    env.peer.calls.clear()
+    keyed = {"crew": "lab", "target": target, "message": "go", "request_id": _REQUEST_ID}
+    assert _call(env, "send", **keyed)[0] == 200
+    monkeypatch.setattr(*switch, lambda: False)
+    status, body = _call(env, "send", **keyed)
+    assert (status, body["code"]) == (403, code)
+    assert "replay" not in body
+    assert [c["path"] for c in env.peer.calls if c["method"] == "POST"] == ["api/chat"]
+
+
+def test_a_placed_create_resent_after_its_reply_was_lost_places_once(env, monkeypatch):
+    """A create the hub places (``work_item``, no ``crew``) is answered from its first reply."""
+    from kiro_crew.dashboard.handlers import remote_placement
+
+    placed: list[dict[str, Any]] = []
+
+    async def _place(state, mgr, caller, body, *, board):
+        placed.append(body)
+        return {"target": "chat-77", "crew": INSTANCE}, "lab"
+
+    monkeypatch.setattr(remote_placement, "place", _place)
+    keyed = {"work_item": "it_0000abcd", "request_id": _REQUEST_ID, "request_attempt": 0}
+    first = _call(env, "create", **keyed)
+    resent = _call(env, "create", **{**keyed, "request_attempt": 1})
+    assert first[0] == 200 and first[1]["placed"] is True, first
+    assert (first[1]["replay"], resent[1]["replay"]) == ("first", "replayed")
+    assert len(placed) == 1
+
+
+def test_a_placed_create_resent_after_remote_dispatch_is_turned_off_is_refused(env, monkeypatch):
+    """The resend passes the crew path's gate the first request took, whatever the
+    switch now says, so it gets the switch's refusal and not the kept placement."""
+    from kiro_crew.dashboard.handlers import remote_placement
+
+    async def _place(state, mgr, caller, body, *, board):
+        return {"target": "chat-77", "crew": INSTANCE}, "lab"
+
+    monkeypatch.setattr(remote_placement, "place", _place)
+    keyed = {"work_item": "it_0000abcd", "request_id": _REQUEST_ID}
+    assert _call(env, "create", **keyed)[1]["placed"] is True
+    monkeypatch.setattr(crew, "remote_dispatch_enabled", lambda: False)
+    status, body = _call(env, "create", **keyed)
+    assert (status, body["code"]) == (403, REMOTE_DISPATCH_DISABLED)
+    assert "replay" not in body
+
+
+def test_a_keyed_create_reads_the_dispatch_switch_once(env, monkeypatch):
+    """A switch flipped mid-request cannot place a create recorded as local."""
+    from kiro_crew.dashboard.handlers import remote_placement
+
+    async def _boom(*a, **k):
+        raise AssertionError("a create recorded as local reached placement")
+
+    reads: list[bool] = []
+
+    def _switch_flips_on_after_the_first_read() -> bool:
+        reads.append(True)
+        return len(reads) > 1
+
+    monkeypatch.setattr(crew, "remote_dispatch_enabled", _switch_flips_on_after_the_first_read)
+    monkeypatch.setattr(remote_placement, "place", _boom)
+    plain = _busy(_slot(env.state, "chat-p"))
+    keyed = {"work_item": "it_0000abcd", "dry_run": True, "request_id": _REQUEST_ID}
+    status, body = _call(env, "create", key=_key(plain), **keyed)
+    assert (status, body.get("dry_run"), body.get("replay")) == (200, True, "first"), body
+
+
+def test_a_local_work_item_create_resent_after_remote_dispatch_is_turned_on_stays_local(
+    env, monkeypatch
+):
+    """A create that ran on this hub is replayed under the local gate, never placed."""
+    from kiro_crew.dashboard.handlers import remote_placement
+
+    async def _boom(*a, **k):
+        raise AssertionError("a resend of a local create reached placement")
+
+    monkeypatch.setattr(remote_placement, "place", _boom)
+    monkeypatch.setattr(crew, "remote_dispatch_enabled", lambda: False)
+    plain = _busy(_slot(env.state, "chat-p"))
+    keyed = {"work_item": "it_0000abcd", "dry_run": True, "request_id": _REQUEST_ID}
+    first = _call(env, "create", key=_key(plain), **keyed)
+    monkeypatch.setattr(crew, "remote_dispatch_enabled", lambda: True)
+    resent = _call(env, "create", key=_key(plain), **keyed)
+    assert first[0] == 200 and first[1]["dry_run"] is True, first
+    assert (resent[0], resent[1]["replay"]) == (200, "replayed"), resent
     assert env.peer.calls == []
 
 
@@ -717,18 +860,65 @@ def test_a_disconnected_crew_is_refused_typed(env):
     assert (status, body["code"]) == (503, "proxy_peer_not_connected")
 
 
-def test_a_version_skewed_crew_is_refused_before_any_create(env):
+@pytest.mark.parametrize("version", ["99.0.0", "0"])
+def test_a_version_skewed_crew_still_dispatches(env, version):
+    env.peer.version = version
+    target = _create(env)
+    assert env.peer.calls[0]["path"] == "api/chat/slots"
+    assert _call(env, "send", crew="lab", target=target, message="go")[0] == 200
+
+
+@pytest.mark.parametrize(
+    "version, refused", [("0.11.9", True), ("0.12.0", False), ("0", False), ("build-x", False)]
+)
+def test_a_send_to_a_crew_known_to_drop_turn_origin_is_refused(env, version, refused):
+    target = _create(env)
+    env.peer.version = version
+    env.peer.calls.clear()
+    status, body = _call(env, "send", crew="lab", target=target, message="go")
+    if refused:
+        assert (status, body["code"]) == (502, "crew_peer_incompatible")
+        assert "runs 0.11.9" in body["error"]
+        assert env.peer.calls == []  # nothing reached the crew
+    else:
+        assert status == 200, body
+        assert env.peer.calls[0]["body"]["turn_origin"] == "agent"
+
+
+def test_a_version_skew_warns_once_per_crew_and_version(env, caplog):
     env.peer.version = "0.0.1"
-    status, body = _call(env, "create", crew="lab")
-    assert (status, body["code"]) == (409, "crew_version_mismatch")
-    assert env.peer.calls == []
+    with caplog.at_level(logging.WARNING, logger=crew.logger.name):
+        target = _create(env)
+        _call(env, "send", crew="lab", target=target, message="go")
+        _call(env, "stop", crew="lab", target=target)
+    warned = [r for r in caplog.records if "crew_peer_incompatible" in r.getMessage()]
+    assert len(warned) == 1
+    assert "0.0.1" in warned[0].getMessage()
 
 
-def test_a_placeholder_zero_version_is_refused_as_unknown(env):
-    env.peer.version = "0"
-    status, body = _call(env, "create", crew="lab")
-    assert (status, body["code"]) == (409, "crew_version_mismatch")
-    assert "runs an unknown version" in body["error"]
+def test_a_route_the_crew_lacks_names_both_versions(env):
+    env.peer.version = "0.0.1"
+    target = _create(env)
+    env.peer.content_type = "text/plain"  # aiohttp's own 404: no such route
+    env.peer.reply("POST", f"api/chat/slots/{target}/stop", 404, None)
+    status, body = _call(env, "stop", crew="lab", target=target)
+    assert (status, body["code"]) == (502, "crew_peer_incompatible")
+    assert "runs 0.0.1" in body["error"] and kiro_crew.__version__ in body["error"]
+
+
+@pytest.mark.parametrize(
+    "status, payload, code",
+    [
+        (404, {"error": "gone", "code": "slot_not_found"}, "crew_slot_not_found"),
+        (500, {"error": "boom"}, "crew_peer_refused"),
+        (400, {"error": "bad", "code": "invalid_steer"}, "crew_peer_refused"),
+    ],
+)
+def test_other_peer_failures_keep_their_codes(env, status, payload, code):
+    target = _create(env)
+    env.peer.reply("POST", f"api/chat/slots/{target}/stop", status, payload)
+    _, body = _call(env, "stop", crew="lab", target=target)
+    assert body["code"] == code
 
 
 def test_the_dispatch_cap_refuses_one_more(env, monkeypatch):
@@ -835,6 +1025,52 @@ def test_an_incognito_tab_cannot_use_crew(env):
     status, body = _call(env, "create", crew="lab")
     assert (status, body["code"]) == (403, "ephemeral_caller")
     assert env.peer.calls == []
+
+
+def test_a_bot_dm_chat_is_refused_owner_only(env):
+    from kiro_crew import members as members_mod
+
+    env.caller.mode = members_mod.DM_SLOT_MODE
+    assert not crew_mode.slot_is_crew_mode_root(env.caller)
+    status, body = _call(env, "create", crew="lab")
+    assert (status, body["code"]) == (403, "owner_only")
+    assert body["error"] == (
+        "crew= is open only to the owner's own tab, not a session opened for someone else"
+    )
+    assert env.peer.calls == []
+    assert crew._record(env.state) == {}
+
+
+def test_a_private_memory_conductor_chat_is_refused(env, monkeypatch):
+    from kiro_crew import member_memory_auth
+
+    monkeypatch.setattr(
+        member_memory_auth,
+        "private_memory_store_for_session",
+        lambda key: "member-bot-1" if key == _key(env.caller) else None,
+    )
+    assert env.caller.memory_mode == "persistent"
+    assert crew_mode.slot_is_crew_mode_root(env.caller)
+    status, body = _call(env, "create", crew="lab")
+    assert (status, body["code"]) == (403, "private_memory")
+    assert body["error"] == "a private-memory session cannot drive another crew"
+    assert env.peer.calls == []
+    assert crew._record(env.state) == {}
+
+
+@pytest.mark.parametrize("exc", [OSError("busy"), ValueError("bad record")])
+def test_an_unreadable_memory_store_lookup_is_refused_private_memory(env, monkeypatch, exc):
+    from kiro_crew import member_memory_auth
+
+    def _boom(key):
+        raise exc
+
+    monkeypatch.setattr(member_memory_auth, "private_memory_store_for_session", _boom)
+    status, body = _call(env, "create", crew="lab")
+    assert (status, body["code"]) == (403, "private_memory")
+    assert body["error"] == "a private-memory session cannot drive another crew"
+    assert env.peer.calls == []
+    assert crew._record(env.state) == {}
 
 
 def test_outbound_text_is_scrubbed_before_it_leaves(env):

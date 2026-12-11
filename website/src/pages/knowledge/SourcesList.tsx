@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { flushSync } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Upload, Circle, FolderSync, FolderOpen, X, RefreshCw, AlertCircle, CheckCircle, ChevronDown, ChevronRight, Pause, Play, Pencil, Check, Coins, Globe, Database } from 'lucide-react'
 import { api, type AwsConsentStatus } from '../../api/client'
@@ -21,6 +22,7 @@ import { servedUploadMb } from '../../utils/fileTokens'
 import { pathBasename } from '../../utils/pathBasename'
 import { pathForFile, canPickFolderNatively } from '../../lib/electron'
 import ErrorNotice from '../../components/ErrorNotice'
+import StatusNotice from '../../components/StatusNotice'
 import { ConfigSetCommandRow } from '../../components/settingRef/CopyCommandButton'
 import { useConfigSetHintsV1 } from '../../hooks/useGatewayPlatform'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
@@ -274,6 +276,9 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] })
+      // The row's counts come from the sources list, which does not poll while
+      // no source syncs, e.g. a retried file picked up by the watcher.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
     }
     wasScanning.current = !complete
   }, [data, queryClient])
@@ -282,14 +287,22 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/retry`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
+      // The row's failed count and indexed figure come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
+    },
   })
 
   const skipMutation = useMutation({
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/skip`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
+      // The row's failed count and indexed figure come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
+    },
   })
 
   if (!data || data.total === 0) return null
@@ -334,6 +347,20 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
           <button onClick={() => skipMutation.mutate(f.file_path)} className="text-[10px] text-muted hover:underline">{i18nT('pages.knowledge.sourcesList.skip')}</button>
         </div>
       ))}
+      {/* No hand-off: the ignore-pattern box just above holds an unsaved
+          pattern draft, which navigating to the chat would discard. */}
+      {retryMutation.isError && (
+        <ErrorNotice
+          message={retryMutation.error?.message}
+          testId="source-file-retry-error"
+        />
+      )}
+      {skipMutation.isError && (
+        <ErrorNotice
+          message={skipMutation.error?.message}
+          testId="source-file-skip-error"
+        />
+      )}
     </div>
   )
 }
@@ -453,12 +480,14 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
   // Each row's Rename button, by source id. Closing a rename unmounts whatever
   // had focus in it (the input, or its Save or Cancel button), and a browser
   // then drops focus to document.body, so every close hands focus back to the
-  // Rename button of the row it was opened from once that button has remounted
-  // (the pattern in MeetingTitle). The field has no blur handler, so there is
-  // no pointer-blur path to exclude.
+  // Rename button of the row it was opened from once that button has remounted.
+  // The field has no blur handler, so there is no pointer-blur path to exclude.
   const renameButtons = useRef(new Map<string, HTMLButtonElement>())
   const closeRename = (id: string | null) => {
-    setEditingId(null)
+    // Commit the close now: a save closes from its PATCH callback, outside any
+    // event, and a frame that ran before React's own commit would still find
+    // the field focused and skip the hand-off below.
+    flushSync(() => setEditingId(null))
     if (id === null) return
     // Only take back focus the unmount dropped: a rename can resolve after the
     // user has already moved on to another control, and that control keeps it.
@@ -546,6 +575,13 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
     mutationFn: (body: Record<string, unknown>) =>
       knowledgeApi<{ id: string; status?: string; file_count?: number }>('/sources', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     onSuccess: (res) => {
+      // A folder already added under another spelling (`<dir>/`, `<dir>/.`)
+      // adds nothing: the form stays open and names that row. The list is
+      // refetched in case the row is newer than it.
+      if (res.status === 'exists') {
+        queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
+        return
+      }
       // The committed profile and the nudge reset WITH the profile field: the
       // consent query keys on the committed value, so leaving it behind would
       // reopen the form with a confirmed receipt for a profile the empty field
@@ -583,6 +619,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
   const resetAdd = addMutation.reset
   useEffect(() => { if (!showAdd) resetAdd() }, [showAdd, resetAdd])
   useEffect(() => { if (addKbConsentGranted) resetAdd() }, [addKbConsentGranted, resetAdd])
+  const existingFolder = addMutation.data?.status === 'exists' ? sources.find(s => s.id === addMutation.data?.id) : undefined
 
   const confirmMutation = useMutation({
     mutationFn: (id: string) => knowledgeApi(`/sources/${id}/confirm`, { method: 'POST' }),
@@ -642,6 +679,9 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // An open file panel reads whether its file is a source under this prefix
+      // (useFileKnowledgeState), and that read never goes stale on its own.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-config'] })
     },
   })
 
@@ -809,6 +849,11 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
         variant="inline"
         testId="sources-folder-error"
         message={addMutation.isError ? (addMutation.error?.message || i18nT('pages.knowledge.sourcesList.failed_to_add_source')) : ''}
+      />
+      <StatusNotice
+        tone="info"
+        testId="sources-folder-exists"
+        message={existingFolder ? i18nT('pages.knowledge.sourcesList.folder_already_a_source', { name: existingFolder.name }) : ''}
       />
     </div>
   )

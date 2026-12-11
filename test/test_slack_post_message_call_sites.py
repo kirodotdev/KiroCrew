@@ -45,24 +45,21 @@ _METHOD = "post_message"
 # ``<module path relative to the kiro_crew package>``: ``(direct calls, reason)``.
 # Keep rows sorted by path. A reason says why the module posts directly today.
 BASELINE: dict[str, tuple[int, str]] = {
-    "apps/builtins/ops_mission_control/backend/slack_out.py": (
+    "apps/slack_sdk.py": (
         1,
-        "incident detail note; the app screens and clips the text itself first",
+        "ctx.slack.post: an app's own text, which the app rendered, through the outbound"
+        " scrub, into a channel the owner configured",
     ),
     "dashboard/chat_compaction_notice.py": (1, "fixed compaction notice into the linked thread"),
     "dashboard/chat_slack.py": (
         6,
-        "link, unlink and disconnect notices, and the backfill send helper",
+        "link, unlink and disconnect notices, and the backfill's gap marker",
     ),
     "dashboard/chat_turn/recipient.py": (1, "notice into the session's linked thread"),
     "dashboard/chat_turn/turn_dispatch_gates.py": (
         2,
         "skips the renderer on purpose: the prompt echo is a quoted, escaped user "
         "prompt (mirror_prompt_echo) and the other post is the fixed Thinking placeholder",
-    ),
-    "dashboard/chat_turn/turn_spec_hooks.py": (
-        1,
-        "posts parts already produced by render_for_slack",
     ),
     "dashboard/handlers/hooks.py": (1, "webhook agent result sent to the owner DM"),
     "dashboard/messaging_api/proactive_send.py": (
@@ -77,6 +74,11 @@ BASELINE: dict[str, tuple[int, str]] = {
     ),
     "shared_crew/turn_gate.py": (1, "fixed capacity note for a message fair admission refused"),
     "slack/allowlist.py": (1, "access-request DM to an allowlist approver"),
+    "slack/channel_handler.py": (
+        1,
+        "one helper for a Channel Bot's or Channel Conductor's fixed notices and the"
+        " owner's !channel agent replies",
+    ),
     "slack/code_channels/board/publisher.py": (
         1,
         "work board's needs-you reply: needs_you_text escapes already-redacted row fields, "
@@ -86,40 +88,51 @@ BASELINE: dict[str, tuple[int, str]] = {
         1,
         "one helper for a code channel's fixed notices: kickoff, refusals, hand-off line",
     ),
-    "slack/events.py": (5, "!stop and !restart notices and the not-authorized refusal"),
+    "slack/conductor_thread.py": (
+        4,
+        "a Conductor thread's fixed notices: started (a thread's or a channel's),"
+        " ended, a one-way refusal",
+    ),
+    "slack/events.py": (4, "!stop and !restart notices and the not-authorized refusal"),
+    "slack/events_inbound.py": (1, "the fixed !stop notice helper, moved out of events.py"),
+    "slack/events_slash.py": (1, "the /kirocrew conductor parent message, a defused goal line"),
     "slack/files.py": (1, "notes for images Slack refused to upload"),
     "slack/gateway_runtime/cron_delivery.py": (
+        3,
+        "overflow parts of a cron result, and a reminder's rendered parts",
+    ),
+    "slack/gateway_runtime/cron_exec.py": (
         1,
-        "overflow parts of a cron result after its first message",
+        "a command or script cron result's parts, rendered by render_for_slack,"
+        " to the job's channel",
     ),
     "slack/gateway_runtime/cron_failure.py": (
         1,
         "cron failure alert to the job channel or owner DM",
     ),
-    "slack/gateway_runtime/nudge_channel_fire.py": (
-        1,
-        "posts parts already produced by render_for_slack",
-    ),
-    "slack/gateway_runtime/result_egress.py": (5, "unattended result parts and heartbeat delivery"),
+    "slack/gateway_runtime/result_egress.py": (4, "unattended result parts and heartbeat delivery"),
     "slack/gateway_runtime/service_boot.py": (1, "owner DM with a boot notice"),
-    "slack/gateway_runtime/subagent_injection.py": (
-        1,
-        "posts parts already produced by render_for_slack",
-    ),
     "slack/gateway_runtime/subagent_wiring.py": (1, "owner DM with a subagent notice"),
     "slack/handler_runtime/commands.py": (
-        79,
+        93,
         "slash and text command replies: fixed status and help text, the"
-        " channel-agent link refusal, and the !channel and !voice global"
-        " config-save refusals",
+        " channel-agent link refusal, the !channel and !voice global"
+        " config-save refusals, the !voice global usage reply, the !bot"
+        " list and its refusals, the !ta memory-binding refusals, the"
+        " !conductor refusal and the"
+        " Conductor-thread lock on !bot, the fixed !trust reply, and the"
+        " !bot join, leave and refusal notices for a Bot's own chat, its"
+        " failed-leave notice, the refusal of another Bot in it and its fixed"
+        " owner-only refusal, and the fixed reply to a shared user's !channel agent",
     ),
     "slack/handler_runtime/delivery.py": (
         5,
         "turn answer, its parts, and redaction and failure notices",
     ),
     "slack/handler_runtime/dispatch.py": (
-        10,
-        "command and hook replies, status and permission notices, the shared-user refusal",
+        11,
+        "command and hook replies, status and permission notices, the shared-user refusal,"
+        " the fixed `sessions` pointer to the DM",
     ),
     "slack/handler_runtime/inbound.py": (
         4,
@@ -153,6 +166,11 @@ BASELINE: dict[str, tuple[int, str]] = {
         "stop and reset notices, resume label, new-session greeting",
     ),
     "slack/interactions_settings.py": (2, "allowlist approved and denied DMs"),
+    "slack/midturn.py": (
+        2,
+        "fixed notices: the hint for a bare !queue / !steer, and a linked hand-off refusal",
+    ),
+    "slack/no_stream_reply.py": (1, "posts parts already produced by render_for_slack"),
     "slack/owner_claim.py": (1, "fixed welcome DM to a newly confirmed owner"),
     "slack/renderer.py": (
         2,

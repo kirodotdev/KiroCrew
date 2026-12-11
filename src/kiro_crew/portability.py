@@ -38,6 +38,7 @@ from kiro_crew import crew_teams, pinned_fs, platform_compat, ui_prefs
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.agent_discovery import clear_list_agents_cache, parsed_agent_specs
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
+from kiro_crew.archive_config_vetting import config_document_refusal
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.chat_attachments import ATTACHMENTS_DIR_SUFFIX
@@ -99,6 +100,21 @@ from kiro_crew.portability_archive import (
     logger,
     manifest_is_memory_only,
 )
+from kiro_crew.portability_export import (
+    MAX_RECORDED_APPS,
+    apps_not_set_up,
+    recorded_apps,
+    unbundled_apps,
+)
+
+# The archive builders live in a sibling and read this module's names when they run;
+# they are re-exported so callers keep importing them from here.
+from kiro_crew.portability_stream import (
+    ExportPlan,
+    create_export_zip,
+    plan_export,
+    stream_export_zip,
+)
 from kiro_crew.portability_templates import (
     AGENT_TEMPLATE_SECRET_PLACEHOLDER,
     AGENT_TEMPLATES_DIR,
@@ -127,6 +143,7 @@ from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 from kiro_crew.snapshot import (
     _DB_SIDECAR_GLOBS,
     COMPONENTS,
+    CRONS_HOME_FILE,
     EXPORT_MANIFEST_VERSION,
     NotificationCopyUnsupported,
     _copy_notifications,
@@ -142,6 +159,7 @@ from kiro_crew.snapshot import (
     _merge_notifications,
     _refuse_corrupt_source_databases,
     _staging_is_pinned,
+    adopt_archive_crons_name,
     host_local_installable,
 )
 from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
@@ -154,14 +172,18 @@ class _SettingsRefused(Exception):
 
 
 def _read_archive_text(path: Path) -> str:
-    """The archive's *path* as text, read no further than the settings-document cap."""
+    """The archive's *path* as text, read no further than the settings-document cap.
+
+    One leading UTF-8 byte-order mark is dropped, as the live stores' own readers
+    drop it, so a document saved "UTF-8 with BOM" vets the same as one without.
+    """
     with open(path, "rb") as fh:
         raw = bounded_read(fh, _MAX_SETTINGS_DOCUMENT_BYTES + 1)
     if len(raw) > _MAX_SETTINGS_DOCUMENT_BYTES:
         raise _SettingsRefused(
             f"the archive's {path.name} is larger than {_MAX_SETTINGS_DOCUMENT_BYTES} bytes"
         )
-    return raw.decode("utf-8")
+    return strip_utf8_bom(raw.decode("utf-8"))
 
 
 def _read_archive_object(path: Path) -> dict:
@@ -199,7 +221,9 @@ def _move_home_paths(snap: Path, summary: dict) -> frozenset[str]:
     file names of the staged transcripts whose folder could not be moved: such a chat
     opens in the default workspace, and `_merge_sessions` counts the ones it installs.
     """
-    old_home, new_home = archive_home(snap), this_home()
+    # This home first: when it is unknown (Windows) no path the archive names is looked at.
+    new_home = this_home()
+    old_home = archive_home(snap) if new_home is not None else None
     if old_home is None or new_home is None:
         return frozenset()
     rewrite = rewrite_staged_paths(snap, old_home, new_home)
@@ -338,7 +362,12 @@ def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
                 atomic_write(src, json.dumps({"channel_settings": channels}, indent=2))
                 vetted[name] = (channels, dropped)
             else:
-                vetted[name] = _read_archive_object(src)
+                document = _read_archive_object(src)
+                if name in ("config.json", "config.local.json"):
+                    why = config_document_refusal(document)
+                    if why:
+                        raise _SettingsRefused(f"the archive's {name} is unsafe: {why}")
+                vetted[name] = document
             # Replace installs the STAGED file's mode (`_backup_and_copy` copies it
             # from the source fstat), and the extractor creates every staged file at
             # the umask default -- typically group/world-readable. The config writer
@@ -715,6 +744,7 @@ def _read_session_mtimes(zf: zipfile.ZipFile) -> dict[str, float]:
         for info in zf.infolist()
         if len(PurePosixPath(info.filename).parts) == 2
         and PurePosixPath(info.filename).name == "MANIFEST.json"
+        and not _skipped_on_import(PurePosixPath(info.filename).parts)
     ]
     if len(manifests) != 1 or manifests[0].file_size > _MAX_SETTINGS_DOCUMENT_BYTES:
         return {}
@@ -877,15 +907,15 @@ def apply_import_zip(
             if size_problem is not None:
                 raise ValueError(size_problem)
             session_mtimes = _read_session_mtimes(zf)
+            top_manifest: object = None
             if not memory_only:
                 # The same one manifest the validator read decides the scope; a file
                 # elsewhere that happens to be named MANIFEST.json is content. With no
                 # manifest at all nothing declares memory only (the validator is what
                 # requires one); two at the top are still refused.
                 top = _top_manifest(infos, required=False)
-                memory_only = top is not None and manifest_is_memory_only(
-                    _read_member_json(zf, top)
-                )
+                top_manifest = None if top is None else _read_member_json(zf, top)
+                memory_only = top is not None and manifest_is_memory_only(top_manifest)
             if memory_only and mode != "merge":
                 raise ValueError("A memory-only import is merge only")
             for info in infos:
@@ -922,6 +952,16 @@ def apply_import_zip(
         if len(snap_dirs) != 1:
             raise ValueError(f"Expected 1 top-level directory in zip, found {len(snap_dirs)}")
         snap = snap_dirs[0]
+        adopt_archive_crons_name(snap)
+        # Only an import that will install cron state is refused while an old-location
+        # store waits to be moved, and still before anything live changes: a second store
+        # beside the old one would be kept by the move and the original jobs set aside.
+        if not memory_only and os.path.lexists(snap / CRONS_HOME_FILE):
+            from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+            unmoved = unmoved_store_refusal(mc)
+            if unmoved:
+                raise ValueError(f"Import refused: {unmoved}")
         cleared: frozenset[str] = frozenset()
         if memory_only:
             summary["components"] = ["memory"]
@@ -940,13 +980,19 @@ def apply_import_zip(
         # auth bypass required (CWE-502, CWE-862). Apply the identical guard here
         # and drop any job that fails, so a mostly-benign backup still restores
         # its safe jobs instead of the whole import aborting.
-        dropped_crons, paused_crons = _sanitize_imported_crons(snap / "crons.json")
+        dropped_crons, paused_crons, unrunnable_crons = _sanitize_imported_crons(
+            snap / CRONS_HOME_FILE
+        )
         if dropped_crons:
             summary["rejected_crons"] = dropped_crons
         # Reported separately: these are restored in full and only need switching
         # on, so calling them "rejected" would tell the user their jobs are gone.
         if paused_crons:
             summary["paused_crons"] = paused_crons
+        # Restored paused as well, but this platform can never run them, so they
+        # need recreating rather than switching on.
+        if unrunnable_crons:
+            summary["unrunnable_crons"] = unrunnable_crons
         # Script hooks get the same treatment as command/script crons: they run a
         # shell command on their own when their event fires, so they arrive off.
         disabled_hooks = _disable_imported_script_hooks(snap / "hooks.json")
@@ -971,6 +1017,19 @@ def apply_import_zip(
         # Before either branch too: a settings document neither branch may install is
         # removed from the extraction here, and reported.
         vetted_settings = _vet_archive_settings(snap, summary)
+
+        # Before either branch as well: the archive's agent config under ``workspace/``
+        # (``.claude/``, ``.mcp.json``, ``.kiro/`` ...) must not govern the next agent
+        # session, so Merge never adds it and Replace stages this install's own copy. The
+        # CLI restore applies the same rule. Imported here, not at module level: the
+        # facade binds only the names `test_portability_facade` lists.
+        from kiro_crew.snapshot import _hold_back_agent_config
+
+        held_config, _notes = _hold_back_agent_config(
+            snap, mc, None, mode, allow_unpinned=not staging_pinned
+        )
+        if held_config:
+            summary["held_agent_config"] = held_config
 
         if mode == "replace":
             # Strip sensitive files and skills/auto/ from snapshot before replace
@@ -1020,7 +1079,11 @@ def apply_import_zip(
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
-                    _do_replace(snap, mc, None, allow_unpinned=not staging_pinned)
+                    # Every component but `dashboard`: this import adds the archive's
+                    # chat folders itself, without overwriting this install's
+                    # (`import_folders` below).
+                    replaced = [c for c in COMPONENTS if c != "dashboard"]
+                    _do_replace(snap, mc, replaced, allow_unpinned=not staging_pinned)
                 finally:
                     host_local_installable.reset(token)
             summary["items"].append("full replace")
@@ -1056,16 +1119,17 @@ def apply_import_zip(
                     summary["items"].append("memory (skipped: unreadable or corrupt memory.db)")
                     summary.setdefault("refused_merges", []).append("memory")
 
-            if (snap / "crons.json").is_file():
-                if (mc / "crons.json").is_file():
-                    if _merge_crons(snap / "crons.json", mc / "crons.json"):
+            if (snap / CRONS_HOME_FILE).is_file():
+                (mc / CRONS_HOME_FILE).parent.mkdir(exist_ok=True)
+                if (mc / CRONS_HOME_FILE).is_file():
+                    if _merge_crons(snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE):
                         summary["items"].append("crons (merged)")
                     else:
                         # A refused merge imported zero jobs: name it and flag it in
                         # refused_merges so the handler logs the import as partial.
                         summary["items"].append("crons (skipped: unreadable or invalid cron store)")
                         summary.setdefault("refused_merges", []).append("crons")
-                elif _install_core_file_if_absent(snap / "crons.json", mc / "crons.json"):
+                elif _install_core_file_if_absent(snap / CRONS_HOME_FILE, mc / CRONS_HOME_FILE):
                     summary["items"].append("crons (copied)")
                 else:
                     summary["items"].append("crons (skipped: not a regular file)")
@@ -1184,21 +1248,18 @@ def apply_import_zip(
         summary["missing_agent_templates"] = missing
     if more:
         summary["missing_agent_templates_more"] = more
+    # No archive carries an app: name the ones the other machine had that this one
+    # has not set up. A memory-only import names none.
+    apps, apps_more, apps_unlisted = apps_not_set_up(None if memory_only else top_manifest)
+    if apps:
+        summary["missing_apps"] = apps
+    if apps_more:
+        summary["missing_apps_more"] = apps_more
+    if apps_unlisted:
+        # Past the archive's list, so nothing here checked them: counted, never named.
+        summary["missing_apps_unlisted"] = apps_unlisted
     return summary
 
-
-# The export-archive building API lives in a sibling module so this file stays
-# under the file-line cap; it is re-exported here so the import path callers use
-# (``from kiro_crew.portability import plan_export`` / ``stream_export_zip`` /
-# ``create_export_zip`` / ``ExportPlan``) is unchanged. The import is at the bottom
-# because portability_stream reads this module's helpers at call time, so every
-# name it needs must already be defined when it is imported.
-from kiro_crew.portability_stream import (  # noqa: E402,F401 - deferred re-export; see above
-    ExportPlan,
-    create_export_zip,
-    plan_export,
-    stream_export_zip,
-)
 
 # This module is the facade of the portable export and import. It keeps the import --
 # :func:`apply_import_zip` and the settings and session merges it runs -- and every name
@@ -1259,12 +1320,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _keep_for_export,
         _keep_store_for_export,
         _manifest_entry_size,
+        _named_apps,
         _open_contained_file,
         _open_verified,
         _plan_sessions,
         _session_candidates,
         _session_manifest_base,
         _SessionOrder,
+        _set_up_here,
         _sqlite_logical_size,
         _wal_checkpoint,
         _walk_contained,
@@ -1287,7 +1350,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.portability_vetting import (  # noqa: F401
         _UNREADABLE_STORE,
         _publish_staged_cron_store,
-        _read_staged_cron_store,
         _read_staged_store_bytes,
         _sanitize_cron_text,
     )

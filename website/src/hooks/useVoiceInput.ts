@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { api } from '../api/client'
+import { settleInThisTest } from '../lib/moduleStateReset'
 import { ApiError } from '../api/apiError'
 import { downloadBlob } from '../utils/download'
 import { streamingSupported, useStreamingStt } from './useStreamingStt'
@@ -7,6 +8,8 @@ import { acquireMicStream, activeDeviceId, humanizeMicError, createLevelMeter, c
 import { beginTranscription, settleTranscription, subscribeTranscripts, failedCapture, discardFailedCapture, takeFailedCapture } from './voiceTranscriptInbox'
 import type { SttModelProgress } from '../lib/sttProviders'
 import { i18nT } from '../i18n/t'
+import type { TranscriptParts } from '../lib/dictationText'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 function pickMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return ''
@@ -37,6 +40,7 @@ const WARM_IDLE_MS = 15000
  */
 const MODEL_WARM_THROTTLE_MS = 60000
 let lastModelWarmAt = 0
+registerModuleStateReset(() => { lastModelWarmAt = 0 })
 
 /**
  * Ask the gateway to load the speech model and run one throwaway decode.
@@ -79,7 +83,8 @@ async function transcribeCapture(blob: Blob, ext: string, sessionId: string | nu
   // including one that mounts after the recording page is gone.
   const request = beginTranscription(sessionId)
   try {
-    const res = await api.sttTranscribe(blob, ext)
+    // Fenced: an answer a test reset made stale never arrives, so it logs and settles nothing.
+    const res = await settleInThisTest(api.sttTranscribe(blob, ext))
     if (res.error) {
       // eslint-disable-next-line no-console -- surface STT failures for debugging
       console.error('[voice] STT error:', res.error)
@@ -117,7 +122,7 @@ export interface KeptRecording {
 
 interface Opts {
   streaming?: boolean
-  onPartial?: (text: string, sessionId: string | null) => void
+  onPartial?: (text: string, sessionId: string | null, parts: TranscriptParts) => void
   /** Fired when streaming semantic endpointing judges the utterance complete. */
   onEndpoint?: () => void
   /** Streaming capture stopped; final corrections may still arrive while typing. */
@@ -154,7 +159,15 @@ interface Opts {
  *  started it. */
 export type TranscriptOrigin = 'batch' | 'stream'
 
-export function useVoiceInput(onText: (text: string, sessionId: string | null, origin: TranscriptOrigin) => void, opts: Opts = {}) {
+export interface TranscriptDelivery {
+  (text: string, sessionId: string | null, origin: 'stream', parts: TranscriptParts): void
+  (text: string, sessionId: string | null, origin: 'batch'): void
+}
+
+export function useVoiceInput(
+  onText: TranscriptDelivery,
+  opts: Opts = {},
+) {
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   // The slot that owns the current voice session — set when a recording
@@ -184,8 +197,8 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   // is what the source picker renders its checkmark from, so the UI reports
   // the device that is really recording rather than the user's intent.
   const [deviceId, setDeviceId] = useState('')
-  // Latest partial hypothesis, mirrored so the dictation panel can render it
-  // muted. Cleared on final/stop so a stale partial can't linger as grey text.
+  // Latest partial hypothesis. Cleared on final/stop so a stale partial cannot
+  // be mistaken for the current in-flight recognition result.
   const [partial, setPartial] = useState('')
   // What the recogniser is doing while the live session waits for it: the
   // one-time model download, or the load that follows it. Surfaced to the
@@ -193,7 +206,7 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   // microphone.
   const [download, setDownload] = useState<SttModelProgress | null>(null)
   // Unthrottled per-frame audio features, written in place by the level meter
-  // and read by the shader's render loop. A ref (not state) on purpose: this
+  // and sampled by the waveform loop. A ref (not state) on purpose: this
   // updates ~60x/sec and must never trigger a React render.
   const sampleRef = useRef(createAudioSample())
   const mediaRef = useRef<MediaRecorder | null>(null)
@@ -261,11 +274,17 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   const streamEnabled = !!opts.streaming && streamingSupported
   const optsPartial = opts.onPartial
   const streamOnPartial = useCallback(
-    (text: string) => { setPartial(text); optsPartial?.(text, streamSessionRef.current) },
+    (text: string, parts: TranscriptParts) => {
+      setPartial(text)
+      optsPartial?.(text, streamSessionRef.current, parts)
+    },
     [optsPartial],
   )
   const streamOnFinal = useCallback(
-    (text: string) => { setPartial(''); if (text) onText(text, streamSessionRef.current, 'stream') },
+    (text: string, parts: TranscriptParts) => {
+      setPartial('')
+      if (text) onText(text, streamSessionRef.current, 'stream', parts)
+    },
     [onText],
   )
   const optsEndpoint = opts.onEndpoint

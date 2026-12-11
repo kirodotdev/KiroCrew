@@ -25,6 +25,7 @@ from kiro_crew.effort import EFFORT_VALUES
 from kiro_crew.monitoring.limits import MAX_RUNTIME_CEILING_SECS, validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MAX_MONITOR_AGENT_TURNS,
+    MAX_MONITOR_ALSO_WAKE_ON,
     MAX_MONITOR_CADENCE_SECS,
     MAX_MONITOR_PROVIDER_ERRORS,
     MAX_MONITOR_STOP_REASON_CHARS,
@@ -61,10 +62,13 @@ from kiro_crew.validation_parts.input_bounds import (
 #: membership check into a log line or an error message.
 _BACKEND_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
+# A sub-agent brief (spawn_run's task and tasks[].task, spawn_continue's task,
+# spawn_steer's message) is a task spec, so it takes the task-spec bound, and
+# ``mcp_tools/spawn_parts/schemas.py`` advertises that bound as its maxLength.
 SPAWN_RUN_TASK_ITEM_SCHEMA = ToolSchema(
     tool_name="spawn_run.tasks[]",
     fields=[
-        FieldSpec("task", str, required=True, max_len=MAX_MEDIUM_STRING),
+        FieldSpec("task", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
         FieldSpec("reasoning_effort", str, allowed=EFFORT_VALUES),
         FieldSpec("backend", str, max_len=MAX_SHORT_STRING, pattern=_BACKEND_NAME_RE),
@@ -84,13 +88,13 @@ SPAWN_BATCH_MEMBERS_MAX = 128
 SPAWN_RUN_SCHEMA = ToolSchema(
     tool_name="spawn_run",
     fields=[
-        FieldSpec("task", str, max_len=MAX_MEDIUM_STRING),
+        FieldSpec("task", str, max_len=MAX_LONG_STRING),
         FieldSpec(
             "tasks",
             list,
             max_items=SPAWN_BATCH_MEMBERS_MAX,
             item_type=(str, dict),
-            item_max_len=MAX_MEDIUM_STRING,
+            item_max_len=MAX_LONG_STRING,
             item_schema=SPAWN_RUN_TASK_ITEM_SCHEMA,
         ),
         FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
@@ -111,6 +115,10 @@ SPAWN_RUN_SCHEMA = ToolSchema(
         # absolute, exist, and be under subagent_cwd_allowed_roots. Validated
         # in SubagentManager.spawn.
         FieldSpec("cwd", str, max_len=MAX_MEDIUM_STRING),
+        # Optional ``"worktree"``: each task gets a git worktree of its own of the
+        # repository ``cwd`` is in. Shape only here; the value and the cwd it
+        # needs are checked at admission, so a refusal is counted like a bad cwd.
+        FieldSpec("isolate", str, max_len=MAX_SHORT_STRING),
         # Optional model override for the subagent (e.g. "deepseek-3.2").
         # When set, the subagent runs on this model instead of the gateway default.
         FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
@@ -144,8 +152,8 @@ SPAWN_RUN_SCHEMA = ToolSchema(
         # Legacy solo-spawn fields: unadvertised and ignored, but accepted
         # so a skill or workflow that still sends them is not refused as
         # "unknown field".
-        FieldSpec("solo_reason", str, max_len=MAX_SHORT_STRING),
-        FieldSpec("solo_details", str, max_len=MAX_MEDIUM_STRING),
+        FieldSpec("solo_reason", str, max_len=MAX_SHORT_STRING, advertised=False),
+        FieldSpec("solo_details", str, max_len=MAX_MEDIUM_STRING, advertised=False),
         # Switchable context groups the sub-agent inherits. Explicit
         # ``default=True`` rather than the implicit ``None``: the semantic
         # default is "on", and without it an explicit JSON ``null`` cleans to
@@ -177,7 +185,7 @@ SPAWN_CONTINUE_SCHEMA = ToolSchema(
     tool_name="spawn_continue",
     fields=[
         FieldSpec("conversation", str, required=True, max_len=MAX_SHORT_STRING),
-        FieldSpec("task", str, required=True, max_len=MAX_MEDIUM_STRING),
+        FieldSpec("task", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
         FieldSpec("max_turns", int, min_val=0, max_val=SUBAGENT_MAX_TURNS_CEILING),
         FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
@@ -188,7 +196,7 @@ SPAWN_STEER_SCHEMA = ToolSchema(
     tool_name="spawn_steer",
     fields=[
         FieldSpec("agent_id", str, required=True, max_len=MAX_SHORT_STRING),
-        FieldSpec("message", str, required=True, max_len=MAX_MEDIUM_STRING),
+        FieldSpec("message", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("mode", str, pattern=re.compile(r"^(interrupt|follow_up)$")),
     ],
 )
@@ -221,8 +229,8 @@ SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
         FieldSpec("include_lessons", bool, default=True),
         FieldSpec("include_project", bool, default=True),
         # Retired solo-spawn gate fields, accepted and ignored as on spawn_run.
-        FieldSpec("solo_reason", str, max_len=MAX_SHORT_STRING),
-        FieldSpec("solo_details", str, max_len=MAX_MEDIUM_STRING),
+        FieldSpec("solo_reason", str, max_len=MAX_SHORT_STRING, advertised=False),
+        FieldSpec("solo_details", str, max_len=MAX_MEDIUM_STRING, advertised=False),
     ],
 )
 
@@ -244,13 +252,17 @@ LEARN_ADD_SCHEMA = ToolSchema(
         # those separates a standing rule from a past finding. Absent leaves the
         # row unstated, which is served as a standing rule.
         FieldSpec("applies", str, allowed=ALLOWED_LESSON_APPLIES),
+        # Checked by ``lesson_triggers.parse_trigger`` before anything is written.
+        FieldSpec("trigger", dict),
         # scope/workspace: the /api/lessons handler stores and lists
         # workspace-scoped lessons, but that tier does NOT reach a prompt -- the
         # context builder gates injected lessons on repo_scope instead. The
         # "workspace required when scope='workspace'" rule is enforced in the
         # handler.
-        FieldSpec("scope", str, allowed=ALLOWED_LESSON_SCOPES, default="global"),
-        FieldSpec("workspace", str, max_len=MAX_SHORT_STRING, pattern=WORKSPACE_NAME_RE),
+        FieldSpec("scope", str, allowed=ALLOWED_LESSON_SCOPES, default="global", advertised=False),
+        FieldSpec(
+            "workspace", str, max_len=MAX_SHORT_STRING, pattern=WORKSPACE_NAME_RE, advertised=False
+        ),
     ],
 )
 
@@ -295,6 +307,26 @@ LEARN_UPDATE_SCHEMA = ToolSchema(
     ],
 )
 
+# ``pinned_memory``: the memories this chat pins. ``id`` is a record id as the Memory
+# page shows it (bounded as memory_edit bounds one); ``content`` is a memory to save
+# and pin, bounded as one sent entry is. The route checks which fields each op needs.
+PINNED_MEMORY_SCHEMA = ToolSchema(
+    tool_name="pinned_memory",
+    fields=[
+        FieldSpec(
+            "op",
+            str,
+            required=True,
+            allowed=frozenset({"list", "pin", "unpin", "remember_and_pin"}),
+        ),
+        FieldSpec("kind", str, allowed=frozenset({"fact", "directive", "episode"})),
+        FieldSpec("id", str, max_len=512),
+        FieldSpec("content", str, max_len=2000),
+        # The worker a starter acts on: a session key session_create returned.
+        FieldSpec("chat", str, max_len=512),
+    ],
+)
+
 # The ``learn_list`` window. The bounds are the route's own (``LESSON_LIST_LIMIT``
 # / ``LESSON_LIST_LIMIT_MAX``), so a value the route would clamp is refused here
 # by name instead of quietly answering a different page than the one asked for.
@@ -333,14 +365,19 @@ SESSION_LEDGER_RECORD_SCHEMA = ToolSchema(
 # arguments; the schema's job is to enforce exactly that.
 SESSION_LEDGER_READ_SCHEMA = ToolSchema(tool_name="session_ledger_read")
 
+#: Largest ``spawn_status`` ``offset`` (a 0-based transcript line).
+SPAWN_STATUS_OFFSET_MAX = 100_000_000
+#: Most transcript lines one ``spawn_status`` read returns; ``limit=0`` means no limit.
+SPAWN_STATUS_LIMIT_MAX = 2000
+
 SPAWN_STATUS_SCHEMA = ToolSchema(
     tool_name="spawn_status",
     fields=[
         FieldSpec("agent_id", str, required=True, max_len=64),
         # Paged / filtered reads of a running partial or retained full transcript
-        # (line-oriented in both states).
-        FieldSpec("offset", int, min_val=0, max_val=100_000_000),
-        FieldSpec("limit", int, min_val=0, max_val=2000),
+        # (line-oriented in both states). The tool list serves the same bounds.
+        FieldSpec("offset", int, min_val=0, max_val=SPAWN_STATUS_OFFSET_MAX),
+        FieldSpec("limit", int, min_val=0, max_val=SPAWN_STATUS_LIMIT_MAX),
         FieldSpec("grep", str, max_len=500),
     ],
 )
@@ -353,6 +390,8 @@ TASK_RUN_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("spec", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("name", str, max_len=200),
+        # Unset: agent.subagent_memory decides whether the run's steps get memory.
+        FieldSpec("include_memory", bool),
     ],
 )
 
@@ -421,6 +460,17 @@ _WATCH_WORK_LEDGER = "work-ledger"
 #: every caller written before this field existed.
 _MONITOR_WATCH_FIELD = FieldSpec("watch", str, allowed=frozenset({_WATCH_WORK_LEDGER}))
 
+#: Shared by ``monitor_watch`` and ``monitor_update``: the other pull requests a
+#: structured watch also wakes on. Each entry is parsed against the watch's kind
+#: after this shape check.
+_MONITOR_ALSO_WAKE_ON_FIELD = FieldSpec(
+    "also_wake_on",
+    list,
+    item_type=str,
+    item_max_len=MAX_SHORT_STRING,
+    max_items=MAX_MONITOR_ALSO_WAKE_ON,
+)
+
 
 MONITOR_WATCH_SCHEMA = ToolSchema(
     tool_name="monitor_watch",
@@ -442,6 +492,7 @@ MONITOR_WATCH_SCHEMA = ToolSchema(
         FieldSpec("max_provider_errors", int, min_val=1, max_val=MAX_MONITOR_PROVIDER_ERRORS),
         FieldSpec("wake_instructions", str, max_len=MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS),
         FieldSpec("wake_on_terminal", bool),
+        _MONITOR_ALSO_WAKE_ON_FIELD,
     ],
 )
 
@@ -617,5 +668,6 @@ MONITOR_UPDATE_SCHEMA = ToolSchema(
         # is the only way a conductor that armed a plain timer reaches the gate without
         # tearing its loop down and losing its cycle count.
         _MONITOR_WATCH_FIELD,
+        _MONITOR_ALSO_WAKE_ON_FIELD,
     ],
 )

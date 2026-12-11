@@ -25,6 +25,7 @@ import { useTranscriptRendering } from './chat/page/transcriptRendering'
 import { UserMessage, AssistantMessage } from './chat'
 import { KIRO_SIGN_IN_NOTICE_POLL_MS } from '../components/KiroSignInNotice'
 import { __resetGatewayConnectedForTests, setGatewayConnected } from '../utils/errorReport'
+import ForkPointMarker from './chat/ForkPointMarker'
 
 type Props = Parameters<typeof useTranscriptRendering>[0]
 
@@ -36,13 +37,13 @@ function props(over: Partial<Props> = {}): Props {
   return {
     embedded: false, mode: '', popout: false, filteredSlots: [], connected: true, activeSlot: 'slot-a',
     voiceRecoverySlot: null, appToolCallIds: new Set(), mcpAppPanel: false, messages: [], messagesRef: { current: [] },
-    slotRunning: false, toolDisclosure: {}, setToolDisclosureFor: fn(), slotState: 'idle' as Props['slotState'], activityOpen: false,
+    slotRunning: false, toolDisclosure: {}, setToolDisclosureFor: fn(), activityOpen: false,
     slotHasMore: false, slotOldestIndex: 0, cursorIsForActiveSlot: true, loadingOlder: false, chatConfig: loadChatConfig(),
     activeSlotRemoteBound: false, automationId: undefined, setAutomationOpen: fn(), handleArtifactOpen: vi.fn(async () => undefined),
     handleFileOpen: fn() as never, handleFolderOpen: fn(), handleOpenDiff: fn(), handleSubagentPanelOpen: fn(), sessionTitles: new Map(),
     handleFork: vi.fn(async () => false), highlightTs: null, landedTs: null, jumpMid: null, selectSessionTab: fn(), linkPreviewsOn: false, socialShareOn: false,
     connectionsUiOn: false, planTaskId: '', showRefusedPress: fn(), decideRow: vi.fn(async () => undefined),
-    revealAppInPanel: fn(), lastTextIdx: -1, regenerating: false, handleRegenerate: fn(), replacingMids: new Set<string>(), continuable: false, continuing: false,
+    revealAppInPanel: fn(), lastTextIdx: -1, regenerateIdx: -1, regenerating: false, handleRegenerate: fn(), replacingMids: new Set<string>(), continuable: false, continuing: false,
     freshSession: { phase: 'idle' } as never, handleContinue: fn(), handleFreshSession: fn(), interrupted: false, openDefaultModelSetting: fn(),
     openKiroSignIn: fn(), openMemberCapabilities: fn(), openModelPickerFromError: fn(), openTurnLimitSetting: fn(), quoteWholeMessage: fn(),
     handleAsk: undefined, handleQuote: fn(), handleEditResend: fn(), editLast: null, farmPassRef: { current: false }, handleEditConsumed: fn(),
@@ -132,7 +133,7 @@ describe('message row handlers', () => {
   function mount() {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    const first = props({ lastTextIdx: 1, messages: [user, reply], messagesRef: { current: [user, reply] } })
+    const first = props({ lastTextIdx: 1, regenerateIdx: 1, messages: [user, reply], messagesRef: { current: [user, reply] } })
     const hook = renderHook((p: Props) => useTranscriptRendering(p), { wrapper, initialProps: first })
     const rows = () => ({
       user: findByType(hook.result.current.renderMessage(0, user), UserMessage)!,
@@ -251,7 +252,9 @@ describe('the jump mark on a run of messages that share a ts', () => {
   const third = msg('assistant', 'third twin', 'same', { mid: 'm-3' })
   const markOf = (node: ReactNode): { target: unknown; cls: string } => {
     const scope = el(node)
-    const row = el(scope.props.children as ReactNode)
+    // The row comes first; a fork-point marker may follow it as a sibling.
+    const children = scope.props.children as ReactNode
+    const row = el(Array.isArray(children) ? children[0] : children)
     return { target: row.props['data-jump-target'], cls: String(row.props.className ?? '') }
   }
 
@@ -353,6 +356,25 @@ describe('a signed-out row on the dashboard and in an embed or popout frame (#34
     expect(screen.queryByTestId('error-card-sign-in-check-failed')).toBeNull()
   })
 
+  it('shows a caller who is not the owner no failure in a frame, and does not poll the refusal again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+    notifyManager.setScheduler(queueMicrotask)
+    onTestFinished(() => notifyManager.setScheduler(defaultScheduler))
+    const status = vi.mocked(api.kasLoginStatus)
+    status.mockClear()
+    const message = 'Only the dashboard owner can manage Kiro sign-in.'
+    status.mockRejectedValue(new ApiError(403, message, JSON.stringify({ error: message, code: 'owner_only' })))
+    const client = renderRow({ embedded: true }, '/embed/chat/s1')
+
+    await act(() => vi.advanceTimersByTimeAsync(0))
+    expect(client.getQueryState(['kas-login', 'm-out'])?.status).toBe('error')
+    expect(screen.queryByTestId('error-card-sign-in-check-failed')).toBeNull()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+
+    await act(() => vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS * 2))
+    expect(status).toHaveBeenCalledTimes(1)
+  })
+
   it('offers no Resume and reads no sign-in for a row a later request follows', async () => {
     const status = vi.mocked(api.kasLoginStatus)
     status.mockClear()
@@ -385,5 +407,52 @@ describe('a signed-out row on the dashboard and in an embed or popout frame (#34
     status.mockResolvedValue(signedIn)
     await act(() => vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS))
     expect(screen.getByTestId('error-card-continue')).toBeInTheDocument()
+  })
+})
+
+describe('fork-point marker', () => {
+  const point = msg('assistant', 'answer', 'r2', { mid: 'm-reply' })
+  const other = msg('user', 'later', 'r3', { mid: 'm-later' })
+  const parent = { key: 'slot-a', title: 'Parent', messages: 2, running: false }
+  const child = {
+    key: 'slot-b', title: 'The fork', messages: 1, running: false,
+    forked_from: 'dashboard:slot-a', fork_point_mid: 'm-reply', fork_point_ts: 'r2', fork_direction: 'head' as const,
+  }
+
+  it('draws under the row the fork was cut after, opening the child through the page', () => {
+    const { result, p } = render({ filteredSlots: [parent, child] as never, messages: [point, other], messagesRef: { current: [point, other] } })
+    const marker = findByType(result.current.renderMessage(0, point), ForkPointMarker)
+    expect(marker).not.toBeNull()
+    expect((marker!.props.forks as { key: string }[]).map(f => f.key)).toEqual(['slot-b'])
+    expect(marker!.props.onOpen).toBe(p.selectSessionTab)
+    expect(findByType(result.current.renderMessage(1, other), ForkPointMarker)).toBeNull()
+  })
+
+  it('draws under a compaction notice row the fork was cut at', () => {
+    const notice = { ...msg('assistant', 'summary', 'r4', { mid: 'm-notice' }), kind: 'compaction' } as unknown as ChatMessage
+    const atNotice = { ...child, fork_point_mid: 'm-notice', fork_point_ts: 'r4' }
+    const { result, p } = render({ filteredSlots: [parent, atNotice] as never, messages: [point, notice], messagesRef: { current: [point, notice] } })
+    const marker = findByType(result.current.renderMessage(1, notice), ForkPointMarker)
+    expect(marker).not.toBeNull()
+    expect((marker!.props.forks as { key: string }[]).map(f => f.key)).toEqual(['slot-b'])
+    expect(marker!.props.onOpen).toBe(p.selectSessionTab)
+  })
+
+  it('draws nothing for a fork made before the point was recorded', () => {
+    const legacy = { key: 'slot-b', title: 'Old fork', messages: 1, running: false, forked_from: 'dashboard:slot-a' }
+    const { result } = render({ filteredSlots: [parent, legacy] as never, messages: [point], messagesRef: { current: [point] } })
+    expect(findByType(result.current.renderMessage(0, point), ForkPointMarker)).toBeNull()
+  })
+
+  it('keeps the row renderer when a slot-list frame changes nothing about the forks', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const first = props({ filteredSlots: [parent, child] as never, messages: [point], messagesRef: { current: [point] } })
+    const hook = renderHook((q: Props) => useTranscriptRendering(q), { wrapper, initialProps: first })
+    const before = hook.result.current.renderMessage
+    hook.rerender({ ...first, filteredSlots: [{ ...parent, running: true }, { ...child, messages: 4 }] as never })
+    expect(hook.result.current.renderMessage).toBe(before)
+    hook.rerender({ ...first, filteredSlots: [parent, { ...child, title: 'Renamed fork' }] as never })
+    expect(hook.result.current.renderMessage).not.toBe(before)
   })
 })

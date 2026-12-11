@@ -17,14 +17,17 @@ See ``docs/system-specs/modules/platform-context.md``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import hashlib
+import itertools
 import logging
 import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Tuple, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterator, Optional, Tuple, TypeVar
 
 if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
     from kiro_crew.config.loader import KiroCrewConfig
@@ -42,6 +45,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         CloudInstancePolicyProvider,
         CredentialPolicy,
         DashboardContributor,
+        DecisionModelRegistry,
         DeniedRuleProvider,
         EmbeddingSource,
         ExternalAccessPolicy,
@@ -368,6 +372,10 @@ class PlatformContext:
     # The edition's checks behind ``kirocrew acceptance-check``. v1 addition (no
     # CONTRACT_VERSION bump).
     acceptance_checks: "AcceptanceCheckProvider"
+    # Decision models the edition adds to the Decision model list. ADD-only: an
+    # id colliding with a built-in model fails boot. Read by
+    # ``kiro_crew.decision_models``. v1 addition (no CONTRACT_VERSION bump).
+    decision_models: "DecisionModelRegistry"
 
     # ── bundled feature apps ──
     feature_apps: "Tuple[FeatureApp, ...]"  # [RESERVED] — see RESERVED_SLOTS
@@ -447,6 +455,11 @@ _ACTIVE: Optional[PlatformContext] = None
 # forget to bump it.
 _GOVERNANCE_GENERATION = 0
 _GENERATION_LOCK = threading.Lock()
+
+# The context the lazy default in :func:`current_context` installed, while it is still
+# the active one. Written only by :func:`_install`, which clears it on every declared
+# install, so it never outlives the context it names.
+_LAZY_DEFAULT: Optional[PlatformContext] = None  # process-cache-ok: reset_context clears it
 
 # Callbacks run on every DECLARED install of ``_ACTIVE`` (every one except the silent
 # lazy default -- see ``register_ceiling_install_hook``), so a consumer that must
@@ -573,11 +586,12 @@ def _install(ctx: Optional[PlatformContext], *, notify: bool = True) -> None:
     ``notify=False`` is for the lazy default alone; see
     :func:`register_ceiling_install_hook` for why that one install is silent.
     """
-    global _ACTIVE, _GOVERNANCE_GENERATION
+    global _ACTIVE, _GOVERNANCE_GENERATION, _LAZY_DEFAULT
     if notify:
         _notify_ceiling_invalidating()
     with _GENERATION_LOCK:
         _ACTIVE = ctx
+        _LAZY_DEFAULT = None if notify else ctx
         _GOVERNANCE_GENERATION += 1
     if notify:
         _notify_ceiling_installed(ctx)
@@ -588,17 +602,28 @@ def governance_generation() -> int:
 
     Read by caches keyed on the active ceiling (see ``_GOVERNANCE_GENERATION``).
     Opaque and comparison-only: callers may test it for equality with a value they
-    stored, never interpret its magnitude.
+    stored, never interpret its magnitude. Inside :func:`scoped_context` it answers
+    that block's own value instead.
     """
+    scoped = _SCOPED.get()
+    if scoped is not None:
+        return scoped.generation
     with _GENERATION_LOCK:
         return _GOVERNANCE_GENERATION
+
+
+def is_lazy_default(ctx: PlatformContext) -> bool:
+    """Is *ctx* the standalone default :func:`current_context` built, still installed?"""
+    return ctx is _LAZY_DEFAULT
 
 
 def set_context(ctx: PlatformContext) -> None:
     """Install the process-global active context (called once at boot).
 
-    Also called by ``policy_distribution.apply_ceiling`` when a centrally-fetched
-    policy replaces the ceiling mid-session — the one supported post-boot install.
+    Also called after boot by ``policy_distribution.apply_ceiling`` when a
+    centrally-fetched policy replaces the ceiling mid-session, and by
+    ``bootstrap.resolve_context_unbooted`` when it recomposes the context it
+    installed, or a cache-only standalone default, after a policy file changed.
     """
     _install(ctx)
 
@@ -638,6 +663,13 @@ def set_context(ctx: PlatformContext) -> None:
 # must contain the phrase ``no-context answer`` so the justification is greppable
 # and cannot dodge the question it exists to answer.
 PEEK_CALLERS: "dict[str, str]" = {
+    "auth/login/endpoints.py::edition_idc_profiles": (
+        "no-context answer is no edition sign-in profile: every IAM Identity Center "
+        "start URL signs in with the public form, as before the seam existed. The "
+        "sign-in-only app runs without a composed platform, so resolving one here "
+        "would prevent sign-in; an installed contributor's PlatformCompositionError "
+        "still propagates."
+    ),
     "auth/company_sign_in.py::company_sign_in_default": (
         "no-context answer is an empty start URL and region pair, the form as it "
         "was before edition defaults. The sign-in-only app runs without a composed "
@@ -691,6 +723,18 @@ PEEK_CALLERS: "dict[str, str]" = {
         "NARROW what is selectable, never route audio anywhere. It must peek: the STT "
         "half runs inside KiroCrewConfig.load(), and current_context() with nothing "
         "installed loads config, which would re-enter that load."
+    ),
+    "decision_models.py::registered": (
+        "no-context answer is 'no registered decision models', which is the "
+        "standalone answer: the built-in Decision model list. An edition:// address "
+        "then names no entry, and the gate never sends to one. That answer is used "
+        "for the list and for an entry's own address only. The rule that keeps a "
+        "hand-written address off an entry's host does not peek: "
+        "decision_models._claimed reads the entries through current_context() and "
+        "stops the address when that read fails, because 'no entries' there would "
+        "send to a host an entry claims. The peek stays for the entry's own address: "
+        "the gate asks on every decision that names one, and current_context() with "
+        "nothing installed loads config on each call on a host that is not standalone."
     ),
     "edition_locks.py::policy_permits": (
         "no-context answer is to fall through to current_context() and the full "
@@ -754,6 +798,51 @@ def installed_context() -> Optional[PlatformContext]:
     return _ACTIVE
 
 
+@dataclass(frozen=True, eq=False)
+class _Scope:
+    """One :func:`scoped_context` block: the context it applies and its own generation."""
+
+    ctx: PlatformContext
+    generation: int
+
+
+# The scope the running code is inside, or None.
+_SCOPED: "contextvars.ContextVar[Optional[_Scope]]" = contextvars.ContextVar(
+    "kiro_crew_scoped_platform_context", default=None
+)
+# Scope generations count DOWN from -1, so none can equal an installed generation
+# (which counts up from 0) or another scope's.
+_SCOPE_GENERATIONS = itertools.count(-1, -1)
+
+
+def active_scope() -> Optional[object]:
+    """The :func:`scoped_context` block the caller runs inside, or ``None``.
+
+    An opaque identity, compared with ``is``: a process-wide cache holds a separate
+    entry per scope, so nothing computed under a scope is served outside it.
+    """
+    return _SCOPED.get()
+
+
+@contextlib.contextmanager
+def scoped_context(ctx: PlatformContext) -> Iterator[PlatformContext]:
+    """Make :func:`current_context` answer *ctx* inside the block, and install nothing.
+
+    For a process that runs no boot and applies an edition's policy to one call (the
+    MCP gateway daemon wrapping a shared backend): readers outside the block, other
+    threads included, keep their own answer, and the fail-closed refusal still holds
+    for them. Inside the block :func:`governance_generation` answers the block's own
+    value, so a cache keyed on it never shares an entry across the boundary. Nothing
+    process-wide moves: neither the process's generation nor the install hooks, which
+    announce a context the whole process now runs under and a scope is not one.
+    """
+    token = _SCOPED.set(_Scope(ctx, next(_SCOPE_GENERATIONS)))
+    try:
+        yield ctx
+    finally:
+        _SCOPED.reset(token)
+
+
 def current_context() -> PlatformContext:
     """Return the active context, lazily building the standalone default.
 
@@ -779,7 +868,12 @@ def current_context() -> PlatformContext:
     with no security overlay or credential redaction — refuse to compose and
     raise :class:`PlatformCompositionError`.  Defense-in-depth so a future
     swallowing caller cannot reintroduce the silent fail-open.
+
+    Inside :func:`scoped_context` the scoped context is returned before any of this.
     """
+    scoped = _SCOPED.get()
+    if scoped is not None:
+        return scoped.ctx
     if _ACTIVE is None:
         # deferred (not a cycle): keep config import off the module-load path so
         # importing kiro_crew.platform stays cheap; only the lazy-default path needs it.

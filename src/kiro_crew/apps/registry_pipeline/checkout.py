@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _lfs_endpoint_pin_argv,
     _loggable_git_transport_output,
     _redacted_git_failure_class,
-    _same_git_target,
+    _same_git_url_text,
     _strip_git_target_userinfo,
 )
 from kiro_crew.apps.registry_pipeline.recovery import _move_checkout_aside
@@ -51,8 +52,9 @@ from kiro_crew.apps.registry_pipeline.sources import (
 )
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _GIT_CLONE_LOCALE,
-    _git_network_env,
+    _git_network_step_env,
     _proxy_env_has_credentials,
+    _with_windows_longpaths,
     anonymous_git_env,
     minimal_env,
 )
@@ -138,6 +140,14 @@ _STRICT_SSH_ROUTE_ERROR = (
     "not used. If this host is reachable only through your ssh config, clone the "
     "repository from your own shell and run `kirocrew app install <dir>`."
 )
+#: The same refusal for a registry row an operator grant could still lift
+#: (:func:`sources._registry_grantable`). ``install_from_registry`` picks it;
+#: every clone, pull and fetch here returns the sentence above.
+_STRICT_SSH_ROUTE_REGISTRY_ERROR = (
+    f"{_STRICT_SSH_ROUTE_ERROR} Or trust this registry in Settings > Security > "
+    "Registry trust: later installs from it then clone with your own git and ssh "
+    "setup and run their install scripts."
+)
 
 
 def _strict_ssh_route_failure(git_url: str, output: str, name: str) -> dict[str, Any] | None:
@@ -156,6 +166,26 @@ def _strict_ssh_route_failure(git_url: str, output: str, name: str) -> dict[str,
     }
 
 
+def _rmtree_force_waiting(path: str | Path) -> bool:
+    """``rmtree_force`` *path*, trying again while another process holds a file in it open.
+
+    Windows refuses to delete a file another process has open, so a clone removed
+    right after its git was killed can stay until that process lets go. While an
+    entry that stayed is held open elsewhere, try again, ``_RMTREE_MAX_ATTEMPTS``
+    times ``_RMTREE_BACKOFF_SECONDS`` apart (the ``remove_with_retry`` budget). Any
+    other refusal, and every one on POSIX, gets one more try. The last try logs
+    what stays. It sleeps, so it runs on the executor.
+    """
+    for _ in range(platform_compat._RMTREE_MAX_ATTEMPTS - 1):
+        stuck: list[str] = []
+        if platform_compat.rmtree_force(path, failures=stuck):
+            return True
+        if not any(map(platform_compat.file_held_open_elsewhere, stuck)):
+            break
+        time.sleep(platform_compat._RMTREE_BACKOFF_SECONDS)
+    return platform_compat.rmtree_force(path)
+
+
 async def _rmtree_force_settled(path: str | Path) -> None:
     """Remove *path* fully before cancellation can escape to a path reuser.
 
@@ -163,10 +193,12 @@ async def _rmtree_force_settled(path: str | Path) -> None:
     that worker is still deleting is unsafe for update rollback: the caller may
     restore an old checkout at the same path, after which the orphaned worker
     can delete the restored tree. Retain and shield the executor future, absorb
-    repeated cancellation until it settles, then propagate cancellation.
+    repeated cancellation until it settles, then propagate cancellation. The
+    worker waits out a held file (:func:`_rmtree_force_waiting`), so a
+    cancellation can wait about three seconds longer.
     """
     loop = asyncio.get_running_loop()
-    worker = loop.run_in_executor(None, platform_compat.rmtree_force, path)
+    worker = loop.run_in_executor(None, _rmtree_force_waiting, path)
     try:
         await asyncio.shield(worker)
     except asyncio.CancelledError:
@@ -325,12 +357,13 @@ async def _clone_origin_matches(dest: Path, git_url: str) -> bool:
 
     Fails closed: an unreadable origin, a missing remote, or an empty
     *git_url* to compare against all return False. Embedded userinfo is transport
-    authentication rather than identity, so credential rotation remains a match.
+    authentication rather than identity, so credential rotation remains a match;
+    any other difference in the URL text (a ``.git`` suffix included) does not.
     """
     if not git_url:
         return False
     origin = await _clone_origin_url(dest)
-    return origin is not None and _same_git_target(origin, git_url)
+    return origin is not None and _same_git_url_text(origin, git_url)
 
 
 _KILL_GRACE_PERIOD = 5  # seconds to wait after SIGTERM before SIGKILL
@@ -491,17 +524,23 @@ async def _git_fetch_ref(
             # Spelled as the sandbox spells its home (`str(Path.home())`), so the
             # lift names the exact path of the tier's mask.
             visible = (os.path.join(str(Path.home()), ".config", "gh"),)
+        # The wrap re-judges the forward on the tier it applies; the network step's
+        # environment takes the one it reports, not the request.
+        forward_applied: list[bool] = []
         sandboxed, _cleanup = await wrap_argv_async(
             argv,
             mode=sandbox_mode,
             forward_ssh_auth_sock=fwd,
+            forward_ssh_auth_sock_out=forward_applied if fwd else None,
             extra_visible_dirs=visible,
             _prepare=wrap_argv,
         )
         sandboxed = cgroup_scope_argv(sandboxed)
         if network:
-            process_env = _git_network_env(
-                _git_transport_env(credential_target, git_url, clone_env), git_url
+            process_env = await _git_network_step_env(
+                _git_transport_env(credential_target, git_url, clone_env),
+                git_url,
+                forward_applied=forward_applied,
             )
             if gh_path:
                 process_env = _gh_credential_env(process_env, gh_path)
@@ -518,11 +557,13 @@ async def _git_fetch_ref(
             # repository chose. The network step keeps the operator's config for
             # its credential helpers. Installs do NOT take this branch: the same
             # masking disables Git LFS and would check out pointer files.
-            process_env = {
-                **clone_env,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-            }
+            process_env = _with_windows_longpaths(
+                {
+                    **clone_env,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                }
+            )
         else:
             process_env = clone_env
         proc = await create_subprocess_limited(
@@ -676,7 +717,7 @@ async def _git_fetch_ref(
                 "--quiet",
                 "-B",
                 checkout_branch,
-                f"origin/{checkout_branch}",
+                f"refs/remotes/origin/{checkout_branch}",
             ]
         else:
             checkout_cmd = ["git", "checkout", "--quiet", "--detach", "FETCH_HEAD"]
@@ -698,7 +739,7 @@ async def _git_fetch_ref(
                     "git",
                     "branch",
                     "--set-upstream-to",
-                    f"origin/{checkout_branch}",
+                    f"refs/remotes/origin/{checkout_branch}",
                     checkout_branch,
                 ],
                 cwd=dest,
@@ -898,7 +939,11 @@ async def _git_clone_or_pull(
     )
 
     clone_env = anonymous_git_env() if index_originated else minimal_env()
-    sandbox_mode = "strict" if index_originated else _context_clone_sandbox_mode(git_url)
+    sandbox_mode = (
+        "strict"
+        if index_originated
+        else await asyncio.to_thread(_context_clone_sandbox_mode, git_url)
+    )
     forward_sock = not index_originated  # an index entry never reaches the owner's ssh-agent
     # SSRF gate: refuse to clone/pull from a host the owner does not explicitly
     # trust (public forge or configured registry). The git_url may originate
@@ -933,10 +978,11 @@ async def _git_clone_or_pull(
         # (e.g. a registry replaced with the same app name leaves the old
         # clone behind). Never run a credentialed pull against an unverified
         # remote: require the existing origin to resolve to the same clone
-        # target as the vetted git_url. Userinfo is deliberately ignored here:
+        # URL as the vetted git_url. Userinfo is deliberately ignored here:
         # credential rotation must not turn the same repository into a rebind.
-        # Any other mismatch moves the stale clone aside and re-clones from the
-        # URL the posture decision was actually made for.
+        # Any other mismatch (a ``.git`` suffix included, since a server may serve
+        # another repository there) moves the stale clone aside and re-clones
+        # from the URL the posture decision was actually made for.
         #
         # The same origin check gates the manifest that admission ran on (see
         # _fetch_app_manifest), so the re-clone below cannot swap in code that
@@ -966,7 +1012,7 @@ async def _git_clone_or_pull(
                     f"Remove or fix it manually at {dest} and retry the install."
                 ),
             }
-        if not _same_git_target(existing_origin, git_url):
+        if not _same_git_url_text(existing_origin, git_url):
             # Parity with the branch-mismatch path below: say WHY the checkout
             # is being replaced before doing it, naming the mismatched origin,
             # so the install log records the re-clone reason instead of a bare
@@ -1131,7 +1177,7 @@ async def _git_clone_or_pull(
             # Already cloned from the verified origin AND branch (or the branch
             # state was unknown and re-convergence was skipped) — fetch and
             # fast-forward. (The origin-mismatch gate above guarantees this
-            # checkout's origin is the same normalized target as git_url: a
+            # checkout's origin is the same URL as git_url apart from userinfo: a
             # mismatched checkout was moved aside and never reused. Pull from the
             # current registry URL through the command-scoped rewrite, so rotated
             # credentials take effect without ever being persisted in origin.)
@@ -1143,6 +1189,7 @@ async def _git_clone_or_pull(
             # layer but must not replace the wrap_argv sandbox on this
             # agent-influenced git spawn. The hooks/fsmonitor neutralizer is spliced
             # right after ``git`` so a repo-shipped hook cannot run during the pull.
+            pull_applied: list[bool] = []
             pull_cmd, _cleanup = await wrap_argv_async(
                 [
                     "git",
@@ -1155,11 +1202,14 @@ async def _git_clone_or_pull(
                 ],
                 mode=sandbox_mode,
                 forward_ssh_auth_sock=forward_sock,
+                forward_ssh_auth_sock_out=pull_applied if forward_sock else None,
                 _prepare=wrap_argv,
             )
             pull_cmd = cgroup_scope_argv(pull_cmd)
-            pull_env = _git_network_env(
-                _git_transport_env(credential_target, git_url, clone_env), git_url
+            pull_env = await _git_network_step_env(
+                _git_transport_env(credential_target, git_url, clone_env),
+                git_url,
+                forward_applied=pull_applied,
             )
             pull_env["LC_ALL"] = _GIT_CLONE_LOCALE
             proc = await create_subprocess_limited(
@@ -1264,12 +1314,19 @@ async def _git_clone_or_pull(
             git_url,
             str(dest),
         ]
+        clone_applied: list[bool] = []
         sandboxed_cmd, _cleanup = await wrap_argv_async(
-            clone_cmd, mode=sandbox_mode, forward_ssh_auth_sock=forward_sock, _prepare=wrap_argv
+            clone_cmd,
+            mode=sandbox_mode,
+            forward_ssh_auth_sock=forward_sock,
+            forward_ssh_auth_sock_out=clone_applied if forward_sock else None,
+            _prepare=wrap_argv,
         )
         sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
-        transport_env = _git_network_env(
-            _git_transport_env(credential_target, git_url, clone_env), git_url
+        transport_env = await _git_network_step_env(
+            _git_transport_env(credential_target, git_url, clone_env),
+            git_url,
+            forward_applied=clone_applied,
         )
         transport_env["LC_ALL"] = _GIT_CLONE_LOCALE
 

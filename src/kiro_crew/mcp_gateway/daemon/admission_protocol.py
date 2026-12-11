@@ -19,9 +19,11 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway.admission import Admission, SpawnGateClosed, SpawnGateTimeout
+from kiro_crew.mcp_gateway.backend import BackendSandboxRefused
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.daemon.launch import (
     OwnerPortUnproven,
+    _target_spec,
     _TargetUnknown,
     resolvable_target_stems,
 )
@@ -415,6 +417,36 @@ async def _await_answering_pings(
                 await work
 
 
+def _target_unknown_log_reason(exc: _TargetUnknown, pool_key: PoolKey) -> str:
+    """Why *pool_key* has no target, as the daemon's own log may carry it.
+
+    Every ``_TargetUnknown`` text is written from a server name and env key
+    names, except one: a sandbox refusal built from another exception
+    (``backend._sandboxed_backend_argv``) relays that exception's message, and a
+    companion package or the sign-in policy can have written it. The log names
+    that refusal by its fixed clause and the error's class; the message stays in
+    the ``rejected`` reply and its audit row, where it already is. Both raise
+    sites chain with ``from``, which is what this reads.
+
+    A daemon whose env has no entry for the server is the one case where a
+    target map older than the current ``stub_servers`` set can be the cause, so
+    only then is it named, as a possibility.
+    """
+    refused = exc.__cause__
+    nested = refused.__cause__ if isinstance(refused, BackendSandboxRefused) else None
+    if nested is None:
+        reason = str(exc)
+    else:
+        reason = f"no sandbox for a shared backend ({type(nested).__name__})"
+    if not _target_spec(pool_key).strip():
+        reason += (
+            "; this daemon's target env has no entry for the server, so it may "
+            "predate the current stub_servers set (the target map is baked at "
+            "spawn and an adopted daemon never re-applies it)"
+        )
+    return reason
+
+
 async def _refuse_ensure_backend(
     exc: Exception,
     writer: asyncio.StreamWriter,
@@ -454,26 +486,24 @@ async def _refuse_ensure_backend(
         )
         return
     if isinstance(exc, _TargetUnknown):
-        # An unknown target here means THIS DAEMON'S env has
-        # no mapping -- which, at the pre-flight, can only be
-        # map drift: a stub exists at all only because the
-        # rewriter wrapped that server, and the stub is
-        # holding the real ``--target-command`` on its own
-        # argv. A genuinely unrunnable target fails later,
-        # as BackendUnavailable. So this is fallback-ELIGIBLE:
-        # no real MCP frame has been forwarded yet, so the
-        # stub can exec the target directly and lose nothing
-        # but pooling. See
+        # THIS DAEMON has no target it will run for the server: its
+        # env has no mapping (map drift), the launch is not an
+        # approved one, or the shared sandbox refused it. A stub
+        # exists at all only because the rewriter wrapped that
+        # server, and the stub is holding the real
+        # ``--target-command`` on its own argv. A genuinely
+        # unrunnable target fails later, as BackendUnavailable. So
+        # this is fallback-ELIGIBLE: no real MCP frame has been
+        # forwarded yet, so the stub can exec the target directly
+        # and lose nothing but pooling. See
         # docs/architecture/design-notes/mcp-stub-decoupling.md.
         logger.warning(
-            "ensure_backend: no target mapping for %s -- this "
-            "daemon's target env predates the current "
-            "stub_servers set (target map is baked at spawn and "
-            "an adopted daemon never re-applies it). Replying "
+            "ensure_backend: no target for %s: %s. Replying "
             "fallback-eligible so the stub degrades to a "
             "per-session exec; pooling and the strict session "
             "key are LOST for this connection. Daemon stems: %s",
             pool_key.human_readable(),
+            _target_unknown_log_reason(exc, pool_key),
             ",".join(resolvable_target_stems()) or "(none)",
         )
     elif verdict.fallback:
@@ -515,18 +545,18 @@ async def _refuse_lazy_spawn(
     handler's ``except`` clause, so a crash is logged with its traceback.
     """
     if isinstance(exc, _TargetUnknown):
-        # Same drift as the pre-flight site, but NOT fallback-tagged:
+        # Same refusal as the pre-flight site, but NOT fallback-tagged:
         # only a pre-ensure_backend stub reaches this path and it has
         # already forwarded a real MCP frame, so an exec fallback
-        # would lose that frame. Terminal is correct here -- what was
-        # missing is saying so anywhere durable.
+        # would lose that frame. Terminal is correct here, and the
+        # log line is the durable record of it.
         logger.warning(
-            "lazy-spawn: no target mapping for %s -- this daemon's "
-            "target env predates the current stub_servers set. "
-            "Terminal (a real frame was already forwarded, so an "
-            "exec fallback would drop it): this server's tools will "
-            "be ABSENT for the session. Daemon stems: %s",
+            "lazy-spawn: no target for %s: %s. Terminal (a real "
+            "frame was already forwarded, so an exec fallback would "
+            "drop it): this server's tools will be ABSENT for the "
+            "session. Daemon stems: %s",
             pool_key.human_readable(),
+            _target_unknown_log_reason(exc, pool_key),
             ",".join(resolvable_target_stems()) or "(none)",
         )
         facade._audit_pool_rejected(

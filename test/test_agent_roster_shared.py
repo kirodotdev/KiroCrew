@@ -14,6 +14,8 @@ rendered strings byte-for-byte.
 from __future__ import annotations
 
 import inspect
+import json
+import os
 import pathlib
 import types
 from collections.abc import Container, Iterable
@@ -238,6 +240,221 @@ class TestRenderedStringsAreUnchanged:
             assert spawn_tools._agent_roster_hint() == ""
             with patch.object(spawn_tools.mcp_core, "_get", return_value={"agents": []}):
                 assert spawn_tools.spawn_list("spawn_list", {}) == "No subagents running."
+
+
+class TestToollessAgentsAreMarkedAndListedLast:
+    """A tool-less agent can only answer in text. Named bare in the roster it read
+    like any other child, and a file job sent to it was lost, so both spawn rosters
+    mark it and list it after the agents that have tools: a cap cuts it first."""
+
+    @staticmethod
+    def _toolless(*names: str):
+        return patch.object(spawn_tools, "_toolless_agent_names", lambda rows: set(names))
+
+    def test_the_parameter_roster_marks_them_after_the_rest(self) -> None:
+        with (
+            self._toolless("kirocrew-lite"),
+            patch.object(
+                spawn_tools.mcp_core,
+                "list_agents",
+                return_value=_agents("kirocrew-lite", "scout", "kirocrew-worker"),
+            ),
+        ):
+            hint = spawn_tools._agent_roster_hint()
+        assert hint == " Valid names right now: kirocrew-worker, scout, kirocrew-lite (no tools)."
+
+    def test_the_cap_cuts_tool_less_names_first(self) -> None:
+        many = [f"agent-{i:02d}" for i in range(spawn_tools._MAX_ROSTER_NAMES)]
+        with (
+            self._toolless("aaa-helper"),
+            patch.object(
+                spawn_tools.mcp_core, "list_agents", return_value=_agents("aaa-helper", *many)
+            ),
+        ):
+            hint = spawn_tools._agent_roster_hint()
+        assert hint == f" Valid names right now: {', '.join(many)} (+1 more)."
+
+    def test_spawn_list_marks_them_too(self) -> None:
+        with (
+            self._toolless("kirocrew-lite"),
+            patch.object(spawn_tools.mcp_core, "_get", return_value={"agents": []}),
+            patch.object(
+                spawn_tools.mcp_core, "list_agents", return_value=_agents("kirocrew-lite", "scout")
+            ),
+        ):
+            out = spawn_tools.spawn_list("spawn_list", {})
+        assert out.endswith("\nAvailable agents: scout, kirocrew-lite (no tools)")
+
+    def test_a_real_tool_less_spec_is_marked(self, tmp_path, monkeypatch) -> None:
+        """The shipped background helper's shape, read from a real file; a spec that
+        mounts anything, or a row with no file, is not marked."""
+        import json
+
+        from kiro_crew import agent_discovery
+
+        monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", tmp_path)
+        lite = {"name": "helper", "tools": [], "mcpServers": {}, "includeMcpJson": False}
+        (tmp_path / "helper.json").write_text(json.dumps(lite), encoding="utf-8")
+        (tmp_path / "scout.json").write_text(
+            json.dumps({"name": "scout", "tools": ["*"]}), encoding="utf-8"
+        )
+        rows = [
+            types.SimpleNamespace(name="helper", filename="helper.json"),
+            types.SimpleNamespace(name="scout", filename="scout.json"),
+            types.SimpleNamespace(name="nofile"),
+        ]
+        assert spawn_tools._toolless_agent_names(rows) == {"helper"}
+        with patch.object(spawn_tools.mcp_core, "list_agents", return_value=rows[:2]):
+            hint = spawn_tools._agent_roster_hint()
+        assert hint == " Valid names right now: scout, helper (no tools)."
+
+    @pytest.mark.parametrize(
+        "pin, marked",
+        [
+            pytest.param("PkgB-helper.json", set(), id="pinned-to-the-tool-enabled-file"),
+            pytest.param("PkgA-helper.json", {"helper"}, id="pinned-to-the-tool-less-file"),
+            pytest.param(None, set(), id="ambiguous-no-pin"),
+        ],
+    )
+    def test_the_spec_a_spawn_runs_decides(self, tmp_path, monkeypatch, pin, marked) -> None:
+        """Two files declare ``helper``; the roster row kept the tool-less one, but a
+        spawn runs the claimant ``agent.spec_pins`` picks, and that one is judged."""
+        import json
+
+        from kiro_crew import agent_discovery, agent_spec_pins
+
+        monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", tmp_path)
+        monkeypatch.setattr(agent_spec_pins, "spec_pins", lambda: {"helper": pin} if pin else {})
+        bare = {"name": "helper", "tools": [], "mcpServers": {}, "includeMcpJson": False}
+        (tmp_path / "PkgA-helper.json").write_text(json.dumps(bare), encoding="utf-8")
+        (tmp_path / "PkgB-helper.json").write_text(
+            json.dumps({"name": "helper", "tools": ["*"]}), encoding="utf-8"
+        )
+        rows = [types.SimpleNamespace(name="helper", filename="PkgA-helper.json")]
+        assert spawn_tools._toolless_agent_names(rows) == marked
+
+
+class TestToollessJudgementReadsTheSnapshot:
+    """kirocrew-core builds the roster for every ``tools/list``, one per session start.
+    The tool-less judgement reads the specs from the ``parsed_agent_specs`` snapshot,
+    so a build while no spec changed opens no spec file, and every read the snapshot
+    does make still goes through the hardened reader."""
+
+    @pytest.fixture
+    def agents(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+        from kiro_crew import agent_discovery
+
+        folder = tmp_path / "agents"
+        folder.mkdir()
+        monkeypatch.setattr(agent_discovery, "_KIRO_AGENTS_DIR", folder)
+        monkeypatch.setattr(spawn_tools, "_parent_template_for_roster", lambda: "")
+        agent_discovery.clear_list_agents_cache()
+        yield folder
+        agent_discovery.clear_list_agents_cache()
+
+    @staticmethod
+    def _write(folder: pathlib.Path, name: str, *, toolless: bool) -> pathlib.Path:
+        spec: dict = {"name": name, "description": f"{name} helper"}
+        spec.update({"tools": [], "includeMcpJson": False} if toolless else {"tools": ["fs_read"]})
+        path = folder / f"{name}.json"
+        path.write_text(json.dumps(spec), encoding="utf-8")
+        return path
+
+    @staticmethod
+    def _reads_during(monkeypatch: pytest.MonkeyPatch, folder: pathlib.Path, build) -> int:
+        """How many spec files in *folder* the hardened reader opened while *build* ran.
+
+        Counted at ``_read_spec_bytes``, the pinned open every ``_read_agent_spec``
+        caller reaches, whichever module bound the reader. A spy that delegates, so
+        every read still happens; an audit hook would miss the Windows open, which
+        goes through ``CreateFileW``."""
+        from kiro_crew import agent_discovery
+
+        real = agent_discovery._read_spec_bytes
+        seeded = {path.name for path in folder.iterdir()}
+        read: list[str] = []
+
+        def counting(path: pathlib.Path, *args, **kwargs):
+            name = os.path.basename(os.fspath(path))
+            if name in seeded:
+                read.append(name)
+            return real(path, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(agent_discovery, "_read_spec_bytes", counting)
+            build()
+        return len(read)
+
+    @pytest.mark.parametrize("count", [12, 40])
+    def test_a_second_build_reads_no_spec_file(
+        self, agents: pathlib.Path, monkeypatch: pytest.MonkeyPatch, count: int
+    ) -> None:
+        for i in range(count):
+            self._write(agents, f"agent{i:02d}", toolless=i % 3 == 0)
+        cold: list[str] = []
+        cold_reads = self._reads_during(
+            monkeypatch, agents, lambda: cold.append(spawn_tools._agent_roster_hint())
+        )
+        assert cold_reads >= count, f"the spy saw {cold_reads} reads of {count} specs"
+        first = cold[0]
+        assert first.startswith(" Valid names right now:"), first
+        reads = self._reads_during(monkeypatch, agents, spawn_tools._agent_roster_hint)
+        assert reads == 0, (
+            f"a second roster build with no spec changed read {reads} files in the "
+            f"agents folder ({count} specs on disk)"
+        )
+        assert spawn_tools._agent_roster_hint() == first
+        expected = {f"agent{i:02d}" for i in range(count) if i % 3 == 0}
+        rows = spawn_tools.mcp_core.list_agents()
+        assert spawn_tools._toolless_agent_names(rows) == expected
+
+    def test_a_spec_edited_to_tool_less_is_marked_on_the_next_build(
+        self, agents: pathlib.Path
+    ) -> None:
+        self._write(agents, "builder", toolless=False)
+        helper = self._write(agents, "helper", toolless=False)
+        assert spawn_tools._agent_roster_hint() == " Valid names right now: builder, helper."
+        self._write(agents, "helper", toolless=True)
+        stamp = helper.stat().st_mtime_ns + 5_000_000_000
+        os.utime(helper, ns=(stamp, stamp))
+        assert spawn_tools._agent_roster_hint() == (
+            " Valid names right now: builder, helper (no tools)."
+        )
+
+    def test_an_unparseable_spec_changes_nothing(self, agents: pathlib.Path) -> None:
+        self._write(agents, "builder", toolless=False)
+        self._write(agents, "lite", toolless=True)
+        (agents / "broken.json").write_text("{not json", encoding="utf-8")
+        hint = spawn_tools._agent_roster_hint()
+        assert hint == " Valid names right now: builder, lite (no tools).", hint
+        assert spawn_tools._agent_roster_hint() == hint
+
+    def test_a_refused_spec_is_refused_through_the_hardened_reader(
+        self, agents: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A tool-less spec the reader's fence refuses is never judged: its name stays
+        unmarked, and the refusal is audited under the roster's labels."""
+        from kiro_crew import agent_discovery
+
+        self._write(agents, "builder", toolless=False)
+        refused = self._write(agents, "lite", toolless=True).resolve()
+        audited: list[dict] = []
+        monkeypatch.setattr(agent_discovery, "_audit_denied", lambda **row: audited.append(row))
+        monkeypatch.setattr(agent_discovery, "_fence_refuses", lambda real: real == refused)
+        rows = [
+            types.SimpleNamespace(name="builder", filename="builder.json"),
+            types.SimpleNamespace(name="lite", filename="lite.json"),
+        ]
+        assert spawn_tools._toolless_agent_names(rows) == set()
+        assert spawn_tools._toolless_agent_names(rows) == set()
+        assert audited == [
+            {
+                "operation": "spawn_roster",
+                "source": "subagent",
+                "resources": str(refused),
+                "error": "sensitive path rejected",
+            }
+        ]
 
 
 class TestOrderingConverged:

@@ -26,6 +26,7 @@ from kiro_crew import platform_compat, version_line
 from kiro_crew._llama_lib_path import drop_inherited_lib_path
 from kiro_crew._ssl_compat import _ensure_ssl_certs
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
+from kiro_crew.inherited_signal_ignores import release_inherited_ignores
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
 
 # Windows desktop: aim stdout/stderr at the shell's launch log before anything
@@ -37,6 +38,10 @@ _ensure_ssl_certs()
 drop_inherited_lib_path()
 
 if __name__ == "__main__":
+    # Before anything below can spawn: a SIGTERM ignore this process inherited
+    # must not reach its children.
+    release_inherited_ignores()
+
     # BEFORE the `--version` fast-path, not after: a stdlib shadowed from the
     # launch directory has already been imported by `kiro_crew.__init__`
     # (asyncio -> concurrent.futures), so the earliest this process can say so
@@ -54,11 +59,30 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     # Same slim start for the stdio MCP servers as the console script's
-    # (``_bootstrap.main``): no full CLI import for a bare ``mcp-<name>``.
-    from kiro_crew.mcp_entry import run_if_slim
+    # (``_bootstrap.main``): no full CLI import for a bare ``mcp-<name>``. The
+    # same missing-dependency heal too: the gateway launches its chat servers as
+    # ``python -OO -m kiro_crew``, so a stale editable install must still repair.
+    from kiro_crew._bootstrap import _load_healing
+    from kiro_crew.mcp_entry import slim_server
 
-    if run_if_slim(sys.argv[1:]):
+    server = _load_healing(lambda: slim_server(sys.argv[1:]))
+    if server is not None:
+        server()
         raise SystemExit(0)
+
+    if sys.argv[1:2] == ["gateway"]:
+        # Same as the console script (`_bootstrap.main`): import the gateway with
+        # cyclic GC off, so the desktop app and every `python -m kiro_crew gateway`
+        # launch skip the gen-2 passes over an import heap that all survives. Boot
+        # freezes that heap and turns GC back on once its socket is bound
+        # (slack/gateway_runtime/service_boot.py, run()).
+        import gc
+
+        gc.disable()
+        # The gateway never reads a docstring and keeps every module it loads.
+        from kiro_crew.docstring_drop import install
+
+        install()
 
     from kiro_crew.cli import main  # noqa: E402
 

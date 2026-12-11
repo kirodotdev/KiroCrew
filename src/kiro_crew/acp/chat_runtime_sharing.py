@@ -142,8 +142,11 @@ def _bundle_engine_version() -> str | None:
     return installed.version if installed is not None else None
 
 
-def _relay_engine_version() -> str | None:
+def relay_engine_version(cli: tuple[int, int, int] | None = None) -> str | None:
     """The engine kiro-cli's relay runs, or ``None`` when it cannot be known.
+
+    *cli* is the kiro-cli version when the caller already read it; else it is read
+    here (``installed_kiro_cli_version``).
 
     kiro-cli unpacks its embedded engine into ``<data dir>/kas/<version>-<sha256>/``
     (:mod:`kiro_crew.acp.kas_extract_repair`) and runs it from there; kiro-cli's
@@ -157,7 +160,8 @@ def _relay_engine_version() -> str | None:
     from kiro_crew.kiro_cli import installed_kiro_cli_version  # noqa: PLC0415
     from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
 
-    cli = installed_kiro_cli_version()
+    if cli is None:
+        cli = installed_kiro_cli_version()
     if cli is None:
         return None
     prefix = ".".join(str(n) for n in cli) + "-"
@@ -188,7 +192,7 @@ def _relay_engine_version() -> str | None:
 def relay_engine_shares_chats() -> bool:
     """Whether the engine kiro-cli's relay runs may host several chats. Blocking; never raises."""
     try:
-        return engine_shares_chats(_relay_engine_version())
+        return engine_shares_chats(relay_engine_version())
     except Exception:  # noqa: BLE001 - an unreadable extract is not a shareable engine
         return False
 
@@ -199,25 +203,32 @@ def kas_chat_sharing_ready(pin: str = "") -> bool:
     True only when the engine that route will run is at or above
     :data:`KAS_CHAT_SHARING_MIN_ENGINE`: on the bundle route the installed
     pinned bundle (:func:`_bundle_engine_version`), on the relay the engine
-    kiro-cli unpacked (:func:`_relay_engine_version`). A kiro-cli version alone
+    kiro-cli unpacked (:func:`relay_engine_version`). A kiro-cli version alone
     is not enough: kiro-cli 3.1.0 through 3.2.1 ship engines that queue chats.
     With the preview on the route is the bundle (``kas_route`` rule
     ``REASON_SHARING_PREVIEW``); until the first spawn has installed it, there is
     no installed engine and the chat keeps its own process. *pin* is the
     session's own Bot pin, which decides the route as the spawn decides it.
     An unreadable version or route answers False: absence of evidence keeps the
-    session on its own process. Each refusal is logged with its cause. Blocking
-    (reads config and files, may run ``kiro-cli --version`` once); call it off
-    the event loop.
+    session on its own process. KAS machine mode (``agent_sdk/kas_machine.py``)
+    answers False too: the sharing key does not carry its token file and cell, so
+    a start under it neither founds nor joins a shared process. Each refusal is
+    logged with its cause. Blocking (reads config and files, may run
+    ``kiro-cli --version`` once); call it off the event loop.
     """
     try:
         from kiro_crew.acp.kas_route import resolve_kas_route
+        from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+
+        if configured_machine_auth() is not None:
+            logger.info("chat-runtime-sharing: KAS machine mode; not sharing")
+            return False
 
         route = resolve_kas_route(pin=pin)
         if route.bundle:
             version = _bundle_engine_version()
         else:
-            version = _relay_engine_version()
+            version = relay_engine_version()
     except Exception:  # noqa: BLE001 - a failed probe keeps the unshared path
         logger.info(
             "chat-runtime-sharing: KAS engine readiness unreadable; not sharing", exc_info=True
@@ -278,7 +289,7 @@ def chat_sharing_ineligible_reason(
     """WHY this session may not share a chat runtime, or ``""`` when it may.
 
     ``remote_workspace`` is True for a start placed in a session environment (a
-    remote workspace or a Kiro Cloud sandbox): that placement is attached to the
+    remote workspace): that placement is attached to the
     PROCESS, so a second session on it would run in the first one's environment.
     ``kas_engine_ready`` is :func:`kas_chat_sharing_ready`, read by the caller off
     the loop; it is asked only for a KAS start. ``member_shares_root`` is True
@@ -306,6 +317,13 @@ def chat_sharing_ineligible_reason(
         return "harness_switched_off"
     if backend == ACP_BACKEND_KAS and not kas_engine_ready:
         return "kas_engine_not_shareable"
+    if backend == ACP_BACKEND_KAS:
+        from kiro_crew.kas_registry_loopback import host_is_registry_governed  # noqa: PLC0415
+
+        if host_is_registry_governed():
+            # The registry loopback site attests a session by its engine process,
+            # so a governed host keeps one session per KAS process.
+            return "mcp_registry_governed"
     if remote_workspace:
         return "session_environment"
     if memory_mode not in _SHAREABLE_MEMORY_MODES:
@@ -377,16 +395,34 @@ def eligible_for_chat_sharing(
     )
 
 
-#: Reads a dashboard session key's tree root: the top of its creator chain, by
-#: the rule the slot list nests on (``crew_mode.share_tree_root``). Wired by the
-#: gateway (``DashboardState``); unset in a process with no chat slots.
-_tree_root_reader: Callable[[str], str] | None = None
+#: Reads a dashboard session key's tree root (the top of its creator chain, by
+#: the rule the slot list nests on) and whether that placement is verified
+#: (``crew_mode.share_tree_placement``). Wired by the gateway (``DashboardState``);
+#: unset in a process with no chat slots.
+_tree_placement_reader: Callable[[str], tuple[str, bool]] | None = None
 
 
-def set_share_tree_reader(reader: Callable[[str], str] | None) -> None:
-    """Install the gateway's session-key -> tree-root reader (``None`` removes it)."""
-    global _tree_root_reader
-    _tree_root_reader = reader
+def set_share_tree_placement_reader(reader: Callable[[str], tuple[str, bool]] | None) -> None:
+    """Install the gateway's session-key -> (root, verified) reader (``None`` removes it)."""
+    global _tree_placement_reader
+    _tree_placement_reader = reader
+
+
+def share_tree_placement_of(session_key: str) -> tuple[str, bool]:
+    """``(root, verified)`` for *session_key*; unverified as its own root when unreadable."""
+    reader = _tree_placement_reader
+    if reader is None or not session_key:
+        return session_key, False
+    try:
+        root, verified = reader(session_key)
+    except Exception:  # noqa: BLE001 - an unreadable lineage is unverified
+        logger.debug(
+            "chat-runtime-sharing: a session's tree placement is unreadable", exc_info=True
+        )
+        return session_key, False
+    if not isinstance(root, str) or not root:
+        return session_key, False
+    return root, verified is True
 
 
 def share_tree_root_of(session_key: str) -> str:
@@ -397,17 +433,7 @@ def share_tree_root_of(session_key: str) -> str:
     shares with nobody, which is the safe direction. Two trees never share,
     because the root is a key field.
     """
-    reader = _tree_root_reader
-    if reader is None or not session_key:
-        return session_key
-    try:
-        root = reader(session_key)
-    except Exception:  # noqa: BLE001 - an unreadable lineage is a tree of one
-        logger.debug(
-            "chat-runtime-sharing: tree root unreadable for %s", session_key, exc_info=True
-        )
-        return session_key
-    return root if isinstance(root, str) and root else session_key
+    return share_tree_placement_of(session_key)[0]
 
 
 def member_scope_of(session_key: str) -> tuple[str, str]:
@@ -1087,7 +1113,7 @@ __all__ = [
     "kas_chat_sharing_ready",
     "member_scope_of",
     "relay_engine_shares_chats",
-    "set_share_tree_reader",
+    "relay_engine_version",
     "share_tree_root_of",
     "spec_grants_native_subagents",
 ]

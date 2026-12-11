@@ -8,14 +8,17 @@
  * Remote Crew, not here: the group lists every remote Crew, not only that
  * account's.
  *
- * Renders nothing until a list is loaded: a signed-out, refused or failed read
- * hides it quietly (`useRelayViewerCrews`), so the switcher is unchanged then.
+ * Renders nothing until a list is loaded: a signed-out or refused read hides it
+ * quietly (`useRelayViewerCrews`), so the switcher is unchanged then; a failed
+ * read says so, over the last list loaded if there is one.
  * Connect hands only the endpoint ID on: in the desktop app to the shell, which
  * shows that Crew as a tab in the main window (a shell without the pane calls
  * opens a window of its own); in a browser to the gateway, which answers the URL
- * of a new tab it relays the Crew on. Only a click opens one. A Team Crew
- * is not a destination in this dashboard: its rows are plain menu items, never
- * pinned, never in the stable order and never in the unread count.
+ * of a new tab it relays the Crew on. Only a click opens one. A Team Crew's rows
+ * are plain menu items, never in the stable order and never in the unread count.
+ * Where the Crew opens as a tab in this window (`relayPaneBridge`), its row has a
+ * pin beside it, as an SSH Crew's row does: pinned, the Crew keeps a header chip
+ * whether or not its tab is open, and choosing that chip opens or shows it.
  *
  * Loaded lazily from the top bar, so the relay hook stays out of the app core.
  * An SSH Crew's own switcher, which is the one on screen while that Crew is in
@@ -26,15 +29,15 @@ import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Check, ExternalLink, Lock, Users } from 'lucide-react'
+import { Check, ExternalLink, Lock, Pin, Users } from 'lucide-react'
 import type { RelayCrewEntry } from '../api/client'
 import {
-  clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText,
-  relayRefusalText, useRelayViewerCrews,
+  clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText,
+  relayRefusalText, useRelayViewerCrews, RELAY_DOMAIN_SETTING,
 } from '../hooks/useRelayViewerCrews'
 import { useAppDispatch, useAppSelector } from '../store'
 import { relayOpenRequests, relayPaneBridge, useRelayTabs } from '../lib/relayCrewPanes'
-import InstanceTabBar from './InstanceTabBar'
+import InstanceTabBar, { relayCrewPinId, useCrewPins } from './InstanceTabBar'
 import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from './ui/dropdown-menu'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 import { i18nT } from '../i18n/t'
@@ -83,10 +86,14 @@ function KiroSignInMenuItem() {
 /** One Team Crew. A failed Open keeps the menu open and shows why under the row.
  *  The agent hand-off is a sibling menu item, so the keyboard reaches it. The row
  *  has no close of its own: an open pane past the warm cap closes by itself. */
-function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindowMark = !relayPaneBridge() }: {
+function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindowMark = !relayPaneBridge(), pinned = false, onTogglePin }: {
   crew: RelayCrewEntry
   refusal: { text: string; code?: string } | undefined
   onOpen: (endpointId: string) => void
+  /** Pinned to the header as a chip. */
+  pinned?: boolean
+  /** Set where the row can be pinned: draws the pin beside it. */
+  onTogglePin?: () => void
   /** The Crew opens in a window of its own, so the row says so. */
   ownWindowMark?: boolean
   /** Brings this Crew's open tab forward; set while it is open. */
@@ -106,6 +113,9 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
   const row = ROW[state]
   const stateId = `relay-crew-state-${crew.endpointId}`
   const statusId = `relay-crew-status-${crew.endpointId}`
+  const pinLabel = pinned
+    ? t('components.instanceTabBar.unpin_crew', { name: crew.name })
+    : t('components.instanceTabBar.pin_crew', { name: crew.name })
   return (
     <>
       <div className="flex items-center">
@@ -169,6 +179,28 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
           </span>
         )}
       </DropdownMenuItem>
+      {/* The pin is a sibling item sharing the row, as on an SSH Crew's row
+          (InstanceTabBar's SwitcherRow): one menuitemcheckbox the keyboard
+          reaches, toggled from `onSelect`, keeping the menu open. */}
+      {onTogglePin && (
+        <DropdownMenuItem
+          className="shrink-0"
+          role="menuitemcheckbox"
+          aria-checked={pinned}
+          data-testid={`relay-crew-pin-${crew.endpointId}`}
+          title={pinLabel}
+          aria-label={pinLabel}
+          onSelect={(e: Event) => {
+            e.preventDefault()
+            onTogglePin()
+          }}
+        >
+          {/* Padding and centring ride a wrapper: they are the item primitive's own to set. */}
+          <span className="flex justify-center">
+            <Pin className={`lucide-inline shrink-0 ${pinned ? 'text-accent fill-current' : 'text-muted'}`} aria-hidden />
+          </span>
+        </DropdownMenuItem>
+      )}
       </div>
       {refusal && (isSignedOutRefusal(refusal.code) ? (
         // Signed out is a state with a way forward, not a failure: no alert, no
@@ -189,24 +221,23 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
   )
 }
 
-export function TeamCrewsGroup({ crews, failed = false, refreshOnOpen, close, headed = false }: {
+export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close, headed = false }: {
   crews: RelayCrewEntry[]
   /** The menu already drew the "Remote Crews" heading over its own crews, so these
    *  rows continue that one list instead of opening a second group. */
   headed?: boolean
   /** The latest read failed; the rows are the last list loaded. */
   failed?: boolean
-  /** Reads the list again; the group mounts each time the menu opens. */
-  refreshOnOpen: () => void
+  /** The dev relay domain setting left listed Crews out (`useRelayViewerCrews`). */
+  offDomain?: boolean
   /** Closes the switcher's menu. */
   close: () => void
 }) {
   const { t } = useTranslation()
-  // The menu shows what it last read, so a Crew that came online since would still read offline.
-  useEffect(() => { refreshOnOpen() }, [refreshOnOpen])
   const queryClient = useQueryClient()
   // With rows kept, say they are the last list rather than that nothing loaded.
   const failedText = t(crews.length > 0 ? 'components.relayCrews.refresh_failed' : 'components.relayCrews.refusal_list_generic')
+  const offDomainText = t('components.relayCrews.off_domain', { setting: RELAY_DOMAIN_SETTING })
   const dispatch = useAppDispatch()
   const [refusals, setRefusals] = useState<Record<string, { text: string; code?: string }>>({})
   // The group renders only while the menu is open, so showing it is seeing its
@@ -242,17 +273,22 @@ export function TeamCrewsGroup({ crews, failed = false, refreshOnOpen, close, he
   }, [queryClient])
   const relayTabs = useRelayTabs()
   const relayActive = useAppSelector(s => s.instances?.relayActive ?? null)
+  const [crewPins, toggleCrewPin] = useCrewPins()
+  // Only where the Crew opens as a tab in this window: a Crew that opens a window
+  // of its own has no place in this window's header to come back to.
+  const pinnable = !!relayPaneBridge()
   const onOpen = useCallback((endpointId: string) => {
     setRefusals(prev => {
       const { [endpointId]: _dropped, ...rest } = prev
       return rest
     })
     const name = crews.find(c => c.endpointId === endpointId)?.name ?? ''
+    noteRelayCrewsWatched(queryClient)
     void openRelayCrewTab(endpointId, name, dispatch).then(res => {
       if (res.ok) close()
       else setRefusals(prev => ({ ...prev, [endpointId]: { text: relayRefusalText(res.error), code: res.error } }))
     })
-  }, [close, crews, dispatch])
+  }, [close, crews, dispatch, queryClient])
   return (
     <div role="group" aria-label={t('components.relayCrews.list_label')} data-testid="team-crews-group">
       {!headed && (
@@ -279,12 +315,22 @@ export function TeamCrewsGroup({ crews, failed = false, refreshOnOpen, close, he
           <ErrorNoticeMenuItem Item={DropdownMenuItem} message={t('components.relayCrews.seen_not_saved')} describedBy="relay-crews-seen-failed" />
         </>
       )}
-      {crews.length === 0 && !failed && <div className="px-3 py-1.5 text-[12px] text-muted">{t('components.relayCrews.empty')}</div>}
+      {offDomain && (
+        <>
+          <div className="px-3 pb-1">
+            <ErrorNotice id="relay-crews-off-domain" variant="inline" impact="partial" message={offDomainText} testId="relay-crews-off-domain" />
+          </div>
+          <ErrorNoticeMenuItem Item={DropdownMenuItem} message={offDomainText} describedBy="relay-crews-off-domain" />
+        </>
+      )}
+      {crews.length === 0 && !failed && !offDomain && <div className="px-3 py-1.5 text-[12px] text-muted">{t('components.relayCrews.empty')}</div>}
       {crews.length > 0 && crews.map(c => (
             <TeamCrewItem
               key={c.endpointId} crew={c} refusal={refusals[c.endpointId]} onOpen={onOpen}
               onShow={relayTabs.tabs.some(tab => tab.id === c.endpointId) ? () => { relayTabs.select(c.endpointId); close() } : undefined}
               current={relayActive === c.endpointId}
+              pinned={pinnable && crewPins.has(relayCrewPinId(c.endpointId))}
+              onTogglePin={pinnable ? () => toggleCrewPin(relayCrewPinId(c.endpointId)) : undefined}
             />
           ))}
     </div>
@@ -294,13 +340,16 @@ export function TeamCrewsGroup({ crews, failed = false, refreshOnOpen, close, he
 /** The Remote Crews group in an SSH Crew's own switcher, from the rows the window
  *  relays (lib/paneRelayCrews.ts). A pick goes up to that window, which shows or
  *  opens the Crew from its own top bar, which also says why when it is refused. */
-export function EmbeddedTeamCrewsGroup({ crews, close, headed = false }: {
+export function EmbeddedTeamCrewsGroup({ crews, failed = false, close, headed = false }: {
   crews: PaneRelayCrew[]
+  /** The window's latest read failed; `crews` are the last rows it loaded. */
+  failed?: boolean
   close: () => void
   /** As `TeamCrewsGroup`'s: the pane's own crews already opened the one list. */
   headed?: boolean
 }) {
   const { t } = useTranslation()
+  const failedText = t(crews.length > 0 ? 'components.relayCrews.refresh_failed' : 'components.relayCrews.refusal_list_generic')
   const pick = (endpointId: string) => {
     postToHost({ type: 'mc-switch-instance', v: 1, id: `${PANE_RELAY_PREFIX}${endpointId}` })
     close()
@@ -311,6 +360,15 @@ export function EmbeddedTeamCrewsGroup({ crews, close, headed = false }: {
         <>
           <DropdownMenuSeparator />
           <DropdownMenuLabel>{t('components.relayCrews.group_team_crews')}</DropdownMenuLabel>
+        </>
+      )}
+      {failed && (
+        // As the top bar's group says it, which is hidden while this pane is in front.
+        <>
+          <div className="px-3 pb-1">
+            <ErrorNotice id="relay-crews-refresh-failed" variant="inline" message={failedText} testId="relay-crews-refresh-failed" />
+          </div>
+          <ErrorNoticeMenuItem Item={DropdownMenuItem} message={failedText} describedBy="relay-crews-refresh-failed" />
         </>
       )}
       {crews.map(c => (
@@ -325,26 +383,34 @@ export function EmbeddedTeamCrewsGroup({ crews, close, headed = false }: {
 
 /** The top bar's Crew switcher with the Team Crews group, while a list is loaded and
  *  the group has a Crew to show or a signed-in account to say none is shared with. */
-export default function TeamCrewsSwitcher({ variant }: { variant: 'strip' | 'inline' }) {
-  const { hidden, crews, account, failed, refreshOnOpen } = useRelayViewerCrews()
-  const [openRefusal, dismissOpenRefusal] = useOpenFromNote(crews)
+export default function TeamCrewsSwitcher({ variant, compact = false }: { variant: 'strip' | 'inline'; compact?: boolean }) {
+  const { hidden, crews, account, failed, offDomain, refreshOnOpen } = useRelayViewerCrews()
+  const [openRefusal, dismissOpenRefusal, openCrew] = useOpenFromNote(crews)
   // The hook sends an account only with a loaded list.
   const accountLabel = account ? accountProviderLabel(account.accountType, account.startUrl) : ''
-  const showGroup = !(hidden || (crews.length === 0 && !accountLabel && !failed))
+  const showGroup = !(hidden || (crews.length === 0 && !accountLabel && !failed && !offDomain))
   // The rows the group draws; while hidden it draws none, so an open Crew keeps the bar's row.
   const listedKey = showGroup ? crews.map(c => c.endpointId).join('\n') : ''
   const listedRelayCrews = useMemo(() => new Set(listedKey ? listedKey.split('\n') : []), [listedKey])
   return (
     <InstanceTabBar
       variant={variant}
+      compact={compact}
       listedRelayCrews={listedRelayCrews}
+      // A pinned Crew's chip opens it as its row would, and a refusal says why in
+      // the top bar, where an open from a note says it.
+      pinnableRelayCrews={showGroup && relayPaneBridge() ? crews : undefined}
+      onOpenRelayCrew={openCrew}
       extraNew={!hidden && crews.some(c => c.unseen)}
       // Nothing while hidden or loading, or for an empty list with no account
       // label, so the bar stays as it is without the relay. A loaded empty list with an
       // account label still mounts the group, so it says there is nothing to open.
       extraGroups={!showGroup ? undefined : (close, headed) => (
-        <TeamCrewsGroup crews={crews} failed={failed} refreshOnOpen={refreshOnOpen} close={close} headed={headed} />
+        <TeamCrewsGroup crews={crews} failed={failed} offDomain={offDomain} close={close} headed={headed} />
       )}
+      // The menu shows what the list last read, so a Crew that came online since would
+      // still read offline; the open re-reads it, whether or not the group has rows to show.
+      onMenuOpen={refreshOnOpen}
       extraNotice={openRefusal ? (
         <ErrorNotice
           variant="inline"
@@ -371,7 +437,7 @@ export default function TeamCrewsSwitcher({ variant }: { variant: 'strip' | 'inl
  *  Nothing waits for a list read: the gateway lists the Crews again on every
  *  open and refuses one that isn't granted (or a signed-out account), so an
  *  open is sent at once and a later sign-in brings nothing back. */
-function useOpenFromNote(crews: RelayCrewEntry[]): [string | null, () => void] {
+function useOpenFromNote(crews: RelayCrewEntry[]): [string | null, () => void, (endpointId: string) => void] {
   const [params, setParams] = useSearchParams()
   const renderedLocationIsCurrent = useRenderedLocationIsCurrent()
   const queryClient = useQueryClient()
@@ -384,6 +450,7 @@ function useOpenFromNote(crews: RelayCrewEntry[]): [string | null, () => void] {
   const openCrew = useCallback((endpointId: string) => {
     const nameNow = () => crewsRef.current.find(c => c.endpointId === endpointId)?.name
     setRefusal(null)
+    noteRelayCrewsWatched(queryClient)
     void openRelayCrewTab(endpointId, nameNow() ?? endpointId, dispatch).then(res => {
       if (!res.ok) {
         // Named when the cached list has it by now: the switcher beside it still shows what was in front.
@@ -421,5 +488,5 @@ function useOpenFromNote(crews: RelayCrewEntry[]): [string | null, () => void] {
     }, { replace: true })
     openCrew(wanted)
   }, [wanted, setParams, openCrew, renderedLocationIsCurrent])
-  return [refusal, () => setRefusal(null)]
+  return [refusal, () => setRefusal(null), openCrew]
 }

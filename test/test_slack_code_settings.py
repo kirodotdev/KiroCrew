@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -841,7 +842,11 @@ def _with_slack(env: dict, slack: dict) -> None:
 
 
 class TestConductorMode:
-    """``code_channel_defaults.conductor_mode``: "Always use conductor mode"."""
+    """``slack.conductor_mode``: "Always use conductor mode", for new code channels.
+
+    The earlier ``code_channel_defaults.conductor_mode`` still decides them while the
+    switch is unset, which the tests that store only that key pin.
+    """
 
     @pytest.fixture(autouse=True)
     def _keep_remembered_agent(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
@@ -850,30 +855,95 @@ class TestConductorMode:
 
         _floor_monkeypatch.setattr(crew_mode, "_configured", crew_mode._configured)
 
-    def test_on_saves_true_and_off_clears_it(self, env: dict) -> None:
-        status, res = _call(env, "PUT", {"code_channel_defaults": {"conductor_mode": True}})
-        assert status == 200, res
-        assert _stored(env)["code_channel_defaults"]["conductor_mode"] is True
-        status, res = _call(env, "PUT", {"code_channel_defaults": {"conductor_mode": False}})
-        assert status == 200, res
-        assert _stored(env)["code_channel_defaults"].get("conductor_mode") is None
+    def test_on_saves_true_and_off_saves_false(self, env: dict) -> None:
         _, body = _call(env, "GET")
+        assert body["conductor_mode"] is None  # never chosen
+        status, res = _call(env, "PUT", {"conductor_mode": True})
+        assert status == 200, res
+        assert _stored(env)["conductor_mode"] is True
+        _, body = _call(env, "GET")
+        assert body["conductor_mode"] is True
+        assert body["code_channel_defaults"]["conductor_mode"] is True
+        status, res = _call(env, "PUT", {"conductor_mode": False})
+        assert status == 200, res
+        assert _stored(env)["conductor_mode"] is False
+        _, body = _call(env, "GET")
+        assert body["conductor_mode"] is False
         assert body["code_channel_defaults"]["conductor_mode"] is False
 
-    @pytest.mark.parametrize("raw", ["true", 1, [True], {}])
+    @pytest.mark.parametrize("raw", ["true", 1, [True], {}, None])
     def test_anything_but_a_boolean_is_refused(self, env: dict, raw: object) -> None:
-        status, res = _call(env, "PUT", {"code_channel_defaults": {"conductor_mode": raw}})
+        status, res = _call(env, "PUT", {"conductor_mode": raw})
         assert status == 400 and "conductor_mode must be a boolean" in res.get("error", "")
+
+    def test_the_earlier_key_is_refused_from_this_page(self, env: dict) -> None:
+        status, res = _call(env, "PUT", {"code_channel_defaults": {"conductor_mode": True}})
+        assert status == 400 and "unknown key(s): conductor_mode" in res["error"]
+
+    def test_an_install_with_only_the_earlier_key_keeps_it_for_code_channels(
+        self, env: dict
+    ) -> None:
+        """An update changes nothing: code channels stay on the conductor, the switch
+        reads as never chosen (so it opens no Conductor thread), and the key is kept."""
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.slack import features
+
+        _with_slack(env, {"code_channel_defaults": {"agent": "reviewer", "conductor_mode": True}})
+        _, body = _call(env, "GET")
+        assert body["conductor_mode"] is None
+        assert body["code_channel_defaults"]["conductor_mode"] is True
+        assert body["code_channel_effective"]["agent_source"] == "conductor"
+        cfg = KiroCrewConfig.load()
+        assert features.conductor_threads_on(cfg) is False
+        assert features.code_channel_conductor_agent(cfg) == "kirocrew-conductor"
+        # Turning the switch on covers both and leaves the earlier key as it was.
+        assert _call(env, "PUT", {"conductor_mode": True})[0] == 200
+        assert _stored(env)["code_channel_defaults"]["conductor_mode"] is True
+        assert features.conductor_threads_on(KiroCrewConfig.load()) is True
+        # An off chosen here wins over the earlier key.
+        assert _call(env, "PUT", {"conductor_mode": False})[0] == 200
+        _, body = _call(env, "GET")
+        assert body["code_channel_defaults"]["conductor_mode"] is False
+        assert body["code_channel_effective"]["agent_source"] == "default"
+        cfg = KiroCrewConfig.load()
+        assert features.code_channel_conductor_agent(cfg) is None
+        assert features.conductor_threads_on(cfg) is False
+
+    def test_the_earlier_key_set_in_config_local_json_keeps_the_agent_dormant(
+        self, env: dict
+    ) -> None:
+        # The switch was never chosen and config.local.json turns the earlier key on:
+        # new code channels run the conductor, so the stored project-only agent is
+        # dormant and a folder change saves.
+        _with_slack(
+            env, {"code_channel_defaults": {"folder": "bbbbbbbbbbbb", "agent": "project-only"}}
+        )
+        overlay = loader.config_local_path()
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        pinned = {"slack": {"code_channel_defaults": {"conductor_mode": True}}}
+        overlay.write_text(json.dumps(pinned), encoding="utf-8")
+        try:
+            status, res = _call(env, "PUT", {"code_channel_defaults": {"folder": "cccccccccccc"}})
+            assert status == 200, res
+            # An off chosen on the page ends that, so a missing stored agent is refused.
+            _with_slack(env, {"code_channels": True, "code_channel_defaults": {"agent": "ghost"}})
+            status, res = _call(env, "PUT", {"conductor_mode": False})
+            assert status == 400 and "'ghost' not found" in res["error"]
+        finally:
+            overlay.unlink(missing_ok=True)
+
+    def test_a_first_off_over_an_unset_switch_turns_nothing_off(self, env: dict) -> None:
+        # Nothing ran on the conductor before, so the stored agent is not judged.
+        _with_slack(env, {"code_channel_defaults": {"agent": "ghost"}})
+        assert _call(env, "PUT", {"conductor_mode": False})[0] == 200
+        assert _stored(env)["conductor_mode"] is False
 
     def test_on_wins_over_the_default_and_the_folder_agent(self, env: dict) -> None:
         _with_slack(
             env,
             {
-                "code_channel_defaults": {
-                    "folder": "bbbbbbbbbbbb",
-                    "agent": "reviewer",
-                    "conductor_mode": True,
-                }
+                "conductor_mode": True,
+                "code_channel_defaults": {"folder": "bbbbbbbbbbbb", "agent": "reviewer"},
             },
         )
         _, body = _call(env, "GET")
@@ -886,15 +956,15 @@ class TestConductorMode:
     def test_a_folder_change_does_not_judge_the_dormant_default_agent(self, env: dict) -> None:
         # "project-only" exists only in the Dev project: picking Twin (no project)
         # would refuse it, but while conductor mode decides the agent it is dormant.
-        stored = {"folder": "bbbbbbbbbbbb", "agent": "project-only", "conductor_mode": True}
-        _with_slack(env, {"code_channel_defaults": stored})
+        stored = {"folder": "bbbbbbbbbbbb", "agent": "project-only"}
+        _with_slack(env, {"conductor_mode": True, "code_channel_defaults": stored})
         status, res = _call(env, "PUT", {"code_channel_defaults": {"folder": "cccccccccccc"}})
         assert status == 200, res
         saved = _stored(env)["code_channel_defaults"]
         assert (saved["folder"], saved["agent"]) == ("cccccccccccc", "project-only")
 
     def test_an_explicit_agent_edit_is_still_checked_while_it_is_on(self, env: dict) -> None:
-        _with_slack(env, {"code_channel_defaults": {"conductor_mode": True}})
+        _with_slack(env, {"conductor_mode": True})
         status, _ = _call(env, "PUT", {"code_channel_defaults": {"agent": "no-such-agent"}})
         assert status == 400
 
@@ -924,38 +994,79 @@ class TestConductorMode:
             overlay.unlink(missing_ok=True)
 
     def test_turning_it_off_with_a_folder_change_judges_the_default_agent(self, env: dict) -> None:
-        stored = {"folder": "bbbbbbbbbbbb", "agent": "project-only", "conductor_mode": True}
-        _with_slack(env, {"code_channel_defaults": stored})
-        body = {"code_channel_defaults": {"folder": "cccccccccccc", "conductor_mode": False}}
+        stored = {"folder": "bbbbbbbbbbbb", "agent": "project-only"}
+        _with_slack(env, {"conductor_mode": True, "code_channel_defaults": stored})
+        body = {"conductor_mode": False, "code_channel_defaults": {"folder": "cccccccccccc"}}
         assert _call(env, "PUT", body)[0] == 400
+
+    @pytest.mark.parametrize("code_channels", [False, True])
+    @pytest.mark.parametrize("change_code_channels", [False, True])
+    def test_turning_it_off_only_judges_an_active_code_channel_agent(
+        self, env: dict, code_channels: bool, change_code_channels: bool
+    ) -> None:
+        _with_slack(
+            env,
+            {
+                "code_channels": not code_channels if change_code_channels else code_channels,
+                "conductor_mode": True,
+                "code_channel_defaults": {"agent": "ghost"},
+            },
+        )
+        body = {"conductor_mode": False}
+        if change_code_channels:
+            body["code_channels"] = code_channels
+        status, res = _call(env, "PUT", body)
+        if code_channels:
+            assert status == 400 and "'ghost' not found" in res["error"]
+            assert _stored(env)["conductor_mode"] is True
+        else:
+            assert status == 200, res
+            assert _stored(env)["conductor_mode"] is False
+            assert _stored(env)["code_channels"] is False
+        assert _stored(env)["code_channel_defaults"]["agent"] == "ghost"
 
     def test_turning_it_off_alone_judges_a_missing_stored_agent(self, env: dict) -> None:
         # The stored agent runs again once the switch is off: a gone one is refused,
         # and picking another (or clearing it) in the same save is accepted.
-        _with_slack(env, {"code_channel_defaults": {"agent": "ghost", "conductor_mode": True}})
-        off = {"conductor_mode": False}
-        status, res = _call(env, "PUT", {"code_channel_defaults": off})
+        ghost = {"code_channels": True, "code_channel_defaults": {"agent": "ghost"}}
+        _with_slack(env, {"conductor_mode": True, **ghost})
+        status, res = _call(env, "PUT", {"conductor_mode": False})
         assert status == 400 and "'ghost' not found" in res["error"]
-        assert _stored(env)["code_channel_defaults"]["conductor_mode"] is True
-        both = {"conductor_mode": False, "agent": "reviewer"}
-        assert _call(env, "PUT", {"code_channel_defaults": both})[0] == 200
+        assert _stored(env)["conductor_mode"] is True
+        both = {"conductor_mode": False, "code_channel_defaults": {"agent": "reviewer"}}
+        assert _call(env, "PUT", both)[0] == 200
         # Turning it on never judges the agent it overrides.
-        _with_slack(env, {"code_channel_defaults": {"agent": "ghost"}})
-        on = {"conductor_mode": True}
-        assert _call(env, "PUT", {"code_channel_defaults": on})[0] == 200
+        _with_slack(env, ghost)
+        assert _call(env, "PUT", {"conductor_mode": True})[0] == 200
         # Resending the switch unchanged (off, as stored) turns nothing off: the
         # stored agent is not judged.
-        _with_slack(env, {"code_channel_defaults": {"agent": "ghost"}})
-        assert _call(env, "PUT", {"code_channel_defaults": {"conductor_mode": None}})[0] == 200
+        _with_slack(env, {"conductor_mode": False, **ghost})
+        assert _call(env, "PUT", {"conductor_mode": False})[0] == 200
+        # The earlier key was what ran the conductor: an off over it is a turn-off.
+        _with_slack(
+            env,
+            {
+                "code_channels": True,
+                "code_channel_defaults": {"agent": "ghost", "conductor_mode": True},
+            },
+        )
+        assert _call(env, "PUT", {"conductor_mode": False})[0] == 400
 
     def test_turning_it_off_judges_the_agent_the_overlay_leaves_to_it(self, env: dict) -> None:
         # Once the switch is off the agent that runs is config.json's with the overlay
         # merged over it. An agent the overlay sets is not this page's to change, so
         # it never blocks the save; the base one is judged only where it still runs.
-        _with_slack(env, {"code_channel_defaults": {"agent": "ghost", "conductor_mode": True}})
+        _with_slack(
+            env,
+            {
+                "code_channels": True,
+                "conductor_mode": True,
+                "code_channel_defaults": {"agent": "ghost"},
+            },
+        )
         overlay = loader.config_local_path()
         overlay.parent.mkdir(parents=True, exist_ok=True)
-        off = {"code_channel_defaults": {"conductor_mode": False}}
+        off = {"conductor_mode": False}
         try:
             overlay.write_text(
                 json.dumps({"slack": {"code_channel_defaults": {"agent": "reviewer"}}}),
@@ -965,7 +1076,12 @@ class TestConductorMode:
             # Not even a missing one: the switch can always be turned off from here
             # (the runtime skips a missing agent and the GET warns about it).
             _with_slack(
-                env, {"code_channel_defaults": {"agent": "reviewer", "conductor_mode": True}}
+                env,
+                {
+                    "code_channels": True,
+                    "conductor_mode": True,
+                    "code_channel_defaults": {"agent": "reviewer"},
+                },
             )
             overlay.write_text(
                 json.dumps({"slack": {"code_channel_defaults": {"agent": "ghost"}}}),
@@ -973,7 +1089,14 @@ class TestConductorMode:
             )
             assert _call(env, "PUT", off)[0] == 200
             # An empty overlay section merges: the base agent is still what runs.
-            _with_slack(env, {"code_channel_defaults": {"agent": "ghost", "conductor_mode": True}})
+            _with_slack(
+                env,
+                {
+                    "code_channels": True,
+                    "conductor_mode": True,
+                    "code_channel_defaults": {"agent": "ghost"},
+                },
+            )
             overlay.write_text(
                 json.dumps({"slack": {"code_channel_defaults": {}}}), encoding="utf-8"
             )
@@ -984,25 +1107,24 @@ class TestConductorMode:
     def test_a_missing_dormant_default_agent_is_still_reported(self, env: dict) -> None:
         # Reported while the switch is on too, so the card can show it the moment
         # its draft turns the switch off, without a second save.
-        _with_slack(env, {"code_channel_defaults": {"agent": "ghost", "conductor_mode": True}})
+        _with_slack(env, {"conductor_mode": True, "code_channel_defaults": {"agent": "ghost"}})
         _, body = _call(env, "GET")
         assert "agent_missing" in body["code_channel_warnings"]
         assert body["code_channel_effective"]["agent_source"] == "conductor"
 
-    def test_a_non_object_defaults_overlay_pins_the_switch_off(self, env: dict) -> None:
+    def test_a_non_object_defaults_overlay_empties_the_earlier_key_only(self, env: dict) -> None:
         # The merge replaces code_channel_defaults whole with a non-object, and the
-        # reader takes it as all-unset: the overlay pins the switch off.
+        # reader takes it as all-unset: the earlier key reads as off. The switch
+        # itself is not pinned, so it still saves.
         overlay = loader.config_local_path()
         overlay.parent.mkdir(parents=True, exist_ok=True)
         overlay.write_text(json.dumps({"slack": {"code_channel_defaults": None}}), encoding="utf-8")
         _with_slack(env, {"code_channel_defaults": {"conductor_mode": True}})
         try:
             _, body = _call(env, "GET")
-            assert body["code_channel_conductor_mode_overlay_state"] == "pinned"
+            assert body["conductor_mode_overlay_state"] == "absent"
             assert body["code_channel_defaults"]["conductor_mode"] is False
-            put = {"code_channel_defaults": {"conductor_mode": True}}
-            status, res = _call(env, "PUT", put)
-            assert status == 409 and "is set in config.local.json" in res["error"]
+            assert _call(env, "PUT", {"conductor_mode": True})[0] == 200
         finally:
             overlay.unlink(missing_ok=True)
 
@@ -1011,30 +1133,29 @@ class TestConductorMode:
         # saved there would read "saved" while code channels kept the conductor.
         overlay = loader.config_local_path()
         overlay.parent.mkdir(parents=True, exist_ok=True)
-        pinned = {"slack": {"code_channel_defaults": {"conductor_mode": True}}}
+        pinned = {"slack": {"conductor_mode": True}}
         overlay.write_text(json.dumps(pinned), encoding="utf-8")
         try:
             _, body = _call(env, "GET")
+            assert body["conductor_mode"] is True
             assert body["code_channel_defaults"]["conductor_mode"] is True
-            assert body["code_channel_conductor_mode_overlay_state"] == "pinned"
-            body_put = {"code_channel_defaults": {"conductor_mode": None}}
+            assert body["conductor_mode_overlay_state"] == "pinned"
+            body_put = {"conductor_mode": False}
             status, res = _call(env, "PUT", body_put)
-            assert status == 409 and "config.local.json" in res["error"]
+            assert status == 409 and "slack.conductor_mode" in res["error"]
             base = json.loads(env["cfg"].read_text(encoding="utf-8")) if env["cfg"].exists() else {}
-            assert "conductor_mode" not in (
-                (base.get("slack") or {}).get("code_channel_defaults") or {}
-            )
+            assert "conductor_mode" not in (base.get("slack") or {})
             # Other defaults still save.
             ok = _call(env, "PUT", {"code_channel_defaults": {"reasoning_effort": "high"}})
             assert ok[0] == 200
             overlay.write_text("{ torn", encoding="utf-8")
             _, body = _call(env, "GET")
-            assert body["code_channel_conductor_mode_overlay_state"] == "unreadable"
+            assert body["conductor_mode_overlay_state"] == "unreadable"
             assert _call(env, "PUT", body_put)[0] == 409
         finally:
             overlay.unlink(missing_ok=True)
         _, body = _call(env, "GET")
-        assert body["code_channel_conductor_mode_overlay_state"] == "absent"
+        assert body["conductor_mode_overlay_state"] == "absent"
 
     def test_an_overlay_pinned_on_keeps_the_dormant_agent_out_of_a_folder_change(
         self, env: dict
@@ -1046,7 +1167,7 @@ class TestConductorMode:
         )
         overlay = loader.config_local_path()
         overlay.parent.mkdir(parents=True, exist_ok=True)
-        pinned = {"slack": {"code_channel_defaults": {"conductor_mode": True}}}
+        pinned = {"slack": {"conductor_mode": True}}
         overlay.write_text(json.dumps(pinned), encoding="utf-8")
         try:
             put = {"code_channel_defaults": {"folder": "cccccccccccc"}}
@@ -1068,7 +1189,7 @@ class TestConductorMode:
         # The name exists but its target is gone: the loader reads that as no
         # config.local.json, so every reader of the switch does too. The switch is
         # not locked, the stored value is in force, and a change saves.
-        _with_slack(env, {"code_channel_defaults": {"conductor_mode": True}})
+        _with_slack(env, {"conductor_mode": True})
         overlay = loader.config_local_path()
         overlay.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -1077,11 +1198,10 @@ class TestConductorMode:
             pytest.skip("this host cannot create symlinks")
         try:
             _, body = _call(env, "GET")
-            assert body["code_channel_conductor_mode_overlay_state"] == "absent"
+            assert body["conductor_mode_overlay_state"] == "absent"
             assert body["code_channel_effective"]["agent_source"] == "conductor"
             assert body["code_channel_dispatch_overlay_state"] == "absent"
-            off = {"code_channel_defaults": {"conductor_mode": False}}
-            assert _call(env, "PUT", off)[0] == 200
+            assert _call(env, "PUT", {"conductor_mode": False})[0] == 200
             assert _call(env, "PUT", {"code_channel_dispatch": True})[0] == 200
         finally:
             overlay.unlink(missing_ok=True)
@@ -1089,14 +1209,14 @@ class TestConductorMode:
     def test_an_unreadable_overlay_reads_the_switch_as_off(self, env: dict) -> None:
         # config.json turns it on and config.local.json is torn: the GET and the save
         # read the switch as off (as the bind does), so the stored agent is live.
-        stored = {"folder": "bbbbbbbbbbbb", "agent": "project-only", "conductor_mode": True}
-        _with_slack(env, {"code_channel_defaults": stored})
+        stored = {"folder": "bbbbbbbbbbbb", "agent": "project-only"}
+        _with_slack(env, {"conductor_mode": True, "code_channel_defaults": stored})
         overlay = loader.config_local_path()
         overlay.parent.mkdir(parents=True, exist_ok=True)
         overlay.write_text("{ torn", encoding="utf-8")
         try:
             _, body = _call(env, "GET")
-            assert body["code_channel_conductor_mode_overlay_state"] == "unreadable"
+            assert body["conductor_mode_overlay_state"] == "unreadable"
             assert body["code_channel_effective"]["agent_source"] != "conductor"
             put = {"code_channel_defaults": {"folder": "cccccccccccc"}}
             assert _call(env, "PUT", put)[0] == 400
@@ -1109,11 +1229,58 @@ class TestConductorMode:
         overlay.write_text(json.dumps({"slack": {"code_channel_dispatch": True}}), encoding="utf-8")
         try:
             _, body = _call(env, "GET")
-            assert body["code_channel_conductor_mode_overlay_state"] == "absent"
-            put = {"code_channel_defaults": {"conductor_mode": True}}
-            assert _call(env, "PUT", put)[0] == 200
+            assert body["conductor_mode_overlay_state"] == "absent"
+            assert _call(env, "PUT", {"conductor_mode": True})[0] == 200
         finally:
             overlay.unlink(missing_ok=True)
+
+    @pytest.mark.parametrize(
+        ("text", "state"),
+        [
+            (None, "absent"),
+            (
+                json.dumps({"slack": {"conductor_mode": True, "code_channel_dispatch": True}}),
+                "pinned",
+            ),
+            ("{ torn", "unreadable"),
+        ],
+        ids=["absent", "pinned", "unreadable"],
+    )
+    def test_one_get_reads_the_overlay_once(
+        self, env: dict, monkeypatch: pytest.MonkeyPatch, text: str | None, state: str
+    ) -> None:
+        # Settings > Channels polls this GET, so the view answers every overlay
+        # field from one read of config.local.json. Stored on, so the
+        # conductor-agent gate consults the overlay too.
+        _with_slack(env, {"conductor_mode": True})
+        overlay = loader.config_local_path()
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            overlay.write_text(text, encoding="utf-8")
+        reads: list[Path] = []
+        real = loader.read_endorsed_config_text
+
+        def _counting(path: Path, *args: Any, **kwargs: Any) -> str:
+            # Only this module's reads: the config load's own read, made only
+            # while its cache is cold, is not the view's.
+            frame = sys._getframe(1)
+            while frame is not None and frame.f_globals.get("__name__") != scs.__name__:
+                frame = frame.f_back
+            if frame is not None and Path(path) == overlay:
+                reads.append(Path(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(loader, "read_endorsed_config_text", _counting)
+        try:
+            status, body = _call(env, "GET")
+        finally:
+            overlay.unlink(missing_ok=True)
+        assert status == 200, body
+        assert len(reads) == 1, f"{len(reads)} reads of config.local.json for one GET"
+        assert body["conductor_mode_overlay_state"] == state
+        assert body["code_channel_dispatch_overlay_state"] == state
+        assert body["code_channel_dispatch_overlay"] is (state != "absent")
+        assert body["code_channel_dispatch_on_enable"] is (state == "absent")
 
     def test_where_conductor_mode_is_not_offered_the_usual_order_applies(
         self, env: dict, monkeypatch: pytest.MonkeyPatch
@@ -1125,7 +1292,7 @@ class TestConductorMode:
         from kiro_crew import edition_locks
 
         monkeypatch.setattr(edition_locks, "_logged", set())
-        _with_slack(env, {"code_channel_defaults": {"agent": "reviewer", "conductor_mode": True}})
+        _with_slack(env, {"conductor_mode": True, "code_channel_defaults": {"agent": "reviewer"}})
         _, body = _call(env, "GET")
         eff = body["code_channel_effective"]
         assert (eff["agent"], eff["agent_source"]) == ("reviewer", "default")
@@ -1139,8 +1306,8 @@ class TestConductorMode:
 
         monkeypatch.setattr(edition, "is_lts", lambda: True)
         monkeypatch.setattr(edition_locks, "_logged", set())
-        stored = {"folder": "bbbbbbbbbbbb", "agent": "project-only", "conductor_mode": True}
-        _with_slack(env, {"code_channel_defaults": stored})
+        stored = {"folder": "bbbbbbbbbbbb", "agent": "project-only"}
+        _with_slack(env, {"conductor_mode": True, "code_channel_defaults": stored})
         status, res = _call(env, "PUT", {"code_channel_defaults": {"folder": "cccccccccccc"}})
         assert status == 400 and "'project-only' not found" in res["error"]
 
@@ -1420,6 +1587,52 @@ class TestDrift:
         assert first["app_basic_info_url"] == "https://api.slack.com/apps/A0123ABCD/general"
         assert first["app_dm_url"].startswith("https://slack.com/app_redirect?app=A0123ABCD")
         assert "xoxb-test" not in json.dumps(first)
+
+    @pytest.mark.parametrize("on", [frozenset(), _CC], ids=["no-switch", "code-channels"])
+    @pytest.mark.parametrize("holds", [False, True], ids=["without-it", "with-it"])
+    def test_an_optional_scope_is_neither_missing_nor_a_leftover(
+        self, monkeypatch: pytest.MonkeyPatch, on: frozenset[str], holds: bool
+    ) -> None:
+        # Only Share Slack access's add-by-email needs users:read.email, and its
+        # refusal says so. An install from before the manifest asked for it is not
+        # out of date, and one that holds it is never told it may remove it.
+        import slack_sdk.web.async_client as sdk
+
+        granted = slack_manifest.requirements(on).bot_scopes - slack_manifest.OPTIONAL_BOT_SCOPES
+        assert "users:read.email" not in granted
+        if holds:
+            granted = granted | {"users:read.email"}
+        monkeypatch.setattr(
+            sdk, "AsyncWebClient", lambda **kw: _FakeClient(",".join(sorted(granted)))
+        )
+        cfg = loader.KiroCrewConfig()
+        cfg.slack.code_channels = bool(on)
+        got = asyncio.run(scs.manifest_status(cfg, "xoxb-test", refresh=True))
+        assert got["install"]["status"] == scope_probe.STATUS_UP_TO_DATE
+        assert "users:read.email" not in got["required_scopes"]
+        assert got["install"]["missing_scopes"] == [] and got["install"]["extra_scopes"] == []
+
+    @pytest.mark.parametrize("threads", [False, True], ids=["threads-off", "threads-on"])
+    def test_the_canvas_scope_is_a_leftover_only_while_conductor_threads_are_off(
+        self, monkeypatch: pytest.MonkeyPatch, threads: bool
+    ) -> None:
+        # Without code channels the manifest offers canvases:write on a commented
+        # line, for a Conductor thread's canvas: an install that holds it is not
+        # out of date either way, and is told it may remove it only while
+        # slack.thread_conductor is off.
+        import slack_sdk.web.async_client as sdk
+
+        scope = slack_manifest.CONDUCTOR_CANVAS_SCOPE
+        base = slack_manifest.requirements(frozenset()).bot_scopes
+        assert scope not in base and scope in slack_manifest.requirements(_CC).bot_scopes
+        monkeypatch.setattr(
+            sdk, "AsyncWebClient", lambda **kw: _FakeClient(",".join(sorted(base | {scope})))
+        )
+        cfg = loader.KiroCrewConfig()
+        cfg.slack.thread_conductor = threads
+        got = asyncio.run(scs.manifest_status(cfg, "xoxb-test", refresh=True))
+        assert got["install"]["missing_scopes"] == [] and scope not in got["required_scopes"]
+        assert got["install"]["extra_scopes"] == ([] if threads else [scope])
 
 
 class TestStatusReadKeepsARemovedToken:

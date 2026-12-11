@@ -10,10 +10,15 @@ import string
 from collections.abc import Callable
 from typing import Any
 
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
+
 DIGITS = string.digits
 UPPER = string.ascii_uppercase
 LOWER = string.ascii_lowercase
 ALNUM = UPPER + LOWER + DIGITS
+#: The characters and the longest length of a known key's name.
+KEY_CHARS = ALNUM + "_-."
+KEY_MAX = 64
 
 ALPHABETS: dict[str, str] = {
     "base62": DIGITS + UPPER + LOWER,
@@ -91,13 +96,68 @@ def _cached(rows: object, build: Callable[[Any], Any]) -> Any:
     return value
 
 
+#: ``A``-``Z`` to ``a``-``z`` over UTF-8 bytes. A byte below 0x80 is only ever an ASCII
+#: character there, so no byte of a wider character is changed.
+_ASCII_LOWER_BYTES = bytes.maketrans(UPPER.encode(), LOWER.encode())
+
+
 def ascii_lower(text: str) -> str:
     """Lower ASCII letters (and :data:`_ASCII_FOLDS`), so every index of the copy
     matches the original."""
     if text.isascii():
         # Same result for ASCII text, without a per-character table lookup.
         return text.lower()
-    return text.translate(_ASCII_LOWER)
+    # ``text.translate(_ASCII_LOWER)`` looks each character up one at a time outside
+    # ASCII. The same copy, in C: the letters lowered over the UTF-8 bytes, then
+    # each fold (one character for one) replaced where it occurs.
+    raw = text.encode("utf-8", "surrogatepass").translate(_ASCII_LOWER_BYTES)
+    text = raw.decode("utf-8", "surrogatepass")
+    for fold, ascii_char in _ASCII_FOLDS.items():
+        if fold in text:
+            text = text.replace(fold, ascii_char)
+    return text
+
+
+#: The full-width forms block (``！`` to ``～``) and the ideographic space, mapped to the
+#: ASCII character NFKC gives each: one character for one, so indices are kept.
+_WIDE_FOLD = {**{c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}, 0x3000: 0x20}
+#: The UTF-8 lead pairs of ``U+FF00``-``U+FF3F`` and ``U+FF40``-``U+FF7F``: every
+#: full-width form :data:`_WIDE_FOLD` changes starts with one of them.
+_WIDE_LEADS = (b"\xef\xbc", b"\xef\xbd")
+
+
+def _may_fold_wide(text: str) -> bool:
+    """Whether *text* may hold a character :data:`_WIDE_FOLD` changes (a C scan)."""
+    if "\u3000" in text:
+        return True
+    raw = text.encode("utf-8", "surrogatepass")
+    return any(lead in raw for lead in _WIDE_LEADS)
+
+
+def fold_wide(text: str) -> str:
+    """*text* with full-width ASCII forms (``ｐａｓｓｗｏｒｄ``, ``：``, ``＝``) read as
+    ASCII, so every index of the copy matches the original."""
+    if text.isascii() or not _may_fold_wide(text):
+        return text
+    return text.translate(_WIDE_FOLD)
+
+
+def breaks_word(c: str) -> bool:
+    """Whether the non-ASCII character *c* separates words the way a blank does.
+
+    Chinese and Japanese text, and its punctuation, sit where English puts a blank;
+    every anchor literal and credential is ASCII, so such a character cannot be inside
+    one. A character a label match reads as an ASCII letter or digit stays inside the
+    word: ``ſ`` (``s`` under :func:`ascii_lower` and a case-blind regex) and a full-width
+    letter (:func:`fold_wide`). So does a default-ignorable character (``U+200B``): it
+    renders as nothing, and the credential plan reads a token through it.
+    """
+    if c.isascii() or ord(c) in DEFAULT_IGNORABLE:
+        return False
+    wide = fold_wide(c)
+    if wide.isascii():
+        return not (wide.isalnum() or wide == "_")
+    return not any(f.isascii() for f in (ascii_lower(c), c.casefold(), c.lower(), c.upper()))
 
 
 def run_end(text: str, start: int, chars: str, cap: int | None = None) -> int:

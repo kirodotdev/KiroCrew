@@ -37,12 +37,29 @@ Any other caller projects from scratch, exactly as before.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, NamedTuple
+
+from kiro_crew.constants import (
+    _TRAILING_CONTROL_LINES_RE,
+    OPTIONS_RE_LINE,
+    _in_open_fence,
+    _is_string_tag_line,
+)
+from kiro_crew.dashboard.slot_buffers import OPTION_ACTION_META_KEY, OPTION_ACTION_NOTE
+from kiro_crew.dashboard.system_notices import (
+    is_restart_notice,
+    is_speech_row,
+    is_system_notice,
+)
+from kiro_crew.messaging.alternation_echo import is_stored_echo_row
+from kiro_crew.option_marker_scan import option_labels
+from kiro_crew.preview_text import hidden_invisible_assistant_row
 
 
 @dataclass(frozen=True)
@@ -111,11 +128,180 @@ class RowSummary(NamedTuple):
     last_conv_role: str
     last_activity_ts: str
     last_agent_ts: str
-    #: The newest assistant reply, what badges a crewmate thread.
+    #: The newest durable row somebody wrote (not a boot's Trust row): what the
+    #: session list orders the chat by (``last_turn_ts`` while no turn runs).
+    last_written_ts: str = ""
+    #: The newest assistant reply the crewmate's chat draws, what badges a crewmate thread.
     last_reply_ts: str = ""
-    #: The newest durable row that badges any other chat: not a prompt or a recycle notice.
+    #: The newest durable row that badges any other chat: not a prompt, a recycle
+    #: notice or a restart's Trust row.
     last_unread_ts: str = ""
     unread_failed: bool = False
+
+
+def is_option_note_row(row: Any) -> bool:
+    """Whether *row* is a note a follow-up note chip wrote (``meta.optionAction``)."""
+    meta = row.get("meta") if isinstance(row, dict) else None
+    return (
+        is_posted_note_row(row)
+        and isinstance(meta, dict)
+        and meta.get(OPTION_ACTION_META_KEY) == OPTION_ACTION_NOTE
+    )
+
+
+def _offered_note_labels(text: str) -> list[str]:
+    """The ``note=`` labels in *text*'s trailing control-tag block, in reading order.
+
+    Mirrors the dashboard's ``findTags``: blank lines and the other control-tag
+    families are skipped, any other line ends the block, and a block inside an
+    open code fence offers nothing.
+    """
+    lines = text.split("\n")
+    labels: list[str] = []
+    top: int | None = None
+    for k in range(len(lines) - 1, -1, -1):
+        line = lines[k]
+        if not line.strip() or _TRAILING_CONTROL_LINES_RE.fullmatch(line):
+            continue
+        if not _is_string_tag_line(line):
+            break
+        top = k
+        body = line.strip()[4:-3].strip()
+        _, _, rest = body.partition(":")
+        action, eq, label = rest.partition("=")
+        if eq and action.strip().lower() == "note" and label.strip():
+            labels.insert(0, label.strip())
+    if top is None or _in_open_fence(text, sum(len(line) + 1 for line in lines[:top])):
+        return []
+    return labels
+
+
+def note_offer_is_current(rows: Sequence[Any], label: str) -> bool:
+    """Whether the newest reply in *rows* still offers the note chip *label*.
+
+    The newest user or assistant row must be the agent's reply and its first
+    ``note=`` tag must carry *label*, with no chip note and no posted note that
+    offers choices written after it. A pick
+    from an older reply fails, so it cannot land below a newer one and answer it.
+    """
+    for message in reversed(rows):
+        if not isinstance(message, dict):
+            continue
+        if is_option_note_row(message):
+            return False
+        # A newer note's own [OPTIONS:] ask is the offer the dashboard now draws.
+        if is_posted_note_row(message) and _note_offers_options(message):
+            return False
+        role = message.get("role")
+        meta = message.get("meta") or {}
+        if role not in ("user", "assistant") or is_system_notice(role, meta):
+            continue
+        text = message.get("content") or ""
+        # As deriveFollowUpOptions calls it (steerChip: false): the chip above
+        # such a row stays on screen, so a pick of it must be accepted.
+        if not text or hidden_invisible_assistant_row(message, steer_chip=False):
+            continue
+        if role != "assistant":
+            return False
+        labels = _offered_note_labels(_strip_inline_thinking(text))
+        return bool(labels) and labels[0] == label
+    return False
+
+
+#: Every marker head the dashboard's ``parseOptions`` reads: singular or plural, any case.
+_OPTION_HEAD_RE = re.compile(r"\[OPTIONS?:", re.IGNORECASE)
+
+
+def _note_offers_options(row: dict) -> bool:
+    """Whether posted note *row* carries an ``[OPTION(S):]`` marker with any choice."""
+    text = row.get("content") or ""
+    if not isinstance(text, str):
+        return False
+    # The backend pattern reads only the uppercase plural head, so fold the rest into it.
+    text = _OPTION_HEAD_RE.sub("[OPTIONS:", text)
+    if "[OPTIONS:" not in text:
+        return False
+    matches = list(OPTIONS_RE_LINE.finditer(text))
+    return bool(matches) and bool(option_labels(matches[-1].group("labels")))
+
+
+_THINKING_TAG_NAMES = ("thinking", "antml:thinking")
+
+
+def _strip_inline_thinking(text: str) -> str:
+    """*text* with the inline ``<thinking>`` blocks the dashboard hides removed.
+
+    Mirrors ``extractInlineThinking(text).cleaned``: a block counts only when its
+    opener starts a line (at most three spaces in) outside a fenced code block.
+    A finished reply keeps an unclosed opener and everything after it, which is
+    why a fence inside such a block still vetoes a trailing tag.
+    """
+    if "thinking>" not in text:
+        return text
+    out = ""
+    cursor = 0
+    removed = False
+    line_start = 0
+    fence: tuple[str, int] | None = None
+    while line_start < len(text):
+        nl = text.find("\n", line_start)
+        line_end = len(text) if nl < 0 else nl
+        nxt = len(text) if nl < 0 else nl + 1
+        indent = 0
+        while indent < 4 and line_start + indent < line_end and text[line_start + indent] == " ":
+            indent += 1
+        first = text[line_start + indent] if indent < 4 and line_start + indent < line_end else None
+        if fence is not None:
+            if first == fence[0]:
+                run = 0
+                while (
+                    line_start + indent + run < line_end
+                    and text[line_start + indent + run] == fence[0]
+                ):
+                    run += 1
+                if run >= fence[1] and not text[line_start + indent + run : line_end].strip():
+                    fence = None
+            line_start = nxt
+            continue
+        if first in ("`", "~"):
+            run = 0
+            while line_start + indent + run < line_end and text[line_start + indent + run] == first:
+                run += 1
+            if run >= 3:
+                fence = (first, run)
+            line_start = nxt
+            continue
+        name = next(
+            (
+                n
+                for n in _THINKING_TAG_NAMES
+                if first == "<" and text.startswith(f"<{n}>", line_start + indent)
+            ),
+            None,
+        )
+        if name is None:
+            line_start = nxt
+            continue
+        close = f"</{name}>"
+        close_at = text.find(close, line_start + indent + len(name) + 2)
+        if close_at < 0:
+            break
+        out += text[cursor:line_start]
+        cursor = close_at + len(close)
+        removed = True
+        if cursor < len(text) and text[cursor] == "\n":
+            cursor += 1
+        if not out or out.endswith("\n\n"):
+            while cursor < len(text) and text[cursor] == "\n":
+                cursor += 1
+        if cursor == 0 or text[cursor - 1] == "\n":
+            line_start = cursor
+        else:
+            nl = text.find("\n", cursor)
+            line_start = len(text) if nl < 0 else nl + 1
+    if not removed:
+        return text
+    return out + text[cursor:]
 
 
 def is_posted_note_row(row: Any) -> bool:
@@ -160,6 +346,21 @@ def summarize_rows(
         ),
         "",
     )
+    # The same row, unless it is a boot's Trust row: nobody wrote that, so the
+    # list must not rank the chat by it, while the watermark above still covers it.
+    # shortcut: the rows scanned are the transcript's tail (100 rows for a restored
+    # row, 500 once its window loads), and a restart adds one such row each boot, so
+    # a chat left idle through that many restarts reads as having no written row;
+    # fix when the row is written once per chat and replaced, not once per boot.
+    last_written_ts = next(
+        (
+            message.get("ts", "")
+            for message in reversed(rows)
+            if message.get("role") not in transient_roles
+            and not is_restart_notice(message.get("role"), message.get("meta"))
+        ),
+        "",
+    )
     last_msg = ""
     has_options = False
     options_ts = ""
@@ -167,7 +368,8 @@ def summarize_rows(
     prompt_preview = ""
     last_conv_role = ""
     # When the session last moved: the newest durable row of any role that is
-    # not a system notice (a reload card is not activity). The scan runs
+    # not a system notice (a reload card is not activity) nor a boot's Trust row
+    # (skipped below with the say-nothing reply). The scan runs
     # newest-first, so the first match IS the newest row by position; no
     # timestamp text is compared (rows mix naive and offset-aware formats).
     last_activity_ts = ""
@@ -183,17 +385,45 @@ def summarize_rows(
     # ``nothing_to_do`` writes no reply after it. The loop has run past an
     # ``[OPTIONS:]`` ask older than that row, so that ask does not hold it.
     cycle_after_reply = False
+    # A note a follow-up note chip wrote answers the ask above it, as the dashboard's
+    # chip scan reads it, so that ask does not wait on the person.
+    note_answered = False
     for message in reversed(rows):
+        # Sent as the say-nothing reply: no preview, reply, unread mark or activity.
+        # ``last_ts`` above still counts it, so the unread watermark covers it.
+        if is_stored_echo_row(message):
+            continue
         role = message.get("role")
         msg_meta = message.get("meta") or {}
+        # A boot's row about the chat's Trust: nobody wrote in the chat, so it is
+        # neither activity nor unread, and no other field reads a system row.
+        # ``last_ts`` above still counts it, so the unread watermark covers it.
+        if is_restart_notice(role, msg_meta):
+            continue
         notice = is_system_notice(role, msg_meta)
         if role == "nudge" and not found_conv and not notice:
             cycle_after_reply = True
+        if not found_conv and is_option_note_row(message):
+            note_answered = True
         if not last_activity_ts and role not in transient_roles and not notice:
             last_activity_ts = message.get("ts") or ""
-        if not last_agent_ts and role in ("tool_call", "tool_result", "assistant") and not notice:
+        if (
+            not last_agent_ts
+            and role in ("tool", "tool_call", "tool_result", "assistant")
+            and not notice
+        ):
             last_agent_ts = message.get("ts") or ""
-        if not last_reply_ts and role == "assistant" and not notice:
+        # Only speech (``is_speech_row``, what the crewmate's chat draws) moves the
+        # reply time: a quiet turn's file-chip row, the say-nothing reply, a bare
+        # steer ack or a workflow envelope shows nothing new in that chat.
+        if (
+            not last_reply_ts
+            and role == "assistant"
+            and not notice
+            and is_speech_row(
+                role, message.get("content"), msg_meta, variants=message.get("variants")
+            )
+        ):
             last_reply_ts = message.get("ts") or ""
         kind = msg_meta.get("kind") if isinstance(msg_meta, dict) else None
         failed = role == "error" and retry_kind not in (kind, message.get("kind"))
@@ -207,7 +437,7 @@ def summarize_rows(
                 if not found_conv:
                     found_conv = True
                     last_conv_role = role
-                    if role == "assistant" and not cycle_after_reply:
+                    if role == "assistant" and not cycle_after_reply and not note_answered:
                         options = parse_options(text)
                         has_options = bool(options)
                         if has_options:
@@ -241,6 +471,7 @@ def summarize_rows(
         last_conv_role=last_conv_role,
         last_activity_ts=last_activity_ts,
         last_agent_ts=last_agent_ts,
+        last_written_ts=last_written_ts,
         last_reply_ts=last_reply_ts,
         last_unread_ts=last_unread_ts,
         unread_failed=unread_failed,

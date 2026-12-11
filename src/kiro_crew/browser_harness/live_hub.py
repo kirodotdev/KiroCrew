@@ -23,7 +23,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.browser_harness.budgets import HOLD_TIMEOUT_S, TAKEOVER_IDLE_S
 from kiro_crew.browser_harness.live_hub_wheel import (  # noqa: F401 - live_hub is their import path
@@ -112,7 +112,7 @@ def _set_event() -> asyncio.Event:
 @dataclass
 class Step:
     label: str
-    status: str = "active"  # done | active | pending
+    status: Literal["done", "active", "pending"] = "active"
     #: Reported while a loop op (``reflex``) ran: the card may fold a run of these.
     loop: bool = False
 
@@ -214,11 +214,18 @@ class LiveSession:
     parked: bool = False
     #: When the parked op's hold ends (``HOLD_TIMEOUT_S`` after :meth:`LiveHub.park`;
     #: ``0.0`` at a turn's start). The hub
-    #: owns this end: past it a hand-back goes to chat and the op's poll is told the
-    #: hold is over (:meth:`LiveHub.hold_over`), so the two never disagree.
+    #: owns this end: past it a hand-back goes to chat and, unless one inside it
+    #: still stands (``hold_handed_back``), the op's poll is told the hold is over
+    #: (:meth:`LiveHub.hold_over`), so the two never disagree.
     parked_until: float = 0.0
-    #: The hand-back came while the op was still parked: its poll resumes the op.
+    #: The hand-back came while the op was still parked and no poll has seen it
+    #: yet: a claim before one does parks the op again (:meth:`LiveHub.claim`).
     park_resumed: bool = False
+    #: A hand-back found the op parked inside this hold and sent no words to chat:
+    #: every call parked on it resumes, one polling after the end too
+    #: (:meth:`LiveHub.hold_over`). A poll leaves it; the next claim or turn, or a
+    #: hand-back whose words go to chat, clears it.
+    hold_handed_back: bool = False
     #: A supervisor state (:meth:`LiveHub.set_state`) reported while the person held
     #: the browser, or ``""``. The card stays ``in_control`` until the hand-back,
     #: which publishes this instead of ``live``: only a lock release leaves
@@ -532,8 +539,24 @@ class LiveHub:
         #: The turn-replay recorder (``browser_harness.recording``); ``None`` records
         #: nothing. The dashboard attaches the gateway's one at startup.
         self.recorder: LiveRecorder | None = None
+        #: Called with the session key whenever a quick ask is set, moved or ended,
+        #: so the slot list can re-read whether the session waits on one.
+        self._on_ask_changed: Callable[[str], None] | None = None
 
     # ── wiring ─────────────────────────────────────────────────────────────
+
+    def watch_asks(self, callback: Callable[[str], None] | None) -> None:
+        """Install the quick-ask change listener (``None`` removes it)."""
+        self._on_ask_changed = callback
+
+    def _ask_moved(self, session_key: str) -> None:
+        callback = self._on_ask_changed
+        if callback is None:
+            return
+        try:
+            callback(session_key)
+        except Exception:  # noqa: BLE001 - a listener never fails the ask it hears about
+            logger.debug("browser live: ask listener failed", exc_info=True)
 
     def bind(self, publish: Publish | None, send_frame: SendFrame | None) -> None:
         """Install the owner-only senders (JSON events, binary frames)."""
@@ -559,6 +582,21 @@ class LiveHub:
     def get(self, session_key: str) -> LiveSession | None:
         return self._sessions.get(session_key)
 
+    def first_ask_deadline_ms(self, after_ms: int) -> int | None:
+        """The earliest ``expires_at`` (epoch ms) after *after_ms* of a bound ask with no outcome.
+
+        A lapsed ask can stay bound until its tool polls again, so its past deadline
+        must not hide another session's future one.
+        """
+        ends = [
+            int(sess.ask.expires_at)
+            for sess in self._sessions.values()
+            if sess.ask is not None
+            and not sess.ask.outcome
+            and int(sess.ask.expires_at or 0) > after_ms
+        ]
+        return min(ends) if ends else None
+
     def _session(self, session_key: str) -> LiveSession:
         sess = self._sessions.get(session_key)
         if sess is None:
@@ -579,6 +617,7 @@ class LiveHub:
         sess.parked = False
         sess.parked_until = 0.0
         sess.park_resumed = False
+        sess.hold_handed_back = False
         sess.handback_options = []
         # A state queued for the hand-back belongs to the turn that reported it.
         sess.queued_state = ""
@@ -594,7 +633,27 @@ class LiveHub:
             sess.state = ""
         if self.recorder is not None:
             self.recorder.turn_started(session_key, sess.turn_id, sess.url)
-        self._emit(sess)
+        if sess.stream is None:
+            self._emit(sess)
+        else:
+            self._spawn(self._new_turn_picture(sess, sess.stream))
+
+    async def _new_turn_picture(self, sess: LiveSession, stream: LiveStream) -> None:
+        """Announce a turn that joins a running stream, then ask Chrome for its picture.
+
+        The card opens the new turn with no picture, and Chrome sends no frame of a
+        still page (a paused video, a song's end screen), so the card would wait for
+        the page to change. A screencast start answers with the current picture at
+        once; it goes out after the event, so the frame lands on the new turn.
+        ``restart`` does nothing while no card sees the view.
+        """
+        await self._emit_now(sess)
+        if sess.stream is not stream:
+            return
+        try:
+            await stream.restart()
+        except Exception:  # noqa: BLE001 - the tab moved or closed; the next op restarts it
+            logger.debug("browser live: new-turn picture not requested", exc_info=True)
 
     def step(self, session_key: str, label: str) -> None:
         """The agent is on a new step: the previous active one is done."""
@@ -662,6 +721,7 @@ class LiveHub:
             # The turn is over: nobody is left to read the answer.
             sess.ask.settle("cancelled")
             sess.ask = None
+            self._ask_moved(sess.session_key)
         sess.input_rect = None
         sess.fold_on_release = False
         sess.parked = False
@@ -1038,10 +1098,12 @@ class LiveHub:
         browser: str | None = None,
         headless: bool | None = None,
     ) -> None:
+        from kiro_crew.browser_harness.recording import shown_title
+
         if url is not None:
             sess.url = str(url)[:2048]
         if title is not None:
-            sess.title = str(title)[:300]
+            sess.title = shown_title(str(title), sess.url)[:300]
         if browser is not None:
             sess.browser = str(browser)
         if headless is not None:
@@ -1182,6 +1244,8 @@ class LiveHub:
             # again, on its first hold's end, and is not resumed by the earlier one.
             sess.parked = True
             sess.park_resumed = False
+        # A call still polling waits for this takeover's hand-back, not the last one.
+        sess.hold_handed_back = False
         sess.claim_turn = sess.turn_id
         sess.seen_at = self._clock()
         sess.run = RunCount()
@@ -1248,6 +1312,8 @@ class LiveHub:
             delivered = DELIVERED_CHAT
         else:
             delivered = ""
+        # Words sent to chat clear the flag: no call polling past the end runs behind them.
+        sess.hold_handed_back = (sess.hold_handed_back or waiting) and delivered != DELIVERED_CHAT
         sess.handback_options = []
         sess.input_rect = None
 
@@ -1279,26 +1345,27 @@ class LiveHub:
             sess.parked_until = self._clock() + HOLD_TIMEOUT_S
 
     def hold_over(self, session_key: str) -> bool:
-        """The parked op's hold ended before the person handed back to it.
+        """The parked op's hold ended, and no hand-back inside it still stands.
 
-        Its poll then stops the op instead of resuming it: a hand-back after the end
-        went to chat (:meth:`release`), so resuming would run the op behind words
-        the agent never sees.
+        Its poll then stops the op instead of resuming it: a hand-back after the end,
+        or a later one whose words went to chat (:meth:`release`), would otherwise
+        run the op behind words the agent never sees.
         """
         sess = self._sessions.get(session_key)
         return (
             sess is not None
             and sess.parked_until > 0.0
-            and not sess.park_resumed
+            and not sess.hold_handed_back
             and self._clock() >= sess.parked_until
         )
 
     def handback_seen(self, session_key: str) -> None:
         """A parked op's poll saw the hand-back: a later claim has nothing to re-park.
 
-        The hold's end stays as it is: another call parked in the same session may
-        still be polling, and past the end it must be told ``hold_over`` too. The
-        next :meth:`park` or turn sets a fresh one.
+        The hold's end and ``hold_handed_back`` stay as they are: another call parked
+        on the same hold may still be polling; past the end it resumes while
+        ``hold_handed_back`` stands, else it is told ``hold_over``. The next
+        :meth:`park` or turn sets a fresh end.
         """
         sess = self._sessions.get(session_key)
         if sess is not None:
@@ -1326,6 +1393,7 @@ class LiveHub:
         sess = self._sessions.get(session_key)
         if sess is not None:
             await self._emit_now(sess)
+        self._ask_moved(session_key)
 
     def _record_handback(self, sess: LiveSession, note: str, choice: str) -> None:
         rec = self.recorder

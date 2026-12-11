@@ -6,7 +6,8 @@ through the relay (``kiro_relay.limits`` refuses everything under
 ``/api/relay-viewer``).
 
 * ``GET /api/relay-viewer/crews``: the owner's dashboard reads the Crews this
-  person can open. The answer carries no token, and names the kind of account
+  person can open, without the personal Crew this gateway itself hosts. The
+  answer carries no token, and names the kind of account
   it was listed for only when the vault proves it unchanged across the call. A
   read that succeeded also rings the bell once for a team Crew new to this
   person (``relay_viewer.crew_notices``).
@@ -81,6 +82,8 @@ _FORCED_AT: dict[str, float] = {}  # identity -> time.monotonic() of its last fo
 #: identity -> the lock a 401 handler holds across its re-read and forced refresh, so a
 #: second 401 on the same sign-in waits for that refresh instead of reporting signed out.
 _FORCE_LOCKS: dict[str, asyncio.Lock] = {}
+#: The last ``crews`` answer logged (a refusal code or "<n> listed"), see _log_crews.
+_last_crews_outcome: Optional[str] = None
 _T = TypeVar("_T")
 
 
@@ -225,10 +228,11 @@ async def _bearer(ref: str, rejected: str = "") -> tuple[str, str, str]:
     from kiro_crew.auth.provider import KasAuthProvider, NotAuthenticated
     from kiro_crew.auth.refresh import RefreshBlocked, RefreshRejected
 
-    provider = KasAuthProvider(
-        default_token_store(), allow_env_api_key=False, executor=relay_viewer_executor()
-    )
     try:
+        # Inside the try: a pool whose first worker cannot start raises from its getter.
+        provider = KasAuthProvider(
+            default_token_store(), allow_env_api_key=False, executor=relay_viewer_executor()
+        )
         token = await provider.current()
         if rejected and token.access_token == rejected:
             lock = _FORCE_LOCKS.get(token.identity)
@@ -351,8 +355,43 @@ def _account(before: str, after: str, fields: dict[str, object]) -> Optional[dic
     return account
 
 
+def _own_endpoint_id() -> str:
+    """The endpoint ID this Crew itself hosts under on the Kiro relay, or "".
+
+    "" on a Crew that does not host, under an edition's own tunnel, and until this
+    run's first lease answer.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _read() -> str:
+        own = getattr(current_context().tunnel, "own_endpoint_id", None)
+        return own() if own is not None else ""
+
+    return safe_context_call(
+        _read,
+        fallback="",
+        log_message="relay viewer: this Crew's own endpoint ID could not be read",
+    )
+
+
+def _log_crews(outcome: str) -> None:
+    """Log a ``crews`` answer at INFO when it differs from the last one, else at DEBUG.
+
+    The dashboard polls the list, so an unchanged answer would add the same INFO
+    line on every poll. A new count or a new refusal code still logs once at INFO.
+    """
+    global _last_crews_outcome
+    level = logging.DEBUG if outcome == _last_crews_outcome else logging.INFO
+    _last_crews_outcome = outcome
+    logger.log(level, "relay viewer: crews -> %s", outcome)
+
+
 async def api_relay_viewer_crews(request: web.Request) -> web.Response:
-    """GET /api/relay-viewer/crews: the Crews this person can open, with no token."""
+    """GET /api/relay-viewer/crews: the remote Crews this person can open, with no token.
+
+    The personal Crew this gateway hosts is this machine, not a remote one, so it
+    is left out. The list read on another machine still names it.
+    """
     settings = await _settings()
     if settings is None:
         return _off()
@@ -382,12 +421,26 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
             ),
         )
     except cps.CpsRefused as exc:
-        logger.info("relay viewer: crews -> %s", exc.code)
+        _log_crews(exc.code)
         return _refused(exc)
-    logger.info("relay viewer: crews -> %d listed", len(crews))
+    # Matched by endpoint ID alone: two machines can share a name. A Shared Crew's
+    # own row stays, as its host's list always showed it.
+    # shortcut: a list read before this run's first lease answer still names this
+    # Crew until the next read; keep the ID in the data home if that shows.
+    own = _own_endpoint_id()
+    if own:
+        crews = cps.CrewList(
+            (c for c in crews if c.endpoint_id != own or c.crew_type != "PERSONAL"),
+            crews.off_domain,
+        )
+    _log_crews(f"{len(crews)} listed")
     after = await vault_identity_snapshot() if before else None
     unseen = await _announce(request, crews)
     body: dict[str, Any] = {"crews": [_entry(c, c.endpoint_id in unseen) for c in crews]}
+    if crews.off_domain:
+        # Listed Crews the dev relay domain setting alone left out: the setting is
+        # wrong for this relay, and the dashboard says so rather than showing none.
+        body["offDomain"] = crews.off_domain
     account = _account(before, *after) if after else None
     if account is not None:
         body["account"] = account

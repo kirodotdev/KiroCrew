@@ -10,13 +10,24 @@ data home and surfaces ``internal_auth_mismatch``. Nothing names the dead path.
 This module walks every agent spec JSON in :func:`kiro_agents_dir_path` and
 stats every absolute ``command`` path, absolute path-like arg, and absolute
 path-like env value. Values that only LOOK like paths are screened out first —
-separator-joined lists, and the operands of flags that take an opaque identifier
-(see :data:`_IDENTIFIER_FLAGS`) — because a false "dead path" on a healthy
-install turns the whole check red and teaches operators to ignore it:
+separator-joined lists, the operands of flags that take an opaque identifier
+(see :data:`_IDENTIFIER_FLAGS`), and every arg of the WSL launcher, whose paths
+live inside a Linux distro (see :func:`_runs_in_wsl`) — because a false
+"dead path" on a healthy install turns the whole check red and teaches
+operators to ignore it:
 
 * **Managed specs** (the ones ``install_agent`` / ``rebuild_agent_config`` own,
   i.e. :data:`~kiro_crew.agent_files.OWNED_KIRO_AGENT_FILES`) with dead paths are
-  repaired automatically via the existing rebuild path, then re-verified.
+  repaired automatically via the existing rebuild path, then re-verified. A
+  path that survives because the user's own MCP file sets it (the rebuild copies
+  it as written, ``--clean`` included) is reported against that file, with the
+  edit that clears it, rather than as a rebuild that failed.
+* **Derived specs** (the side chat's ``<agent>--readonly.json``, which
+  ``dashboard/side_readonly_spec`` writes on every side turn and stamps with its
+  owner marker) are Kiro Crew's too, but the rebuild never writes them, so one
+  with dead paths is REMOVED instead: the next side turn derives it again from
+  the current install. Recognised by the marker alone, never by the
+  ``--readonly`` name, so a user's own agent called that stays foreign.
 * **Foreign specs** (other tools' agents sharing the directory) are report-only,
   naming the spec file, the server name, and the dead path. Kiro Crew never
   rewrites what it does not own.
@@ -32,13 +43,16 @@ sibling change wiring another sweep into doctor rebases trivially.
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from kiro_crew import user_json
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files
 from kiro_crew.config.paths import kiro_agents_dir
+from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE
 
 logger = logging.getLogger(__name__)
@@ -74,6 +88,9 @@ class DeadPath:
     server: str  # mcpServers entry name, or "" when outside mcpServers
     where: str  # location within the entry (command / args[i] / env[KEY])
     path: str  # the dead absolute path
+    # The user's MCP file that sets this value, for a managed spec's dead path
+    # that survived the rebuild because the rebuild copies it from that file.
+    source: Path | None = None
 
 
 @dataclass
@@ -89,6 +106,17 @@ class SpecResult:
     # Set on a managed spec after a repair attempt: True if the rebuild cleared
     # every dead path, False if any survived. None when no repair was attempted.
     repaired: bool | None = None
+    # A side-chat derived read-only spec, told by its owner marker. Never also
+    # managed: the rebuild does not write these; a stale one is removed instead.
+    derived: bool = False
+    # Set on a derived spec with dead paths once removal was attempted:
+    # "removed"; "rewritten" (a side turn rewrote it healthy meanwhile);
+    # "kept" (its dead paths are its base's own and that base's row in this
+    # report carries them); "unresolved" (its dead paths are its base's own but
+    # that base is outside this scan, a project agent, so nothing else reports
+    # them); or "refused" (not provably ours, or changed under us). None when
+    # removal was not attempted.
+    outcome: str | None = None
 
 
 @dataclass
@@ -99,11 +127,15 @@ class DeadPathReport:
 
     @property
     def foreign_dead(self) -> list[SpecResult]:
-        return [r for r in self.results if not r.managed and r.dead]
+        return [r for r in self.results if not (r.managed or r.derived) and r.dead]
 
     @property
     def managed_dead(self) -> list[SpecResult]:
         return [r for r in self.results if r.managed and r.dead]
+
+    @property
+    def derived_dead(self) -> list[SpecResult]:
+        return [r for r in self.results if r.derived and r.dead]
 
     @property
     def unreadable(self) -> list[SpecResult]:
@@ -111,7 +143,12 @@ class DeadPathReport:
 
     @property
     def repair_failed(self) -> list[SpecResult]:
-        return [r for r in self.results if r.managed and r.repaired is False]
+        return [
+            r
+            for r in self.results
+            if (r.managed and r.repaired is False)
+            or (r.derived and r.outcome in ("refused", "unresolved"))
+        ]
 
     @property
     def has_findings(self) -> bool:
@@ -282,57 +319,135 @@ def _is_identifier_operand(args: list, i: int) -> bool:
     return isinstance(prev, str) and prev in _IDENTIFIER_FLAGS
 
 
-def _walk_server_paths(server: str, entry: dict) -> list[DeadPath]:
-    """Collect dead absolute paths from one ``mcpServers`` entry."""
-    dead: list[DeadPath] = []
+def _runs_in_wsl(command: object) -> bool:
+    """Whether *command* is the WSL launcher (``wsl``, ``wsl.EXE``, ``...\\wsl.exe``).
+
+    ``wsl.exe -d <distro> -- /home/me/bin/server`` hands everything after its own
+    options to the Linux distro: each arg is a ``wsl`` option or the distro's
+    command line, and its paths resolve inside the distro, never on this host, so
+    none of the args is stat-ed. Looking inside the distro would mean starting
+    ``wsl.exe``, which is slow and can boot the WSL VM, so the check does not.
+    The launcher's own ``command`` path and its ``env`` values are Windows-side
+    and are still checked. ``ntpath.basename`` splits on both separators, so the
+    test reads the same on every platform.
+    """
+    if not isinstance(command, str):
+        return False
+    return ntpath.basename(command).casefold().removesuffix(".exe") == "wsl"
+
+
+def _server_path_candidates(server: str, entry: dict) -> list[tuple[str, str, str]]:
+    """``(where, path, shown)`` for every value of one ``mcpServers`` entry the walk would probe.
+
+    The shape screens live here, so every consumer of the walk agrees on what
+    counts as a path: an absolute ``command``, an absolute single-path arg that
+    is not an identifier operand (never under the WSL launcher), an absolute
+    single-path env value. ``shown`` is the value as a report may print it: an
+    env value under a credential-shaped key is redacted at RECORD CREATION, not
+    at print time, so every consumer (section prints, the issues summary doctor
+    joins into its final line) is safe by construction.
+    """
+    rows: list[tuple[str, str, str]] = []
 
     command = entry.get("command")
-    if isinstance(command, str) and os.path.isabs(command) and _path_is_dead(command):
-        dead.append(DeadPath(spec="", server=server, where="command", path=command))
+    if isinstance(command, str) and os.path.isabs(command):
+        rows.append(("command", command, command))
 
     args = entry.get("args")
-    if isinstance(args, list):
+    if isinstance(args, list) and not _runs_in_wsl(command):
         for i, arg in enumerate(args):
             if (
                 isinstance(arg, str)
                 and not _is_identifier_operand(args, i)
                 and _looks_like_single_absolute_path(arg)
-                and _path_is_dead(arg)
             ):
-                dead.append(DeadPath(spec="", server=server, where=f"args[{i}]", path=arg))
+                rows.append((f"args[{i}]", arg, arg))
 
     env = entry.get("env")
     if isinstance(env, dict):
         for key, val in env.items():
-            if (
-                isinstance(val, str)
-                and _looks_like_single_absolute_path(val)
-                and _path_is_dead(val)
-            ):
-                # Redacted at RECORD CREATION, not at print time, so every
-                # consumer (section prints, the issues summary doctor joins
-                # into its final line) is safe by construction. The re-verify
-                # pass only checks presence, never compares path text.
+            if isinstance(val, str) and _looks_like_single_absolute_path(val):
                 shown = _REDACTED_VALUE if _credential_shaped_key(str(key)) else val
-                dead.append(DeadPath(spec="", server=server, where=f"env[{key}]", path=shown))
+                rows.append((f"env[{key}]", val, shown))
 
+    return rows
+
+
+def _walk_server_paths(server: str, entry: dict) -> list[DeadPath]:
+    """Collect dead absolute paths from one ``mcpServers`` entry."""
+    return [
+        DeadPath(spec="", server=server, where=where, path=shown)
+        for where, path, shown in _server_path_candidates(server, entry)
+        if _path_is_dead(path)
+    ]
+
+
+def server_path_rows(data: dict) -> set[tuple[str, str, str]]:
+    """Every ``(server, where, path)`` the walk would probe in parsed spec *data*, unprobed and RAW.
+
+    The text the walk reads, with none of the stat calls and none of the
+    display redaction: a caller comparing a derived spec's paths with its
+    base's (the derived-spec removal doctor delegates to) learns which of them
+    the base names without touching any path the base holds, and compares the
+    values themselves, since two redacted rows under one credential-shaped key
+    would match whatever paths they hide. Never for display.
+    """
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return set()
+    return {
+        (str(server), where, path)
+        for server, entry in servers.items()
+        if isinstance(entry, dict)
+        for where, path, _shown in _server_path_candidates(str(server), entry)
+    }
+
+
+def spec_dead_paths(data: dict, spec: str) -> list[DeadPath]:
+    """The dead absolute paths in parsed spec *data*'s ``mcpServers``, tagged with *spec*.
+
+    The walk :func:`_walk_spec` performs after reading a file, exposed on the
+    parsed object so a caller that already holds one (the derived-spec removal
+    doctor delegates to) judges it the same way doctor does.
+    """
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return []
+    dead: list[DeadPath] = []
+    for server, entry in servers.items():
+        if not isinstance(entry, dict):
+            continue
+        for dp in _walk_server_paths(str(server), entry):
+            dp.spec = spec
+            dead.append(dp)
     return dead
 
 
-def _walk_spec(spec_path: Path) -> tuple[list[DeadPath], str | None] | None:
+@dataclass
+class _Walked:
+    """What :func:`_walk_spec` found in one spec file."""
+
+    dead: list[DeadPath] = field(default_factory=list)
+    unreadable: str | None = None
+    derived: bool = False
+
+
+def _walk_spec(spec_path: Path) -> _Walked | None:
     """Read one spec file and collect its dead paths (fail-open per file).
 
-    Returns ``(dead_paths, unreadable_reason)``. An unreadable / non-object /
-    malformed spec yields ``([], reason)`` rather than raising, so one bad file
-    never aborts the whole check. Returns ``None`` for a markdown file with no
-    opening frontmatter fence (a README, a prompt fragment): it is not a spec,
-    and every other agents-folder reader skips it through
+    An unreadable / non-object / malformed spec yields an ``unreadable`` reason
+    and no dead paths rather than raising, so one bad file never aborts the
+    whole check. Returns ``None`` for a markdown file with no opening
+    frontmatter fence (a README, a prompt fragment): it is not a spec, and
+    every other agents-folder reader skips it through
     :func:`~kiro_crew.agent_discovery.plain_markdown_document`. A fenced file
-    that fails to parse is still reported as malformed.
+    that fails to parse is still reported as malformed. ``derived`` is set when
+    the parsed spec carries the side chat's owner marker.
     """
     # Deferred: agent_discovery reaches config.loader through hooks, and this
     # module is imported by the doctor before that load has run.
     from kiro_crew.agent_discovery import plain_markdown_document, read_agent_spec_strict
+    from kiro_crew.dashboard.side_readonly_spec import is_owned_readonly_spec
 
     form = "frontmatter" if is_markdown_spec(spec_path) else "JSON"
     try:
@@ -340,32 +455,20 @@ def _walk_spec(spec_path: Path) -> tuple[list[DeadPath], str | None] | None:
         # resolved and vetted before the doctor reads what it points at.
         data = read_agent_spec_strict(spec_path, operation="doctor", source="cli")
     except OSError as exc:
-        return [], f"unreadable ({exc.strerror or exc})"
+        return _Walked(unreadable=f"unreadable ({exc.strerror or exc})")
     except UnicodeError as exc:
         # A non-UTF-8 / binary file dropped into the agents dir decodes with a
         # UnicodeDecodeError (a UnicodeError, NOT an OSError, and named before
         # ValueError because it is one) — reported as unreadable rather than
         # aborting the whole walk, keeping the check fail-open per file.
-        return [], f"not valid UTF-8 ({exc})"
+        return _Walked(unreadable=f"not valid UTF-8 ({exc})")
     except ValueError as exc:
         if is_markdown_spec(spec_path) and plain_markdown_document(spec_path):
             return None
-        return [], f"malformed {form} ({exc})"
+        return _Walked(unreadable=f"malformed {form} ({exc})")
     if not isinstance(data, dict):
-        return [], f"top-level {form} is not an object"
-
-    servers = data.get("mcpServers")
-    if not isinstance(servers, dict):
-        return [], None
-
-    dead: list[DeadPath] = []
-    for server, entry in servers.items():
-        if not isinstance(entry, dict):
-            continue
-        for dp in _walk_server_paths(str(server), entry):
-            dp.spec = spec_path.name
-            dead.append(dp)
-    return dead, None
+        return _Walked(unreadable=f"top-level {form} is not an object")
+    return _Walked(dead=spec_dead_paths(data, spec_path.name), derived=is_owned_readonly_spec(data))
 
 
 def _default_repair() -> None:
@@ -387,7 +490,69 @@ def _report_only() -> None:
     """No-op repair: the pass records findings without rewriting anything."""
 
 
-def check_dead_paths(*, agents_dir: Path | None = None, repair=_default_repair) -> DeadPathReport:
+def _remove_stale_derived(spec_path: Path) -> str:
+    """Remove the side chat's derived spec at *spec_path*; its ``RemovalOutcome``.
+
+    Delegates to the module that writes these files, which re-reads the file
+    under its publication lock, judges it stale again (dead paths its current
+    base does not carry) and unlinks only the inode it judged. Deferred import
+    for the same reason as :func:`_default_repair`.
+    """
+    from kiro_crew.dashboard.side_readonly_spec import remove_stale_readonly_spec
+
+    try:
+        return remove_stale_readonly_spec(spec_path)
+    except Exception:
+        logger.warning("stale derived spec %s could not be removed", spec_path.name, exc_info=True)
+        return "refused"
+
+
+def _as_rebuilt(entry: dict) -> dict:
+    """*entry* with ``args`` and ``env`` expanded the way the rebuild writes them."""
+    from kiro_crew.env import expand_spec_args
+
+    view = dict(entry)
+    if isinstance(view.get("args"), list):
+        view["args"] = expand_spec_args(view["args"])
+    env = view.get("env")
+    if isinstance(env, dict):
+        view["env"] = dict(zip(env, expand_spec_args(list(env.values()))))
+    return view
+
+
+def _file_sets(servers: dict, dp: DeadPath) -> bool:
+    """Whether a user MCP file's *servers* hold *dp*'s dead value at the same place.
+
+    The server is matched by name, or by the slash-free alias the spec stores it
+    under.
+    """
+    for name, entry in servers.items():
+        if isinstance(entry, dict) and mcp_server_alias(str(name)) == dp.server:
+            hits = _walk_server_paths(dp.server, _as_rebuilt(entry))
+            if any((hit.where, hit.path) == (dp.where, dp.path) for hit in hits):
+                return True
+    return False
+
+
+def _attribute_to_user_files(dead: list[DeadPath]) -> None:
+    """Set ``source`` on each dead path the user's own MCP file sets.
+
+    A rebuild copies a server's ``args`` and ``env`` from the user's MCP file as
+    written, so a dead path there comes back on every rebuild and only an edit to
+    that file clears it. The source is the first file, in the rebuild's order,
+    that holds the same dead value at the same place.
+    """
+    # Deferred like _default_repair, for the same import graph and cycle.
+    from kiro_crew.agent import user_mcp_files
+
+    files = [(path, user_json.load_mcp_servers(path)) for path in user_mcp_files()]
+    for dp in dead:
+        dp.source = next((path for path, servers in files if _file_sets(servers, dp)), None)
+
+
+def check_dead_paths(
+    *, agents_dir: Path | None = None, repair=_default_repair, remove_derived: bool = True
+) -> DeadPathReport:
     """Walk every agent spec and report (and repair managed) dead paths.
 
     Args:
@@ -403,12 +568,25 @@ def check_dead_paths(*, agents_dir: Path | None = None, repair=_default_repair) 
             dead path, to rewrite the managed specs from the current install.
             Defaults to :func:`_default_repair`. Injectable so tests can drive
             the repair + re-verify contract without a full rebuild, and so a
-            caller can pass a no-op to get a report-only pass.
+            caller can pass a no-op to get a report-only pass over the managed
+            specs.
+        remove_derived: Whether a side-chat derived spec with dead paths is
+            removed from *agents_dir*. ``False`` reports it and leaves it; the
+            settings assistant's probe passes that, and a scan redirected away
+            from the ambient agents dir with the default repair is degraded to
+            it along with the rebuild.
 
     Returns:
         A :class:`DeadPathReport`. Managed specs that had dead paths are
         re-walked after the repair; ``SpecResult.repaired`` records whether the
-        rebuild cleared them.
+        rebuild cleared them. A derived spec with dead paths is judged AFTER
+        that repair, so a path the rebuild just cleared from the base counts as
+        stale in the derived copy: the file is removed (the next side turn
+        writes it again) and ``SpecResult.outcome`` records what happened. The
+        removal re-reads the file under the publisher's lock and judges it
+        again, so a file without the owner marker, one a side turn rewrote
+        meanwhile, or one whose dead paths its base still carries is never
+        removed.
     """
     report = DeadPathReport()
     ambient = kiro_agents_dir_path()
@@ -423,6 +601,7 @@ def check_dead_paths(*, agents_dir: Path | None = None, repair=_default_repair) 
         # operator's real specs). Degrade to report-only; a caller that wants
         # repair on a redirected directory must inject a repair bound to it.
         repair = _report_only
+        remove_derived = False
     if not agents_dir.is_dir():
         return report
 
@@ -434,17 +613,59 @@ def check_dead_paths(*, agents_dir: Path | None = None, repair=_default_repair) 
         walked = _walk_spec(spec_path)
         if walked is None:
             continue
-        dead, unreadable = walked
-        result = SpecResult(spec=spec_path.name, managed=managed, dead=dead, unreadable=unreadable)
+        result = SpecResult(
+            spec=spec_path.name,
+            managed=managed,
+            dead=walked.dead,
+            unreadable=walked.unreadable,
+            derived=walked.derived and not managed,
+        )
         report.results.append(result)
-        if managed and dead:
+        if managed and walked.dead:
             managed_needs_repair = True
 
-    if not managed_needs_repair:
-        return report
+    if managed_needs_repair:
+        _repair_managed(report, agents_dir, repair)
+    if remove_derived:
+        # After the rebuild: a derived copy of a path the rebuild just cleared
+        # is stale, while one its base still carries is the base's finding.
+        for result in report.derived_dead:
+            result.outcome = _remove_stale_derived(agents_dir / result.spec)
+            if result.outcome == "kept":
+                result.outcome = _kept_outcome(report, result, agents_dir / result.spec)
+    survived = [dp for r in report.repair_failed if r.managed for dp in r.dead]
+    if survived:
+        _attribute_to_user_files(survived)
+    return report
 
-    # Repair once for the whole managed set (rebuild rewrites every managed
-    # spec), then re-verify each managed spec that had dead paths.
+
+def _kept_outcome(report: DeadPathReport, result: SpecResult, spec_path: Path) -> str:
+    """Why a derived spec the removal kept is not a finding of its own, or that it is.
+
+    The removal re-read the file and found nothing stale: either a side turn
+    rewrote it healthy meanwhile (``rewritten``), or every dead path it holds
+    is its base's own. The base's row owns that finding only when the base is
+    in this scan (``kept``); a project agent's base is read from its checkout,
+    so its dead paths reach no other row and the copy's rows are reported
+    (``unresolved``), with the base named for the fix.
+    """
+    after = _walk_spec(spec_path)
+    if after is None or not after.dead:
+        return "rewritten"
+    result.dead = after.dead
+    rows = {(dp.server, dp.where, dp.path) for dp in after.dead}
+    for other in report.results:
+        # A repaired row keeps the list it was judged on, and names nothing
+        # that is still broken.
+        if other is result or other.derived or other.repaired:
+            continue
+        if rows <= {(dp.server, dp.where, dp.path) for dp in other.dead}:
+            return "kept"
+    return "unresolved"
+
+
+def _repair_managed(report: DeadPathReport, agents_dir: Path, repair) -> None:
+    """Run *repair* once for the whole managed set, then re-verify each managed spec that was dead."""
     try:
         repair()
     except Exception:
@@ -457,29 +678,45 @@ def check_dead_paths(*, agents_dir: Path | None = None, repair=_default_repair) 
             continue
         # A managed spec is never a plain markdown document; treat one that
         # became so after the repair as unreadable rather than as repaired.
-        dead_after, unreadable_after = _walk_spec(agents_dir / result.spec) or (
-            [],
-            "not an agent spec",
-        )
-        result.repaired = not dead_after and unreadable_after is None
+        after = _walk_spec(agents_dir / result.spec) or _Walked(unreadable="not an agent spec")
+        result.repaired = not after.dead and after.unreadable is None
         if not result.repaired:
             # Surface what survived so a stuck repair is still diagnosable.
-            result.dead = dead_after
-            result.unreadable = unreadable_after
+            result.dead = after.dead
+            result.unreadable = after.unreadable
 
-    return report
+
+def _dead_path_row(dp: DeadPath) -> str:
+    """``server.where: path``, sanitized for the terminal."""
+    loc = f"{dp.server}.{dp.where}" if dp.server else dp.where
+    return f"{_sanitize_for_terminal(loc)}: {_sanitize_for_terminal(dp.path)}"
+
+
+def _home_relative(path: Path) -> str:
+    """*path* as ``~/...`` when it sits under the home directory, else as is."""
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except (RuntimeError, ValueError):
+        return str(path)
 
 
 def doctor_dead_paths(issues: list[str], *, agents_dir: Path | None = None) -> None:
     """Render the ``Agent Spec Paths`` section of ``kirocrew doctor``.
 
     Managed specs with dead paths are repaired in place; a repaired-and-clean
-    spec is reported as auto-fixed and is NOT counted as an issue. Foreign specs
-    are report-only (naming the spec, server, and dead path). Malformed /
-    unreadable specs are reported. Anything that is a real, unresolved finding —
-    a foreign dead path, an unreadable spec, or a repair that did not take — is
-    appended to *issues* so ``kirocrew doctor`` exits nonzero and the failure
-    class is diagnosable in one step.
+    spec is reported as auto-fixed and is NOT counted as an issue. A dead path
+    the user's own MCP file sets is listed once under that file, with the edit
+    and rebuild that clear it. A side-chat derived spec with dead paths its base
+    does not carry is removed and reported as auto-fixed (the next side turn
+    writes it again); one whose dead paths are its base's own is kept, and its
+    base's row is the finding when that base is in this scan, else the copy's
+    rows are. Foreign specs are report-only (naming the spec, server, and dead
+    path).
+    Malformed / unreadable specs are reported. Anything that is a real,
+    unresolved finding — a foreign dead path, an unreadable spec, a dead path a
+    user file sets, a repair that did not take, or a stale derived spec that
+    could not be removed — is appended to *issues* so ``kirocrew doctor`` exits
+    nonzero and the failure class is diagnosable in one step.
 
     Args:
         issues: doctor's exit-code channel; real findings are appended here.
@@ -503,25 +740,67 @@ def doctor_dead_paths(issues: list[str], *, agents_dir: Path | None = None) -> N
         print("  paths:       ⏹ no agent specs found")
         return
 
+    # Every managed spec carries the user files' servers, so a row a user file
+    # sets is listed once under that file rather than once per spec.
+    by_user_file: dict[Path, dict[str, None]] = {}
     for result in report.managed_dead:
         spec = _sanitize_for_terminal(result.spec)
         if result.repaired:
             print(f"  {spec}: ✅ dead paths repaired from the current install")
+            continue
+        for dp in result.dead:
+            if dp.source is not None:
+                by_user_file.setdefault(dp.source, {})[_dead_path_row(dp)] = None
+        stuck = [dp for dp in result.dead if dp.source is None]
+        if not (stuck or result.unreadable):
+            continue
+        print(f"  {spec}: ❌ managed spec has dead paths the rebuild did not clear")
+        for dp in stuck:
+            print(f"      {_dead_path_row(dp)}")
+        if result.unreadable:
+            print(f"      (re-read failed: {_sanitize_for_terminal(result.unreadable)})")
+        issues.append(f"agent spec dead paths: {spec}")
+
+    for path, rows in by_user_file.items():
+        shown = _sanitize_for_terminal(_home_relative(path))
+        what = "a path that no longer exists" if len(rows) == 1 else "paths that no longer exist"
+        print(f"  {shown}: ❌ sets {what}")
+        for row in rows:
+            print(f"      {row}")
+        issues.append(f"missing MCP server path in {shown}")
+    if by_user_file:
+        print("  Fix: correct each path in its file, then run `kirocrew setup --agent-only`.")
+        print("       If you no longer use a server, delete it from its file, then run")
+        print("       `kirocrew setup --agent-only --clean`.")
+
+    for result in report.derived_dead:
+        spec = _sanitize_for_terminal(result.spec)
+        if result.outcome == "removed":
+            print(f"  {spec}: ✅ stale derived spec removed; a side chat turn derives it again")
+            continue
+        if result.outcome == "rewritten":
+            print(f"  {spec}: ✅ derived spec rewritten by a side chat turn meanwhile")
+            continue
+        if result.outcome == "kept":
+            # The base's own row carries the finding.
+            print(f"  {spec}: ⏹ derived spec kept: its dead paths are its base's, fixed with it")
+            continue
+        if result.outcome == "unresolved":
+            why = "its dead paths are its base's, a project agent outside this scan"
+        elif result.outcome == "refused":
+            why = "could not be removed"
         else:
-            print(f"  {spec}: ❌ managed spec has dead paths the rebuild did not clear")
-            for dp in result.dead:
-                loc = f"{dp.server}.{dp.where}" if dp.server else dp.where
-                print(f"      {_sanitize_for_terminal(loc)}: {_sanitize_for_terminal(dp.path)}")
-            if result.unreadable:
-                print(f"      (re-read failed: {_sanitize_for_terminal(result.unreadable)})")
-            issues.append(f"agent spec dead paths: {spec}")
+            why = "not removed: report-only"
+        print(f"  {spec}: ❌ derived spec has dead paths ({why})")
+        for dp in result.dead:
+            print(f"      {_dead_path_row(dp)}")
+        issues.append(f"stale derived agent spec: {spec}")
 
     for result in report.foreign_dead:
         spec = _sanitize_for_terminal(result.spec)
         print(f"  {spec}: ⚠️  foreign spec has dead paths (not repaired — not ours)")
         for dp in result.dead:
-            loc = f"{dp.server}.{dp.where}" if dp.server else dp.where
-            print(f"      {_sanitize_for_terminal(loc)}: {_sanitize_for_terminal(dp.path)}")
+            print(f"      {_dead_path_row(dp)}")
         issues.append(f"foreign agent spec dead paths: {spec}")
 
     for result in report.unreadable:
@@ -533,5 +812,5 @@ def doctor_dead_paths(issues: list[str], *, agents_dir: Path | None = None) -> N
         )
         issues.append(f"unreadable agent spec: {_sanitize_for_terminal(result.spec)}")
 
-    if not report.has_findings and not report.managed_dead:
+    if not report.has_findings and not report.managed_dead and not report.derived_dead:
         print("  paths:       ✅ all agent spec paths resolve")

@@ -1,8 +1,10 @@
 """What the scheduler does with an available update, and what a restart waits on.
 
 The scheduled update checks (provider-driven and the legacy layout-aware one) only
-stage a managed-venv build or announce an update: no unattended path applies an
-update or restarts a running gateway, and the scheduler has no restart code at all.
+stage a managed-venv build or announce an update. The one unattended restart is
+the overnight update (:mod:`kiro_crew.update_overnight`), which the coordinator loop
+runs after its midnight check; it restarts even while work runs, after a short
+grace, and the chats it cuts resume after the restart.
 Also here: the effect an update would have, the in-flight-work census, and the
 callback drain and pause release the user-clicked restart takes
 (:mod:`kiro_crew.restart_admission`).
@@ -48,6 +50,7 @@ if TYPE_CHECKING:
         record_auto_update_effect,
         redact_log_via_context,
         shutdown_event,
+        work_holders,
     )
 
 
@@ -56,36 +59,47 @@ if TYPE_CHECKING:
 _UPDATE_STOP_GRACE_SECS = 3.0
 
 
-def _in_flight_work_counts(self: GatewayOrchestrator) -> tuple[int, int]:
-    """Return ``(turns, background)`` that a restart would interrupt.
+def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holder]:
+    """Everything a restart would interrupt, one holder per counted item.
 
+    The one definition ``_in_flight_work_counts`` sums: a holder says what kind
+    of work it is and, where the gateway keys it, which one and since when.
     Unknown provider state is classified as background so a mandatory
     cooperative turn drain never cancels work whose ownership is unclear.
     """
-    turns = 0
-    background = 0
+    Holder = work_holders.Holder
+    held: list[work_holders.Holder] = []
+
+    def unreadable(source: str) -> None:
+        held.append(Holder(work_holders.UNREADABLE, source))
+
     state = self.dashboard_state
+    slot_names = work_holders.slot_names(state)
     if state is not None:
         try:
-            for provider in state.sessions.active_providers():
+            providers = state.sessions.active_providers()
+            names = work_holders.provider_names(state.sessions, slot_names)
+            for provider in providers:
                 checker = getattr(provider, "has_active_turn", None)
                 if not callable(checker):
-                    background += 1
+                    unreadable("provider")
                     continue
                 try:
                     if checker():
-                        turns += 1
+                        held.append(
+                            Holder(work_holders.TURN, names.get(id(provider), ""), turn=True)
+                        )
                 except Exception:
                     logger.warning("in-flight count: provider turn state failed", exc_info=True)
-                    background += 1
+                    unreadable("provider")
         except Exception:
             logger.warning("in-flight count: active_providers() failed", exc_info=True)
-            background += 1
+            unreadable("providers")
 
         slots = getattr(state, "_slots", None)
         if isinstance(slots, dict):
             seen_slot_tasks: set[int] = set()
-            for slot in list(slots.values()):
+            for slot_key, slot in list(slots.items()):
                 task = getattr(slot, "task", None)
                 if task is not None:
                     marker = id(task)
@@ -94,45 +108,52 @@ def _in_flight_work_counts(self: GatewayOrchestrator) -> tuple[int, int]:
                     seen_slot_tasks.add(marker)
                     try:
                         if not task.done():
-                            turns += 1
+                            held.append(Holder(work_holders.TURN, str(slot_key), turn=True))
                     except Exception:
                         logger.warning("in-flight count: dashboard slot task failed", exc_info=True)
-                        background += 1
+                        unreadable("slot task")
 
         workflows = getattr(state, "workflow_service", None)
         if workflows is not None:
             try:
-                background += sum(
-                    1
+                held.extend(
+                    Holder(work_holders.WORKFLOW)
                     for run in workflows.list_runs()
                     if isinstance(run, dict) and run.get("status") == "running"
                 )
             except Exception:
                 logger.warning("in-flight count: workflow listing failed", exc_info=True)
-                background += 1
+                unreadable("workflows")
 
-    for task in list(self._session_tasks.values()):
+    for session_key, task in list(self._session_tasks.items()):
         if not task.done():
-            turns += 1
+            name = work_holders.session_name(session_key, slot_names)
+            held.append(Holder(work_holders.TURN, name, turn=True))
 
     sessions = self.sessions
     if sessions is not None:
         try:
-            background += max(0, int(sessions.inbound_callback_count))
+            callbacks = max(0, int(sessions.inbound_callback_count))
+            if callbacks:
+                held.append(Holder(work_holders.CALLBACK, count=callbacks))
         except Exception:
             logger.warning("in-flight count: inbound callback state failed", exc_info=True)
-            background += 1
+            unreadable("callbacks")
     try:
-        background += max(0, int(inbound_spool.pending_refusal_write_count()))
+        refusal_writes = max(0, int(inbound_spool.pending_refusal_write_count()))
+        if refusal_writes:
+            held.append(Holder(work_holders.REFUSAL_WRITE, count=refusal_writes))
     except Exception:
         logger.warning("in-flight count: refusal write state failed", exc_info=True)
-        background += 1
+        unreadable("refusal writes")
     # A managed-venv apply still building (an approved in-app one, say): a
     # restart now would cancel it and exec an older promotion over it. When
     # it promotes, its own restart path owns the exec.
     wheel_apply = self._wheel_apply_module()
     if wheel_apply is not None:
-        background += wheel_apply.applies_in_flight()
+        builds = wheel_apply.applies_in_flight()
+        if builds:
+            held.append(Holder(work_holders.UPDATE_BUILD, count=builds))
 
     seen_handler_tasks: set[int] = set()
     handler_owners: list[object] = [
@@ -155,30 +176,41 @@ def _in_flight_work_counts(self: GatewayOrchestrator) -> tuple[int, int]:
             seen_handler_tasks.add(marker)
             try:
                 if not task.done():
-                    background += 1
+                    held.append(Holder(work_holders.CHANNEL_HANDLER))
             except Exception:
                 logger.warning("in-flight count: channel handler state failed", exc_info=True)
-                background += 1
+                unreadable("channel handler")
 
     subagents = self.subagent_mgr
     if subagents is not None:
         try:
-            background += max(0, int(subagents.pending_work_count))
+            pending = max(0, int(subagents.pending_work_count))
+            if pending:
+                held.append(Holder(work_holders.SUBAGENT, count=pending))
         except Exception:
             logger.warning("in-flight count: subagent state failed", exc_info=True)
-            background += 1
+            unreadable("subagents")
 
-    background += len(self._running_script_ids)
+    held.extend(
+        work_holders.script_holder(self.cron_svc, job_id)
+        for job_id in list(self._running_script_ids)
+    )
 
     runner = self.task_runner
     if runner is not None:
         try:
             if runner.running:
-                background += 1
+                held.append(Holder(work_holders.TASK_RUNNER))
         except Exception:
             logger.warning("in-flight count: TaskRunner state failed", exc_info=True)
-            background += 1
-    return turns, background
+            unreadable("task runner")
+    return held
+
+
+def _in_flight_work_counts(self: GatewayOrchestrator) -> tuple[int, int]:
+    """Return ``(turns, background)`` that a restart would interrupt."""
+    # Unbound, so a stub ``self`` that carries only the fields the walk reads works.
+    return work_holders.counts(GatewayOrchestrator._in_flight_work_census(self))
 
 
 def _count_in_flight_work(self: GatewayOrchestrator) -> int:
@@ -374,14 +406,87 @@ async def _settle_update_work(
         await asyncio.gather(*waits)
 
 
+def _unresumable_work(self: GatewayOrchestrator) -> int:
+    """Work a restart would lose with nothing to bring it back, for the overnight restart.
+
+    ``restart_resume`` records the chat page's slots only, so a channel thread's
+    turn with no slot (a Slack thread nobody opened here) and a channel handler
+    still running would be cut for good. A sub-agent parked on its spawn approval
+    has not started, so ``subagent_restart_resume`` has no conversation to
+    continue, and its approval card does not survive the restart. A running
+    workflow run is failed by the next start, never resumed, a script cron run is
+    cancelled with no rerun before its next schedule, and a TaskRunner run's step
+    in flight is failed and its run left paused.
+    """
+    slots = getattr(self.dashboard_state, "_slots", None)
+    slot_keys = set(slots) if isinstance(slots, dict) else set()
+    count = sum(
+        1
+        for key, task in list(self._session_tasks.items())
+        if not task.done() and str(key) not in slot_keys
+    )
+    count += sum(
+        1
+        for holder in self._in_flight_work_census()
+        if holder.kind
+        in (
+            work_holders.CHANNEL_HANDLER,
+            work_holders.WORKFLOW,
+            work_holders.SCRIPT,
+            work_holders.TASK_RUNNER,
+        )
+    )
+    agents = getattr(self.subagent_mgr, "_agents", None)
+    if isinstance(agents, dict):
+        count += sum(
+            1
+            for info in list(agents.values())
+            if not getattr(info, "done", True) and getattr(info, "_awaiting_approval", False)
+            # Not started yet: a started run waiting on a tool approval is
+            # continued by ``subagent_restart_resume`` and asks again.
+            and getattr(info, "_exec_started", None) is None
+        )
+    return count
+
+
 async def _run_update_checks(self: GatewayOrchestrator) -> None:
-    """Run the full check-and-apply coordinator now and every interval."""
+    """Run the full check-and-stage coordinator now, every interval, and each night.
+
+    A night's wake (just after local midnight) also runs the overnight update
+    (:mod:`kiro_crew.update_overnight`) after its check: one task, so the check, a
+    staging build and the night's restart never overlap, and the shutdown that
+    cancels this task stops them all.
+    """
+    from kiro_crew import update_overnight
     from kiro_crew.dashboard.handlers import _UPDATE_CHECK_INTERVAL
 
+    try:
+        await update_overnight.settle_last_night(self.dashboard_state)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.warning("Overnight update: last night's record could not be read", exc_info=True)
+    window_end: float | None = None
+    # The window end of the last night run: a wake inside a night it has not run
+    # yet (a check that ran past the trigger) runs it; one it has run waits.
+    handled: float | None = None
     while True:
         self._update_apply_deferred = False
         try:
             await self._check_for_updates()
+            # A staging build put off for now (busy, memory still preparing) keeps
+            # the night open: its retry may still promote the update tonight.
+            if window_end is not None and not self._update_apply_deferred:
+                handled = window_end
+            if window_end is not None and self.dashboard_state is not None:
+                outcome = await update_overnight.run_night(
+                    self.dashboard_state,
+                    deadline=window_end,
+                    unresumable=self._unresumable_work,
+                )
+                # One line a night, kept at the default log level: why a night
+                # did or did not bring an update in is what a person asks next.
+                logger.warning("Overnight update: %s", outcome)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -390,7 +495,11 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
         delay = (
             self._UPDATE_BUSY_RETRY_SECS if self._update_apply_deferred else _UPDATE_CHECK_INTERVAL
         )
-        await asyncio.sleep(delay)
+        if self._update_apply_deferred and window_end is not None:
+            # The short retry, inside the same night: the window stays this night's.
+            window_end = await update_overnight.retry_in_window(delay, window_end)
+            continue
+        window_end = await update_overnight.sleep_until_next(delay, handled=handled)
 
 
 async def _check_for_updates(self: GatewayOrchestrator) -> None:
@@ -545,7 +654,7 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
         from kiro_crew.config import KiroCrewConfig
 
         cfg = await asyncio.to_thread(KiroCrewConfig.load)
-        if cfg.auto_update:
+        if cfg.overnight_update:
             logger.info("Auto-update is on, but %s; notifying instead", effect.reason)
         self._publish_provider_update_state(result)
         if self.dashboard_state:
@@ -692,7 +801,22 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
             # which is worse than a payload carrying two independent facts: an
             # update is mandated (a LOCAL determination against the policy pin,
             # which does not need the feed) and the feed check did not complete.
-            if _remediation_command(info):
+            from kiro_crew.platform.update_capability import MANAGED_BY_ELECTRON
+
+            if info.get("managed_by") == MANAGED_BY_ELECTRON and _remediation_command(info):
+                # Only the headless Windows desktop install carries a remediation
+                # here, and only its signed installer replaces the tree: a pip or
+                # wheel hint aimed at the bundled interpreter would desync it.
+                logger.warning(
+                    "Version compliance: running %s is below the policy minimum %s, but "
+                    "this desktop install cannot apply it unattended (%s) — choose Update "
+                    "in the dashboard, or run `kirocrew update` on the host",
+                    _running_version,
+                    min_version(),
+                    effect.reason,
+                )
+                _badge = True
+            elif _remediation_command(info):
                 # A plain `pip install` into an environment the user manages
                 # (not pipx, not the installer's managed venv) must not be
                 # told to "run `kirocrew update`": that command re-runs the
@@ -826,13 +950,9 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
             # and a policy command rewrite the tree this process serves from, so
             # `auto_update_effect` makes them `notify`: a person's Update applies
             # them, and commit distance without a version bump only lights the
-            # badge.
-            from kiro_crew.update_deferral import user_deferred_update
-
-            # "Later" in an update prompt is the user's answer for that version:
-            # it stays offered, and is never staged unattended.
-            deferred = user_deferred_update(cfg, str(info.get("latest_version") or ""))
-            installs = cfg.auto_update and effect.effect == AUTO_EFFECT_INSTALL and not deferred
+            # badge. The `dashboard.update_nudge` "Later" and "Skip" record is not
+            # read: no surface is left that could clear it.
+            installs = cfg.overnight_update and effect.effect == AUTO_EFFECT_INSTALL
             if installs and effect.route == AUTO_ROUTE_WHEEL and _remediation_command(info):
                 # Only the managed venv self-updates: the engine builds the new
                 # version beside the tree serving this process and flips the
@@ -848,16 +968,11 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
                     str(info.get("channel") or ""), str(info.get("latest_version") or "")
                 )
             else:
-                if deferred:
-                    logger.info(
-                        "Update %s was put off by the user — not installing it unattended",
-                        info.get("latest_version"),
-                    )
-                elif cfg.auto_update and effect.manual_only:
+                if cfg.overnight_update and effect.manual_only:
                     # The operator's policy chose this, so it is not a fault: the
                     # provider path logs the same case at INFO.
                     logger.info("Auto-update is on, but %s — notifying instead", effect.reason)
-                elif cfg.auto_update and not installs:
+                elif cfg.overnight_update and not installs:
                     # `kirocrew update` knows a wheel install's shape: the in-place
                     # upgrade for a plain pip environment, the installer for pipx. The
                     # policy source pin refuses it too, so a pinned host gets no step.

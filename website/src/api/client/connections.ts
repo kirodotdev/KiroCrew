@@ -71,6 +71,10 @@ export interface ConnectionStatus {
    *  backend that drops a remote MCP entry's `oauth` block (KAS today). Present
    *  only when true. A caveat only: Connect stays, the mint runs on Kiro CLI. */
   backendLacksOauth?: boolean
+  /** True on a `backendLacksOauth` row that turning MCP sign-in by Kiro Crew on
+   *  would serve: its preview is off and can be turned on, and chats run on a
+   *  backend that reaches it. Present only when true. */
+  crewSignInOffered?: boolean
   /** True on a connected row while chats run on KAS. Present only when true. */
   signInInChat?: boolean
   /** True while Crew holds this sign-in: `dashboard.feature_previews.crew_oauth` on
@@ -113,6 +117,13 @@ export interface ConnectionOAuthClient {
   client_secret_source: ConnectionOAuthClientSource | null
   /** A client id is present, plus a secret when `confidential`. */
   configured: boolean
+}
+
+/** An OAuth app the gateway generates for a card, from GET /api/connections/app-manifests:
+ *  the vendor's create link and the manifest text that link carries. */
+export interface ConnectionAppManifest {
+  create_url: string
+  manifest: string
 }
 
 export interface ConnectionOAuthClientSave {
@@ -186,6 +197,10 @@ export function createConnectionsEndpoints({ post, put, del, j, jfetch: fetch }:
     // carries no secret); save and delete are owner-only.
     connectionsOAuthClients: () =>
       fetch('/api/connections/oauth-clients').then(j) as Promise<{ schema_version: number; clients: ConnectionOAuthClient[] }>,
+    // The OAuth app the gateway can generate for a pre-registered card, keyed by
+    // card slug (owner-only; a public app template, no secret).
+    connectionsAppManifests: () =>
+      fetch('/api/connections/app-manifests').then(j) as Promise<{ schema_version: number; apps: Record<string, ConnectionAppManifest> }>,
     // Omitted fields are left as they are, so the id can be saved without re-entering
     // a secret the panel never displays; `client_secret_clear` removes the stored one.
     connectionsOAuthClientSave: (slug: string, body: ConnectionOAuthClientSave) =>

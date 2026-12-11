@@ -38,6 +38,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.tracing.turns import _MAX_KEY_LEN, _chain_attr
@@ -74,8 +75,18 @@ def _now() -> float:
 
 
 _lock = threading.Lock()
-# session key -> (window start, lines written in it, lines suppressed since last write)
-_rate: dict[str, list[float]] = {}
+
+
+@dataclass(slots=True)
+class _RateWindow:
+    """One session's rate-limit window."""
+
+    started: float
+    written: int = 0
+    suppressed_since_write: int = 0
+
+
+_rate: dict[str, _RateWindow] = {}
 
 
 def _admit(session_key: str, now: float) -> tuple[bool, int]:
@@ -83,14 +94,14 @@ def _admit(session_key: str, now: float) -> tuple[bool, int]:
     with _lock:
         if session_key not in _rate and len(_rate) >= _MAX_TRACKED_SESSIONS:
             _rate.clear()
-        entry = _rate.setdefault(session_key, [now, 0.0, 0.0])
-        if now - entry[0] >= RATE_LIMIT_WINDOW_SECS:
-            entry[0], entry[1] = now, 0.0
-        if entry[1] >= RATE_LIMIT_LINES:
-            entry[2] += 1
+        entry = _rate.setdefault(session_key, _RateWindow(started=now))
+        if now - entry.started >= RATE_LIMIT_WINDOW_SECS:
+            entry.started, entry.written = now, 0
+        if entry.written >= RATE_LIMIT_LINES:
+            entry.suppressed_since_write += 1
             return False, 0
-        entry[1] += 1
-        suppressed, entry[2] = int(entry[2]), 0.0
+        entry.written += 1
+        suppressed, entry.suppressed_since_write = entry.suppressed_since_write, 0
         return True, suppressed
 
 
@@ -130,6 +141,7 @@ class TurnTimer:
         self.tool_calls = 0
         self.events = 0
         self.stop_reason = ""
+        self.stale_idle_secs: float | None = None
         self._finished = False
 
     def _note_gap(self, now: float) -> None:
@@ -176,6 +188,7 @@ class TurnTimer:
             self._count("mcp_server_init_failure")
         elif kind == "complete":
             self.stop_reason = str(getattr(event, "stop_reason", "") or "")
+            self.stale_idle_secs = getattr(event, "stale_idle_secs", None)
 
     def _count(self, name: str) -> None:
         self.notices[name] = self.notices.get(name, 0) + 1
@@ -191,6 +204,8 @@ class TurnTimer:
             out.append("no_output")
         if self.max_model_gap > MODEL_GAP_SLOW_SECS:
             out.append("slow_model_gap")
+        if self.stale_idle_secs is not None:
+            out.append("stale_turn_end")
         if self.notices:
             out.append("notices")
         if self.stop_reason in _BAD_STOPS or self.stop_reason.startswith("error:"):
@@ -217,6 +232,7 @@ class TurnTimer:
             "tool_calls": self.tool_calls,
             "notices": self.notices,
             "stop_reason": self.stop_reason[:128],
+            "stale_idle_secs": _round(self.stale_idle_secs),
             "error": "" if exc is None or _closed(exc) else type(exc).__name__,
         }
 

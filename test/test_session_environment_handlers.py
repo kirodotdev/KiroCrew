@@ -10,6 +10,7 @@ import sys
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -598,17 +599,6 @@ async def test_terminal_remote_slot_never_falls_back_to_a_local_shell(tmp_path, 
     argv, why, code = await terminal._remote_terminal_argv(request, "main")
     assert argv is None and "not available" in why and code == "terminal_placement_unavailable"
 
-    async def cloud(key):
-        raise session_browse.CloudSandboxOnly("this session runs in a Kiro Cloud Sessions sandbox")
-
-    # A Kiro Cloud chat has no shell Kiro Crew can reach, and never will: the tab
-    # parks instead of redialing an outage that is not one.
-    monkeypatch.setattr(session_browse, "remote_terminal_argv", cloud)
-    argv, why, code = await terminal._remote_terminal_argv(request, "main")
-    assert (
-        argv is None and "Kiro Cloud Sessions sandbox" in why and code == "terminal_wrong_machine"
-    )
-
     async def remote(key):
         return ["coder", "ssh", "--disable-autostart", "crewenv-x"]
 
@@ -815,7 +805,8 @@ async def test_a_live_local_shell_is_closed_when_its_chat_is_bound(tmp_path, mon
     await client.start_server()
     try:
         ws = await client.ws_connect(
-            f"/api/ws/terminal/abc123?slot=main&cwd={tmp_path}",
+            "/api/ws/terminal/abc123",
+            params={"slot": "main", "cwd": str(tmp_path)},
             headers={"Origin": "http://localhost:5476"},
         )
         registry = app["state"]._terminal_sessions
@@ -861,7 +852,8 @@ async def test_a_shell_still_opening_when_its_chat_is_bound_is_closed(tmp_path, 
     await client.start_server()
     try:
         ws = await client.ws_connect(
-            f"/api/ws/terminal/abc123?slot=main&cwd={tmp_path}",
+            "/api/ws/terminal/abc123",
+            params={"slot": "main", "cwd": str(tmp_path)},
             headers={"Origin": "http://localhost:5476"},
         )
         assert await _error_code_of(ws) == "terminal_wrong_machine"
@@ -909,7 +901,7 @@ async def test_a_terminal_reconnects_to_its_shell_after_its_chat_is_closed(tmp_p
     app["state"]._slots = {"main": SimpleNamespace(key="main")}
     client = TestClient(TestServer(app))
     await client.start_server()
-    url = f"/api/ws/terminal/abc123?slot=main&cwd={tmp_path}"
+    url = "/api/ws/terminal/abc123?" + urlencode({"slot": "main", "cwd": str(tmp_path)})
     origin = {"Origin": "http://localhost:5476"}
     try:
         ws = await client.ws_connect(url, headers=origin)
@@ -969,7 +961,7 @@ async def test_a_gone_chats_shell_dying_mid_dial_opens_no_new_local_shell(tmp_pa
     app["state"]._slots = {"main": SimpleNamespace(key="main")}
     client = TestClient(TestServer(app))
     await client.start_server()
-    url = f"/api/ws/terminal/abc123?slot=main&cwd={tmp_path}"
+    url = "/api/ws/terminal/abc123?" + urlencode({"slot": "main", "cwd": str(tmp_path)})
     origin = {"Origin": "http://localhost:5476"}
     try:
         ws = await client.ws_connect(url, headers=origin)
@@ -1017,7 +1009,8 @@ async def test_a_failing_pty_test_leaves_no_shell_running(tmp_path, monkeypatch)
     with pytest.raises(AssertionError, match="a test failing mid-way"):
         try:
             await client.ws_connect(
-                f"/api/ws/terminal/abc123?cwd={tmp_path}",
+                "/api/ws/terminal/abc123",
+                params={"cwd": str(tmp_path)},
                 headers={"Origin": "http://localhost:5476"},
             )
             await async_wait_until(
@@ -1071,7 +1064,7 @@ async def test_browse_endpoint_forwards_a_rename_source(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "profiles",
     [
-        pytest.param({}, id="cloud-profile-deleted"),
+        pytest.param({}, id="no-profile"),
         pytest.param(
             {"profiles": [SimpleNamespace(id="cloud", name="R", template="micro", workdir="/w")]},
             id="id-reused-by-coder",
@@ -1082,55 +1075,49 @@ async def test_browse_endpoint_forwards_a_rename_source(tmp_path, monkeypatch):
         ),
     ],
 )
-async def test_a_cloud_chat_stays_a_cloud_sandbox_once_its_profile_is_gone(
+async def test_a_chat_bound_to_the_removed_kiro_cloud_is_refused_by_name(
     tmp_path, monkeypatch, profiles
 ):
-    """The row's recorded ``kiro_cloud`` decides before any profile lookup: a deleted
-    or reused profile id never sends a cloud chat's files, health or terminal to
-    Coder or to another provider, and the terminal parks instead of redialing."""
+    """Kiro Cloud Sessions was removed. A chat whose row still records
+    ``kiro_cloud`` is refused with that reason before any profile lookup: its
+    id, even one another provider now uses, never sends its files, health or
+    terminal to Coder or to another provider."""
     from kiro_crew.config import live
     from kiro_crew.dashboard import chat_utils
 
-    section = _config(**{"profiles": [], "kiro_cloud_profiles": [], **profiles})
+    section = _config(**{"profiles": [], **profiles})
     monkeypatch.setattr(live, "snapshot", lambda: SimpleNamespace(session_environments=section))
 
     def no_compute(*_a, **_k):
-        raise AssertionError("a Kiro Cloud Sessions chat reaches no Coder or VM provider")
+        raise AssertionError("a removed Kiro Cloud Sessions chat reaches no Coder or VM provider")
 
     monkeypatch.setattr(session_launch, "resolve_coder_bin", no_compute)
     monkeypatch.setattr(session_launch, "CoderSessionEnvironments", no_compute)
     monkeypatch.setattr(session_browse.vm_browse, "_resolve_persistent", no_compute)
     async with _client(tmp_path, monkeypatch) as client:
-        session_launch.SessionEnvironmentChoices(tmp_path / "coder" / "session-choices.json").set(
-            "dashboard:main", "cloud", session_launch.KIRO_CLOUD_PROVIDER_ID
-        )
+        # A row only an older build wrote: ``set`` refuses the removed provider.
+        session_launch.SessionEnvironmentChoices(
+            tmp_path / "coder" / "session-choices.json"
+        )._write({"dashboard:main": {"provider": "kiro_cloud", "configuration": "cloud"}})
         for path in ("/b/main?op=list&path=.", "/h/main"):
             resp = await client.get(path)
-            assert resp.status == 409, path
-            assert (await resp.json())["code"] == "cloud_sandbox", path
+            assert resp.status == 502, path
+            assert (await resp.json())["error"] == session_launch.KIRO_CLOUD_REMOVED, path
         monkeypatch.setattr(
             chat_utils, "effective_session_key", lambda slot: f"dashboard:{slot.key}"
         )
         argv, why, code = await terminal._remote_terminal_argv(
             SimpleNamespace(app=client.app), "main"
         )
+        # Its picker shows it fixed once it has run, and a switch is refused: its
+        # conversation lives in Kiro's cloud, so starting a new chat is the way on.
+        _has_a_message(client.slot)
+        env = await _env_of(client)
+        assert env["provider"] == "kiro_cloud" and env["locked"] is True
+        assert await _refused_as_locked(client, None)
+        assert await _refused_as_locked(client, "dev")
     assert argv is None and code == "terminal_wrong_machine"
-    assert "only by its own agent" in why
-
-
-@sync
-async def test_health_of_a_cloud_sandbox_is_a_409_not_a_failure(tmp_path, monkeypatch):
-    """Only a Kiro Cloud sandbox's own agent reaches it, so a health read is answered
-    with ``cloud_sandbox`` (the browse routes' code), never the 502 of a broken read."""
-    async with _client(tmp_path, monkeypatch) as client:
-
-        async def cloud(_key):
-            raise session_browse.CloudSandboxOnly("runs in a Kiro Cloud Sessions sandbox")
-
-        monkeypatch.setattr(session_browse, "session_health", cloud)
-        resp = await client.get("/h/main")
-        assert resp.status == 409
-        assert (await resp.json())["code"] == "cloud_sandbox"
+    assert session_launch.KIRO_CLOUD_REMOVED in why
 
 
 @sync
@@ -1189,9 +1176,7 @@ def computer_picker(tmp_path, monkeypatch):
     monkeypatch.setattr(broker, "get_broker", lambda: SimpleNamespace(live=lambda _id: None))
     monkeypatch.setattr(flag, "remote_enabled", lambda: True)
     monkeypatch.setattr(se, "session_environments_enabled", lambda: True)
-    section = SimpleNamespace(
-        coder_url="", profiles=[], sprites_profiles=[], boxd_profiles=[], kiro_cloud_profiles=[]
-    )
+    section = SimpleNamespace(coder_url="", profiles=[], sprites_profiles=[], boxd_profiles=[])
     monkeypatch.setattr(live, "snapshot", lambda: SimpleNamespace(session_environments=section))
     return section
 

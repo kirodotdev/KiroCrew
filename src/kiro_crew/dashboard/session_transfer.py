@@ -61,7 +61,8 @@ agent *hint* only:
 * ``agent`` is carried as a hint and applied ONLY if the target has an agent by
   that name; otherwise it is dropped rather than left dangling.
 * ``folder_id``, ``tags``, ``pinned``, ``artifact``, ``app``,
-  ``linked_session_key`` and ``forked_from`` are all local-graph references and
+  ``linked_session_key``, ``forked_from`` and the fork point (``fork_point_mid``,
+  ``fork_point_ts``, ``fork_direction``) are all local-graph references and
   are not carried at all. The arriving session's PLACEMENT is nonetheless not the
   top level: it is derived locally from ``origin`` by
   :mod:`kiro_crew.dashboard.arrival_folders`, which files it under
@@ -133,6 +134,7 @@ from kiro_crew.instances.constants import (  # noqa: F401
     SESSION_IMPORT_MEMORY_WAIT_SECS,
 )
 from kiro_crew.security import (
+    _LOCAL_PATH_PLACEHOLDER,
     redact_credentials,
     redact_exfiltration_urls,
     redact_local_paths,
@@ -213,6 +215,12 @@ def build_source_record(
         scrubbed, _ = redact_exfiltration_urls(project)
         scrubbed, _ = redact_credentials(scrubbed)
         scrubbed, _ = redact_local_paths(scrubbed)
+        # ``project`` holds ONE path and no prose, but the shared pass stops at a
+        # space so a quoted diagnostic keeps its tail -- which here would keep
+        # ``<last>\source\repos\app`` of ``D:\Users\<first> <last>\...``. A value
+        # that starts with a path root is therefore replaced whole.
+        if scrubbed.lstrip().startswith(_LOCAL_PATH_PLACEHOLDER):
+            scrubbed = _LOCAL_PATH_PLACEHOLDER
         source["project"] = scrubbed
     source["exported_at"] = _iso_now()
     # Which code wrote the file, for diagnosis when a key is unexpectedly absent.

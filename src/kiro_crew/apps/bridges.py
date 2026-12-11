@@ -148,6 +148,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _warn_unresolvable_stdio_command,
         _warn_unresolved_secret_refs,
         _zip_has_main,
+        is_app_backend_mcp_url,
         kiro_crew_file,
         registered_app_mcp_servers,
         reregister_app_mcp_servers,
@@ -244,6 +245,15 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         skill_live_loaders,
     )
     from kiro_crew.apps import deps_boot as _deps_boot_module  # noqa: F401
+    from kiro_crew.apps.agent_mcp_policy_entry import (  # noqa: F401
+        AmbientMcpUnreadable,
+        agent_entry,
+        neutralizes_ambient,
+        record_ambient_unreadable,
+        record_fail_closed,
+        record_policy_applied,
+        unreadable_policy,
+    )
     from kiro_crew.apps.agent_template_values import (  # noqa: F401
         HOST_PLACEHOLDERS,
         host_placeholder_values,
@@ -299,6 +309,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.cron_script import (  # noqa: F401
         resolve_script_path,
     )
+    from kiro_crew.cron_service.removed_runs import (  # noqa: F401
+        end_removed_runs,
+    )
+    from kiro_crew.dashboard.urls import (  # noqa: F401
+        is_loopback,
+    )
     from kiro_crew.env import (  # noqa: F401
         emit_env,
     )
@@ -317,10 +333,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         ConversationLog,
     )
     from kiro_crew.mcp_cleanup import (  # noqa: F401
+        mcp_entry_installs_server,
         mcp_entry_is_muted,
     )
     from kiro_crew.mcp_provenance import (  # noqa: F401
+        COPIED_KEY,
         DERIVED_KEY,
+        SOURCE_KEY,
     )
     from kiro_crew.mcp_utils import (  # noqa: F401
         without_mcp_refs,
@@ -342,6 +361,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.user_json import (  # noqa: F401
         loads_mcp_config,
         loads_user_json,
+        loads_user_jsonc,
         strip_utf8_bom,
     )
     from kiro_crew.zip_vet import (  # noqa: F401

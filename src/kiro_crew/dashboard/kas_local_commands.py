@@ -422,6 +422,16 @@ async def _inspect_usage_text() -> tuple[str, str]:
     if used is None or not plan:
         if usage.get("reason") == "signin_required":
             return "No credit reading: sign in again to see your credits.", "signin_required"
+        if usage.get("reason") == "plan_without_limit":
+            return (
+                "Kiro's usage service reports credits used but no credit limit for the "
+                "signed-in account, so there is no balance to show."
+            ), "plan_without_limit"
+        if usage.get("reason") == "api_key":
+            return (
+                "Kiro Crew is running on a KIRO_API_KEY, so its credits are spent on that "
+                "key's account. No balance is shown here."
+            ), "api_key"
         return "No credit reading yet. Try `/usage` again in a few minutes.", "no_reading"
     line = f"Credits: {_amount(used)} of {_amount(plan)} used"
     pct = _number(usage.get("percentage"))
@@ -483,9 +493,15 @@ async def _inspect_hooks_text(
     agent spec's own hooks (``turn_spec_hooks``), which need a running session.
     """
     from kiro_crew.agent_sdk.spec_hooks import turn_spec_hooks
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
 
     store = getattr(state, "_hook_store", None)
     hooks = list(store.list_all()) if store is not None else []
+    if any(is_scoped(h) for h in hooks):
+        # The same decision ``fire`` makes for this chat; off the loop, as it reads
+        # the config.
+        scope = await asyncio.to_thread(scope_of, session_key)
+        hooks = [h for h in hooks if not is_scoped(h) or in_scope(h, scope, session_key)]
     provider = await _inspect_live_provider(state, session_key)
     note = ""
     if provider is None:

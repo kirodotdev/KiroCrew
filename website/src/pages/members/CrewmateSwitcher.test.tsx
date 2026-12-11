@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import type { MemberRosterRow } from '../../api/client'
 import type { MemberSignals } from './rosterFilter'
+import { installInitialResizeObserver } from '../../test/initialResizeObserver'
 
 /* The crewmate switcher (crewmate-panel IA): the roster column folded into one
  * header chip. Closed it stacks the first faces and a chevron, the roster's
@@ -24,7 +25,7 @@ vi.mock('./CrewmateImportDialog', () => ({
   default: () => <div data-testid="import-dialog-stub" />,
 }))
 
-import CrewmateSwitcher, { CrewmateUnreadColumn } from './CrewmateSwitcher'
+import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
 
 const row = (name: string, overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
   name, slug: name.toLowerCase().replace(/\s+/g, '-'), bound: true, slot_key: `member-${name}`, running: false,
@@ -123,6 +124,31 @@ describe('CrewmateSwitcher roster action', () => {
     setup()
     const list = await open()
     expect(within(list).queryByTestId('crewmate-switcher-roster')).toBeNull()
+  })
+
+  it('offers "Always keep it open" under the roster action, and closes the list on pick', async () => {
+    const onShowRoster = vi.fn()
+    const onKeepRosterOpen = vi.fn()
+    render(
+      <CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={onShowRoster} onKeepRosterOpen={onKeepRosterOpen} />,
+    )
+    const list = await open()
+    const link = within(list).getByTestId('crewmate-switcher-keep-roster-open')
+    expect(link).toHaveTextContent('Always keep it open')
+    // It follows the action it qualifies.
+    expect(within(list).getByTestId('crewmate-switcher-roster').nextElementSibling).toBe(link)
+    fireEvent.click(link)
+    expect(onKeepRosterOpen).toHaveBeenCalledTimes(1)
+    expect(onShowRoster).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull())
+  })
+
+  it('draws no "Always keep it open" without its handler, or without the roster action', async () => {
+    const { unmount } = render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    expect(within(await open()).queryByTestId('crewmate-switcher-keep-roster-open')).toBeNull()
+    unmount()
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onCreate={vi.fn()} onKeepRosterOpen={vi.fn()} />)
+    expect(within(await open()).queryByTestId('crewmate-switcher-keep-roster-open')).toBeNull()
   })
 })
 
@@ -345,6 +371,24 @@ describe('CrewmateSwitcher live signals', () => {
     expect(marks).toEqual(['crewmate-switcher-row-needs-you-dot', 'crewmate-switcher-row-unread-dot'])
   })
 
+  it('a read row keeps the unread dot’s box, so the preview width does not change when the dot comes and goes', async () => {
+    // jsdom has no layout, so this pins the structure: a read row holds an
+    // empty, hidden box with the dot's size classes in the dot's place.
+    setup({ signals: signalsBy({ fixer: { unread: true } }) })
+    const list = await open()
+    const [, , radar, fixer] = options(list)
+    const space = within(radar).getByTestId('crewmate-switcher-row-unread-space')
+    expect(space).toHaveAttribute('aria-hidden', 'true')
+    expect(space).toBeEmptyDOMElement()
+    const dot = within(fixer).getByTestId('crewmate-switcher-row-unread-dot')
+    for (const cls of ['w-2', 'h-2', 'shrink-0']) {
+      expect(space).toHaveClass(cls)
+      expect(dot).toHaveClass(cls)
+    }
+    expect(within(fixer).queryByTestId('crewmate-switcher-row-unread-space')).toBeNull()
+    expect(radar).not.toHaveAccessibleName(/Unread/)
+  })
+
   it('a mate with a goal carries the named goal mark on its name line; on watch is spoken, not written', async () => {
     setup({ signals: signalsBy({ oncall: { goal: true, patrolling: true }, fixer: { goal: true } }) })
     const list = await open()
@@ -419,7 +463,6 @@ describe('CrewmateSwitcher list scroll cue', () => {
   // prototype, keyed by test id, and `scrollTop` is set on the node itself.
   const MASK_CLASS = '[mask-image:'
   const LIST = 'crewmate-switcher-listbox'
-  class InertObserver { observe() {} unobserve() {} disconnect() {} }
   const proto = HTMLElement.prototype
   const saved = {
     scrollHeight: Object.getOwnPropertyDescriptor(proto, 'scrollHeight'),
@@ -429,7 +472,8 @@ describe('CrewmateSwitcher list scroll cue', () => {
 
   beforeEach(() => {
     hiddenBelow = 0
-    vi.stubGlobal('ResizeObserver', InertObserver)
+    // The list's edges are first measured on the observer's first delivery.
+    installInitialResizeObserver()
     Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return 200 } })
     Object.defineProperty(proto, 'scrollHeight', {
       configurable: true,
@@ -490,6 +534,18 @@ describe('CrewmateSwitcher list scroll cue', () => {
 })
 
 describe('CrewmateUnreadColumn', () => {
+  it('unreadOthers lists the rows the unread column draws', () => {
+    const signals = signalsBy({ scribe: { unread: true }, fixer: { unread: true }, oncall: { unread: true } })
+    const rows = unreadOthers(MEMBERS, 'scribe', signals)
+    expect(rows.map((m) => m.name)).toEqual(['oncall', 'fixer'])
+    render(<CrewmateUnreadColumn members={MEMBERS} activeName="scribe" onPick={vi.fn()} onMore={vi.fn()} signals={signals} />)
+    expect(screen.getByTestId('crewmate-switcher-unread-column')).toHaveAttribute('data-count', String(rows.length))
+  })
+
+  it('unreadOthers lists nothing when no signals are given', () => {
+    expect(unreadOthers(MEMBERS, 'scribe')).toEqual([])
+  })
+
   const pills = () => screen.queryAllByTestId('crewmate-switcher-unread-pill')
   const column = (props: Partial<Parameters<typeof CrewmateUnreadColumn>[0]> = {}) => {
     const onPick = vi.fn()

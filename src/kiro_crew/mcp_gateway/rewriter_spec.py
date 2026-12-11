@@ -34,6 +34,7 @@ from kiro_crew.mcp_cleanup import (
     mcp_entry_is_registry_governed,
     mcp_entry_is_remote,
 )
+from kiro_crew.mcp_gateway.folder_use import roots_observed
 from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
 from kiro_crew.mcp_gateway.launch_approval import (
     _MAX_SERVER_LAUNCHES,
@@ -43,6 +44,7 @@ from kiro_crew.mcp_gateway.launch_approval import (
     launch_fingerprint,
     target_stem,
 )
+from kiro_crew.mcp_gateway.launch_approval_heal import prefold_digests
 from kiro_crew.mcp_gateway.rewriter_env import (
     _expand_env_map,
     _must_stay_wrapped,
@@ -265,7 +267,12 @@ def _build_stub_entry(
                     # is spawned from this sidecar, not by kiro-cli.
                     fh.write(
                         json.dumps(
-                            _expand_env_map(env_pairs, notes=notes, server=server_name),
+                            _expand_env_map(
+                                env_pairs,
+                                notes=notes,
+                                server=server_name,
+                                logged=None if notes is None else notes.placeholder_misses_logged,
+                            ),
                             sort_keys=True,
                         )
                     )
@@ -496,6 +503,25 @@ def _named_in_tools(servers: Mapping[str, Any], tools: Any) -> dict[str, Any]:
     }
 
 
+def _note_declared(approvals: LaunchApprovals | None, servers: Any) -> None:
+    """Census a raw server map before filtering; unknown shapes retire no trust."""
+    if approvals is None:
+        return
+    if not isinstance(servers, dict):
+        approvals.declared_incomplete = True
+        return
+    for name, entry in servers.items():
+        if not isinstance(name, str) or not isinstance(entry, dict):
+            approvals.declared_incomplete = True
+            continue
+        approvals.note_declared(name)
+
+
+def _kept_per_chat(name: str, roots_excluded: frozenset[str], decided: frozenset[str]) -> bool:
+    """A name the folder rule decided keeps its own answer; any other spelling reads its alias's."""
+    return name in roots_excluded if name in decided else roots_observed(name, roots_excluded)
+
+
 def _rewrite_single_spec(
     spec: dict[str, Any],
     *,
@@ -505,6 +531,7 @@ def _rewrite_single_spec(
     sandbox_mode: str,
     approval_mode: str,
     stub_servers: frozenset[str],
+    roots_excluded: frozenset[str] = frozenset(),
     pooling_enabled: bool = True,
     forward_env: bool = False,
     identity_keys: Collection[str] = (),
@@ -565,6 +592,8 @@ def _rewrite_single_spec(
     pass routes is the exception; the stub-decoupling design note says why.
     """
     agent_name = spec.get("name") or ""
+    _note_declared(approvals, spec.get("mcpServers", {}))
+    _note_declared(approvals, inject_servers if inject_servers is not None else {})
     servers = spec.get("mcpServers") or {}
     if not isinstance(servers, dict):
         servers = {}
@@ -682,13 +711,17 @@ def _rewrite_single_spec(
         # for. Strip only the internal ``poolable`` hint, which is ours and not
         # kiro-cli's.
         #
-        # A spec-level ``poolable: true`` deliberately does NOT opt a server in
-        # any more. It cannot: the broker and the session's overlay are both
+        # A spec-level ``poolable: true`` deliberately does NOT opt a server
+        # in. It cannot: the broker and the session's overlay are both
         # gated on the config list, and teaching those gates to read agent specs
         # would put filesystem IO behind every ``KiroCrewConfig.load()`` (244
-        # call sites, uncached). Honouring it only in this function produced a
-        # stub nothing pointed at, and a dashboard row that read "stub" for a
-        # server that had none. One source of truth instead.
+        # call sites, uncached). Honouring it only in this function would produce
+        # a stub nothing points at, and a dashboard row that reads "stub" for a
+        # server that has none. One source of truth instead.
+        # The name-wide decision already includes every declaration's vault facts.
+        if _kept_per_chat(name, roots_excluded, stub_servers):
+            new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
+            continue
         if name not in stub_servers and not (
             secret_reference_keys(entry.get("env"))
             and routed_for_secret_reference(name, stub_servers)
@@ -798,6 +831,7 @@ def _rewrite_single_spec(
             entry=entry,
             resolved_cmd=resolved_cmd,
             entry_env=entry_env,
+            notes=notes,
         ):
             if not stay_wrapped:
                 new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
@@ -931,6 +965,7 @@ def _rewrite_single_spec(
             entry=entry,
             resolved_cmd=resolved_cmd,
             entry_env=entry_env,
+            notes=notes,
         ):
             if not inject_stay_wrapped:
                 # Not injected at all: kiro-cli's own merge of the real settings
@@ -989,6 +1024,7 @@ def _injectable_settings_servers(
     settings_spec: dict[str, Any],
     stub_servers: frozenset[str],
     *,
+    roots_excluded: frozenset[str] = frozenset(),
     pooling_enabled: bool = True,
     forward_env: bool = False,
     identity_keys: Collection[str] = (),
@@ -1050,6 +1086,12 @@ def _injectable_settings_servers(
         if "command" not in entry or mcp_entry_is_remote(entry):
             # HTTP/SSE — no stub needed; kiro-cli merges it from the real
             # settings file. A placeholder ``command`` does not make it stdio.
+            continue
+        # Injected under its alias key, it would take the name of a twin kept per chat.
+        if (
+            _kept_per_chat(name, roots_excluded, stub_servers)
+            or mcp_server_alias(name) in roots_excluded
+        ):
             continue
         if not (name in stub_servers or mcp_server_alias(name) in stub_servers):
             # Not stubbed: leave it to kiro-cli's own merge of the real
@@ -1114,6 +1156,7 @@ def _admit_launch(
     entry: Mapping[str, Any],
     resolved_cmd: str,
     entry_env: dict[str, Any],
+    notes: _RewritePassNotes | None = None,
 ) -> bool:
     """Whether a stubbed entry may be wrapped, i.e. launched by gatewayd outside the sandbox.
 
@@ -1126,7 +1169,12 @@ def _admit_launch(
         return True
     target_args = _spec_args(entry)
     fingerprint = launch_fingerprint(resolved_cmd, target_args, entry_env)
-    derived_env_hash = env_fingerprint(_expand_env_map(entry_env))
+    # Only the pass's logged misses, not ``notes=``: a refused launch left unwrapped
+    # writes no sidecar, so its placeholder must not make the pass uncacheable.
+    expanded_env = _expand_env_map(
+        entry_env, server=name, logged=None if notes is None else notes.placeholder_misses_logged
+    )
+    derived_env_hash = env_fingerprint(expanded_env)
     if not approvals.admit(
         name,
         fingerprint,
@@ -1136,6 +1184,7 @@ def _admit_launch(
         # host secret behind ``${VAR}`` is never rendered on the dashboard.
         env=entry_env,
         derived_env_hash=derived_env_hash,
+        prefold=prefold_digests(entry_env, expanded_env),
     ):
         # Names only: the args and env may carry tokens.
         if approvals.refused.get(target_stem(name)) == REFUSED_TOO_MANY:

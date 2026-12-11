@@ -28,7 +28,7 @@ import kiro_crew
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, data_home
-from kiro_crew.dashboard import system_windows_probes
+from kiro_crew.dashboard import entry_gate, system_windows_probes
 from kiro_crew.dashboard.state import (
     DashboardState,
 )
@@ -40,7 +40,7 @@ from kiro_crew.embeddings import (
     model_file_present,
     ollama_backend_selected,
 )
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.executors import system_metrics_executor
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.owner_only_files import restrict_file_to_owner_soft
 from kiro_crew.platform import current_context
@@ -57,16 +57,21 @@ logger = logging.getLogger(__name__)
 def _resolve_tool(name: str, fallback: str) -> str:
     """The absolute path to run the system command *name* with.
 
-    ``shutil.which`` may fail when PATH is minimal (e.g. launched as a background
-    service), so the command's known location stands in when it finds nothing.
+    Looked up in the fixed system directories only, never on ``PATH``: the
+    gateway's ``PATH`` can lead with a directory the agent can write
+    (``~/.local/bin``), and these commands run in the gateway, outside the
+    sandbox, on every metrics poll. The command's known location stands in when
+    no system directory has it, so a missing tool fails the same way it did.
     """
-    return shutil.which(name) or fallback
+    return platform_compat.trusted_system_bin_quiet(name) or fallback
 
 
-# Absolute paths for macOS system commands, resolved once at import.
+# Absolute paths for the system commands the metrics read, resolved once at import.
 _SYSCTL = _resolve_tool("sysctl", "/usr/sbin/sysctl")
-_VM_STAT = _resolve_tool("vm_stat", "/usr/bin/vm_stat")
 _NETSTAT = _resolve_tool("netstat", "/usr/sbin/netstat")
+_PS = _resolve_tool("ps", "/bin/ps")
+# No fixed fallback: with no system ``pgrep`` the darwin child count reads 0.
+_PGREP = platform_compat.trusted_system_bin_quiet("pgrep")
 
 # Server-side network speed tracking (survives page refresh)
 _prev_net: dict[str, float] = {"rx": 0.0, "tx": 0.0, "ts": 0.0}
@@ -267,7 +272,7 @@ async def api_status(request: web.Request) -> web.Response:
     data.update(
         {
             "uptime_secs": int(uptime),
-            "messages_received": state.messages_received,
+            "messages_received": data["messages"],
             "cron": state.crons.status(),
             "stats": Stats().snapshot(),
             "stats_summary": Stats().summary(),
@@ -281,6 +286,8 @@ async def api_status(request: web.Request) -> web.Response:
             "gateway_rss_mb": gateway_rss_mb,
             "watchdog_rss_max_mb": watchdog_rss_max_mb,
             "data_home_access": data_home_access,
+            # Why the entry port was closed while the gateway runs; "" when it was not.
+            "entry_port_closed": entry_gate.closed_reason(request.app),
             # Why session-map writes fail after an unreadable startup read, and the fix.
             "session_map_writes_refused": map_writes_refused,
             "session_map_remedy": (
@@ -413,64 +420,18 @@ def _get_owner_hash(state: DashboardState) -> str:
     return h
 
 
-def _parse_vm_stat(vm_stat_output: str) -> tuple[int, dict[str, int]]:
-    """Parse `vm_stat` output into ``(page_size, {stat_name: pages})``.
+def _macos_memory_gb(total_bytes: int, available_gb: float) -> tuple[float, float]:
+    """Return ``(used_gb, free_gb)`` with free as the spawn floor's available figure.
 
-    Page size defaults to 16 KiB (Apple Silicon) if the header is absent.
+    *available_gb* is ``subagent._macos_available_memory_gb()``, the Mach
+    reading the spawn floor and ``resource_status`` throttle on and the one
+    ``memory_pressure`` prints as its free percentage. Reading that one probe
+    keeps the header's MEM gauge and the scheduler on a single number. Used is
+    the rest of physical memory.
     """
-    page_size = 16384
-    counts: dict[str, int] = {}
-    for line in vm_stat_output.splitlines():
-        if "page size of" in line:
-            with contextlib.suppress(ValueError, IndexError):
-                page_size = int(line.split()[-2])
-            continue
-        key, sep, val = line.partition(":")
-        if not sep:
-            continue
-        val = val.strip().rstrip(".")
-        if val.isdigit():
-            counts[key.strip()] = int(val)
-    return page_size, counts
-
-
-def _macos_memory_gb(total_bytes: int, vm_stat_output: str) -> tuple[float, float]:
-    """Return ``(used_gb, free_gb)`` matching macOS Activity Monitor's numbers.
-
-    Activity Monitor's "Memory Used" is ``App Memory + Wired + Compressed``:
-
-        App Memory = anonymous pages - purgeable pages   (dirty app allocations)
-        Wired      = wired-down pages                     (kernel/non-pageable)
-        Compressed = pages occupied by the compressor
-
-    Everything else — free pages plus the reclaimable file-backed cache
-    ("Cached Files") — is reported as free/available, so ``used + free`` equals
-    total.
-
-    The previous implementation counted *every* inactive page as free and
-    ignored compressed memory entirely, which under-reported "used" by several
-    GB versus Activity Monitor and `memory_pressure` (e.g. it showed 28 GB used
-    where Activity Monitor reported ~33 GB on a 48 GB machine). "Pages inactive"
-    includes dirty anonymous pages that are genuinely in use, not just
-    reclaimable cache, so it must not be treated as free.
-    """
-    page_size, counts = _parse_vm_stat(vm_stat_output)
-
-    anonymous = counts.get("Anonymous pages", 0)
-    purgeable = counts.get("Pages purgeable", 0)
-    wired = counts.get("Pages wired down", 0)
-    compressed = counts.get("Pages occupied by compressor", 0)
-
-    if anonymous:
-        app_pages = max(0, anonymous - purgeable)
-    else:
-        # Legacy vm_stat without the "Anonymous pages" line: fall back to the
-        # active-page count as an approximation of app memory.
-        app_pages = counts.get("Pages active", 0)
-
-    used_bytes = (app_pages + wired + compressed) * page_size
-    # Never exceed physical memory (guards against a parse/field mismatch).
-    used_bytes = max(0, min(used_bytes, total_bytes))
+    # Never exceed physical memory (the probe's page size is not sysctl's total).
+    available_bytes = max(0, min(int(available_gb * (1024**3)), total_bytes))
+    used_bytes = total_bytes - available_bytes
 
     used_gb = round(used_bytes / (1024**3), 1)
     free_gb = round((total_bytes - used_bytes) / (1024**3), 1)
@@ -556,7 +517,7 @@ def _scan_mcp_processes() -> dict[str, object]:
             }
             try:
                 out = subprocess.check_output(
-                    ["ps", "-eo", "pid,command"],
+                    [_PS, "-eo", "pid,command"],
                     timeout=5,
                     text=True,
                     encoding="utf-8",
@@ -648,14 +609,19 @@ def _collect_system_metrics() -> dict[str, object]:
         if sys.platform == "darwin":
             out = subprocess.check_output([_SYSCTL, "-n", "hw.memsize"], timeout=2).decode().strip()
             total_bytes = int(out)
-            vm = subprocess.check_output([_VM_STAT], timeout=2).decode()
-            mem_used, mem_free = _macos_memory_gb(total_bytes, vm)
+            from kiro_crew import subagent
+
+            available_gb = subagent._macos_available_memory_gb()
             # Published only once BOTH reads succeeded: a sysctl that answers
-            # and a vm_stat that then fails must not leave a live total beside
-            # a log line saying the live figures are unavailable.
-            data["mem_total_gb"] = round(total_bytes / (1024**3), 1)
-            data["mem_used_gb"] = mem_used
-            data["mem_free_gb"] = mem_free
+            # and an available probe that then fails must not leave a live
+            # total beside a log line saying the live figures are unavailable.
+            if available_gb > 0:
+                mem_used, mem_free = _macos_memory_gb(total_bytes, available_gb)
+                data["mem_total_gb"] = round(total_bytes / (1024**3), 1)
+                data["mem_used_gb"] = mem_used
+                data["mem_free_gb"] = mem_free
+            else:
+                _live_mem_probe_unavailable("the Mach available-memory probe returned nothing")
         elif sys.platform == "win32":
             mem = platform_compat.system_memory()
             if mem:
@@ -741,7 +707,7 @@ def _collect_system_metrics() -> dict[str, object]:
         if cpu_pct is None:
             try:
                 ps_cpu = subprocess.check_output(
-                    ["ps", "-A", "-o", "%cpu"], timeout=2, stderr=subprocess.DEVNULL
+                    [_PS, "-A", "-o", "%cpu"], timeout=2, stderr=subprocess.DEVNULL
                 ).decode()
                 total_cpu = sum(float(x) for x in ps_cpu.strip().splitlines()[1:] if x.strip())
                 cpu_pct = min(100.0, round(total_cpu / cores, 1))
@@ -830,9 +796,13 @@ def _collect_system_metrics() -> dict[str, object]:
     try:
         my_pid = os.getpid()
         if sys.platform == "darwin":
-            ps_out = subprocess.check_output(
-                ["pgrep", "-P", str(my_pid)], timeout=2, stderr=subprocess.DEVNULL
-            ).decode()
+            ps_out = (
+                subprocess.check_output(
+                    [_PGREP, "-P", str(my_pid)], timeout=2, stderr=subprocess.DEVNULL
+                ).decode()
+                if _PGREP
+                else ""
+            )
             child_pids = [p.strip() for p in ps_out.splitlines() if p.strip()]
         else:
             task_dir = Path(f"/proc/{my_pid}/task")
@@ -928,21 +898,10 @@ async def api_system(request: web.Request) -> web.Response:
         if now - _metrics_cache_ts < _METRICS_CACHE_TTL and _metrics_cache:
             return web.json_response(_metrics_cache)
         loop = asyncio.get_running_loop()
-        # subprocess_executor (mc-subproc), NOT the default pool: this is
-        # browser-triggered on a 2s poll and spawns up to six subprocesses on a
-        # host without /proc, so leaving it in the default pool let it contend
-        # with the getaddrinfo calls the event loop files there.
-        data = await loop.run_in_executor(subprocess_executor(), _collect_system_metrics)
+        data = await loop.run_in_executor(system_metrics_executor(), _collect_system_metrics)
         _metrics_cache = data
         _metrics_cache_ts = time.monotonic()
     return web.json_response(data)
-
-
-async def _require_owner(request: web.Request, operation: str) -> web.Response | None:
-    """The shared owner gate, imported late: ``handlers`` imports this module."""
-    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-
-    return await require_owner_dashboard_request(request, operation)
 
 
 def _reconciler(request: web.Request) -> Any:
@@ -971,7 +930,10 @@ async def api_leaked_runtimes(request: web.Request) -> web.Response:
 
 async def api_leaked_runtimes_reclaim(request: web.Request) -> web.Response:
     """Owner-only, confirm-required: end the leaked runtimes once through the gated kill path."""
-    denied = await _require_owner(request, "leaked_runtimes.reclaim")
+    # Imported late: ``handlers`` imports this module.
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    denied = await require_owner_dashboard_request(request, "leaked_runtimes.reclaim")
     if denied is not None:
         return denied
     try:

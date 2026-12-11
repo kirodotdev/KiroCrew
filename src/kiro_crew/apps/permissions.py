@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
+from kiro_crew.apps import harness_requirements, host_data_grants
 from kiro_crew.apps.manager import _read_installed, get_app_manifest, is_app_enabled
 from kiro_crew.apps.manifest import AppManifest
 
@@ -73,10 +74,33 @@ def check_tool_permission(app_name: str, tool_name: str, manifest: AppManifest) 
 
     Returns True if the tool is in the app's declared mcpTools list,
     or if the app declares no tool restrictions (empty list = unrestricted).
+    A host tool declared in ref form (``@kirocrew-core/memory_recall``) counts
+    as its bare name; see :func:`_declared_tool_names`.
     """
     if not manifest.permissions.mcpTools:
         return True  # no restrictions declared
-    return tool_name in manifest.permissions.mcpTools
+    return tool_name in _declared_tool_names(manifest)
+
+
+def _declared_tool_names(manifest: AppManifest) -> set[str]:
+    """``permissions.mcpTools`` with each managed-server ref cut to its bare tool name.
+
+    Agent ``tools`` lists name a host tool as ``@<server>/<tool>``, so an author may
+    write that form here too. Managed tools are judged by bare name, so a ref whose
+    ``<server>`` is a host-managed server counts as ``<tool>``. Any other entry, an
+    app's own ``@<app>/...`` or ``@<app>:...`` tool included, is kept as written.
+    """
+    from kiro_crew.mcp_discovery import _MANAGED_SERVER_TOOL_MODULES
+
+    names: set[str] = set()
+    for entry in manifest.permissions.mcpTools:
+        if entry.startswith("@"):
+            server, sep, tool = entry[1:].partition("/")
+            if sep and tool and server in _MANAGED_SERVER_TOOL_MODULES:
+                names.add(tool)
+                continue
+        names.add(entry)
+    return names
 
 
 #: Managed tools the framework wires into every app agent's own view, so a
@@ -284,6 +308,36 @@ def session_approval_denial_cause(app_name: str, *, manifest: AppManifest | None
         return SESSION_APPROVAL_UNAVAILABLE
 
 
+#: The ``chatSlots`` grant is not in the app's live manifest.
+CHAT_SLOTS_NOT_DECLARED = "chat_slots_not_declared"
+
+
+def chat_slots_denial_cause(app_name: str) -> str:
+    """Why *app_name* may not run goal loops on its own chat slots, ``""`` when it may.
+
+    Read live on every call, manifest first and then the installed record, in the
+    order :func:`session_approval_denial_cause` uses, so a disable or a manifest
+    edit takes effect on the next request.
+    """
+    if not app_name:
+        return SESSION_APPROVAL_UNAVAILABLE
+    try:
+        manifest = get_app_manifest(app_name)
+        if manifest is None:
+            return SESSION_APPROVAL_UNAVAILABLE
+        if not manifest.permissions.chatSlots:
+            return CHAT_SLOTS_NOT_DECLARED
+        meta = _read_installed(app_name, manifest=manifest)
+        if meta is None:
+            return SESSION_APPROVAL_UNAVAILABLE
+        if not meta.enabled:
+            return SESSION_APPROVAL_DISABLED
+        return "" if is_app_enabled(app_name) else SESSION_APPROVAL_UNAVAILABLE
+    except Exception:
+        logger.warning("Could not resolve the chatSlots grant for app %s", app_name, exc_info=True)
+        return SESSION_APPROVAL_UNAVAILABLE
+
+
 def app_can_manage_session_approvals(app_name: str, *, manifest: AppManifest | None = None) -> bool:
     """Return whether an enabled app holds the user-session control grant.
 
@@ -343,6 +397,28 @@ _DESKTOP_CAPABILITY_WORDS = {
 
 #: How the install summary words each ``permissions.browser`` verb. An install
 #: approves none of them: the owner approves each on the app's page.
+#: ``permissions.hostData`` entry -> what the install summary says the gateway does.
+_HOST_DATA_WORDS: dict[str, str] = {
+    host_data_grants.AWS_PROFILES_READ: (
+        "reads your registered AWS profiles (names, regions and account ids, never keys)"
+        " and the profile names in your AWS config files"
+    ),
+    host_data_grants.AWS_PROFILES_EDIT: "adds and removes registered AWS profiles (not ~/.aws)",
+    host_data_grants.ARTIFACTS_READ: (
+        "reads every artifact in your library, not just its own (read-only)"
+    ),
+    host_data_grants.EXPORT_SNAPSHOT: "copies a redacted snapshot of your data into its folder",
+    host_data_grants.EXPORT_SESSIONS: (
+        "copies your chat sessions, and kiro-cli's session files on request, redacted,"
+        " into its folder"
+    ),
+    host_data_grants.EXPORT_SESSIONS_ATTACHMENTS: (
+        "adds the pictures shared in those chats to that copy; credentials are removed"
+        " from text, not from images"
+    ),
+    host_data_grants.EXPORT_CONVERSATIONS: "adds kiro-cli's conversations, redacted, to that copy",
+}
+
 _BROWSER_VERB_WORDS = {
     "view": "see the page you and the Bot are browsing",
     "read": "read that page",
@@ -374,6 +450,10 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("  Chat:      runs its own chat sessions, listed under the app")
     if perms.hiddenSessions:
         lines.append("  Chat list: keeps its own chats out of your session list")
+    if perms.sandboxedChildren:
+        lines.append(
+            "  Programs:  runs long-lived programs of its own, sandboxed and resource-limited"
+        )
     if perms.chatLaunch is not None:
         launch = perms.chatLaunch
         where = f" in the {launch.folder!r} folder" if launch.folder else ""
@@ -396,6 +476,47 @@ def format_permissions_summary(manifest: AppManifest) -> str:
             f"  Webhooks:  accepts requests from outside services, which can start work"
             f" (security-policy name {manifest.name!r})"
         )
+    if perms.mcpInventory:
+        lines.append("  MCP:       sees the names of your MCP servers and their tools, never their")
+        lines.append("             commands or settings, and may start one you turned on to")
+        lines.append("             list its tools")
+    if perms.githubCli:
+        lines.append("  GitHub:    the gateway runs these gh commands for it with your gh login;")
+        lines.append("             the app gets their redacted output, never your token:")
+        lines.extend(f"             {command}" for command in perms.githubCli)
+    if perms.awsCli:
+        lines.append("  AWS:       runs these AWS commands with your AWS profiles; a command")
+        lines.append("             that costs money runs only after you confirm that service")
+        lines.append("             for the AWS account:")
+        lines.extend(f"               aws {entry}" for entry in perms.awsCli)
+    if perms.workflows:
+        lines.append("  Workflows: runs these workflows it ships, as itself, under your approval")
+        lines.append("             rules and its own limits; their agents get none of the")
+        lines.append("             gateway's own tools:")
+        lines.extend(f"             {workflow}" for workflow in perms.workflows)
+    if perms.members:
+        lines.append("  Bots:      adds bots of its own to your crew, gives them work and removes")
+        lines.append("             them again; never changes or removes a bot you made or")
+        lines.append("             another app's")
+    if perms.unattended:
+        lines.append("  Unattended: runs its own agents with nobody watching; a tool call runs")
+        lines.append("             only when the task allows that tool, every file it touches")
+        lines.append("             is in the app's own folder and your policy allows it; any")
+        lines.append("             other call is refused, never asked")
+    if perms.slack:
+        lines.append("  Slack:     posts and edits its own messages in the Slack channels you set")
+        lines.append("             up in Settings → Messaging Channels → Slack, and replies under")
+        lines.append("             a thread it started; never another message or channel")
+    if perms.pods:
+        lines.append("  Pods:      calls a running pod's API, and gives you a pod's sign-in link")
+        lines.append("             when you open it, only for a pod running the checkout it")
+        lines.append("             names; never another clone's pod")
+    host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]
+    if host_data:
+        lines.append("  Your data: the gateway, for it:")
+        lines.extend(f"             {words}" for words in host_data)
+    if harness_requirements.declared_requirements(perms.harnessRequirements):
+        lines.append(f"  Harness:   {harness_requirements.INSTALL_WORDS}")
 
     if not lines:
         return "  No special permissions required"

@@ -15,9 +15,60 @@ report that the host has no AWS access at all — while `aws sts
 get-caller-identity` works the whole time.
 
 The refusal carries the sanctioned path with it, so the agent is told to run
-`aws configure list-profiles` and `aws sts get-caller-identity` instead of
-reading the file. If you still see that conclusion, run `kirocrew doctor` —
-its **Credentials** section reports whether anything is actually configured.
+the command it wanted plainly, on your default setup, and to confirm the
+identity with `aws sts get-caller-identity` instead of reading the file. It is
+told to pass a profile flag only with a name you gave it. If you still see that
+conclusion, run `kirocrew doctor` — its **Credentials** section reports whether
+anything is actually configured.
+
+Whether your setup reaches the agent depends on what its chat can see:
+
+| The chat runs on | What `aws` in the chat can read |
+|---|---|
+| The `standard` sandbox tier (the default) | `~/.aws`. Your setup works as it does in your terminal. |
+| The `strict` tier | Nothing of `~/.aws`. No file route works. |
+| The `cc` tier | Only `~/.aws/config`. The supported route is a `credential_process` in that file. |
+| An agent harness Kiro Crew masks | Nothing of `~/.aws` on any tier; on `codex` only `~/.aws/config`. |
+
+`strict` comes from your sandbox settings (`agent.sandbox`,
+`agent.harness_sandbox`) or from an organization's sandbox floor, `cc` only
+from such a floor, and your settings do not lower a floor. Something outside
+Kiro Crew can hide your AWS files too, such as a sandbox the host runs agents
+in. When `aws` in a chat finds no credentials, or says a profile could not be
+found, the agent is told not to retry that command: a
+profile flag does not help there, and neither does a credential command run in
+the chat's shell (such as `ada`), which cannot reach your files or sign-in from
+there.
+
+The agent can then ask Kiro Crew for access instead, with the `aws_access`
+tool. It does not matter what hides the files: a sandbox tier of Kiro Crew's,
+or a sandbox the host runs agents in. You are shown the account and the role
+your own AWS setup resolves to, and you answer once or no. A yes covers that
+account and role in every chat until Kiro Crew restarts: each `aws` command an
+agent runs with it is handed credentials from your setup as it runs, and no
+chat asks you again for the same account and role. Another account or role
+asks again. The agent is told the account and the role, never a
+credential, and a credential with no end time is not handed out.
+
+The first request for an account and role asks a person. No approval mode
+answers it, so until you have said yes a chat with
+nobody to ask (a scheduled run, for example) gets no AWS access. If your setup
+does not resolve, for example because a sign-in ran out, the agent is told to
+report the step you take in your own terminal.
+
+On a host with an enterprise governance policy, or where such a policy raises
+the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
+changes that. The agent is told so, and asks you which way to AWS that host's
+administrator set up.
+
+Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
+on its first turn and again after a compaction. A Bot's own chat is told that
+its worker does AWS work.
+
+AWS keys set in the environment the gateway runs in are not passed to agents:
+the key id, the secret key, the session token and the older security token
+variable are all dropped, and the gateway log names the variables it dropped,
+never their values. Keep keys in your own AWS files instead.
 
 ## What is refused, and why
 
@@ -29,7 +80,9 @@ its **Credentials** section reports whether anything is actually configured.
 | Exfiltration shapes | `curl -d @file`, `wget --post-file`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |
 | Destructive operations | `rm -rf /`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These are disable-able if you want them (see below); the credential ones are not. The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
 | Self-protection | minting a dashboard token, killing the gateway, an inline interpreter that imports Kiro Crew | Prevents the agent from escalating its own access or shutting down its supervisor. |
-| ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. |
+| ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names; `git` or `tar` over an ssh transport to the same targets (`git clone localhost:repo`, `git fetch ssh://127.0.0.1/repo`, `tar -cf localhost:out.tar dir`, or a `GIT_SSH_COMMAND`/`core.sshCommand`/`ext::`/`--rsh-command` value that dials this host) | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. Local `git` work, a clone of a local path or an http(s) URL, a fetch from another host and a local `tar` archive are not affected. |
+| Very deep nesting | a command with more than 32 `$( )`, `<( )` or `>( )` substitutions open inside each other | Each rule re-reads every nested body, so the cost grows with the depth; past 32 no rule can read the command in bounded time. The refusal says `substitution nesting deeper than 32` and asks for a flatter command. No session override waives it. Backticks and plain `( )` groups do not count. |
+| Very long repeated variables | a command whose same-line variables, once their values are put in for every use, add more than 20 KiB of text, such as a long quoted value assigned once and then used hundreds of times | The rules read the command as the shell runs it, with every value put in, so such a command takes them seconds to minutes. The refusal says `variable substitutions adding more than 20480 characters` and asks you to write the value out or split the command. No session override waives it. A command wrapped in `bash -c '...'` is read more than once and counts more. |
 
 The full built-in rule list, with a human-readable description per rule, is in
 the dashboard under **Settings → Security**.
@@ -102,9 +155,12 @@ kirocrew doctor
 
 The **Credentials** section reports:
 
-- whether an AWS config or credentials file exists, and which profiles it names
-- whether a `credential_process` entry is configured (short-lived, auto-refreshing
-  credentials — the recommended setup)
+- whether an AWS config or credentials file exists, and which profiles it names.
+  When the host refuses to check `~/.aws` (an agent sandbox that hides it, or a
+  `~/.aws` you lack permission on), it says it could not check and why, tells you
+  to run `kirocrew doctor` from your own terminal or check the folder's
+  permissions, and the rest of the report still runs
+- whether the profile in use has a `credential_process` entry
 - whether this host mounts an MCP server that vends credentials directly, which
   some managed and enterprise editions install
 - on Linux, whether sandboxed agents can see your Kerberos ticket. The sandbox
@@ -124,6 +180,87 @@ The **Credentials** section reports:
 
 Nothing in that section reads a secret value, and it never fails the overall
 `doctor` run — a missing AWS setup is not a Kiro Crew fault.
+
+## Finding who was refused what
+
+Every tool call, governance decision and dashboard or API access is recorded in
+the security event log, `security_events.jsonl` in the config directory. A row
+holds the time, event type, caller identity, agent, source (`dashboard`, `slack`,
+`cron`, ...), operation, outcome, the resources and error text, and the hash
+that chains it to the row before it. The signing key is kept outside the log
+directory. `kirocrew security events` prints the newest 20 rows; the flags below
+narrow them and export them.
+
+| Flag | Keeps a row when |
+|---|---|
+| `--operation X`, `--outcome X`, `--source X`, `--caller X` | that field equals `X` exactly (`--caller` reads the caller identity) |
+| `--since T`, `--until T` | its time is at or after `--since` and before `--until` |
+| `-n N` | at most `N` rows are shown (default 20, counted after the filters) |
+| `--format F` | `text` (default), `jsonl` or `csv` |
+| `--out FILE` | writes a `jsonl` or `csv` export to `FILE` and `FILE.manifest.json` |
+
+`--by-type` prints totals instead of rows: for the window and field filters given,
+the count and stored bytes of each event type, most bytes first, then the total and
+the oldest and newest time counted. It reads the live log and the closed segments,
+is not held to the 50,000-row budget below, and writes nothing; `-n`, `--format` and
+`--out` do not apply to it and each prints a warning.
+
+Flags combine, and a row must match every field filter. A value is compared as
+whole text, never as a pattern, and case matters: `--outcome Denied` finds
+nothing. A time is an age (a number and `s`, `m`, `h`, `d` or `w`, such as `7d`)
+or an ISO 8601 instant; one without an offset is read as UTC. An unreadable time,
+or a `--since` that is not earlier than `--until`, prints an error and exits 2.
+A field filter looks at the newest 50,000 rows of the window. If that budget ran
+out first, standard error says it looked at the newest 50000 rows only; an
+earlier `--until` reaches older rows.
+
+### Export
+
+`--format jsonl` writes each row as stored, one JSON object per line. `--format
+csv` writes a header and one row per event in a fixed column order (`timestamp`,
+`event_id`, `event_type`, `caller_identity`, `agent`, `source`, `operation`,
+`tool_kind`, `outcome`, `resources`, `downstream_service`, `request_id`, `error`,
+`metadata`, `prev_hash`, `entry_hash`). Control characters other than tab,
+newline and carriage return are removed from CSV cells, and a cell that starts
+with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` so a
+spreadsheet does not run it as a formula. An export holds every match, oldest
+first, unless you give `-n`, which keeps the newest `N`. An unknown format prints
+a warning and shows text. `--out` with `text` is ignored with a warning.
+
+Without `--out`, the export goes to standard output and a `rows=N first=...
+last=...` line goes to standard error. With `--out FILE`, two new files are
+created, readable by the owner only: `FILE` and `FILE.manifest.json`. Neither is
+ever overwritten. If either already exists, the command exits 1 with `could not
+write FILE: it or its manifest already exists; nothing written`. Any other write
+failure also exits 1 and deletes whatever it had created, so no half export is
+left. The messages name the file, not its full path.
+
+The manifest records `format`, `exported_at`, the `filters` given, `since` and
+`until`, `rows`, `first_timestamp`, `last_timestamp`, `chain_hash_first`,
+`chain_hash_last`, `scan_capped` and `sha256`. What each lets you check:
+
+- `sha256` is the SHA-256 of the export file's text. `sha256sum FILE` matching it
+  shows the file has not changed since the export. It is an unkeyed hash, so it
+  does not stop someone who rewrites both files.
+- `chain_hash_first` and `chain_hash_last` are the `entry_hash` of the first and
+  last exported rows (`null` for an empty export). Compare them with the `entry_hash`
+  of the same rows in the log to show the ends of the export are real log entries.
+  `kirocrew security verify` checks the whole chain in the log itself. A rotated
+  segment starts a new chain, so an export that spans one has ends in two chains.
+- `scan_capped: true` means older matching rows were not looked at, so the
+  export may be incomplete.
+
+### Examples
+
+```bash
+kirocrew security events --outcome denied --caller dashboard:alice --since 7d -n 50
+kirocrew security events --outcome denied --since 7d --format csv --out denied-week.csv
+sha256sum denied-week.csv && grep '"sha256"' denied-week.csv.manifest.json
+```
+
+The first prints one caller's refusals from the last week. The second writes
+every refusal from the week to a spreadsheet file plus its manifest, and the
+third compares the file's hash with the manifest's.
 
 ## Adjusting the rules
 

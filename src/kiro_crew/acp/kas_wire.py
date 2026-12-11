@@ -106,6 +106,11 @@ FIELD_CONVERSATION_SUMMARY = "conversationSummary"
 FIELD_CONTENT = "content"
 FIELD_PROMPT_TURN_SUMMARIES = "promptTurnSummaries"
 FIELD_AGENT_SUBTASK_ID = "agentSubtaskId"
+# A permission request's asker (:func:`requesting_subagent`).
+FIELD_REQUESTER = "requester"
+FIELD_SUBAGENT = "subagent"
+FIELD_AGENT_NAME = "agentName"
+FIELD_DEPTH = "depth"
 FIELD_PIPELINE = "pipeline"
 FIELD_STAGES = "stages"
 FIELD_UNIT = "unit"
@@ -129,6 +134,27 @@ def kiro_meta(update: dict) -> dict[str, Any] | None:
     meta = update.get(META_KEY)
     kiro = meta.get(KIRO_KEY) if isinstance(meta, dict) else None
     return kiro if isinstance(kiro, dict) else None
+
+
+def requesting_subagent(params: object) -> tuple[object, object] | None:
+    """The ``(name, depth)`` of the sub-agent a ``session/request_permission`` names, or ``None``.
+
+    The engine puts ``requester.subagent`` under the request's ``_meta.kiro`` when a
+    sub-agent raised it: ``agentName`` is the name it resolved that sub-agent's
+    definition by (:data:`FIELD_AGENT_NAME`) and ``depth`` how far under the
+    session's own agent it runs, 1 for one that agent started
+    (:data:`FIELD_DEPTH`). ``None`` when any hop is missing or not an object: the
+    session's own request, and every request of an engine that does not send the
+    field (0.66.117 and earlier do not; 0.66.119 does). The two values are returned
+    as the engine sent them, a missing one as ``None``; the reader checks their
+    types.
+    """
+    kiro = kiro_meta(params) if isinstance(params, dict) else None
+    requester = kiro.get(FIELD_REQUESTER) if kiro is not None else None
+    subagent = requester.get(FIELD_SUBAGENT) if isinstance(requester, dict) else None
+    if not isinstance(subagent, dict):
+        return None
+    return subagent.get(FIELD_AGENT_NAME), subagent.get(FIELD_DEPTH)
 
 
 def turn_boundary(update: object) -> tuple[str, str] | None:
@@ -420,18 +446,26 @@ def normalize_script_hook(hook: Any) -> NormalizedHook | None:
     )
 
 
-def crew_hooks() -> list[NormalizedHook]:
-    """Every Crew hook this surface can serve, normalized.
+def crew_hooks(session_key: str = "") -> list[NormalizedHook]:
+    """Every Crew hook this surface can serve to *session_key*, normalized.
 
     The store is the one the dashboard's hook UI writes. When it has not been
     initialized there are no hooks to serve, which answers as an empty list
     rather than an error: an unanswered request would park the agent's turn.
+    A hook scoped to a bot or a folder (:mod:`kiro_crew.hook_scope`)
+    is served only to a session in its scope.
     """
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+
     store = hooks_mod.get_global_hook_store()
     if store is None:
         return []
+    hooks = store.list_all()
+    scope = scope_of(session_key) if any(is_scoped(h) for h in hooks) else ("", "")
     out: list[NormalizedHook] = []
-    for hook in store.list_all():
+    for hook in hooks:
+        if is_scoped(hook) and not in_scope(hook, scope, session_key):
+            continue
         normalized = normalize_script_hook(hook)
         if normalized is not None:
             out.append(normalized)
@@ -619,7 +653,7 @@ def hooks_list_response(
     tool_id = _str_param(params, "toolId")
     include_disabled = params.get("includeDisabled") is True
     selected = select_hooks(
-        crew_hooks(),
+        crew_hooks(session_key),
         trigger=trigger,
         tool_id=tool_id,
         include_disabled=include_disabled,
@@ -729,6 +763,11 @@ def _resolve_listed_hook(session_key: str, hook_id: str, listed: ListedHookStore
         raise HookExecuteRefused("hook not found")
     if not normalized.enabled:
         raise HookExecuteRefused("hook is disabled")
+    from kiro_crew.hook_scope import hook_in_scope, is_scoped
+
+    # Scope is read again here: a scope narrowed since the list answer stops the run.
+    if is_scoped(hook) and not hook_in_scope(hook, session_key=session_key):
+        raise HookExecuteRefused("hook is not scoped to this session")
     return hook
 
 
@@ -895,7 +934,8 @@ async def hooks_execute(
             raise HookExecuteRefused("no owning Kiro Crew session for this ACP session")
         if not hook_id:
             raise HookExecuteRefused("hookId is missing")
-        hook = _resolve_listed_hook(session_key, hook_id, listed)
+        # Off the loop: a scoped hook names the caller's bot from the config.
+        hook = await asyncio.to_thread(_resolve_listed_hook, session_key, hook_id, listed)
         label = f"kas_execute_hook:{hook.name or hook.id}"
         refusal = await asyncio.to_thread(
             _gate_hook_command, hook.command, session_key=session_key, agent=agent

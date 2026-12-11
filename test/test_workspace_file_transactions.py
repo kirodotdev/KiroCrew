@@ -7,6 +7,7 @@ import io
 import json
 import multiprocessing
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from conftest import make_dir_link
 from kiro_crew import platform_lock_compat
 from kiro_crew.platform.governance import WORKSPACE_TOOL_KINDS, classify_tool_args
 from kiro_crew.remote_session import workspace_tools as wt
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _call(ident, name, **arguments):
@@ -259,7 +261,12 @@ _IDENT = ("-c", "user.email=a@b.c", "-c", "user.name=a")
 
 
 def _git(where, *args):
-    subprocess.run(["git", *_IDENT, "-C", str(where), *args], check=True, capture_output=True)
+    subprocess.run(
+        ["git", *_IDENT, "-C", str(where), *args],
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @needs_git
@@ -311,7 +318,7 @@ def test_git_status_runs_no_submodule_filter_driver(tmp_path):
     git(root, "submodule", "-q", "add", str(sub), "inner")
     git(root, "commit", "-q", "-m", "sub")
     inner = root / "inner"
-    git(inner, "config", "filter.x.clean", f"touch {marker}; cat")
+    git(inner, "config", "filter.x.clean", f"touch {shlex.quote(str(marker))}; cat")
     (inner / ".gitattributes").write_text("*.txt filter=x\n")
     (inner / "a.txt").write_text("two\n")  # same size: status must hash it
     out = wt.browse(wt.Workspace(str(root)), {"op": "git_status"})
@@ -360,7 +367,7 @@ def test_git_status_runs_no_repository_hook(tmp_path, where):
     hooks = root / ".git" / "hooks" if where == "hooks_dir" else root / "agent-hooks"
     hooks.mkdir(exist_ok=True)
     hook = hooks / "post-index-change"
-    hook.write_text(f"#!/bin/sh\ntouch {marker}\n", newline="\n")
+    hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n", newline="\n")
     hook.chmod(0o755)
     if where == "hooks_path":
         _git(root, "config", "core.hooksPath", str(hooks))

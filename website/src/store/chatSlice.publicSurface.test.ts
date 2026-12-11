@@ -69,7 +69,7 @@ const sourceFiles = (readdirSync(SRC, { recursive: true }) as string[])
  *  purpose. `lastChunkSeq` and `lastChunkGen` are present as `undefined`, which JSON
  *  would hide. */
 const INITIAL_STATE = {
-  activeSlot: null, activeSlotMoves: 0, activeSlotAutoMoves: 0, activeSlotRequestMoves: 0, requestSeq: 0, requestBurst: 0, activatedRequestSeq: 0, lastResumeActivation: null, messages: [], slotRunning: false, slotStopping: false, slotState: 'idle',
+  activeSlot: null, activeSlotMoves: 0, activeSlotAutoMoves: 0, activeSlotRequestMoves: 0, pickedOpens: 0, requestSeq: 0, requestBurst: 0, activatedRequestSeq: 0, lastResumeActivation: null, messages: [], slotRunning: false, slotStopping: false, slotState: 'idle',
   slotStatusDetail: {}, slotHasMore: false, slotOldestIndex: 0, slotCursorKey: null,
   slotSwitchRequestId: null, slotSwitchTarget: null, slotSwitchLatestRequestId: null, slotSwitchOrigin: null, switchSlotGone: null, slotOpenFailed: null,
   loadingOlder: false, slotOlderError: false, lastChunkSeq: undefined, lastChunkGen: undefined,
@@ -77,7 +77,7 @@ const INITIAL_STATE = {
   historyOffset: 0, unresumableResume: null, lastResumeRequestId: null, pendingResumes: {}, undeletableHistory: null,
   pendingInput: null, pendingInputSend: false, mainComposerAppend: null, agentSwitchNotice: null, creatingSlot: false, foregroundCreateId: null, pendingForkOpens: 0,
   lastCreatedActivation: null, slotContextPct: {}, slotContextTokens: {}, voicePlaying: false,
-  voicePreparing: false, voicePaused: false, voiceAudio: null, subagents: {}, subagentQueued: {}, subagentQueuedReason: {}, subagentReplayUnconfirmed: null, automations: {},
+  voicePreparing: false, voicePaused: false, voiceAudio: null, subagents: {}, subagentQueued: {}, subagentQueuedReason: {}, subagentReplayCut: {}, subagentReplayUnconfirmed: null, automations: {},
   selectedSubagentId: null, toolLog: [], workflowRuns: {}, activityOpen: false, sidePanelAlwaysOpen: false, sidePanelAlwaysOpenSetting: null, sidePanelReopenSlot: null,
   activityTab: 'changes', activityTabRequest: 0, revealRequest: null, revealNonce: 0,
   focusToolCallId: null, mcpApps: {}, slotActivity: {}, slotMessages: {}, slotPaneHasMore: {},
@@ -227,7 +227,8 @@ describe('persisted activity-panel keys', () => {
 })
 
 describe('selector identity', () => {
-  const root = (chat: ReturnType<typeof reducer>): RootState => ({ chat, dashboard: { slots: [] } } as unknown as RootState)
+  const dashboard = { slots: [] }
+  const root = (chat: ReturnType<typeof reducer>): RootState => ({ chat, dashboard } as unknown as RootState)
 
   it('empty per-slot reads return one shared reference', () => {
     const state = root(reducer(undefined, { type: '@@INIT' }))

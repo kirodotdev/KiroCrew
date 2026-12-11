@@ -264,7 +264,49 @@ def linger_warning_for_service_account() -> str | None:
     )
 
 
-def render_unit(*, user_scope: bool = False) -> str:
+def _unit_program(bin_path: str, uid: int | None) -> str:
+    """The program the unit starts for *bin_path*: the same launcher through the
+    stable link when *bin_path* is the installer venv's own launcher, else
+    *bin_path*.
+
+    The installer installs into its fixed venv and points the stable link
+    (``crew-venv-current``) at it; an in-app update installs the next version
+    beside it and repoints only the link. A unit naming the venv's own launcher
+    keeps starting the version the installer put there, so it names the launcher
+    through the link, as a unit installed from an update's tree already does.
+
+    *bin_path* is kept for ``KIROCREW_SERVICE_BIN``, when the stable name is not
+    a symlink to a tree of the layout that holds the launcher, and when the
+    userns profile will be attached but cannot follow the link
+    (:func:`apparmor.service_attachment` keeps the exact path): the program the
+    unit starts and the profile's attach point never part. *uid* is the service
+    account's; without it no profile is attached (``install_apparmor_profile``).
+    """
+    from kiro_crew.platform import wheel_engine
+    from kiro_crew.service import apparmor
+
+    if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
+        return bin_path
+    layout = wheel_engine.managed_venv_layout()
+    through = layout.stable_link / "bin" / "kirocrew"
+    try:
+        if (
+            os.path.realpath(bin_path) != os.path.realpath(layout.legacy / "bin" / "kirocrew")
+            or not layout.stable_link.is_symlink()
+            or not layout.is_managed_tree(layout.stable_link)
+            or not through.is_file()
+        ):
+            return bin_path
+    except (OSError, ValueError):
+        return bin_path
+    if uid is not None and apparmor.should_install()[0]:
+        resolved, _problem = apparmor.validate_exec_path(bin_path, expected_uid=uid)
+        if resolved is not None and apparmor.service_attachment(resolved, uid) == str(resolved):
+            return bin_path
+    return str(through)
+
+
+def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
     """Render the systemd unit file contents.
 
     Runs the gateway as the invoking user (``User=``, ``Group=``) so it reaches
@@ -279,6 +321,11 @@ def render_unit(*, user_scope: bool = False) -> str:
     :func:`selinux_refusal` only prints, so the remedy cannot drift from the real
     unit. The per-user manager rejects ``User=``/``Group=``, and has no
     ``multi-user.target``, so it installs to ``default.target``.
+
+    ``headless`` adds ``--headless`` to ``ExecStart``, so every start by the
+    manager serves no dashboard and binds loopback (``dashboard/headless.py``).
+    The command line is the only place the mode is kept:
+    :func:`kiro_crew.service.controller.installed_headless` reads it back.
     """
     bin_path = kirocrew_bin()
     user = _current_user()
@@ -291,10 +338,15 @@ def render_unit(*, user_scope: bool = False) -> str:
     # _home_for_user): under `sudo -H` the process HOME is /root while User= is
     # the sudo-selected human, and baking /root in would break service start.
     home = _home_for_user(user) if user else str(Path.home())
+    # Deferred: the facade serves every module-level name of this family.
+    from kiro_crew.service.common import service_exec_path
+
     # `--no-open` for the same reason as the launchd plist: a service starts on
     # boot and on every restart, and auto-opening a browser there is wrong. It is
     # simply less visible on a headless Linux box than on a desktop.
-    exec_start = f"{_sd_quote(bin_path)} gateway --no-open"
+    uid = _current_uid(user) if user else None
+    program = _unit_program(service_exec_path(bin_path), uid)
+    exec_start = f"{_sd_quote(program)} gateway --no-open" + (" --headless" if headless else "")
     env_lines = f"Environment={_sd_quote(f'USER={user}')}\n" + "".join(
         f"Environment={_sd_quote(f'{key}={value}')}\n"
         for key, value in service_environment(home).items()
@@ -304,7 +356,6 @@ def render_unit(*, user_scope: bool = False) -> str:
     # pod command fails with "Failed to connect to bus: No medium found".
     # Kept out of service_environment(): /run/user/<uid> has no launchd
     # equivalent. A numeric uid, not `%U`: _sd_quote escapes `%` to `%%`.
-    uid = _current_uid(user) if user else None
     if uid is not None:
         env_lines += "".join(
             f"Environment={_sd_quote(f'{key}={value}')}\n"

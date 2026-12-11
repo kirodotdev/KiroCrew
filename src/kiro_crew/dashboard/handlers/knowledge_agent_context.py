@@ -16,13 +16,12 @@ from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig, coerce_config_field, data_home, read_config_text
 from kiro_crew.dashboard.body_numbers import body_int
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
-from kiro_crew.dashboard.handlers.knowledge_access import (
-    _pipeline,
-    _require_knowledge_owner,
-    _sel_log,
-    _store,
+from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.handlers.knowledge_access import _pipeline, _sel_log, _store
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.knowledge.agent_source import add_agent_document
 from kiro_crew.knowledge.ingestion import _redact
@@ -99,7 +98,9 @@ async def search_for_context(request: web.Request) -> web.Response:
     Returns top results formatted for chat injection cards.
     Each result includes token count so frontend can show budget.
     """
-    owner_denied = await _require_knowledge_owner(request, "knowledge.search_for_context.read")
+    owner_denied = await require_owner_for_dashboard_caller(
+        request, "knowledge.search_for_context.read"
+    )
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -178,9 +179,12 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     the MCP process because ingestion needs the pipeline (reader, chunker,
     extraction pool, embedder), which only the gateway holds.
     """
-    owner_denied = await _require_knowledge_owner(request, "knowledge.agent_document.add")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.agent_document.add")
     if owner_denied is not None:
         return owner_denied
+    # A local grant's session adds a document only under the read_write memory setting.
+    if (grant_denied := await knowledge_document_refusal(request)) is not None:
+        return grant_denied
     cfg = KiroCrewConfig.load()
     if not cfg.knowledge.auto_add_documents:
         return web.json_response(

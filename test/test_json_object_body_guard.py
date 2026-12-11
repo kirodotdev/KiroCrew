@@ -149,7 +149,12 @@ _BOUNDED_CONTROL_FIELDS = (
     "body is a fixed set of control fields (an identifier, a flag, a number, a "
     "short name), so the shared 64 KB ceiling is right and is applied"
 )
+_BOUNDED_SIZED_TO_BODY = (
+    "body is a few short control fields, so a per-route cap sized to the largest "
+    "legitimate body, below the shared default, is applied"
+)
 _CAP_REASONS = {
+    _BOUNDED_SIZED_TO_BODY,
     _UNBOUNDED_USER_CONTENT,
     _CONTROL_FIELDS_CAP_PENDING,
     _BOUNDED_BY_DEFAULT,
@@ -185,18 +190,29 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "chat_voice.py::api_voice_synthesize": ("<default>", _BOUNDED_BY_DEFAULT),
     "chat_voice.py::api_voice_cancel": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/feedback.py::api_feedback_submit": ("<default>", _BOUNDED_BY_DEFAULT),
-    # One diagram source; 64 KB is four times the largest PlantUML source the
-    # redactor decodes (``_PLANTUML_SOURCE_CAP``).
+    # The live-target cutover takes a path, two flags and an optional staged path;
+    # a removal lease call takes one path or one token. Both read at 32 KiB: two paths
+    # of up to 4096 characters, JSON-escaped, and two flags.
+    "handlers/gateway_cutover.py::api_gateway_cutover": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    "handlers/gateway_cutover.py::_lease_field": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    # One diagram source, read under the default body cap.
     "handlers/plantuml_render.py::api_plantuml_svg": ("<default>", _BOUNDED_BY_DEFAULT),
     "handlers/redaction.py::api_redaction_allow_host": ("_MAX_BODY", _BOUNDED_BY_DEFAULT),
     # A control click is one short closed name, so 256 bytes is far above any
     # legitimate body.
     # One app view: a short app name and three closed fields.
     "handlers/telemetry_app_view.py::api_app_view": ("_MAX_BODY_BYTES", _BOUNDED_BY_DEFAULT),
+    # One first-run step: two short closed names.
+    "handlers/telemetry_onboarding_step.py::api_onboarding_step": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_BY_DEFAULT,
+    ),
     "handlers/telemetry_ui_control.py::api_ui_control_clicked": (
         "_MAX_BODY_BYTES",
         _BOUNDED_BY_DEFAULT,
     ),
+    # The owner's YOLO acknowledgement: one boolean, so 1 KB is far above any body.
+    "handlers/yolo_ack.py::api_yolo_ack_put": ("_MAX_JSON_BYTES", _BOUNDED_BY_DEFAULT),
     "messaging_api/agent_push.py::api_notification_agent_push": (
         "<default>",
         _BOUNDED_BY_DEFAULT,
@@ -340,7 +356,15 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/memory_admin.py::api_memory_restore": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/memory_edit.py::_bulk": ("512 * 1024", _BOUNDED_EXPLICIT),
     "handlers/memory_edit.py::api_memory_records_refresh": ("512 * 1024", _BOUNDED_EXPLICIT),
+    # A graph box select's disc boxes: five numbers per disc, a few thousand discs.
+    "handlers/memory_edit.py::api_memory_records": ("_RECORDS_BODY_BYTES", _BOUNDED_EXPLICIT),
+    "handlers/memory_graph_layout_api.py::api_memory_graph_select": (
+        "SELECT_BODY_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     "handlers/memory_member.py::api_memory_seed": ("16384", _BOUNDED_EXPLICIT),
+    "handlers/memory_copy_jobs.py::api_memory_copy_job_start": ("512 * 1024", _BOUNDED_EXPLICIT),
+    "handlers/memory_copy_jobs.py::_job_body": ("4096", _BOUNDED_EXPLICIT),
     # knowledge.py -- the 9 sites that moved off the deleted duplicate helper.
     "handlers/knowledge_library.py::update_item": ("None", _UNBOUNDED_USER_CONTENT),
     "handlers/knowledge_sources.py::add_source": ("None", _UNBOUNDED_USER_CONTENT),
@@ -461,6 +485,10 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     ),
     # The ultracode and Fast mode routes share one writer, which reads the body.
     "chat_api/slot_effort.py::_write_session_switch": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "chat_api/slot_effort.py::api_chat_slot_approve_for_me": (
+        "<default>",
+        _BOUNDED_CONTROL_FIELDS,
+    ),
     "chat_api/session_relaunch.py::api_chat_slot_workspace": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/session_relaunch.py::api_chat_slot_project": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/slot_settings.py::api_chat_slot_turn_timeout": ("<default>", _BOUNDED_CONTROL_FIELDS),
@@ -486,7 +514,13 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     # handlers/mcp.py and its owners: identifier/flag mutations take the cap; a full
     # server config (PUT detail) and per-server toolOverrides maps (apply) do not.
     "handlers/mcp_probe.py::api_mcp_quarantine_clear": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # a profile name and one line of why
+    "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an op, one entry of at most 2,000 characters and an id
+    "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # a folder, one of two file names, a server name and one server entry
+    "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle_tool": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle_all": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_remove": ("<default>", _BOUNDED_CONTROL_FIELDS),
@@ -517,6 +551,7 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/cron_lessons.py::api_lessons_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_lessons.py::api_lessons_delete": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_lessons.py::api_lessons_update": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "handlers/cron_lessons.py::api_lessons_trigger": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/agent_spec_pins.py::api_agent_spec_pin_write": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_board.py::api_cron_folders_create": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/cron_board.py::api_cron_folders_update": ("<default>", _BOUNDED_CONTROL_FIELDS),

@@ -685,11 +685,13 @@ def _client_auth(client: Client, form: dict[str, str]) -> Any:
     """Add the client's credentials to *form*; the Basic header when that is the method."""
     import aiohttp
 
+    # Beside Basic too (RFC 6749 §3.2.1): some token endpoints read the id only
+    # from the form and answer ``invalid_client`` without it.
+    form["client_id"] = client.client_id
     if client.auth_method == "client_secret_basic" and client.client_secret:
         # RFC 6749 §2.3.1: both halves form-encoded before Basic.
         quote = urllib.parse.quote_plus
         return aiohttp.BasicAuth(quote(client.client_id), quote(client.client_secret))
-    form["client_id"] = client.client_id
     if client.auth_method == "client_secret_post" and client.client_secret:
         form["client_secret"] = client.client_secret
     return None
@@ -784,8 +786,20 @@ async def _route(request: Any) -> tuple[Any, str]:
     return web.Response(status=400, text=_STALE), ""
 
 
+def titled_page(answer: Any) -> Any:
+    """*answer*'s fixed text as the titled, uncached page the consent tab shows."""
+    from aiohttp import web
+
+    return web.Response(
+        status=answer.status,
+        text=_PAGE.format(html.escape(answer.text or "")),
+        content_type="text/html",
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
 async def _loopback_route(request: Any) -> Any:
-    return (await _route(request))[0]
+    return titled_page((await _route(request))[0])
 
 
 async def gateway_callback(request: Any) -> Any:
@@ -794,17 +808,10 @@ async def gateway_callback(request: Any) -> Any:
     Token auth lets it through (the redirect carries no Crew credential); the
     pending ``state`` is the only admission. The page is fixed text, never input.
     """
-    from aiohttp import web
-
     answer, slug = await _route(request)
     outcome = "ok" if answer.status == 200 else "refused"
     _audit("connections_crew_oauth_callback", outcome, slug or "unknown")
-    return web.Response(
-        status=answer.status,
-        text=_PAGE.format(html.escape(answer.text or "")),
-        content_type="text/html",
-        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
-    )
+    return titled_page(answer)
 
 
 async def listen(state: str, handler: Handler, *, slug: str = "", loopback: bool = True) -> int:
@@ -826,7 +833,13 @@ async def listen(state: str, handler: Handler, *, slug: str = "", loopback: bool
             await runner.setup()
             try:
                 await web.TCPSite(runner, "127.0.0.1", DCR_CALLBACK_PORT).start()
-            except OSError:
+            except OSError as exc:
+                logger.warning(
+                    "Crew OAuth loopback bind refused for %s: port %d, errno=%s",
+                    slug or "unknown",
+                    DCR_CALLBACK_PORT,
+                    exc.errno,
+                )
                 await runner.cleanup()
                 raise CrewOAuthError("callback_port_busy") from None
             _listener["runner"] = runner

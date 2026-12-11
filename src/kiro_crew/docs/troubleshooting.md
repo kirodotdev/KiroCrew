@@ -27,11 +27,19 @@ This writes a zip to `~/.kiro/crew/diagnostics/` holding the gateway logs (the
 current run and up to four earlier ones, `gateway.log.prev` and `logs/gateway-boots/`) and
 crash reports, `versions.txt` and `manifest.json`. Every text file in it passes
 through the credential redaction first, and the command prints how many secrets it
-removed. Home-directory paths are shortened to `~`, and this machine's current
-host name is replaced with `<host>`, including its escaped, percent-encoded and
-IDNA spellings. A name the machine had before, the domain after a short name, a
-name followed by `-`, `_` or a digit, or a less common spelling of the name can
-remain, so look through the zip before you attach it.
+removed. Home-directory paths are shortened to `~` (on Windows also where they
+are written with the 8.3 short name, such as `JONATH~1`), your login name becomes
+`<user>` wherever it stands as a word of its own (so a login that is also an
+ordinary word, such as `dev`, or the product's own name, as the `kirocrew` user
+of the container image, is replaced as that word too), and this machine's
+current host name is replaced with `<host>`, including its escaped,
+percent-encoded and IDNA spellings. A login joined into a longer name by `-`, `_`
+or `.`, a login written escaped or percent-encoded, a profile folder named
+differently from the login, a name the machine had before, the domain after a
+short name, a name followed by `-`, `_` or a digit, or a less common spelling of
+the name can remain, so look through the zip before you attach it. Where your login
+still ends a longer name (`dev-<login>`), the command and the issue text say how
+many such occurrences remain and in which files.
 It then prints a GitHub new-issue link on the bug-report form; drag the
 zip into that issue. The link fills in the version and the release channel from
 the build's own release record. When the build cannot prove its channel, the
@@ -41,6 +49,30 @@ dashboard's **Report problem** button uses the same collector and fills those in
 too.
 
 ## Common Issues
+
+### Codex replies in chat, but shell commands fail under WSL
+
+Codex can reply in chat even when shell commands fail. Look for this notice:
+
+> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: this codex-acp does not offer the external-sandbox mode Kiro Crew's sandbox needs.
+
+A command may report `bwrap: Failed to make / …: Operation not permitted`
+when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
+may then ask to run the command outside its own sandbox; Crew asks you first,
+and the command still runs inside Crew's sandbox.
+
+Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check
+the `codex-acp:` row for the adapter Crew actually finds. Crew checks
+`CODEX_ACP_BIN`, project-local `node_modules`, mise, then `PATH`.
+`command -v codex-acp` checks only `PATH` and can report a different copy.
+
+If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
+installation. Run `npm i -g @agentclientprotocol/codex-acp` in Ubuntu, then
+run `kirocrew doctor` again and verify that the row shows a Linux path.
+
+If the Linux adapter still shows the notice, keep Crew's sandbox enabled
+and use another backend for tasks that need shell commands. Track
+[external sandbox support in codex-acp](https://github.com/agentclientprotocol/codex-acp/pull/732).
 
 ### Claude models missing on Windows when using a proxy
 
@@ -147,6 +179,20 @@ skipped. Do not put the key in the systemd unit or in
 `kirocrew service install` warns when it sees a key in your shell that the
 service will not inherit.
 
+Kiro Agent's built-in engine (`agent.kas_bundle`, or the route taken when
+`kiro-cli` cannot run) ignores the key unless `agent.kas_api_key_sign_in` is on
+and no Kiro Crew sign-in is stored, and the Kiro account tab in Settings says so:
+turn it on with `kirocrew config set agent.kas_api_key_sign_in true` and restart
+the gateway. A stored Kiro Crew sign-in is used first, even an expired one. When
+that keeps the key out, the chat's sign-in error and `kirocrew doctor` say so: run
+`kirocrew kas logout`, then `kirocrew restart`, to sign in with the key. With the
+key as the sign-in, Sign out does not turn it off (it is not
+a stored sign-in): to stop using the key, set `agent.kas_api_key_sign_in` back to
+`false` and restart. The credit counter shows the balance of the key's account.
+If it says Kiro Crew is running on a `KIRO_API_KEY` and shows no balance, Kiro
+gave no reading for that key (a plan without API keys, or an admin switch that
+is off, for example); chats are not affected.
+
 ### A service-started gateway lacks AWS container credentials, region or the ssh-agent
 
 A gateway started by `kirocrew service install` does not inherit the installing
@@ -184,12 +230,36 @@ A copied value does not follow later changes on the host:
 - Copy `SSH_AUTH_SOCK` only when the agent socket has a fixed path. Agent sessions
   find a socket at `/tmp/ssh-*/agent.*`, `/run/user/<uid>/ssh-agent.socket` or
   `/run/user/<uid>/keyring/ssh` themselves, so the warning does not name one
-  there. On macOS the warning
+  there. OpenSSH 10.1 and later put `ssh-agent`'s socket under `~/.ssh/agent/`
+  instead of `/tmp/ssh-*/`, where that search does not look. On macOS the warning
   does not name `SSH_AUTH_SOCK`, because sessions find launchd's agent socket
   themselves and its path changes at each boot.
 
 MCP servers that Kiro Crew's shared MCP gateway runs for every session do not
 receive `SSH_AUTH_SOCK` wherever it is set: it is removed from their environment.
+
+### ssh says `Permission denied (publickey)` in a Pi session
+
+Pi, and the other harnesses that depend on Kiro Crew's OS sandbox to hide your
+credential files, start with `~/.ssh` (all but `known_hosts`) and some of the
+data home's directories hidden, `~/.kiro/crew/run/` among them, because it holds
+the gateway's credential. Under `agent.sandbox="strict"` every agent sees
+`~/.ssh` that way. On Linux, a socket, or a symlink to one, placed inside one of
+those directories does not exist in the session, even though `SSH_AUTH_SOCK`
+still names it. ssh then finds no agent and reports
+`Permission denied (publickey)`, which looks like an expired key; in the
+session, `ssh-add -l` cannot connect to the agent.
+
+Point `SSH_AUTH_SOCK` at a socket outside those directories. On Linux that can
+be a systemd user agent's `/run/user/<uid>/ssh-agent.socket`, or one you start
+yourself, such as `ssh-agent -a /run/user/<uid>/my-agent.sock`. The socket
+`ssh-agent` creates by default depends on the OpenSSH version. Before 10.1 it is
+`/tmp/ssh-*/agent.*`, which works. From 10.1 it is under `~/.ssh/agent/`, which
+these harnesses hide, so start the agent on an explicit path as above or with
+`ssh-agent -T`, which puts the socket back in `/tmp`. A symlink works when it and
+the socket it points to are both outside the hidden directories. These
+harnesses, and every agent under `strict`, receive `SSH_AUTH_SOCK` only once you
+allow it in Settings → Security → SSH agent.
 
 ### Agent config missing or stale
 
@@ -265,7 +335,10 @@ not found on this computer is dropped at the rebuild; the gateway log names it
 where the gateway already searches, start a new chat: the next default-agent
 session start rebuilds the spec with the server. A program found only through the
 server's own `env.PATH`, or under a Node version installed after the gateway
-started, needs a gateway restart.
+started, needs a gateway restart. The agent's `diagnose_settings` check names a
+server dropped this way, so you can ask the agent why a server is missing. A
+server whose command is `npx`, `npm` or `node` needs Node.js: install Node.js
+22.12 or later, then restart the gateway.
 
 `kirocrew doctor` auto-appends missing `tools` entries for managed servers and
 rewrites the file. It may also repair `allowedTools` for always-on servers, but
@@ -303,19 +376,28 @@ ready. The first message after you re-open a saved chat is sent the same way.
 Neither message waits for the servers you added, so one that is slow to start
 may still be connecting while the agent works on that message. (The few servers
 Kiro Crew attaches to the session itself, a Connection's bridge for example, get
-a wait of at most 5 seconds.)
+a wait of at most 5 seconds.) On the Codex harness a new chat's first message
+waits for all of the chat's servers, yours included, for up to 30 seconds, and so
+does the first message after you re-open a saved chat: Codex offers a message
+only the tools of the servers that are ready when it starts.
 
 The agent is told which of the chat's servers it cannot use and why: still
 starting, failed to start, waiting for a sign-in, switched off, or left out by
 your organization's MCP registry. It is told on every message while a server is
 still starting, with each such server by name (up to 256 of them), and once when
 a server settles in one of the other states. When your request needs a server
-that is still starting, the agent says so in a sentence, waits for that server
+that is still starting, the agent waits for that server
 with the `mcp_server_wait` tool (up to 90 seconds in one call), then uses its
 tool and finishes the request in the same reply. If the server is still not
-ready after that, the agent says so and you can ask again a moment later. For a
+ready after that, the agent says so and you can ask again a moment later. (On
+the Codex harness a server that finishes starting during a message is offered
+from your next message, not in that reply.) For a
 server in any other state it does not wait: it tells you what is true of the
-server and does what it can without it.
+server and does what it can without it. For one that failed to start, it tells
+you that **Test** on that server's row of the **MCP Servers** page shows its error
+if the page lists the server (one only a custom agent declares has no row there),
+and that in a dashboard chat the chat menu's **MCP servers** list shows the error
+from this chat's session. The error itself is never passed to the agent.
 
 A first message that cannot carry that note still waits for your servers, for at
 most 5 seconds, as every first message did before: `kirocrew chat` in a
@@ -325,8 +407,9 @@ of its own. A server that will not start (switched off, or left out by your
 organization's registry) is never waited for.
 
 A server that failed to start usually stays failed for that chat. (One that
-failed over a missing or refused credential may be tried again.) Check its row
-and its command on the **MCP Servers** page, then start a new chat.
+failed over a missing or refused credential may be tried again.) If the
+**MCP Servers** page lists it, check its row and its command there. Then start a
+new chat.
 
 A sub-agent and an unattended run (a schedule, a webhook) still wait briefly for
 the agent's servers before their first prompt, because such a run may have only
@@ -486,8 +569,9 @@ start. If it keeps failing:
   verifies whatever is downloaded
 - To run a different model entirely, set `memory.embed_model_path` (see below).
   The default model is then never downloaded at all
-- Retry from the Memory card on **Settings → Overview**, or do nothing: it retries on
-  the next gateway start
+- Click **Retry** beside the error on the Embedding Model card (the **Settings**
+  tab of **Settings → Memory**), or do nothing: it retries on the next gateway
+  start
 - Coming from an install that used Ollama for embeddings? The download is
   usually skipped: Kiro Crew finds the identical model in the local Ollama blob
   store and copies it (sha256-verified) instead of re-downloading
@@ -528,9 +612,10 @@ What changes when a custom model is configured:
   longer matches on its next watcher sweep. Affected entries stay
   keyword-searchable throughout, and an interrupted re-embed resumes on the next
   sweep.
-- The dashboard Memory card reports `custom` as the model source and shows the
-  path. It does not offer a retry, since retrying would fetch the bundled model,
-  which is not the one in use.
+- The Embedding Model card (the **Settings** tab of **Settings → Memory**)
+  reports `custom` as the model source and shows the path. It does not offer a
+  retry, since retrying would fetch the bundled model, which is not the one in
+  use.
 
 You can also set the path from the dashboard (Memory → Embedding Model), which
 validates it, refuses protected locations, probes the model's real width, and
@@ -605,6 +690,10 @@ still uses it as its temp directory, as its working directory or through an open
 file, and the gateway log names it and that process in a WARNING line on every
 hourly sweep that keeps it:
 `agent-scratch: keeping '<name>': its owners are dead, but live pid <pid> still uses it`.
+A Codex runtime's private database directory goes sooner: when Kiro Crew stops
+that runtime and finds none of its processes left, it deletes the directory at
+once with the same checks, and leaves anything it cannot delete to the hourly
+sweep.
 
 A directory that holds a git repository (a clone, a workspace of checkouts, a
 bare repository) is never deleted this way, because nothing outside the agent
@@ -612,12 +701,14 @@ can prove the work in it is saved. It is moved into the `.quarantine`
 directory beside the others instead, named `<UTC time of the move>-<its own
 name>`, and deleted from there 14 days after the move (later, if something was
 written into it in the last hour). The gateway log names every move in one
-INFO line: `agent-scratch: moved <name> to <path in .quarantine> instead of
-deleting it`, with the date it will be deleted.
+WARNING line, so it is written at the default log level: `agent-scratch: moved
+<name> to <path in .quarantine> instead of deleting it`, with the date it will
+be deleted. The delete at that date logs a WARNING line too: `agent-scratch:
+deleted <path>, whose quarantine expired`.
 
 A directory with no `.owner` file has no process to check, so it is never
 deleted in place either: once nothing in it has been written for 7 days it is
-moved into `.quarantine` the same way, and its INFO line says it has no owner
+moved into `.quarantine` the same way, and its WARNING line says it has no owner
 record. This happens only in the default scratch directory, and only to a
 directory named the way Kiro Crew names one: eight hex characters, such as
 `0123abcd`, or, from older versions, a label, a dash and eight hex characters
@@ -626,6 +717,9 @@ there under any other name is left alone (a dated name such as
 `backup-20261105` is not a Kiro Crew name), as is any folder with no `.owner`
 file under `KIROCREW_SCRATCH_ROOT` (Windows only, below), which can hold folders
 of your own.
+`kirocrew doctor` counts the ownerless folders the sweep keeps this way, under
+**Unowned scratch folders**, with their total size and how long ago the oldest was
+last written. It deletes nothing: remove the ones you no longer need yourself.
 On Linux such a directory is also kept while a running process still uses it,
 as above; macOS and Windows have no such check, so a process that uses one
 without writing to it for a week finds it moved.
@@ -639,7 +733,10 @@ every hourly sweep. It also loses native build output: SwiftPM `.build`
 beside a `Package.swift`, Gradle `.gradle` and `build` beside a
 `build.gradle(.kts)` or `settings.gradle(.kts)`, Cargo `target` beside a
 `Cargo.toml`, and Xcode DerivedData (a folder named `DerivedData`, or directly inside one,
-holding only `info.plist` and Xcode's own folders, at least one `Build`, `Index.noindex`, `Logs` or `SourcePackages` folder). So edits under
+holding only `info.plist` and Xcode's own folders, at least one `Build`, `Index.noindex`, `Logs` or `SourcePackages` folder). And it loses tool caches: npm's
+`_cacache` (holding `content-v2` or `index-v5`), Node's `node-compile-cache`,
+and any directory holding a valid `CACHEDIR.TAG` file (one that starts with
+`Signature: 8a477f597d28d172789f06886806bc55`). So edits under
 `node_modules` are not kept and a
 dependency installed inside `.quarantine` is removed again. Nothing inside a
 `.git` directory is touched. A repository that sits only inside one of those, such as
@@ -650,7 +747,19 @@ directory out of `.quarantine` before that date (copying files out of it does
 not delay the delete), or commit and push it from there; to restore it for its
 session, move it back beside the others under its original name.
 
-One directory does not: the background runtime's tree is shared by every
+Git records a linked worktree (one made with `git worktree add`) and its
+repository by their full paths, so moving the directory breaks that link. Git
+fails with `fatal: not a git repository` in a worktree whose repository moved
+with it, and in a worktree elsewhere whose repository is in it; a worktree in
+it whose repository is elsewhere still works, but that repository lists it as
+`prunable`, and a `git worktree prune` there drops it. Before you commit or
+push from such a worktree, in `.quarantine` or after you move the directory
+out, run `git -C <repository> worktree repair <worktree>` with the paths they
+have now, once for each worktree; the move line in the gateway log names this
+command. A directory moved back under its original name needs no repair,
+unless you already ran the repair in `.quarantine`: then run it again.
+
+One directory is never reclaimed this way: the background runtime's tree is shared by every
 dashboard session and is handed on from one runtime to its replacement, so it
 lives as long as the gateway does and is never pruned while a session might
 still need it. It is usually the oldest and largest directory there, and its
@@ -762,6 +871,45 @@ the directory you launched from, for example). The message names the module,
 where it resolved and which `sys.path` entry provided it. Move or rename that
 module, or launch from another directory. The `import path:` row of
 `kirocrew doctor` reports the same check.
+
+### Kiro's Chromium exits at once on Linux
+
+A browser step fails with `Kiro's Chromium exited with code <n>` followed by
+the browser's own last stderr lines (redacted). When the cause scrolled past
+those lines, the first `FATAL:` line is quoted ahead of them, after a `...`.
+The common cause on Linux is a sandbox the kernel refuses:
+
+**`No usable sandbox!`** -- the kernel refuses Chromium an unprivileged user
+namespace. Ubuntu 23.10 and newer ship
+`kernel.apparmor_restrict_unprivileged_userns=1`, which blocks Chromium's own
+sandbox unless an AppArmor profile grants `userns` to that executable. Do not
+reach for `--no-sandbox`: it runs the browser without its sandbox. On such a
+host, follow Chromium's own instructions instead and attach a profile to the
+exact path of Kiro's Chromium executable, which lives under Kiro Crew's data
+home at `browser-harness/chromium/<version>/` (`~/.kiro/crew` by default;
+`KIROCREW_HOME` overrides it):
+<https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md>.
+The grant covers whatever file is at that path, and a browser update installs
+a new `<version>` directory, so re-point the profile after one. The agent
+sandbox's own profile
+(`kirocrew service install`, `kirocrew sandbox install-profile`) covers the
+gateway's launcher, not the browser; see
+[the sandbox section of the install guide](../../../docs/guides/install.md#linux-the-agent-sandbox-and-unprivileged-user-namespaces).
+
+**Exit 21, the profile in use on another computer** -- Chromium refuses a profile
+whose `SingletonLock` symlink (under the profile directory, next to its
+`SingletonSocket` and `SingletonCookie` siblings) names another host, without
+checking that the process named is alive. A host whose name changes on restart
+(a cloud VM, a container) leaves such a lock behind. Before every Linux and
+macOS launch Kiro Crew reads that lock and removes it, with the two siblings,
+when it names another host or a process on this host that is gone, and logs one
+line naming the lock and the reason. A lock a live process on this host holds
+stays, as does one whose target is not Chromium's `<host>-<pid>`: those are
+Chromium's own to judge. So an exit 21 that remains means a browser on this
+host still holds the profile: close it, then retry. (Windows uses a different
+lock, `lockfile`, which only a running process can hold; there a start first
+asks a Kiro's Chromium that an earlier gateway run left on the profile to close,
+and fails naming it when it does not.)
 
 ### Voice input stays off after a crash
 

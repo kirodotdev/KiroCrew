@@ -58,6 +58,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_acp_config_options": ("property", False, "7eb96c2fda05", "session_handle_class"),
     "_harness_mode": ("data", False, "", ""),
     "_harness_mode_names": ("data", False, "", ""),
+    "_advertised_commands": ("data", False, "", ""),
+    "advertised_commands": ("function", False, "92d6193dbe19", "session_handle_kas"),
+    "_note_kas_advertised_commands": ("function", False, "aa7b59b6efad", "session_handle_kas"),
     "backend": ("property", False, "bb418bb7ece8", "session_handle_class"),
     "_claude_children_declared": (
         "function",
@@ -87,6 +90,12 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "function",
         False,
         "aeeca3d9cefe",
+        "session_handle_claude_children",
+    ),
+    "_child_session_call_marks": (
+        "function",
+        False,
+        "31c8e10e96ef",
         "session_handle_claude_children",
     ),
     "_note_native_child_request": (
@@ -155,7 +164,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     ),
     "_classify": ("function", False, "b92a06811c94", "session_handle_dispatch"),
     "_cleanup_transcript": ("function", False, "b60c5fea256e", "session_handle_lifecycle"),
-    "_close_abandoned_turn": ("function", True, "b60c5fea256e", "session_handle_turn"),
+    "_close_abandoned_turn": ("function", True, "8d70af5e66c3", "session_handle_turn"),
     "_codex_compaction_event": ("function", False, "f2eb5a4fbc3e", "session_handle_compaction"),
     "_compacts_inline": ("function", False, "a6632a57e602", "session_handle_compaction"),
     "_consult_oracle_offloaded": ("function", True, "a74b2cf7aa76", "session_handle_watchdog"),
@@ -163,7 +172,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_deny_spec_disabled_tool": ("function", True, "2dfacffa6279", "session_handle_permissions"),
     "_deny_zero_tools": ("function", True, "2dfacffa6279", "session_handle_permissions"),
     "_died": ("function", False, "687ef4e00210", "session_handle_lifecycle"),
-    "_dispatch_events": ("function", "agen", "883a50b3b1fa", "session_handle_dispatch"),
+    "_dispatch_events": ("function", "agen", "b0f692c58b18", "session_handle_dispatch"),
     "_drain_post_compaction_metadata": (
         "function",
         True,
@@ -173,7 +182,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_emit_tool_interrupted_sel": ("function", False, "866fc4f75f7c", "session_handle_updates"),
     "_emit_watchdog_metric": ("function", False, "8cf581201a27", "session_handle_watchdog"),
     "_end_human_wait": ("function", False, "b60c5fea256e", "session_handle_watchdog"),
-    "_end_stalled_tool": ("function", "agen", "b1d688a00791", "session_handle_watchdog"),
+    "_end_stalled_tool": ("function", "agen", "f2408b09ee3f", "session_handle_watchdog"),
     "_feed_advertised_model_cache": (
         "function",
         False,
@@ -246,12 +255,14 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_normalize_models": ("staticmethod", False, "0587318c8e24", "session_handle_model_selection"),
     "_note_call_frame": ("function", False, "640278a21156", "session_handle_tool_silence"),
     "_note_child_calls": ("function", False, "2362e63eea68", "session_handle_tool_silence"),
+    "_note_mcp_call_disconnected": ("function", False, "9afd0349ed2f", "session_handle_mcp"),
     "_note_mcp_sign_in_status": ("function", False, "d0d2b0689553", "session_handle_mcp"),
     "_note_native_child": ("function", False, "09a8133eda4c", "session_handle_native_children"),
     "_note_native_roster": ("function", False, "7a20326749ff", "session_handle_native_children"),
     "_note_permission_state": ("function", False, "aa7b59b6efad", "session_handle_permissions"),
     "_note_status_rejected": ("function", False, "a9ff3d5a4447", "session_handle_updates"),
     "_note_steering_denial": ("function", False, "b60c5fea256e", "session_handle_steering"),
+    "_observed_turn_boundary": ("function", False, "6f26cc24d90f", "session_handle_kas"),
     "_offer_mcp_sign_in": ("function", False, "b60c5fea256e", "session_handle_mcp"),
     "_owns_mcp_frame": ("function", False, "50405edf7b6a", "session_handle_mcp"),
     "_park_baseline": ("function", False, "382bb660b58b", "session_handle_tool_silence"),
@@ -288,6 +299,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "2dfacffa6279",
         "session_handle_permissions",
     ),
+    "_refuse_reused_call_id": ("function", True, "2dfacffa6279", "session_handle_permissions"),
     "_refuse_unretained_provenance": (
         "function",
         True,
@@ -320,7 +332,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "session_handle_tool_silence",
     ),
     "_roster_route_proven": ("function", False, "a6632a57e602", "session_handle_tool_silence"),
-    "_run_turn": ("function", "agen", "23084a57ba5b", "session_handle_turn"),
+    "_run_turn": ("function", "agen", "50b770de6826", "session_handle_turn"),
     "_runtime_idle_secs": ("function", False, "59162e39f6f1", "session_handle_watchdog"),
     "_runtime_reattempts_mcp": ("function", False, "a6632a57e602", "session_handle_mcp"),
     "_send_awaited": ("function", True, "99990f4299d3", "session_handle_lifecycle"),
@@ -368,7 +380,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "8dc15be1dfda",
         "session_handle_tool_silence",
     ),
-    "_wait_for_response": ("function", True, "87f499e313b4", "session_handle_lifecycle"),
+    "_wait_for_response": ("function", True, "c4102d951755", "session_handle_lifecycle"),
     "_working_tool_bound_reached": ("function", False, "c7051eec1093", "session_handle_watchdog"),
     "agent_version": ("property", False, "bb418bb7ece8", "session_handle_class"),
     "initialize_result": ("property", False, "44dc9acb7120", "session_handle_class"),
@@ -388,6 +400,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "cancel_pending_elicitations": ("function", True, "fa6cfecd5574", "session_handle_elicitation"),
     "cleanup_transcript_files": ("staticmethod", False, "a9cece317161", "session_handle_lifecycle"),
     "clear_pending_steers": ("function", True, "16180c63d5e6", "session_handle_steering"),
+    "close_abandoned_turn": ("function", True, "b60c5fea256e", "session_handle_turn"),
     "command_is_native": ("function", False, "6338054a5d60", "session_handle_turn"),
     "command_result": ("function", True, "1f650230e18e", "session_handle_lifecycle"),
     "compact": ("function", True, "416a3df991e6", "session_handle_compaction"),
@@ -437,6 +450,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "note_subagent_frame": ("function", False, "fa6cfecd5574", "session_handle_tool_silence"),
     "note_tool_call_activity": ("function", False, "79fea74e472a", "session_handle_tool_silence"),
     "note_tool_heartbeat": ("function", False, "7879d661dde4", "session_handle_tool_silence"),
+    "observe_turn": ("function", "agen", "5369c83d3f6a", "session_handle_turn"),
     "parked_for_secs": ("function", False, "59162e39f6f1", "session_handle_watchdog"),
     "parked_since": ("property", False, "c2eec8a41739", "session_handle_class"),
     "pop_pending_oauth_requests": ("function", False, "92d6193dbe19", "session_handle_mcp"),
@@ -466,7 +480,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "steer_needs_loss_recovery": ("property", False, "a6632a57e602", "session_handle_class"),
     "store_config_options": ("function", False, "83d029971996", "session_handle_model_selection"),
     "absorb_config_options": ("function", False, "8174d98869b1", "session_handle_model_selection"),
-    "settle_kas_model_select": ("function", True, "b60c5fea256e", "session_handle_model_selection"),
+    "settle_kas_model_select": ("function", True, "053390182dd7", "session_handle_model_selection"),
     "store_session_config": ("function", False, "83d029971996", "session_handle_model_selection"),
     "stream_command": ("function", "agen", "07d1ae72fdc6", "session_handle_turn"),
     "supports_config_option": ("function", False, "b86d69c93890", "session_handle_model_selection"),
@@ -474,8 +488,9 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "supports_steer": ("property", False, "a6632a57e602", "session_handle_class"),
     "supports_steer_retract": ("property", False, "a6632a57e602", "session_handle_class"),
     "take_batch_refusal": ("function", False, "85a6851f62f8", "session_handle_class"),
+    "take_floor_refusal": ("function", False, "85a6851f62f8", "session_handle_class"),
     "wait_for_compaction": ("function", True, "0258399cca12", "session_handle_compaction"),
-    "wait_for_declared_mcp": ("function", True, "921c3727b83c", "session_handle_mcp"),
+    "wait_for_declared_mcp": ("function", True, "e0719edb9cf3", "session_handle_mcp"),
     "wait_mcp_ready": ("function", True, "893413045ac2", "session_handle_mcp"),
     "wait_mounted_mcp": ("function", True, "8a1f54daaf86", "session_handle_mcp"),
     "wait_turn_done": ("function", True, "0ae71757d428", "session_handle_turn"),
@@ -867,9 +882,7 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
-# --------------------------------------------------------------------------- #
 # Moved classes keep the facade as their module.
-# --------------------------------------------------------------------------- #
 
 #: The runtime exception family: an error chain renders each raised class as
 #: ``module.qualname``, so the path callers import them from is the one it names.
@@ -919,9 +932,7 @@ def test_a_moved_class_without_a_module_reader_keeps_its_owner_module(name: str)
     assert vars(session_handle)[name] is cls
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 _TEST_TREE = Path(__file__).resolve().parents[1] / "test"
 _SPELLINGS = {_FACADE: _FACADE}
@@ -1080,9 +1091,7 @@ def test_a_patch_of_a_served_helper_lands_on_its_reader_and_is_undone(
     assert session_handle._DRAIN_CLOSED_STOP_REASONS is before
 
 
-# --------------------------------------------------------------------------- #
 # The class home: the class statement lives in session_handle_class.py.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_class_keeps_the_facade_as_its_module_name_and_pickle_path() -> None:
@@ -1153,9 +1162,7 @@ def test_the_model_parsers_normalize_through_the_function_the_class_binds(
     assert models.parse_advertised_models({"models": [{"modelId": "raw"}]}) is normalized
 
 
-# --------------------------------------------------------------------------- #
 # The facade imports nothing beyond its frozen inventory (F401's stand-in).
-# --------------------------------------------------------------------------- #
 
 
 def _is_type_checking(node: ast.stmt) -> bool:

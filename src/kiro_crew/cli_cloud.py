@@ -28,6 +28,7 @@ from kiro_crew.cloud.login_target import (
     KiroLoginTarget,
     LoginTargetError,
     discover_local_identity,
+    lapsed_local_vault_sign_in,
     target_from_whoami,
 )
 from kiro_crew.deploy.engine import resolve_aws_bin
@@ -124,6 +125,8 @@ def _resolve_login_target(args: argparse.Namespace, *, inherit: bool) -> "KiroLo
                 "--identity-provider URL --idp-region REGION to name it, or "
                 "--no-inherit-identity to sign the crew in as Builder ID"
             )
+        if not ident and (lapsed := lapsed_local_vault_sign_in()):
+            ui.warn(lapsed)
         inherited_target = target_from_whoami(ident)
         if inherited_target is None:
             raise LoginTargetError(
@@ -193,7 +196,8 @@ def _cloud_list(args: argparse.Namespace) -> int:
     try:
         rows = ec2.list_instances(profile, region)
     except AWSError as exc:
-        ui.fail(str(exc))
+        # The same plain cause `cloud doctor` gives, not "tag:GetResources failed: <stderr>".
+        ui.fail(iam.plain_credential_failure(exc.returncode, exc.stderr)[1] or str(exc))
         return 1
     if not rows:
         ui.info("No KiroCrew cloud instances found.")
@@ -352,8 +356,16 @@ def _cloud_login(args: argparse.Namespace) -> int:
         ui.detail(f"Verification code: {prompt.code}")
     # Keep the login daemon polling on the box so approval completes, then wait.
     login_mod.resume_login_daemon(instance_id, profile, region, target=target)
-    with ui.Spinner(f"Waiting for sign-in approval (up to {login_mod.signin_wait_limit()})…"):
-        signed = login_mod.wait_until_logged_in(instance_id, profile, region, target=target)
+    with ui.Spinner(
+        f"Waiting for sign-in approval (up to {login_mod.signin_wait_limit()})…"
+    ) as spinner:
+        signed = login_mod.wait_until_logged_in(
+            instance_id,
+            profile,
+            region,
+            target=target,
+            on_wait=lambda left: spinner.status(login_mod.signin_wait_status(left)),
+        )
     if signed:
         ui.ok(
             "Signed in. New chats will work now — restart the gateway if a chat "
@@ -447,6 +459,12 @@ def _cloud_destroy(args: argparse.Namespace) -> int:
             ui.info("Aborted — nothing was deleted.")
             return 0
 
+    ui.detail(
+        "Deleting usually takes a few minutes. AWS keeps going even if you close this terminal."
+    )
+    ui.detail(
+        "Wait here anyway: this command's own cleanup runs only after AWS confirms the delete."
+    )
     try:
         with ui.Spinner("Deleting the CloudFormation stack…"):
             res = ec2.destroy(tag, profile, region)
@@ -623,7 +641,9 @@ def _cloud_iam_boundary(args: argparse.Namespace) -> int:
     if failed:
         ui.detail(
             "Keep the iam:CreatePolicy action in the IamInstanceBoundaryCreateOnce "
-            "statement until every boundary above is ready, then re-run this step."
+            "statement in the applied launcher policy (the one `kirocrew cloud "
+            "iam-policy` prints) until every boundary above is ready, then re-run "
+            "this step."
         )
         return 1
     ui.detail(
@@ -683,6 +703,7 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
     # what `kirocrew cloud` commands actually run under a GUI-launched
     # gateway's minimal PATH.
     cli_refusal = None
+    cli_not_found = False
     if shutil.which(resolve_aws_bin()):
         ui.ok("aws CLI found")
     elif (cli_refusal := ssm.aws_cli_refusal()) is not None:
@@ -692,9 +713,15 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
         ui.detail(ssm.REFUSAL_NEXT_STEP.get(cli_refusal.code, ssm.REFUSAL_NEXT_STEP[""]))
     else:
         failed = True
-        ui.fail("aws CLI not found — install it (https://aws.amazon.com/cli/)")
+        cli_not_found = True
+        ui.fail(f"aws CLI not found — install it ({aws.AWS_CLI_INSTALL_URL})")
     if ssm.session_manager_plugin_installed():
-        ui.ok("session-manager-plugin found")
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            # Accepted, yet the children that run it by name do not find it. A warning:
+            # launch still goes ahead, as it does for an unreachable service below.
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
+        else:
+            ui.ok("session-manager-plugin found")
     elif (refusal := ssm.session_manager_plugin_refusal()) is not None:
         failed = True
         ui.fail(f"session-manager-plugin found at {refusal.path} but refused: {refusal.reason}")
@@ -741,17 +768,19 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
         ui.fail("AWS not reachable")
         # With the CLI refused, the profile was never checked: the note's
         # credential or helper advice would send the user to the wrong fix.
-        ui.detail(
-            "The aws CLI above was refused, so the profile was not checked."
-            if cli_refusal is not None
-            else reach.get("note", "")
-        )
+        if cli_refusal is not None:
+            ui.detail("The aws CLI above was refused, so the profile was not checked.")
+        elif not (cli_not_found and reach.get("cause") == "cli_missing"):
+            # A CLI the check above did not find was already named, with its install link.
+            ui.detail(reach.get("note", ""))
     return 1 if failed else 0
 
 
 def _ensure_session_manager_plugin() -> bool:
     """Install the local Session Manager plugin when a cloud command needs SSM tunnels."""
     if ssm.session_manager_plugin_installed():
+        if (left_off := ssm.session_manager_plugin_left_off()) is not None:
+            ui.warn(ssm.session_manager_plugin_left_off_message(left_off))
         return True
     if ssm.reinstall_cannot_clear_refusal():
         # Refused inside AWS's install tree: a reinstall rewrites the same file.

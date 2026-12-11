@@ -4,6 +4,7 @@ import { ApiError, isTerminalApprovalRefusal } from '../api/apiError'
 import type { CoordinatorApprovalTarget, Notification } from '../types'
 import { coordinatorTarget, approvalTargetKey, sameApprovalTarget } from '../types/approvalTarget'
 import { jsonEqual } from '../utils/structuralEqual'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 interface NotificationsState {
   items: Notification[]
@@ -28,6 +29,9 @@ interface NotificationsState {
    *  bounded by the same cap and cannot retain stamps for rows the list no
    *  longer holds. */
   ackSeqByTs?: Record<string, number>
+  /** requestId of an ack-all in flight → the ts of the rows it flipped to read,
+   *  so a refused ack-all puts back only those (`ackAllNotifications.rejected`). */
+  ackAllFlipped?: Record<string, string[]>
   /** The ts of every approval row that can no longer be decided although it
    *  is still listed: a decide this tab sent was refused as no longer pending
    *  (`isTerminalApprovalRefusal`), and the row says so as status, not an
@@ -200,7 +204,11 @@ const capRows = (state: NotificationsState, items: Notification[]): Notification
 }
 
 const removeRow = (state: NotificationsState, ts: string) => {
-  state.items = state.items.filter(n => n.ts !== ts)
+  // A row already gone keeps the list itself, as `replaceRows` does: a note this
+  // tab deletes is removed twice, by its `notification_dismiss` frame and by its
+  // DELETE confirmation, and the second must not hand every list reader a new array.
+  const rows = state.items.filter(n => n.ts !== ts)
+  if (rows.length !== state.items.length) state.items = rows
   pruneAckStamps(state)
 }
 
@@ -342,6 +350,7 @@ export function resetBootNotificationsForTest(): void {
   bootNotificationsFetched = false
   inflightFallbackFetch = null
 }
+registerModuleStateReset(resetBootNotificationsForTest)
 
 /** `keepHeld`: a row this view holds that the response does not list stays,
  *  such as a local approval row, which the server never stores, or a note that
@@ -421,25 +430,41 @@ export const ackNotification = createAsyncThunk<
   },
 )
 
-export const unackNotification = createAsyncThunk(
+export const unackNotification = createAsyncThunk<
+  { ts: string; stamp: number | undefined },
+  string,
+  { rejectValue: { ts: string; stamp: number | undefined } }
+>(
   'notifications/unack',
-  async (ts: string, { getState }) => {
+  async (ts: string, { getState, rejectWithValue }) => {
     const stamp = ackStampOf((getState() as { notifications: NotificationsState }).notifications, ts)
-    await api.unackNotification(ts)
+    try {
+      await api.unackNotification(ts)
+    } catch {
+      return rejectWithValue({ ts, stamp })
+    }
     return { ts, stamp }
   },
 )
 
-export const ackAllNotifications = createAsyncThunk(
+export const ackAllNotifications = createAsyncThunk<
+  { stamps: Record<string, number | undefined> },
+  void,
+  { rejectValue: { stamps: Record<string, number | undefined> } }
+>(
   'notifications/ackAll',
-  async (_arg: void, { getState }) => {
+  async (_arg: void, { getState, rejectWithValue }) => {
     // Per-item snapshot, so one row moved by another tab does not veto the rest
     // and a notification that ARRIVES during the request is never marked read
     // (it carries no entry here, so the rule refuses it).
     const notif = (getState() as { notifications: NotificationsState }).notifications
     const stamps: Record<string, number | undefined> = {}
     for (const n of notif.items) stamps[n.ts] = ackStampOf(notif, n.ts)
-    await api.ackAllNotifications()
+    try {
+      await api.ackAllNotifications()
+    } catch {
+      return rejectWithValue({ stamps })
+    }
     return { stamps }
   },
 )
@@ -482,6 +507,10 @@ const notificationsSlice = createSlice({
         // Local ack-all keeps its protection through the per-item snapshots on
         // its own pending/fulfilled, which exclude exactly those late arrivals.
         for (const n of state.items) n.acked = true
+        // Every row an ack-all in flight flipped was listed before it was sent,
+        // so the server now holds it read even if that request's response is
+        // lost: nothing is left for its rollback to put back.
+        state.ackAllFlipped = {}
       } else {
         const n = state.items.find(i => i.ts === action.payload)
         if (n) {
@@ -701,13 +730,42 @@ const notificationsSlice = createSlice({
           markAck(state, ts)
         }
       })
-      .addCase(ackAllNotifications.pending, (state) => {
+      // The same rollback as `ackNotification.rejected`, mirrored.
+      .addCase(unackNotification.rejected, (state, action) => {
+        const ts = action.meta.arg
+        if (!action.payload) return
+        if (!stampUnchangedSince(state, ts, action.payload.stamp)) return
+        const n = state.items.find(i => i.ts === ts)
+        if (n) {
+          n.acked = true
+          markAck(state, ts)
+        }
+      })
+      .addCase(ackAllNotifications.pending, (state, action) => {
+        ;(state.ackAllFlipped ??= {})[action.meta.requestId] = state.items.filter(n => !n.acked).map(n => n.ts)
         for (const n of state.items) {
           n.acked = true
           markAck(state, n.ts)
         }
       })
+      // The same rollback as `ackNotification.rejected`, for each row this
+      // press flipped and nothing has moved since.
+      .addCase(ackAllNotifications.rejected, (state, action) => {
+        const flipped = state.ackAllFlipped?.[action.meta.requestId] ?? []
+        delete state.ackAllFlipped?.[action.meta.requestId]
+        if (!action.payload) return
+        const stamps = action.payload.stamps
+        for (const ts of flipped) {
+          if (!stampUnchangedSince(state, ts, stamps[ts])) continue
+          const n = state.items.find(i => i.ts === ts)
+          if (n) {
+            n.acked = false
+            markAck(state, ts)
+          }
+        }
+      })
       .addCase(ackAllNotifications.fulfilled, (state, action) => {
+        delete state.ackAllFlipped?.[action.meta.requestId]
         const stamps = action.payload?.stamps ?? {}
         for (const n of state.items) {
           if (!stampUnchangedSince(state, n.ts, stamps[n.ts])) continue

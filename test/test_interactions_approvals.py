@@ -36,9 +36,7 @@ DRAFT_KEY = "C1|ts1|abc"
 RESPONSE_URL = "https://hooks.slack.com/actions/T1/fake"
 
 
-# ---------------------------------------------------------------------------
 # Doubles and fixtures
-# ---------------------------------------------------------------------------
 
 
 class _Http:
@@ -218,9 +216,7 @@ def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == LOGGER]
 
 
-# ---------------------------------------------------------------------------
 # Native tool approval
-# ---------------------------------------------------------------------------
 
 
 class TestNativeToolApproval:
@@ -265,7 +261,11 @@ class TestNativeToolApproval:
         await ix._handle_tool_approval(payload, "trust_tool", "D1", "m1", "U1")
         assert prompt.future.result() == sh._OUTCOME_APPROVED
         assert "slack:th1" in sh._trusted_sessions
-        assert _rows(sel_log) == [("slack.interactive.approval", "allowed")]
+        # The grant has its own row naming who turned Trust on (newest first).
+        assert _rows(sel_log) == [
+            ("slack.interactive.approval", "allowed"),
+            ("slack.interactive.trust", "allowed"),
+        ]
         interaction.assert_awaited_once_with(
             "D1",
             "m1",
@@ -349,9 +349,7 @@ class TestNativeToolApproval:
         orch.slack.update_message.assert_awaited_once_with("C1", "m1", text="✅ Approved")
 
 
-# ---------------------------------------------------------------------------
 # Shared review helpers
-# ---------------------------------------------------------------------------
 
 
 class TestReviewHelpers:
@@ -396,9 +394,7 @@ class TestReviewHelpers:
         assert "Failed to post review auth-denied ephemeral" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Approve
-# ---------------------------------------------------------------------------
 
 
 class TestReviewApprove:
@@ -476,9 +472,7 @@ class TestReviewApprove:
         assert "Failed to delete review ephemeral" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Edit button and edit submission
-# ---------------------------------------------------------------------------
 
 
 class TestReviewEdit:
@@ -581,9 +575,7 @@ class TestReviewEditSubmit:
         assert sh._review_drafts_get(DRAFT_KEY) == ("draft", REQUESTER)
 
 
-# ---------------------------------------------------------------------------
 # Cancel
-# ---------------------------------------------------------------------------
 
 
 class TestReviewCancel:
@@ -617,9 +609,7 @@ class TestReviewCancel:
         assert "Failed to delete review ephemeral" in _messages(caplog)
 
 
-# ---------------------------------------------------------------------------
 # Revise button and revise submission
-# ---------------------------------------------------------------------------
 
 
 class TestReviewRevise:

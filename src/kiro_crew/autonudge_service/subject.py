@@ -5,8 +5,9 @@ brief's target list first, then its instruction -- and :func:`infer_monitor` bui
 monitor a gated loop is armed with from that answer. The arm, the retarget, the tick,
 the post-poll rebinding check and the terminal revalidation all ask these, so the
 monitor and the judge's collector cannot come to disagree about what is watched. The
-reading helpers (:func:`_pr_observation_of`, :func:`_pr_facts_digest`) and the bounds
-on the judged baseline sit beside them because the gate and the loader share them.
+reading helpers (:func:`_pr_observation_of`, :func:`_pr_facts_digest`,
+:func:`_pr_facts_as_last_settled`) and the bounds on the judged baseline sit beside
+them because the gate and the loader share them.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
 from kiro_crew.monitoring.models import MonitorCreationSurface, MonitorState
@@ -47,6 +49,16 @@ def _pr_observation_of(probe: Any) -> Any | None:
 #: carrying any of them would call every reading a change, and the comparison it
 #: exists for would never hold once.
 _PR_FACTS_TICK_KEYS = ("observed_at", "age_s", "first_seen_this_tick")
+
+
+#: Facts GitHub computes in the background, each with the value it reports until it has.
+#: ``mergeable`` and ``mergeStateStatus`` read ``UNKNOWN`` for a while after the head or
+#: the base moves, which says only that GitHub has not finished. Every other fact on a
+#: reading is a state of the subject: a pending check is a run in progress, and a
+#: ``PENDING`` review is a draft its author has not submitted.
+_PR_FACTS_STILL_COMPUTING: Mapping[str, str] = MappingProxyType(
+    {"mergeability": "UNKNOWN", "merge_state": "UNKNOWN"}
+)
 
 
 #: How many remark ids the judged baseline retains. The reading itself is already
@@ -91,6 +103,39 @@ def _pr_facts_digest(facts: Mapping[str, Any]) -> str:
         logger.debug("AutoNudge: could not digest a pull-request reading", exc_info=True)
         return ""
     return hashlib.sha256(rendered.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _pr_facts_as_last_settled(
+    facts: Mapping[str, Any], baseline: object
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """*facts* as the reading digest compares them, and the settled values to keep.
+
+    A still-computing fact (:data:`_PR_FACTS_STILL_COMPUTING`) that reads its
+    placeholder is compared as the value it last settled on, which the judged
+    *baseline* keeps under ``settled``. A recompute that settles where it was is then
+    no change, and one that settles anywhere else is a change on the tick that reads
+    it. With nothing settled yet the placeholder is compared as read, so the doubt
+    spends the turn. *facts* itself is not changed: the published reading still says
+    what GitHub reported.
+
+    The second value is what the baseline keeps next: this reading's value for each
+    fact it has settled, and the carried value for each it has not.
+    """
+    recorded = baseline.get("settled") if isinstance(baseline, Mapping) else None
+    last_settled = recorded if isinstance(recorded, Mapping) else {}
+    comparable = dict(facts)
+    settled: dict[str, str] = {}
+    for name, placeholder in _PR_FACTS_STILL_COMPUTING.items():
+        value = facts.get(name)
+        if value != placeholder:
+            if isinstance(value, str) and value:
+                settled[name] = value
+            continue
+        carried = last_settled.get(name)
+        if isinstance(carried, str) and carried and carried != placeholder:
+            comparable[name] = carried
+            settled[name] = carried
+    return comparable, settled
 
 
 def _transcript_key(slot_key: str) -> str:
@@ -162,8 +207,8 @@ def _resolve_instruction(
 
     A loop naming its pull request only as ``PR <number>`` takes the repository from
     its OWN session's log -- a full URL or ``owner/name#<number>`` with that number --
-    and when the log names none, or names two, no repository is guessed and the loop
-    keeps its timer.
+    and when the log names none, or names two, it guesses no repository; only a
+    one-entry brief can then decide the subject (:func:`infer_subject`).
 
     The log is consulted only when the subject is being DECIDED: on arm and on
     retarget, where *monitor_target* is ``None``, and only as *session_texts* the
@@ -241,7 +286,8 @@ def infer_subject(
 
     For the INSTRUCTION only, a bare ``PR <number>`` takes its repository from the
     session log via :func:`targets.resolve_bare` -- see :func:`_resolve_instruction`,
-    which also explains *monitor_target*.
+    which also explains *monitor_target*. When the log names none, or two, a single-PR
+    brief with that same number supplies it.
     """
     listed: list["targets.Target"] = []
     if str(watch or "").strip() == targets.WORK_LEDGER:
@@ -264,6 +310,13 @@ def infer_subject(
         only = listed[0]
         if not targets.names_pull_request(message):
             return only
+        if from_message is None:
+            # ``PR #42`` names its number but no repository, and the session log gave
+            # none, or two. A brief entry with that number supplies it, hostless as every
+            # bare number resolves, so a stored loop's tick re-derives this same subject.
+            bare = targets.resolve_bare(message, [only.subject])
+            if bare is not None:
+                return bare
         if from_message is not None and (
             from_message.kind,
             from_message.subject,
@@ -271,9 +324,9 @@ def infer_subject(
         ) == (only.kind, only.subject, only.host_key):
             return only
         # The instruction names a pull request, so it decides (see the docstring).
-        # ``from_message`` is ``None`` for a hostless shorthand or two subjects; the
-        # brief must not resolve an ambiguity ``targets.infer`` refuses, or the
-        # blocker would become the watched subject.
+        # ``from_message`` is ``None`` for a hostless shorthand, two subjects, or a
+        # bare number the brief's entry does not share; the brief must not resolve
+        # those, or the blocker would become the watched subject.
         logger.info(
             "AutoNudge: a judge brief and an instruction disagree about the pull "
             "request (brief names %s), so the instruction decides the watched subject",

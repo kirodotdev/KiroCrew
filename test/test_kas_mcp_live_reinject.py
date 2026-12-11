@@ -50,6 +50,7 @@ def _handle(**overrides: object) -> SimpleNamespace:
         child_fidelity_aware=False,
         delete_delay_secs=0.0,
         keepalive_routed=False,
+        holds_engine_state=False,
         set_model=AsyncMock(),
         # Each handle has its own report, as each session/load does.
         mcp_session_report=MagicMock(return_value=McpSessionReport()),
@@ -58,14 +59,11 @@ def _handle(**overrides: object) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
-def _runtime(
-    backend: str = ACP_BACKEND_KAS, *, alive: bool = True, cloud: bool = False
-) -> SimpleNamespace:
+def _runtime(backend: str = ACP_BACKEND_KAS, *, alive: bool = True) -> SimpleNamespace:
     new_handle = _handle(model="")
     kept: list[str] = []
     runtime = SimpleNamespace(
         acp_backend=backend,
-        is_cloud_sandbox=cloud,
         _agent="kirocrew",
         is_alive=lambda: alive,
         evict_session=AsyncMock(),
@@ -95,7 +93,9 @@ def _provider(
     return provider
 
 
-async def _passthrough(message, send, _incarnation, *, requests_model=True):
+async def _passthrough(
+    message, send, _incarnation, *, requests_model=True, cancel_keeps_history=False
+):
     """An essential delivery that hands the message straight to the send."""
     async for event in send(message):
         yield event
@@ -115,43 +115,6 @@ class TestTheMark:
         provider = _provider(_runtime(ACP_BACKEND_KIRO))
         assert provider.mcp_config_wire_reinject is False
         provider.mark_mcp_config_changed()
-        assert provider._mcp_reinject_pending is False
-
-
-class TestACloudSession:
-    """A Kiro Cloud session sends no MCP servers, so a local MCP edit has nothing
-    to change in it. Re-loading it anyway would run outside the cloud start's
-    resume hold, and the approvals KAS replays on that load would be rejected
-    as unroutable instead of reaching the user's approval card."""
-
-    def test_it_ignores_the_mark(self) -> None:
-        provider = _provider(_runtime(cloud=True))
-        provider.mark_mcp_config_changed()
-        assert provider._mcp_reinject_pending is False
-
-    @pytest.mark.asyncio
-    async def test_it_never_reloads_even_with_a_mark_pending(self) -> None:
-        runtime = _runtime(cloud=True)
-        provider = _provider(runtime)
-        old = provider._handle
-        provider._mcp_reinject_pending = True
-        await provider.apply_pending_mcp_reinjection()
-        runtime.evict_session.assert_not_awaited()
-        runtime.load_session.assert_not_awaited()
-        assert provider._handle is old
-        assert provider._mcp_reinject_pending is False
-
-    def test_the_writer_neither_resets_nor_marks_it(self) -> None:
-        """The dashboard writer's gate: a cloud session must not force a reset of
-        every live session, and the mark it hands out must not stick."""
-        from kiro_crew.mcp_hot_reload import (
-            live_sessions_apply_mcp_live,
-            mark_reinjecting_providers,
-        )
-
-        provider = _provider(_runtime(cloud=True))
-        assert live_sessions_apply_mcp_live([provider]) is True
-        mark_reinjecting_providers([provider])
         assert provider._mcp_reinject_pending is False
 
 
@@ -186,6 +149,60 @@ class TestTheApply:
         assert provider._handle is runtime.new_handle
         assert provider._mcp_reinject_pending is False
         provider.reclaim.assert_called_once_with()  # type: ignore[attr-defined]
+
+    @pytest.mark.asyncio
+    async def test_the_outer_provider_says_pending_until_the_reload_is_handed_over(
+        self,
+    ) -> None:
+        """The mark is consumed before the load's first await, while the slot still
+        holds the old session's report; the outer provider keeps saying pending
+        until the apply returns, so that report is not read as the reloaded one."""
+        from kiro_crew.providers.acp import AcpProvider
+
+        runtime = _runtime()
+        loading = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _load(*_args: object, **_kwargs: object) -> SimpleNamespace:
+            loading.set()
+            await release.wait()
+            return runtime.new_handle
+
+        runtime.load_session = _load
+        provider = _provider(runtime)
+        outer = AcpProvider.__new__(AcpProvider)  # no spawn
+        outer._client = provider
+        provider.mark_mcp_config_changed()
+        task = asyncio.create_task(provider.apply_pending_mcp_reinjection())
+        await await_until(loading, what="the parked reload")
+        assert provider._mcp_reinject_pending is False
+        assert outer.mcp_reinject_pending is True
+        release.set()
+        await await_until(task, what="the re-inject apply")
+        assert provider._handle is runtime.new_handle
+        assert outer.mcp_reinject_pending is False
+
+    @pytest.mark.asyncio
+    async def test_the_chats_consent_hook_follows_the_reloaded_handle(self) -> None:
+        """The evict drops the session's consent hook with its registration, so the
+        load installs the chat's hook again, testing the new handle for a turn."""
+        runtime = _runtime()
+        installed: list[tuple[str, Any]] = []
+        runtime.set_mcp_consent_hook = lambda sid, hook: installed.append((sid, hook))
+        provider = _provider(runtime, _handle(is_turn_active=True))
+        shown: list[dict[str, str]] = []
+        provider.set_mcp_consent_hook(lambda request: shown.append(request) or True)
+        provider.mark_mcp_config_changed()
+
+        await provider.apply_pending_mcp_reinjection()
+
+        assert [sid for sid, _hook in installed] == [_SID, _SID]
+        request = {"serverName": "remote", "oauthUrl": "https://auth.example.com/a"}
+        runtime.new_handle.is_turn_active = False
+        runtime.new_handle._accept_oauth_request = lambda frame: request
+        assert installed[0][1](object()) is False
+        assert installed[-1][1](object()) is True
+        assert shown == [request]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -242,12 +259,9 @@ class TestTheApply:
         assert load["_meta"]["kiro"]["settings"]["memory"] == {"mode": mode, "reflection": False}
 
     @pytest.mark.asyncio
-    async def test_a_session_that_stated_no_policy_reloads_without_one_after_the_setting_turns_on(
-        self, monkeypatch
-    ) -> None:
-        """A live SID keeps its own policy: turning orchestrator memory on does
-        not make its reload ask for ``disabled`` against the engine's stored record."""
-        from kiro_crew.acp import kas_memory
+    async def test_a_session_that_stated_no_policy_reloads_without_one(self, monkeypatch) -> None:
+        """A live SID keeps its own policy: one that stated none does not make its
+        reload ask for ``disabled`` against the engine's stored record."""
         from kiro_crew.acp.harness import SessionExtras
 
         runtime, _, _ = _make_runtime()
@@ -271,7 +285,6 @@ class TestTheApply:
 
         monkeypatch.setattr(runtime, "_send_and_await", send)
         monkeypatch.setattr(runtime, "_kas_custom_agents", agents)
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: True)
         old = _handle()
         provider = AcpSessionProvider(old, runtime, session_key="dashboard:abc", kas_memory_mode="")
         provider.reclaim = MagicMock()  # type: ignore[method-assign]
@@ -280,7 +293,7 @@ class TestTheApply:
         await provider.apply_pending_mcp_reinjection()
 
         load = next(params for method, params in sent if method == METHOD_SESSION_LOAD)
-        assert "settings" not in load["_meta"]["kiro"]
+        assert "memory" not in load["_meta"]["kiro"].get("settings", {})
         assert provider._handle is not old
         assert provider._handle.kas_memory_mode == ""
         assert provider._mcp_reinject_pending is False
@@ -387,6 +400,15 @@ class TestTheApply:
         assert runtime.new_handle.keepalive_routed is True
 
     @pytest.mark.asyncio
+    async def test_what_the_engine_held_before_the_reload_it_still_holds(self) -> None:
+        """A reload of the same session with no replay must not read as never run."""
+        runtime = _runtime()
+        provider = _provider(runtime, _handle(holds_engine_state=True))
+        provider.mark_mcp_config_changed()
+        await provider.apply_pending_mcp_reinjection()
+        assert runtime.new_handle.holds_engine_state is True
+
+    @pytest.mark.asyncio
     async def test_an_inherited_model_the_load_re_applied_stands(self) -> None:
         """The load's own re-apply of the inherited model (``ensure_served_default``)
         is not cleared by an old handle that had none to carry."""
@@ -455,18 +477,25 @@ class TestTheApply:
         runtime.new_handle.set_model.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_a_failed_load_keeps_the_mark_and_refuses_the_turn(self) -> None:
-        """The change stays pending so the next boundary retries; the turn that
-        found the failure is not run on a session the engine may have dropped."""
+    async def test_a_failed_load_after_the_close_hands_the_chat_to_the_lost_session_path(
+        self,
+    ) -> None:
+        """The close already ran, so the turn cannot use the old session. The error is
+        the lost-session kind, and the mark is not set again: the next turn does not
+        close and fail the same way."""
+        from kiro_crew.llm_helpers import acp_error_is_session_not_found
+
         runtime = _runtime()
         runtime.load_session = AsyncMock(side_effect=RuntimeError("engine said no"))
         provider = _provider(runtime)
         old = provider._handle
         provider.mark_mcp_config_changed()
-        with pytest.raises(AcpError):
+        with pytest.raises(AcpError) as raised:
             await provider.apply_pending_mcp_reinjection()
-        assert provider._mcp_reinject_pending is True
+        assert acp_error_is_session_not_found(raised.value)
+        assert provider._mcp_reinject_pending is False
         assert provider._handle is old
+        runtime.evict_session.assert_awaited_once_with(_SID)
 
     @pytest.mark.asyncio
     async def test_a_dead_runtime_drops_the_mark_without_a_verb(self) -> None:
@@ -493,6 +522,192 @@ class TestTheApply:
         assert provider._handle is runtime.new_handle
         assert provider._mcp_reinject_pending is False
         assert runtime.load_session.await_args.kwargs["member_session_key"] == "member:m1"
+
+
+#: The two answers the live gateway logged for a long chat's re-inject (12-08), verbatim
+#: but for the session id.
+_CLOSE_IN_PROGRESS = (
+    "RPC error: {'code': -32002, 'message': 'A close is in progress for session " + _SID + "'}"
+)
+_LOAD_TIMED_OUT = (
+    "Request session/load timed out after 90s (0/7 session-injected MCP server(s) "
+    "reported; no report from kirocrew-core, kirocrew-cron, kirocrew-guide, "
+    "kirocrew-mate, kirocrew-work, kirocrew-dashboard, kirocrew-panel)"
+)
+
+
+@pytest.fixture(name="no_backoff")
+def no_backoff_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.providers import acp_runtime_start
+
+    monkeypatch.setattr(acp_runtime_start, "_RESUME_BACKOFF_BASE_S", 0.0)
+
+
+class TestAFailedApply:
+    """A failed re-inject never refuses a turn by itself and never repeats on every turn."""
+
+    @pytest.mark.asyncio
+    async def test_a_load_sent_into_a_running_close_is_sent_again(self, no_backoff) -> None:
+        from kiro_crew.acp.session_handle import AcpRuntimeError
+
+        runtime = _runtime()
+        runtime.load_session = AsyncMock(
+            side_effect=[AcpRuntimeError(_CLOSE_IN_PROGRESS), runtime.new_handle]
+        )
+        provider = _provider(runtime)
+        provider.mark_mcp_config_changed()
+        try:
+            await provider.apply_pending_mcp_reinjection()
+        except AcpError as exc:
+            pytest.fail(f"the load was not sent again after the close: {exc}")
+        assert provider._handle is runtime.new_handle
+        assert runtime.load_session.await_count == 2
+        assert provider._mcp_reinject_pending is False
+
+    @pytest.mark.asyncio
+    async def test_a_close_that_never_ends_stops_at_the_start_paths_bound(self, no_backoff) -> None:
+        from kiro_crew.acp.session_handle import AcpRuntimeError
+        from kiro_crew.llm_helpers import acp_error_is_session_not_found
+        from kiro_crew.providers.acp_runtime_start import _RESUME_MAX_ATTEMPTS
+
+        runtime = _runtime()
+        runtime.load_session = AsyncMock(side_effect=AcpRuntimeError(_CLOSE_IN_PROGRESS))
+        provider = _provider(runtime)
+        provider.mark_mcp_config_changed()
+        with pytest.raises(AcpError) as raised:
+            await provider.apply_pending_mcp_reinjection()
+        assert runtime.load_session.await_count == _RESUME_MAX_ATTEMPTS
+        assert acp_error_is_session_not_found(raised.value)
+        assert provider._mcp_reinject_pending is False
+
+    @pytest.mark.asyncio
+    async def test_a_timed_out_load_skips_the_native_load_at_the_next_start(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew.acp import session_provider_mcp_reinject as reinject
+        from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout
+
+        monkeypatch.setattr(reinject, "_LOAD_TIMED_OUT_SIDS", set())
+        # As ``load_session`` raises a stalled load (``_session_start_stalled``).
+        stalled = AcpRequestTimeout(_LOAD_TIMED_OUT)
+        stalled.session_start_failed = True
+        runtime = _runtime()
+        runtime.load_session = AsyncMock(side_effect=stalled)
+        provider = _provider(runtime)
+        provider.mark_mcp_config_changed()
+        with pytest.raises(AcpError):
+            await provider.apply_pending_mcp_reinjection()
+        # One load only: a timeout is not a close in progress.
+        assert runtime.load_session.await_count == 1
+        take = getattr(reinject, "take_load_timed_out", None)
+        assert take is not None, "the timed-out load is not recorded for the next start"
+        assert take(_SID) is True
+        assert take(_SID) is False
+
+    @pytest.mark.asyncio
+    async def test_a_later_step_timing_out_does_not_skip_the_native_load(self, monkeypatch) -> None:
+        """Only the load request's own timeout is recorded; a later step's is not."""
+        from kiro_crew.acp import session_provider_mcp_reinject as reinject
+        from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout
+
+        monkeypatch.setattr(reinject, "_LOAD_TIMED_OUT_SIDS", set())
+        runtime = _runtime()
+        runtime.load_session = AsyncMock(
+            side_effect=AcpRequestTimeout("Request session/set_mode timed out after 30s")
+        )
+        provider = _provider(runtime)
+        provider.mark_mcp_config_changed()
+        with pytest.raises(AcpError):
+            await provider.apply_pending_mcp_reinjection()
+        assert reinject._LOAD_TIMED_OUT_SIDS == set()
+
+    @pytest.mark.asyncio
+    async def test_a_failure_before_the_close_refuses_the_turn_as_main_does(self) -> None:
+        """The compose failed before anything was closed, so the new set is not known:
+        the turn is refused with main's line, the session is not closed and stays the
+        one it was, the change stays owed, and the first load that works applies it."""
+        runtime = _runtime()
+        runtime.load_session = AsyncMock(
+            side_effect=[RuntimeError("compose said no"), runtime.new_handle]
+        )
+        old = _handle(mcp_projection_fingerprint="a" * 64)
+        provider = _provider(runtime, old)
+        provider.mark_mcp_config_changed()
+        with pytest.raises(AcpError) as refused:
+            await provider.apply_pending_mcp_reinjection()
+        assert str(refused.value) == (
+            "The MCP change could not be applied to this chat yet; "
+            "send again, or restart the session to apply it."
+        )
+        assert getattr(refused.value, "session_unknown", False) is not True
+        runtime.evict_session.assert_not_awaited()
+        assert provider._handle is old
+        assert provider._mcp_reinject_pending is True
+        # Next turn: the load works and the chat runs the changed set.
+        await provider.apply_pending_mcp_reinjection()
+        assert provider._handle is runtime.new_handle
+        assert provider._mcp_reinject_pending is False
+        assert runtime.load_session.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_write_during_a_failed_load_is_still_applied_next_turn(self) -> None:
+        runtime = _runtime()
+        provider = _provider(runtime)
+
+        async def _load(*_a: object, **_kw: object) -> object:
+            provider.mark_mcp_config_changed()
+            raise RuntimeError("engine said no")
+
+        runtime.load_session = AsyncMock(side_effect=_load)
+        provider.mark_mcp_config_changed()
+        with pytest.raises(AcpError):
+            await provider.apply_pending_mcp_reinjection()
+        assert provider._mcp_reinject_pending is True
+
+    def test_the_start_path_waits_out_a_close_in_progress(self) -> None:
+        from kiro_crew.acp.session_handle import AcpRuntimeError
+        from kiro_crew.providers.acp_runtime_start import _is_transient_resume_lock_error
+
+        assert _is_transient_resume_lock_error(AcpRuntimeError(_CLOSE_IN_PROGRESS))
+        assert not _is_transient_resume_lock_error(AcpRuntimeError(_LOAD_TIMED_OUT))
+
+    @pytest.mark.asyncio
+    async def test_the_start_path_skips_a_native_load_that_just_timed_out(
+        self, monkeypatch
+    ) -> None:
+        from kiro_crew.acp import session_provider_mcp_reinject as reinject
+        from kiro_crew.providers.acp_runtime_start import _load_session_with_retry
+
+        runtime = SimpleNamespace(
+            acp_backend=ACP_BACKEND_KAS, load_session=AsyncMock(), is_alive=lambda: True
+        )
+        monkeypatch.setattr(reinject, "_LOAD_TIMED_OUT_SIDS", {_SID})
+        handle = await _load_session_with_retry(
+            SimpleNamespace(), runtime, "", _SID, "/work", "kirocrew"  # type: ignore[arg-type]
+        )
+        assert handle is None
+        runtime.load_session.assert_not_awaited()
+        assert reinject.take_load_timed_out(_SID) is False
+
+    @pytest.mark.asyncio
+    async def test_a_kiro_start_never_reads_the_kas_record(self, monkeypatch) -> None:
+        """Only a host that re-injects records a timed-out load; a kiro-cli start loads."""
+        from kiro_crew.acp import session_provider_mcp_reinject as reinject
+        from kiro_crew.providers import acp_runtime_start
+
+        loaded = _handle()
+        runtime = SimpleNamespace(
+            acp_backend=ACP_BACKEND_KIRO,
+            load_session=AsyncMock(return_value=loaded),
+            is_alive=lambda: True,
+        )
+        monkeypatch.setattr(reinject, "_LOAD_TIMED_OUT_SIDS", {_SID})
+        monkeypatch.setattr(acp_runtime_start, "_harness_session_options", lambda _p: {})
+        handle = await acp_runtime_start._load_session_with_retry(
+            SimpleNamespace(), runtime, "", _SID, "/work", "kirocrew"  # type: ignore[arg-type]
+        )
+        assert handle is loaded
+        assert reinject._LOAD_TIMED_OUT_SIDS == {_SID}
 
 
 class TestTheTurnBoundary:
@@ -708,8 +923,8 @@ class TestEvict:
 
         runtime = AcpRuntime(work_dir=tmp_path, sandbox_mode="off", acp_backend=ACP_BACKEND_KAS)
         runtime._session_queues[_SID] = asyncio.Queue()
-        # A process is set, so being dead is the only reason to skip the close.
-        runtime._process = object()  # type: ignore[assignment]
+        # A live process is set, so being dead is the only reason to skip the close.
+        runtime._process = SimpleNamespace(returncode=None)  # type: ignore[assignment]
         runtime._dead = True
         runtime._send_and_await = AsyncMock()  # type: ignore[method-assign]
         await runtime.evict_session(_SID)

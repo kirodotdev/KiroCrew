@@ -8,6 +8,7 @@ import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegis
 import { localizedSettingLabel } from '../../components/commandPalette/settingsSearchCore'
 import { settingsSubtitle, settingsTabLabel } from '../../components/commandPalette/settingsTabLabel'
 import CommandBarOverlay from './CommandBarOverlay'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * Row-level behaviour of the launcher: what a row DOES when activated, and what the
@@ -41,6 +42,7 @@ vi.mock('../../store', () => ({
   useAppStore: () => ({ getState: () => storeState }),
 }))
 vi.mock('../../store/chatSlice', () => ({
+  selectSlotStreamState: () => 'idle',
   createSlot: (arg: unknown) => ({ type: 'createSlot', arg }),
   setPendingInput: (text: string) => ({ type: 'setPendingInput', text }),
   // Mirrors the real thunk's `SwitchSlotArg`: a bare key, or an options object whose
@@ -127,7 +129,7 @@ const rowByText = (text: string) =>
 /** Press a row and wait for its work to settle: the bar closes once the row's promise
  *  resolves, and the guard it holds is released in that same handler. */
 const pressAndSettle = async (row: HTMLElement, onClose: () => void) => {
-  fireEvent.mouseDown(row)
+  pressMouse(row)
   await waitFor(() => expect(onClose).toHaveBeenCalled())
 }
 
@@ -167,9 +169,9 @@ describe('CommandBarOverlay rows', () => {
   it('creates a session and closes when New Session succeeds', async () => {
     resolvingDispatch()
     const onClose = mount()
-    fireEvent.mouseDown(rowByText('New Session'))
+    pressMouse(rowByText('New Session'))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
-    expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true } })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true, previousProject: true } })
   })
 
   it('keeps the bar open and says so when New Session fails', async () => {
@@ -177,7 +179,7 @@ describe('CommandBarOverlay rows', () => {
     // that was never created is indistinguishable from one that was.
     rejectingDispatch()
     const onClose = mount()
-    fireEvent.mouseDown(rowByText('New Session'))
+    pressMouse(rowByText('New Session'))
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     expect(onClose).not.toHaveBeenCalled()
     // The copy has to name the row and the recovery: keeping the bar open so Enter
@@ -204,7 +206,7 @@ describe('CommandBarOverlay rows', () => {
     expect(screen.getAllByRole('option')[0].textContent).toContain('New Session')
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(onClose).toHaveBeenCalled())
-    expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true } })
+    expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true, previousProject: true } })
   })
 
   /** A create the store opened: the reducer records it under its requestId. */
@@ -220,7 +222,7 @@ describe('CommandBarOverlay rows', () => {
     try {
       openingDispatch({ slot: 'slot-1', requestId: 'req-1' })
       const onClose = mount()
-      fireEvent.mouseDown(rowByText('New Session'))
+      pressMouse(rowByText('New Session'))
       await waitFor(() => expect(navigate).toHaveBeenCalledWith('/chat'))
       await waitFor(() => expect(onClose).toHaveBeenCalled())
     } finally {
@@ -233,7 +235,7 @@ describe('CommandBarOverlay rows', () => {
     // names no request of this row's.
     openingDispatch({ slot: 'slot-b', requestId: 'req-other' })
     const onClose = mount()
-    fireEvent.mouseDown(rowByText('New Session'))
+    pressMouse(rowByText('New Session'))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(navigate).not.toHaveBeenCalled()
   })
@@ -241,7 +243,7 @@ describe('CommandBarOverlay rows', () => {
   it('clears a stale failure once the user types again', async () => {
     rejectingDispatch()
     mount()
-    fireEvent.mouseDown(rowByText('New Session'))
+    pressMouse(rowByText('New Session'))
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'set' } })
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
@@ -270,21 +272,19 @@ describe('CommandBarOverlay rows', () => {
     expect(settingsTabLabel('computer-use')).not.toBe('computer-use')
   })
 
-  it('withholds the settings rows the other searches withhold', () => {
-    // A browser window: About draws the gateway's switch and no app updater, so a
-    // row for the app switch would land on a tab with nothing to flash.
+  it('offers the one automatic-update row About draws', () => {
     mount()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automatic' } })
     const options = screen.getAllByRole('option').map(o => o.textContent ?? '')
-    expect(options.some(o => o.includes('Update the gateway automatically'))).toBe(true)
+    expect(options.filter(o => o.includes('Update overnight'))).toHaveLength(1)
     expect(options.some(o => o.includes('Install app updates automatically'))).toBe(false)
   })
 
   it('finds a settings row by the synonyms the other searches use', () => {
-    // "auto-update" is in neither switch's label; it is the name both shipped under.
+    // "auto-update" is not in the switch's label; it is a word people search with.
     mount()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'auto-update' } })
-    const option = screen.getAllByRole('option').find(o => o.textContent?.includes('Update the gateway automatically'))
+    const option = screen.getAllByRole('option').find(o => o.textContent?.includes('Update overnight'))
     // The synonym that matched is drawn on the row, since neither its title nor
     // its subtitle carries the word.
     expect(option).toHaveTextContent('auto-update')
@@ -302,13 +302,13 @@ describe('CommandBarOverlay rows', () => {
     mount()
     scoreSettingEntry.spy!.mockClear()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automatic' } })
-    expect(scoreSettingEntry.spy).toHaveBeenCalledWith('automatic', expect.objectContaining({ id: 'about.update-the-gateway-automatically' }))
+    expect(scoreSettingEntry.spy).toHaveBeenCalledWith('automatic', expect.objectContaining({ id: 'about.update-overnight' }))
   })
 
   it('navigates and closes on a settings row', () => {
     const onClose = mount()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: channelsEntry.label } })
-    fireEvent.mouseDown(rowByText(renderedTitle(channelsEntry)))
+    pressMouse(rowByText(renderedTitle(channelsEntry)))
     expect(navigate).toHaveBeenCalled()
     expect(onClose).toHaveBeenCalled()
   })
@@ -316,7 +316,7 @@ describe('CommandBarOverlay rows', () => {
   it('Escape leaves a scope before it closes the bar', async () => {
     const onClose = mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     // Inside the scope the chip is present; Escape must return to the root rather
     // than discarding everything the user typed to get here.
     await waitFor(() => expect(screen.getByText('Search Sessions')).toBeTruthy())
@@ -331,7 +331,7 @@ describe('CommandBarOverlay rows', () => {
     // character steps out once there is nothing left to delete.
     const onClose = mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     await waitFor(() => expect(screen.getByText('Search Sessions')).toBeTruthy())
     fireEvent.keyDown(input, { key: 'Backspace' })
     expect(onClose).not.toHaveBeenCalled()
@@ -366,7 +366,7 @@ describe('CommandBarOverlay rows', () => {
     for (let i = 0; i < target; i++) fireEvent.keyDown(input, { key: 'ArrowDown' })
     expect(input.getAttribute('aria-activedescendant')).toBe(`command-bar-row-${target}`)
     fireEvent.keyDown(input, { key: 'Enter' })
-    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true } }))
+    await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'createSlot', arg: { crewModeDefault: true, previousProject: true } }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
 
@@ -377,7 +377,7 @@ describe('CommandBarOverlay rows', () => {
     const input = screen.getByRole('combobox')
     fireEvent.change(input, { target: { value: 'quarterly' } })
     const fallback = await screen.findByText(/Search sessions for/)
-    fireEvent.mouseDown(fallback.closest('[role="option"]') as HTMLElement)
+    pressMouse(fallback.closest('[role="option"]') as HTMLElement)
     await waitFor(() => expect(screen.getByText('Search Sessions')).toBeTruthy())
     expect((input as HTMLInputElement).value).toBe('quarterly')
   })
@@ -393,7 +393,7 @@ describe('CommandBarOverlay rows', () => {
     fireEvent.mouseDown(row)
     // In flight: the row says so, and a second press is refused.
     await waitFor(() => expect(screen.getByLabelText('Working…')).toBeTruthy())
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(dispatch).toHaveBeenCalledTimes(1)
     release('slot-1')
@@ -407,7 +407,7 @@ describe('CommandBarOverlay rows', () => {
     fireEvent.mouseDown(row)
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     expect(screen.queryByLabelText('Working…')).toBeNull()
-    fireEvent.mouseDown(rowByText('New Session'))
+    pressMouse(rowByText('New Session'))
     expect(dispatch).toHaveBeenCalledTimes(2)
     // The retry fails as well: its guard is released in the rejection handler.
     await waitFor(() => expect(screen.queryByLabelText('Working…')).toBeNull())
@@ -423,7 +423,7 @@ describe('CommandBarOverlay rows', () => {
       .getAllByRole('option')
       .find(o => o.textContent?.includes('Toggle Theme'))
     expect(row).toBeTruthy()
-    fireEvent.mouseDown(row as HTMLElement)
+    pressMouse(row as HTMLElement)
     await waitFor(() => expect(cycleTheme).toHaveBeenCalled())
     await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
@@ -435,8 +435,9 @@ describe('CommandBarOverlay rows', () => {
     const onClose = mount()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'zzzznomatch' } })
     const hint = await screen.findByText(/Open Settings to make the shortcut search them/)
-    fireEvent.mouseDown(hint.closest('[role="option"]') as HTMLElement)
-    expect(navigate).toHaveBeenCalledWith('/settings/display/view?highlight=display.use-command-bar')
+    pressMouse(hint.closest('[role="option"]') as HTMLElement)
+    // The switch lives in Settings > General > Controls.
+    expect(navigate).toHaveBeenCalledWith('/settings/general?highlight=general.use-command-bar')
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -462,7 +463,7 @@ describe('CommandBarOverlay rows', () => {
     // the only focusable element. It is not: Tab reaches the scope chip, and Escape
     // pressed there did nothing, so a keyboard user had to Shift+Tab back to dismiss.
     const onClose = mount()
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     const chip = await screen.findByRole('button', { name: 'Back to all commands' })
     // In a scope, Escape from the chip pops the scope rather than closing.
     fireEvent.keyDown(chip, { key: 'Escape' })
@@ -576,7 +577,7 @@ describe('CommandBarOverlay rows', () => {
     expect(screen.queryByText('No sessions match')).toBeNull()
     // And Enter on it is what re-runs the search.
     const before = sessionSearch.mock.calls.length
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     await waitFor(() => expect(sessionSearch.mock.calls.length).toBeGreaterThan(before))
   })
 
@@ -590,6 +591,22 @@ describe('CommandBarOverlay rows', () => {
     onActivate,
   })
 
+  it('leads a session found by meaning with its Related chip, and a text hit with none', async () => {
+    sessionSearch.mockResolvedValue([
+      { ...hit('Why did Tuesday go wrong', vi.fn()), subtitle: 'the canary stage failed', badge: 'Related' },
+      { ...hit('Rollback plan', vi.fn()), id: 'sessions:text', subtitle: 'the rollback plan' },
+    ])
+    mount()
+    pressMouse(rowByText('Search Sessions'))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'rollback' } })
+    expect(await screen.findByText('Why did Tuesday go wrong')).toBeTruthy()
+    const chips = screen.getAllByTestId('command-bar-result-badge')
+    expect(chips).toHaveLength(1)
+    expect(chips[0]).toHaveTextContent('Related')
+    // The chip leads the passage on the row's subtitle line, as its own word.
+    expect(chips[0].parentElement?.textContent).toBe('Related the canary stage failed')
+  })
+
   it('latches an Enter pressed in the debounce window and fires it on the live rows', async () => {
     // Every scoped view ranks from the DEBOUNCED query, so for one debounce interval
     // after a keystroke its rows answer the previous query. An Enter in that window
@@ -601,7 +618,7 @@ describe('CommandBarOverlay rows', () => {
     sessionSearch.mockResolvedValue([hit('Alpha planning', openAlpha)])
     mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(input, { target: { value: 'alpha' } })
     expect(await screen.findByText('Alpha planning')).toBeTruthy()
     sessionSearch.mockResolvedValue([hit('Beta review', openBeta)])
@@ -621,7 +638,7 @@ describe('CommandBarOverlay rows', () => {
     sessionSearch.mockResolvedValue([hit('Alpha planning', openAlpha)])
     mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(input, { target: { value: 'alpha' } })
     expect(await screen.findByText('Alpha planning')).toBeTruthy()
     sessionSearch.mockResolvedValue([hit('Beta review', openBeta)])
@@ -641,7 +658,7 @@ describe('CommandBarOverlay rows', () => {
     sessionSearch.mockResolvedValue([hit('Alpha planning', openAlpha)])
     mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(input, { target: { value: 'alpha' } })
     expect(await screen.findByText('Alpha planning')).toBeTruthy()
     sessionSearch.mockResolvedValue([hit('Beta review', openBeta)])
@@ -661,7 +678,7 @@ describe('CommandBarOverlay rows', () => {
     sessionSearch.mockResolvedValue([hit('Alpha planning', openAlpha)])
     const ctl = mountControllable()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(input, { target: { value: 'alpha' } })
     expect(await screen.findByText('Alpha planning')).toBeTruthy()
     sessionSearch.mockResolvedValue([hit('Beta review', openBeta)])
@@ -697,7 +714,7 @@ describe('CommandBarOverlay rows', () => {
     sessionSearch.mockResolvedValueOnce([hit('Alpha planning', openAlpha)])
     mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(input, { target: { value: 'alpha' } })
     expect(await screen.findByText('Alpha planning')).toBeTruthy()
     const callsBeforeEnter = sessionSearch.mock.calls.length
@@ -726,7 +743,7 @@ describe('CommandBarOverlay rows', () => {
     sessionSearch.mockResolvedValue([hit('Onc result', () => {})])
     mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(input, { target: { value: 'onc' } })
     expect(await screen.findByText('Onc result')).toBeTruthy()
     sessionSearch.mockResolvedValue([hit('Oncex result', openOncex)])
@@ -748,7 +765,7 @@ describe('CommandBarOverlay rows', () => {
     sessionSearch.mockResolvedValue([hit('Top one', () => {}), hit('Top two', () => {})])
     mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(input, { target: { value: 'top' } })
     expect(await screen.findByText('Top one')).toBeTruthy()
     sessionSearch.mockResolvedValue([
@@ -783,7 +800,7 @@ describe('CommandBarOverlay rows', () => {
     // Enter in the window arms the latch; then a click lands on the row still on
     // screen, before the debounce settles.
     fireEvent.keyDown(input, { key: 'Enter' })
-    fireEvent.mouseDown(rowByText('Stale row'))
+    pressMouse(rowByText('Stale row'))
     // The click opened the row it was on, exactly once.
     expect(openStale).toHaveBeenCalledTimes(1)
     // Rows catch up to `fresh`: a surviving latch would fire openFresh here. The debounce
@@ -817,7 +834,7 @@ describe('CommandBarOverlay rows', () => {
     sessionSearch.mockResolvedValue([hit('B one', openB1), hit('B two', openB2)])
     mount()
     const input = screen.getByRole('combobox')
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(input, { target: { value: 'beta' } })
     expect(await screen.findByText('B two')).toBeTruthy()
     // Now settle `alpha`: the on-screen list is [A one, A two].
@@ -848,7 +865,7 @@ describe('CommandBarOverlay rows', () => {
     // this, the gate can be removed and every other test here still passes.
     sessionSearch.mockRejectedValue(new Error('gateway down'))
     mount()
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'quarterly' } })
     await screen.findByText('Search failed')
     expect(screen.queryByRole('alert')).toBeNull()
@@ -872,7 +889,7 @@ describe('CommandBarOverlay rows', () => {
       },
     ])
     mount()
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     expect(await screen.findByText('Quarterly planning')).toBeTruthy()
     // The listing is not a search: the sessions engine was never asked.
     expect(sessionSearch).not.toHaveBeenCalled()
@@ -894,7 +911,7 @@ describe('CommandBarOverlay rows', () => {
     // One row carrying both halves: the search found nothing, and the listing is one
     // Enter away.
     const row = await screen.findByText(/show recent instead/)
-    fireEvent.mouseDown(row.closest('[role="option"]') as HTMLElement)
+    pressMouse(row.closest('[role="option"]') as HTMLElement)
     await waitFor(() => expect((input as HTMLInputElement).value).toBe(''))
   })
 
@@ -1054,7 +1071,7 @@ describe('CommandBarOverlay rows', () => {
     // It ends the section: the row right after it is no longer a blocked session.
     const rows = screen.getAllByRole('option')
     expect(rows.indexOf(more)).toBe(6)
-    fireEvent.mouseDown(more)
+    pressMouse(more)
     expect(blockedTitles()).toHaveLength(8)
     expect(screen.queryByText('+2 more blocked')).toBeNull()
     // Revealing is in place: the bar stays open and no session was switched to.
@@ -1227,7 +1244,7 @@ describe('CommandBarOverlay rows', () => {
     // It states what it will send, rather than advertising a feature.
     expect(row.textContent).toContain('why did the deploy stall')
     dispatch.mockReturnValue({ unwrap: () => Promise.resolve({ key: 'slot-new' }) })
-    fireEvent.mouseDown(row)
+    pressMouse(row)
     // A NEW session, never the active chat's composer: ChatPage consumes
     // `pendingInput` by REPLACING the slot's draft and persisting it, so inserting
     // here would silently destroy a half-written message the user had not sent.
@@ -1255,7 +1272,7 @@ describe('CommandBarOverlay rows', () => {
     const onClose = mount()
     const input = screen.getByRole('combobox')
     fireEvent.change(input, { target: { value: 'why did the deploy stall' } })
-    fireEvent.mouseDown(screen.getByText(/Ask the agent/).closest('[role="option"]') as HTMLElement)
+    pressMouse(screen.getByText(/Ask the agent/).closest('[role="option"]') as HTMLElement)
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     expect(onClose).not.toHaveBeenCalled()
     // And the text is still there to retry with.
@@ -1304,7 +1321,7 @@ describe('CommandBarOverlay rows', () => {
       },
     ])
     mount()
-    fireEvent.mouseDown(rowByText('Search Sessions'))
+    pressMouse(rowByText('Search Sessions'))
     const row = (await screen.findByText('Refactor the parser')).closest('[role="option"]') as HTMLElement
     expect(row.textContent).toContain('Thinking…')
     expect(row.textContent).toContain('Reading files')
@@ -1321,7 +1338,7 @@ describe('CommandBarOverlay rows', () => {
     dispatch.mockReturnValue({ unwrap: () => new Promise(r => (release = r)) })
     const { rerender, onClose } = mountControllable()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'why did the deploy stall' } })
-    fireEvent.mouseDown(screen.getByText(/Ask the agent/).closest('[role="option"]') as HTMLElement)
+    pressMouse(screen.getByText(/Ask the agent/).closest('[role="option"]') as HTMLElement)
     await waitFor(() => expect(screen.getByLabelText('Working…')).toBeTruthy())
     // The user walks away before the gateway answers.
     rerender(false)
@@ -1345,7 +1362,7 @@ describe('CommandBarOverlay rows', () => {
     dispatch.mockReturnValue({ unwrap: () => new Promise(r => (release = r)) })
     const { unmount } = mountControllable()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'why did the deploy stall' } })
-    fireEvent.mouseDown(screen.getByText(/Ask the agent/).closest('[role="option"]') as HTMLElement)
+    pressMouse(screen.getByText(/Ask the agent/).closest('[role="option"]') as HTMLElement)
     await waitFor(() => expect(screen.getByLabelText('Working…')).toBeTruthy())
     unmount()
     release({ key: 'slot-9' })
@@ -1378,7 +1395,7 @@ describe('CommandBarOverlay rows', () => {
     )
     const afterFirst = call
     // Still switching: the row refuses.
-    fireEvent.mouseDown(askRow())
+    pressMouse(askRow())
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
     expect(call).toBe(afterFirst)
     releaseSwitch(undefined)
@@ -1589,6 +1606,55 @@ describe('Crew Mode workers stay out of the Command Bar (edge review R1 X3)', ()
     }
     mount()
     const row = screen.getAllByRole('option').find(o => (o.textContent ?? '').includes('Worker of a closed crew'))
+    expect(row?.textContent).toContain('Approve')
+  })
+})
+
+describe("A Bot session's wait rides on its Bot in Needs You (#41359)", () => {
+  it('lifts the Bot thread while one of its sessions waits on an approval, and opens the Bot', async () => {
+    // The session leaves the person's list while its Bot thread is live, so the
+    // Bot's row carries the wait (`mateWaitingThreads`). Red without the carrier:
+    // the Bot thread owes nothing itself and the session is not a row.
+    storeState.dashboard = {
+      slots: [
+        { key: 'member-scout', mode: 'member', agent: 'scout', messages: 3 },
+        { key: 'scout-run', title: 'Scout dispatched run', mate_root: 'member-scout', pending_approval: true, messages: 2 },
+        { key: 'member-quiet', mode: 'member', agent: 'quiet', messages: 1 },
+      ],
+      unreadSlots: [],
+    }
+    const onClose = mount()
+    const options = screen.getAllByRole('option')
+    const lifted = options.find(o => (o.textContent ?? '').includes('scout') && (o.textContent ?? '').includes('Answer'))
+    expect(lifted?.textContent).toContain('Waiting on your reply')
+    expect(options.map(o => o.textContent ?? '').join('\n')).not.toContain('Scout dispatched run')
+    const quiet = options.find(o => (o.textContent ?? '').includes('quiet'))
+    expect(quiet?.textContent ?? '').not.toContain('Answer')
+    pressMouse(lifted!)
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith('/members?member=scout'))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  it('does not lift an idle session whose key is an inherited object property', () => {
+    // `mateWaitingThreads` returns a map; a key like `constructor` must not read as waiting.
+    storeState.dashboard = {
+      slots: [{ key: 'constructor', title: 'Plain idle chat', messages: 2 }],
+      unreadSlots: [],
+    }
+    mount()
+    const row = screen.getAllByRole('option').find(o => (o.textContent ?? '').includes('Plain idle chat'))
+    expect(row?.textContent ?? '').not.toContain('Answer')
+  })
+
+  it("keeps a closed Bot thread's session in Needs You with its own Approve pill", () => {
+    storeState.dashboard = {
+      slots: [
+        { key: 'scout-run', title: 'Scout dispatched run', mate_root: 'member-gone', pending_approval: true, messages: 2 },
+      ],
+      unreadSlots: [],
+    }
+    mount()
+    const row = screen.getAllByRole('option').find(o => (o.textContent ?? '').includes('Scout dispatched run'))
     expect(row?.textContent).toContain('Approve')
   })
 })

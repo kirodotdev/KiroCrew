@@ -6,7 +6,7 @@ import {
   isSubagentCompletionMessage,
   parseSubagentCompletion,
   isModelDowngrade,
-} from '../pages/chat/subagentCompletion'
+} from '../lib/subagentCompletion'
 import type { RootState } from '../store'
 import type { ChatMessage } from '../types'
 
@@ -478,6 +478,86 @@ describe('structured meta path (the #1792 fix)', () => {
     if (p.kind !== 'batch') return
     expect(p.ok).toBe(8) // from the regex, proving the bad meta was not used
   })
+
+  // `credits` / `elapsed` follow the backend presence rule: `credits` is a finite
+  // number above zero, `elapsed` a finite number of zero or more.
+  it('reads credits and elapsed from a single completion', () => {
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, credits: 3.25, elapsed: 12.4 },
+    })
+    expect(p).toMatchObject({ kind: 'single', credits: 3.25, elapsed: 12.4 })
+  })
+
+  it('omits zero credits and keeps a zero elapsed', () => {
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, credits: 0, elapsed: 0 },
+    })
+    expect(p).toMatchObject({ kind: 'single', elapsed: 0 })
+    expect(p).not.toHaveProperty('credits')
+  })
+
+  it('omits a non-finite, negative or wrong-typed credits and elapsed', () => {
+    for (const bad of [NaN, Infinity, -Infinity, -1, '3.25', true]) {
+      const p = parseSubagentCompletion(SINGLE, {
+        subagentCompletion: { ...SINGLE_META.subagentCompletion, credits: bad, elapsed: bad },
+      })
+      expect(p).toMatchObject({ kind: 'single' })
+      expect(p).not.toHaveProperty('credits')
+      expect(p).not.toHaveProperty('elapsed')
+    }
+  })
+
+  // `costUsd` follows the credits rule; each count key is a whole number above zero.
+  it('reads the dollar cost and the four counts from a single completion', () => {
+    const usage = { costUsd: 0.1134567, inputTokens: 1200, outputTokens: 340, cachedReadTokens: 5000, cachedWriteTokens: 70 }
+    const p = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, ...usage },
+    })
+    expect(p).toMatchObject({ kind: 'single', ...usage })
+  })
+
+  it('omits a zero, negative, fractional or wrong-typed cost and count', () => {
+    for (const bad of [0, -1, NaN, Infinity, '12', true, null]) {
+      const p = parseSubagentCompletion(SINGLE, {
+        subagentCompletion: { ...SINGLE_META.subagentCompletion, costUsd: bad, inputTokens: bad, outputTokens: 4 },
+      })
+      expect(p).toMatchObject({ kind: 'single', outputTokens: 4 })
+      expect(p).not.toHaveProperty('costUsd')
+      expect(p).not.toHaveProperty('inputTokens')
+    }
+    const fractional = parseSubagentCompletion(SINGLE, {
+      subagentCompletion: { ...SINGLE_META.subagentCompletion, inputTokens: 12.5 },
+    })
+    expect(fractional).not.toHaveProperty('inputTokens')
+  })
+
+  it('adds no cost or count key when the meta carries none', () => {
+    const p = parseSubagentCompletion(SINGLE, SINGLE_META)
+    for (const key of ['costUsd', 'inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens']) {
+      expect(p).not.toHaveProperty(key)
+    }
+  })
+
+  it('reads the chunk credits sum from a final and a mid-wave digest', () => {
+    const midContent = [
+      '[Subagent batch completion event]',
+      'Batch results 1/2 — 2 of 3 delivered, 1 still running.',
+      '',
+      'body',
+    ].join('\n')
+    const midMeta = { kind: 'batch', final: false, chunk: 1, chunks: 2, total: 3, delivered: 2, running: 1 }
+    const final = (credits: number) =>
+      parseSubagentCompletion(WAVE, { subagentCompletion: { ...WAVE_META.subagentCompletion, credits } })
+    const mid = (credits: number) =>
+      parseSubagentCompletion(midContent, { subagentCompletion: { ...midMeta, credits } })
+
+    expect(final(4)).toMatchObject({ kind: 'batch', running: 0, credits: 4 })
+    expect(mid(3)).toMatchObject({ kind: 'batch', running: 1, credits: 3 })
+    for (const zero of [final(0), mid(0)]) {
+      expect(zero).toMatchObject({ kind: 'batch' })
+      expect(zero).not.toHaveProperty('credits')
+    }
+  })
 })
 
 describe('card containment', () => {
@@ -754,6 +834,33 @@ describe('isModelDowngrade / normalizeModelId (GPT review on #3582)', () => {
       isModelDowngrade('us.anthropic.claude-opus-4-8-v1:0', 'anthropic.claude-opus-4-8-v1:0'),
     ).toBe(false)
   })
+
+  it('does not flag a pin served as a bare family alias its own registry row lists', () => {
+    // The claude backend sends a pin as the version-less alias its adapter
+    // advertises when the pin's registry row lists that alias, so
+    // `claude-opus-5-5` goes out as `opus`. The alias index files `opus` and
+    // `sonnet` under the first row that lists them (Opus 4.8, Sonnet 4.6), so
+    // the canonical keys differ, yet the run got the model it asked for.
+    expect(isModelDowngrade('claude-opus-5-5', 'opus')).toBe(false)
+    expect(isModelDowngrade('global.anthropic.claude-opus-5-5[1m]', 'opus')).toBe(false)
+    expect(isModelDowngrade('claude-sonnet-5-5', 'sonnet')).toBe(false)
+    expect(isModelDowngrade('global.anthropic.claude-sonnet-5-5[1m]', 'Sonnet')).toBe(false)
+    // The rule is symmetric: a bare pin served the versioned id of a row that
+    // lists the alias is honored too.
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-5-5[1m]')).toBe(false)
+    expect(isModelDowngrade('sonnet', 'claude-sonnet-5.5')).toBe(false)
+  })
+
+  it('still flags a pin served another version or another family', () => {
+    // Only a version-less alias counts, and only on a row that lists it: a
+    // served versioned id of an older row is a real downgrade, and a bare alias
+    // the pin's row does not list names another model.
+    expect(isModelDowngrade('claude-opus-5-5', 'claude-opus-4.8')).toBe(true)
+    expect(isModelDowngrade('claude-opus-5-5', 'global.anthropic.claude-opus-4-8[1m]')).toBe(true)
+    expect(isModelDowngrade('claude-opus-5-5', 'sonnet')).toBe(true)
+    expect(isModelDowngrade('claude-opus-4.7', 'opus')).toBe(true)
+    expect(isModelDowngrade('opus', 'claude-sonnet-5-5')).toBe(true)
+  })
 })
 
 describe('downgrade is visible, not hover-only (UX review on #3582)', () => {
@@ -785,6 +892,17 @@ describe('downgrade is visible, not hover-only (UX review on #3582)', () => {
     )
     expect(container.querySelector('[data-testid="subagent-completion-downgrade"]')).toBeNull()
     // The chip still shows the served model, without the warn styling.
+    expect(screen.getByTestId('subagent-completion-model').className).not.toContain('text-warn')
+  })
+
+  it('shows NO downgrade banner when a pin is served as its bare family alias', () => {
+    // `claude-opus-5-5` goes out as the advertised `opus`, which its own
+    // registry row lists, so the run got the model it asked for.
+    const { container } = renderWithProviders(
+      <SubagentCompletionCard message={msg(SINGLE, { meta: meta('claude-opus-5-5', 'opus') })} />,
+      { store: store() },
+    )
+    expect(container.querySelector('[data-testid="subagent-completion-downgrade"]')).toBeNull()
     expect(screen.getByTestId('subagent-completion-model').className).not.toContain('text-warn')
   })
 })

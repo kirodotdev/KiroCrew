@@ -6,6 +6,7 @@ const {
   createNavigationGuard,
   createWindowOpenHandler,
   openExternalSafely,
+  sendOpenFailed,
 } = require("../external-scheme");
 
 const ORIGIN = "http://127.0.0.1:6777";
@@ -33,9 +34,9 @@ describe("pane constants agree across backend, panel and this allowlist", () => 
     assert.deepEqual(panesIn("src/kiro_crew/computer_use/permissions.py"), [...EXTERNAL_URLS].sort());
   });
 
-  it("matches website/src/pages/settings/ComputerUsePanel.tsx", () => {
+  it("matches website/src/pages/settings/computerUseSetup.ts", () => {
     assert.deepEqual(
-      panesIn("website/src/pages/settings/ComputerUsePanel.tsx"),
+      panesIn("website/src/pages/settings/computerUseSetup.ts"),
       [...EXTERNAL_URLS].sort(),
     );
   });
@@ -71,11 +72,14 @@ describe("classifyNavigation", () => {
       "vscode-insiders://file/etc/hosts",
       "vscode://vscode-remote/ssh-remote+dev-box.example.com/home/me/a.ts:10",
       "vscode://vscode-remote/ssh-remote+clouddesk/home/me",
+      "vscode://vscode-remote/ssh-remote+my_host/home/me/a.ts:1",
       "vscode://file/C:/Users/me/repo/a.ts",
       "vscode://file/c:/Users/me/repo/a.ts:10",
       "vscode://file/D:/work/x.py:3:2",
       "vscode-insiders://file/C:/Users/me/a.ts",
       "kiro://vscode-remote/ssh-remote+dev-box/home/me/a.ts:1",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/proj?windowId=_blank",
+      "vscode://vscode-remote/ssh-remote+dev-box/home/me/proj?windowId=_blank",
       "kiro://file/Users/me/repo/a.ts",
     ]) {
       assert.equal(classifyNavigation(url, ORIGIN), "confirm", url);
@@ -96,6 +100,10 @@ describe("classifyNavigation", () => {
       "vscode://file/Users/me/a.ts%00",
       "vscode://file/Users/me/%E0%A4%A",
       "vscode://file/Users/me/a.ts?x=1",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/proj?windowId=1",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/proj?windowId=_blank&x=1",
+      "kiro://vscode-remote/ssh-remote+dev-box/home/me/a.ts:1?windowId=_blank",
+      "kiro://some.extension/run?windowId=_blank",
       "vscode://file/Users/me/a.ts#x",
       "vscode://file/Users/me/a b.ts",
       "VSCODE://file/Users/me/a.ts",
@@ -234,7 +242,7 @@ describe("parity with the previous inline handler", () => {
   const SHAPES = [
     `${ORIGIN}/popout/chat/x?sid=slot1`, // chatPopout
     `${ORIGIN}/popout/artifact/slug`, // artifactPopout
-    `${ORIGIN}/worlds-popout`, // usePopoutSync
+    `${ORIGIN}/popout/app/thing`, // appPopout
     `${ORIGIN}/apps/detail/thing`, // AppsPage cmd-click
     `${ORIGIN}/api/file-raw?path=/tmp/a.pdf`, // FileRenderers
     `blob:${ORIGIN}/0388b437`, // WidgetFrame popout
@@ -302,6 +310,74 @@ describe("createWindowOpenHandler", () => {
     const { handler, opened } = harness();
     assert.deepEqual(handler({ url: `${ORIGIN}/artifacts/1` }), { action: "allow" });
     assert.deepEqual(opened, []);
+  });
+
+  describe("a hand-off the OS refused", () => {
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const WEB = "https://portal.example.com/start/#/device?user_code=ABCD-EFGH";
+
+    it("tells the page about a rejected web URL, once", async () => {
+      const failed = [];
+      const { handler } = harness({
+        openExternal: () => Promise.reject(new Error("no handler")),
+        onOpenFailed: (url) => failed.push(url),
+      });
+      assert.deepEqual(handler({ url: WEB }), { action: "deny" });
+      await settle();
+      assert.deepEqual(failed, [WEB]);
+    });
+
+    it("tells the page about a web URL whose hand-off threw", () => {
+      const failed = [];
+      const { handler } = harness({
+        openExternal: () => {
+          throw new Error("boom");
+        },
+        onOpenFailed: (url) => failed.push(url),
+      });
+      handler({ url: WEB });
+      assert.deepEqual(failed, [WEB]);
+    });
+
+    it("names the contents that asked, so a pop-out hears about its own link", async () => {
+      const failed = [];
+      const { handler } = harness({
+        openExternal: () => Promise.reject(new Error("no handler")),
+        onOpenFailed: (url, source) => failed.push([url, source]),
+      });
+      const popout = { id: 7 };
+      handler({ url: WEB }, popout);
+      await settle();
+      assert.deepEqual(failed, [[WEB, popout]]);
+    });
+
+    it("says nothing when the hand-off worked", async () => {
+      const failed = [];
+      const { handler } = harness({ openExternal: () => Promise.resolve(), onOpenFailed: (u) => failed.push(u) });
+      handler({ url: WEB });
+      await settle();
+      assert.deepEqual(failed, []);
+    });
+
+    it("never reports a non-web target to the page", async () => {
+      const failed = [];
+      const { handler } = harness({
+        openExternal: () => Promise.reject(new Error("no handler")),
+        onOpenFailed: (url) => failed.push(url),
+      });
+      handler({ url: PANE_ACCESSIBILITY });
+      await settle();
+      assert.deepEqual(failed, []);
+    });
+
+    it("sendOpenFailed skips a destroyed page", () => {
+      const sent = [];
+      const live = { isDestroyed: () => false, send: (c, u) => sent.push([c, u]) };
+      const gone = { isDestroyed: () => true, send: () => sent.push("gone") };
+      sendOpenFailed(live, WEB);
+      sendOpenFailed(gone, WEB);
+      assert.deepEqual(sent, [["external-open-failed", WEB]]);
+    });
   });
 
   it("hands a System Settings deep link to the OS and denies the popup", () => {
@@ -614,6 +690,43 @@ describe("createNavigationGuard pins the exact-origin compare", () => {
   });
 
   it("still allows the app's own origin", () => {
+    assert.equal(navigate("http://localhost:5476/chat?x=1"), false);
+  });
+
+  it("refuses a blob: the app origin minted unless the window was opened on one", () => {
+    assert.equal(navigate("blob:http://localhost:5476/0388b437-dead-beef"), true);
+  });
+});
+
+// A pop-out the open handler allowed loads its target through this guard, so
+// the two must agree on the dashboard's own blob: document.
+describe("createNavigationGuard with allowOwnBlob", () => {
+  const APP = "http://localhost:5476";
+  const navigate = (url, appOrigin = APP) => {
+    let prevented = false;
+    createNavigationGuard({ getAppOrigin: () => appOrigin, allowOwnBlob: true, log: () => {} })(
+      { preventDefault: () => { prevented = true; } },
+      url,
+    );
+    return prevented;
+  };
+
+  it("allows a blob: the app origin minted", () => {
+    assert.equal(navigate("blob:http://localhost:5476/0388b437-dead-beef"), false);
+  });
+
+  it("refuses a blob: another origin minted", () => {
+    assert.equal(navigate("blob:http://localhost:7780/0388b437-dead-beef"), true);
+    assert.equal(navigate("blob:https://evil.example/abc"), true);
+  });
+
+  it("refuses an opaque blob: even on an opaque app origin", () => {
+    assert.equal(navigate("blob:null/attacker", "blob:null/y"), true);
+    assert.equal(navigate("blob:null/attacker", "file:///app/"), true);
+  });
+
+  it("still refuses another origin and still allows the app's own", () => {
+    assert.equal(navigate("http://localhost:5477/"), true);
     assert.equal(navigate("http://localhost:5476/chat?x=1"), false);
   });
 });

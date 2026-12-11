@@ -12,7 +12,8 @@ never prefers it.
 kiro-cli's sign-in is never copied: a host signed in to kiro-cli and not to Kiro
 Crew stays on kiro-cli until someone signs in to Kiro Crew.
 
-Two kinds of host, told apart by :data:`ENGINE_RAN_LEAF`:
+Two kinds of host, told apart by the :data:`ENGINE_RAN_LEAF` marker inside
+:data:`ENGINE_RAN_DIR_LEAF`:
 
 * **First switch**: the default moved this host off kiro-cli and the engine has
   never started here. If that start fails, the chat runs on kiro-cli once
@@ -36,7 +37,9 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "ENGINE_FALLBACK_NOTICE",
+    "ENGINE_RAN_DIR_LEAF",
     "ENGINE_RAN_LEAF",
+    "RETIRED_ENGINE_RAN_LEAF",
     "build_default_plan",
     "FIRST_SWITCH_COOLDOWN_SECS",
     "engine_has_run",
@@ -46,10 +49,19 @@ __all__ = [
     "remember_engine_ran",
 ]
 
-#: Data-home marker written after the first engine start that succeeded here. No
-#: secret and no ceiling, so an ordinary sandbox-visible leaf: a hand-written one
-#: can only turn off the kiro-cli fallback for a first switch.
-ENGINE_RAN_LEAF = "kas_engine_ran"
+#: The data-home directory that holds the marker: the Kiro sign-in store's own
+#: ``kas`` directory, which every sandbox mode masks (``sandbox_leaves``) and the
+#: file tools refuse (``security.paths_lists``). The marker decides whether a chat
+#: may fall back to kiro-cli, so the population it governs must not be able to
+#: write it; only the gateway's spawn path does.
+ENGINE_RAN_DIR_LEAF = "kas"
+#: Marker written after the first engine start that succeeded here.
+ENGINE_RAN_LEAF = "engine-ran"
+#: Where an older build kept the marker, in the data-home root, which sandboxed
+#: code can write. Never read: a file there may not be the gateway's, so a host
+#: whose only marker is this one is treated as a first switch until its next
+#: successful engine start writes :data:`ENGINE_RAN_LEAF`.
+RETIRED_ENGINE_RAN_LEAF = "kas_engine_ran"
 
 #: What a chat says when the build default's first move to the engine failed and the
 #: chat runs on kiro-cli instead. The cause is in the gateway log only.
@@ -92,18 +104,30 @@ def kas_bundle_preferred_by_build() -> bool:
         return False
 
 
-def _marker_path() -> Path:
+def _marker_dir() -> Path:
     from kiro_crew.config.paths import data_home
 
-    return data_home() / ENGINE_RAN_LEAF
+    return data_home() / ENGINE_RAN_DIR_LEAF
+
+
+def _marker_path() -> Path:
+    return _marker_dir() / ENGINE_RAN_LEAF
 
 
 def engine_has_run() -> bool:
-    """Whether an engine start has succeeded on this host. Blocking (one stat)."""
+    """Whether an engine start has succeeded on this host. Blocking (two stats).
+
+    A linked marker directory answers False: the masked directory is the gateway's
+    own, so a link at its name was not made by it.
+    """
     global _ENGINE_RAN
     if _ENGINE_RAN:
         return True
+    from kiro_crew.platform_compat import is_link_or_junction
+
     try:
+        if is_link_or_junction(_marker_dir()):
+            return False
         _ENGINE_RAN = _marker_path().is_file()
     except OSError:
         return False
@@ -118,7 +142,11 @@ def remember_engine_ran() -> None:
         return
     try:
         from kiro_crew.atomic_write import atomic_write
+        from kiro_crew.platform_compat import is_link_or_junction, make_owner_only_dir
 
+        if is_link_or_junction(_marker_dir()):
+            raise OSError(f"refusing linked directory {_marker_dir()}")
+        make_owner_only_dir(_marker_dir())
         atomic_write(_marker_path(), "1\n")
         _ENGINE_RAN = True
         logger.info("KAS engine started here once; later failures are fixed in place")
@@ -179,11 +207,14 @@ async def build_default_plan(harness: Any, ctx: Any) -> Any:
         if first_switch_cooling_down() and await asyncio.to_thread(selects, cooldown=False):
             harness.engine_fallback_notice = ENGINE_FALLBACK_NOTICE
         return None
+    # The reason the route names; the rule stays the build default's
+    # (``spawn_route_reason``), which decides the fallback on a failed start.
+    reason = await asyncio.to_thread(
+        partial(kas_route.build_default_reason, environ=ctx.environ, home=ctx.home)
+    )
     try:
         plan = await harness._bundle_spawn_plan(
-            ctx,
-            kas_route.KasRoute(bundle=True, reason=kas_route.REASON_BUILD_DEFAULT),
-            probe_node=True,
+            ctx, kas_route.KasRoute(bundle=True, reason=reason), probe_node=True
         )
     except AcpRuntimeError as exc:
         harness.bundle_engine_version = ""

@@ -56,6 +56,8 @@ window.addEventListener('capture:frame', (e) => {
   // radar's turn has ended (the slots frame a stop delivers): the crewmate
   // reads idle, for a frame whose action follows a stop.
   if (d.kind === 'idle') store.dispatch(sseSlots([{ key: d.slot, title: 'Radar', messages: 4, running: false, mode: 'member', agent: 'radar' }]))
+  // A piece of radar's reply as it streams in (the WebSocket's `chunk` frame).
+  if (d.kind === 'chunk') store.dispatch(sseChatMessage({ slot: d.slot, role: 'chunk', content: d.text ?? '' }))
   // No turn runs, but the gateway is preparing a message for the thread (the
   // slots frame's `preparing`); `landed` is the frame that clears it, with the
   // prepared reply arriving as an ordinary assistant row.

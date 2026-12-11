@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
+from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
 
+from kiro_crew.discord.transport import resolve_owner_id
 from kiro_crew.messaging.driver import sanitize_channel_replay_text
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.messaging.renderer import _default_redactor
@@ -18,11 +21,14 @@ from kiro_crew.messaging.session_resume import (
     RoutingDecision,
     SessionChoice,
     SessionResumeController,
+    resolve_session_choices,
     same_bucket_origin_keys,
     session_title_of,
 )
 from kiro_crew.messaging.split import split_markdown_safe
+from kiro_crew.search_fold import fold_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -47,6 +53,20 @@ _DISCORD_COPY = ResumeCopy(
     unlink_command="!unlink",
     conversation_noun="Discord conversation",
 )
+
+
+#: Prefix of the option value a ``/sessions`` or ``/bot`` suggestion sends. The
+#: value is the session's KEY, not its title: a title is shortened and redacted
+#: for display, and the shortened text does not match the search it came from.
+SUGGESTION_KEY_PREFIX = "session-key:"
+
+
+def suggested_key(query: str) -> str | None:
+    """The session key a picked suggestion's value names, or None for free text."""
+    stripped = query.strip()
+    if not stripped.startswith(SUGGESTION_KEY_PREFIX):
+        return None
+    return stripped[len(SUGGESTION_KEY_PREFIX) :] or None
 
 
 def _picker_owner(user_id: str, channel_id: str) -> str:
@@ -129,7 +149,7 @@ def _picker_components(nonce: str, choices: tuple[SessionChoice, ...]) -> list[d
             {
                 "type": 2,
                 "style": 2,
-                "label": f"{index + 1}. {choice.title}"[:80],
+                "label": f"{index + 1}. {choice.label}"[:80],
                 "custom_id": f"s:{nonce}:{index}",
             }
         )
@@ -143,7 +163,8 @@ def _picker_components(nonce: str, choices: tuple[SessionChoice, ...]) -> list[d
 
 class _DiscordResumeSurface:
     owner_refusal = (
-        "🔒 `!sessions` requires exactly one configured " "`discord.allowed_user_ids` entry."
+        "🔒 `!sessions` is owner-only. The owner is `discord.owner_id`, or the only "
+        "`discord.allowed_user_ids` entry when that setting is empty."
     )
     choice_owner_refusal = "🔒 Session resume is owner-only."
     choice_expired = "⌛ This session picker expired. Run `!sessions` again."
@@ -236,7 +257,10 @@ class _DiscordResumeSurface:
 class _DiscordBotSurface(_DiscordResumeSurface):
     """The ``!bot`` listing: the same picker and bind, worded for Bots."""
 
-    owner_refusal = "🔒 `!bot` requires exactly one configured " "`discord.allowed_user_ids` entry."
+    owner_refusal = (
+        "🔒 `!bot` is owner-only. The owner is `discord.owner_id`, or the only "
+        "`discord.allowed_user_ids` entry when that setting is empty."
+    )
 
     def no_choices(self, query: str) -> str:
         normalized = " ".join(query.split())
@@ -252,7 +276,14 @@ class _DiscordBotSurface(_DiscordResumeSurface):
         )
 
     def picker_heading(self, query: str, total: int) -> str:
-        return f"🤖 **Your Bots** ({total})\nReplies from its own thread come back here."
+        # Only a Bot whose thread is open with a message in it is offered (see
+        # ``show_bot_picker``), so the heading says how the others get here:
+        # without it a Bot never opened is missing from the list with no word.
+        return (
+            f"🤖 **Your Bots** ({total})\nReplies from its own thread come back here.\n"
+            "Bot not listed? Open it once on the dashboard's Bots page and send it "
+            "a message, then run `!bot` again."
+        )
 
 
 class DiscordSessionResume:
@@ -263,10 +294,12 @@ class DiscordSessionResume:
         sessions: "SessionManager",
         conv_log: "ConversationLog | None",
         allowed_user_ids: set[str],
+        owner_id: object = "",
     ) -> None:
         self.sessions = sessions
         self.conv_log = conv_log
-        self.owner_id = next(iter(allowed_user_ids)) if len(allowed_user_ids) == 1 else ""
+        self.owner_id = ""
+        self.reconfigure(allowed_user_ids, owner_id)
         self._controller = SessionResumeController(
             sessions,
             conv_log,
@@ -290,16 +323,23 @@ class DiscordSessionResume:
     def _push_slots(self) -> None:
         self._controller.push_slots()
 
-    def reconfigure(self, allowed_user_ids: set[str]) -> None:
-        """Re-derive ``owner_id`` from a reloaded ``discord.allowed_user_ids``.
+    def reconfigure(self, allowed_user_ids: set[str], owner_id: object = "") -> None:
+        """Re-derive ``owner_id`` from a reloaded ``discord.owner_id`` and allow-list.
 
         The copy of the allow-list that decides who may list dashboard sessions,
         so it moves with the dispatcher's roster on the same reload: an operator
-        who adds a second identity loses ``!sessions`` immediately, not at the
-        next restart. Same one-identity rule as construction -- none or several
-        leaves ``owner_id`` empty and ``is_owner`` refuses everyone.
+        who adds a second identity without naming an owner, or who removes the
+        named owner from the allow-list, loses ``!sessions`` immediately, not at
+        the next restart. See :func:`~kiro_crew.discord.transport.resolve_owner_id`;
+        with no owner, ``is_owner`` refuses everyone.
         """
-        self.owner_id = next(iter(allowed_user_ids)) if len(allowed_user_ids) == 1 else ""
+        configured = owner_id if isinstance(owner_id, str) else ""
+        self.owner_id = resolve_owner_id(configured, allowed_user_ids)
+        if configured and not self.owner_id:
+            logger.warning(
+                "discord: owner_id is not in allowed_user_ids, so nobody is the owner "
+                "and owner-only commands are refused"
+            )
 
     def is_owner(self, user_id: str) -> bool:
         return bool(self.owner_id) and user_id == self.owner_id
@@ -343,13 +383,39 @@ class DiscordSessionResume:
         query: str = "",
         native_key: str = "",
     ) -> None:
+        is_owner = self.is_owner(user_id)
+        surface = _DiscordResumeSurface(client, channel_id)
+        key = suggested_key(query)
+        choices: tuple[SessionChoice, ...] | None = None
+        if key is not None:
+            # A picked suggestion names its session by key: offer that session
+            # alone, and only if it is still one the picker would list. The key
+            # is internal, so the picker's copy is written as for no query.
+            query, choices = "", ()
+            if is_owner and self.conv_log is not None:
+                try:
+                    listed, _total, _note = await resolve_session_choices(
+                        self.conv_log,
+                        "",
+                        _safe_discord_text,
+                        limit=sys.maxsize,
+                        sessions=self.sessions,
+                        native_key=native_key,
+                    )
+                except Exception:
+                    logger.exception("discord sessions: history listing failed")
+                    await surface.say("⚠ Recent sessions are unavailable.")
+                    return
+                choices = tuple(c for c in listed if c.key == key)
         await self._controller.show_picker(
-            _DiscordResumeSurface(client, channel_id),
+            surface,
             caller=user_id,
             picker_owner=_picker_owner(user_id, channel_id),
-            is_owner=self.is_owner(user_id),
+            is_owner=is_owner,
             query=query,
             native_key=native_key,
+            choices=choices,
+            still_owner=lambda: self.is_owner(user_id),
         )
 
     async def show_bot_picker(
@@ -366,20 +432,23 @@ class DiscordSessionResume:
         signed mirror row, same replay). A query naming one Bot binds it at once.
         """
         is_owner = self.is_owner(user_id)
-        choices = self._bot_choices(query) if is_owner else ()
-        if choices and self.conv_log is not None:
-            # A thread opened but never written to has no transcript, and the
-            # commit refuses a pick with none, so it is not offered either.
-            has_log = self.conv_log.has_log
-            kept = [c for c in choices if await asyncio.to_thread(has_log, c.key)]
-            choices = tuple(kept)
+        key = suggested_key(query)
+        choices = (
+            await self._offerable_bot_choices("" if key is not None else query) if is_owner else ()
+        )
+        if key is not None:
+            # A picked suggestion names its Bot thread by key, so it binds that
+            # one thread even when its title was shortened for display.
+            choices = tuple(c for c in choices if c.key == key)
         posted = await self._controller.show_picker(
             _DiscordBotSurface(client, channel_id),
             caller=user_id,
             picker_owner=_picker_owner(user_id, channel_id),
             is_owner=is_owner,
-            query=query,
+            # The key is internal, so the picker's copy is written as for no query.
+            query="" if key is not None else query,
             choices=choices,
+            still_owner=lambda: self.is_owner(user_id),
         )
         if posted is None or not query.strip() or len(choices) != 1:
             return
@@ -393,6 +462,53 @@ class DiscordSessionResume:
             index=0,
             native_key=native_key,
         )
+
+    async def suggestions(
+        self, command: str, user_id: str, query: str, *, native_key: str, limit: int
+    ) -> tuple[SessionChoice, ...]:
+        """Type-ahead matches for ``/sessions`` or ``/bot``: the owner's alone.
+
+        The same lists the two pickers offer, so a suggestion is never a session
+        the picker would refuse to show. Empty for anyone but the owner. WHERE the
+        titles may be shown (a DM only) is the caller's check.
+        """
+        if not self.is_owner(user_id) or self.conv_log is None:
+            return ()
+        if command == "bot":
+            found = (await self._offerable_bot_choices(query))[:limit]
+        else:
+            listed, _total, _note = await resolve_session_choices(
+                self.conv_log,
+                query,
+                _safe_discord_text,
+                limit=limit,
+                sessions=self.sessions,
+                native_key=native_key,
+            )
+            found = tuple(listed)
+        if not self.is_owner(user_id):
+            # Asked again after the reads: a reload may have named another owner.
+            return ()
+        sel().log_api_access(
+            caller=user_id,
+            operation="discord.sessions_data_access",
+            outcome="allowed",
+            source="discord",
+            resources=f"{len(found)} {command} suggestions read",
+        )
+        return found
+
+    async def _offerable_bot_choices(self, query: str) -> tuple[SessionChoice, ...]:
+        """:meth:`_bot_choices`, keeping only threads that have a transcript.
+
+        A thread opened but never written to has no transcript, and the commit
+        refuses a pick with none, so it is not offered either.
+        """
+        choices = self._bot_choices(query)
+        if not choices or self.conv_log is None:
+            return choices
+        has_log = self.conv_log.has_log
+        return tuple([c for c in choices if await asyncio.to_thread(has_log, c.key)])
 
     def _bot_choices(self, query: str) -> tuple[SessionChoice, ...]:
         """Each Bot's own thread open on the dashboard, filtered by *query*.
@@ -408,13 +524,13 @@ class DiscordSessionResume:
         state = self.dashboard_state
         if state is None:
             return ()
-        wanted = " ".join(query.casefold().split())
+        wanted = " ".join(fold_text(query).split())
         found: list[SessionChoice] = []
         for slot in list(cast("DashboardState", state)._slots.values()):
             if not is_member_thread(slot):
                 continue
             label = " ".join(str(slot.display_title or slot.agent or "").split())
-            if wanted and wanted not in f"{label} {slot.agent}".casefold():
+            if wanted and wanted not in fold_text(f"{label} {slot.agent}"):
                 continue
             found.append(
                 SessionChoice(slot_history_key(slot), _safe_discord_text(label, TITLE_LIMIT))
@@ -478,9 +594,12 @@ class DiscordSessionResume:
             index=index,
             link=link,
             replace_outbound_keys=same_bucket_origin_keys(self.sessions, link, native_key),
+            still_owner=lambda: self.is_owner(user_id),
         )
         if choice is not None:
-            await self._replay(client, channel_id, choice.key)
+            await self._replay(
+                client, channel_id, choice.key, still_owner=lambda: self.is_owner(user_id)
+            )
 
     @staticmethod
     def _parse_choice(custom_id: str) -> tuple[str, int]:
@@ -498,7 +617,10 @@ class DiscordSessionResume:
         client: "DiscordClient",
         channel_id: str,
         session_key: str,
+        *,
+        still_owner: Callable[[], bool],
     ) -> None:
+        """Replay the last messages of *session_key*, stopping once *still_owner* says no."""
         if self.conv_log is None:
             return
         try:
@@ -522,6 +644,9 @@ class DiscordSessionResume:
             )
             if role not in {"user", "assistant"} or not content:
                 continue
+            if not still_owner():
+                # A reload named another owner since the pick: replay no more.
+                return
             icon = "🧑" if role == "user" else "🤖"
             try:
                 # The icon gets its OWN line: on the body's first line it would

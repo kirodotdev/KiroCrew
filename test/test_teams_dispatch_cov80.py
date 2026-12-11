@@ -50,7 +50,7 @@ class _Provider:
     def has_active_turn(self) -> bool:
         return self._active
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.steered.append(text)
         return self._steer_result
 
@@ -231,6 +231,25 @@ class _Client:
         pass
 
 
+class _RunningTurn:
+    """The running turn's renderer, as far as a mid-turn fold touches it.
+
+    Each note is logged in the client's own post order, so a test can see whether
+    the turn learned of the fold before the receipt was posted.
+    """
+
+    def __init__(self, client: "_Client") -> None:
+        self._client = client
+        self.noted = 0
+
+    def note_message_below(self) -> None:
+        self.noted += 1
+        self._client.sent.append(("", _NOTED, ""))
+
+
+_NOTED = "<the running turn was told>"
+
+
 def _cfg():
     return SimpleNamespace(
         agent=SimpleNamespace(default_agent="", approval_mode="interactive"),
@@ -249,6 +268,7 @@ def _dispatcher(sessions, client):
         sessions=sessions,
         ctx_builder=_Ctx(),
         cfg=_cfg(),
+        allowed_emails={_EMAIL},
         agent=None,
         conv_log=None,
         approval_mode="interactive",
@@ -282,6 +302,27 @@ class TestMidTurnMessage:
         assert provider.steered == ["also check the logs"]
         assert client.sent == [("CONV", "🫡 Folded into the reply in progress.", _SVC)]
         assert sessions.successes == []
+
+    @pytest.mark.parametrize(("steer_result", "noted"), [(True, 1), (False, 0)])
+    @pytest.mark.asyncio
+    async def test_only_a_fold_tells_the_running_turn_a_message_sits_below(
+        self, steer_result: bool, noted: int
+    ) -> None:
+        """The answer must land below the follow-up and its receipt, not in the bubble."""
+        client = _Client()
+        running = _RunningTurn(client)
+        sessions = _Sessions(_Provider(steer_result=steer_result), busy=[True, True])
+        d = _dispatcher(sessions, client)
+        d._active_renderers[d._session_key(_EMAIL)] = running  # type: ignore[assignment]
+
+        await d.handle_message(_inbound("also check the logs"))
+
+        assert running.noted == noted
+        if noted:
+            # Before the receipt: an answer finishing while it posts must not
+            # be edited into the bubble above it.
+            posted = [body for _, body, _ in client.sent]
+            assert posted.index(_NOTED) < posted.index("🫡 Folded into the reply in progress.")
 
     @pytest.mark.asyncio
     async def test_refused_steer_queues_instead_of_losing_the_message(self) -> None:

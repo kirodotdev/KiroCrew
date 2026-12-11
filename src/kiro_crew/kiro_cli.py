@@ -260,13 +260,9 @@ def _launcher_exit_line(output: str) -> str | None:
     later passed, so the output is not the binary's answer. Untrusted like every
     such line: a binary that prints it only makes its own answer unknown.
     """
-    from kiro_crew.sandbox_unavailable import LAUNCHER_EXIT_PREFIXES  # noqa: PLC0415
+    from kiro_crew.sandbox_unavailable import launcher_exit_line  # noqa: PLC0415
 
-    for raw in output.splitlines():
-        line = raw.strip()
-        if line.startswith(LAUNCHER_EXIT_PREFIXES):
-            return line
-    return None
+    return launcher_exit_line(output)
 
 
 def _launcher_refused(binary: str, argv: Sequence[str], result: ProcessResult) -> bool:
@@ -706,6 +702,7 @@ def chat_agent_engines_at(binary: str) -> tuple[str, ...] | None:
         return None
     if key in _chat_engines_cache:
         return _chat_engines_cache[key]
+    started = time.monotonic()
     result = _sandboxed_probe(binary, ["chat", "--help"], _CHAT_HELP_PROBE_TIMEOUT_SECS)
     if result is not None and result.sandbox_failure is not None:
         # Not cached: a sandbox that could not be built says nothing about the binary.
@@ -716,7 +713,27 @@ def chat_agent_engines_at(binary: str) -> tuple[str, ...] | None:
     if result is not None and _probe_ran(result) and result.ok:
         engines = chat_agent_engines(result.output)
     _chat_engines_cache[key] = engines
+    if engines is None:
+        # Once per binary identity: the next call for this key answers from the cache.
+        # No path, argv or output in the line, only the reason and the seconds.
+        _logger.info(
+            "chat --help probe gave no engine list; reason=%s elapsed_s=%.1f budget_s=%.0f; "
+            "cached until the binary changes",
+            _chat_probe_failure_reason(result),
+            time.monotonic() - started,
+            _CHAT_HELP_PROBE_TIMEOUT_SECS,
+        )
     return engines
+
+
+def _chat_probe_failure_reason(result: ProcessResult | None) -> str:
+    """``timeout``, ``nonzero_exit`` or ``no_output`` for a probe that gave no engine list."""
+    if result is not None and result.timed_out:
+        return "timeout"
+    if result is not None and result.returncode not in (None, 0):
+        return "nonzero_exit"
+    # Not spawned, or ended without the child's whole answer.
+    return "no_output"
 
 
 #: The engine the Kiro CLI harness drives. Passed explicitly because kiro-cli's

@@ -139,6 +139,50 @@ def _unsandboxed_exec_key_declared() -> bool:
         return False
 
 
+def _platform_allows_unsandboxed() -> bool:
+    """Whether an undeclared opt-in resolves to ``True`` on this platform, for wording."""
+    try:
+        from kiro_crew.config.loader import (  # circular import: sandbox is a low-level dep
+            unsandboxed_exec_platform_default,
+        )
+
+        return unsandboxed_exec_platform_default()
+    except Exception:
+        return False
+
+
+#: :func:`_config_not_read` verdicts.
+CONFIG_UNREADABLE = "unreadable"
+CONFIG_MISSING = "missing"
+
+
+def _config_not_read() -> str:
+    """Why the opt-in was not read from a config file, for wording only.
+
+    ``CONFIG_UNREADABLE`` when ``config.json`` or its overlay exists but could not be
+    read (a load that raises counts too), ``CONFIG_MISSING`` when neither file
+    exists, ``""`` when the config was read. In the first two cases the gate keeps
+    its fail-closed ``False`` whatever the platform default is, so a refusal must
+    not tell the reader the opt-in "is not set". Diagnostic only, like
+    :func:`_unsandboxed_exec_key_declared`.
+    """
+    try:
+        from kiro_crew.config.loader import (  # circular import: sandbox is a low-level dep
+            KiroCrewConfig,
+            config_local_path,
+            config_path,
+        )
+
+        cfg = KiroCrewConfig.load()
+        if getattr(cfg, "_base_unreadable", False) or getattr(cfg, "_overlay_unreadable", False):
+            return CONFIG_UNREADABLE
+        if not config_path().exists() and not config_local_path().exists():
+            return CONFIG_MISSING
+        return ""
+    except Exception:
+        return CONFIG_UNREADABLE
+
+
 #: Tiers whose sandbox leaves ``~/.ssh`` readable to the agent child. On these
 #: the forward is the default: a child that can already open the private key
 #: files gains nothing new from the agent socket except reach to keys that never
@@ -293,7 +337,8 @@ def ssh_auth_sock_consent_notice(
         f"ssh-agent not forwarded to the {backend} agent: its sandbox hides ~/.ssh, "
         "so SSH_AUTH_SOCK is kept there only with the ssh-agent forward consent, "
         "which is not granted. git over SSH and SSH commit signing inside that "
-        'session will report no keys. To allow it, write {"enabled": true} to '
+        "session will report no keys. To allow it, press Allow in Settings > "
+        'Security > SSH agent, or write {"enabled": true} to '
         f"{consent_path} from a terminal outside Kiro Crew; the next {backend} "
         "agent that starts picks it up. The consent applies to every agent whose "
         "sandbox hides ~/.ssh, and lets the commands those agents run use the keys "
@@ -408,6 +453,18 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
         "~/.kiro/crew/config.json allows unsandboxed execution, but that removes "
         "the isolation this check exists to protect. "
     )
+    if sys.platform == "win32":
+        # Nothing can be installed on Windows to give Kiro Crew a backend, so
+        # "install one" is no step there. The opt-in is this platform's default,
+        # which is why a refusal here means it was set false or could not be read.
+        if not include_optout:
+            return "Windows has no OS sandbox backend Kiro Crew can use. "
+        return (
+            "Windows has no OS sandbox backend Kiro Crew can use, so "
+            "agent.sandbox_allow_unsandboxed_exec is true by default here. Remove a "
+            "false value for it from ~/.kiro/crew/config.json, or set "
+            "agent.sandbox_allow_unsandboxed_exec=true there, then retry. "
+        )
     if sys.platform.startswith("linux") and _apparmor_userns_restricted():
         base = (
             "This host restricts unprivileged user namespaces via AppArmor "
@@ -460,6 +517,18 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
             )
             + (optout if include_optout else "")
         )
+    if sys.platform == "darwin":
+        # macOS always ships sandbox-exec, so "install a backend" is no step at all
+        # there: the probe named in the detail refused, and the result is kept for
+        # the life of the process, so the user needs a way to see the refusal and
+        # a way to make Kiro Crew check again.
+        return (
+            "macOS ships sandbox-exec, so the check above failed on a backend this "
+            "host has. To see why, run this in a terminal: /usr/bin/sandbox-exec -p "
+            "'(version 1)(allow default)' /usr/bin/true; echo $? — once it prints 0, "
+            "restart Kiro Crew (`kirocrew restart`, or quit and reopen the app), "
+            "because a failed check is kept until restart. "
+        ) + (optout if include_optout else "")
     # No AppArmor restriction detected: the generic case. The opt-out and the
     # "install a backend" step are two independent halves; under a floor only the
     # opt-out half is powerless, so include_optout=False keeps just the install
@@ -834,8 +903,10 @@ SandboxUnavailableError.__module__ = "kiro_crew.sandbox"
 #: Crew code that writes a line shaped this way to a child's stderr, and it
 #: exits right after, so a refused child's captured output carries exactly one
 #: of these. Public because
-#: it is the ONE definition every consumer keys on — :func:`launcher_refusal`
-#: here and the clone probe's exit classifier in
+#: it is the ONE definition every consumer keys on — :func:`launcher_exit_line`
+#: (which :func:`launcher_refusal`, ``kiro_cli``'s probes and the sandboxed hook
+#: scan's runner in ``git_config_hooks.py`` read it through) and the clone
+#: probe's exit classifier in
 #: ``apps/builtins/auto_improvement/backend/clone_setup.py`` — and each prefix
 #: is pinned against the generated launcher by a round-trip test so the tuple
 #: cannot drift from the script that emits it. ``sandbox: WARNING`` is
@@ -858,6 +929,22 @@ _LAUNCHER_REFUSAL_RE = re.compile(
 #: words. The dash is any one token: the launcher inherits the gateway's locale, and
 #: where stderr is not UTF-8 the dash arrives as the escape for U+2014.
 LAUNCHER_EXEC_FAILURE_RE = re.compile(r"^sandbox: FATAL \S+ cannot exec ")
+
+
+def launcher_exit_line(output: str) -> str | None:
+    """The first line of *output* that begins with a :data:`LAUNCHER_EXIT_PREFIXES` prefix.
+
+    Stripped, or ``None`` when no line does. Only a line's start counts, so a path or a
+    message that merely contains a prefix is not one. It says the launcher's exit line is
+    there, not what it means (:func:`launcher_refusal` classifies it), and it is untrusted
+    like every such line: a child the launcher did start can print one, which only makes
+    that child's own answer unknown.
+    """
+    for raw in output.splitlines():
+        line = raw.strip()
+        if line.startswith(LAUNCHER_EXIT_PREFIXES):
+            return line
+    return None
 
 
 def launcher_refusal(output: str) -> tuple[str, str, str] | None:
@@ -910,33 +997,29 @@ def launcher_refusal(output: str) -> tuple[str, str, str] | None:
       is the caller's defect, ``None`` for the same reason. Advisory
       ``sandbox: WARNING`` lines never match: the launcher continued past them.
     """
-    for raw in output.splitlines():
-        line = raw.strip()
-        if not line.startswith(LAUNCHER_EXIT_PREFIXES):
-            continue
-        if line.startswith("sandbox_launcher:"):
+    line = launcher_exit_line(output)
+    if line is None or line.startswith("sandbox_launcher:"):
+        return None
+    if line.startswith("sandbox: FATAL"):
+        # A failed exec's line carries the command's own path, which can hold any
+        # words, the handshake's among them, so that line is matched first.
+        if LAUNCHER_EXEC_FAILURE_RE.match(line):
             return None
-        if line.startswith("sandbox: FATAL"):
-            # A failed exec's line carries the command's own path, which can hold any
-            # words, the handshake's among them, so that line is matched first.
-            if LAUNCHER_EXEC_FAILURE_RE.match(line):
-                return None
-            return ("transient", line, "") if "did not publish" in line else None
-        if "hardlink" in line:
-            return None
-        match = _LAUNCHER_REFUSAL_RE.match(line)
-        if match is None:
-            return ("no_backend", line, "")
-        what = match.group("what")
-        err = int(match.group("errno"))
-        if what.startswith("unshare(NEWUSER)"):
-            step = _PROBE_STEP_NEWUSER
-        elif what.startswith("unshare(NEWNS)"):
-            step = _PROBE_STEP_NEWNS
-        else:
-            step = _PROBE_STEP_MOUNT_PRIVATE
-        return ("no_backend", line, _remedy_for_step(step, err))
-    return None
+        return ("transient", line, "") if "did not publish" in line else None
+    if "hardlink" in line:
+        return None
+    match = _LAUNCHER_REFUSAL_RE.match(line)
+    if match is None:
+        return ("no_backend", line, "")
+    what = match.group("what")
+    err = int(match.group("errno"))
+    if what.startswith("unshare(NEWUSER)"):
+        step = _PROBE_STEP_NEWUSER
+    elif what.startswith("unshare(NEWNS)"):
+        step = _PROBE_STEP_NEWNS
+    else:
+        step = _PROBE_STEP_MOUNT_PRIVATE
+    return ("no_backend", line, _remedy_for_step(step, err))
 
 
 #: Wall-clock ceiling for the trusted corroboration run. The child is ``true``,

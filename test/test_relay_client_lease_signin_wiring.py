@@ -33,6 +33,8 @@ pytestmark = pytest.mark.asyncio
 ARN = "arn:aws:codewhisperer:us-east-1:000000000000:profile/WIRINGPROFILE"
 STALE = "signin-stale-bearer-4d1e"
 FRESH = "signin-fresh-bearer-8b2c"
+#: A lease service URL the client may call: a built-in Kiro host.
+KIRO_LEASE_URL = "https://management.us-east-1.kiro.dev"
 
 
 def _cfg(url: str, credential: str, token_type: str = "", enabled: bool = True) -> Any:
@@ -147,9 +149,7 @@ async def test_nothing_dials_unless_remote_control_is_on(
 
 @pytest.mark.parametrize("token_type", ["API_KEY", "EXTERNAL_IDP"])
 async def test_kiro_sign_in_with_a_token_type_is_refused(token_type: str) -> None:
-    settings = RelaySettings.from_config(
-        _cfg("https://lease.example.com", "kiro-sign-in", token_type)
-    )
+    settings = RelaySettings.from_config(_cfg(KIRO_LEASE_URL, "kiro-sign-in", token_type))
     with pytest.raises(RelaySettingsError, match="must be empty"):
         settings.validate()
     # The composition root builds the client before any start, and never raises.
@@ -157,10 +157,10 @@ async def test_kiro_sign_in_with_a_token_type_is_refused(token_type: str) -> Non
 
 
 async def test_kiro_sign_in_alone_passes_validation() -> None:
-    RelaySettings.from_config(_cfg("https://lease.example.com", "kiro-sign-in")).validate()
+    RelaySettings.from_config(_cfg(KIRO_LEASE_URL, "kiro-sign-in")).validate()
 
 
-@pytest.mark.parametrize("url", ["https://lease.example.com", ""])
+@pytest.mark.parametrize("url", [KIRO_LEASE_URL, ""])
 async def test_an_empty_credential_with_no_token_type_is_the_sign_in(url: str) -> None:
     settings = RelaySettings.from_config(_cfg(url, ""))
     assert settings.uses_sign_in
@@ -310,6 +310,9 @@ async def test_a_401_refreshes_the_sign_in_once_then_stops(
         finally:
             await source.aclose()
         assert len(lease.requests) == 2 and stuck.asked[:2] == [None, STALE]
+    # It sends the owner to sign in, never to the tunnel.relay_lease_* settings.
+    assert "sign in to Kiro again" in str(caught.value)
+    assert "tunnel.relay_lease" not in str(caught.value)
     for secret in (STALE, FRESH, ARN):
         assert secret not in caplog.text and secret not in str(caught.value)
 

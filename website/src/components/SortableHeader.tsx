@@ -41,8 +41,8 @@ function SortArrow({ dir }: { dir: SortState['dir'] }) {
  *
  * Kept SEPARATE from the default export rather than adding a variant flag: the
  * two carry different typography (`TableHead` is 10px/semibold/uppercase-wide,
- * `TH_CLS` is 12px/medium), and the four pages still on a raw `<table>`
- * (HooksPage, McpTab, MemoryTab, papyrus/ProjectList) mix `SortableHeader` with
+ * `TH_CLS` is 12px/medium), and the three pages still on a raw `<table>`
+ * (HooksPage, McpTab, MemoryTab) mix `SortableHeader` with
  * hand-written sibling `<th>`s. Changing the shared component's classes would
  * silently restyle those headers out of alignment with their own siblings.
  *

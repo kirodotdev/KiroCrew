@@ -27,7 +27,8 @@
  * 5. On 200, mutation.onSuccess invalidates ['auth-me'], which triggers
  *    refetch and step 3 reschedules off the new session_exp.
  * 6. On 401 with `refresh_chain_revoked`, mutation.onError calls
- *    onChainRevoked (or navigates to "/").
+ *    onChainRevoked, or else, after the desktop app's one sign-in try
+ *    (`api/desktopSignIn.ts`) fails or is absent, navigates to "/".
  * 7. On transient failure (5xx, network), exponential backoff:
  *    1m → 4m → 16m → cap at 1h.
  * 8. On tab visibility hidden when the timer fires, defer until the tab
@@ -40,6 +41,7 @@
 import { useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { refreshOnce } from '../api/refreshOnce'
+import { signInOrElse } from '../api/desktopSignIn'
 import { withBase } from '@/lib/basePath'
 
 // Refresh `LEAD_MS` before the access cookie's session_exp.
@@ -90,6 +92,8 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
   onChainRevokedRef.current = onChainRevoked
   const stoppedRef = useRef<boolean>(false)
   const backoffIdxRef = useRef<number>(0)
+  // A back-off timer is set and has not fired: one failed read backs off once.
+  const backoffPendingRef = useRef<boolean>(false)
   const timerRef = useRef<number | null>(null)
 
   // ── Mutation: POST /api/auth/refresh ──────────────────────────────────
@@ -127,8 +131,22 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
         // eslint-disable-next-line no-console -- intentional auth breadcrumb
         console.warn('[refresh] chain revoked; re-auth required')
         const cb = onChainRevokedRef.current
-        if (cb) cb()
-        else window.location.assign(withBase('/'))
+        if (cb) {
+          cb()
+          return
+        }
+        // In the desktop app, let the app sign this page back in first: the
+        // navigation below would throw away whatever the person was typing.
+        // The try is the one the session banner shares, so a 401 both see asks
+        // the app once. Signed in, the scheduler resumes off the new session.
+        signInOrElse(
+          () => window.location.assign(withBase('/')),
+          () => {
+            stoppedRef.current = false
+            backoffIdxRef.current = 0
+            void queryClient.invalidateQueries({ queryKey: ['auth-me'] })
+          },
+        )
         return
       }
       // Transient (5xx / no_refresh_cookie / network) — exponential backoff.
@@ -193,6 +211,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
 
   // ── Helpers ───────────────────────────────────────────────────────────
   const clearTimer = (): void => {
+    backoffPendingRef.current = false
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current)
       timerRef.current = null
@@ -204,6 +223,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
     const delay = Math.max(MIN_DELAY_MS, Math.floor(delayMs))
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null
+      backoffPendingRef.current = false
       void fireRefresh()
     }, delay) as unknown as number
   }
@@ -218,6 +238,7 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
     // eslint-disable-next-line no-console -- intentional auth breadcrumb
     console.info(`[refresh] backoff: retry in ${Math.round(delay / 1000)}s`)
     scheduleNext(delay)
+    backoffPendingRef.current = true
   }
 
   const fireRefresh = async (): Promise<void> => {
@@ -249,7 +270,9 @@ export function useRefreshScheduler(opts: UseRefreshSchedulerOptions = {}): void
       // No session yet (loading / null sentinel from older server).
       // If the query finished with null AND we're not stopped, that
       // means /api/auth/me returned a non-404 error — fall to backoff.
-      if (meQuery.isFetched && data === null && !stoppedRef.current && !meQuery.isFetching) {
+      // A refresh that failed inside that read already backed off for it (its
+      // onError): the same failure backs off once.
+      if (meQuery.isFetched && data === null && !stoppedRef.current && !meQuery.isFetching && !backoffPendingRef.current) {
         applyBackoff()
       }
       return

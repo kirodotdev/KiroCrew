@@ -137,6 +137,9 @@ cross-home flake three tests later.
      every app manifest the boot's spawns read, keyed on the home's paths.
    * ``apps.manager_records._recorded_names_cache`` -- the apps folder's
      recorded entry names that a boot's listings reuse, keyed on its path.
+   * ``apps.app_agent_tools._cache`` and ``_third_party_cache`` -- the agent
+     tools the home's installed apps declare (and, for third-party apps, the
+     owner approved), keyed on that home's manifests and approved sets.
    * ``apps.routes_proxy`` app-secret cache and its invalidation counts -- the
      secret the reverse proxy signs each app's requests with, keyed by app name
      only. A later home with an app of the same name would have its requests
@@ -184,6 +187,10 @@ cross-home flake three tests later.
      sample (``DEFAULT_SAMPLE_SECS``) and ``debug_threads mode=now`` takes one
      on request, so whether a boot leaves entries depends on how long it ran;
      a fresh process has none.
+   * ``notifications.resource_pressure``'s published posture, its decline step
+     and the per-session growth marks -- the boot's notifier writes them from
+     live host memory and disk samples, so what a boot leaves depends on the
+     host's load; a fresh process has none.
    * ``platform.governance._CONFIRM_PATTERNS_MEMO`` -- the ``hooks.confirm_tools``
      patterns read from the home's config files, keyed on their fingerprint.
      Grant writers and gate checks fill it whenever no live snapshot is up,
@@ -215,6 +222,23 @@ cross-home flake three tests later.
      refresh that lands after a boot's snapshot would otherwise publish the
      previous home's apps into the next boot; the handle would keep the next
      boot from subscribing again once ``config.live`` dropped the subscription.
+   * ``context._workspace_config_sub`` -- the ``workspaces`` subscription handle
+     that drops a moved workspace's cached stores; held over, it would keep the
+     next boot's ``ContextBuilder`` from subscribing on the new watcher.
+   * ``notifications.resource_pressure._current_posture`` and ``_worsened``
+     -- the host posture the notifier last sampled and its latest step of
+     decline. Every sample replaces them with that moment's reading, so two
+     boots on one runner can leave different values; a fresh process has
+     neither, and the next boot's work-ledger probe must not read the last
+     boot's posture before its own first sample. The rootdir conftest resets
+     them per test; this resets them per boot.
+   * ``memory_graph_service._GRAPHS`` -- one ``StoreGraph`` per store path of
+     the home, with whether its layout build was asked yet and any build child.
+     A boot's repair loop fills it on its first visit after the boot's memory
+     migration ends (not on Windows), so whether a boot leaves one depends on
+     timing; a fresh process has none. Cleared in place through ``forget_graphs()``, which
+     also ends a build still running. The rootdir conftest resets it per test;
+     this resets it per boot.
 
 2. **Snapshot and restore** around the boot by ``booted_gateway``, on every
    exit: the SIGINT/SIGTERM handlers ``run()`` installs; the event loop's
@@ -233,7 +257,9 @@ cross-home flake three tests later.
    removed it; after the reap, teardown shuts that pool down and joins it.
    The hidden-chat refresh startup asks for runs on the loop's default executor,
    which nothing joins, so teardown waits until none is queued or running before
-   the reset clears what it publishes.
+   the reset clears what it publishes. The memory repair loop's graph build pass
+   runs on a pooled ``mc-membg`` thread the same way, so teardown refuses new
+   passes and waits out a running one before the reset forgets the graphs.
 
 4. **Reaped** by ``_teardown_boot``: every asyncio task the boot created that
    ``_shutdown()`` did not end. Production never needs to -- ``os._exit``
@@ -304,10 +330,12 @@ from aiohttp import ClientSession, ClientTimeout
 from kiro_crew import agent as agent_mod
 from kiro_crew import (
     autonudge,
+    context,
     crash_guard,
     embeddings,
     executors,
     github_runner,
+    memory_graph_service,
     memory_startup,
     onboarding_sources,
     recall_pool,
@@ -318,8 +346,9 @@ from kiro_crew import (
     vector_memory_member,
 )
 from kiro_crew.acp import client as acp_client
-from kiro_crew.agent_sdk import host_auth
+from kiro_crew.agent_sdk import host_auth, kas_machine
 from kiro_crew.apps import (
+    app_agent_tools,
     credential_masks,
     execution,
     hidden_sessions,
@@ -343,6 +372,7 @@ from kiro_crew.dashboard.handlers import updates as dashboard_updates
 from kiro_crew.diag import threads as diag_threads
 from kiro_crew.mcp_gateway import overlay_refresh
 from kiro_crew.metrics import inventory_gauges
+from kiro_crew.notifications import resource_pressure
 from kiro_crew.platform import bootstrap as platform_bootstrap
 from kiro_crew.platform import context as platform_context
 from kiro_crew.platform import governance
@@ -826,6 +856,8 @@ def _reset_home_bound_globals() -> None:
     token_auth._app_perms_denied.clear()
     revocation_gen._gen = None
     crash_guard._CRASH_LOG = None
+    # The machine token fence's config.json read, keyed on the home's file.
+    kas_machine._fence_config = None
     config_live.reset_for_tests()
     # The once-per-process boot ``.env`` record: a fresh boot in a different
     # home must not keep the prior home's credential map as its diff baseline,
@@ -847,6 +879,9 @@ def _reset_home_bound_globals() -> None:
     sandbox._SHIM_ARGV_CACHE.clear()
     credential_masks.clear_cache()
     manager_records._recorded_names_cache.clear()
+    with app_agent_tools._cache_lock:
+        app_agent_tools._cache = None
+        app_agent_tools._third_party_cache = None
     with routes_proxy._app_secret_lock:
         routes_proxy._app_secret_cache.clear()
         routes_proxy._app_secret_generation.clear()
@@ -860,6 +895,7 @@ def _reset_home_bound_globals() -> None:
         hidden_sessions._app_ids = frozenset()
         # ``config_live.reset_for_tests`` above dropped the subscription itself.
         hidden_sessions._trust_config_sub = None
+    context._workspace_config_sub = None
     config_loader._MATERIALIZED_AGENTS = frozenset()
     config_loader._MATERIALIZED_STEMS.clear()
     config_loader._MATERIALIZED_SEEN.clear()
@@ -868,6 +904,16 @@ def _reset_home_bound_globals() -> None:
     config_loader._MATERIALIZED_AGENTS_READY = False
     governance._CONFIRM_PATTERNS_MEMO = None
     recall_pool._settings_cache = None
+    resource_pressure._current_posture = None
+    resource_pressure._worsened = None
+    # The kept-grant boot state (verdict, recorders, the chats prompt writer): a
+    # second boot reads its own home's records, as a fresh process would.
+    from kiro_crew import kept_grants, kept_yolo
+    from kiro_crew.dashboard import chat_trust_restart
+
+    kept_grants._reset_for_tests()
+    kept_yolo._reset_for_tests()
+    chat_trust_restart._reset_for_tests()
     dashboard_updates._auto_effect = None
     dashboard_updates._auto_effect_task = None
     dashboard_updates._shape_effect = None
@@ -889,8 +935,21 @@ def _reset_home_bound_globals() -> None:
     overlay_refresh.set_overlay_refresher(None)
     status_counts._last_counts_warn_monotonic = None
     inventory_gauges.reset_for_testing()
+    # The host posture the resource-pressure notifier publishes on each sample, as
+    # ``test/conftest_resets.py`` drops it per test. Whether a boot's first sample lands
+    # before its teardown is timing, so a boot may or may not leave one set.
+    resource_pressure._current_posture = None
+    resource_pressure._worsened = None
+    resource_pressure._worker_growth.clear()
+    resource_pressure._session_marks.clear()
     with diag_threads._prev_lock:
         diag_threads._prev_reading.clear()
+    resource_pressure._current_posture = None
+    resource_pressure._worsened = None
+    # Cleared in place, never rebound: the second-boot witness compares each
+    # container's identity.
+    resource_pressure._worker_growth.clear()
+    resource_pressure._session_marks.clear()
     agent_mod._main_spec_unreadable = False
     agent_mod._main_spec_episode_revision = 0
     agent_mod._main_spec_skip_generation = None
@@ -921,6 +980,9 @@ def _reset_home_bound_globals() -> None:
     shared_crew_admission.install_service(None)
     shared_crew_admission._last_config_at = 0.0
     shared_crew_admission._SERVICE_LOCK = shared_crew_admission.LoopBoundLock()
+    # Cleared in place, never rebound: the second-boot witness compares the
+    # dict's identity. Last, so a build child that fails to end skips no other reset.
+    memory_graph_service.forget_graphs()
 
 
 def home_bound_globals_are_clear() -> bool:
@@ -959,6 +1021,7 @@ def home_bound_globals_are_clear() -> bool:
         and agent_mod._main_spec_episode_revision == 0
         and agent_mod._main_spec_skip_generation is None
         and not agent_mod._main_spec_warned
+        and not memory_graph_service._GRAPHS
     )
 
 
@@ -1038,6 +1101,65 @@ async def _drain_hidden_chat_refresh() -> None:
             "the hidden-chat refresh the boot queued had not finished "
             f"{FALLBACK_TIMEOUT_SECS}s after shutdown"
         ) from exc
+
+
+#: Memory graph build passes inside ``start_due_build`` right now, and whether
+#: teardown has closed the door on new ones, so it can wait out a pass that got
+#: past the repair loop's stop check before the reset forgets the graphs.
+_graph_passes_running = 0
+_graph_passes_closed = False
+_graph_passes_lock = threading.Lock()
+_real_start_due_build = memory_graph_service.start_due_build
+
+
+def _counted_graph_build_pass(*args: Any, **kwargs: Any) -> bool:
+    """``start_due_build``, counted while it runs; ``_boot`` installs it for the boot.
+
+    The repair loop imports it from the module at each call, so this sees every
+    pass a boot runs. Once teardown closes the door a pass does nothing, as the
+    loop's own stop check would have made it do.
+    """
+    global _graph_passes_running
+    with _graph_passes_lock:
+        if _graph_passes_closed:
+            return False
+        _graph_passes_running += 1
+    try:
+        return _real_start_due_build(*args, **kwargs)
+    finally:
+        with _graph_passes_lock:
+            _graph_passes_running -= 1
+
+
+def _open_graph_build_passes() -> None:
+    """Install the counted ``start_due_build`` for a boot, with the door open."""
+    global _graph_passes_closed
+    with _graph_passes_lock:
+        _graph_passes_closed = False
+    memory_graph_service.start_due_build = _counted_graph_build_pass
+
+
+async def _drain_graph_build_passes() -> None:
+    """Refuse new memory graph build passes and wait for the running ones to end.
+
+    The repair loop runs each pass on a pooled ``mc-membg`` thread that the reap's
+    cancel does not stop. A pass that got past the loop's stop check before the
+    stop would put this home's store back into ``memory_graph_service._GRAPHS``
+    after the reset forgot it, and could start a build child nothing ends.
+    ``forget_graphs()`` in the reset then ends any child such a pass started. A
+    pass still running at the deadline fails the teardown by name.
+    """
+    global _graph_passes_closed
+    with _graph_passes_lock:
+        _graph_passes_closed = True
+    try:
+        await async_wait_until(lambda: not _graph_passes_running, timeout=FALLBACK_TIMEOUT_SECS)
+    except AssertionError as exc:
+        raise RuntimeError(
+            "a memory graph build pass had not finished " f"{FALLBACK_TIMEOUT_SECS}s after shutdown"
+        ) from exc
+    finally:
+        memory_graph_service.start_due_build = _real_start_due_build
 
 
 async def _drain_mcp_probes() -> None:
@@ -1155,6 +1277,10 @@ async def _teardown_boot(
         await _drain_hidden_chat_refresh()
     except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
         failure = failure or exc
+    try:
+        await _drain_graph_build_passes()
+    except BaseException as exc:  # noqa: BLE001 -- re-raised below, after the reset
+        failure = failure or exc
     hidden_sessions.refresh_hiding_apps = _real_refresh_hiding_apps
     _reset_home_bound_globals()
     if failure is not None:
@@ -1178,6 +1304,7 @@ async def _boot(home: Path, *, boot_secs: float) -> IntegrationGateway:
     shutdown_event.clear()
     _reset_home_bound_globals()
     hidden_sessions.refresh_hiding_apps = _counted_hiding_refresh
+    _open_graph_build_passes()
     tasks_before = frozenset(_live_tasks())
 
     cfg = KiroCrewConfig.load()
@@ -1469,6 +1596,9 @@ def integration_home(
     # raise instead of warn, the same discipline the other gateway-booting jobs
     # enforce.
     monkeypatch.setenv("KIROCREW_STRICT_ON_LOOP_PERSIST", "1")
+    # The memory index is on by default; a boot here must not pip-install usearch
+    # into the interpreter running the tests.
+    monkeypatch.setenv("KIROCREW_SKIP_MEMORY_INDEX_INSTALL", "1")
     # The adoption pin table is this test's own (``harness_environment`` sets the
     # same name for a subprocess gateway): absent, so empty, unless the test
     # writes a fixture pin to ``tmp_path / "adoption-pins.json"``. Read once per

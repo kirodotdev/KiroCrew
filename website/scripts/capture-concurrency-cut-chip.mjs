@@ -13,15 +13,17 @@
  *   03 spawn gate paused, exec cap untouched (gate chip, no marker)
  *   04 no cut (the header as on main)
  *   05 scene 01 with a two-way channel link, so the inbound-link chip shares
- *      the row (the marker folds away on that crowded row)
+ *      the row (the chip steps down to its lead and the limit there)
  *   07 spawn gate reduced, exec cap untouched (the "new agents start 2 at a time" sentence)
  *   08 every read fails (the read-error notice, no cut on screen)
  *   09 a cut, then a refresh and its retry fail (the notice takes the chip's
  *      place; the marker goes with it)
- * Narrow window (900 px, sidebar pinned): 01 and 05.
+ *   13 scene 01 after the last cut left the window (the "Lowered limit" lead
+ *      and its hover hint)
+ * Narrow window (900 px, sidebar pinned): 01, 05 and 13.
  * Bengali (12), dark, at 1440 px and 900 px: 01 and 07, every number on the
  * chip and the marker in Bengali numerals.
- * Phone (390 px and 320 px): 01 with the top bar's overflow menu open, the cut
+ * Phone (390 px and 320 px): 01 and 13 with the top bar's overflow menu open, the cut
  * row carrying the reassurance as a visible second line; at 390 px also 09,
  * with the trigger's error-toned dot (11) and then the menu holding the error
  * rows in place of the cut row (10).
@@ -40,7 +42,7 @@ import { logPageProblems, stubDashboardApi, json } from './lib/stub-dashboard-ap
 const OUT = process.argv[2] || '../temp-screenshots/concurrency-cut-chip'
 const ACTIVE = 'chat-active'
 const TITLE = 'Refactor the billing module'
-const CARD = '/developer?tab=system&plane=services'
+const CARD = '/settings/developer/system?plane=services'
 mkdirSync(OUT, { recursive: true })
 
 const now = Math.floor(Date.now() / 1000)
@@ -57,17 +59,19 @@ const EXEC_CUT = {
   exec: { cap: 2, configured: 8, cut: true },
   gate: { cap: 4, configured: 4, cut: false, paused: false },
   queued: 5,
+  running: 2,
+  recent_cut: true,
 }
-const FULL = 'Under load: 2 of 8 agents at once · 5 queued'
+const FULL = 'Under load: up to 2 agents at once per lane, down from 8 · 2 running in all · 5 queued'
 const SCENES = [
   { id: '01-exec-cut-queued', throttle: EXEC_CUT, sessionQueued: 3, chip: FULL, marker: 'This session: 3 queued' },
-  { id: '02-exec-cut', throttle: { ...EXEC_CUT, queued: 0 }, sessionQueued: 0, chip: 'Under load: 2 of 8 agents at once', marker: null },
+  { id: '02-exec-cut', throttle: { ...EXEC_CUT, queued: 0 }, sessionQueued: 0, chip: 'Under load: up to 2 agents at once per lane, down from 8 · 2 running in all', marker: null },
   { id: '03-gate-paused', throttle: { cut: true, exec: { cap: 8, configured: 8, cut: false }, gate: { cap: 1, configured: 4, cut: true, paused: true }, queued: 0 },
     sessionQueued: 3, chip: 'Under load: new agents wait to start', marker: null },
   { id: '04-no-cut', throttle: { cut: false }, sessionQueued: 0, chip: null, marker: null },
-  // A crowded row keeps the chip's sentence and folds the marker below 64 rem
-  // (this one is ~59 rem with the sidebar pinned).
-  { id: '05-with-inbound-link', throttle: EXEC_CUT, sessionQueued: 3, linked: true, chip: FULL, marker: null },
+  // A crowded row steps the chip down to its lead and limit below 76 rem and
+  // shows the marker from 64 rem (this one is about 69 rem with the sidebar pinned).
+  { id: '05-with-inbound-link', throttle: EXEC_CUT, sessionQueued: 3, linked: true, chip: FULL, shown: 'Under load: up to 2 at once', marker: 'This session: 3 queued' },
   { id: '07-gate-reduced', throttle: { cut: true, exec: { cap: 8, configured: 8, cut: false }, gate: { cap: 2, configured: 4, cut: true, paused: false }, queued: 0 },
     sessionQueued: 0, chip: 'Under load: new agents start 2 at a time, down from 4', marker: null },
   // `failAfter` good reads, then every read answers 502. A failure is shown
@@ -75,6 +79,9 @@ const SCENES = [
   // retry) for 09.
   { id: '08-read-failed', throttle: EXEC_CUT, failAfter: 0, sessionQueued: 0, chip: null, marker: null, error: true },
   { id: '09-read-failed-kept-cut', throttle: EXEC_CUT, failAfter: 1, sessionQueued: 3, chip: FULL, marker: null, error: true },
+  { id: '13-exec-lowered', throttle: { ...EXEC_CUT, recent_cut: false }, sessionQueued: 3,
+    chip: 'Lowered limit: up to 2 agents at once per lane, down from 8 · 2 running in all · 5 queued', marker: 'This session: 3 queued',
+    hint: 'Fewer agents run at once since earlier load. The limit rises again once demand reaches it or the system is idle. Queued agents keep their place. Open Tasks & capacity for details.' },
 ]
 const LOAD_FAILED = 'Could not check for queued agents'
 const QUEUE_KEPT = 'Queued agents keep their place and start as room frees up.'
@@ -83,13 +90,16 @@ const byId = Object.fromEntries(SCENES.map(s => [s.id, s]))
 /** Per width: which scenes run, and what the chip and marker are expected to show there. */
 const PASSES = [
   { tag: '', width: 1440, scenes: SCENES.map(s => s.id) },
-  // 900 px with the sidebar pinned leaves the header row ~25 rem: the chip
-  // shows the reduced cap alone and the marker folds away. Beside the
-  // inbound-link chip (a row main already fills) the chip is the gauge alone.
-  { tag: '-narrow', width: 900, scenes: ['01-exec-cut-queued', '05-with-inbound-link'],
-    expectChip: s => (s.linked ? '' : '2/8'), expectMarker: () => null },
+  // 900 px with the sidebar pinned leaves the header row about 35 rem, under
+  // the 40 rem lead step: the chip shows the limit alone, beside the
+  // inbound-link chip the gauge alone (no visible text), and the marker folds
+  // away.
+  { tag: '-narrow', width: 900, scenes: ['01-exec-cut-queued', '05-with-inbound-link', '13-exec-lowered'],
+    expectChip: s => (s.linked ? '' : 'up to 2 at once'), expectMarker: () => null },
 ]
 const PHONES = [390, 320]
+/** Phone menu scenes, with the capture's file prefix. */
+const PHONE_SCENES = [['01-exec-cut-queued', '06'], ['13-exec-lowered', '13']]
 
 function assert(label, got, want) {
   if (JSON.stringify(got) !== JSON.stringify(want)) {
@@ -221,7 +231,7 @@ async function main() {
           }
           // A reported failure takes the chip's place, whatever was read before.
           const chipNow = scene.error ? null : scene.chip
-          const wantChip = chipNow && pass.expectChip ? pass.expectChip(scene) : chipNow
+          const wantChip = chipNow && pass.expectChip ? pass.expectChip(scene) : chipNow && (scene.shown ?? chipNow)
           const chipText = (await chip.count()) ? await visibleChipText(chip) : null
           assert(`${label} chip`, chipText, wantChip)
           if (chipNow) {
@@ -229,6 +239,7 @@ async function main() {
             // Whatever the width, the link's name is the whole sentence.
             const name = await chip.evaluate(a => a.textContent)
             if (!name.includes(scene.chip)) throw new Error(`${label}: the chip's accessible text lost its sentence`)
+            if (scene.hint) assert(`${label} chip hint`, await chip.getAttribute('title'), scene.hint)
           }
           const marker = page.getByTestId('session-queued-marker')
           const markerShown = (await marker.count()) && (await marker.first().isVisible())
@@ -252,6 +263,10 @@ async function main() {
               titleWidth: title ? Math.round(title.getBoundingClientRect().width) : null,
               titleTextShown: label ? Math.round(label.clientWidth) : null,
               chipWidth: Math.round(document.querySelector('[data-testid="concurrency-cut-chip"]')?.getBoundingClientRect().width ?? 0),
+              // How far the chip's content runs past its own box: the box
+              // clips (overflow hidden), so anything over 1 px is text or the
+              // chevron cut off rather than truncated with an ellipsis.
+              chipOverflow: (c => (c ? c.scrollWidth - c.clientWidth : 0))(document.querySelector('[data-testid="concurrency-cut-chip"]')),
               trailRight: trail ? Math.round(trail.getBoundingClientRect().right) : null,
               rowBottom: row ? Math.ceil(row.getBoundingClientRect().bottom) : 120,
             }
@@ -268,6 +283,7 @@ async function main() {
           if (layout.titleTextShown != null && layout.titleTextShown < titleFloor) {
             throw new Error(`${label}: the session title is squeezed to ${layout.titleTextShown}px`)
           }
+          if (layout.chipOverflow > 1) throw new Error(`${label}: the chip clips ${layout.chipOverflow}px of its content`)
           await page.mouse.move(pass.width - 20, 690)
           await shot(page, `${id}-${theme}${pass.tag}.png`, { x: 0, y: 0, width: pass.width, height: layout.rowBottom + 40 })
           console.log(`${label} OK: chip=${JSON.stringify(chipText)} marker=${JSON.stringify(markerText)}${errorText ? ` error=${JSON.stringify(errorText)}` : ''}`)
@@ -275,7 +291,7 @@ async function main() {
         }
       }
     }
-    // Bengali, 1440 px wide and 900 px narrow: the sentence, the narrow "2/8"
+    // Bengali, 1440 px wide and 900 px narrow: the sentence, the narrow limit
     // and the marker all carry Bengali numerals, never Latin ones.
     for (const [width, tag] of [[1440, ''], [900, '-narrow']]) {
       for (const id of ['01-exec-cut-queued', '07-gate-reduced']) {
@@ -313,20 +329,20 @@ async function main() {
     }
     // Phone: the header row is not rendered; the overflow menu carries the cut.
     for (const width of PHONES) {
-      for (const theme of ['dark', 'light']) {
-        const scene = byId['01-exec-cut-queued']
-        const label = `phone-${width} ${theme}`
+      for (const theme of ['dark', 'light']) for (const [id, prefix] of PHONE_SCENES) {
+        const scene = byId[id]
+        const label = `phone-${width} ${id} ${theme}`
         const { context, page } = await openPage(browser, base, { width, height: 760, theme, scene, mobile: true })
         const more = page.getByTestId('mobile-topbar-more')
         await more.waitFor({ state: 'visible', timeout: 15_000 })
         if (!(await more.getByTestId('concurrency-cut-dot').count())) throw new Error(`${label}: no cut dot on the menu trigger`)
         assert(`${label} dot tone`, await more.getByTestId('concurrency-cut-dot').getAttribute('data-tone'), 'cut')
-        const region = await page.getByRole('status').filter({ hasText: 'Under load:' }).count()
+        const region = await page.getByRole('status').filter({ hasText: scene.chip.split(':')[0] + ':' }).count()
         if (!region) throw new Error(`${label}: the cut is not in a live region`)
         const menu = await openPhoneMenu(page, label)
         const row = page.getByTestId('concurrency-cut-menu-item')
         await row.waitFor({ state: 'visible', timeout: 5_000 })
-        assert(`${label} menu row`, (await page.getByTestId('concurrency-cut-menu-label').textContent()).trim(), FULL)
+        assert(`${label} menu row`, (await page.getByTestId('concurrency-cut-menu-label').textContent()).trim(), scene.chip)
         // The hover reassurance, drawn as the row's second line inside the menu.
         const hint = page.getByTestId('concurrency-cut-menu-hint')
         assert(`${label} menu hint`, (await hint.textContent()).trim(), QUEUE_KEPT)
@@ -337,8 +353,8 @@ async function main() {
         if (!hintBox || hintBox.x < box.x || hintBox.x + hintBox.width > box.x + box.width + 1) {
           throw new Error(`${label}: the hint line spills out of the menu: ${JSON.stringify(hintBox)}`)
         }
-        await shot(page, `06-phone-${width}-menu-${theme}.png`, { x: 0, y: 0, width, height: Math.min(760, Math.ceil(box.y + box.height + 24)) })
-        console.log(`${label} OK: dot, live region, menu row ${JSON.stringify(FULL)}, hint ${JSON.stringify(QUEUE_KEPT)} (${Math.round(hintBox.width)}x${Math.round(hintBox.height)} px)`)
+        await shot(page, `${prefix}-phone-${width}-menu-${theme}.png`, { x: 0, y: 0, width, height: Math.min(760, Math.ceil(box.y + box.height + 24)) })
+        console.log(`${label} OK: dot, live region, menu row ${JSON.stringify(scene.chip)}, hint ${JSON.stringify(QUEUE_KEPT)} (${Math.round(hintBox.width)}x${Math.round(hintBox.height)} px)`)
         await context.close()
       }
     }

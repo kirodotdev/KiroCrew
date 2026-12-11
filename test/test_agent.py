@@ -22,6 +22,7 @@ from windows_sim import replace_sharing_violation
 
 from conftest import requires_symlinks
 from kiro_crew import atomic_write as aw
+from kiro_crew.testing.module_table import patched_sys_modules
 
 
 @pytest.fixture
@@ -386,7 +387,7 @@ class TestResolveKirocrewBin:
         try:
             agent_mod._KIROCREW_BIN = None
             with ExitStack() as stack:
-                stack.enter_context(patch.dict("sys.modules", {"kiro_crew": mock_mc}))
+                stack.enter_context(patched_sys_modules({"kiro_crew": mock_mc}))
                 stack.enter_context(
                     patch("kiro_crew.agent._launcher_works", side_effect=_scoped_works)
                 )
@@ -426,7 +427,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 result = _resolve_kirocrew_bin()
             assert result == str(kirocrew_bin)
         finally:
@@ -453,12 +454,13 @@ class TestResolveKirocrewBin:
         _real_isfile = os.path.isfile
 
         def _fake_isfile(p):
-            return p == str(fallback_bin) and _real_isfile(p)
+            # ``Path.is_file`` hands the path object itself over on CPython 3.14.
+            return os.fspath(p) == str(fallback_bin) and _real_isfile(p)
 
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 with patch("os.path.isfile", side_effect=_fake_isfile):
                     # Skip brazil-path branch
                     def _which(cmd: str) -> str | None:
@@ -487,7 +489,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 # Blanket isfile=False blocks walk, brazil-path, and which fallback
                 with patch("os.path.isfile", return_value=False):
                     with patch("shutil.which", return_value=None):
@@ -521,7 +523,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 # Blanket isfile=False — the stale path must not pass validation
                 with patch("os.path.isfile", return_value=False):
                     with patch("shutil.which", side_effect=_which):
@@ -557,7 +559,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 # Make the walk find nothing reachable from the package dir.
                 _real_isfile = os.path.isfile
 
@@ -591,7 +593,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 with patch("os.path.isfile", return_value=False):
                     with patch("shutil.which", side_effect=_which):
                         with patch(
@@ -695,7 +697,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 with patch("shutil.which") as mock_which:
                     mock_which.side_effect = lambda cmd, **kw: (
                         str(fallback_bin) if cmd == "kirocrew" else None
@@ -734,7 +736,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 result = _resolve_kirocrew_bin()
             assert result == str(kirocrew_bin)
         finally:
@@ -771,7 +773,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 with patch("shutil.which") as mock_which:
                     mock_which.side_effect = lambda cmd, **kw: (
                         str(fallback_bin) if cmd == "kirocrew" else None
@@ -828,7 +830,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 result = _resolve_kirocrew_bin()
             assert result == str(venv_bin)
         finally:
@@ -858,7 +860,7 @@ class TestResolveKirocrewBin:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 result = _resolve_kirocrew_bin()
             # Step 0 breaks at pyvenv.cfg; step 1 finds bin/kirocrew
             assert result == str(venv_bin)
@@ -963,7 +965,7 @@ class TestKirocrewBinSubpath:
         old_val = agent_mod._KIROCREW_BIN
         try:
             agent_mod._KIROCREW_BIN = None
-            with patch.dict("sys.modules", {"kiro_crew": mock_mc}):
+            with patched_sys_modules({"kiro_crew": mock_mc}):
                 result = _resolve_kirocrew_bin()
             assert result == str(cmd_shim)
         finally:
@@ -1035,3 +1037,50 @@ class TestKirocrewMcpInvocation:
             cmd, args = _kirocrew_mcp_invocation("mcp-core")
         assert cmd == sys.executable
         assert args == ["-s", "-P", "-m", "kiro_crew", "mcp-core"]
+
+    def test_chat_servers_unwrap_a_pip_console_script_to_python_oo(
+        self, tmp_path: Path, nonbundled_python_without_user_site
+    ):
+        """A console script cannot take ``-OO``, so a chat server runs its
+        shebang interpreter with ``-OO`` and the cache inside the sealed package on
+        the command line (never in the env); other servers, launcher shapes and an
+        install with no cache keep the script."""
+        from kiro_crew import opt2_pycache
+        from kiro_crew.agent import _kirocrew_mcp_invocation
+
+        python = tmp_path / "bin" / "python3"
+        python.parent.mkdir()
+        python.write_bytes(b"")
+        python.chmod(0o755)
+        script = tmp_path / "bin" / "kirocrew"
+        script.write_text(
+            f"#!{python}\nimport sys\nfrom kiro_crew._bootstrap import main\nsys.exit(main())\n"
+        )
+        wrapper = tmp_path / "bin" / "kirocrew-wrapper"
+        wrapper.write_text('#!/bin/bash\nexec "$DIR/python3.12" -s -P -m kiro_crew "$@"\n')
+
+        resolve = "kiro_crew.agent._resolve_kirocrew_bin"
+        cache = tmp_path / "site-packages" / "kiro_crew" / ".pycache-opt2" / "0.1-py312"
+        with (
+            patch(resolve, return_value=str(script)),
+            patch.object(opt2_pycache, "ready_cache_dir", return_value=cache),
+        ):
+            assert _kirocrew_mcp_invocation("mcp-core") == (
+                str(python),
+                ["-s", "-OO", "-X", f"pycache_prefix={cache}", "-P", "-m", "kiro_crew", "mcp-core"],
+            )
+            assert _kirocrew_mcp_invocation("mcp-secrets") == (str(script), ["mcp-secrets"])
+            with patch(resolve, return_value=str(wrapper)):
+                assert _kirocrew_mcp_invocation("mcp-core") == (str(wrapper), ["mcp-core"])
+        # No sealed, writable package to hold the cache: the console script stays.
+        with (
+            patch(resolve, return_value=str(script)),
+            patch.object(opt2_pycache, "ready_cache_dir", return_value=None),
+        ):
+            assert _kirocrew_mcp_invocation("mcp-core") == (str(script), ["mcp-core"])
+        python.unlink()  # a dead shebang interpreter keeps the console script
+        with (
+            patch(resolve, return_value=str(script)),
+            patch.object(opt2_pycache, "ready_cache_dir", return_value=cache),
+        ):
+            assert _kirocrew_mcp_invocation("mcp-core") == (str(script), ["mcp-core"])

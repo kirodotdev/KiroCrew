@@ -11,7 +11,7 @@
  * import cannot be reassigned, src/i18n/dynamicKeys.test.ts allows L's
  * assembled key only in a .test. file.
  */
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -253,6 +253,25 @@ describe('MCP: navigate to the native add form, never install', () => {
       expect(text).not.toMatch(/guide\/GuideContext|useGuide|X-Guide|draft=/)
     }
   })
+
+  it('no control writes a guide anchor attribute without registering it', () => {
+    // The guide finds an anchor through the registry only (`findGuideAnchor`):
+    // a bare `data-guide-anchor` prop is never found, so the step waits forever.
+    const root = path.join(__dirname, '..')
+    const raw: string[] = []
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name)
+        if (e.isDirectory()) { if (e.name !== 'test') walk(p); continue }
+        if (!/\.tsx$/.test(e.name) || /\.test\.tsx$/.test(e.name)) continue
+        readFileSync(p, 'utf-8').split('\n').forEach((line, i) => {
+          if (/data-guide-anchor=/.test(line) && !/guideAnchor\(/.test(line)) raw.push(`${path.relative(root, p)}:${i + 1}`)
+        })
+      }
+    }
+    walk(root)
+    expect(raw).toEqual([])
+  })
 })
 
 describe('in-chat offer card', () => {
@@ -286,6 +305,14 @@ describe('in-chat offer card', () => {
     await waitFor(() => expect(writes('/api/guide/claim')).toHaveLength(1))
     expect(writes('/api/guide/claim')[0].body).toEqual({ guide_id: 'g1', tab_id: TAB_ID, revision: 1 })
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toContain('/members'))
+  })
+
+  it('draws Dismiss as the shared secondary button beside Start, not muted, as on a change card', async () => {
+    pending = [guide()]
+    renderGuide('/chat/slot-A')
+    const classes = (await screen.findByTestId('guide-dismiss')).className.split(/\s+/)
+    expect(classes).not.toContain('text-muted')
+    expect(classes).toEqual(expect.arrayContaining(['text-text', 'border-border']))
   })
 
   it('Dismiss cancels and the card is REPLACED by one result line', async () => {
@@ -613,6 +640,20 @@ describe('the way back once a guide ends', () => {
     await endOwnedGuide('slot-A', 'cancel')
     fireEvent.click(await screen.findByTestId('guide-back'))
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/chat?slot=slot-A'))
+  })
+
+  it.each([['complete', 'finished_completed'], ['cancel', 'finished_cancelled']] as const)(
+    '%s of a link guide: the result shows with no way back, since no chat opened it',
+    async (how, finishedKey) => {
+      await endOwnedGuide('guide-link:tab-1', how)
+      await waitFor(() => expect(screen.getByTestId('guide-pill').textContent).toContain(L(finishedKey)))
+      expect(screen.queryByTestId('guide-back')).toBeNull()
+    },
+  )
+
+  it('names no way back for a link guide slot, whatever the roster says', () => {
+    expect(guideReturnFor('guide-link:tab-1', undefined, true)).toBeNull()
+    expect(guideReturnFor('guide-link:tab-1', [{ ...pilotRow, slot_key: 'guide-link:tab-1' }], false)).toBeNull()
   })
 
   it('shows no way back while the user is already on that mate\'s chat', async () => {

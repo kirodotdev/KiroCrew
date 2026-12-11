@@ -1,6 +1,6 @@
 /**
- * The gateway's `auto_update` switch as Settings → About and the post-update
- * "What's new" modal read and write it. (Developer → Config's raw config editor
+ * The overnight update switch (`overnight_update`) as Settings → About reads
+ * and writes it. (Developer → Config's raw config editor
  * keeps its own plain toggle.)
  *
  * - `checked`: a save in flight, else the saved value from the shared
@@ -39,24 +39,34 @@ import { i18nT } from '../i18n/t'
 import { errMessage } from '../utils/thunkError'
 import { parseErrorCode } from '../utils/errorReport'
 
-const AUTO_UPDATE_PATH = 'auto_update'
+const AUTO_UPDATE_PATH = 'overnight_update'
 const CONFIG_KEY = ['kirocrewConfig'] as const
-/** Whether config.local.json sets `auto_update`, and whose entry it is: read, and also set by every answer that reports it. */
-const AUTO_UPDATE_OVERLAY_KEY = ['update.auto_update.overlay'] as const
+/** Whether config.local.json sets `overnight_update`, and whose entry it is: read, and also set by every answer that reports it. */
+const AUTO_UPDATE_OVERLAY_KEY = ['update.overnight_update.overlay'] as const
 /**
  * The value the latest successful save reported the gateway holds:
  * client-held, never fetched. Read only while the config entry has no data,
- * and shared so About and the What's-new modal agree.
+ * and shared by every copy of the switch.
  */
-const AUTO_UPDATE_ANSWER_KEY = ['update.auto_update.answered'] as const
+const AUTO_UPDATE_ANSWER_KEY = ['update.overnight_update.answered'] as const
 
-type KirocrewConfigAutoUpdate = { auto_update?: unknown }
+type KirocrewConfigAutoUpdate = { overnight_update?: unknown }
 /** A server answer that may carry the effective value and the overlay pin. */
-type AutoUpdateAnswer = { auto_update?: unknown; overlay_override?: unknown; overlay_source?: unknown; overlay_policy?: unknown }
+type AutoUpdateAnswer = {
+  overnight_update?: unknown
+  overlay_override?: unknown
+  overlay_source?: unknown
+  overlay_policy?: unknown
+  /** Whether the overnight update can bring an update in here (`update_overnight.applies`). */
+  overnight_update_applies?: unknown
+}
 
-/** The policy an edition says keeps config.local.json's `auto_update` entry in place. */
+/** The last `overnight_update_applies` a read of the switch answered; client-held. */
+const AUTO_UPDATE_APPLIES_KEY = ['update.overnight_update.applies'] as const
+
+/** The policy an edition says keeps config.local.json's `overnight_update` entry in place. */
 export type OverlayPolicy = { label: string; detail: string }
-/** Whether config.local.json sets `auto_update`, and, for an edition's policy, which one. */
+/** Whether config.local.json sets `overnight_update`, and, for an edition's policy, which one. */
 type OverlayPin = { pinned: boolean; policy: OverlayPolicy | null }
 
 const UNPINNED: OverlayPin = { pinned: false, policy: null }
@@ -106,6 +116,12 @@ export type SwitchState = {
    * not confirm (the last value read, or the value a save answered with).
    */
   refreshFailed: string | null
+  /**
+   * The failed read behind `readFailed` / `refreshFailed`, when it was an HTTP
+   * request: both notices are worded from the catalog, so "Ask the agent"
+   * needs its report handed over explicitly.
+   */
+  readError?: unknown
   set: (next: boolean) => void
   saveError: string | null
 }
@@ -118,6 +134,9 @@ function isOverlayRefusal(err: unknown): err is ApiError {
 function storeOverlayPin(qc: QueryClient, answer: AutoUpdateAnswer | undefined): void {
   const pin = pinOf(answer)
   if (pin) qc.setQueryData(AUTO_UPDATE_OVERLAY_KEY, pin)
+  if (typeof answer?.overnight_update_applies === 'boolean') {
+    qc.setQueryData(AUTO_UPDATE_APPLIES_KEY, answer.overnight_update_applies)
+  }
 }
 
 /**
@@ -137,7 +156,7 @@ export function configReads(qc: QueryClient): number {
  */
 export function adoptCheckedAutoUpdate(qc: QueryClient, answer: AutoUpdateAnswer | undefined, readsWhenSent: number | undefined): void {
   storeOverlayPin(qc, answer)
-  const value = answer?.auto_update
+  const value = answer?.overnight_update
   if (typeof value !== 'boolean') return
   if (configReads(qc) !== readsWhenSent) return
   qc.setQueryData(CONFIG_KEY, (old: unknown) => (old === undefined ? old : setConfigPathValue(old, AUTO_UPDATE_PATH, value)))
@@ -146,13 +165,13 @@ export function adoptCheckedAutoUpdate(qc: QueryClient, answer: AutoUpdateAnswer
 export function useGatewayAutoUpdate(
   /** `true` re-reads the saved value on every mount (the What's-new modal); otherwise a value over 30 s old. */
   { readOnMount = false }: { readOnMount?: boolean } = {},
-): SwitchState & { overlayPinned: boolean; overlayPolicy: OverlayPolicy | null } {
+): SwitchState & { overlayPinned: boolean; overlayPolicy: OverlayPolicy | null; applies: boolean } {
   const qc = useQueryClient()
   const q = useQuery<KirocrewConfigAutoUpdate, Error, boolean>({
     queryKey: CONFIG_KEY,
     queryFn: () => api.kirocrewConfig(),
     // Absent means the schema default, which is on.
-    select: c => (c?.auto_update === undefined ? true : c.auto_update === true),
+    select: c => (c?.overnight_update === undefined ? true : c.overnight_update === true),
     ...(readOnMount ? { refetchOnMount: 'always' as const } : { staleTime: 30_000, refetchOnWindowFocus: false }),
   })
   // Read on every mount and focus: the overlay is edited by hand outside the
@@ -161,10 +180,18 @@ export function useGatewayAutoUpdate(
   // client never marks a query stale on its own (staleTime: Infinity).
   const pin = useQuery<OverlayPin>({
     queryKey: AUTO_UPDATE_OVERLAY_KEY,
-    queryFn: async () => pinOf(await api.autoUpdatePin()) ?? UNPINNED,
+    queryFn: async () => {
+      const answer: AutoUpdateAnswer = await api.autoUpdatePin()
+      // The same read says whether the overnight update can act here.
+      if (typeof answer?.overnight_update_applies === 'boolean') {
+        qc.setQueryData(AUTO_UPDATE_APPLIES_KEY, answer.overnight_update_applies)
+      }
+      return pinOf(answer) ?? UNPINNED
+    },
     refetchOnMount: 'always',
     refetchOnWindowFocus: 'always',
   })
+  const applies = useQuery<boolean>({ queryKey: AUTO_UPDATE_APPLIES_KEY, queryFn: skipToken, staleTime: Infinity, gcTime: Infinity })
   const answer = useQuery<boolean>({ queryKey: AUTO_UPDATE_ANSWER_KEY, queryFn: skipToken, staleTime: Infinity, gcTime: Infinity })
 
   const { shown, mutationOpts } = useOptimisticConfigPaths(qc)
@@ -176,18 +203,23 @@ export function useGatewayAutoUpdate(
     path: () => AUTO_UPDATE_PATH,
     displayValue: next => next,
     applyToCache: (cached, next, data) =>
-      setConfigPathValue(cached, AUTO_UPDATE_PATH, typeof data?.auto_update === 'boolean' ? data.auto_update : next),
+      setConfigPathValue(cached, AUTO_UPDATE_PATH, typeof data?.overnight_update === 'boolean' ? data.overnight_update : next),
     onFailure: (err, requested) => setFailure({ err, requested, reads: configReads(qc) }),
     onSupersede: () => setFailure(null),
   })
   const save = useMutation({
     ...opts,
-    scope: { id: 'update.auto_update' },
+    scope: { id: 'update.overnight_update' },
     onSuccess: (data: AutoUpdateAnswer, next: boolean, token: number) => {
       storeOverlayPin(qc, data)
       // Saves run in click order, so the last success is what the gateway
       // holds; a later failed save leaves it standing.
-      qc.setQueryData(AUTO_UPDATE_ANSWER_KEY, typeof data?.auto_update === 'boolean' ? data.auto_update : next)
+      const saved = typeof data?.overnight_update === 'boolean' ? data.overnight_update : next
+      qc.setQueryData(AUTO_UPDATE_ANSWER_KEY, saved)
+      // The desktop app keeps a copy of the switch for its quit-time install;
+      // tell it now, so an OFF holds for a quit before its next read. Best-effort:
+      // the app re-reads the switch on its own schedule too.
+      void window.updateAPI?.setAutoDownload?.(saved)?.catch(() => {})
       return opts.onSuccess(data, next, token)
     },
     onError: (err: unknown, next: boolean, token: number | undefined) => {
@@ -219,8 +251,10 @@ export function useGatewayAutoUpdate(
         : neverRead && saved !== undefined
           ? i18nT('pages.settings.aboutPanel.auto_update_save_answer_shown')
           : null,
+    readError: q.error ?? undefined,
     overlayPinned: pin.data?.pinned === true,
     overlayPolicy,
+    applies: applies.data === true,
     set: next => save.mutate(next),
     saveError: !failure
       ? null

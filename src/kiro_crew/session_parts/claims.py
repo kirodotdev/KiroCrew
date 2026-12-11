@@ -11,7 +11,8 @@ on an instance reaches every caller.
 
 Instance fields written: ``_allocation``.
 
-Instance fields read: ``identity_check_before_acquire``, ``parent_turns``.
+Instance fields read: ``_compaction``, ``_session_map``, ``identity_check_before_acquire``,
+``parent_turns``.
 """
 
 from __future__ import annotations
@@ -145,6 +146,26 @@ def session_keys(self: SessionManager) -> frozenset[str]:
 def _has_allocation_reservation(self: SessionManager, key: str) -> bool:
     """Return whether allocation/claim ownership is reserved for *key*."""
     return self._allocation_boundary().has_allocation_reservation(key)
+
+
+def restoring_start_in_flight(self: SessionManager, key: str) -> bool:
+    """Whether a start in flight on *key* may register its saved conversation.
+
+    An allocation holds the key, no session is registered under it yet, and
+    either a resume prefetch is announced for it or the map still holds its
+    ``sid``. The announcement covers a prefetch of a rewind's fork, whose start
+    drops the map's pointer before it loads. A new chat's eager start has
+    neither, so it does not count. Synchronous and in-memory: read inside the
+    registry lock (``discard_conversation``'s ``refuse_if``).
+    """
+    folded = self._fold_key(key)
+    if self.has_session(folded) or not self._has_allocation_reservation(folded):
+        return False
+    # (event, priority, is a resume prefetch, token, task): ``SpeculativeStart``.
+    announced = self._allocation_boundary().state.speculative_starts.get(folded)
+    if announced is not None and announced[2]:
+        return True
+    return self._session_map.has_sid(folded)
 
 
 def _spawn_in_flight(self: SessionManager, key: str) -> str | None:
@@ -330,6 +351,11 @@ def is_session_sharing_eligible(self: SessionManager, parent_session_key: str) -
     return self._allocation_boundary().is_session_sharing_eligible(parent_session_key)
 
 
+def session_sharing_refusal(self: SessionManager, parent_session_key: str) -> str:
+    """Why the exact parent cannot share a runtime, in a few words, or ``""``."""
+    return self._allocation_boundary().session_sharing_refusal(parent_session_key)
+
+
 def aws_profile_split_possible(self: SessionManager, parent_session_key: str) -> bool:
     """Whether a subagent of the parent could bind another AWS profile; reads no path."""
     return self._allocation_boundary().aws_profile_split_possible(parent_session_key)
@@ -427,7 +453,7 @@ async def get_or_create(
 
 
 @contextmanager
-def ending_key(self: SessionManager, key: str) -> Iterator[None]:
+def ending_key(self: SessionManager, key: str, *, refuse_sends: str = "") -> Iterator[None]:
     """Hold the per-key ending fence from a run's kill passes through its terminal record.
 
     The per-key sibling of the manager-wide closing check. While the fence is
@@ -450,14 +476,21 @@ def ending_key(self: SessionManager, key: str) -> Iterator[None]:
     block ends. :class:`SessionEndingError` reaches a caller only when its
     wait outlives the bound, or from ``open_task_session``, which is refused
     while the fence is up rather than held (it reserves only around its create
-    on a shared runtime).
+    on a shared runtime). With *refuse_sends*, a person's send to the key is also
+    turned away with that code while the fence holds (:meth:`send_refusal`): the
+    chat-launch resume holds it so from its new chat's mint to the create's end.
     """
     boundary = self._allocation_boundary()
-    boundary.begin_ending(key)
+    boundary.begin_ending(key, refuse_sends=refuse_sends)
     try:
         yield
     finally:
         boundary.end_ending(key)
+
+
+def send_refusal(self: SessionManager, key: str) -> str:
+    """The code a person's send to *key* is refused with while a fence holds it, or ``""``."""
+    return self._allocation_boundary().send_refusal(key)
 
 
 def allocation_requested_model(self: SessionManager, key: str) -> str:
@@ -793,11 +826,15 @@ def note_turn_landed(self: SessionManager, key: str) -> None:
 
     Called where each engine already decides it (its stop reason succeeded), so
     the end of this attempt confirms the inline marks it received. An attempt
-    that ends with no note revokes them.
+    that ends with no note revokes them. A landed turn also settles the
+    persisted post-compaction mark the turn consumed.
     """
     ledger = getattr(self, "parent_turns", None)
     if ledger is not None:
         ledger.note_landed(ledger.open_attempt(canonical_key(key), _holding_task(self, key)))
+    compaction = getattr(self, "_compaction", None)
+    if compaction is not None:
+        compaction.note_reinjection_landed(key)
 
 
 async def _safe_cleanup(self: SessionManager, provider: LLMProvider, session_id: str) -> None:
@@ -823,6 +860,11 @@ def enqueue(
 ) -> bool:
     """Queue a message behind a folded session turn."""
     return self._allocation_boundary().enqueue(key, msg_ts, text, force=force, **kwargs)
+
+
+def has_queued(self: SessionManager, key: str) -> bool:
+    """Read whether a folded session has queued entries without consuming them."""
+    return self._allocation_boundary().has_queued(key)
 
 
 def dequeue(self: SessionManager, key: str) -> tuple[str, str, dict] | None:

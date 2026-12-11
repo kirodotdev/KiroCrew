@@ -30,6 +30,10 @@ logger = logging.getLogger(__name__)
 
 SECTIONS = agent_state.CAPABILITY_SECTIONS
 
+#: A file field a Bot edit can take out that is not a capability row: the file's
+#: own ``toolsSettings`` (from an add or the upgrade move), one tool's entry per ``remove``.
+TOOLS_SETTINGS = "toolsSettings"
+
 
 def skill_catalog(member: str, catalog: Callable[[str], dict[str, str]]) -> dict[str, str]:
     """The skill catalog for *member*'s in-place path: *catalog* over its project dir.
@@ -101,6 +105,18 @@ def _load_spec(member: str) -> tuple[Any, dict]:
     spec = _read_spec_capped(path)
     if not isinstance(spec, dict):
         raise CapabilityError("invalid_spec")
+    if "systemPrompt" in spec:
+        # kiro-cli's other spelling of ``prompt``, which the Bot's worker reads
+        # (``prompt`` wins). The rows show and edit that one value, so a saved
+        # edit or Remove writes it as ``prompt`` and leaves no second copy behind.
+        # A value that is not text is left as written, as the rows read it before.
+        from kiro_crew.agent_sdk import agent_specs
+
+        prompt = agent_specs.spec_prompt(spec)
+        if prompt is None or isinstance(prompt, str):
+            del spec["systemPrompt"]
+            if prompt is not None:
+                spec["prompt"] = prompt
     return path, spec
 
 
@@ -132,6 +148,36 @@ def _drop_listed_skills(spec: dict, operations: list[dict]) -> dict:
         spec["skills"] = kept
     else:
         spec.pop("skills")
+    return spec
+
+
+def _tools_settings(spec: dict) -> dict:
+    """*spec*'s ``toolsSettings`` object; ``{}`` when it has none or holds another type."""
+    settings = spec.get(TOOLS_SETTINGS)
+    return settings if isinstance(settings, dict) else {}
+
+
+def _drop_tools_settings(spec: dict, operations: list[dict]) -> dict:
+    """*spec* without the ``toolsSettings`` entries a ``toolsSettings`` remove names. In place.
+
+    An add or the upgrade move writes ``toolsSettings`` into the file a tool's entry
+    at a time, so a remove takes one tool's entry out whole, its limits and grants
+    alike: the worker's next session carries none of it, for ``shell`` no
+    ``deniedCommands`` and so no ``spec-unjudged-denies`` hold. Only ``remove``:
+    nothing sets one here.
+    """
+    from kiro_crew.agent_capabilities import CapabilityError
+
+    ops = [op for op in operations if op["section"] == TOOLS_SETTINGS]
+    if any(op["action"] != "remove" for op in ops):
+        raise CapabilityError("invalid_operation", 400)
+    settings = _tools_settings(spec)
+    if not ops or not settings:
+        return spec
+    for op in ops:
+        settings.pop(op["id"], None)
+    if not settings:
+        spec.pop(TOOLS_SETTINGS)
     return spec
 
 
@@ -261,18 +307,18 @@ def _base_approvals() -> dict[str, set[str]]:
     }
 
 
-def _revoked(path: Any) -> set[str]:
-    """The approvals revoked on this crewmate's file; none when unreadable. Blocking."""
+def _revoked(member: str) -> set[str]:
+    """The approvals revoked on crewmate *member*'s file; none when unreadable. Blocking."""
     from kiro_crew import mate_approval_revocations as revocations
 
     try:
-        return set(revocations.revoked(path.stem))
+        return set(revocations.revoked(member))
     except revocations.RevocationsUnreadable:
         return set()
 
 
 def _approval_rows(
-    path: Any, rows: dict[str, dict], base: dict[str, set[str]] | None = None
+    member: str, rows: dict[str, dict], base: dict[str, set[str]] | None = None
 ) -> dict[str, dict[str, bool]]:
     """Each approval the worker carries or had, and whether it is on. Blocking.
 
@@ -280,7 +326,7 @@ def _approval_rows(
     so the owner can switch a base grant off and turn a revoked one back on.
     """
     base = _base_approvals() if base is None else base
-    revoked = _revoked(path)
+    revoked = _revoked(member)
     out: dict[str, dict[str, bool]] = {}
     for section in _APPROVAL_SECTIONS:
         state = dict.fromkeys(rows[section], True)
@@ -307,7 +353,7 @@ def _approval_server(ref: str) -> str | None:
     return ref[1:].split("/", 1)[0] if ref.startswith("@") else None
 
 
-def _base_toggles(path: Any, body: Any) -> tuple[list[str], list[str]]:
+def _base_toggles(member: str, body: Any) -> tuple[list[str], list[str]]:
     """``(base approvals *body* switches off, revoked ones it turns on)``. Blocking.
 
     A base approval is not a file row, so it moves only in the revocation record.
@@ -315,11 +361,12 @@ def _base_toggles(path: Any, body: Any) -> tuple[list[str], list[str]]:
     from kiro_crew.agent_capabilities import validate_request
 
     base = _base_approvals()
-    revoked = _revoked(path)
+    revoked = _revoked(member)
     off: list[str] = []
     on: list[str] = []
     commit = isinstance(body, dict) and "preview_token" in body
-    for op in validate_request(body, commit=commit)["operations"]:
+    request = validate_request(body, commit=commit, sections=(*SECTIONS, TOOLS_SETTINGS))
+    for op in request["operations"]:
         section, ref, action = op["section"], op["id"], op["action"]
         if section not in _APPROVAL_SECTIONS:
             continue
@@ -393,7 +440,7 @@ def get(member: str, catalog: dict[str, str]) -> dict:
 
     path, spec = _load_spec(member)
     rows = _rows(spec, catalog)
-    output = _view_rows(rows, _approval_rows(path, rows), _listed_skills(spec))
+    output = _view_rows(rows, _approval_rows(member, rows), _listed_skills(spec))
     return safe_view(
         {
             "schema_version": 1,
@@ -417,7 +464,9 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
 
     Read from the merged worker spec (``mate_worker.member_worker_spec``), not
     the file alone, so the summary and the Tools / MCP / Skills / Resources lists
-    read one set. ``None`` when that spec is unreadable.
+    read one set. The Tool settings rows are the file's own ``toolsSettings``
+    entries beyond the worker base, each removable. ``None`` when that spec is
+    unreadable.
     """
     from kiro_crew import mate_worker
 
@@ -472,6 +521,7 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
     stored: dict[str, dict] = {}
     reachers: dict[str, Any] = {}
     listed_skills: set[str] = set()
+    added_settings: Any = None
     file_spec: dict[str, Any] = {}
     _path: Any = None
     try:
@@ -480,6 +530,7 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
         from kiro_crew.agent_sdk import agent_specs
         from kiro_crew.agent_sdk.mcp_refs import OtherReach, ReachIndex, glob_free
         from kiro_crew.config.loader import default_project_dir
+        from kiro_crew.mate_spec_policy import policy_of, without_held
         from kiro_crew.mate_worker import MATE_WORKER_AGENT, worker_additions
         from kiro_crew.skill_runtime.catalog import (
             _alias_candidates,
@@ -500,16 +551,17 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
         skill_path = _path or mate_config_path(member)
         skill_uris = dict.fromkeys([*catalog.values(), *_strs(spec.get("resources"))])
         # Every Remove check below re-derives the granted skills of a candidate
-        # spec, so the catalog is expanded once and each resource's grant is
-        # memoised. A grant is a union over resources: each glob and its
-        # canonical spelling match independently, so ``granted(rs)`` is the
-        # union of ``granted([r])``.
+        # spec, so the catalog is expanded once, each catalog path is resolved
+        # once and each resource's grant is memoised. A grant is a union over
+        # resources: each glob and its canonical spelling match independently,
+        # so ``granted(rs)`` is the union of ``granted([r])``.
         skill_paths = [
             (uri, path)
             for uri in skill_uris
             if (path := expand_skill_uri(uri, skill_path, project_dir=project))
         ]
         canonical_cache: dict[tuple[str, str], str] = {}
+        resolved_paths: dict[str, str] = {}
         granted_by: dict[str, frozenset[str]] = {}
 
         def _granted_by(resource: str) -> frozenset[str]:
@@ -530,7 +582,7 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
                     keys.update(
                         _skill_key(uri)
                         for uri, path in skill_paths
-                        if _matches_any(path, globs)
+                        if _matches_any(path, globs, resolved_paths)
                         or (
                             aliased
                             and _alias_matches(Path(path), globs, [skills_dir()], roots=alias_roots)
@@ -572,6 +624,7 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
         listed_skills = set(_listed_skills(file_spec))
         local = _effective(file_spec)
         reachers = {section: OtherReach(local[section]) for section in ("tools", "allowedTools")}
+        added_settings = without_held(policy_of(file_spec), base).get(TOOLS_SETTINGS)
     except Exception:  # noqa: BLE001 - a summary is display only; default to inherited
         logger.debug("worker base/file unreadable; all rows read inherited", exc_info=True)
 
@@ -633,14 +686,29 @@ def worker_summary(member: str, catalog: dict[str, str]) -> dict[str, list[dict]
         _row("resources", key, entry)
         for key, entry in _resource_rows(spec.get("resources")).items()
     ]
+    # Each tool's settings the file adds beyond the base, from an add or the upgrade
+    # move (a shell ``deniedCommands`` list among them): Remove takes that tool's
+    # entry out, so a person lifts such a limit here instead of in the file.
+    rows += [
+        {
+            "section": TOOLS_SETTINGS,
+            "id": tool,
+            "label": tool,
+            "state": "local",
+            "present": True,
+            "value": entry,
+            "managed": False,
+            "shared_reference": False,
+            "remove": {"section": TOOLS_SETTINGS, "id": tool},
+        }
+        for tool, entry in (added_settings if isinstance(added_settings, dict) else {}).items()
+    ]
     directions = ""
     if stored.get("prompt"):
         from kiro_crew.mate_worker_kit import _worker_base_or_none, slot_directions
 
         try:
-            directions = slot_directions(
-                file_spec, _worker_base_or_none(), _path.stem if _path else member
-            )
+            directions = slot_directions(file_spec, _worker_base_or_none(), member)
         except Exception:  # noqa: BLE001 - a summary is display only
             logger.debug("Bot directions unreadable; no directions row", exc_info=True)
     if directions:
@@ -669,13 +737,15 @@ def _edit(
     """Shared read-apply-materialize for preview and put. Returns (old, new, path-str)."""
     from kiro_crew.agent_capabilities import CapabilityError, _materialize, _rows, validate_request
 
-    request = validate_request(body, commit=commit)
+    request = validate_request(body, commit=commit, sections=(*SECTIONS, TOOLS_SETTINGS))
     path, spec = _load_spec(member)
     if request["revision"] != _revision(spec):
         raise CapabilityError("stale_revision")
     rows = _rows(spec, catalog)
-    _apply_operations(rows, request["operations"], catalog)
-    new_spec = _drop_listed_skills(_materialize(spec, rows, catalog), request["operations"])
+    operations = [op for op in request["operations"] if op["section"] != TOOLS_SETTINGS]
+    _apply_operations(rows, operations, catalog)
+    new_spec = _drop_listed_skills(_materialize(spec, rows, catalog), operations)
+    _drop_tools_settings(new_spec, request["operations"])
     new_spec["name"] = member
     return spec, new_spec, str(path)
 
@@ -726,10 +796,22 @@ def preview(member: str, body: Any, catalog: dict[str, str]) -> dict:
                     "approval_expanded": False,
                 }
             )
+    # Nor does a tool's settings leaving the file.
+    kept_settings = _tools_settings(new_spec)
+    impact += [
+        {
+            "member": member,
+            "section": TOOLS_SETTINGS,
+            "id": tool,
+            "change": "removed",
+            "approval_expanded": False,
+        }
+        for tool in _tools_settings(old_spec)
+        if tool not in kept_settings
+    ]
     # A base approval switched off or on moves no file row but is an impact.
-    path, _ = _load_spec(member)
-    base_off, base_on = _base_toggles(path, body)
-    approvals = _approval_rows(path, proposed_rows)
+    base_off, base_on = _base_toggles(member, body)
+    approvals = _approval_rows(member, proposed_rows)
     for section in _APPROVAL_SECTIONS:
         for ref in base_off:
             if ref in approvals[section] and ref not in proposed_rows[section]:
@@ -790,16 +872,16 @@ def put(member: str, body: Any, catalog: dict[str, str]) -> dict:
         removed, added = revocations.changed_approvals(
             _rows(spec, catalog), _rows(new_spec, catalog)
         )
-        base_off, base_on = _base_toggles(path, body)
+        base_off, base_on = _base_toggles(member, body)
         regrants = list(dict.fromkeys([*added, *base_on]))
-        revocations.record(path.stem, list(dict.fromkeys([*removed, *base_off])), [])
+        revocations.record(member, list(dict.fromkeys([*removed, *base_off])), [])
         if _digest(new_spec) == _digest(spec):
             # Nothing to write (a no-op edit, governance stripped the delta, or
             # only a base approval moved, which lives in the record).
-            revocations.record(path.stem, [], regrants)
+            revocations.record(member, [], regrants)
             return get(member, catalog)
         atomic_write(path, json.dumps(new_spec, indent=2) + "\n", restrict_to_owner=True)
-        revocations.record(path.stem, [], regrants)
+        revocations.record(member, [], regrants)
     try:
         from kiro_crew.sel import sel
 

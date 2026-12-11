@@ -102,6 +102,12 @@ class SandboxRequest:
     extra_visible_dirs: tuple[str, ...] = ()
     extra_private_dirs: tuple[str, ...] = ()
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = ()
+    #: Directories inside one of THIS request's ``extra_hidden_dirs`` re-opened
+    #: read-only and live: the real tree, never a copy, so a file written after the
+    #: spawn is read too. A window like ``extra_private_dirs`` except that nothing
+    #: inside it can be written, renamed or hard-linked. One under no caller mask opens
+    #: nothing.
+    extra_readonly_windows: tuple[str, ...] = ()
     extra_writable_dirs: tuple[str, ...] = ()
     extra_expose_files: tuple[str, ...] = ()
     fail_closed_file_masks: tuple[tuple[str, int, int], ...] = ()
@@ -120,6 +126,10 @@ class SandboxRequest:
     #: own working directory (an app agent's launch copy sets it,
     #: ``apps.agent_launch.launch_process_cwd``).
     exec_cwd: str = ""
+    #: The folder the spawn works in. Its project MCP files
+    #: (``project_mcp_files.project_mcp_targets``) join the kiro-cli seals, so a
+    #: server planted there cannot start in the next session. Empty: none sealed.
+    project_folder: str = ""
 
 
 @dataclass(frozen=True)
@@ -151,6 +161,9 @@ class PlanHost:
     cwd: str = "/"
     #: The tier's directory list, ``$HOME``-relative, as the platform policy supplies it.
     tier_dirs: tuple[str, ...] = ()
+    #: Resolved spellings of existing tier mask sources that differ from their names.
+    #: Read-only windows must not shadow a mask reached through a symlink.
+    mask_target_spellings: tuple[str, ...] = ()
     #: ``$HOME``-relative single files the cc and strict tiers mask.
     cc_files: tuple[str, ...] = ()
     #: ``$HOME``-relative files the cc tier re-exposes read-only inside a masked tree.
@@ -159,6 +172,11 @@ class PlanHost:
     crew_readonly_targets: tuple[str, ...] = ()
     #: ``$HOME``-relative crew-home leaves the sandbox hides.
     crew_hidden_dirs: tuple[str, ...] = ()
+    #: Masked trees whose namespace stand-in is sealed read-only, private windows
+    #: included (:attr:`Mask.seal_around_windows`), as absolute paths in every spelling
+    #: the mask list can carry: both ``$HOME`` spellings of the data home and a relocated
+    #: one.
+    sealed_mask_dirs: tuple[str, ...] = ()
     #: Crew-home leaves masked with an unreadable stand-in rather than an empty one.
     unreadable_mask_leaves: tuple[str, ...] = ()
     #: Environment prefixes scrubbed in every tier.
@@ -189,15 +207,31 @@ class PlanHost:
     voice_runtime_parents: tuple[str, ...] = ()
     #: Every rename-sensitive ancestor of those parents.
     voice_runtime_ancestor_guards: tuple[str, ...] = ()
-    #: The resolved kiro agents tree, sealed read-only.
+    #: kiro-cli's own trusted files, sealed read-only: the agents tree, its user MCP
+    #: registry (``settings/mcp.json``), the user's hooks directory and every installed
+    #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
+    #: The project MCP files of :attr:`SandboxRequest.project_folder`, sealed
+    #: read-only. Two FILES in the person's own folder, so unlike the other seals they
+    #: never refuse a writable exception, window or carve-out that holds the folder:
+    #: the seal is applied after those and lands on top of them.
+    project_mcp_targets: tuple[str, ...] = ()
+    #: The existing folders above :attr:`project_mcp_targets` and above the gateway
+    #: checkouts' git control files (:attr:`git_control_readonly`), guarded against rename
+    #: like :attr:`readonly_ancestor_guards` (namespace: those this uid could rename).
+    #: Emitted only, never checked against an exception, window or carve-out, for the
+    #: same reason as the targets: the person's project folder must stay writable.
+    project_ancestor_guards: tuple[str, ...] = ()
+    #: The resolved Bot-move ledger (a moved Bot's held limits), sealed read-only.
+    mate_ledger_targets: tuple[str, ...] = ()
     #: The running gateway's packaged install tree (both spellings), sealed read-only.
     #: Empty for an editable or from-source checkout.
     install_root_targets: tuple[str, ...] = ()
-    #: Every entry resolving a read-only seal (``run``, the kiro agents tree, the crew-home
-    #: ceilings, the install tree) steps on, links included, and the parents of its own
-    #: spelling: renaming one carries the seal away. Seatbelt gets every one; the namespace
-    #: backend only those this uid could rename, since it pins each with a mount.
+    #: Every entry resolving a read-only seal (``run``, the kiro agents tree, the Bot-move
+    #: ledger, the crew-home ceilings, the install tree) steps on, links included, and the
+    #: parents of its own spelling: renaming one carries the seal away. Seatbelt gets every
+    #: one; the namespace backend only those this uid could rename, since it pins each with
+    #: a mount.
     readonly_ancestor_guards: tuple[str, ...] = ()
     #: The EXISTING ancestors of each ``extra_hidden_dirs`` entry (namespace: those this uid
     #: could rename). A missing folder holds nothing a rename could carry away, and a deny
@@ -205,8 +239,16 @@ class PlanHost:
     caller_ancestor_guards: tuple[str, ...] = ()
     #: Namespace only: the ``apps/<app>`` folder of each app that declares a credential
     #: mask, taken out of :attr:`readonly_ancestor_guards` and pinned AFTER the masks,
-    #: so the masks and ``data/``'s pin stay on the mount an update's rename keeps.
+    #: so the masks and ``data/``'s pin stay on the mount the rename keeps when a keep-data
+    #: uninstall or an install over kept data replaces that folder.
     mask_parent_pins: tuple[str, ...] = ()
+    #: The gateway's own checkouts' git control files (``config``, ``hooks/``,
+    #: ``info/`` ...), sealed read-only (``sandbox_git_control``). Like
+    #: :attr:`project_mcp_targets` they sit in the person's own folder, so they never
+    #: refuse an operator's write exception that holds the checkout: the seal is applied
+    #: after the exception and lands on top of it. Their parents are guarded through
+    #: :attr:`project_ancestor_guards`.
+    git_control_readonly: tuple[str, ...] = ()
     #: The probes for each absolute ``extra_writable_dirs`` candidate.
     carveout_probes: tuple[CarveoutProbe, ...] = ()
     #: The operator's ``agent.sandbox_readonly_paths``, one probe per configured entry
@@ -269,6 +311,13 @@ class Mask:
     #: stand-in, which is what the launcher's own ``restore_exposed_files`` and the vendor
     #: CLIs depend on. The seal is NOT inferred from exposure or path.
     seal_readonly: bool = False
+    #: The stand-in is sealed read-only whether or not private windows are bound inside it
+    #: (:attr:`PlanHost.sealed_mask_dirs`, the scratch root). Its windows are the only
+    #: write surface the tree has, and each is a mount of its own that the seal leaves
+    #: read-write; a write anywhere else under the tree then fails with EROFS instead of
+    #: landing in the stand-in, as Seatbelt's write deny already refuses it on macOS.
+    #: Namespace only.
+    seal_around_windows: bool = False
     #: An ``extra_visible_dirs`` entry at or below this path lifted the mask.
     cancelled: bool = False
     #: A lifted governance cache stays read-only: its write and hardlink denies hold.
@@ -405,6 +454,10 @@ class ConfinementPlan:
     #: :attr:`PlanHost.mask_parent_pins`, which the namespace launcher binds over
     #: themselves after every mask. Always empty on the Seatbelt plan.
     mask_parent_pins: tuple[str, ...] = ()
+    #: The :attr:`windows` that are read-only (:attr:`SandboxRequest.extra_readonly_windows`):
+    #: the namespace launcher remounts each one ``MS_RDONLY`` after binding it, and
+    #: Seatbelt carves each one out of its mask's read deny only.
+    readonly_windows: tuple[str, ...] = ()
 
     @property
     def sensitive_dirs(self) -> tuple[str, ...]:
@@ -426,6 +479,18 @@ class ConfinementPlan:
         """
         return tuple(
             dict.fromkeys(m.path for m in self.masks if not m.cancelled and m.seal_readonly)
+        )
+
+    @property
+    def seal_windowed_masks(self) -> tuple[str, ...]:
+        """Masked trees to seal read-only even when they carry a writable window.
+
+        The masks marked :attr:`Mask.seal_around_windows`. The launcher binds every window
+        before it seals, and the read-only remount changes the stand-in's own mount only,
+        so the windows stay read-write. Cancelled masks are excluded.
+        """
+        return tuple(
+            dict.fromkeys(m.path for m in self.masks if not m.cancelled and m.seal_around_windows)
         )
 
     @property
@@ -651,6 +716,53 @@ def private_windows(
     return list(dict.fromkeys(windows)), refusals
 
 
+READONLY_WINDOW_REFUSAL = (
+    "SECURITY: not opening a read-only window inside or holding a tier mask, or over or under a "
+    "private window -- that path stays masked for this spawn. Every other window and "
+    "the spawn itself are unaffected."
+)
+
+
+def readonly_windows(
+    requested: tuple[str, ...],
+    caller_masks: list[str],
+    tier_masks: list[str],
+    private: list[str],
+    *,
+    remasks_contained_targets: bool,
+    cwd: str | None = None,
+) -> tuple[list[str], list[Refusal]]:
+    """The ``extra_readonly_windows`` entries that may open: inside a caller's own mask only.
+
+    On top of :func:`private_windows`' rules, a read-only window is refused when it sits
+    in or holds a TIER mask, even one a caller also named: a caller narrows what it hid
+    itself and never re-opens a credential home the tier hides. The tier's resolved
+    spellings count too. It is also refused when it
+    holds or sits in a private window, because the writable window's allow would cover
+    it (Seatbelt) or the two binds would shadow each other (Linux). Refusing keeps the
+    path masked, the fail-closed direction.
+    """
+    windows, refusals = private_windows(
+        requested, caller_masks, remasks_contained_targets=remasks_contained_targets, cwd=cwd
+    )
+    kept: list[str] = []
+    for window in windows:
+        if any(
+            path_within(window, mask) or path_within(mask, window) for mask in tier_masks
+        ) or any(path_within(window, other) or path_within(other, window) for other in private):
+            refusals.append(Refusal("private-window", READONLY_WINDOW_REFUSAL))
+            continue
+        kept.append(window)
+    # Outermost read-only binds already expose their descendants read-only; nested
+    # placeholders can collide when the launcher creates them in the stand-in.
+    kept = [
+        window
+        for window in kept
+        if not any(window != other and path_within(window, other) for other in kept)
+    ]
+    return kept, refusals
+
+
 def window_ancestors(target: str, windows: list[str]) -> list[str]:
     """Every directory from masked *target* down to each window's parent.
 
@@ -810,14 +922,22 @@ def stand_in_roots(uid: int) -> list[str]:
 
 
 def path_ancestor_guards(paths: Iterable[str]) -> list[str]:
-    """Each of *paths* and every ancestor of it below the filesystem root, once each."""
-    guards: list[str] = []
+    """Each of *paths* and every ancestor of it below the filesystem root, once each.
+
+    A climb stops at the first entry already listed: the climb that listed it went on to
+    the root, so every ancestor above it is listed too, in the same order. Callers pass
+    many paths under the same few parents.
+    """
+    guards: dict[str, None] = {}
     for item in paths:
         current = os.path.normpath(item)
-        while os.path.dirname(current) != current:
-            guards.append(current)
-            current = os.path.dirname(current)
-    return list(dict.fromkeys(guards))
+        while current not in guards:
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            guards[current] = None
+            current = parent
+    return list(guards)
 
 
 def operator_readonly_layer(
@@ -1113,11 +1233,13 @@ def _namespace_plan(
         path for path in hidden if hidden_path_contains_visible_path(path, visible, host.cwd)
     ]
     kept = [path for path in hidden if path not in unhidden]
+    sealed_around_windows = {fold(path) for path in host.sealed_mask_dirs}
     masks = tuple(
         Mask(
             path=path,
             origin=origin,
             seal_readonly=request.seal_hidden_dirs and origin == "caller",
+            seal_around_windows=path in sealed_around_windows,
             cancelled=path in unhidden,
             read_only_when_cancelled=path in unhidden and is_policy_cache_dir(path),
         )
@@ -1153,15 +1275,37 @@ def _namespace_plan(
     readonly.extend(path for path in host.relocated_crew_readonly if path not in kept)
     # Same relocation hole for the kiro agents tree (fork governance's specs).
     readonly.extend(path for path in host.kiro_agents_targets if path not in kept)
+    # The Bot-move ledger: the held limits the gateway's approval gates read.
+    readonly.extend(path for path in host.mate_ledger_targets if path not in kept)
     # The gateway's own packaged install tree: what it executes on its next start. Not
     # liftable by ``extra_visible_dirs`` (that list lifts masks, never seals), and the
     # updater that legitimately writes it runs in the gateway process, unwrapped.
     readonly.extend(path for path in host.install_root_targets if path not in kept)
+    # The seals an operator's write exception is refused for holding: every one above,
+    # and not the git control files below (:attr:`PlanHost.git_control_readonly`).
+    exception_guards = list(readonly)
+    # The gateway's own checkouts' git control files: the gateway runs git there
+    # itself, unsandboxed, and git executes what they name.
+    readonly.extend(path for path in host.git_control_readonly if path not in kept)
     # The launcher re-applies a mask nested inside a private window after binding the
     # window, from a descriptor it already holds, so such a window is admitted here.
     windows, window_refusals = private_windows(
         private, kept, remasks_contained_targets=True, cwd=host.cwd
     )
+    # A read-only window opens only inside a CALLER's own mask, never in a tier mask
+    # and never over or under a private window (:func:`readonly_windows`).
+    caller_kept = [p for p, o in zip(hidden, origins) if o == "caller" and p not in unhidden]
+    ro_windows, readonly_refusals = readonly_windows(
+        tuple(fold(path) for path in request.extra_readonly_windows),
+        caller_kept,
+        [p for p, o in zip(hidden, origins) if o == "tier"]
+        + [fold(path) for path in host.mask_target_spellings],
+        windows,
+        remasks_contained_targets=False,
+        cwd=host.cwd,
+    )
+    windows = list(dict.fromkeys([*windows, *ro_windows]))
+    window_refusals += readonly_refusals
     runtime_parents = list(host.voice_runtime_parents)
     # ``kept + unhidden`` reconstitutes the full mask set before the visibility lift:
     # dropping ``unhidden`` would let a tree a caller re-exposed read-only grow a
@@ -1183,7 +1327,7 @@ def _namespace_plan(
         host.operator_exception_probes,
         crew_subtree_guards=kept
         + unhidden
-        + list(readonly)
+        + exception_guards
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
         crew_literal_guards=[fold(os.path.join(home, f)) for f in files],
         protected_roots=stand_in_roots(host.uid),
@@ -1237,12 +1381,15 @@ def _namespace_plan(
         tier=tier,
         home=home,
         masks=masks,
-        readonly=tuple(dict.fromkeys(readonly)),
+        readonly=tuple(
+            dict.fromkeys((*readonly, *(p for p in host.project_mcp_targets if p not in kept)))
+        ),
         runtime_parents=tuple(runtime_parents),
         runtime_ancestor_guards=tuple(
             dict.fromkeys(
                 (
                     *host.readonly_ancestor_guards,
+                    *host.project_ancestor_guards,
                     *(
                         fold(guard)
                         for guard in host.caller_ancestor_guards
@@ -1265,6 +1412,7 @@ def _namespace_plan(
         files=tuple(fold(os.path.join(home, f)) for f in files),
         expose=tuple(expose),
         windows=tuple(windows),
+        readonly_windows=tuple(ro_windows),
         writable=tuple(writable),
         hide_ssh=hide_ssh,
         ssh_dir=os.path.join(home, ".ssh"),
@@ -1358,12 +1506,16 @@ def _seatbelt_plan(
                 literal_write_sealed=is_crew_secret,
             )
         )
-    readonly = (
+    # The seals an operator's write exception is refused for holding; the git control
+    # files join the profile without that check (:attr:`PlanHost.git_control_readonly`).
+    exception_guards = (
         [os.path.join(home, rel) for rel in host.crew_readonly_targets]
         + list(host.relocated_crew_readonly)
         + list(host.kiro_agents_targets)
+        + list(host.mate_ledger_targets)
         + list(host.install_root_targets)
     )
+    readonly = exception_guards + list(host.git_control_readonly)
     caller_targets = list(
         dict.fromkeys(absolute(path, host.cwd) for path in request.extra_hidden_dirs)
     )
@@ -1376,6 +1528,17 @@ def _seatbelt_plan(
         remasks_contained_targets=False,
         cwd=host.cwd,
     )
+    # Read-only windows open only inside a caller's own mask, as on the namespace plan.
+    ro_windows, readonly_refusals = readonly_windows(
+        request.extra_readonly_windows,
+        caller_targets,
+        [*masked_targets, *host.mask_target_spellings],
+        [*windows_for, *caller_windows],
+        remasks_contained_targets=False,
+        cwd=host.cwd,
+    )
+    caller_windows = list(dict.fromkeys([*caller_windows, *ro_windows]))
+    caller_window_refusals += readonly_refusals
     for target in caller_targets:
         windows = [w for w in caller_windows if w.startswith(target.rstrip("/") + "/")]
         carved = tuple(sorted(f for f in extra_expose_abs if f.startswith(target + sep)))
@@ -1439,7 +1602,7 @@ def _seatbelt_plan(
         host.operator_readonly_probes,
         host.operator_exception_probes,
         crew_subtree_guards=masked_targets
-        + readonly
+        + exception_guards
         + caller_targets
         + runtime_parents
         + ([ssh_dir] if hide_ssh else []),
@@ -1452,12 +1615,15 @@ def _seatbelt_plan(
         tier=tier,
         home=home,
         masks=tuple(masks),
-        readonly=tuple(readonly),
+        readonly=tuple(dict.fromkeys((*readonly, *host.project_mcp_targets))),
         runtime_parents=tuple(runtime_parents),
-        runtime_ancestor_guards=tuple(ancestor_guards),
+        runtime_ancestor_guards=tuple(
+            dict.fromkeys((*ancestor_guards, *host.project_ancestor_guards))
+        ),
         files=tuple(home_files),
         expose=tuple((path, os.path.basename(path)) for path in sorted(expose_abs)),
         windows=tuple(dict.fromkeys([*windows_for, *caller_windows])),
+        readonly_windows=tuple(ro_windows),
         writable=tuple(writable),
         hide_ssh=hide_ssh,
         ssh_dir=ssh_dir,
@@ -1515,6 +1681,7 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         "real_gid": plan.gid,
         "sensitive_dirs": list(plan.sensitive_dirs),
         "seal_windowless_masks": list(plan.seal_windowless_masks),
+        "seal_windowed_masks": list(plan.seal_windowed_masks),
         "sensitive_dir_ids": {path: list(pair) for path, pair in ids.hidden_dir_ids.items()},
         "private_dirs": list(plan.windows),
         "private_dir_ids": {path: list(pair) for path, pair in ids.private_dir_ids.items()},
@@ -1577,6 +1744,9 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
             else ["/dev/shm", user_runtime_root(plan.uid)]
         ),
     }
+    # Only when a spawn asked for one, so every other spawn renders the same launcher.
+    if plan.readonly_windows:
+        payload["readonly_windows"] = list(plan.readonly_windows)
     # Only when the operator configured the layer, so an unset key renders the launcher
     # it rendered before the layer existed, byte for byte.
     if plan.operator_readonly:

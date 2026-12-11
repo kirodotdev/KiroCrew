@@ -8,12 +8,16 @@ family that holds the name.
 
 from __future__ import annotations
 
+import heapq
 import json
 import math
 import time
 from typing import Any, Iterator
 
 from kiro_crew import model_registry
+from kiro_crew.dashboard.handlers.usage_sessions import (
+    _BACKGROUND_CALL_SURFACE_PREFIX,
+)
 from kiro_crew.dashboard.handlers.usage_spend import _finite_number
 from kiro_crew.dashboard.handlers.usage_store import (
     NAVIGABLE_CATEGORY,
@@ -23,6 +27,7 @@ from kiro_crew.dashboard.handlers.usage_store import (
     _shards_in_window,
     is_session_slot,
     session_category,
+    usage_channel_of,
 )
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.messaging.link import telemetry_channel_of
@@ -44,6 +49,21 @@ _COST_CACHE_TTL = 30.0
 # refetch. The shown/total pair travels with the list either way, so truncation
 # is stated rather than implied.
 _COST_TOP_CONVOS = 500
+# How many sessions ``slot_spend`` keeps for the folder roll-up, one key set
+# shared by both periods. It rides the memoised payload, so it needs a count
+# bound like every retained list. :func:`_slot_spend` applies it once the rows
+# are read. Sessions past the cap are summed into ``unsorted``, so every credit
+# is still counted, just not attributed to a folder.
+_COST_SLOT_SPEND_CAP = 5000
+#: Longest session key ``slot_spend`` retains. The count cap above bounds what
+#: the cache holds only when each retained field is bounded too, and the key is
+#: a field: a slot name reaches the token rows from the API. A longer key is
+#: never kept; its spend goes to ``unsorted`` (counted in Unfiled, not
+#: attributed). Generous by design and the same bound as
+#: ``messaging/turn_ceiling.py``'s ``MAX_RETAINED_KEY_CHARS``: real keys are
+#: ``chat-<n>-<ts>``, ``cron:<job>:<run>``, ``task-review-<token>`` or a surface
+#: name plus provider ids, well inside it.
+_COST_SLOT_KEY_MAX_CHARS = 256
 
 
 # Below this, a per-turn growth slope is noise rather than a trend.
@@ -59,6 +79,137 @@ _COMPACTION_PCT = 90.0
 # does drift down by a fraction of a point between turns (what counts toward
 # `context_used` varies), which is why the threshold is not simply "any fall".
 _COMPACTION_DROP_PCT = 1.0
+
+
+def _purpose_of(obj: dict[str, Any], slot: str) -> str:
+    """What a turn was for: a helper kind, ``automation``, ``turn`` or ``unknown``.
+
+    The session key decides everything but the helper case, as it does for the
+    channel: a historical row's ``surface`` can be wrong but non-empty, so only
+    the ``bg:`` prefix, which only the background-call writers produce, is read
+    from it. A ``bg:`` row is a helper whatever its slot, so the prefix is read
+    before the slot is. The task after the prefix names the kind: a title is
+    ``helper_title`` (``chat_title``, or a messaging ``<source>_auto_title``), a
+    sidebar summary is ``helper_summary``, memory upkeep is ``helper_memory``,
+    and every other helper call, and every row written before these task names
+    were stamped, stays ``helper``.
+    """
+    surface = str(obj.get("surface") or "")
+    if surface.startswith(_BACKGROUND_CALL_SURFACE_PREFIX):
+        task = surface[len(_BACKGROUND_CALL_SURFACE_PREFIX) :]
+        if task == "chat_title" or task.endswith("auto_title"):
+            return "helper_title"
+        if task == "session_summary":
+            return "helper_summary"
+        if task in ("consolidation", "skill_dedupe", "skill_merge"):
+            return "helper_memory"
+        return "helper"
+    if not slot:
+        return "unknown"
+    return "automation" if session_category(slot) == "bg" else "turn"
+
+
+def _per_turn(e: dict[str, Any], places: int = 1) -> float:
+    t = int(e["turns"])
+    return round(float(e["credits"]) / t, places) if t else 0.0
+
+
+def rank_spend(
+    bucket: dict[str, dict[str, Any]],
+    deltas: dict[str, float] | None,
+    total: float,
+    places: int = 1,
+) -> list[dict[str, Any]]:
+    """Rank one spend grouping, largest first, with share and period delta.
+
+    *bucket* maps a grouping key to ``{"name", "credits", "turns"}`` (plus any
+    extra identity fields, which are copied through); *deltas* maps the same key
+    to the preceding period's credits. The key and the displayed name differ only
+    for folders, whose names are not unique, so the delta is looked up by key.
+    *places* is the rounding of the amounts: one decimal for credits, more for
+    dollars (see ``cost_breakdown``'s ``unit``).
+    """
+    out = []
+    for key, e in sorted(bucket.items(), key=lambda kv: -float(kv[1]["credits"])):
+        row = {
+            **{k: v for k, v in e.items() if k not in ("credits", "turns")},
+            "name": e["name"],
+            "credits": round(float(e["credits"]), places),
+            "turns": int(e["turns"]),
+            "per_turn": _per_turn(e, places),
+            "share_pct": round(float(e["credits"]) / total * 100, 1) if total else 0.0,
+        }
+        if deltas is not None:
+            was = deltas.get(key, 0.0)
+            # A name with no prior spend has no percentage to report; the
+            # frontend renders that as "new" rather than a fake infinity.
+            row["delta_pct"] = (
+                round((float(e["credits"]) - was) / was * 100, 0) if was > 0 else None
+            )
+        out.append(row)
+    return out
+
+
+def _slot_spend(
+    current: dict[str, dict[str, Any]],
+    prior: dict[str, float],
+    prior_transcripts: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Cut the per-session spend of one pass down to what the cache may hold.
+
+    *current* maps a session key to its exact current-period ``credits`` and
+    ``turns`` (``cost_breakdown``'s ``convos``, plus ``""`` for rows with no
+    slot); *prior* maps a key to its exact prior-period credits. ONE key set
+    serves both periods, so a kept session keeps its prior spend and its
+    folder's delta compares like with like. The empty key is always kept: it is
+    Unfiled whatever happens. Of the rest, a key longer than
+    ``_COST_SLOT_KEY_MAX_CHARS`` is never kept, and the top
+    ``_COST_SLOT_SPEND_CAP`` by current credits, then prior credits, then key,
+    are. Every other session's credits, turns and prior credits are summed into
+    ``unsorted``, so kept plus ``unsorted`` is every credit and turn.
+
+    ``transcripts`` maps a kept key to the transcript its rows recorded, the
+    current period's over *prior_transcripts*. One longer than
+    ``_COST_SLOT_KEY_MAX_CHARS`` is not kept, and its key falls back to the
+    key-shape rules.
+    """
+    ranked = heapq.nsmallest(
+        _COST_SLOT_SPEND_CAP,
+        (k for k in {*current, *prior} if k and len(k) <= _COST_SLOT_KEY_MAX_CHARS),
+        key=lambda k: (
+            -float(current[k]["credits"]) if k in current else 0.0,
+            -prior.get(k, 0.0),
+            k,
+        ),
+    )
+    kept = {"", *ranked}
+    unsorted: dict[str, Any] = {"credits": 0.0, "turns": 0, "prior_credits": 0.0}
+    kept_current: dict[str, dict[str, Any]] = {}
+    for k, e in current.items():
+        if k in kept:
+            kept_current[k] = {"credits": float(e["credits"]), "turns": int(e["turns"])}
+        else:
+            unsorted["credits"] += float(e["credits"])
+            unsorted["turns"] += int(e["turns"])
+    kept_prior: dict[str, float] = {}
+    for k, credits in prior.items():
+        if k in kept:
+            kept_prior[k] = credits
+        else:
+            unsorted["prior_credits"] += credits
+    recorded = dict(prior_transcripts or {})
+    recorded.update(
+        (k, str(e.get("transcript") or "")) for k, e in current.items() if e.get("transcript")
+    )
+    kept_transcripts = {
+        k: t for k, t in recorded.items() if k and k in kept and len(t) <= _COST_SLOT_KEY_MAX_CHARS
+    }
+    return {
+        "current": kept_current,
+        "prior": kept_prior,
+        "unsorted": unsorted,
+        "transcripts": kept_transcripts,
+    }
 
 
 def cost_breakdown(
@@ -127,6 +278,7 @@ def cost_breakdown(
         HIGH_CONTEXT_TOKENS,
         spend_advice,
     )
+    from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
 
     def _blank() -> dict[str, Any]:
         return {"credits": 0.0, "turns": 0}
@@ -140,6 +292,14 @@ def cost_breakdown(
     convos: dict[str, dict[str, Any]] = {}
     by_category: dict[str, dict[str, Any]] = {}
     prev_category: dict[str, float] = {}
+    by_purpose: dict[str, dict[str, Any]] = {}
+    prev_purpose: dict[str, float] = {}
+    # Per-session spend for the folder roll-up. The current period reads
+    # ``convos``; these hold what it does not: prior-period credits per session,
+    # and current spend on rows with no slot.
+    prev_slot: dict[str, float] = {}
+    prev_transcript: dict[str, str] = {}
+    no_slot = _blank()
     priciest: dict[str, Any] = {"credits": 0.0, "slot": "", "ts": ""}
     high_context = 0.0
 
@@ -193,15 +353,17 @@ def cost_breakdown(
         field = "cost" if saw_cost and not saw_credits else "credits"
         mixed = saw_credits and saw_cost
     unit = "usd" if field == "cost" else "credits"
-    # A view split by unit counts only its own unit's turns, so the two cards
-    # together hold each turn once: the dollar view keeps the turns billed in
-    # dollars, the credits view drops them and keeps the rest.
+    # No view counts a turn billed only in the other unit: in a window before a
+    # harness switch it would read as a free turn. A view split by unit also
+    # leaves turns that billed nothing to the credits card, so the two cards
+    # together hold each turn once.
     split = mixed or spend_field is not None
     # Dollars keep their cents; credits read to one decimal as before.
     places = 4 if unit == "usd" else 1
+    other = "credits" if field == "cost" else "cost"
 
     for obj, ts_raw, ts_epoch in _window_rows():
-        if split and not _billed(obj, field) and (field == "cost" or _billed(obj, "cost")):
+        if not _billed(obj, field) and (_billed(obj, other) or (split and field == "cost")):
             continue
         raw_credits = obj.get(field)
         # Shards written before the persist-side guard can already
@@ -235,15 +397,27 @@ def cost_breakdown(
         # footnote for money with no row.
         if slot and not is_session_slot(slot):
             continue
+        # The app that owns the session, stamped at write time from `slot._app`.
+        # Read per row and grouped here, over every row in the window, so an
+        # app's total does not depend on its sessions surviving the
+        # `_COST_TOP_CONVOS` cut below.
+        app_raw = obj.get("app")
+        app = app_raw if isinstance(app_raw, str) else ""
+        agent_raw = obj.get("agent")
+        ch = usage_channel_of(slot, agent_raw if isinstance(agent_raw, str) else "")
 
         if ts_epoch < cutoff:
             prev_tot["credits"] += credits
             prev_tot["turns"] = int(prev_tot["turns"]) + 1
             prev_model[model] = prev_model.get(model, 0.0) + credits
-            ch = telemetry_channel_of(slot or None)
             prev_channel[ch] = prev_channel.get(ch, 0.0) + credits
-            cat = session_category(slot)
+            cat = session_category(slot, app)
             prev_category[cat] = prev_category.get(cat, 0.0) + credits
+            purpose = _purpose_of(obj, slot)
+            prev_purpose[purpose] = prev_purpose.get(purpose, 0.0) + credits
+            prev_slot[slot] = prev_slot.get(slot, 0.0) + credits
+            if slot and obj.get("transcript"):
+                prev_transcript[slot] = str(obj["transcript"])
             continue
 
         cur_tot["credits"] += credits
@@ -253,8 +427,9 @@ def cost_breakdown(
 
         for bucket, name in (
             (by_model, model),
-            (by_channel, telemetry_channel_of(slot or None)),
-            (by_category, session_category(slot)),
+            (by_channel, ch),
+            (by_category, session_category(slot, app)),
+            (by_purpose, _purpose_of(obj, slot)),
         ):
             e = bucket.setdefault(name, {"name": name, "credits": 0.0, "turns": 0})
             e["credits"] = float(e["credits"]) + credits
@@ -278,8 +453,11 @@ def cost_breakdown(
                     "last_ts": ts_epoch,
                     "_occ": [],
                     "transcript": "",
+                    "app": "",
                 },
             )
+            if app:
+                c["app"] = app
             if obj.get("transcript"):
                 c["transcript"] = str(obj["transcript"])
             c["credits"] = float(c["credits"]) + credits
@@ -291,44 +469,31 @@ def cost_breakdown(
                 pct = used / window * 100.0
                 c["peak_pct"] = max(float(c["peak_pct"]), pct)
                 c["_occ"].append((ts_epoch, pct))
+        else:
+            no_slot["credits"] += credits
+            no_slot["turns"] = int(no_slot["turns"]) + 1
 
     def _store(result: dict[str, Any]) -> dict[str, Any]:
         global _COST_CACHE, _COST_CACHE_KEY, _COST_CACHE_TS
         if mixed:
             # Built before this view is memoised: the nested call stores its
-            # own result in the same single-entry cache, replaced just below.
+            # own result in the same single-entry cache, replaced just below
+            # unless a prime is pending.
             result["usd"] = cost_breakdown(days, until, spend_field="cost")
-        if cache_key is not None:
+        if cache_key is not None and not priming:
             _COST_CACHE, _COST_CACHE_KEY, _COST_CACHE_TS = result, cache_key, now
         return result
-
-    def _per_turn(e: dict[str, Any]) -> float:
-        t = int(e["turns"])
-        return round(float(e["credits"]) / t, places) if t else 0.0
 
     total = float(cur_tot["credits"])
 
     def _rank(
         bucket: dict[str, dict[str, Any]], deltas: dict[str, float] | None
     ) -> list[dict[str, Any]]:
-        out = []
-        for e in sorted(bucket.values(), key=lambda x: -float(x["credits"])):
-            row = {
-                "name": e["name"],
-                "credits": round(float(e["credits"]), places),
-                "turns": int(e["turns"]),
-                "per_turn": _per_turn(e),
-                "share_pct": round(float(e["credits"]) / total * 100, 1) if total else 0.0,
-            }
-            if deltas is not None:
-                was = deltas.get(str(e["name"]), 0.0)
-                # A model with no prior spend has no percentage to report; the
-                # frontend renders that as "new" rather than a fake infinity.
-                row["delta_pct"] = (
-                    round((float(e["credits"]) - was) / was * 100, 0) if was > 0 else None
-                )
-            out.append(row)
-        return out
+        return rank_spend(bucket, deltas, total, places)
+
+    slot_current: dict[str, dict[str, Any]] = dict(convos)
+    if int(no_slot["turns"]):
+        slot_current[""] = no_slot
 
     band_rows = []
     for idx in sorted(bands):
@@ -341,6 +506,19 @@ def cost_breakdown(
                 "mean_credits": round(sum(vals) / len(vals), places),
             }
         )
+
+    # Read for every session of the window, not only the listed ones, so the total
+    # beside the window's credits does not depend on the `_COST_TOP_CONVOS` cut. The
+    # fold bills sub-agents in credits, so a dollar view carries no part: in a mixed
+    # window a session listed in both views then counts its children once.
+    # A pending prime leaves this result uncached, so the next poll reads the part the
+    # prime produced instead of a memo the shard fingerprint cannot invalidate.
+    # Rows that share one crew log give its part to the costliest of them, the row the
+    # session list shows first.
+    ranked = sorted(convos, key=lambda s: -float(convos[s]["credits"]))
+    parts, priming = subagent_credit_parts(ranked) if field == "credits" else ({}, False)
+    reported_parts = [part for part in parts.values() if part is not None]
+    subagent_total = round(sum(reported_parts), places) if reported_parts else None
 
     convo_rows = []
     transcripts: dict[str, str] = {}
@@ -374,6 +552,7 @@ def cost_breakdown(
                 growth = round(rate, 2)
                 remaining = _COMPACTION_PCT - seg[-1][1]
                 to_90 = math.ceil(remaining / rate) if remaining > 0 else 0
+        part = parts.get(c["slot"])
         convo_rows.append(
             {
                 "slot": c["slot"],
@@ -383,12 +562,18 @@ def cost_breakdown(
                 # only a dashboard session has a route to open. Deriving either
                 # from the key shape in the frontend would put a second,
                 # drifting copy of session-key knowledge there.
-                "category": session_category(c["slot"]),
+                "category": session_category(c["slot"], c["app"]),
                 # The unollapsed label underneath the category, so a `bg` row
                 # still says whether it was a subagent, a cron or the heartbeat
                 # instead of becoming an anonymous lump.
+                # The session's transport (``telemetry_channel_of``), not the
+                # ``bot`` label ``by_channel`` sums under: the frontend links a
+                # row by it, and a Bot's worker is a dashboard chat it can open.
                 "channel": telemetry_channel_of(c["slot"]),
                 "credits": round(float(c["credits"]), places),
+                # What the session's sub-agents spent, beside and never inside
+                # `credits`; None is "Not reported", never 0.
+                "credits_subagents": None if part is None else round(part, places),
                 "turns": int(c["turns"]),
                 "peak_pct": round(float(c["peak_pct"]), 1),
                 "span_days": round((float(c["last_ts"]) - float(c["first_ts"])) / 86400, 1),
@@ -411,11 +596,14 @@ def cost_breakdown(
             # `credits` names either way.
             "unit": unit,
             "credits": round(total, places),
+            # Every window session's sub-agent part summed, beside the total above and
+            # never inside it; None when no session's part was reported.
+            "credits_subagents": subagent_total,
             "turns": int(cur_tot["turns"]),
-            "per_turn": _per_turn(cur_tot),
+            "per_turn": _per_turn(cur_tot, places),
             "prior_credits": round(prev_credits, places),
             "prior_turns": int(prev_tot["turns"]),
-            "prior_per_turn": _per_turn(prev_tot),
+            "prior_per_turn": _per_turn(prev_tot, places),
             "delta_pct": (
                 round((total - prev_credits) / prev_credits * 100, 0) if prev_credits > 0 else None
             ),
@@ -427,6 +615,13 @@ def cost_breakdown(
             "by_model": _rank(by_model, prev_model),
             "by_channel": _rank(by_channel, prev_channel),
             "by_category": _rank(by_category, prev_category),
+            "by_purpose": _rank(by_purpose, prev_purpose),
+            # Every session's own spend, current and preceding period, so a
+            # caller holding the dashboard state can group by something this
+            # module cannot see (the sidebar folder a session is filed in).
+            # Internal: the handler consumes and drops it before the payload
+            # leaves, since it is one entry per session in the window.
+            "slot_spend": _slot_spend(slot_current, prev_slot, prev_transcript),
             "context_bands": band_rows,
             # Measured recommendations with their share of the window, or `[]`.
             "advice": advice,

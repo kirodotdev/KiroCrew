@@ -27,9 +27,12 @@ _SCHEMA_DECLARES_NO_ENUM: dict[str, str] = {
     # built; a frozen schema enum would strip a registered backend from
     # config.json. Settings reads the live set through ``values_fn``.
     "agent.acp_backend": "live set from the backend registry",
+    # The same vocabulary; the schema endpoint offers what the extraction pool can run now.
+    "knowledge.extraction_backend": "live set from the backend registry",
     # ``agent.role_efforts`` is one dict-typed schema entry; its per-role
     # keys are dashboard paths only. Both offer "" plus ``EFFORT_LEVELS``.
     "agent.role_efforts.background": "per-role key of a dict entry",
+    "agent.role_efforts.optimizer": "per-role key of a dict entry",
     "agent.role_efforts.subagent": "per-role key of a dict entry",
     "agent.role_efforts.subagent_light": "per-role key of a dict entry",
     # Onboarding profile slugs: the schema types them as plain strings.

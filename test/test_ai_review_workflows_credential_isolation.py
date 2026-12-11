@@ -779,7 +779,10 @@ class TestReviewSandboxFailsClosed:
             env={
                 **os.environ,
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
-                "CODEX_BIN": str(codex),
+                # The step keeps `$CODEX_BIN` in a command string it expands unquoted,
+                # so the value must be one word: the stub's name, first on PATH. A path
+                # under tmp_path would split wherever the temp folder holds a space.
+                "CODEX_BIN": codex.name,
                 "CRED_FILE": str(tmp_path / "absent"),
             },
             cwd=str(tmp_path),

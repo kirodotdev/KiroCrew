@@ -40,11 +40,12 @@ from kiro_crew.history import (
     parse_search_query,
     transcript_stem,
 )
-from kiro_crew.history_search import search_coverage_note
+from kiro_crew.history_search import fold_text, search_coverage_note, semantic_coverage_note
 from kiro_crew.messaging.link import (
     UNBIND_REASON_ORIGIN_REBIND,
     UNBIND_REASON_USER_UNLINK,
     ChannelLink,
+    channel_namespace_of,
     split_dm_session_key,
 )
 from kiro_crew.messaging.renderer import new_approval_nonce
@@ -73,6 +74,8 @@ PICKER_REGISTRY_MAX = 100
 #: Title budget. The picker label and any notice that quotes a title use the SAME
 #: limit, so the string a detach notice names is the one the user picked.
 TITLE_LIMIT = 76
+#: Prefix of a picker button whose session matched by meaning, not by the words typed.
+RELATED_MARKER = "Related: "
 
 #: Settlement owed once a refusal has actually been delivered.
 SETTLE_NOTHING = "nothing"  # record persists; refuse again next message
@@ -124,6 +127,36 @@ def persisted_session_agent(conv_log: Any | None, session_key: str) -> str:
     return session_agent_from_metadata(meta)
 
 
+def resumed_bot_allocation(conv_log: Any | None, session_key: str, agent: str) -> dict[str, str]:
+    """``get_or_create``'s ``agent`` and ``crew_agent`` for a resumed chat running Crew Bot *agent*.
+
+    A dashboard chat with no execution record whose header names a Crew Bot (a
+    ``config.agents`` key) runs that Bot unless the header marks it a template pick, and
+    the dashboard starts it on the Bot's template under the Bot's key; a channel resuming
+    it does the same, through the binding a Slack thread on that Bot uses
+    (``session_agent_selection.resolve_channel_crew`` and ``chat_runs_bot``). A resumed
+    channel history ran as its own agent on its own channel, and a recorded chat's
+    *agent* is already the template its record names, so both answer ``{}``, as do any
+    other chat and a failed read: the session starts on *agent*. Blocking, as
+    :func:`persisted_session_agent` is.
+    """
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.session_agent_selection import chat_runs_bot, resolve_channel_crew
+
+    try:
+        if channel_namespace_of(session_key):
+            return {}
+        crew = resolve_channel_crew(agent)
+        if crew is None or read_session_execution(session_key) is not None:
+            return {}
+        if not chat_runs_bot(session_key, crew.crew_agent, conv_log):
+            return {}
+        return crew.allocation_kwargs(with_cwd=False)
+    except Exception:
+        logger.debug("resume: the Crew Bot of %s is not readable", session_key, exc_info=True)
+        return {}
+
+
 def session_title_of(conv_log: Any | None, session_key: str, channel: str = "") -> str:
     """The stored title for *session_key*, or the bare key as a stable fallback.
 
@@ -155,10 +188,18 @@ class ResumeReleaseError(RuntimeError):
 
 @dataclass(frozen=True)
 class SessionChoice:
-    """One offered session: its canonical key and the label the user sees."""
+    """One offered session: its canonical key, its title, and whether it matched by meaning."""
 
     key: str
     title: str
+    #: The search found it by meaning, not by the query's words (RFC session semantic
+    #: search 8.2). Shown on the button only; a resume notice quotes the bare title.
+    related: bool = False
+
+    @property
+    def label(self) -> str:
+        """The text the picker's button shows: the title, marked when it matched by meaning."""
+        return f"{RELATED_MARKER}{self.title}" if self.related else self.title
 
 
 @dataclass(frozen=True)
@@ -367,6 +408,33 @@ def same_bucket_origin_keys(sessions: Any, link: ChannelLink, native_key: str) -
     return frozenset(keys)
 
 
+def _may_offer_filter(sessions: Any | None, native_key: str) -> Callable[[dict], bool]:
+    """A cheap superset of the offer check below, for the meaning leg's cap.
+
+    It runs on the search's worker thread, so it reads no session map: a dashboard
+    row qualifies by its key, and with a native key a row whose transcript stem is
+    that bucket's stem, or extends it after ``_``, the shape every generation of the
+    bucket has. The loop in :func:`resolve_session_choices` still makes the
+    authoritative check, so a row this admits by a stem fold collision is dropped
+    there; what this prevents is ineligible sessions using up the leg's rows.
+    """
+    bucket = native_generation_bucket(native_key) if sessions is not None and native_key else ""
+    bucket_stem = transcript_stem(bucket) if bucket else ""
+
+    def may_offer(row: dict) -> bool:
+        if is_incognito_transcript(row.get("memory_mode")):
+            return False
+        raw_key = str(row.get("key") or "")
+        if history_dashboard_key(raw_key) is not None:
+            return True
+        if not bucket_stem:
+            return False
+        stem = transcript_stem(raw_key)
+        return stem == bucket_stem or stem.startswith(bucket_stem + "_")
+
+    return may_offer
+
+
 async def resolve_session_choices(
     conv_log: Any,
     query: str,
@@ -380,8 +448,8 @@ async def resolve_session_choices(
     """The offerable sessions for *query* (newest-first when blank), the total, and a note.
 
     The note is ``""`` unless the content search's scan window left older sessions
-    unsearched, in which case it says so in one line the picker shows beside the
-    choices or the empty-result message.
+    unsearched or the meaning index is still being built, in which case it says so
+    in one line the picker shows beside the choices or the empty-result message.
 
     Reuses the SAME search the dashboard uses (``search_sessions``): it matches message
     CONTENT with a title boost and length-normalised ranking, so a phrase the user
@@ -399,13 +467,20 @@ async def resolve_session_choices(
 
     Raises whatever the history layer raises; the caller decides what to tell the user.
     """
-    normalized = " ".join(query.casefold().split())
+    normalized = " ".join(query.split())
     coverage_note = ""
     if normalized:
-        rows = await asyncio.to_thread(conv_log.search_sessions, query, fetch_limit)
+        rows = await asyncio.to_thread(
+            conv_log.search_sessions,
+            query,
+            fetch_limit,
+            meaning_accept=_may_offer_filter(sessions, native_key),
+        )
         # Read before the title fallback below can replace the rows: the content
         # search is what the window bounded, whatever the fallback then finds.
-        coverage_note = search_coverage_note(rows)
+        coverage_note = " ".join(
+            note for note in (search_coverage_note(rows), semantic_coverage_note(rows)) if note
+        )
         # Off the loop too: the parse may ask the Chinese dictionary, whose first
         # use loads it.
         needles, phrase, floor = await asyncio.to_thread(parse_search_query, normalized)
@@ -416,24 +491,32 @@ async def resolve_session_choices(
             n.word for n in needles
         )
         # A title-only match cannot prove excluded text is absent from content,
-        # so queries with exclusions cannot use this fallback.
-        if not rows and multi_word and not any(needle.excluded for needle in needles):
+        # so queries with exclusions cannot use this fallback. Rows the meaning leg
+        # alone found do not count as hits: the leg returns its nearest sessions for
+        # any query, so they would keep a typed title from ever being looked up.
+        text_hit = any(isinstance(row, dict) and row.get("match", "text") == "text" for row in rows)
+        if not text_hit and multi_word and not any(needle.excluded for needle in needles):
             # search_sessions matches multi-word queries needle-wise, so out-of-order
             # words DO resolve. What it cannot reach is a session older than its scan
             # window, so this unbounded TITLE match is the last resort for a long-lived
-            # install -- only on zero hits, so the shared search stays authoritative
+            # install -- only on zero text hits, so the shared search stays authoritative
             # and two rankers never run in parallel. The gate comes from the SAME parse
             # (needles_match_text), not a second whitespace tokenization: a spaceless
             # CJK query has no spaces to split on, so a word-count test never fired for
             # it and the fallback demanded the literal title substring.
             listed = await asyncio.to_thread(conv_log.list_sessions_indexed)
-            rows = [
+            titled = [
                 row
                 for row in listed
                 if isinstance(row, dict)
                 and needles_match_text(
-                    needles, " ".join(str(row.get("title") or "").casefold().split()), floor
+                    needles, " ".join(fold_text(str(row.get("title") or "")).split()), floor
                 )
+            ]
+            # Title matches lead; the meaning rows follow them, each session once.
+            named = {row.get("key") for row in titled}
+            rows = titled + [
+                row for row in rows if isinstance(row, dict) and row.get("key") not in named
             ]
     else:
         rows = await asyncio.to_thread(conv_log.list_sessions_indexed)
@@ -456,7 +539,7 @@ async def resolve_session_choices(
         seen.add(key)
         raw_title = str(row.get("title") or key.removeprefix("dashboard:"))
         title = display_safe(" ".join(raw_title.split()), TITLE_LIMIT) or "Untitled session"
-        eligible.append(SessionChoice(key=key, title=title))
+        eligible.append(SessionChoice(key=key, title=title, related=row.get("match") == "meaning"))
     return eligible[:limit], len(eligible), coverage_note
 
 
@@ -950,12 +1033,15 @@ class SessionResumeController:
         query: str = "",
         native_key: str = "",
         choices: tuple[SessionChoice, ...] | None = None,
+        still_owner: Callable[[], bool] | None = None,
     ) -> tuple[str, str] | None:
         """List eligible sessions and register only a picker that reached the surface.
 
         *choices*, when given, is the list to offer instead of the history search
         (a channel's ``!bot`` passes its Bots' threads); every other step is the
-        same. Returns ``(nonce, message_id)`` of the registered picker, else None.
+        same. *still_owner*, when given, re-asks the owner question right before
+        the list is posted, for a channel whose owner can change while the listing
+        is read. Returns ``(nonce, message_id)`` of the registered picker, else None.
         """
         operation = f"{self.channel_type}.sessions_data_access"
         if not is_owner:
@@ -1009,6 +1095,9 @@ class SessionResumeController:
             await surface.say(surface.no_choices(query) + note)
             return None
 
+        if still_owner is not None and not still_owner():
+            await surface.say(surface.owner_refusal)
+            return None
         self.pickers.purge()
         self.pickers.drop_for(picker_owner)
         nonce = self.pickers.mint()
@@ -1035,8 +1124,14 @@ class SessionResumeController:
         index: int,
         link: ChannelLink,
         replace_outbound_keys: frozenset[str] = frozenset(),
+        still_owner: Callable[[], bool] | None = None,
     ) -> SessionChoice | None:
-        """Consume one picker press and atomically claim its inbound binding."""
+        """Consume one picker press and atomically claim its inbound binding.
+
+        *still_owner*, when given, re-asks the owner question inside the commit,
+        for a channel whose owner can change during the awaits before it: a pick
+        whose presser stopped being the owner writes nothing.
+        """
         if not is_owner:
             sel().log_api_access(
                 caller=caller,
@@ -1197,6 +1292,9 @@ class SessionResumeController:
                 nonlocal claimed, stored_row, selected_original, selected_was_inbound
                 nonlocal late_conflict
                 with self.sessions.batched_save():
+                    if still_owner is not None and not still_owner():
+                        late_conflict = surface.choice_owner_refusal
+                        return
                     # Re-derived INSIDE the lock, not reused from the loop. Anything
                     # read before this thread acquired ``_MAP_LOCK`` may already be
                     # stale: the dashboard and other channels bind without taking

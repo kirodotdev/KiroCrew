@@ -125,7 +125,7 @@ class TestSkillReadTelemetry:
 class TestHookFailuresAreNonFatal:
     @pytest.mark.asyncio
     async def test_pre_tool_hook_error_does_not_break_dispatch(self, tmp_path, monkeypatch):
-        client = _client(tmp_path, audit_source="code-review-sage")
+        client = _client(tmp_path, audit_source="subagent")
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: object())
         fired: list[str] = []
 
@@ -164,7 +164,11 @@ class TestHookFailuresAreNonFatal:
         )
 
         assert fired[0]["tool_name"] == "ls -la"
-        assert fired[0]["tool_response"] == {"output": "total 0"}
+        assert fired[0]["tool_response"] == {
+            "output": "total 0",
+            "truncated": False,
+            "output_length": len("total 0"),
+        }
 
     @pytest.mark.asyncio
     async def test_post_tool_hook_error_is_swallowed(self, tmp_path, monkeypatch):

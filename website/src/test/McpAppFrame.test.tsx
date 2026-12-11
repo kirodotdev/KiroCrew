@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderWithProviders } from './helpers'
-import { act } from '@testing-library/react'
+import { act, waitFor } from '@testing-library/react'
 import McpAppFrame from '../components/McpAppFrame'
 import type { McpAppRenderPayload } from '../lib/mcpAppSrcdoc'
 import { __resetRevealedForTests } from '../components/mcpAppReveal'
@@ -69,6 +69,20 @@ describe('McpAppFrame', () => {
     const { getByText } = renderWithProviders(<McpAppFrame payload={payload()} />)
     expect(getByText('excalidraw')).toBeTruthy()
     expect(getByText('create_view')).toBeTruthy()
+  })
+
+  it('names the sub-agent whose call produced the app before the server/tool header', () => {
+    const { getByText, container } = renderWithProviders(
+      <McpAppFrame payload={payload({ sub_agent: 'research-helper' })} />,
+    )
+    expect(getByText('research-helper')).toBeTruthy()
+    expect(container.querySelector('iframe')!.getAttribute('title')).toBe('research-helper › excalidraw / create_view')
+  })
+
+  it('names no sub-agent for the chat’s own call', () => {
+    const { container, queryByText } = renderWithProviders(<McpAppFrame payload={payload()} />)
+    expect(queryByText('›')).toBeNull()
+    expect(container.querySelector('iframe')!.getAttribute('title')).toBe('excalidraw / create_view')
   })
 
   it('sets the iframe allow attribute from requested permissions', () => {
@@ -335,7 +349,7 @@ describe('McpAppFrame', () => {
       const win = stubContentWindow(iframe)
 
       dispatchFromApp({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'save_state', arguments: { x: 1 } } }, win)
-      await vi.waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1))
 
       expect(fetchMock).toHaveBeenCalledWith('/api/mcp-apps/call', expect.objectContaining({ method: 'POST' }))
       const relayCall = fetchMock.mock.calls.find((c) => c[0] === '/api/mcp-apps/call')!
@@ -368,7 +382,7 @@ describe('McpAppFrame', () => {
       const win = stubContentWindow(iframe)
 
       dispatchFromApp({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'secret' } }, win)
-      await vi.waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1))
 
       const reply = win.postMessage.mock.calls[0][0]
       expect(reply.id).toBe(10)
@@ -425,7 +439,7 @@ describe('McpAppFrame', () => {
 
       const content = [{ type: 'text', text: 'user clicked Acknowledge' }]
       dispatchFromApp({ jsonrpc: '2.0', id: 11, method: 'ui/message', params: { role: 'user', content } }, win)
-      await vi.waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1))
 
       const relayCall = fetchMock.mock.calls.find((c) => c[0] === '/api/mcp-apps/message')!
       const sent = JSON.parse((relayCall[1] as { body: string }).body)
@@ -456,7 +470,7 @@ describe('McpAppFrame', () => {
       const win = stubContentWindow(iframe)
 
       dispatchFromApp({ jsonrpc: '2.0', id: 12, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }, win)
-      await vi.waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(win.postMessage).toHaveBeenCalledTimes(1))
 
       const reply = win.postMessage.mock.calls[0][0]
       expect(reply.id).toBe(12)
@@ -550,10 +564,12 @@ describe('McpAppFrame — display mode', () => {
     const iframe = container.querySelector('iframe')!
     const win = stubContentWindow(iframe)
 
-    dispatchFromApp(
-      { jsonrpc: '2.0', id: 7, method: 'ui/request-display-mode', params: { mode: 'fullscreen' } },
-      win,
-    )
+    act(() => {
+      dispatchFromApp(
+        { jsonrpc: '2.0', id: 7, method: 'ui/request-display-mode', params: { mode: 'fullscreen' } },
+        win,
+      )
+    })
 
     const reply = win.postMessage.mock.calls[0][0]
     expect(reply.id).toBe(7)
@@ -607,10 +623,12 @@ describe('McpAppFrame — display mode', () => {
     const { container } = renderWithProviders(<McpAppFrame payload={payload()} />)
     const win = stubContentWindow(container.querySelector('iframe')!)
 
-    dispatchFromApp(
-      { jsonrpc: '2.0', id: 3, method: 'ui/request-display-mode', params: { mode: 'pip' } },
-      win,
-    )
+    act(() => {
+      dispatchFromApp(
+        { jsonrpc: '2.0', id: 3, method: 'ui/request-display-mode', params: { mode: 'pip' } },
+        win,
+      )
+    })
 
     const reply = win.postMessage.mock.calls[0][0]
     expect(reply.error).toBeUndefined()
@@ -755,7 +773,7 @@ describe('McpAppFrame — resize while expanded', () => {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: 400 })
       window.dispatchEvent(new Event('resize'))
     })
-    await vi.waitFor(() => expect(win.postMessage.mock.calls.length).toBeGreaterThan(before))
+    await waitFor(() => expect(win.postMessage.mock.calls.length).toBeGreaterThan(before))
 
     const note = win.postMessage.mock.calls.at(-1)![0]
     expect(note.method).toBe('ui/notifications/host-context-changed')
@@ -763,7 +781,7 @@ describe('McpAppFrame — resize while expanded', () => {
     // app lays out against a stale value and gets clipped. The frame height is
     // committed by React, so converge on it rather than sampling one tick early.
     expect(note.params.containerDimensions.height).toBe(Math.round(400 * 0.8))
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(iframe.style.height).toBe(`${Math.round(400 * 0.8)}px`),
     )
   })

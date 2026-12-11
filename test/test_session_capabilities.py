@@ -43,7 +43,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_handlers, chat_runner
-from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
 from kiro_crew.dashboard.handlers.agent_capabilities import _SERVICE
 from kiro_crew.dashboard.routes.agents import register
 from kiro_crew.history import ConversationLog
@@ -247,6 +247,7 @@ def dashboard_capability_world(world, tmp_path, monkeypatch):
     monkeypatch.setattr(chat_runner, "generate_session_summary", AsyncMock())
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     monkeypatch.setattr(chat_runner, "_prewarm_allowance", lambda: 1)
+    monkeypatch.setattr(chat_runner, "_prewarm_start_allowance", lambda: 1)
     monkeypatch.setattr(chat_runner, "_armed_prefetches", {})
     monkeypatch.setattr(chat_runner, "_arm_generation", 0)
     monkeypatch.setattr(chat_runner, "_eager_spawn_sem", asyncio.Semaphore(1))
@@ -361,7 +362,13 @@ async def test_dashboard_template_keeps_namespace_through_real_manager(
                 {"agent": world.template, "project": str(world.project)},
             )
             state = world.new_state(supported=supported)
-            slot = _rehydrate_slot_from_history(state, "template-chat")
+            # The production restore path, which commits its tab-id backfill
+            # before returning: left in flight, that replace overlaps the
+            # turn's admission reads below.
+            slot = await await_until(
+                asyncio.ensure_future(rehydrate_slot_from_history_async(state, "template-chat")),
+                what="template-chat slot rehydrated",
+            )
             assert slot is not None
             assert slot.agent == world.template
         if entry == "eager":
@@ -379,6 +386,10 @@ async def test_dashboard_template_keeps_namespace_through_real_manager(
 
         # Assert what the real allocation boundary gave the external process,
         # not just the agent argument that chat_runner gave SessionManager.
+        assert world.made, (
+            f"{entry}: no provider was allocated for selected template {world.template!r}; "
+            "the turn ended before allocation (see the captured log)"
+        )
         assert [provider.template for provider in world.made] == [world.template], (
             f"{entry}: real manager substituted default A's enrolled generation "
             f"{world.prepared['template']!r} for selected template {world.template!r}"
@@ -941,7 +952,12 @@ async def test_http_reports_observed_runtime_without_applying_preview(world):
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", sessions=manager, push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner",
+        sessions=manager,
+        push_refresh=lambda _: None,
+        _agent_folder_signatures={},
+    )
     app[_SERVICE] = service
     register(app)
     endpoint = "/api/agents/A/capabilities"

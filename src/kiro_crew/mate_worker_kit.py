@@ -122,7 +122,40 @@ def _request(body: Any) -> tuple[str, str]:
         raise WorkerKitError("template_required", 400)
     if not isinstance(revision, str):
         raise WorkerKitError("invalid_request", 400)
+    if not isinstance(body.get(WITHOUT_WRITE_FALLBACK, False), bool):
+        raise WorkerKitError("invalid_request", 400)
     return template.strip(), revision
+
+
+#: The request flag that adds an agent without a write ``fallbackAction`` its
+#: bot cannot keep. Leaving the key out only narrows: a write no
+#: ``allowedPaths`` entry covers is then answered by the bot's approval mode
+#: instead of running unasked.
+WITHOUT_WRITE_FALLBACK = "without_write_fallback"
+
+
+def _without_uncarried_write_fallback(source: dict[str, Any], lost: list[str]) -> dict[str, Any]:
+    """*source* without each write tool ``fallbackAction`` that *lost* names.
+
+    Only a value the worker refuses is dropped, so a ``"deny"`` it carries stays.
+    """
+    from kiro_crew.agent_sdk.kas_tool_view import tools_settings_family
+
+    settings = source.get("toolsSettings")
+    if not isinstance(settings, dict):
+        return source
+    kept: dict[str, Any] = {}
+    for tool, entry in settings.items():
+        if (
+            tools_settings_family(tool) == "write"
+            and isinstance(entry, dict)
+            and f"toolsSettings.{tool}.fallbackAction" in lost
+        ):
+            entry = {k: v for k, v in entry.items() if k != "fallbackAction"}
+            if not entry:
+                continue
+        kept[tool] = entry
+    return {**source, "toolsSettings": kept}
 
 
 def _present_servers(spec: dict[str, Any], base: dict[str, Any] | None) -> set[str]:
@@ -157,6 +190,17 @@ def _skipped(
     for path in sorted(tkit.get("held_grants") or []):
         rows.append({"section": "toolsSettings", "id": path, "change": "skipped"})
     return rows
+
+
+def _mark_merged(changes: list[dict[str, Any]], tkit: dict[str, Any]) -> list[dict[str, Any]]:
+    """Name on each tool's ``added`` ``toolsSettings`` row the spellings the agent
+    set it under, when ``mate_alias_fold`` folded them into that one key
+    (``merged_from``). A fold whose key the add does not write marks nothing."""
+    folds = {fold["kept"]: fold["spellings"] for fold in tkit.get("alias_folds") or []}
+    for row in changes:
+        if row["section"] == "toolsSettings" and row["change"] == "added" and row["id"] in folds:
+            row["merged_from"] = list(folds[row["id"]])
+    return changes
 
 
 def _added(
@@ -444,6 +488,7 @@ def _plan(member: str, body: Any) -> tuple[Path, dict[str, Any], dict[str, Any],
     worker already grants is left out first (:func:`_without_held_grants`) and
     recorded in the kit's ``held_grants``.
     """
+    from kiro_crew.mate_alias_fold import fold_alias_settings
     from kiro_crew.mate_config import MateConfigError, _carried_restrictions, _resolved_source_spec
     from kiro_crew.mate_config_migration import uncarried_restrictions
     from kiro_crew.mate_held_rules import _bundle_beside_rules
@@ -461,8 +506,26 @@ def _plan(member: str, body: Any) -> tuple[Path, dict[str, Any], dict[str, Any],
         # refuses a block that names one. Leaving it behind narrows; the rules
         # beside it are carried, as the upgrade path does (``mate_held_rules``).
         source = {**source, "permissions": {"rules": source["permissions"]["rules"]}}
-    source, tkit["held_grants"] = _without_held_grants(source, spec, path.stem)
+    # One tool written under two spellings becomes one entry, the stricter of both.
+    # When the owner chose to add the agent without a write fallbackAction its bot
+    # can't keep, spellings that disagree on it fold to a value the check below
+    # then leaves out, named under the folded key.
+    folded, tkit["alias_folds"], refused = fold_alias_settings(
+        source.get("toolsSettings"), keep_fallback=body.get(WITHOUT_WRITE_FALLBACK) is True
+    )
+    tkit["left_out"] = []
+    if refused:
+        raise WorkerKitError("template_restrictions_uncarried", detail=", ".join(refused))
+    if tkit["alias_folds"]:
+        source = {**source, "toolsSettings": folded}
+    source, tkit["held_grants"] = _without_held_grants(source, spec, member)
     lost = uncarried_restrictions(source)
+    if lost and body.get(WITHOUT_WRITE_FALLBACK) is True:
+        # The owner chose to add the agent without the value its bot can't keep.
+        source = _without_uncarried_write_fallback(source, lost)
+        after = uncarried_restrictions(source)
+        tkit["left_out"] += [field for field in lost if field not in after]
+        lost = after
     if lost:
         # A restriction the worker would not keep exactly.
         raise WorkerKitError("template_restrictions_uncarried", detail=", ".join(lost))
@@ -484,6 +547,7 @@ def _plan(member: str, body: Any) -> tuple[Path, dict[str, Any], dict[str, Any],
         added_server_names.add(name)
     if merged_servers:
         new_spec["mcpServers"] = merged_servers
+    tkit["added_servers"] = sorted(added_server_names)
 
     # resources / skills / allowedTools: union, skipping what is already present.
     for key in ("resources", "skills"):
@@ -518,7 +582,10 @@ def _plan(member: str, body: Any) -> tuple[Path, dict[str, Any], dict[str, Any],
     directions = _directions_of(source, base) if _names_a_prompt(template) else ""
     tkit["prompt"] = directions
     if directions:
+        # One spelling: a ``systemPrompt`` left beside it would come back on the
+        # worker once the owner removes these directions.
         new_spec["prompt"] = directions
+        new_spec.pop("systemPrompt", None)
 
     # The template's limits are restrictions, not kit: they join what the file
     # already restricts and are never dropped, even on a server the add skips.
@@ -732,9 +799,10 @@ def _names_a_prompt(template: str) -> bool:
     from kiro_crew.mate_config import source_agents_dir
 
     try:
-        raw = agent_specs.load_agent_spec(source_agents_dir(template), template).get("prompt")
+        spec = agent_specs.load_agent_spec(source_agents_dir(template), template)
     except agent_specs.AgentSpecUnreadable as exc:
         raise WorkerKitError("template_unreadable") from exc
+    raw = agent_specs.spec_prompt(spec)
     return isinstance(raw, str) and bool(raw.strip())
 
 
@@ -762,11 +830,12 @@ def slot_directions(spec: dict[str, Any], base: dict[str, Any] | None, name: str
     copies the template's whole prompt therefore holds none. ``""`` when the slot
     is empty; a prompt file that cannot be read counts as its raw text.
     """
-    raw = spec.get("prompt")
-    if not isinstance(raw, str) or not raw.strip():
-        return ""
     from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.config import paths as paths_mod
+
+    raw = agent_specs.spec_prompt(spec)
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
 
     try:
         text = agent_specs.resolve_prompt(
@@ -823,9 +892,9 @@ def preview(member: str, body: Any) -> dict[str, Any]:
     """
     from kiro_crew.mate_spec_policy import conditional_denies, unjudged_denies
 
-    path, spec, new_spec, template, tkit = _plan(member, body)
+    _path, spec, new_spec, template, tkit = _plan(member, body)
     base = _worker_base_or_none()
-    current = slot_directions(spec, base, path.stem)
+    current = slot_directions(spec, base, member)
     return {
         "member": member,
         "template": template,
@@ -834,21 +903,27 @@ def preview(member: str, body: Any) -> dict[str, Any]:
         # The blocked commands nobody can check once the add lands, as written.
         "unenforced_denies": unjudged_denies(new_spec),
         "conditional_denies": conditional_denies(new_spec),
+        # The agent's settings the add leaves out at the owner's request
+        # (``without_write_fallback``), as the agent's file names them.
+        "left_out": tkit.get("left_out", []),
         # The behaviour directions the add writes ("" when the agent has none),
         # so the preview can show the text it fills the slot with.
         "directions": tkit.get("prompt") or "",
         # The directions the slot holds now ("" when empty), so a preview that
         # replaces them can show what gets overwritten.
         "current_directions": current,
-        "changes": [
-            *_directions_change(current, tkit.get("prompt") or ""),
-            *_added(tkit, spec, base, new_spec),
-            *_approval_changes(spec, new_spec, base),
-            *_skipped(tkit, spec, base),
-            *_exclusion_changes(spec, new_spec),
-            *_muted_server_changes(spec, new_spec),
-            *_policy_changes(spec, new_spec),
-        ],
+        "changes": _mark_merged(
+            [
+                *_directions_change(current, tkit.get("prompt") or ""),
+                *_added(tkit, spec, base, new_spec),
+                *_approval_changes(spec, new_spec, base),
+                *_skipped(tkit, spec, base),
+                *_exclusion_changes(spec, new_spec),
+                *_muted_server_changes(spec, new_spec),
+                *_policy_changes(spec, new_spec),
+            ],
+            tkit,
+        ),
     }
 
 
@@ -868,9 +943,15 @@ def apply(member: str, body: Any) -> dict[str, Any]:
     return apply_reporting(member, body)[0]
 
 
-def apply_reporting(member: str, body: Any) -> tuple[dict[str, Any], bool]:
+def apply_reporting(
+    member: str, body: Any, *, caller: str = "owner", source: str = "dashboard"
+) -> tuple[dict[str, Any], bool, dict[str, Any]]:
     """:func:`apply`, plus whether the file's hooks, permissions or tool settings
-    changed, so the caller reloads the crewmate's live workers onto them."""
+    changed, so the caller reloads the crewmate's live workers onto them, and
+    the ``mcpServers`` entries the add wrote, by name, so it can route them
+    through the MCP gateway. *caller* and *source* name who made the add on its
+    Security Event Log row: the owner from the dashboard, or an app adding one of
+    its own agents to its own Bot (``app_members_agent``)."""
     from kiro_crew import mate_approval_revocations as revocations
     from kiro_crew.agent import agents_spec_lock
     from kiro_crew.atomic_write import atomic_write
@@ -880,12 +961,14 @@ def apply_reporting(member: str, body: Any) -> tuple[dict[str, Any], bool]:
     if not isinstance(body, dict) or not body.get("revision"):
         raise WorkerKitError("revision_required", 400)
     policy_changed = False
+    added_servers: dict[str, Any] = {}
     with agents_spec_lock(paths_mod.mate_agents_dir()):
-        path, spec, new_spec, _template, _tkit = _plan(member, body)
+        path, spec, new_spec, _template, tkit = _plan(member, body)
         if body["revision"] != _plan_revision(spec, new_spec):
             raise WorkerKitError("stale_revision")
         if _digest(new_spec) != _digest(spec):
             atomic_write(path, json.dumps(new_spec, indent=2) + "\n", restrict_to_owner=True)
+            added_servers = {n: new_spec["mcpServers"][n] for n in tkit["added_servers"]}
             base = _worker_base_or_none()
             if base is None:
                 # The preview leaves out a ``permissions`` allow the base already
@@ -894,18 +977,18 @@ def apply_reporting(member: str, body: Any) -> tuple[dict[str, Any], bool]:
                 regrants = sorted(_listed_refs(new_spec) - _listed_refs(spec))
             else:
                 regrants = [row["id"] for row in _approval_changes(spec, new_spec, base)]
-            revocations.record(path.stem, [], regrants)
+            revocations.record(member, [], regrants)
             policy_changed = _digest(policy_of(new_spec)) != _digest(policy_of(spec))
     try:
         from kiro_crew.sel import sel
 
         sel().log_api_access(
-            caller="owner",
+            caller=caller,
             operation="member_worker_kit.add",
             outcome="success",
-            source="dashboard",
+            source=source,
             resources=member,
         )
     except Exception:  # noqa: BLE001 - the audit must not undo a landed write
         logger.debug("SEL audit unavailable for the worker kit add", exc_info=True)
-    return view(member), policy_changed
+    return view(member), policy_changed, added_servers

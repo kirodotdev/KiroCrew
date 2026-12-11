@@ -1,7 +1,7 @@
 """What a spawned app backend is admitted with and can see.
 
 Boot-time admission re-vet, the dev-fleet repo override, the gateway-origin
-injection, the sandbox carve-outs for the policy cache and the md-notebook
+injection, the sandbox carve-outs for the policy cache and an app's declared
 state files, and the exec backend's shebang shim.
 Fixtures come from ``app_backend_helpers.py``.
 """
@@ -730,6 +730,46 @@ class TestTheCacheOnlyChildCanSeeTheCacheItMustBootFrom:
         finally:
             pd.reset_process_state()
 
+    def test_the_cache_only_markers_ride_the_argv_past_a_stricter_tiers_scrub(
+        self, app_env, tmp_path, monkeypatch
+    ):
+        """A ``sandbox.min_level`` floor can raise the spawn to ``cc``/``strict``, whose
+        launcher scrubs both markers from the environment it is handed. The wrap must
+        therefore get them as trusted ``env`` assignments ahead of the backend's own argv.
+        """
+        import kiro_crew.apps.backend as bmod
+        from kiro_crew import sandbox
+        from kiro_crew.platform import policy_distribution as pd
+
+        # A trusted ``env`` binary on every host, so the shape under test does not
+        # depend on which absolute ``env`` this machine ships (Windows ships none).
+        env_binary = tmp_path / "env"
+        env_binary.write_text("")
+        env_binary.chmod(0o755)
+        monkeypatch.setattr(sandbox, "_ENV_BINARY_CANDIDATES", (str(env_binary),))
+        seen: list[list[str]] = []
+
+        def _confining_wrap(argv, **kw):
+            seen.append(list(argv))
+            return (["sandbox-launcher", *argv], None)
+
+        pd.reset_process_state()
+        self._spawn_with_wrap(bmod, tmp_path, monkeypatch, "strict-tier-app", _confining_wrap)
+        backend_argv = seen.pop()
+
+        monkeypatch.setenv(pd.POLICY_MAX_AGE_ENV, "120")
+        pd._record_installed(b'{"version": 1, "boot": {}}')
+        try:
+            bmod.start_app_backend("strict-tier-app")
+        finally:
+            pd.reset_process_state()
+        assert seen.pop() == [
+            str(env_binary),
+            f"{pd.POLICY_CACHE_ONLY_ENV}=1",
+            f"{pd.POLICY_MAX_AGE_ENV}=120",
+            *backend_argv,
+        ]
+
     def test_a_confined_host_says_nothing(self, app_env, tmp_path, monkeypatch, caplog):
         """The control: where the seal applies there is nothing to warn about."""
         import logging
@@ -793,13 +833,12 @@ class TestTheCacheOnlyChildCanSeeTheCacheItMustBootFrom:
         assert seen.get("visible") == ()
 
 
-class TestTheMdNotebookBackendCanSeeItsOwnStateFiles:
-    """The md-notebook spawn's isolated startup, which rides with its mask carve-out.
+class TestAModuleBuiltinStartsBareAndANameBuysNoCarveout:
+    """A module-style built-in starts with a bare ``python -m``, and a name alone lifts no mask.
 
-    The carve-out (``app_declared_mask_targets``, from its ``credentialMasks``) is pinned in
-    ``test_sandbox_governance_mask.py``. This spawn's namespace holds an unmasked PAT, so
-    a bare ``python -m`` would run ``sitecustomize`` and ``.pth`` files from an
-    agent-writable directory; it starts with ``-I``, scoped to this spawn alone.
+    The state carve-out an app's backend gets comes from its own ``credentialMasks``
+    (``app_declared_mask_targets``, pinned in ``test_sandbox_governance_mask.py``), on the
+    provenance of the code the spawn executes.
     """
 
     @staticmethod
@@ -817,60 +856,19 @@ class TestTheMdNotebookBackendCanSeeItsOwnStateFiles:
         )
         return seen
 
-    def test_the_shipped_builtin_spawn_starts_isolated_with_the_carveout(
-        self, app_env, monkeypatch
-    ):
-        import kiro_crew.apps.backend as bmod
-        from kiro_crew import md_notebook_state as mns
-        from kiro_crew import older_sandboxes
-        from kiro_crew.apps.manager import register_builtin_apps
-        from kiro_crew.sandbox import MD_NOTEBOOK_APP_NAME, app_declared_mask_targets
-
-        register_builtin_apps()
-        # As in the provenance test below: the host scan fails, the gate's probe answers.
-        monkeypatch.setattr(older_sandboxes, "sandboxes_masking_only", lambda *a, **k: None)
-        monkeypatch.setattr(mns, "older_sandboxes_masking_only_the_old_dir", lambda: [])
-        seen = self._spy(bmod, monkeypatch)
-
-        bmod.start_app_backend("md-notebook")
-
-        assert seen.get("visible"), "the spawn passed no visible dirs at all"
-        lifted = app_declared_mask_targets(MD_NOTEBOOK_APP_NAME, builtin=True)
-        assert lifted, "the Notes manifest declares no mask, so this pins nothing"
-        for path in lifted:
-            assert path in seen["visible"], (
-                "md-notebook's own state stays masked from the one spawn that "
-                f"owns it, so attach/clone still EPERMs (missing {path!r}, "
-                f"saw {seen['visible']!r})"
-            )
-        # Startup isolation rides with the carve-out: a bare `python -m` runs
-        # sitecustomize/usercustomize, and the default user site is an
-        # agent-writable injection path that would execute inside the one
-        # namespace where the PAT is unmasked.
-        argv = seen["argv"]
-        assert "-I" in argv, f"module builtin spawned without isolated startup: {argv!r}"
-        assert "-m" not in argv and any(
-            "runpy" in a and "kiro_crew.apps.builtins.md_notebook" in a for a in argv
-        ), f"the module must run via runpy with an explicit import root: {argv!r}"
-
-    def test_other_module_builtins_keep_the_bare_module_launch(self, app_env, monkeypatch):
-        """The isolated-startup rewrite is scoped to the spawn that carries the
-        carve-out: the other module builtins have no unmasked secret in their
-        namespace, and rewriting their import environment would be a rider on a
-        fix scoped to one (First Principles review)."""
+    def test_module_builtins_keep_the_bare_module_launch(self, app_env, monkeypatch):
+        """A module builtin with no unmasked secret in its namespace starts as ``python -m``."""
         import kiro_crew.apps.backend as bmod
         from kiro_crew.apps.manager import register_builtin_apps
 
         register_builtin_apps()
         seen = self._spy(bmod, monkeypatch)
 
-        bmod.start_app_backend("file-explorer")
+        bmod.start_app_backend("workflows")
 
         argv = seen["argv"]
-        assert (
-            "-I" not in argv and "-m" in argv
-        ), f"a non-md-notebook module builtin changed launch shape: {argv!r}"
-        assert seen.get("visible") == (), "a non-md-notebook builtin received the state carve-out"
+        assert "-I" not in argv and "-m" in argv, f"a module builtin changed launch shape: {argv!r}"
+        assert seen.get("visible") == (), "a builtin that declares no mask received a carve-out"
 
     def test_a_third_party_app_wearing_the_name_keeps_the_mask(
         self, app_env, tmp_path, monkeypatch
@@ -914,7 +912,9 @@ class TestTheSpawnAsksALegacyStateMoveOnProvenance:
     The row's move writes the built-in's state into ``apps/<name>/data/``, so it is asked
     for the shipped built-in and for a record adopted under pin trust, never for another
     app that took the name; and while the row refuses, the backend does not start. A
-    recording row stands in for Notes' so each case sees exactly who asked.
+    recording row stands in for Notes' so each case sees exactly who asked. Notes ships no
+    wheel copy any more, so the shipped-built-in cases key the row on Workflows, a built-in
+    that still ships one.
     """
 
     @staticmethod
@@ -932,7 +932,7 @@ class TestTheSpawnAsksALegacyStateMoveOnProvenance:
         return seen
 
     @staticmethod
-    def _recording_row(monkeypatch, refusal):
+    def _recording_row(monkeypatch, refusal, name="md-notebook"):
         from types import MappingProxyType
 
         from kiro_crew.apps import legacy_state_moves as moves
@@ -944,7 +944,7 @@ class TestTheSpawnAsksALegacyStateMoveOnProvenance:
             return refusal
 
         row = moves.LegacyStateMove(seal=lambda: True, start_refusal=_start_refusal)
-        monkeypatch.setattr(moves, "LEGACY_STATE_MOVES", MappingProxyType({"md-notebook": row}))
+        monkeypatch.setattr(moves, "LEGACY_STATE_MOVES", MappingProxyType({name: row}))
         return asked
 
     @staticmethod
@@ -976,14 +976,14 @@ class TestTheSpawnAsksALegacyStateMoveOnProvenance:
 
         register_builtin_apps()
         seen = self._spy(bmod, monkeypatch)
-        asked = self._recording_row(monkeypatch, "held by the row")
+        asked = self._recording_row(monkeypatch, "held by the row", name="workflows")
 
         with caplog.at_level(logging.ERROR, logger="kiro_crew.apps.backend"):
-            assert bmod.start_app_backend("md-notebook") is None
+            assert bmod.start_app_backend("workflows") is None
 
         assert asked == ["start"], "the shipped built-in's spawn never asked its row"
         assert "wrapped" not in seen, "the backend launched while its state move refused"
-        assert "App md-notebook: held by the row" in [r.getMessage() for r in caplog.records]
+        assert "App workflows: held by the row" in [r.getMessage() for r in caplog.records]
 
     def test_the_shipped_built_in_starts_once_its_row_answers_none(self, app_env, monkeypatch):
         import kiro_crew.apps.backend as bmod
@@ -991,9 +991,9 @@ class TestTheSpawnAsksALegacyStateMoveOnProvenance:
 
         register_builtin_apps()
         seen = self._spy(bmod, monkeypatch)
-        asked = self._recording_row(monkeypatch, None)
+        asked = self._recording_row(monkeypatch, None, name="workflows")
 
-        bmod.start_app_backend("md-notebook")
+        bmod.start_app_backend("workflows")
 
         assert asked == ["start"]
         assert seen.get("wrapped"), "a sealed move still kept the backend from launching"
@@ -1033,18 +1033,22 @@ class TestTheSpawnAsksALegacyStateMoveOnProvenance:
         assert "wrapped" not in seen, "an adopted record launched while its move refused"
 
     @pytest.mark.skipif(os.name != "posix", reason="the real Notes moves are POSIX")
-    def test_the_real_notes_row_holds_the_shipped_built_in_for_an_older_sandbox(
-        self, app_env, monkeypatch, caplog
+    def test_the_real_notes_row_holds_an_adopted_record_for_an_older_sandbox(
+        self, app_env, tmp_path, monkeypatch, caplog
     ):
         """Notes' own row, end to end: state still in ``md-notebook-staging/`` and an
-        older build's sandbox alive, so the move waits and the backend does not start."""
+        older build's sandbox alive, so the move waits and the adopted backend does not
+        start."""
         import logging
 
         import kiro_crew.apps.backend as bmod
         from kiro_crew import md_notebook_state as mns
-        from kiro_crew.apps.manager import register_builtin_apps
+        from kiro_crew.apps import builtin_adoption_gate
 
-        register_builtin_apps()
+        self._install_wearing_the_name(tmp_path)
+        monkeypatch.setattr(
+            builtin_adoption_gate, "adopted_under_pin_trust", lambda name: name == "md-notebook"
+        )
         state = app_env / mns.STATE_DIR_LEAF
         state.mkdir()
         (state / "pat").write_bytes(b"ghp_the_users_token")
@@ -1125,24 +1129,16 @@ class TestTheBackendSpawnLiftsTheAppsDeclaredMasks:
                 f"(missing {path!r}, saw {seen['visible']!r})"
             )
 
-    @pytest.mark.parametrize(("name", "builtin"), [("masked-app", False), ("md-notebook", True)])
+    @pytest.mark.parametrize(("name", "builtin"), [("masked-app", False), ("workflows", True)])
     def test_the_lift_is_keyed_on_the_spawned_codes_provenance(
         self, app_env, tmp_path, monkeypatch, name, builtin
     ):
         import kiro_crew.apps.backend as bmod
 
         if builtin:
-            from kiro_crew import md_notebook_state as mns
-            from kiro_crew import older_sandboxes
             from kiro_crew.apps.manager import register_builtin_apps
 
             register_builtin_apps()
-            # Notes' start gate scans the host process table for older sandboxes and
-            # refuses when it cannot be read. Make that read fail here, as it can on a
-            # CI runner, and answer the gate's own probe, so this pins the mask lift and
-            # not whether the host lets the scan through.
-            monkeypatch.setattr(older_sandboxes, "sandboxes_masking_only", lambda *a, **k: None)
-            monkeypatch.setattr(mns, "older_sandboxes_masking_only_the_old_dir", lambda: [])
         else:
             self._install(tmp_path, name, ["secrets.json"])
         asked: list[tuple[str, bool]] = []

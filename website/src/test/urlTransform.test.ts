@@ -68,7 +68,7 @@ describe('urlTransform', () => {
       expect(urlTransform('C:/Users/me/doc.html', 'href')).toBe('')
     })
 
-    it('still strips a drive path when no key is given (md-notebook href path)', () => {
+    it('still strips a drive path when no key is given', () => {
       expect(urlTransform('C:/Users/me/doc.html')).toBe('')
     })
 

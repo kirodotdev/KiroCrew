@@ -33,6 +33,30 @@ def _ledger_create_ignores_live_memory(_floor_monkeypatch):
 
 
 @per_test_guard
+def _boot_pacer_reads_an_ample_host(_floor_monkeypatch):
+    """The autonudge boot pacer never waits on this runner's memory.
+
+    ``AutoNudgeService.start()`` releases the loops due at boot through
+    ``boot_pacer.BootPacer``, which reads the live host posture and holds the queue
+    while it is critical. A runner short of memory would then stall every test that
+    starts a service with an overdue loop. Pinned to ``ample`` here; a test about the
+    pacing passes its own reader to ``BootPacer``. Every tick also asks
+    ``memory_hold.read_admission`` and is held while memory is critical, so that
+    reader admits here too; a test about the hold sets its own.
+    """
+    from kiro_crew.autonudge_service import boot_pacer, memory_hold
+
+    async def _ample() -> str:
+        return "ample"
+
+    async def _admitted() -> tuple[bool, str]:
+        return True, ""
+
+    _floor_monkeypatch.setattr(boot_pacer, "read_host_posture", _ample)
+    _floor_monkeypatch.setattr(memory_hold, "read_admission", _admitted)
+
+
+@per_test_guard
 def _no_host_posture_published(_floor_monkeypatch):
     """No test inherits a host posture an earlier notifier test published.
 
@@ -104,16 +128,38 @@ def _fresh_reexec_environment(_floor_monkeypatch):
 
 
 @per_test_guard
-def _fresh_released_sessions_warning(_floor_monkeypatch):
-    """Start every test with the stranded-records warning not yet given.
+def _fresh_orphan_scan_skip_warning(_floor_monkeypatch):
+    """Start every test with the skipped-orphan-scan line not yet given.
 
-    ``released_sessions.sweep`` warns once per process about records that wait on a
-    backend that is not selected, so a test that drives that warning would
-    otherwise silence it for every later test on the same worker.
+    ``_our_orphan_pids`` says once per process that the Windows orphan scan does not
+    run, so a test that reaches it with ``IS_WINDOWS`` set would otherwise silence it
+    for every later test on the same worker. Set through the facade, which writes the
+    value into the owner that reads it.
     """
-    from kiro_crew import released_sessions
+    session_pid = sys.modules.get("kiro_crew.session_pid")
+    if session_pid is not None:
+        _floor_monkeypatch.setattr(session_pid, "_orphan_scan_skip_logged", False)
 
-    _floor_monkeypatch.setattr(released_sessions, "_stranded_warned", False)
+
+@per_test_guard
+def _fresh_harness_floor_warnings():
+    """Clear the bad ``agent.harness_sandbox`` warn-once set before and after each test.
+
+    ``agent_sdk.tool_gate._FLOOR_WARNED`` holds the (harness, value) pairs this
+    process logged once, so one test's entry would silence a later test's WARNING.
+    """
+
+    def clear():
+        tool_gate = sys.modules.get("kiro_crew.agent_sdk.tool_gate")
+        warned = getattr(tool_gate, "_FLOOR_WARNED", None)
+        if warned is not None:
+            warned.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
 
 
 @per_test_guard
@@ -248,6 +294,27 @@ def _reset_browser_media_watches():
 
 
 @per_test_guard
+def _reset_kas_machine_fence_config():
+    """Start each test with no reused config read behind the machine token fence.
+
+    ``agent_sdk.kas_machine.fenced_token_path`` keeps a ``config.json`` read for two
+    seconds where no watcher runs, and the agent file gate asks it on every path, so
+    one test's machine mode would fence (or miss) the next test's token file.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.agent_sdk.kas_machine")
+        if module is not None:
+            module._fence_config = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_pending_trace_links():
     """Start each test with no pending worker-creation or patrol report links.
 
@@ -290,6 +357,20 @@ def _forget_observed_people():
     people = sys.modules.get("kiro_crew.shared_crew.people")
     if people is not None:
         people.reset_for_tests()
+    yield
+
+
+@per_test_guard
+def _forget_usage_account():
+    """Forget the signed-in account ``/api/sessions/usage`` tags its answer with.
+
+    Production never clears these module globals, so a test whose fake service
+    reports an identity left an ``account`` key in a later test's answer.
+    """
+    sessions = sys.modules.get("kiro_crew.dashboard.handlers.sessions")
+    if sessions is not None:
+        sessions._usage_account_fp = ""
+        sessions._usage_account_tag = ""
     yield
 
 
@@ -446,6 +527,7 @@ def _reset_safety_override_between_tests():
 
     _reset_safety_override()
     _reset_yolo_policy_state()
+    _reset_kept_grants()
     yield
     # Drained BEFORE the reset below, and (by pytest's fixture teardown order --
     # finalizers run in reverse of setup order, so a fixture set up AFTER this
@@ -461,6 +543,26 @@ def _reset_safety_override_between_tests():
     drain_breadcrumb_writes()
     _reset_safety_override()
     _reset_yolo_policy_state()
+    _reset_kept_grants()
+
+
+def _reset_kept_grants() -> None:
+    """Forget the boot verdict and stop recording kept grants, as a new process would.
+
+    The verdict is decided once per process image and the recorders arm once per
+    boot, so without this the first test that boots a dashboard decides both for
+    every later test in the worker. Imported lazily: only a test that loaded the
+    modules can have armed them.
+    """
+    kept_grants = sys.modules.get("kiro_crew.kept_grants")
+    if kept_grants is not None:
+        kept_grants._reset_for_tests()
+    kept_yolo = sys.modules.get("kiro_crew.kept_yolo")
+    if kept_yolo is not None:
+        kept_yolo._reset_for_tests()
+    chat_trust_restart = sys.modules.get("kiro_crew.dashboard.chat_trust_restart")
+    if chat_trust_restart is not None:
+        chat_trust_restart._reset_for_tests()
 
 
 @per_test_guard
@@ -500,6 +602,21 @@ def _forget_enterprise_profile_pin():
         module = sys.modules.get("kiro_crew.platform.enterprise_policy_fetch")
         if module is not None:
             module._pinned = ""
+
+    forget()
+    yield
+    forget()
+
+
+@per_test_guard
+def _forget_pinned_gateway_spec_path():
+    """Forget the gateway ``PATH`` part a broker start or gatewayd pins for its life."""
+    import sys
+
+    def forget() -> None:
+        module = sys.modules.get("kiro_crew.env")
+        if module is not None:
+            module._PINNED_GATEWAY_SPEC_PATH = None
 
     forget()
     yield
@@ -703,18 +820,20 @@ def _restore_autonudge_singleton():
 def _fresh_aws_bin_dir_trust(_floor_monkeypatch):
     """Start each test with the deploy engine's empty fallback-directory trust state.
 
-    ``deploy.engine`` keeps two process globals for the AWS tooling dirs: the
+    ``deploy.engine`` keeps three process globals for the AWS tooling dirs: the
     ``_TRUSTED_AWS_BIN_DIRS`` snapshot that every resolver walk, ``run_aws`` and
-    ssh spawn republishes, and ``_WARNED_AWS_BIN_DIR_REFUSALS``, the refusals
-    already logged. A test that builds a child env from an absolute head reads
-    the snapshot, so one an earlier test on the same worker left would decide
-    what that child's PATH holds. Patched only when the module is already
-    imported: importing it here would load the deploy engine into every test.
+    ssh spawn republishes, and ``_WARNED_AWS_BIN_DIR_REFUSALS`` and
+    ``_WARNED_AWS_TOOL_REFUSALS``, the refusals already logged. A test that
+    builds a child env from an absolute head reads the snapshot, so one an
+    earlier test on the same worker left would decide what that child's PATH
+    holds. Patched only when the module is already imported: importing it here
+    would load the deploy engine into every test.
     """
     engine = sys.modules.get("kiro_crew.deploy.engine")
     if engine is not None:
         _floor_monkeypatch.setattr(engine, "_TRUSTED_AWS_BIN_DIRS", ())
         _floor_monkeypatch.setattr(engine, "_WARNED_AWS_BIN_DIR_REFUSALS", set())
+        _floor_monkeypatch.setattr(engine, "_WARNED_AWS_TOOL_REFUSALS", set())
 
 
 @per_test_guard
@@ -781,6 +900,29 @@ def _fresh_hardlink_spec_warnings():
 
 
 @per_test_guard
+def _fresh_unhashable_agents_dir_warnings():
+    """Start each test with no agents folder already warned about for an unhashable entry.
+
+    ``dir_revision._AGENTS_DIR_UNHASHABLE_LOGGED`` holds the folders whose WARNING this
+    process wrote, which would silence this test's record; ``_RECENT_REVISIONS`` the
+    latest walk per folder. Cleared in place before and after, when imported, read
+    with ``getattr`` so a tree without them (``prove.py``'s revert) runs its tests.
+    """
+
+    def clear():
+        dir_revision = sys.modules.get("kiro_crew.agent_discovery_parts.dir_revision")
+        for name in ("_AGENTS_DIR_UNHASHABLE_LOGGED", "_RECENT_REVISIONS"):
+            if (held := getattr(dir_revision, name, None)) is not None:
+                held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_cjk_segmenter():
     """Forget session search's registered Chinese segmenter around each test.
 
@@ -830,23 +972,6 @@ def _disable_dev_fleet_background_tasks(_floor_monkeypatch):
     via ``monkeypatch.setattr(worktree_ops, "_background_tasks_disabled", lambda: False)``.
     """
     _floor_monkeypatch.setenv("KIROCREW_DEVFLEET_NO_BACKGROUND", "1")
-
-
-@per_test_guard
-def _fresh_dev_fleet_service_reads(_floor_monkeypatch):
-    """Start each test with no cached start identity and no in-flight service read.
-
-    ``dev_fleet.live_service`` keeps the health route's start-id cache and the two
-    in-flight tasks (start id, service probe) as process globals. A value one test
-    cached would answer the next test's ``/api/health`` inside the TTL, and a task
-    left in flight belongs to that test's closed event loop. Patched only when the
-    module is already imported, so a test that never loads Dev Fleet pays nothing.
-    """
-    live_service = sys.modules.get("kiro_crew.apps.builtins.dev_fleet.live_service")
-    if live_service is not None:
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_START_ID_CACHE", None)
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_START_ID_INFLIGHT", None)
-        _floor_monkeypatch.setattr(live_service, "_GATEWAY_SERVICE_INFLIGHT", None)
 
 
 @per_test_guard
@@ -981,6 +1106,7 @@ def _isolate_context_store_caches(_floor_monkeypatch):
         return
     _floor_monkeypatch.setattr(context, "_memory_stores", dict(context._memory_stores))
     _floor_monkeypatch.setattr(context, "_lesson_stores", dict(context._lesson_stores))
+    _floor_monkeypatch.setattr(context, "_workspace_config_sub", None, raising=False)
 
 
 @per_test_guard
@@ -996,6 +1122,22 @@ def _isolate_member_identity_cache(_floor_monkeypatch):
     if member_db is None:
         return
     _floor_monkeypatch.setattr(member_db, "_IDENTITY_CACHE", {})
+
+
+@per_test_guard
+def _isolate_member_records_seal(_floor_monkeypatch):
+    member_records = sys.modules.get("kiro_crew.member_records")
+    if member_records is None:
+        return
+    _floor_monkeypatch.setattr(member_records, "_sealed_homes", set(), raising=False)
+
+
+@per_test_guard
+def _isolate_builtin_manifest_listing(_floor_monkeypatch):
+    credential_masks = sys.modules.get("kiro_crew.apps.credential_masks")
+    if credential_masks is None:
+        return
+    _floor_monkeypatch.setattr(credential_masks, "_builtin_listing", None, raising=False)
 
 
 @per_test_guard
@@ -1032,14 +1174,16 @@ def _isolate_display_verdicts():
     Any test that boots the dashboard's startup hooks turns it on for the whole
     process, and nothing turns it off. A later test in the same worker then gets
     the persistent MAC key instead of the per-process salt, and the cache-key
-    tests in ``test_chat_utils`` fail depending on test order.
+    tests in ``test_chat_utils`` fail depending on test order. The module is read
+    through ``sys.modules``: one never imported never turned persistence on, and an
+    import here would run while the test's own ``sys.modules`` patches still hold.
     """
     try:
         yield
     finally:
-        from kiro_crew.dashboard import display_verdicts as _dv
-
-        _dv.disable_for_tests()
+        display_verdicts = sys.modules.get("kiro_crew.dashboard.display_verdicts")
+        if display_verdicts is not None:
+            display_verdicts.disable_for_tests()
 
 
 @per_test_guard
@@ -1082,37 +1226,6 @@ def _disarm_agent_slice_memory_high():
 
 
 @per_test_guard
-def _reset_crewmate_worker_slots():
-    """A test that registers a session key as a crewmate worker must not leak it.
-
-    ``_CREWMATE_WORKER_SLOTS``, ``_CREWMATE_WORKER_MEMBERS`` and
-    ``_CREWMATE_WORKER_PROMPT_IN_CONTEXT`` are process-wide in
-    ``kiro_crew.members_parts.member_sessions``.
-    ``note_crewmate_worker_session`` mutates them directly (not through a
-    monkeypatch), so a test that calls ``resolve_session_agent_bindings`` or
-    ``note_worker_session`` with a worker execution silently contaminates every
-    later test on the same xdist worker that calls ``get_or_create`` on the same
-    key: the allocation's crewmate-worker gate fires and raises
-    ``CapabilityStartupError("capability_harness_unsupported")`` against a plain
-    mock provider that never set ``mate_worker_kit_supported = True``.
-    """
-
-    def clear():
-        module = sys.modules.get("kiro_crew.members_parts.member_sessions")
-        if module is not None:
-            module._CREWMATE_WORKER_SLOTS.clear()
-            module._CREWMATE_WORKER_MEMBERS.clear()
-            module._CREWMATE_WORKER_PROMPT_IN_CONTEXT.clear()
-            module._SESSION_BACKEND_PICKS.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@per_test_guard
 def _reset_live_execution_records():
     """A reused temporary home must not inherit another test's live records."""
 
@@ -1121,6 +1234,8 @@ def _reset_live_execution_records():
             ("kiro_crew.execution_context", "_LIVE_EXECUTIONS"),
             ("kiro_crew.execution_context", "_VOUCHED_EXECUTIONS"),
             ("kiro_crew.subagent_persistence", "_LIVE_RUN_STATES"),
+            ("kiro_crew.running_bot_turns", "_RUNNING"),
+            ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
         ):
             module = sys.modules.get(name)
             if module is not None:
@@ -1142,8 +1257,52 @@ def _reset_live_execution_records():
 
 
 @per_test_guard
+def _reset_subagent_memory_price_holders():
+    """Sizing must not inherit the settled rows of another test's managers.
+
+    Clear both the standalone owner and the facade without importing either:
+    the owner can be loaded before the facade composes its globals.
+    """
+
+    def clear():
+        for name in ("kiro_crew.subagent_parts.host_memory", "kiro_crew.subagent"):
+            module = sys.modules.get(name)
+            if module is not None:
+                module._MEMORY_PRICE_HOLDERS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_builtin_discovery_scan():
+    """Start each test with no kept scan of the package's builtin apps.
+
+    ``apps.discovery._package_scan`` keeps the last whole scan of the package's
+    ``builtins/`` for the process, keyed on that directory's inode and mtime only. A
+    test that patches the manifest reader or the path screen would otherwise read the
+    scan an earlier test on the worker left.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.apps.discovery")
+        if module is not None:
+            module._package_scan = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_subagent_not_due_memo():
-    """Start each test with no remembered not-yet-due runs from the tombstone sweep.
+    """Start each test with no remembered not-yet-due runs from the tombstone sweep,
+    and no run whose kept-folder warning was already given.
 
     The memo is keyed by agent id and a tombstone's inode, size and mtime. Tests
     reuse agent ids and temporary paths, so a verdict one test left could let the
@@ -1154,6 +1313,93 @@ def _reset_subagent_not_due_memo():
         module = sys.modules.get("kiro_crew.subagent_persistence")
         if module is not None:
             module._NOT_DUE_MEMO.clear()
+            held = getattr(module, "_BACKFILL_HELD", None)
+            if held is not None:
+                held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_ws_close_log_budget():
+    """Start each test with the minute budget of ``/api/ws`` open and close lines unspent."""
+
+    def cold():
+        module = sys.modules.get("kiro_crew.dashboard.ws_close_log")
+        if module is not None:
+            module._window_start = float("-inf")
+            module._window_lines = 0
+
+    cold()
+    try:
+        yield
+    finally:
+        cold()
+
+
+@per_test_guard
+def _reset_waiting_sends():
+    """Start each test with no dashboard send or channel message waiting in fair admission.
+
+    Each entry holds an admission bound to that test's own admission service, so an
+    entry one test left would let a later test's Stop on the same key cancel work in
+    the earlier test's service.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.shared_crew.admission_entry")
+        # getattr: prove.py runs the tests on a tree with these maps reverted away.
+        for name in ("_WAITING_SENDS", "_WAITING_CHANNEL_TURNS"):
+            getattr(module, name, {}).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_app_scope_grant_facts():
+    """Start each test with no app grant facts stored for a scope refusal's wording.
+
+    The entries hold what one test's manifest, install record and clock said about
+    an app. Tests reuse app names, so an entry one test left could word the next
+    test's refusal.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.token_auth_app_scope")
+        if module is not None:
+            module._app_grant_facts.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_persisted_truncation_reports():
+    """Start each test with no truncated spawn listing already reported.
+
+    ``api_spawn_list`` remembers the truncation it last logged per audit identity,
+    and the owner's identity is ``<owner>`` in every test, so a report one test
+    left would turn the next test's WARNING into a DEBUG. A module without the
+    name is left alone, so ``prove.py``'s reverted tree still reaches the tests'
+    own assertions.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.dashboard.handlers.messaging")
+        reported = getattr(module, "_PERSISTED_TRUNCATION_REPORTED", None)
+        if reported is not None:
+            reported.clear()
 
     clear()
     try:
@@ -1175,6 +1421,37 @@ def _reset_chromium_opt_in_record():
         record = getattr(module, "_CHROMIUM_OPT_IN_RETRY_AT", None)
         if record is not None:
             record.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_code_channel_owner_only_notices():
+    """Start each test with no remembered code-channel owner-only notice, and no
+    channel remembered as being opened.
+
+    ``shared_refusal._noticed`` throttles the notice per person and channel on the
+    clock, and tests reuse both ids, so a notice one test sent could silence the
+    next test's. ``routing._opening`` lets a channel's unmentioned messages through
+    while it is opened, so one a test left would admit the next test's.
+    ``publishing._pr_status_held`` holds a channel whose ``pr_status`` Slack
+    refused, for the process, so a refusal one test planted would mute the next.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.slack.code_channels.shared_refusal")
+        if module is not None:
+            module._noticed.clear()
+        routing = sys.modules.get("kiro_crew.slack.code_channels.routing")
+        if routing is not None:
+            routing._opening.clear()
+        publishing = sys.modules.get("kiro_crew.slack.code_channels.workspace.publishing")
+        if publishing is not None:
+            publishing._pr_status_held.clear()
 
     clear()
     try:
@@ -1486,7 +1763,8 @@ def _no_release_feed_network(_floor_monkeypatch) -> None:
     available, but note ``_do_update_check``'s outer ``except Exception`` net will
     convert it into ``error="unknown"`` rather than failing the test — so this is
     a NETWORK guard first and a diagnostic second. A test that means to exercise
-    the feed branch must stub the seam and assert on the result.
+    the feed branch must stub the seam and assert on the result. The cloud launcher's
+    ``release_dashboard._fetch_manifest`` gets an ``OSError``, which its lookup absorbs.
     """
 
     async def _refuse(url: str) -> tuple[int, bytes]:
@@ -1495,9 +1773,13 @@ def _no_release_feed_network(_floor_monkeypatch) -> None:
             "kiro_crew.dashboard.handlers.updates._fetch_feed_bytes instead"
         )
 
+    def _refuse_cdn(url: str, timeout: float) -> bytes:
+        raise OSError(f"test reached the release CDN ({url}); stub _fetch_manifest instead")
+
     _floor_monkeypatch.setattr(
         "kiro_crew.dashboard.handlers.updates._fetch_feed_bytes", _refuse, raising=True
     )
+    _floor_monkeypatch.setattr("kiro_crew.cloud.release_dashboard._fetch_manifest", _refuse_cdn)
 
 
 @per_test_guard
@@ -1507,10 +1789,13 @@ def _no_carried_auto_update_effect(_floor_monkeypatch) -> None:
     The gateway's update loop records the effect it acts on, and a recorded one
     arms the status path's background re-derivation (git probes, policy reads).
     Left over from one test, it changes the status field the next test reads and
-    can start that derivation inside an unrelated test's event loop.
+    can start that derivation inside an unrelated test's event loop. The same
+    goes for a click's verdict (``_click_verdict``): left over, it lets a later
+    test's ``GET /api/update/check`` answer from it instead of checking.
     """
     from kiro_crew.dashboard.handlers import updates
 
+    _floor_monkeypatch.setattr(updates, "_click_verdict", None)
     _floor_monkeypatch.setattr(updates, "_auto_effect", None)
     _floor_monkeypatch.setattr(updates, "_auto_effect_task", None)
     _floor_monkeypatch.setattr(updates, "_shape_effect", None)

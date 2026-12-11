@@ -3,11 +3,13 @@
  *  Older Sessions hint that ends a lane, and the crew groups below the `Local`
  *  rows. Built once per shell render (`createLaneRows`), so the stamps belong to
  *  that render's pass. */
-import { Fragment } from 'react'
+import { Fragment, memo, useCallback, type ComponentProps } from 'react'
+import { motion } from 'framer-motion'
 import { FolderBody } from '../../components/FolderBody'
 import { WindowedSessionRow } from '../chat/sessionRowWindow'
 import type { StaleSplit } from '../staleCollapse'
 import { i18nT } from '../../i18n/t'
+import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import type { Slot } from './types'
 import { sessionRowIdentity } from './rowIdentity'
@@ -19,32 +21,29 @@ import { SessionRow } from './SessionRow'
 import { StaleExpander } from './StaleExpander'
 import type { SidebarScope } from './scope'
 import { KindSectionHeader, sectionHeaders, sectionRows } from './kindSections'
+import { isActiveIn, useRowStatusSelect, type RowStatus } from './rowStatus'
 
-/** Rows at or past this paint ordinal share ONE `orderStamp`, so an insertion
- *  or reorder above them does not re-render them: they snap into their new
- *  position instead of springing there.
+/** Only the first this-many paint positions enroll in layout projection; rows
+ *  at or past it snap into a new position instead of springing there.
  *
- *  `orderStamp` exists so a displaced row re-renders and framer measures it
- *  (see `RowPlacement.orderStamp` in ./rows). Stamped as a plain ordinal, a New Chat landing at the
- *  top of a 160-session sidebar shifts every ordinal by one and voids all 160
- *  memo boundaries in one commit — 160 row bodies, 160 layout measurements and
- *  a group-wide spring — for a change whose visible effect is a handful of rows
- *  sliding down by one slot. The rows below the fold are displaced too, but
- *  nobody sees them move, so their spring buys nothing.
+ *  Framer measures every enrolled node on a layout change, so enrolling all
+ *  160 rows of a big sidebar would pay 160 measurements and a group-wide spring
+ *  for a change whose visible effect is a handful of rows sliding by one slot.
+ *  The rows below the fold are displaced too, but nobody sees them move.
  *
  *  48 rows is roughly two sidebar viewports of 56px rows: the visible
  *  displacement stays continuous (the persistent-element rule in
- *  website/AGENTS.md is about what the user can see move), while the per-insert
- *  cost is bounded by this constant instead of growing with the session count.
- *  The deliberate casualty: a user scrolled deep into the list sees rows beyond
- *  the window snap rather than slide when something above them moves. The
- *  ordinal-bump above the window still has its usual cost, so this is a bound,
- *  not a fix for rows inside it. Pinned by ChatSidebar.rowMemo.test.tsx. */
+ *  website/AGENTS.md is about what the user can see move), while the
+ *  measurement cost is bounded by this constant instead of growing with the
+ *  session count. The deliberate casualty: a user scrolled deep into the list
+ *  sees rows beyond the window snap rather than slide when something above them
+ *  moves. A displaced row does not re-render to be measured (`RowOrderPulse`).
+ *  Pinned by ChatSidebar.animCap.test.tsx and ChatSidebar.rowMemo.test.tsx. */
 export const SIDEBAR_DISPLACEMENT_WINDOW = 48
 
 /** The lane row renderers for one shell render. */
 export function createLaneRows(shell: SidebarScope) {
-  const { collapsedCrews, collapsedSpaces, connected, crewEnable, historyOpen, hoverPinRef, isActiveRow, isStaleExempt, kindSections,
+  const { collapsedCrews, collapsedSpaces, connected, crewEnable, historyOpen, hoverPinRef, isStaleExempt, kindSections,
     listNarrowed, openHistoryPane, rowActions, rowAnimEnabled, rowMotionHeld, rowViews, setStaleExpanded, shownCrewGroups,
     shownCrewRows, sidebarRows, staleCollapseMs, staleExpanded, staticRows, toggleCrewCollapsed,
     toggleSpaceCollapsed } = shell
@@ -111,7 +110,7 @@ export function createLaneRows(shell: SidebarScope) {
       return (
         <Fragment key={sessionRowIdentity(s)}>
           {kind && <KindSectionHeader key={`kind-section-stale-${kind}-${containerId}`} kind={kind} />}
-          {renderSessionRow(s, depth, false)}
+          {renderSessionRow(s, depth, null)}
         </Fragment>
       )
     })
@@ -146,24 +145,25 @@ export function createLaneRows(shell: SidebarScope) {
   // scope namespaces the Framer layoutId per render location. A multi-tag slot
   // can render in several columns at once; same layoutId in one LayoutGroup
   // collides (Framer paints one, hides the rest). Distinct scope = distinct id.
-  // Paint-order stamp threaded through every row this render — see
-  // RowPlacement.orderStamp for why the memo boundary needs it.
-  // Stamps are keyed by (scope, row) and remembered for this render's closure.
+  // Paint ordinal of every row this render, which decides whether the row is
+  // inside SIDEBAR_DISPLACEMENT_WINDOW and so enrolled in layout projection.
+  // Ordinals are keyed by (scope, row) and remembered for this render's closure.
   // Folder blocks are rendered by a CHILD (SortableFolderBlock /
   // SortableSubfolderBlock call `renderFolderBlock` from their own render), and
   // dnd-kit re-renders those children on its own, e.g. when it re-measures a
   // droppable after a row mounts. That deferred call runs after this render's
-  // pass has stamped every row, so a running counter would hand every row in
-  // the block the clamped stamp: all of them re-render with row animation off,
-  // then again when the next shell render restores the real stamps. Reusing the
-  // stamp the pass already assigned keeps the deferred render's row view
-  // identical, so the rows bail out of it. `sessionRowStampCount` is the running
-  // total across scopes, which is what the clamp counts.
+  // pass has given every row its ordinal, so a running counter would put every
+  // row in the block past the window: all of them re-render with row animation
+  // off, then again when the next shell render restores the real ordinals.
+  // Reusing the ordinal the pass already assigned keeps the deferred render's
+  // row view identical, so the rows bail out of it. `sessionRowStampCount` is
+  // the running total across scopes, which is what the window counts.
   const sessionRowStamps = new Map<string, Map<string, number>>()
   let sessionRowStampCount = 0
-  const renderSessionRow = (s: Slot, _indent: number, showDivider: boolean, scope = 'list', navScope = scope, holdContainer = navScope, conductor?: ConductorRowView, folderConductor?: boolean, crew?: CodeChannelCrewView) => {
-    // Clamped, not raw: rows past the window share a stamp and bail out of a
-    // displacement above them (see SIDEBAR_DISPLACEMENT_WINDOW).
+  // The enrolled rows in paint order, filled as this pass reaches them and read
+  // by `RowOrderPulse` once the lane has rendered.
+  const orderPass: RowOrderPass = { enrolled: [] }
+  const renderSessionRow = (s: Slot, _indent: number, dividerNext: Slot | null, scope = 'list', navScope = scope, holdContainer = navScope, conductor?: ConductorRowView, folderConductor?: boolean, crew?: CodeChannelCrewView) => {
     let scopeStamps = sessionRowStamps.get(scope)
     if (!scopeStamps) {
       scopeStamps = new Map<string, number>()
@@ -175,9 +175,10 @@ export function createLaneRows(shell: SidebarScope) {
       orderStamp = Math.min(sessionRowStampCount, SIDEBAR_DISPLACEMENT_WINDOW)
       sessionRowStampCount += 1
       scopeStamps.set(stampKey, orderStamp)
+      if (orderStamp < SIDEBAR_DISPLACEMENT_WINDOW) orderPass.enrolled.push([scope, stampKey].join('\u0000'))
     }
     const view = rowViews.view(s, {
-      scope, navScope, holdContainer, showDivider, orderStamp, conductor, folderConductor, crew,
+      scope, navScope, holdContainer, dividerNext, conductor, folderConductor, crew,
       // staticRows (the compositor drawer) folds into the one row-animation
       // gate: projection under a WAAPI-driven ancestor mis-attributes the
       // panel's motion to the rows, so the drawer disables row animation
@@ -193,10 +194,10 @@ export function createLaneRows(shell: SidebarScope) {
     // rows; the row model's `windowOf` names the rows that never stub.
     const { title, keepMounted } = rowViews.windowOf(s)
     return (
-      <WindowedSessionRow key={view.identity} rowId={view.identity} slotKey={s.key} navScope={navScope} holdContainer={holdContainer}
+      <OpenRowWindow key={view.identity} slot={s} rowId={view.identity} slotKey={s.key} navScope={navScope} holdContainer={holdContainer}
         title={title} keepMounted={keepMounted}>
         <SessionRow view={view} actions={rowActions} />
-      </WindowedSessionRow>
+      </OpenRowWindow>
     )
   }
 
@@ -215,10 +216,46 @@ export function createLaneRows(shell: SidebarScope) {
         body: (open, children) => <FolderBody padding={FOLDER_BODY_OPEN_PADDING} open={open}><div className={FOLDER_BODY_CLS}>{children}</div></FolderBody>,
       }}
       renderRows={(rows, scope) => rows.map((s, i) => renderSessionRow(
-        s, 0, i < rows.length - 1 && !isActiveRow(s) && !isActiveRow(rows[i + 1]), scope,
+        s, 0, rows[i + 1] ?? null, scope,
       ))} />
   ))]
-  return { splitStale, renderStaleSection, renderOlderSessionsHint, renderSessionRow, localGroupHeader, renderCrewGroups }
+  return { splitStale, renderStaleSection, renderOlderSessionsHint, renderSessionRow, localGroupHeader, renderCrewGroups, orderPass }
+}
+
+/** The rows one shell render enrolled in layout projection, in paint order. */
+export interface RowOrderPass { enrolled: string[] }
+
+/** Starts the session rows' layout spring when their order changes.
+ *
+ *  Framer animates a layout change only for a node it measured before the
+ *  commit, and a node is measured when it re-renders. Inside a `LayoutGroup`,
+ *  though, one member measuring makes every member measure. So instead of
+ *  making each displaced row re-render to be measured (a New Chat at the top
+ *  would re-render the whole displacement window, menus and all), this one
+ *  hidden member of the rows' group re-renders, and so measures the group,
+ *  exactly when the enrolled order differs from the last one: the displaced
+ *  rows then spring without rendering.
+ *
+ *  Render it AFTER the lanes, inside the same `LayoutGroup`: it reads the order
+ *  the rows rendered before it in this pass wrote into *pass*, so a folder
+ *  block's rows (rendered by a child of the shell) are counted too. */
+export function RowOrderPulse({ pass }: { pass: RowOrderPass }) {
+  return <RowOrderPulseNode order={pass.enrolled.join('\u0001')} />
+}
+
+const RowOrderPulseNode = memo(function RowOrderPulseNode(_: { order: string }) {
+  // Prints no text, but the rows it measures re-render on a language switch,
+  // and the ratchet holds every memo() boundary in this file to subscribing.
+  useLanguageGeneration()
+  return <motion.div layout aria-hidden="true" data-row-order-pulse="" style={{ display: 'none' }} />
+})
+
+/** A windowed row that also never stubs while it is the open row, which it reads
+ *  from the row-status store, so a chat switch re-renders this wrapper for the two
+ *  rows involved and not the lane above them. */
+function OpenRowWindow({ slot, keepMounted, ...props }: ComponentProps<typeof WindowedSessionRow> & { slot: Slot }) {
+  const isOpen = useRowStatusSelect(useCallback((st: RowStatus) => isActiveIn(st, slot), [slot]))
+  return <WindowedSessionRow {...props} keepMounted={keepMounted || isOpen} />
 }
 
 /** What `createLaneRows` hands the folder blocks and the lanes. */

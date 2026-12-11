@@ -28,7 +28,9 @@ def _doctor_managed_service_policy(issues: list[str]) -> None:
     a loaded systemd unit that lags this build's (the lines `service status`
     prints, :func:`kiro_crew.service.controller.stale_unit_notes`). A unit whose
     ``Restart=`` is not ``always`` is warned about but is not an issue
-    (:func:`kiro_crew.service.controller.restart_policy_notes`)."""
+    (:func:`kiro_crew.service.controller.restart_policy_notes`). Our unit held by
+    both systemd scopes is an issue, reported with the per-user unit's cleanup
+    (:func:`kiro_crew.service.controller.two_scope_unit_note`), never run."""
     state = cli_doctor.service_controller.installed_service_has_managed_marker()
     if state is None:
         return
@@ -39,6 +41,13 @@ def _doctor_managed_service_policy(issues: list[str]) -> None:
         print("  watchdog:    ⚠️  installed definition predates managed-service defaults")
         print("               Fix: run `kirocrew service install` once, then restart the service")
         issues.append("managed service definition is outdated")
+    two_scopes = cli_doctor.service_controller.two_scope_unit_note()
+    if two_scopes:
+        headline, *cleanup = two_scopes.splitlines()
+        print(f"  scopes:      ⚠️  {headline}")
+        for line in cleanup:
+            print(f"               {line}")
+        issues.append("managed service unit is installed in both systemd scopes")
     notes = cli_doctor.service_controller.stale_unit_notes()
     for note in notes:
         print(f"  unit:        ⚠️  {note}")
@@ -456,15 +465,28 @@ def _doctor_configuration(cfg: KiroCrewConfig, issues: list[str]) -> DashboardBi
     from kiro_crew.config import loader_credentials
     from kiro_crew.doctor_checks import confinement
 
-    creds = loader_credentials.resolve_env_credentials(
+    env_creds = loader_credentials.resolve_env_credentials(
         {k: v for k in loader_credentials.CREDENTIAL_KEYS if (v := os.environ.get(k, ""))}
     )
+    creds = env_creds
     creds_read = False
     with render._unreadable_skips_section(
         issues, "credentials", confined=confinement._doctor_vantage_confined
     ):
         creds = cfg.load_credentials()
         creds_read = True
+    if (
+        creds_read
+        and creds == env_creds
+        and render._known_confined(confinement._doctor_vantage_confined)
+    ):
+        # The agent sandbox masks the credentials file with an empty stand-in, so
+        # inside a sandbox a read that found nothing beyond the environment is no
+        # evidence that a credential is absent: it is reported like a denied read.
+        render._print_confined_skip(
+            "credentials", render._safe_display(os.fsdecode(cli_doctor.env_path()))
+        )
+        creds_read = False
     creds_unreadable = not creds_read
     _has_slack = bool(creds.get("SLACK_APP_TOKEN") and creds.get("SLACK_BOT_TOKEN"))
     _local = cli_doctor.is_local_only(_host, _has_slack)
@@ -539,18 +561,52 @@ def _doctor_running_version(port: int, issues: list[str]) -> None:
 def _bundle_version_alignment() -> str:
     """The ``version_alignment:`` line ``kirocrew doctor --bundle`` puts in ``versions.txt``.
 
-    ``kirocrew status``'s ``Version:`` text for the ``running:`` row's two readings,
-    with no age: ``/api/health`` carries no start time.
+    ``kirocrew status``'s ``Version:`` text for the ``running:`` row's two readings.
+    ``/api/health`` carries no start time, so only when they differ is ``/api/status``
+    read as the owner, as ``kirocrew status`` reads it, for the mismatch age; when
+    that sign-in fails the line has no age, as on status.
     """
     # In-function: a family binds no project module at module scope (the facade rule).
-    from kiro_crew.cli_server import _format_version_line
+    from kiro_crew.cli_server import _format_version_line, _owner_status
     from kiro_crew.port_resolution import resolve_client_port
     from kiro_crew.service import live_target
 
     port = resolve_client_port(None)
-    return _format_version_line(
-        {"version": _running_gateway_version(port)}, live_target.selected_version()[0], None
-    )
+    running = _running_gateway_version(port)
+    selected, changed_at = live_target.selected_version()
+    if running and selected and running != selected:
+        data = _owner_status(port)
+        if isinstance(data, dict) and data.get("version"):
+            return _format_version_line(data, selected, changed_at)
+    return _format_version_line({"version": running}, selected, None)
+
+
+def _doctor_remote_access_hint(port: int) -> None:
+    """Print how to reach the dashboard from a laptop, on an SSH or Session Manager shell.
+
+    The boot line's rule (``format_dashboard_urls``): the routable address the SSH
+    client reached, else a placeholder with the machine's own name beside it, which
+    on a cloud VM is a private name the laptop cannot resolve.
+    """
+    from kiro_crew.dashboard import urls
+
+    is_ssh = urls.is_ssh_session()
+    if not is_ssh and not urls.is_ssm_session():
+        return
+    server = urls.ssh_server_address()
+    placeholder = "<the host you ssh to>" if is_ssh else "<the host you reach this box on>"
+    print("\n  💡 Remote access: Run on your LOCAL machine:")
+    print(f"     ssh -NL {port}:localhost:{port} {server or placeholder}")
+    if server is None and (mh := cli_doctor.machine_hostname()):
+        print(f"     (this machine calls itself {mh})")
+    if not is_ssh:
+        from kiro_crew.cloud.ssm import _PORT_FORWARD_DOC
+
+        print(
+            f"     or Session Manager: {_PORT_FORWARD_DOC} "
+            f"(localPortNumber={port}, portNumber={port})"
+        )
+    print("     Then run: kirocrew token")
 
 
 def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str]) -> None:
@@ -560,14 +616,14 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
     # Check if gateway is running — connect to 127.0.0.1 (loopback)
     # to avoid DNS resolution issues with the configured hostname.
     # Any HTTP response (even 401/403 from token auth) means the gateway is up.
-    is_remote = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
-
     if _port:
+        # In-function: a family binds no project module at module scope (the facade rule).
+        # ``loopback_urlopen`` ignores any configured proxy, as the ``running:`` row does.
+        from kiro_crew.loopback_http import loopback_urlopen
+
         gateway_up = False
         try:
-            req = urllib.request.Request(f"http://127.0.0.1:{_port}/api/status")
-            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- loopback host literal plus a fixed internal path; the only interpolated value is the gateway port from config/env, so no scheme or host is reachable from input  # noqa: E501
-            with urllib.request.urlopen(req, timeout=2) as resp:
+            with loopback_urlopen(f"http://127.0.0.1:{_port}/api/status", timeout=2) as resp:
                 data = json.loads(resp.read())
             print(f"  gateway:     ✅ running (uptime {data.get('uptime', '?')})")
             gateway_up = True
@@ -597,12 +653,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
         if gateway_up:
             _doctor_running_version(_port, issues)
 
-        # SSH tunnel hint for remote hosts
-        if is_remote:
-            mh = cli_doctor.machine_hostname() or "this-host"
-            print("\n  💡 Remote access: Run on your LOCAL machine:")
-            print(f"     ssh -NL {_port}:localhost:{_port} {mh}")
-            print("     Then run: kirocrew token")
+        _doctor_remote_access_hint(_port)
 
     # Verify token auth is enforced on non-loopback (security check)
     if _port and not _local:

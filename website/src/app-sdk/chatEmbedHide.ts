@@ -22,7 +22,14 @@ export const CHAT_EMBED_HIDE_KEYS = [
   'toolDetails',
   /** The follow-up suggestion chips above the composer. */
   'followUps',
+  /** The running turn's reasoning row in the transcript. */
+  'thinking',
 ] as const
 
 /** One part of `ChatEmbed` that `hide` can remove. */
 export type ChatEmbedHideKey = typeof CHAT_EMBED_HIDE_KEYS[number]
+
+/** The parts of `ChatPanel` a host app can hide with its `hide` prop: the keys of
+ *  `CHAT_EMBED_HIDE_KEYS` the full chat honors. A host at `APP_SDK_LEVEL` 42 or later
+ *  honors every one. */
+export type ChatPanelHideKey = Extract<ChatEmbedHideKey, 'followUps'>

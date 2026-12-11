@@ -14,15 +14,10 @@ from aiohttp import web
 
 from kiro_crew.apps.bot_grant_store import MAX_BOT_GRANTS
 from kiro_crew.apps.bot_grants import app_granted_bots, set_app_granted_bots
+from kiro_crew.apps.routes_lifecycle import _get_app_or_refuse, _record_damaged_refusal
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.routes")
-
-
-async def _owner_denial(request: web.Request, operation: str) -> web.Response | None:
-    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-
-    return await require_owner_dashboard_request(request, operation)
 
 
 def _not_installed(name: str) -> web.Response:
@@ -52,13 +47,15 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
     """GET reads the ticked list and the scopes; PUT ``{"bots": [slug, ...]}`` replaces the list."""
     name = request.match_info["name"]
     write = request.method == "PUT"
-    denied = await _owner_denial(request, "apps.bot_grants." + ("write" if write else "read"))
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    denied = await require_owner_dashboard_request(
+        request, "apps.bot_grants." + ("write" if write else "read")
+    )
     if denied is not None:
         return denied
     if not write:
-        from kiro_crew.apps.manager import get_app
-
-        if not await asyncio.to_thread(get_app, name):
+        if not await _get_app_or_refuse(name):
             return _not_installed(name)
         return web.json_response(await asyncio.to_thread(_view, name))
     try:
@@ -78,11 +75,14 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    from kiro_crew.apps.manager import app_lifecycle_lock
+    from kiro_crew import bot_chat_app_tools
+    from kiro_crew.apps.manager import InstalledRecordShapeError, app_lifecycle_lock
 
     try:
         async with app_lifecycle_lock(name):
             stored = await asyncio.to_thread(set_app_granted_bots, name, bots)
+    except InstalledRecordShapeError as exc:
+        raise _record_damaged_refusal(name, exc) from None
     except (OSError, ValueError):
         logger.warning("could not save an app's ticked Bots", exc_info=True)
         return web.json_response(
@@ -90,6 +90,9 @@ async def handle_bot_grants(request: web.Request) -> web.Response:
         )
     if stored is None:
         return _not_installed(name)
+    # A Bot ticked or unticked for an app offering tools gains or loses them on its
+    # chat's next turn (``bot_chat_app_tools``).
+    await bot_chat_app_tools.after_app_change(request.app.get("state"))
     sel().log_api_access(
         caller=str(request.get("user", "") or "dashboard"),
         operation="apps.bot_grants.write",

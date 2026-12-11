@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from kiro_crew.agent_discovery import warm_agent_specs
 from kiro_crew.agent_scratch import SharedScratchJoinError
 from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
+from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
@@ -64,10 +65,10 @@ BG_PARK_MAX_SECS = 900.0
 #: Three quick displacements therefore end the oldest runtime's turns.
 BG_PARKED_MAX = 2
 #: ``_is_stale`` reasons that kill a busy runtime instead of parking it: past the
-#: handle ceiling the process itself is the danger. ``"rss"`` is not one:
-#: a healthy kiro-cli runs at 0.6-0.8 GB, above the 500 MiB recycle threshold, so
-#: an RSS kill would end live background turns every few minutes. A busy runtime
-#: stale by RSS parks, bounded by ``BG_PARK_MAX_SECS`` and ``BG_PARKED_MAX``.
+#: handle ceiling the process itself is the danger. ``"rss"`` is not one: an RSS
+#: kill would end the live background turns of a runtime that has merely grown.
+#: A busy runtime stale by RSS parks, bounded by ``BG_PARK_MAX_SECS`` and
+#: ``BG_PARKED_MAX``.
 _BG_KILL_NOW_STALE_REASONS = frozenset({"handles"})
 #: When a runtime was parked on the drain list, for ``BG_PARK_MAX_SECS``.
 _BG_PARKED_AT_ATTR = "_kc_bg_parked_at"
@@ -298,6 +299,10 @@ class _ProviderBgSession:
     def __init__(self, sess: _BackgroundSessionEntry) -> None:
         self._sess = sess
         self._sem_held = False
+        #: The provider's billing stats as this handle's latest turn found them on
+        #: taking the permit, as a 1-tuple; empty while that turn still waits. The
+        #: caller's own snapshot can predate another caller's turn run in between.
+        self.stats_at_permit: tuple[Any, ...] = ()
         #: Whether ``sess`` was spawned under a looser ``agent.sandbox`` than is now
         #: configured; ``_provider_backed_bg_session`` supplies the real check.
         self.looser_than_configured: Callable[[], bool] = lambda: False
@@ -333,8 +338,13 @@ class _ProviderBgSession:
     ) -> AsyncIterator[AcpEvent]:
         # timeout is accepted for AcpSessionHandle signature parity; the
         # underlying provider/client manages its own stale-turn watchdog.
+        # Function-local: importing this module does not load the billing helpers.
+        from kiro_crew.llm_helpers import _billing_stats
+
+        self.stats_at_permit = ()
         await self._sess.semaphore.acquire()
         self._sem_held = True
+        self.stats_at_permit = (_billing_stats(self),)
         try:
             # A handle can outlive a tightening, so each turn checks once it holds the permit.
             if self.looser_than_configured():
@@ -565,6 +575,20 @@ class BackgroundSessionRuntime:
         backend = self._owner._configured_bg_backend_raw()
         return backend if backend is not None else self._unreadable_backend()
 
+    def _configured_bg_tier(self) -> str:
+        """The tier a fresh background process starts at: ``agent.sandbox`` raised to its floor.
+
+        The ``agent.harness_sandbox`` floor of the configured background backend, so a
+        raised floor detaches a looser background process as a stricter ``agent.sandbox``
+        does.
+        """
+        agent = self._owner._cfg.agent
+        return harness_sandbox_mode(
+            self._owner._configured_bg_backend(),
+            agent.sandbox,
+            getattr(agent, "harness_sandbox", {}),
+        )
+
     def _bg_backend_supports_runtime(self) -> bool:
         """Whether the configured backend can use the multiplexed runtime."""
         return self._owner._configured_bg_backend() in self._deps.runtime_backends()
@@ -762,8 +786,8 @@ class BackgroundSessionRuntime:
     async def reap_idle_stale_bg_runtime(self) -> bool:
         """Retire the shared background runtime once it is idle AND stale.
 
-        The staleness ceilings (``_DEFAULT_MAX_AGE_SECS`` 6 h,
-        ``_DEFAULT_MAX_RSS_MB`` 500 MiB) are otherwise checked only on the REUSE
+        The staleness ceilings (``_DEFAULT_MAX_AGE_SECS`` 6 h, and the RSS
+        ceiling :meth:`_rss_ceiling_mb`) are otherwise checked only on the REUSE
         path in :meth:`get_bg_session`, and the orphan sweep shields this pid, so
         an unused runtime would live until gateway restart. Only a runtime with NO
         active or initializing session is retired, and it is PARKED, not killed
@@ -861,7 +885,7 @@ class BackgroundSessionRuntime:
         def spawned_looser() -> bool:
             entry = self._owner._sessions.get(self._deps.background_key)
             return entry is not None and sandbox_tier_tightened(
-                entry.provider.sandbox_mode, self._owner._cfg.agent.sandbox
+                entry.provider.sandbox_mode, self._configured_bg_tier()
             )
 
         if spawned_looser():
@@ -876,7 +900,7 @@ class BackgroundSessionRuntime:
             raise RuntimeError("background session unavailable for non-kiro _bg provider")
         handle = self._deps.provider_bg_session_factory(sess)
         handle.looser_than_configured = lambda: sandbox_tier_tightened(
-            sess.provider.sandbox_mode, self._owner._cfg.agent.sandbox
+            sess.provider.sandbox_mode, self._configured_bg_tier()
         )
         return handle
 
@@ -957,9 +981,7 @@ class BackgroundSessionRuntime:
                             cached_backend,
                             configured_backend_raw,
                         )
-                    elif sandbox_tier_tightened(
-                        runtime.sandbox_mode, self._owner._cfg.agent.sandbox
-                    ):
+                    elif sandbox_tier_tightened(runtime.sandbox_mode, self._configured_bg_tier()):
                         # Parked, busy or idle: its in-flight sessions finish on it.
                         mark_identity_parked(runtime, time.monotonic())
                         await self._detach_bg_runtime_locked(
@@ -1012,8 +1034,21 @@ class BackgroundSessionRuntime:
                     def build_runtime(shared_scratch: Path | None) -> Any:
                         return AcpRuntime(
                             agent=self._deps.runtime_agent,
-                            sandbox_mode=getattr(agent_cfg, "sandbox", "auto"),
+                            # Chosen once with its backend, as the provider factory does.
+                            sandbox_mode=harness_sandbox_mode(
+                                configured_backend,
+                                getattr(agent_cfg, "sandbox", "auto"),
+                                getattr(agent_cfg, "harness_sandbox", {}),
+                            ),
                             acp_backend=configured_backend,
+                            # The same ceiling ``_rss_recycle_reason`` applies
+                            # to the provider-backed background tree after a
+                            # turn. The ``AcpRuntime`` default (500 MiB) is
+                            # under a fresh KAS tree (~670 MB), which parked
+                            # every runtime at its first RSS probe, ~325 s
+                            # after spawn. Read at spawn: a config change
+                            # reaches the runtime's ``_is_stale`` on the next one.
+                            max_rss_mb=float(self._rss_ceiling_mb()),
                             expect_mcp_reports=False,
                             shared_scratch=shared_scratch,
                             # Same operator choice the foreground provider threads
@@ -1158,6 +1193,17 @@ class BackgroundSessionRuntime:
                         self._bg_runtime = None
         raise AcpRuntimeDead("get_bg_session exhausted retries")
 
+    def _rss_ceiling_mb(self) -> int:
+        """The RSS ceiling (MiB) of the background tree, runtime or provider-backed.
+
+        ``session.watchdog_rss_max_mb`` when positive and below
+        ``BACKGROUND_RSS_FALLBACK_MB``, else that fallback.
+        """
+        ceiling = self._deps.rss_max_mb()
+        if ceiling <= 0 or ceiling > BACKGROUND_RSS_FALLBACK_MB:
+            ceiling = BACKGROUND_RSS_FALLBACK_MB
+        return ceiling
+
     async def _rss_recycle_reason(self, background_key: str) -> str | None:
         """The recycle reason when the background tree is at or over its ceiling.
 
@@ -1170,9 +1216,7 @@ class BackgroundSessionRuntime:
 
         No reading, or one that raises, yields ``None``.
         """
-        ceiling = self._deps.rss_max_mb()
-        if ceiling <= 0 or ceiling > BACKGROUND_RSS_FALLBACK_MB:
-            ceiling = BACKGROUND_RSS_FALLBACK_MB
+        ceiling = self._rss_ceiling_mb()
         # This module owns the background runtime: it spawns the provider, is the
         # one place that retires it, and the background key is a pool of one, so
         # the reading below attributes the tree to the session that alone holds it.
@@ -1239,7 +1283,7 @@ class BackgroundSessionRuntime:
             ) and not self._owner._bg_backend_supports_runtime()
             pct = provider.context_usage_pct()
             post_compaction = pct == 0.0 and self._deps.context_pct_is_unknown(provider)
-            if sandbox_tier_tightened(provider.sandbox_mode, self._owner._cfg.agent.sandbox):
+            if sandbox_tier_tightened(provider.sandbox_mode, self._configured_bg_tier()):
                 reason = "agent.sandbox is stricter than its spawn tier"
             elif overflowed:
                 reason = f"prompt too long for the model window (context reported at {pct:.0f}%)"

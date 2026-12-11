@@ -29,9 +29,11 @@ from kiro_crew.kiro_prerequisite import (
     KIRO_CLI_SSO_LOGIN_COMMAND,
     KiroPrerequisiteService,
     ProcessResult,
+    _probe_filesystem_state,
     find_kiro_cli_candidates,
     login_commands_for,
 )
+from kiro_crew.testing.links import make_dir_link
 
 
 class TestHostSandboxReadiness:
@@ -61,6 +63,53 @@ class TestHostSandboxReadiness:
         assert "claude" not in status["sandbox_blocked_backends"]
         assert "kas" not in status["sandbox_blocked_backends"]
         assert "kiro-cli" not in status["sandbox_blocked_backends"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("floors,blocked", [({"opencode": "auto"}, False), ({}, True)])
+    async def test_a_harness_with_a_sandbox_floor_is_not_held_back_while_the_sandbox_is_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, floors: dict, blocked: bool
+    ) -> None:
+        from kiro_crew import sandbox
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig()
+        cfg.agent.sandbox = "off"
+        cfg.agent.harness_sandbox = dict(floors)
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+        monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "off")
+        monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+        monkeypatch.setattr(sandbox, "_inside_kirocrew_sandbox", lambda: False)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "namespace")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(home=tmp_path, environ={}, audit_writer=_no_audit)
+        status = await service.snapshot(force=True)
+        assert ("opencode" in status["sandbox_blocked_backends"]) is blocked
+        # The floor is per harness: an enforced harness with no entry stays held back.
+        assert "codex" in status["sandbox_blocked_backends"]
+
+    @pytest.mark.asyncio
+    async def test_native_windows_holds_back_only_what_a_session_start_refuses(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A harness the Windows harness mask runs is not shown as blocked in first-run setup."""
+        from kiro_crew import sandbox, sandbox_windows
+        from kiro_crew.agent_sdk.tool_gate import WINDOWS_MASK_STATE_FOLDERS
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(sandbox_windows, "mask_refusal", lambda mode: "")
+        monkeypatch.setattr(sandbox, "configured_sandbox_mode", lambda: "auto")
+        monkeypatch.setattr(sandbox, "_governance_sandbox_floor", lambda: None)
+        monkeypatch.setattr(sandbox, "_inside_kirocrew_sandbox", lambda: False)
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "none")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(home=tmp_path, environ={}, audit_writer=_no_audit)
+        status = await service.snapshot(force=True)
+        assert not set(WINDOWS_MASK_STATE_FOLDERS) & set(status["sandbox_blocked_backends"])
+        assert "goose" in status["sandbox_blocked_backends"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -697,6 +746,61 @@ class TestKiroPrerequisiteHelpers:
 
         assert bundled is False
         assert login == KIRO_CLI_LOGIN_COMMAND
+
+    @pytest.mark.asyncio
+    async def test_windows_probe_serves_a_short_name_override_its_absolute_path(
+        self, tmp_path: Path
+    ) -> None:
+        """Windows hands every candidate through ``realpath``, so an override set
+        under an 8.3 short name (``C:\\Users\\RUNNER~1\\...``) resolves spelled
+        long. The probe carries the override's ``realpath`` to the setup gate's
+        hint, which serves that long absolute path, not bare ``kiro-cli login``. A
+        directory link stands in for the short name; it is not named like one
+        because NTFS may already give the long directory that very alias."""
+        long_dir = tmp_path / "Kiro Tools Long Name"
+        _make_executable(long_dir / "kiro-cli.exe")
+        make_dir_link(tmp_path / "short-alias", long_dir)
+
+        async def run(_command: str, _args: list[str], **_kwargs: Any) -> ProcessResult:
+            return ProcessResult(ok=True)
+
+        service = KiroPrerequisiteService(
+            platform_name="win32",
+            environ={
+                "KIROCREW_KIRO_BIN": str(tmp_path / "short-alias" / "kiro-cli.exe"),
+                "PATH": "",
+            },
+            home=tmp_path / "home",
+            data_home=tmp_path / "data-home",
+            process_runner=run,
+            audit_writer=_no_audit,
+        )
+
+        status = await service.snapshot(force=True)
+
+        assert status["installed"] is True
+        assert status["login_command"] != KIRO_CLI_LOGIN_COMMAND
+        assert os.path.realpath(long_dir / "kiro-cli.exe") in status["login_command"]
+
+    @pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="only Windows folds path case")
+    @pytest.mark.parametrize("on_path", [False, True], ids=["off-path", "on-path"])
+    def test_windows_override_in_another_letter_case_is_still_the_override(
+        self, tmp_path: Path, on_path: bool
+    ) -> None:
+        """A lower-case override is the same file to Windows: off ``PATH`` it gets
+        its absolute path, and inside a ``PATH`` directory spelled in upper case it
+        keeps the bare command."""
+        binary = tmp_path / "Kiro Tools" / "kiro-cli.exe"
+        _make_executable(binary)
+        environ = {
+            "KIROCREW_KIRO_BIN": str(binary).lower(),
+            "PATH": str(binary.parent).upper() if on_path else "",
+        }
+        _env, candidates, resolved = _probe_filesystem_state("win32", tmp_path, environ)
+
+        login, _sso, _bundled = login_commands_for(candidates[0], environ, resolved)
+
+        assert (login == KIRO_CLI_LOGIN_COMMAND) is on_path
 
     def test_no_bundled_env_keeps_the_bare_login_command(self, tmp_path: Path) -> None:
         binary = tmp_path / "resources" / "kiro-cli" / "kiro-cli"

@@ -4,7 +4,7 @@ The Linux namespace launcher and the macOS Seatbelt profile are renderings of on
 confinement plan (``kiro_crew.sandbox_plan``). Each is pinned here by ONE golden, taken
 through the live host adapter (``kiro_crew.sandbox._live_plan_host``) with every host
 input pinned so the golden does not depend on the machine that computes it: the run
-root is ``tmp_path`` and is folded to ``<ROOT>``, and every table whose entries reach
+root is ``tmp_path`` or a directory in it, folded to ``<ROOT>``, and every table whose entries reach
 either program is replaced by the small stand-in in ``_PINNED_TABLES``, so a leaf
 added to a real table leaves these goldens alone.
 
@@ -126,6 +126,13 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: pinned.home / ".kiro" / "agents")
+    # kiro-cli's MCP registry and the user's hooks dir ride the agents tree's field; their
+    # own tests pin them, and pinning them off here keeps these goldens to the output they
+    # were taken from.
+    monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [])
+    # The internal-sandbox switch rides the same field and is pinned off the same way.
+    monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
+    monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
     monkeypatch.setattr(sandbox, "carveout_chain_has_planted_link", lambda _path: False)
     # The seal-parent walk stops inside the pinned root, so no golden names this machine.
     walk = sandbox._literal_ancestor_guards
@@ -145,11 +152,19 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # machine-independent one (the volatile /run/user/$UID leads where it is coherent);
     # test_sandbox_plan covers the no-manager order.
     monkeypatch.setattr(sandbox, "_runtime_dir_is_durable", lambda _root: True)
+    # The checkout running the tests is a git checkout whose layout varies by host.
+    from kiro_crew import sandbox_git_control
+
+    monkeypatch.setattr(
+        sandbox_git_control, "resolved_git_control_layout", sandbox_git_control.GitControlLayout
+    )
     for name, table in _PINNED_TABLES.items():
         monkeypatch.setattr(sandbox, name, table)
     # The shipped built-ins' ``credentialMasks`` are a table too: a declaration added to
-    # one leaves these goldens alone, as a leaf added to a core table does.
+    # one leaves these goldens alone, as a leaf added to a core table does. So is what a
+    # pin row froze from a deleted copy, which the built-in leg reads beside them.
     monkeypatch.setattr(credential_masks, "_builtin_manifests", lambda: [])
+    monkeypatch.setattr(credential_masks, "_frozen_builtin_declarations", lambda _kind: [])
     credential_masks.clear_cache()
     assert type(sandbox._sandbox_policy()).__name__ == "DefaultSandboxPolicy"
     return pinned
@@ -257,9 +272,15 @@ def _everything(host: _Host) -> dict[str, Any]:
 
 
 def _fold(value: Any, host: _Host) -> Any:
-    """*value* with the run root spelled ``<ROOT>``."""
+    """*value* with the run root spelled ``<ROOT>``.
+
+    A socket deny names the root inside a regex, through ``sandbox_plan.ere_literal``, so
+    a root holding a regex metacharacter (a ``.`` that ``mktemp`` put in ``$TMPDIR``) is
+    spelled escaped there and is folded in that spelling too.
+    """
     if isinstance(value, str):
-        return value.replace(str(host.root), "<ROOT>")
+        root = str(host.root)
+        return value.replace(sandbox_plan.ere_literal(root), "<ROOT>").replace(root, "<ROOT>")
     if isinstance(value, list):
         return [_fold(item, host) for item in value]
     if isinstance(value, dict):
@@ -324,9 +345,15 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "seal_windowless_masks": [],
+    "seal_windowed_masks": [],
     "sensitive_dir_ids": {"<ROOT>/crew/apps": [13, 14]},
     "private_dirs": ["<ROOT>/crew/apps/alpha/data"],
     "private_dir_ids": {"<ROOT>/crew/apps/alpha/data": [11, 12]},
@@ -334,6 +361,7 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/crew",
         "<ROOT>/op/.kiro",
         "<ROOT>/op",
+        "<ROOT>/op/.kiro/mates",
         "<ROOT>/op/.kiro/crew",
         "<ROOT>/op/.kiro/crew/apps",
         "<ROOT>/op/.kiro/crew/mcp",
@@ -363,6 +391,7 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/op/.kirocrew/mcp-launch-approvals",
         "<ROOT>/op/.kirocrew/mcp/resolved",
         "<ROOT>/op/.kiro/agents",
+        "<ROOT>/op/.kiro/mates/migrated.json",
     ],
     "writable_dirs": ["<ROOT>/crew/run/mcp-tmp/probe-x"],
     "sensitive_files": [
@@ -420,6 +449,11 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "fail_closed_file_masks": [["<ROOT>/op/.npmrc", 3, 4]],
@@ -624,6 +658,7 @@ _PROFILE_GOLDEN = """\
 (deny file-write* (literal "<ROOT>/crew"))
 (deny file-write* (literal "<ROOT>/op/.kiro"))
 (deny file-write* (literal "<ROOT>/op"))
+(deny file-write* (literal "<ROOT>/op/.kiro/mates"))
 (deny file-write* (literal "<ROOT>/op/.kiro/crew"))
 (deny file-write* (literal "<ROOT>/op/.kiro/crew/apps"))
 (deny file-write* (literal "<ROOT>/op/.kiro/crew/mcp"))
@@ -692,6 +727,9 @@ _PROFILE_GOLDEN = """\
 (deny file-write* (literal "<ROOT>/op/.kiro/agents"))
 (deny file-write* (subpath "<ROOT>/op/.kiro/agents"))
 (deny file-link (subpath "<ROOT>/op/.kiro/agents"))
+(deny file-write* (literal "<ROOT>/op/.kiro/mates/migrated.json"))
+(deny file-write* (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
+(deny file-link (subpath "<ROOT>/op/.kiro/mates/migrated.json"))
 (deny file-read* (literal "<ROOT>/op/.npmrc"))
 (deny file-link (literal "<ROOT>/op/.npmrc"))
 (deny file-read* (literal "<ROOT>/op/.netrc"))
@@ -735,10 +773,17 @@ def test_the_launcher_is_the_program_module_plus_the_plan(host: _Host) -> None:
     )
 
 
-def test_the_seatbelt_profile_is_the_golden(host: _Host) -> None:
+@pytest.mark.parametrize("root_name", ["plain", "tmp.d+x(y"])
+def test_the_seatbelt_profile_is_the_golden(
+    root_name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second root holds regex metacharacters, as a ``$TMPDIR`` can."""
+    root = tmp_path / root_name
+    root.mkdir()
+    host = _pinned_host(root, monkeypatch)
     kwargs = {k: v for k, v in _private_windows(host).items() if not k.endswith("_ids")}
     profile = sandbox._build_seatbelt_profile("cc", **kwargs)
-    assert profile.replace(str(host.root), "<ROOT>") == _PROFILE_GOLDEN
+    assert _fold(profile, host) == _PROFILE_GOLDEN
 
 
 def test_each_pinned_host_input_reaches_the_plan(
@@ -799,6 +844,7 @@ _HOST_READERS: dict[str, tuple[str, ...]] = {
         "_relocated_crew_targets",
         "_relocated_policy_cache_dirs",
         "_resolved_kiro_agents_targets",
+        "_resolved_mate_ledger_targets",
         "_sandbox_policy",
         "_ssh_supports_accept_new",
         "_voice_runtime_parent_paths",
@@ -809,6 +855,7 @@ _HOST_READERS: dict[str, tuple[str, ...]] = {
         "_relocated_crew_targets",
         "_relocated_policy_cache_dirs",
         "_resolved_kiro_agents_targets",
+        "_resolved_mate_ledger_targets",
         "_sandbox_policy",
         "_voice_runtime_ancestor_guards",
         "_voice_runtime_parent_paths",

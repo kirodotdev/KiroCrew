@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         logger,
         mkdirs_owner_only,
         platform_compat,
+        resolved_command_casing,
         write_text_owner_only,
     )
 
@@ -314,8 +315,11 @@ def _resolve_kirocrew_bin() -> str:
     except Exception:
         logger.debug("kirocrew exec-prefix bin check failed", exc_info=True)
 
-    # 4. PATH lookup (also validated)
-    found = shutil.which("kirocrew")
+    # 4. PATH lookup (also validated). On Windows ``shutil.which`` spells the
+    #    appended extension as ``PATHEXT`` does (``kirocrew.EXE``); the on-disk
+    #    spelling keeps this step equal to steps 1-3 (``kirocrew.exe``) and to
+    #    what the rewriter's absolute-command check hands gatewayd.
+    found = resolved_command_casing(shutil.which("kirocrew"))
     if found and _usable(found):
         _KIROCREW_BIN = found
         return _KIROCREW_BIN
@@ -358,6 +362,14 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     identity, the process tree runs ``python.exe``. When the sibling
     interpreter is missing (corrupted bundle), fall back to
     ``sys.executable``, which inside the bundle IS that interpreter.
+
+    For a chat server in :data:`_OO_MCP_SUBCOMMANDS`, a pip console script is
+    unwrapped to the interpreter its shebang names -- ``<python> [-s] -OO -X
+    pycache_prefix=<dir> -P -m kiro_crew <sub>`` -- because a console script
+    cannot take ``-OO``. ``<dir>`` is the gateway-filled opt-2 cache inside the
+    sandbox-sealed package directory (:mod:`kiro_crew.opt2_pycache`), used only once
+    its fill completed; until then, and for an unsealed or unwritable install, the
+    console script stays. Every other launcher and server keeps the forms above.
     """
     bin_path = _resolve_kirocrew_bin()
     if bin_path == "kirocrew":  # unresolved sentinel from _resolve_kirocrew_bin
@@ -377,7 +389,83 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
             return argv[0], argv[1:]
         argv = platform_compat.isolated_python_argv("-P", "-m", "kiro_crew", subcommand)
         return argv[0], argv[1:]
+    if subcommand in _OO_MCP_SUBCOMMANDS:
+        from kiro_crew import opt2_pycache  # noqa: PLC0415  package init imports this module
+
+        script_python = _console_script_python(Path(bin_path))
+        cache = opt2_pycache.ready_cache_dir() if script_python is not None else None
+        if cache is not None:
+            argv = platform_compat.isolated_python_argv(
+                "-OO",
+                "-X",
+                f"pycache_prefix={cache}",
+                "-P",
+                "-m",
+                "kiro_crew",
+                subcommand,
+                executable=script_python,
+            )
+            return argv[0], argv[1:]
     return bin_path, [subcommand]
+
+
+#: The chat MCP servers that start with ``python -OO`` (asserts and docstrings
+#: dropped): about 32 MB less per chat on a pip or source install. Each was
+#: audited: none reads ``__doc__``, no assert in its loaded code is the only check
+#: on input, and its ``tools/list`` is byte-identical. The flags go on the command
+#: line, never ``PYTHONOPTIMIZE`` / ``PYTHONPYCACHEPREFIX``, so the helper scripts a
+#: server runs (some call ``__doc__.splitlines()``) inherit neither. Only
+#: ``multiprocessing`` spawn children copy them (``memory_reconcile_child``,
+#: audited: no asserts, no ``__doc__``).
+_OO_MCP_SUBCOMMANDS = frozenset(
+    {"mcp-core", "mcp-work", "mcp-panel", "mcp-dashboard", "mcp-cron", "mcp-mate", "mcp-guide"}
+)
+
+
+def _console_script_python(path: Path) -> Path | None:
+    """The interpreter of a pip ``kirocrew`` console script, else ``None``.
+
+    Only the plain shape pip writes: ``#!<absolute python>`` on line one and the
+    ``kiro_crew._bootstrap`` import below it, so ``<python> -m kiro_crew`` runs
+    the same install the script would. Anything else (a shell wrapper such as the
+    desktop bundle's, a compiled Windows ``.exe``, a shebang with flags or
+    ``/usr/bin/env``) returns ``None`` and keeps the console-script launch.
+    shortcut: the desktop bundles stay on their launcher; give them ``-OO`` once
+    their build ships opt-2 bytecode.
+    """
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(4096)
+    except OSError:
+        return None
+    first, _, rest = head.partition(b"\n")
+    if not first.startswith(b"#!") or b"kiro_crew._bootstrap" not in rest:
+        return None
+    parts = first[2:].decode("utf-8", errors="replace").split()
+    if len(parts) != 1:
+        return None
+    candidate = Path(parts[0])
+    if candidate.is_absolute() and candidate.name.startswith("python"):
+        if _interpreter_runnable(candidate):
+            return candidate
+    return None
+
+
+def refresh_opt2_pycache() -> None:
+    """Past gateway readiness, on a worker thread: fill the ``-OO`` chat servers'
+    bytecode cache (:func:`kiro_crew.opt2_pycache.refresh`). Never raises."""
+    try:
+        bin_path = _resolve_kirocrew_bin()
+        if bin_path == "kirocrew" or bin_path.endswith(".cmd"):
+            return
+        script_python = _console_script_python(Path(bin_path))
+        if script_python is None:
+            return
+        from kiro_crew import opt2_pycache  # noqa: PLC0415  package init imports this module
+
+        opt2_pycache.refresh(str(script_python))
+    except Exception:
+        logger.warning("opt-2 bytecode refresh failed", exc_info=True)
 
 
 def ensure_kirocrew_on_path(
@@ -545,8 +633,9 @@ def refresh_own_kirocrew_link() -> str | None:
     an agent's ``kirocrew`` must run the version its gateway runs. The running
     tree stays alive under its liveness lock while this process runs.
 
-    On Windows the entry is a ``kirocrew.cmd`` forwarder instead of a link
-    (:func:`_refresh_windows_forwarder`).
+    On Windows the entry is a ``kirocrew.exe`` console launcher instead of a
+    link, or a ``kirocrew.cmd`` forwarder until a new launcher has run or when
+    none works (:func:`_refresh_windows_forwarder`).
 
     Returns the link path when it was written, else ``None``. Best-effort:
     never raises.
@@ -583,61 +672,101 @@ def refresh_own_kirocrew_link() -> str | None:
 
 
 def _refresh_windows_forwarder(directory: Path, target: str | None) -> str | None:
-    """Write ``<directory>\\kirocrew.cmd`` forwarding to *target*, the running launcher.
+    """Keep this install's ``kirocrew.exe`` in *directory*, else write ``kirocrew.cmd``.
 
-    A forwarder, not a link: a symlink needs a privilege an ordinary Windows
-    session lacks, and a copy of the launcher would break any launcher that
-    finds its interpreter relative to itself. Rewritten only when its bytes
-    differ, through :func:`atomic_write`, so a concurrent lookup reads the old
-    forwarder or the new one.
+    Not a link: a symlink needs a privilege an ordinary Windows session lacks,
+    and a copy of the launcher would break any launcher that finds its
+    interpreter relative to itself. The ``.exe`` passes the caller's arguments
+    unparsed; cmd.exe parses the ``.cmd``'s first. An ``.exe`` already holding
+    this install's bytes (:func:`~kiro_crew.env_own_kirocrew.windows_exe_payload`)
+    is kept and the ``.cmd`` removed. Otherwise the ``.cmd`` forwarding to
+    *target*, the running launcher, is written now, after removing the stale
+    ``.exe`` PATHEXT would run first, and a new ``.exe`` is proved and swapped in
+    for the ``.cmd`` on :func:`~kiro_crew.executors.subprocess_executor`, off the
+    gateway's start path (:func:`~kiro_crew.env_own_kirocrew.replace_windows_exe`).
+    The ``.cmd`` is rewritten only when its bytes differ, through
+    :func:`atomic_write`, so a concurrent lookup reads the old entry or the new one.
 
-    Unlike a POSIX link to a removed tree, which every lookup skips, a forwarder
-    is found whether or not its target still exists. So when no forwarder can be
+    Unlike a POSIX link to a removed tree, which every lookup skips, an entry is
+    found whether or not its target still exists. So when no ``.cmd`` can be
     written for this install (*target* is ``None``, cannot be quoted, or lies in
-    *directory* itself, which would make the forwarder call itself), an existing
-    one is removed and the lookup falls through to the rest of PATH. A target
-    under a non-ASCII directory (a user profile such as ``C:\\Users\\José``) is
-    written by its 8.3 short name, which names the same file in ASCII; a volume
-    without short names gets no forwarder. Raises ``OSError`` for the caller to
-    log.
+    *directory* itself, which would make the forwarder call itself), both are
+    removed and the lookup falls through to the rest of PATH, except that a
+    *target* that cannot be quoted still gets the ``.exe``, proved off the start
+    path as above, when a stub exists. A ``.cmd`` target under a non-ASCII
+    directory (a user profile such as ``C:\\Users\\José``) is written by its 8.3
+    short name, which names the same file in ASCII; a volume without short names
+    gets no ``.cmd``. Raises ``OSError`` for the caller to log.
     """
     from kiro_crew.atomic_write import atomic_write  # noqa: PLC0415  kept with the call
     from kiro_crew.env_own_kirocrew import (  # noqa: PLC0415  import cycle
+        WINDOWS_EXE_NAME,
         WINDOWS_FORWARDER_NAME,
+        remove_entry,
+        remove_set_aside,
+        replace_windows_exe,
+        windows_exe_payload,
         windows_forwarder,
     )
+    from kiro_crew.executors import subprocess_executor  # noqa: PLC0415  kept with the call
 
     forwarder = directory / WINDOWS_FORWARDER_NAME
+    exe = directory / WINDOWS_EXE_NAME
+    if directory.is_dir():
+        remove_set_aside(directory)
     body = None
+    payload = None
     if target is not None:
         inside = os.path.normcase(os.path.dirname(os.path.abspath(target))) == os.path.normcase(
             os.path.abspath(directory)
         )
         if not inside:
+            payload = windows_exe_payload()
+            if payload is not None:
+                try:
+                    current = exe.read_bytes() == payload
+                except OSError:
+                    current = False
+                if current:
+                    remove_entry(forwarder)
+                    return None
             body = windows_forwarder(target)
             if body is None and not target.isascii():
                 short = platform_compat.short_path_name(target)
                 body = windows_forwarder(short) if short else None
     if body is None:
-        if forwarder.is_file():
-            logger.warning(
-                "Removing %s: no forwarder can be written for this install's kirocrew (%s)",
+        for stale in (exe, forwarder):
+            if stale.is_file():
+                logger.warning(
+                    "Removing %s: no entry can be written for this install's kirocrew (%s)",
+                    stale,
+                    target,
+                )
+                remove_entry(stale)
+        if payload is None:
+            return None
+    mkdirs_owner_only(directory)
+    written = None
+    if body is not None:
+        remove_entry(exe)
+        try:
+            current = forwarder.read_bytes() == body
+        except FileNotFoundError:
+            current = False
+        if not current:
+            atomic_write(forwarder, body)
+            logger.info(
+                "Wrote this install's kirocrew forwarder for agent shells: %s -> %s",
                 forwarder,
                 target,
             )
-            forwarder.unlink()
-        return None
-    mkdirs_owner_only(directory)
-    try:
-        if forwarder.read_bytes() == body:
-            return None
-    except FileNotFoundError:
-        pass
-    atomic_write(forwarder, body)
-    logger.info(
-        "Wrote this install's kirocrew forwarder for agent shells: %s -> %s", forwarder, target
-    )
-    return str(forwarder)
+            written = str(forwarder)
+    if payload is not None:
+        try:
+            subprocess_executor().submit(replace_windows_exe, exe, payload)
+        except RuntimeError as exc:  # no worker thread could start; the .cmd, if any, serves
+            logger.warning("Could not start the kirocrew launcher check: %s", exc)
+    return written
 
 
 # One-time migrations performed automatically on gateway first-run (so the
@@ -665,8 +794,9 @@ def run_first_run_setup() -> None:
       command away from another install that still works.
     * **Default-on builtin backfill** — ``defaultEnabled`` is applied only on an
       app's FIRST registration, so a builtin promoted to default-on later never
-      reaches installs that already registered it. Runs ONCE, guarded by its own
-      marker file, because re-running it would override a user's own disable.
+      reaches installs that already registered it. Runs ONCE per app, recorded on
+      that app's own ``installed.json`` record, because re-running it would
+      override a user's own disable.
     * **Retired conductor skill cleanup** — removes only byte-exact generated
       revisions of the always-on conductor skill. It runs on every start so a
       package upgrade takes effect without requiring a terminal setup command;

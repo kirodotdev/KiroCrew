@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { MessageSquare, MessageSquarePlus, X, Pencil, Check, Send } from 'lucide-react'
 import { SendBtn } from './ui'
+import TruncatedText from './TruncatedText'
 import { offlineProps } from '../utils/offline'
 import { useImeGuard } from '../hooks/useImeGuard'
 
@@ -110,9 +111,9 @@ function CommentRow({ comment, number, onEdit, onRemove, onEditingChange, draftK
       <span className="text-muted shrink-0"><MessageSquare className="lucide-inline" /></span>
       <div className="flex-1 min-w-0">
         {comment.image ? (
-          <div className="text-muted text-[11px] font-mono truncate" title={comment.image.src}>{i18nT('components.commentOverlay.image_anchor', { number: fmtNumber(number), label: shortImageLabel(comment.anchor) })}</div>
+          <TruncatedText full={comment.image.src} className="block text-muted text-[11px] font-mono">{i18nT('components.commentOverlay.image_anchor', { number: fmtNumber(number), label: shortImageLabel(comment.anchor) })}</TruncatedText>
         ) : (
-          <div className="text-muted text-[11px] font-mono truncate" title={comment.anchor}>"{comment.anchor.slice(0, 60)}{comment.anchor.length > 60 ? '…' : ''}"</div>
+          <TruncatedText full={`"${comment.anchor}"`} className="block text-muted text-[11px] font-mono" />
         )}
         {editing ? (
           <input ref={inputRef} value={draft} onChange={e => setDraft(e.target.value)}
@@ -251,6 +252,9 @@ export interface ArtifactCommentForChat {
   anchor?: { quote?: string } | null
   /** Whether the comment was authored by an agent. NEVER submitted to chat. */
   is_agent?: boolean
+  /** Whether an app wrote the comment through the Crew API. NEVER submitted to
+   *  chat: it is the app's text, and the message is sent as the user's. */
+  from_app?: boolean
 }
 
 /** Format durable artifact comments into a structured USER message for the
@@ -259,8 +263,9 @@ export interface ArtifactCommentForChat {
  *  body cannot inject a fake prompt block; keys each comment by its
  *  anchor quote rather than file line/col.
  *
- *  Agent-authored comments are filtered out structurally — the caller
- *  also gates the affordance, so this is defense in depth. */
+ *  Agent-authored comments and comments an app wrote are filtered out
+ *  structurally — the caller also gates the affordance, so this is defense in
+ *  depth. */
 export function formatArtifactCommentsMessage(
   slug: string,
   name: string,
@@ -268,8 +273,8 @@ export function formatArtifactCommentsMessage(
   extraPrompt?: string,
 ): string {
   const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r')
-  // Human-only: never submit agent comments to chat.
-  const human = comments.filter(c => !c.is_agent)
+  // The user's own comments only: never submit an agent's or an app's to chat.
+  const human = comments.filter(c => !c.is_agent && !c.from_app)
   // esc() the header too: name/slug are interpolated into the
   // submitted message, so an unescaped `"`/newline here could inject a fake
   // prompt block just like a comment body could.

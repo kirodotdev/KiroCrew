@@ -21,6 +21,8 @@ my-app/
 ├── ui/
 │   ├── index.mjs         # ESM React component (default export)
 │   └── icon.svg          # Sidebar icon (SVG or PNG)
+├── agents/
+│   └── my-agent.json     # Agent a model-turn cron runs on
 ├── skills/
 │   └── my-skill/
 │       └── SKILL.md      # Skill spec
@@ -40,6 +42,7 @@ my-app/
   "description": "What it does in one sentence.",
   "author": "login",
   "tags": ["relevant", "tags"],
+  "agents": ["agents/my-agent.json"],
   "skills": [
     "skills/my-skill"
   ],
@@ -47,6 +50,7 @@ my-app/
     {
       "name": "my-cron",
       "message": "Run the scheduled app workflow.",
+      "agent": "my-agent",
       "every": 900,
       "silent": true,
       "persistent_session": false
@@ -54,6 +58,7 @@ my-app/
     {
       "name": "market-open",
       "message": "Summarise the overnight tape.",
+      "agent": "my-agent",
       "cron_expr": "30 9 * * 1-5",
       "timezone": "America/New_York",
       "skip_dates": ["2026-12-25"]
@@ -92,8 +97,10 @@ my-app/
 | `ui.entry` | Use an ESM `.mjs` bundle; `.js` is also served | HTML is not in the app UI static-file allowlist |
 | `ui.pages[].iconUrl` | Use an app-relative image path for a custom icon | `ui.pages[].icon` also works for supported host Lucide names and falls back to `Package` |
 | `ui.loading.layout` | Optional: `"page"` (default), `"rail"`, `"centered"` or `"split"`, e.g. `"loading": { "layout": "rail" }`. Pick the one closest to your first paint | The dashboard shows nothing for 300 ms, then this placeholder shape until the bundle mounts. It is a closed set the host draws; no custom markup or CSS. Anything else, including `"Rail"`, falls back to `"page"` |
+| `ui.loading.logo` | Optional: an image path relative to `ui/` (`.svg`, `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`), e.g. `"loading": { "logo": "img/logo.svg" }` | Drawn in a 48 px square above the placeholder's label in every layout, the same image in light and dark. A path with `..`, a leading `/`, a `\` or a `:` (so any URL) is dropped and no image is shown; a file that does not load leaves the square empty |
 | `displayName` | Required | Gateway uses it for UI display |
 | `version` | Semver string | Used by the App Store registry to compute `updateAvailable` |
+| `crons[].agent` | Name one of your app's own agents (declared under `agents`) on every cron that runs a model turn | A model-turn cron with no `agent`, or with `kirocrew`, would run on the owner's default agent with all of the owner's tools, so it is not registered. A `command` or `script` cron runs no agent and needs none |
 | `crons[].timezone` | IANA zone name; omit it only when the hour is zone-agnostic | An empty timezone falls back to the gateway config's zone and then to **UTC**, so `"cron_expr": "0 6 * * *"` without it fires at 06:00 UTC — the wrong calendar day for most users. A per-USER zone is not manifest data: pass `timezone=` to `ctx.cron.add_job` instead |
 | `crons[].skip_dates` | Zero-padded `YYYY-MM-DD`, evaluated in `timezone` | `"2026-1-1"` parses but never matches the padded fire-time rendering, so the skip silently does nothing. Both fields are rejected at manifest validation, not at fire time |
 | `crons[].timeout` / `crons[].timeout_secs` | Set both on a `script` cron that runs longer than 30s, e.g. `"timeout": 60, "timeout_secs": 65` | Omitted, a script is killed at 30s and a command at 300s. `timeout_secs` must cover `timeout` plus 5s of cleanup; a pair the cron SDK would refuse is rejected at manifest validation |
@@ -457,7 +464,7 @@ schedule configuration visible in the app UI and README.
 **A 5-minute schedule gets no jitter from the platform, so add your own.**
 `compute_jitter` (`src/kiro_crew/cron_service/schedule.py`; `cron.py` only
 aliases it as `_compute_jitter`) returns `0.0` for a `strict_schedule` job, a
-one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
+`notify_only` reminder, a one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
 expands (via croniter) to `*` or to more than one value, so ranges, lists and
 steps all count; only hourly schedules get spread (0 to 5 minutes) and daily
 ones (0 to 59).
@@ -712,7 +719,7 @@ copy.
 ## In-Process Backend for External Apps (CRITICAL — differs from builtins)
 
 External (installed) apps CAN ship a Python backend that runs inside the gateway
-process — but the contract DIFFERS from builtins (`auto_research` etc.):
+process — but the contract DIFFERS from builtins (`aws_control` etc.):
 
 - Manifest: use ONLY `backend.hooks` (`"routes": "backend.routes:register_routes"`).
   Do NOT set the `backend.routes` base-path string — that field triggers the

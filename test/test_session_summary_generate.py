@@ -27,6 +27,7 @@ from kiro_crew.session_summary import (
     count_user_turns_in_records,
     extract_turns,
 )
+from kiro_crew.testing.wait import await_until, finished
 
 
 def _make_slot(messages=None, memory_mode="persistent"):
@@ -187,7 +188,9 @@ class TestGating:
         """
         state, slot = env
         assert slot.memory_mode == "persistent"
-        state.conversation_log.update_metadata(state.hkey, {"memory_mode": line_mode})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, state.hkey, {"memory_mode": line_mode}
+        )
         called = []
         _stub_llm(monkeypatch, _GOOD_REPLY, called)
         assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is False
@@ -612,6 +615,134 @@ class TestCaching:
         cached = state.conversation_log.get_cached_intent_summary(state.hkey)
         assert cached["generated_at"] > 0
         assert cached["user_turns"] == 3
+
+
+def _rewrite_transcript(log, hkey, rows):
+    """Replace the transcript the way a Regenerate, edit or rewind save does.
+
+    The save rewrites the rows and advances the content generation
+    (``metadata_line``: a rewrite save bumps ``rotation_generation``); the
+    mtime is pinned past the old signature so the cache cannot match.
+    """
+    sig = log.session_mtime(hkey)
+    log.rewrite_session(hkey, rows)
+    log.update_metadata(hkey, {"rotation_generation": log.rotation_generation(hkey) + 1})
+    move_transcript_past(log, hkey, sig)
+
+
+async def _rewrite_like_a_dashboard_save(state, slot, rows):
+    """Run the session-file writes on a worker thread, where the rename retries."""
+    await asyncio.to_thread(_rewrite_transcript, state.conversation_log, state.hkey, rows)
+    slot.messages = [{"role": r["role"], "content": r["content"]} for r in rows]
+
+
+class TestCadenceAfterARewrite:
+    """The cadence counts turns of one transcript; a rewrite starts a new count."""
+
+    pytestmark = pytest.mark.asyncio
+
+    async def test_a_regenerated_last_reply_is_summarized(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is True
+        rows = state.conversation_log._read_messages(state.hkey)
+        rows[-1] = {**rows[-1], "content": "a different reply"}
+        await _rewrite_like_a_dashboard_save(state, slot, rows)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is True
+        assert len(called) == 2
+
+    async def test_a_rewind_is_summarized_on_its_next_turn(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        cfg = _cfg(min_user_turns=2)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        assert slot._summary_turn_mark == 3
+        kept = state.conversation_log._read_messages(state.hkey)[:2]
+        new_turn = [
+            {**kept[0], "content": "a new direction"},
+            {**kept[1], "content": "new reply"},
+        ]
+        await _rewrite_like_a_dashboard_save(state, slot, kept + new_turn)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        assert len(called) == 2
+        assert slot._summary_turn_mark == 2
+
+    async def test_plain_appends_keep_the_cadence(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        cfg = _cfg(regenerate_after_turns=2)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        log = state.conversation_log
+        sig = log.session_mtime(state.hkey)
+        log.append(state.hkey, "user", "another")
+        log.append(state.hkey, "assistant", "another reply")
+        move_transcript_past(log, state.hkey, sig)
+        slot.messages = slot.messages + [
+            {"role": "user", "content": "another"},
+            {"role": "assistant", "content": "another reply"},
+        ]
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is False
+        assert len(called) == 1
+        assert slot._summary_turn_mark == 3
+
+
+class TestATurnThatEndsDuringAPass:
+    """A turn ends while the previous turn's pass is in its model call."""
+
+    pytestmark = pytest.mark.asyncio
+
+    @pytest.mark.parametrize("earlier_turns", [2, 10, 40])
+    async def test_the_turn_is_summarized_when_the_pass_ends(
+        self, tmp_path, monkeypatch, earlier_turns
+    ):
+        log = ConversationLog(base_dir=tmp_path)
+        rows = _turns(earlier_turns)
+        slot = _make_slot(list(rows))
+        state = _FakeState(log)
+        state.hkey = slot_history_key(slot)
+        _write_transcript(log, state.hkey, rows)
+        cfg = _cfg()
+        # A turn-end pass reads the config itself.
+        monkeypatch.setattr(chat_summary.KiroCrewConfig, "load", staticmethod(lambda: cfg))
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def held(*args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                entered.set()
+                await release.wait()
+            return _GOOD_REPLY
+
+        monkeypatch.setattr(chat_summary, "run_bg_oneliner", held)
+        first = asyncio.create_task(chat_summary.generate_session_summary(state, slot, cfg=cfg))
+        try:
+            await await_until(entered, what="the first pass's model call")
+            sig = log.session_mtime(state.hkey)
+            follow_up = [
+                {"role": "user", "content": "thanks"},
+                {"role": "assistant", "content": "you're welcome"},
+            ]
+            _write_transcript(log, state.hkey, follow_up)
+            move_transcript_past(log, state.hkey, sig)
+            slot.messages = slot.messages + follow_up
+            own = await finished(
+                chat_summary.generate_session_summary(state, slot), "the follow-up turn's pass"
+            )
+            assert own is False
+        finally:
+            release.set()
+        await await_until(first, what="the first pass")
+        payload, stale = log.read_intent_summary(state.hkey)
+        covered = (payload or {}).get("user_turns")
+        assert covered == earlier_turns + 1 and not stale, (
+            f"model calls {len(calls)}, stored summary covers {covered} user turns "
+            f"(stale={stale}) after turn {earlier_turns + 1} ended inside the first pass"
+        )
+        assert len(calls) == 2
 
 
 class TestFailureContainment:

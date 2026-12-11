@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.browser_harness import live_hub as hub_mod
@@ -282,14 +283,16 @@ async def test_a_navigate_runs_through_the_sign_in_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The route hands a navigate's task to ``browser_harness.sign_in`` with its own
-    supervisor, so an edition's ``complete_sign_in`` is reachable from the agent's op."""
+    supervisor, so an edition's per-origin sign-in is reachable from the agent's op."""
     from kiro_crew.browser_harness import sign_in
 
     sup = _Supervisor()
     _install(monkeypatch, sup)
     seen: list[tuple[str, Any]] = []
 
-    async def _wrapped(op: str, args: dict[str, Any], ctx: Any, supervisor: Any) -> dict[str, Any]:
+    async def _wrapped(
+        op: str, args: dict[str, Any], ctx: Any, supervisor: Any, caller_key: str = ""
+    ) -> dict[str, Any]:
         seen.append((op, supervisor))
         return {"ok": True, "url": "https://example.com/", "title": "", "sign_in": {"outcome": "x"}}
 
@@ -745,7 +748,7 @@ async def test_a_closed_popup_that_sent_its_opener_to_a_refused_url_answers_the_
     await _op("chat-a")
     sup.open_popup("P1", "T1")
     await _op("chat-a")
-    monkeypatch.setattr(mod, "committed_url_allowed", lambda url: url != "https://T1")
+    monkeypatch.setattr(mod, "committed_url_allowed", lambda url, _own=(): url != "https://T1")
     sup.close_on_next_op = True
     audits.clear()
     answer = await _op("chat-a", "click", ref="e1")
@@ -1474,3 +1477,114 @@ async def test_follow_current_tab_refuses_private_link_before_streaming(monkeypa
     assert sup.calls[-1] == ("goto", {"url": "about:blank"})
     assert hub.get("k").url == "about:blank"
     assert hub.get("k").title == ""
+
+
+@pytest.mark.asyncio
+async def test_the_dashboard_under_a_name_the_gateway_trusts_is_never_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tunnel, tailnet or ``dashboard.url`` name serves this dashboard, and the agent's
+    tab may be the person's own signed-in Chrome: the gateway refuses it, however
+    spelled, before the browser sends the request, and a tab that lands there is left.
+    Another public site still opens, a loopback origin the operator listed keeps its
+    own rule, and an unparsable entry in the set breaks nothing."""
+    from kiro_crew.browser_harness import url_gate
+
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    app = web.Application()
+    own = {"https://Dash.Example.com/", "http://8.8.8.8:5476", "http://localhost:3000", "http://[x"}
+    app["allowed_origins"] = own
+
+    async def _op(op: str, args: dict[str, Any]) -> dict[str, Any]:
+        req = make_mocked_request("POST", "/api/browser/op", app=app)
+        req["internal_auth"] = True
+        req._read_bytes = json.dumps({"op": op, "session_key": "k", "args": args}).encode()
+        return json.loads((await mod.api_browser_op(req)).body)
+
+    for op, args in [
+        ("navigate", {"url": "HTTPS://Dash.Example.com.:443/settings"}),
+        ("navigate", {"url": "http://134744072:5476/"}),
+        ("tabs", {"action": "new", "url": "https://dash.example.com/settings"}),
+    ]:
+        body = await _op(op, args)
+        assert body["ok"] is False and body["code"] == "url_blocked", (args, body)
+    assert sup.calls == [], "refused before the browser is touched"
+    sup.tab["url"] = "https://dash.example.com/settings"
+    body = await _op("tabs", {"action": "list"})
+    assert body["code"] == "redirect_refused", body
+    assert sup.calls[-1] == ("goto", {"url": "about:blank"})
+    assert mod.committed_url_allowed("https://dash.example.org/settings", own) is True
+    listed = frozenset({"localhost:3000"})
+    assert url_gate.url_allowed("http://localhost:3000/", listed, 5476, own) is True
+
+
+@pytest.mark.asyncio
+async def test_a_host_name_that_resolves_inward_is_never_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The route resolves a public host name before the browser or ``http_get`` asks
+    for it, and the op context it builds judges every landing the same way."""
+    from kiro_crew.browser_harness import host_vet
+
+    async def _resolve(host: str) -> list[str]:
+        return {"inward.example": ["127.0.0.1"]}.get(host, ["93.184.215.14"])
+
+    monkeypatch.setattr(host_vet, "resolve", _resolve)
+    monkeypatch.setattr(host_vet, "_cache", {})
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+
+    async def _op(op: str, args: dict[str, Any]) -> dict[str, Any]:
+        req = make_mocked_request("POST", "/api/browser/op", app=web.Application())
+        req["internal_auth"] = True
+        req._read_bytes = json.dumps({"op": op, "session_key": "k", "args": args}).encode()
+        return json.loads((await mod.api_browser_op(req)).body)
+
+    for op, args in [
+        ("navigate", {"url": "http://inward.example:8080/"}),
+        ("tabs", {"action": "new", "url": "http://inward.example/"}),
+        ("http_get", {"url": "http://inward.example/latest"}),
+    ]:
+        body = await _op(op, args)
+        assert body["ok"] is False and body["code"] == "url_blocked", (args, body)
+    assert sup.calls == [], "refused before the browser is touched"
+    sup.tab["url"] = "http://inward.example/"
+    body = await _op("tabs", {"action": "list"})
+    assert body["code"] == "redirect_refused", body
+    assert sup.calls[-1] == ("goto", {"url": "about:blank"})
+
+
+@pytest.mark.asyncio
+async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tab the op moved to (``tabs new``, a popup) is judged by its own document,
+    not by the tab the session was bound to before."""
+    from kiro_crew.browser_harness import host_vet
+
+    async def _unresolved(_host: str) -> list[str]:
+        raise OSError("NXDOMAIN")
+
+    monkeypatch.setattr(host_vet, "resolve", _unresolved)
+    monkeypatch.setattr(host_vet, "_cache", {})
+    asked: list[tuple[str, str]] = []
+
+    class _Relay:
+        def document_remote(self, target: str, host: str) -> Any:
+            asked.append((target, host))
+            return ("127.0.0.1", 80) if target == "T-new" else None
+
+    class _Sup:
+        relay = _Relay()
+
+        async def call(self, helper: str, **_kw: Any) -> Any:
+            return {"targetId": "T-new", "url": "http://nowhere.example/"}
+
+    hub = hub_mod.get_live_hub()
+    hub.bind_target("k", "T-old")
+    ctx = mod.build_context("k", _Sup(), hub)
+    assert await ctx.landing_inward("http://nowhere.example/") is True
+    assert asked == [("T-new", "nowhere.example")]

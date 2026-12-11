@@ -7,6 +7,7 @@ host where the sandbox is broken.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
 import sys
@@ -125,7 +126,7 @@ def _service_profile_applies(profile_path: Path, profile_name: str) -> bool:
     """
     return (
         cli_doctor.apparmor.service_profile_attachment(
-            cli_doctor.service_linux.kirocrew_bin(),
+            cli_doctor.service_linux.service_attach_path(cli_doctor.service_linux.kirocrew_bin()),
             cli_doctor.service_linux.UNIT_PATH,
             profile_path,
             profile_name,
@@ -213,9 +214,14 @@ def _doctor_sandbox_apparmor(reason: str, issues: list[str]) -> None:
     # install path containing spaces or shell metacharacters must arrive as one
     # argument, not execute.
     try:
-        launcher = str(Path(cli_doctor.service_linux.kirocrew_bin()).resolve(strict=True))
+        attach = cli_doctor.service_linux.service_attach_path(
+            cli_doctor.service_linux.kirocrew_bin()
+        )
+        launcher = str(Path(attach).resolve(strict=True))
     except OSError:
-        launcher = cli_doctor.service_linux.kirocrew_bin()
+        launcher = cli_doctor.service_linux.service_attach_path(
+            cli_doctor.service_linux.kirocrew_bin()
+        )
     print(f"{render._INDENT}  {shlex.quote(launcher)} doctor")
     render._print_wrapped(
         "and read its Sandbox section: launched through the attached path, the "
@@ -333,6 +339,7 @@ def _doctor_ssh_agent_forward() -> None:
     try:
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_ROUTING
         from kiro_crew.agent_sdk.tool_gate import adapter_hidden_credential_dirs
+        from kiro_crew.config.loader import ssh_auth_sock_consent_path
 
         mode = cli_doctor.sandbox.configured_sandbox_mode()
         withheld: list[tuple[str, str]] = []
@@ -349,8 +356,9 @@ def _doctor_ssh_agent_forward() -> None:
         return
     names = ", ".join(backend for backend, _ in withheld)
     print(f"  ssh-agent:   ⚠️  not forwarded to {names}")
-    # One harness's full line carries the remedy; it is the same for each.
-    render._print_wrapped(withheld[0][1])
+    # One harness's full line carries the remedy; it is the same for each. It names
+    # the consent file to write, so that path prints whole.
+    render._print_wrapped(withheld[0][1], keep=(str(ssh_auth_sock_consent_path()),))
 
 
 def _doctor_sandbox_backend(issues: list[str]) -> None:
@@ -382,6 +390,22 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
         return
 
     reason = cli_doctor.sandbox.unavailable_reason() or "no probe detail recorded"
+    remedy = cli_doctor.sandbox.unavailable_remedy()
+    if remedy == cli_doctor.sandbox.REMEDY_USERNS_CAP_ZERO:
+        # The cap read as 0, so the cause is certain even on the uncached ENOSPC
+        # verdict: a broken backend with its fix, never the transient row.
+        print(
+            "  backend:     ❌ none — user namespaces are disabled on this host "
+            "(user.max_user_namespaces=0)"
+        )
+        print(f"{render._INDENT}({reason})")
+        guidance = cli_doctor.sandbox.remedy_guidance(remedy)
+        # The odd segments between backticks are the commands; each prints on one
+        # line, so it pastes as it reads.
+        render._print_wrapped(guidance, keep=tuple(guidance.split("`")[1::2]))
+        render._print_wrapped(cli_doctor.sandbox.remedy_recovery(remedy, kind == "transient"))
+        issues.append("sandbox backend")
+        return
     if kind == "transient":
         print("  backend:     ⚠️  probe failed transiently — not cached; the next spawn re-probes")
         print(f"{render._INDENT}({reason})")
@@ -403,7 +427,6 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
         )
         return
 
-    remedy = cli_doctor.sandbox.unavailable_remedy()
     if remedy == cli_doctor.sandbox.REMEDY_APPARMOR_USERNS:
         _doctor_sandbox_apparmor(reason, issues)
         return
@@ -550,8 +573,12 @@ def _doctor_live_target_pointer(issues: list[str]) -> None:
     else:
         print(f"  pointer:     ⚠️  unfit, and will refuse spawns once confined — {unfit.path}")
     # Whole tokens: the remedy names a path and a ``find`` invocation the operator copies,
-    # and the default wrap splits both.
-    render._print_wrapped(unfit.detail)
+    # and the default wrap splits both. A data home can hold a space, so each path the
+    # sentence names (the pointer, its directory, a symlink's target) is kept whole.
+    shown = [unfit.path, os.path.dirname(unfit.path)]
+    with contextlib.suppress(OSError):
+        shown.append(os.readlink(unfit.path))
+    render._print_wrapped(unfit.detail, keep=tuple(shown))
     if confined:
         render._print_wrapped(
             "Until this is fixed every agent spawn on this host fails closed, and the "
@@ -636,14 +663,16 @@ def _doctor_masked_credential_aliases(issues: list[str]) -> None:
             outside_live_any = True
             print(f"  alias:       ⚠️  reported, spawns proceed — {path} ({links} links)")
         # Whole tokens: the remedy names a path and a ``find`` invocation the operator
-        # copies, and the default wrap splits both.
+        # copies, and the default wrap splits both. The command searches the data home the
+        # leaf was found under, and a data home can hold a space, so both paths are kept.
         # An accounted leaf gets the search command WITHOUT the refusal sentence. The full
         # detail opens with "cannot mask", which is what a spawn raises with and the direct
         # contradiction of the "masked for each spawn" line above it.
         if accounted:
-            render._print_wrapped(cli_doctor.sandbox._masked_leaf_alias_search_hint(path))
+            remedy = cli_doctor.sandbox._masked_leaf_alias_search_hint(path)
         else:
-            render._print_wrapped(cli_doctor.sandbox._masked_leaf_multilink_detail(path, links))
+            remedy = cli_doctor.sandbox._masked_leaf_multilink_detail(path, links)
+        render._print_wrapped(remedy, keep=(path, root))
     if refusing:
         render._print_wrapped(
             "Until this is fixed every agent spawn on this host fails closed, and the "

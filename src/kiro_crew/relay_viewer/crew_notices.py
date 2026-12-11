@@ -1,6 +1,6 @@
 """Tell the person once when a team Crew first shows up in their relay Crew list.
 
-The dashboard reads ``GET /api/relay-viewer/crews`` every minute. After a read that
+The dashboard re-reads ``GET /api/relay-viewer/crews`` on a timer. After a read that
 succeeded, :func:`reconcile` compares its team Crews with a state file under the
 data home naming every team Crew already announced, by endpoint ID (the one field
 the control plane keeps stable across renames). A Crew not in the file is
@@ -147,7 +147,7 @@ def publish(state: Any, new: list[CrewEndpoint]) -> None:
         state.notify(
             NOTE_KIND,
             f"You've been added to {crew.name}",
-            "Open it from Team Crews in the Crew switcher.",
+            "Open it from Remote Crews in the Crew switcher.",
             actions=[
                 {
                     "id": "open",
@@ -161,8 +161,8 @@ def publish(state: Any, new: list[CrewEndpoint]) -> None:
         return
     state.notify(
         NOTE_KIND,
-        f"You have access to {len(new)} Team Crews",
-        "Open them from Team Crews in the Crew switcher.",
+        f"You have access to {len(new)} Shared Crews",
+        "Open them from Remote Crews in the Crew switcher.",
         channel=CHANNEL,
         i18n={"id": "relay_crews_available", "params": {"count": len(new)}},
     )

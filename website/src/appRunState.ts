@@ -31,6 +31,7 @@
 import { toDate } from './i18n/format'
 import type { CronJob } from './types'
 import { MAX_TIMER_DELAY_MS } from './utils/timerDelay'
+import { isCancelledByUser } from './utils/cronCancelled'
 
 /**
  * The run state of an app's scheduled work, as one value for its rail row.
@@ -72,6 +73,17 @@ const RANK: Record<AppRunState, number> = { running: 3, error: 2, success: 1 }
 export const SUCCESS_WINDOW_MS = 90_000
 
 /**
+ * Kiro Crew paused *job* itself after failed runs: disabled, but not by the
+ * user and not a fired one-shot's park. An older gateway that omits
+ * `user_paused` reads as a plain pause. The Schedules tab and the Schedule
+ * page both label such a job "Paused after N failures" from this one test.
+ */
+export function isAutoPaused(job: CronJob): boolean {
+  return !job.is_running && !job.enabled && job.user_paused === false
+    && job.parked_after_run !== true && (job.consecutive_failures ?? 0) > 0
+}
+
+/**
  * Whether *job* is a health signal at all.
  *
  * A job the user paused is deliberately excluded, and that is not a judgement
@@ -94,7 +106,7 @@ export const SUCCESS_WINDOW_MS = 90_000
  * real, and hiding a run in progress because someone just paused the job would
  * make the indicator contradict the Schedule page.
  */
-function isHealthSignal(job: CronJob): boolean {
+export function isHealthSignal(job: CronJob): boolean {
   if (job.is_running === true) return true
   // A fired one-shot is parked with the user-pause flags. Its park is the run's,
   // not an opt-out, so its result still counts.
@@ -120,7 +132,8 @@ function isHealthSignal(job: CronJob): boolean {
  */
 function jobState(job: CronJob, nowMs: number): AppRunState | null {
   if (job.is_running === true) return 'running'
-  if (job.last_status === 'error') return 'error'
+  // A run the user cancelled is not a failure to flag.
+  if (job.last_status === 'error') return isCancelledByUser(job) ? null : 'error'
   if (job.last_status !== 'ok') return null
   // `toDate` owns the seconds-vs-milliseconds question for the whole dashboard
   // (`i18n/format.ts` documents a value below SECONDS_CEILING as seconds), so

@@ -21,7 +21,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from kiro_crew.kas_workflows import wire
 
@@ -40,7 +40,7 @@ MAX_LIVE_RUNS = 500
 #: distinct node ids kept in a run's per-id maps. A known id or path is always
 #: updated; a new one past the cap is not recorded.
 MAX_PATHS_PER_RUN = 2000
-#: Project scopes whose last list membership is remembered (gap 19).
+#: Project scopes whose last list membership is remembered.
 MAX_LIST_SCOPES = 64
 #: Longest string the mirror keeps from KAS, ids, names, timestamps and reasons
 #: alike. A cut id names nothing KAS holds, so a control sent with it fails.
@@ -56,6 +56,31 @@ MAX_PAYLOAD_VALUES = 20_000
 _MAX_NESTING = 2 * wire.MAX_PLAN_DEPTH + 8
 
 logger = logging.getLogger(__name__)
+
+
+#: Longest run id held. An id is a key and is echoed back to KAS, so a longer one
+#: is refused whole, never cut: two ids sharing a cut prefix would be one row.
+MAX_RUN_ID_CHARS = MAX_REASON_CHARS
+
+
+def _run_id_over_cap(body: Any) -> bool:
+    """Whether *body* names a run by an id longer than :data:`MAX_RUN_ID_CHARS`."""
+    item = wire.as_mapping(body)
+    workflow_id = wire.as_str(item.get("workflowId")) if item is not None else None
+    return workflow_id is not None and len(workflow_id) > MAX_RUN_ID_CHARS
+
+
+def _kept_summaries(
+    summaries: Iterable[wire.RunSummary], budget: "_Budget"
+) -> list[wire.RunSummary]:
+    """*summaries* without the ones whose run id is over :data:`MAX_RUN_ID_CHARS`."""
+    kept = []
+    for summary in summaries:
+        if len(summary.workflow_id) > MAX_RUN_ID_CHARS:
+            budget.dropped += 1
+            continue
+        kept.append(summary)
+    return kept
 
 
 def _iso(epoch: float) -> str:
@@ -215,6 +240,10 @@ class RunMirror:
     def __len__(self) -> int:
         return len(self._runs)
 
+    def __iter__(self) -> Iterator[str]:
+        """The held runs' ids, as they are now: a later fold does not change the walk."""
+        return iter(list(self._runs))
+
     def status(self, workflow_id: str) -> str | None:
         run = self._runs.get(workflow_id)
         return run.status if run else None
@@ -307,6 +336,10 @@ class RunMirror:
         run = self._runs.get(workflow_id)
         return run.parent_session_id if run else None
 
+    def step_session_ids(self) -> set[str]:
+        """Every step session a held run names (the router's routes are bounded by it)."""
+        return {sid for run in self._runs.values() for sid in run.node_session.values()}
+
     def run_for_step_session(self, session_id: str) -> tuple[str, str] | None:
         """The (workflowId, nodeId) whose step runs in *session_id*, if known."""
         for run in self._runs.values():
@@ -315,29 +348,48 @@ class RunMirror:
                     return run.workflow_id, node_id
         return None
 
-    def row(self, workflow_id: str, *, plan_waiting: bool = False) -> dict[str, Any] | None:
+    def step_agent(self, workflow_id: str, node_id: str) -> str | None:
+        """The agent the run's plan names for step *node_id*, or None when not known."""
+        run = self._runs.get(workflow_id)
+        if run is None:
+            return None
+        return next((s.agent for s in wire.iter_steps(run.plan) if s.id == node_id), None)
+
+    def row(
+        self, workflow_id: str, *, plan_waiting: bool = False, held_ask: str | None = None
+    ) -> dict[str, Any] | None:
         """The full row payload every surface renders, or None for an unknown run.
 
         *plan_waiting*: the router holds a plan approval for this run, so a
-        paused run reads as waiting for that approval.
+        paused run reads as waiting for that approval. *held_ask*: the attention
+        kind of an ask the router holds for a person on this run
+        (:func:`wire.attention_kind`), so the run needs a person even when Kiro
+        Agent lists no attention for it.
         """
         run = self._runs.get(workflow_id)
-        return _row_payload(run, plan_waiting=plan_waiting) if run else None
+        return _row_payload(run, plan_waiting=plan_waiting, held_ask=held_ask) if run else None
 
-    def rows(self, *, parent_session_id: str | None = None) -> list[dict[str, Any]]:
+    def rows(
+        self,
+        *,
+        parent_session_id: str | None = None,
+        held_asks: Mapping[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         """Every row, in display order, optionally only one chat's runs.
 
         Order: runs needing attention, then other live runs, newest first, then
-        terminal runs by when they ended.
+        terminal runs by when they ended. *held_asks*: per run id, the
+        *held_ask* of :meth:`row`.
         """
+        held = held_asks or {}
         runs = [
             run
             for run in self._runs.values()
             if parent_session_id is None or run.parent_session_id == parent_session_id
         ]
         runs.sort(key=_recency, reverse=True)
-        runs.sort(key=_group)
-        return [_row_payload(run) for run in runs]
+        runs.sort(key=lambda run: _group(run, held.get(run.workflow_id)))
+        return [_row_payload(run, held_ask=held.get(run.workflow_id)) for run in runs]
 
     # ── Writing ──
 
@@ -349,7 +401,7 @@ class RunMirror:
         """Fold ``list`` rows in; returns the ids whose row changed."""
         budget = _Budget()
         try:
-            return self._fold_summaries(summaries, budget)
+            return self._fold_summaries(_kept_summaries(summaries, budget), budget)
         finally:
             self._report_dropped(budget, "list")
 
@@ -372,13 +424,17 @@ class RunMirror:
         """
         budget = _Budget()
         try:
-            return self._fold_scoped_list(scope, list(summaries), keep, budget)
+            return self._fold_scoped_list(scope, _kept_summaries(summaries, budget), keep, budget)
         finally:
             self._report_dropped(budget, "scoped list")
 
     def apply_load(self, response: Any) -> str | None:
         """Fold a ``load`` or ``inspect`` answer in; returns its id when it changed."""
         budget = _Budget()
+        if _run_id_over_cap(response):
+            budget.dropped += 1
+            self._report_dropped(budget, "load")
+            return None
         try:
             return self._fold_load(response, budget)
         finally:
@@ -390,6 +446,10 @@ class RunMirror:
         An unknown method, or one naming no run, is ignored.
         """
         budget = _Budget()
+        if _run_id_over_cap(params):
+            budget.dropped += 1
+            self._report_dropped(budget, method)
+            return None
         try:
             return self._fold_notification(method, params, budget)
         finally:
@@ -398,11 +458,16 @@ class RunMirror:
     # ── Internals ──
 
     def _report_dropped(self, budget: _Budget, what: str) -> None:
-        """Count what one input lost to a cap, and log it: one line per input that lost any."""
+        """Count what one input lost to a cap, and log it: one line per input that lost any.
+
+        At debug level: on most loads the value cut is an entry of the run's
+        ``originalUserMessages`` (the chat's earlier prompts, often over the
+        string cap), which no view shows.
+        """
         if budget.dropped <= 0:
             return
         self.dropped += budget.dropped
-        logger.warning(
+        logger.debug(
             "KAS workflow mirror: a %s input lost %d value(s) to its caps (%d in all)",
             what,
             budget.dropped,
@@ -472,8 +537,10 @@ class RunMirror:
         self._evict()
         return changed
 
-    def _fold_notification(self, method: str, params: Any, budget: _Budget) -> str | None:
-        if method not in wire.RUN_NOTIFICATIONS or wire.as_mapping(params) is None:
+    def _fold_notification(self, method: Any, params: Any, budget: _Budget) -> str | None:
+        if not isinstance(method, str) or method not in wire.RUN_NOTIFICATIONS:
+            return None
+        if wire.as_mapping(params) is None:
             return None
         body = _bounded(params, budget)
         workflow_id = wire.as_str(body.get("workflowId"))
@@ -483,15 +550,12 @@ class RunMirror:
             name = wire.as_str(body.get("workflowName")) or workflow_id
             run = self._ensure(workflow_id, status=wire.STATUS_RUNNING, name=name, budget=budget)
         else:
-            existing = self._runs.get(workflow_id)
-            if existing is None:
-                # A notification for a run this mirror has not listed yet. Hold
-                # a placeholder so the stream is not lost; the next list or load
-                # fills in its name and creation time.
-                existing = self._ensure(
-                    workflow_id, status=wire.STATUS_RUNNING, name=workflow_id, budget=budget
-                )
-            run = existing
+            # A notification for a run this mirror has not listed yet holds a
+            # placeholder so the stream is not lost; the next list or load
+            # fills in its name and creation time.
+            run = self._ensure(
+                workflow_id, status=wire.STATUS_RUNNING, name=workflow_id, budget=budget
+            )
         if run is None:
             return None
         if run.status in wire.TERMINAL_RUN_STATUSES and self._live_full():
@@ -637,17 +701,17 @@ def _on_run_start(run: _Run, body: Mapping[str, Any], now: str) -> None:
     plan = wire.parse_plan(body.get("nodeTree"))
     if plan:
         run.plan = plan
-    if plan and restarted:
-        # A restart from scratch re-sends the tree; every node is pending again.
-        run.node_status.clear()
-        run.node_reason.clear()
-        run.node_iteration.clear()
-        run.node_loop_max.clear()
-        run.node_retry_wait.clear()
-        run.node_started.clear()
-        run.node_ended.clear()
-        run.node_watch.clear()
-        run.path_state.clear()
+        if restarted:
+            # A restart from scratch re-sends the tree; every node is pending again.
+            run.node_status.clear()
+            run.node_reason.clear()
+            run.node_iteration.clear()
+            run.node_loop_max.clear()
+            run.node_retry_wait.clear()
+            run.node_started.clear()
+            run.node_ended.clear()
+            run.node_watch.clear()
+            run.path_state.clear()
 
 
 def _on_node_start(run: _Run, body: Mapping[str, Any], now: str) -> None:
@@ -810,21 +874,22 @@ def _on_steps_queued(run: _Run, body: Mapping[str, Any], now: str) -> None:
     pending = wire.parse_plan(body.get("pendingSteps"))
     resolution = wire.as_mapping(body.get("resolution"))
     outcome = wire.as_str(resolution.get("outcome")) if resolution else None
-    if outcome in wire.PLAN_UPDATE_OUTCOMES:
-        assert resolution is not None and outcome is not None
-        reason = wire.as_str(resolution.get("reason"))
-        run.last_plan_update = (outcome, reason[:MAX_REASON_CHARS] if reason else None, now)
+    if outcome not in wire.PLAN_UPDATE_OUTCOMES:
+        run.queued_steps = pending
+        return
+    assert resolution is not None and outcome is not None
+    reason = wire.as_str(resolution.get("reason"))
+    run.last_plan_update = (outcome, reason[:MAX_REASON_CHARS] if reason else None, now)
     if outcome == wire.PLAN_UPDATE_APPLIED:
-        if pending:
+        # ``pendingSteps`` is the queue as it stands, so Kiro Agent's applied frame
+        # lists none: the steps it applied are the ones the queue frame carried.
+        applied = pending or run.queued_steps
+        if applied:
             # replace_remaining rewrites only the not-yet-run tail of the top level.
             started = tuple(node for node in run.plan if _subtree_started(run, node))
-            run.plan = started + pending
-        run.queued_steps = ()
+            run.plan = started + applied
         run.plan_revision += 1
-    elif outcome in wire.PLAN_UPDATE_OUTCOMES:
-        run.queued_steps = ()
-    else:
-        run.queued_steps = pending
+    run.queued_steps = ()
 
 
 _HANDLERS: dict[str, Callable[[_Run, Mapping[str, Any], str], None]] = {
@@ -844,7 +909,7 @@ _HANDLERS: dict[str, Callable[[_Run, Mapping[str, Any], str], None]] = {
 
 
 def _set_parent(run: _Run, parent: str | None) -> None:
-    """Record a run's parent session; once known it is fixed (gap 29).
+    """Record a run's parent session; once known it is fixed.
 
     KAS fixes a run's parent at ``_kiro/workflow/new``. An input naming a
     DIFFERENT parent later is a corrupt or colliding event, and following it
@@ -867,7 +932,7 @@ def _stale_live(run: _Run, incoming: str | None) -> bool:
 
     Lists and inspect/load answers can be read before a run's end and applied
     after it. Only a lifecycle event (KAS's ``run_start``, sent on every
-    resume, retry and restart) may bring a finished run back (gap 2).
+    resume, retry and restart) may bring a finished run back.
     """
     return (
         run.status in wire.TERMINAL_RUN_STATUSES
@@ -977,10 +1042,10 @@ def _walk_node_state(
             session_id=session_id,
             reason=wire.as_str(node.get("failureReason")),
         )
-        if loop_max and wire.NODE_PATH_SEP.join(here) in run.path_state:
-            run.path_state[wire.NODE_PATH_SEP.join(here)]["loopMax"] = str(loop_max)
         entry = run.path_state.get(wire.NODE_PATH_SEP.join(here))
         if entry is not None:
+            if loop_max:
+                entry["loopMax"] = str(loop_max)
             if started:
                 entry["startedAt"] = started
             if ended and status not in (wire.STATUS_RUNNING, wire.STATUS_PAUSED):
@@ -1090,12 +1155,14 @@ def _fingerprint(run: _Run) -> tuple:
     )
 
 
-def _group(run: _Run) -> int:
+def _group(run: _Run, held_ask: str | None) -> int:
     """0 = needs someone (the row's ``needsAttention``), 1 = other live runs, 2 = terminal."""
     if run.status in wire.TERMINAL_RUN_STATUSES:
         return 2
     pause = _pause_payload(run, False)
-    kind = wire.attention_kind(run.status, run.attention, pause["reason"] if pause else None)
+    kind = wire.attention_kind(
+        run.status, run.attention, pause["reason"] if pause else None, held_ask=held_ask
+    )
     return 0 if kind is not None else 1
 
 
@@ -1359,7 +1426,7 @@ def _waiting_for(
 
 
 def _active_steps(run: _Run) -> list[dict[str, Any]]:
-    """Running step INSTANCES, by runtime path; none on a finished run (gap 23)."""
+    """Running step INSTANCES, by runtime path; none on a finished run."""
     if run.status in wire.TERMINAL_RUN_STATUSES:
         return []
     steps = {s.id: s for s in wire.iter_steps(run.plan)}
@@ -1417,13 +1484,16 @@ def _pause_payload(run: _Run, plan_waiting: bool) -> dict[str, Any] | None:
     )
 
 
-def _row_payload(run: _Run, *, plan_waiting: bool = False) -> dict[str, Any]:
+def _row_payload(
+    run: _Run, *, plan_waiting: bool = False, held_ask: str | None = None
+) -> dict[str, Any]:
     pause = _pause_payload(run, plan_waiting)
     controls = wire.run_controls(
         run.status,
         pause_pending=run.pause_pending,
         attention=run.attention,
         pause_reason=pause["reason"] if pause else None,
+        held_ask=held_ask,
     )
     progress = None if run.status in wire.TERMINAL_RUN_STATUSES else _progress(run)
     active = _active_steps(run)

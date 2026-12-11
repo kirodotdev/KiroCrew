@@ -77,7 +77,10 @@ ACCEPTANCE_PLACEHOLDERS: frozenset[str] = frozenset({"tbd", ""})
 #: one of these makes a bar unevaluable for :func:`is_acceptance_concrete`. ``cmd``
 #: reads nothing because the script always REFUSES it, and that refusal must still
 #: reach the conductor, so such an item stays in the batch. A test derives this map's
-#: keys from the script's own dispatch and fails on drift.
+#: keys from the script's own dispatch and fails on drift. The optional pins
+#: (``pr_merged`` ``head``; ``file`` ``min_bytes``, ``newer_than``) are
+#: left out: their type rules already refuse a placeholder, and every field here is
+#: also quoted in ``ACCEPTANCE_SHAPES``, a tool description every conductor carries.
 ACCEPTANCE_READ_FIELDS: dict[str, tuple[str, ...]] = {
     "pr_checks": ("pr", "repo"),
     "pr_merged": ("pr", "repo"),
@@ -85,6 +88,7 @@ ACCEPTANCE_READ_FIELDS: dict[str, tuple[str, ...]] = {
     "human_approval": (),
     "cmd": (),
     "edition_check": ("check", "ref"),
+    "git_commit": ("repo", "branch", "base"),
 }
 
 #: ``accept_eval.py``'s own ``pr_merged`` ``repo`` pattern, mirrored so a bar it can
@@ -98,6 +102,11 @@ ACCEPTANCE_GH_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1
 ACCEPTANCE_CHECK_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 ACCEPTANCE_CHECK_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
+#: ``accept_eval.py``'s own ``git_commit`` ``branch`` and ``base`` patterns, mirrored
+#: the same way and pinned equal by a test. A ``branch`` holding ``..`` is refused
+#: there too.
+ACCEPTANCE_GIT_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
+ACCEPTANCE_GIT_BASE = re.compile(r"[0-9a-f]{7,64}")
 #: The ``kind`` values that script dispatches on at all. Anything else is an error-only
 #: spec (its closing ``return ("error", f"unknown accept kind ...")``), so it is not
 #: concrete. Derived from the map above rather than spelled twice.
@@ -119,6 +128,7 @@ EVENT_KINDS: frozenset[str] = frozenset(
         "retire",
         "destroy",
         "ask",
+        "release",
     }
 )
 
@@ -394,7 +404,7 @@ class WorkItem:
     """One dispatched work item. Two writers, one per-item lock, disjoint fields.
 
     Conductor-owned: ``title``, ``acceptance``, ``state``, ``verdict``, ``decision``,
-    ``worker_session_key``, ``round``, ``fails``, ``ask``.
+    ``worker_session_key``, ``round``, ``fails``, ``pending_wake_at``, ``ask``.
     Worker-owned: ``status``, ``reason``, ``wake_at``, ``summary``, ``artifacts``,
     ``pr``, ``discussion``, ``last_report_at``, ``received_at``.
     Server-owned: ``item_id``, ``created_at``, ``closed_at``, ``decided_at``,
@@ -454,6 +464,10 @@ class WorkItem:
     #: first ``pending`` verdict stamps it; any other verdict, or a new bar from
     #: ``accept``, clears it. See :func:`is_pending_overdue`.
     pending_since: str | None = None
+    #: When a ``pending`` verdict asked the patrol to wake the conductor for a recheck,
+    #: or ``None``. Every verdict replaces it and ``accept`` clears it; see
+    #: :func:`is_recheck_due`. Serialized only when set, like ``wake_at``.
+    pending_wake_at: str | None = None
     #: What the item needs from the person, as the conductor wrote it when it relayed
     #: the question (:func:`~kiro_crew.work_vocab.coerce_ask`), or ``None``. ``decide``
     #: and ``close`` clear it. Serialized only when set, so an item that never asked
@@ -479,6 +493,8 @@ class WorkItem:
             out["worker_instance_id"] = self.worker_instance_id
         if self.wake_at:
             out["wake_at"] = self.wake_at
+        if self.pending_wake_at:
+            out["pending_wake_at"] = self.pending_wake_at
         if self.received_at:
             out["received_at"] = self.received_at
         if self.retired_bindings:
@@ -553,6 +569,7 @@ class WorkItem:
             closed_at=_as_opt_str(raw.get("closed_at")),
             decided_at=_as_opt_str(raw.get("decided_at")),
             pending_since=_as_opt_str(raw.get("pending_since")),
+            pending_wake_at=_as_opt_str(raw.get("pending_wake_at")) or None,
             ask=coerce_ask(raw.get("ask")),
             discussion=coerce_discussion(raw.get("discussion")),
             recorded_at=_as_str(raw.get("recorded_at")),

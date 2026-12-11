@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import os
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest import mock
@@ -26,6 +28,7 @@ from webex_dispatch_helpers import (
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging.commands import COMPACT_ACCOUNT_CHANGED_TEXT
 from kiro_crew.messaging.link import ChannelLink
+from kiro_crew.messaging.outbound_files import md_destination
 from kiro_crew.webex import client as webex_client
 from kiro_crew.webex import transport_dispatch as webex_dispatch
 from kiro_crew.webex.client import WebexInbound
@@ -41,9 +44,12 @@ from kiro_crew.webex.commands import (
 )
 from kiro_crew.webex.transport_dispatch import _MAX_COLLAPSE, WebexDispatcher
 
-# ------------------------------------------------------------------
+#: A one-pixel PNG: real leading bytes, so the ingest's signature check accepts it.
+_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
+)
+
 # Tests: full turn
-# ------------------------------------------------------------------
 
 
 def _deny_webex_profile(monkeypatch, tmp_path):
@@ -103,6 +109,49 @@ class TestTurn:
         assert sessions.released == [key]
         assert (key, "user", "hello") in conv.appended
         assert (key, "assistant", "hi there") in conv.appended
+
+    @pytest.mark.asyncio
+    async def test_a_picture_row_names_a_copy_kept_with_the_session(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The user row names a stored copy, not the temp file the turn deletes."""
+        from kiro_crew.chat_attachments import attachments_dir
+        from kiro_crew.history import ConversationLog
+
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+        url = "https://webexapis.com/v1/contents/C1"
+        downloaded: list[str] = []
+
+        class _PictureClient(FakeClient):
+            async def head_content(self, url: str) -> tuple[str, str, int]:
+                return "shot.png", "image/png", len(_PNG)
+
+            async def download_content(self, url: str, dest: str) -> None:
+                downloaded.append(dest)
+                with open(dest, "wb") as fh:
+                    fh.write(_PNG)
+
+        log = ConversationLog(base_dir=tmp_path / "sessions")
+        provider = FakeProvider([AcpEvent(kind=EVENT_COMPLETE)])
+        d = _dispatcher(FakeSessions(provider), FakeCtx(), _PictureClient(), conv_log=log)
+
+        await d.handle_message(replace(_inbound("look"), file_urls=(url,)))
+
+        key = d._session_key(_EMAIL)
+        path = log._path(key)
+        rows = log.read_messages(key)
+        user_text = next(row["content"] for row in rows if row.get("role") == "user")
+        store = attachments_dir(path.parent, path.stem)
+        assert store.is_dir(), user_text
+        (stored,) = store.iterdir()
+        stored_dest = str(stored).replace(os.sep, "/")
+        lines = user_text.splitlines()
+        assert len(lines) == 2 and lines[0] == "look", user_text
+        image = lines[1]
+        assert image.startswith("![image](") and image.endswith(")"), user_text
+        # A path holding a space is angle-wrapped, so compare the parsed destination.
+        assert md_destination(image[len("![image](") :]) == stored_dest, user_text
+        assert downloaded and not os.path.exists(downloaded[0])
 
     @pytest.mark.asyncio
     async def test_agent_resolves_to_kirocrew_when_unset(self) -> None:
@@ -194,9 +243,7 @@ class TestTurn:
         assert not any("/compact" in m for (_, m) in client.sent)
 
 
-# ------------------------------------------------------------------
 # Tests: commands
-# ------------------------------------------------------------------
 
 
 class TestCommands:
@@ -238,6 +285,28 @@ class TestCommands:
         assert sessions.acquired == [key]
         assert sessions.released == [key]
         assert client.sent == [("ROOM", "🗜️ Context compacted.")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("/compact keep the API decisions", [mock.call("keep the API decisions")]),
+            ("/compact keep\n  the\tAPI   decisions", [mock.call("keep the API decisions")]),
+            ("/compact " + "x" * 2000, [mock.call("x" * 500)]),
+            ("/compact", [mock.call()]),
+            ("/compact   ", [mock.call()]),
+        ],
+    )
+    async def test_compact_focus_reaches_the_provider(self, text: str, expected: list) -> None:
+        provider = FakeProvider([])
+        provider.compact = mock.AsyncMock()  # type: ignore[method-assign]
+        client = FakeClient()
+        d = _dispatcher(FakeSessions(provider), FakeCtx(), client)
+
+        await d.handle_message(_inbound(text))
+
+        assert provider.compact.await_args_list == expected
+        assert len(client.sent) == 1 and client.sent[0][1].endswith("Context compacted.")
 
     @pytest.mark.asyncio
     async def test_compact_declined_on_auto_managed_backend(self) -> None:
@@ -327,9 +396,7 @@ class TestCommands:
         assert s.is_awaiting("u") is False
 
 
-# ------------------------------------------------------------------
 # Tests: mid-turn
-# ------------------------------------------------------------------
 
 
 class TestWebexMidTurn:
@@ -400,9 +467,7 @@ class TestWebexMidTurn:
         assert sessions.successes == []
 
 
-# ------------------------------------------------------------------
 # Command surface
-# ------------------------------------------------------------------
 
 
 class TestCommandParsing:
@@ -883,9 +948,7 @@ class TestMirrorBinding:
         assert sessions.successes  # the turn still completed
 
 
-# ------------------------------------------------------------------
 # Interactive approvals (typed reply)
-# ------------------------------------------------------------------
 
 
 class TestEnginePromotionFollow:
@@ -904,9 +967,11 @@ class TestEnginePromotionFollow:
             return real_follow(*args, **kwargs)
 
         async def _ingest(_client, _inbound):
-            return SimpleNamespace(temp_paths=["/nonexistent/attachment"])
+            return SimpleNamespace(temp_paths=["/nonexistent/attachment"], image_paths=[])
 
         async def _turn(turn, *, sessions, ctx_builder):
+            # The pipeline runs the channel's fetch once it holds the session.
+            await turn.prepare(None, turn.user_text)
             order.append("turn")
 
         monkeypatch.setattr(acp_vocab, "follow_engine_promotion", _follow)
@@ -1142,13 +1207,16 @@ class TestApprovals:
         ``1`` resolve user A's pending tool prompt. The registry is keyed per
         CONVERSATION (route), which does not collapse, so it does not.
         """
+        email_a, email_b = "a@example.com", "b@example.com"
         cfg = _cfg()
         cfg.messaging.dm_scope = "unified"
+        # Both are allowed; A is the owner, so A's own answer is the one that counts.
+        cfg.webex.allowed_emails = [email_a, email_b]
+        cfg.webex.owner_email = email_a
         sessions = FakeSessions(FakeProvider([]))
         sessions._busy = True
         d = _dispatcher(sessions, FakeCtx(), FakeClient(), cfg=cfg)
 
-        email_a, email_b = "a@example.com", "b@example.com"
         # The two DMs share ONE session key under unified...
         assert d._session_key(email_a) == d._session_key(email_b)
         # ...but the approval key is per conversation, so they do not.
@@ -1170,9 +1238,7 @@ class TestApprovals:
         assert (await task)[0] is True
 
 
-# ------------------------------------------------------------------
 # Mid-turn queue + drain
-# ------------------------------------------------------------------
 
 
 class TestAReceiptAddressNamesTheThreadItLivesIn:
@@ -1444,9 +1510,7 @@ class TestQueueAndDrain:
         assert sessions.successes == []
 
 
-# ------------------------------------------------------------------
 # Compaction honesty
-# ------------------------------------------------------------------
 
 
 class TestCompactionHonesty:

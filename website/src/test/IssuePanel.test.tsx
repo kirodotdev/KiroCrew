@@ -174,6 +174,33 @@ describe('IssuePanel', () => {
     expect(raw.className).toContain('capitalize')
   })
 
+  it('lists Jira custom fields on a Fields tab by display name, with the id to copy', async () => {
+    const withFields: IssueSource = {
+      ...openIssue,
+      customFields: [
+        { id: 'customfield_10050', name: 'Acceptance Criteria', value: 'The panel lists it.' },
+        { id: 'customfield_10016', name: 'Story Points', value: '3' },
+      ],
+    }
+    mockApi.fetchIssueSource.mockImplementation(() => Promise.resolve(withFields))
+    renderPanel()
+    await screen.findByText('Crash on empty label list')
+
+    const tab = screen.getByRole('tab', { name: /Fields/ })
+    expect(tab).toHaveTextContent('2')
+    fireEvent.click(tab)
+    expect(screen.getByText('Acceptance Criteria')).toBeInTheDocument()
+    expect(screen.getByText('customfield_10050')).toHaveAttribute('translate', 'no')
+    expect(screen.getByText('The panel lists it.')).toBeInTheDocument()
+    expect(screen.getByText('Story Points')).toBeInTheDocument()
+  })
+
+  it('hides the Fields tab when the issue has no custom fields', async () => {
+    renderPanel()
+    await screen.findByText('Crash on empty label list')
+    expect(screen.queryByRole('tab', { name: /Fields/ })).toBeNull()
+  })
+
   it('hides the Linked tab when the provider reported no linked changes', async () => {
     renderPanel({ issues: [links[1]] })
     expect(await screen.findByText('Old request')).toBeInTheDocument()
@@ -204,6 +231,24 @@ describe('IssuePanel', () => {
     expect(screen.getByText('Could not load this issue')).toBeInTheDocument()
     expect(screen.getByText(/404 project not found/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('offers the requested issue page from the load-failure card', async () => {
+    mockApi.fetchIssueSource.mockRejectedValue(new Error('gh: 503 upstream unavailable'))
+    renderPanel({ issues: [links[0]] })
+    await screen.findByTestId('issue-panel-load-error')
+    const open = screen.getAllByRole('link', { name: 'Open issue' })
+    expect(open).toHaveLength(1)
+    expect(open[0]).toHaveAttribute('href', openIssue.url)
+    expect(open[0]).toHaveAttribute('target', '_blank')
+    expect(open[0]).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('draws no issue link on the failure card for a URL the sanitizer refuses', async () => {
+    mockApi.fetchIssueSource.mockRejectedValue(new Error('gh: 503 upstream unavailable'))
+    renderPanel({ issues: [{ ...links[0], url: 'javascript:alert(1)' }] })
+    await screen.findByTestId('issue-panel-load-error')
+    expect(screen.queryByRole('link', { name: 'Open issue' })).toBeNull()
   })
 
   it('shows a failed section read through ErrorNotice, not only the partial banner', async () => {

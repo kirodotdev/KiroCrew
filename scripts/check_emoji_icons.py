@@ -13,9 +13,8 @@ comment) carries an emoji or a pictograph glyph (``✅ ⚠ ★ ● ▸ ✕ ✓``
 * Comments — prose about a glyph is not a glyph on screen.
 * Test files — a fixture asserting how emoji are handled is data.
 * The rule's own exceptions, where the emoji IS the data: the folder icon
-  picker (``FolderConfigModal.tsx``), its renderer (``FolderGlyph.tsx``), the
-  scene components (``src/pages/scenes/``), ``hooks/useTheme.tsx`` and
-  ``themeEditor.tsx`` (theme display names).
+  picker (``FolderConfigModal.tsx``), its renderer (``FolderGlyph.tsx``),
+  ``hooks/useTheme.tsx`` and ``themeEditor.tsx`` (theme display names).
 * Generated files (``*.gen.ts``) — judged at their source.
 * Arrows (``→``), the middle dot, the bullet ``•`` and keyboard glyphs
   (``⌘ ⌥ ⇧``): typography in copy and shortcut hints, not icons. A ``•`` drawn
@@ -69,10 +68,7 @@ GLYPH = re.compile(
     "]"
 )
 
-EXEMPT_PATHS = (
-    "website/src/pages/scenes/",
-    "website/src/hooks/useTheme.tsx",
-)
+EXEMPT_PATHS = ("website/src/hooks/useTheme.tsx",)
 EXEMPT_NAMES = frozenset({"FolderConfigModal.tsx", "FolderGlyph.tsx", "themeEditor.tsx"})
 TEST_PATH = re.compile(r"(?:\.(?:test|spec)\.tsx?$|/__tests__/|^website/src/test/)")
 
@@ -303,7 +299,6 @@ def self_test() -> int:
     for path, want in (
         ("website/src/pages/ChannelPage.tsx", True),
         ("website/src/App.tsx", True),
-        ("website/src/pages/scenes/OfficeScene.tsx", False),
         ("website/src/hooks/useTheme.tsx", False),
         ("website/src/components/themeEditor.tsx", False),
         ("website/src/pages/chat-sidebar/FolderGlyph.tsx", False),

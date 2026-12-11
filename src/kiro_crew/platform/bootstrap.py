@@ -12,10 +12,12 @@ the default context under the enterprise profile (see
 
 from __future__ import annotations
 
+import dataclasses
 import logging
+import os
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Sequence, cast
+from typing import TYPE_CHECKING, Any, Optional, Sequence, cast
 
 from kiro_crew import edition
 from kiro_crew.platform.context import (
@@ -38,7 +40,7 @@ from kiro_crew.platform.defaults import (
     DefaultCapabilityManager,
     DefaultCloudInstancePolicyProvider,
     DefaultCredentialPolicy,
-    DefaultDashboardContributor,
+    DefaultDecisionModelRegistry,
     DefaultDeniedRuleProvider,
     DefaultEmbeddingSource,
     DefaultExternalAccessPolicy,
@@ -55,7 +57,6 @@ from kiro_crew.platform.defaults import (
     DefaultPromptSourceProvider,
     DefaultProviderRegistry,
     DefaultPublishRegistry,
-    DefaultRemoteProvisionerProvider,
     DefaultSandboxPolicy,
     DefaultSkillDiscoveryProvider,
     DefaultSlackEnterpriseGate,
@@ -96,6 +97,16 @@ _BOOTED = False
 _BOOT_LOCK = threading.RLock()
 
 
+# The context :func:`resolve_context_unbooted` composed and installed itself, with the
+# stamp of the policy's source files taken BEFORE that compose, and whether the last
+# compose failed (the stamp then also covers the central cache's metadata file).
+# ``None`` until that function installs one; only the context it records is ever
+# recomposed, so a context boot, an in-process app or a direct ``set_context``
+# installed is never touched. Cleared by :func:`_reset_boot_state`.
+_UnbootedRecord = tuple[PlatformContext, tuple[object, ...], bool]
+_UNBOOTED_INSTALL: Optional[_UnbootedRecord] = None  # process-cache-ok: _reset_boot_state clears it
+
+
 def boot_platform(cfg: "KiroCrewConfig") -> PlatformContext:
     """Idempotently bootstrap + install the platform context (call at startup).
 
@@ -113,6 +124,240 @@ def boot_platform(cfg: "KiroCrewConfig") -> PlatformContext:
         ctx = bootstrap_context(cfg)
         _BOOTED = True
         return ctx
+
+
+#: The slots the backend SDK's own controls read, and so the only edition parts a
+#: process that runs no boot installs: the sandbox's dirs and session masks, the
+#: credential PATTERNS the redaction applies (a policy that holds no secret), the
+#: security floor, the operator-switchable denied rules, the executable resolver
+#: the sandbox wrapper asks, and the governance ceiling. Every other slot is the
+#: public default, so no edition identity, token-vending, browser-cookie, model,
+#: speech, tunnel or remote-launch provider is reachable through that process's
+#: context.
+UNBOOTED_POLICY_SLOTS: tuple[str, ...] = (
+    "sandbox",
+    "credentials",
+    "security",
+    "denied_rules",
+    "agent_executable",
+    "governance",
+)
+
+
+def _policy_only(composed: PlatformContext, cfg: "KiroCrewConfig") -> PlatformContext:
+    """The public default context carrying only *composed*'s :data:`UNBOOTED_POLICY_SLOTS`."""
+    default = build_default_context(cfg, profile=composed.profile)
+    kept = {slot: getattr(composed, slot) for slot in UNBOOTED_POLICY_SLOTS}
+    return dataclasses.replace(default, **kept)
+
+
+def _file_stamp(path: "os.PathLike[str] | str") -> tuple[object, ...]:
+    """One ``stat`` of *path*: identity, mtime, size and ctime, or a distinct sentinel.
+
+    An absent and an unreadable file answer different sentinels, so a file that
+    becomes readable, or is deleted after being unreadable, still moves the stamp.
+    """
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return ("<absent>", str(path))
+    except (OSError, ValueError):
+        return ("<unreadable>", str(path))
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_ctime_ns)
+
+
+def _policy_source_stamp(*, with_meta: bool) -> tuple[object, ...]:
+    """The stamp of every file the unbooted policy is composed from.
+
+    The home policy, the file ``KIROCREW_SECURITY_POLICY`` names, the central policy
+    cache document and the admission trust root. The cache's metadata file is added
+    last when *with_meta*: a torn document/metadata pair only ever shows as a failed
+    compose, while after a success a metadata-only rewrite (every unchanged poll)
+    cannot change the ceiling.
+    """
+    # deferred: the policy-distribution facade pulls the fetch engine in behind it.
+    from kiro_crew.platform import governance
+    from kiro_crew.platform.admission import policy_trust_root_path
+    from kiro_crew.platform.policy_distribution import (
+        _CACHE_DOC_LEAF,
+        _CACHE_META_LEAF,
+        cache_dir,
+    )
+
+    env_policy = os.environ.get(governance._POLICY_ENV, "").strip()
+    cache = cache_dir()
+    stamp: tuple[object, ...] = (
+        _file_stamp(governance._policy_home_path()),
+        _file_stamp(env_policy) if env_policy else ("<unset>",),
+        _file_stamp(cache / _CACHE_DOC_LEAF),
+        _file_stamp(policy_trust_root_path()),
+    )
+    if with_meta:
+        stamp += (_file_stamp(cache / _CACHE_META_LEAF),)
+    return stamp
+
+
+def _compose_unbooted() -> PlatformContext:
+    """The policy-only context for this process, composed and checked as boot does it."""
+    # deferred (not a cycle): the config loader stays off this module's import path.
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    return _policy_only(_composed_and_checked(cfg), cfg)
+
+
+def _installed_or_none() -> Optional[PlatformContext]:
+    try:
+        return current_context()
+    except PlatformCompositionError:
+        return None
+
+
+def _stamp_moved(ctx: PlatformContext) -> bool:
+    """Is *ctx* the context this module installed, with a source file changed since?"""
+    record = _UNBOOTED_INSTALL
+    if record is None or record[0] is not ctx:
+        return False
+    return _policy_source_stamp(with_meta=record[2]) != record[1]
+
+
+def _unrecorded_cache_only_default(ctx: PlatformContext) -> bool:
+    """Is *ctx* the standalone default of a cache-only process, not yet recorded here?
+
+    Such a process takes its ceiling from the gateway's policy cache, so its default
+    is recorded and recomposed like a context this module installed. The default may
+    have been built before any SDK call, so the first one composes its policy afresh.
+    """
+    # deferred: the policy-distribution facade pulls the fetch engine in behind it.
+    from kiro_crew.platform.context import is_lazy_default
+    from kiro_crew.platform.policy_distribution import cache_only
+
+    record = _UNBOOTED_INSTALL
+    if record is not None and record[0] is ctx:
+        return False
+    return is_lazy_default(ctx) and cache_only()
+
+
+def _needs_recompose(ctx: PlatformContext) -> bool:
+    return _stamp_moved(ctx) or _unrecorded_cache_only_default(ctx)
+
+
+def _recomposed(installed: PlatformContext) -> PlatformContext:
+    """*installed* composed again the way a freshly started process composes it.
+
+    On the standalone profile that is the default: its governance alone is reloaded,
+    with the same ``load_security_policy()`` :func:`build_default_context` runs and
+    none of boot's gates, so it accepts what a freshly started process accepts.
+    """
+    if installed.profile == PROFILE_STANDALONE:
+        return dataclasses.replace(installed, governance=load_security_policy())
+    return _compose_unbooted()
+
+
+def _recompose_unbooted(installed: PlatformContext) -> PlatformContext:
+    """Recompose after a source file changed; keep *installed* when that fails.
+
+    Installed only when the governance differs, the gateway's own
+    adopt-only-when-different rule. A refusal keeps the policy already in force and
+    warns once per stamp with the exception class only: a composition error can quote
+    a source URL, and this log line is served to the dashboard.
+    """
+    global _UNBOOTED_INSTALL
+    stamp = _policy_source_stamp(with_meta=True)
+    try:
+        fresh = _recomposed(installed)
+    except Exception as exc:
+        _UNBOOTED_INSTALL = (installed, stamp, True)
+        logger.warning(
+            "rebuilding this process's governance policy after a policy file changed "
+            "failed (%s); the policy composed earlier stays in force",
+            type(exc).__name__,
+        )
+        return installed
+    if fresh.governance != installed.governance:
+        set_context(fresh)
+        installed = fresh
+        logger.info("a policy file changed; installed the recomposed governance policy")
+    _UNBOOTED_INSTALL = (installed, stamp[:-1], False)
+    return installed
+
+
+def resolve_context_unbooted() -> PlatformContext:
+    """The active context for a process that runs no boot, composing it if needed.
+
+    For code that reaches the sandbox and redaction chokepoints in a process that is
+    not a gateway: a spawned app backend calling the backend SDK. An installed
+    context, or the standalone default :func:`current_context` builds, is returned
+    as it is, except the standalone default of a cache-only process (below). On a
+    profile with no installed context, where :func:`current_context`
+    refuses, the context boot would install is composed and checked exactly as boot
+    does it (:func:`_composed_and_checked`: discovery, the contract version, the
+    security floor and every ceiling gate), and only its
+    :data:`UNBOOTED_POLICY_SLOTS` are installed, over the public default for every
+    other slot: the process gets the edition's policy and none of its credential
+    providers. None of boot's registrations run, so this process gains no edition
+    ACP backend, no ``agent_backend`` narrowing and no publish provider, and
+    ``_BOOTED`` stays unset: a later :func:`boot_platform` still boots in full. A composition boot
+    would refuse raises the same ``PlatformCompositionError``, and nothing is
+    installed.
+
+    The context this function installed is remembered with a stamp of the policy's
+    source files (:func:`_policy_source_stamp`). A later call that finds a stamp
+    moved composes again the same way and installs the result when its governance
+    differs, so a central push, a local policy edit or a trust-root change binds the
+    process's next call without a restart. A recompose that fails keeps the
+    installed context and logs one warning. The standalone default of a cache-only
+    process (an app backend of a gateway whose ceiling is central) is recorded the
+    same way, and only its governance is reloaded (:func:`_recomposed`). A context
+    anything else installed is never recomposed. Blocking (it loads config and may
+    load the companion) on the first call and on the first call after a policy file
+    changed: call it off the event loop.
+    """
+    global _UNBOOTED_INSTALL
+    ctx = _installed_or_none()
+    if ctx is not None and not _needs_recompose(ctx):
+        return ctx
+    with _BOOT_LOCK:
+        # Another thread may have installed or recomposed one while this one waited.
+        ctx = _installed_or_none()
+        if ctx is not None:
+            return _recompose_unbooted(ctx) if _needs_recompose(ctx) else ctx
+        stamp = _policy_source_stamp(with_meta=False)
+        ctx = _compose_unbooted()
+        set_context(ctx)
+        _UNBOOTED_INSTALL = (ctx, stamp, False)
+        return ctx
+
+
+def compose_policy_context_unbooted() -> Optional[PlatformContext]:
+    """:func:`resolve_context_unbooted`'s context, composed afresh and NOT installed.
+
+    For a long-lived process that runs no boot and no policy refresh (the MCP gateway
+    daemon): it applies the result to one call through
+    :func:`~kiro_crew.platform.context.scoped_context`, so every other
+    ``current_context()`` reader in that process keeps its own answer, and each call
+    composes again, so a ceiling tightened since the last one binds the next.
+    ``None`` when the process's own context already answers (installed, or the
+    standalone default): the call then needs no scope and reads the process's own
+    state, profile store included. A composition boot would refuse raises
+    ``PlatformCompositionError``. Blocking: call it off the event loop.
+    """
+    try:
+        current_context()
+        return None
+    except PlatformCompositionError:
+        pass
+    with _BOOT_LOCK:
+        try:
+            current_context()
+            return None
+        except PlatformCompositionError:
+            pass
+        # deferred (not a cycle): the config loader stays off this module's import path.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        return _policy_only(_composed_and_checked(cfg), cfg)
 
 
 def compose_telemetry_provider(cfg: "KiroCrewConfig") -> "TelemetryProvider":
@@ -279,9 +524,10 @@ def _checked_companion(
 
 def _reset_boot_state() -> None:
     """Test helper — clear the one-shot boot guard so a test can boot again."""
-    global _BOOTED
+    global _BOOTED, _UNBOOTED_INSTALL
     with _BOOT_LOCK:
         _BOOTED = False
+        _UNBOOTED_INSTALL = None
 
 
 def _public_tunnel_provider(cfg: "KiroCrewConfig") -> "TunnelProvider":
@@ -338,6 +584,11 @@ class LazyRelayTunnelProvider:
     def public_url(self) -> str:
         return self._loaded.public_url() if self._loaded is not None else ""
 
+    def own_endpoint_id(self) -> str:
+        """The relay provider's ``own_endpoint_id``, or "" while no tunnel has started."""
+        own = getattr(self._loaded, "own_endpoint_id", None)
+        return own() if own is not None else ""
+
     def enabled(self) -> bool:
         # Built only once relay_selected said yes, which is what the provider's
         # own settings answer (RelaySettings.from_config).
@@ -373,6 +624,13 @@ def build_default_context(
     the standalone load does not consult a bundled resource here.
     """
     governance = load_security_policy()
+    # circular import: the lane's provider module subclasses this package's defaults, so it is
+    # read here, at composition, rather than while ``kiro_crew.platform`` initialises.
+    from kiro_crew.managed_env.provider import (
+        ManagedEnvDashboardContributor,
+        ManagedEnvProvisionerProvider,
+    )
+
     return PlatformContext(
         contract_version=CONTRACT_VERSION,
         profile=profile,
@@ -405,15 +663,19 @@ def build_default_context(
         memory_files=DefaultMemoryFilesProvider(),
         tunnel=_public_tunnel_provider(cfg),
         telemetry=DefaultTelemetryProvider(),
-        dashboard=DefaultDashboardContributor(),
+        # The default contributor plus the managed-environment lane, which mounts its
+        # routes always and stays inert (404, no sign-in profile) while the crew_client
+        # preview is off.
+        dashboard=ManagedEnvDashboardContributor(),
         jail=DefaultJailProvider(),
         mobile_connect=DefaultMobileConnectProvider(),
-        remote_provisioners=DefaultRemoteProvisionerProvider(),
+        remote_provisioners=ManagedEnvProvisionerProvider(),
         cloud_instance_policy=DefaultCloudInstancePolicyProvider(),
         feedback=DefaultFeedbackTrackerProvider(),
         browser_credentials=DefaultBrowserCredentialProvider(),
         speech=DefaultSpeechProviderRegistry(),
         acceptance_checks=DefaultAcceptanceCheckProvider(),
+        decision_models=DefaultDecisionModelRegistry(),
         feature_apps=(),
         governance=governance,
     )
@@ -460,14 +722,14 @@ def _refresh_stt_for_edition(cfg: "KiroCrewConfig") -> None:
         )
 
 
-def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
-    """Build, validate, install, and return the active platform context.
+def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
+    """The context boot installs, built and validated, with nothing installed yet.
 
-    Standalone: returns the all-defaults context.  LTS build with no
-    companion: the all-defaults context under the enterprise profile.  Otherwise
-    non-standalone: discovers the companion context (fail-closed), validates the
-    contract version and the ADD-only security floor, then installs it as the
-    process-global context.
+    Standalone: the all-defaults context.  LTS build with no companion: the
+    all-defaults context under the enterprise profile.  Otherwise non-standalone:
+    the companion context (fail-closed discovery), with the contract version and
+    the ADD-only security floor checked.  Every gate below runs on the final
+    context, so a caller that installs the answer installs only what boot would.
     """
     eps = plugin_entry_points()
     profile = resolve_profile(cfg, entry_points=eps)
@@ -512,6 +774,26 @@ def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
 
     validate_speech_registry(ctx.speech)
 
+    # Decision models are ADD-only as well: an entry whose id is a built-in
+    # model's, a duplicate, or one that names no destination aborts boot here,
+    # before the picker can list it. The Default registry registers nothing, so
+    # the validator's module is loaded only for a registry an edition supplied:
+    # every process boots through here, an MCP server before it lists its tools.
+    if type(ctx.decision_models) is not DefaultDecisionModelRegistry:
+        from kiro_crew.decision_models import validate_registry
+
+        validate_registry(ctx.decision_models)
+    return ctx
+
+
+def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
+    """Build, validate, install, and return the active platform context.
+
+    :func:`_composed_and_checked`, installed as the process-global context, then
+    the registrations a booted process runs once (edition ACP backends, the
+    ``agent_backend`` narrowing, publish providers) and the edition's STT re-read.
+    """
+    ctx = _composed_and_checked(cfg)
     set_context(ctx)
 
     from kiro_crew.config.sections_stt import warn_deferred_stt_providers
@@ -602,13 +884,14 @@ def _unknown_verdict_reason(*, start: bool = False) -> str:
     *start* is whether the help probe answered and the v3 start after it did not.
     """
     from kiro_crew.agent_sdk.drivers.acp import kiro_cli_spawn_binary
+    from kiro_crew.shell_quoting import shell_quoted
 
     binary = kiro_cli_spawn_binary()
     if binary is None:
         return "no trusted kiro-cli was found"
     if start:
-        return f"`{binary} acp --agent-engine v3` did not finish"
-    return f"`{binary} acp --help` did not run"
+        return f"`{shell_quoted(binary)} acp --agent-engine v3` did not finish"
+    return f"`{shell_quoted(binary)} acp --help` did not run"
 
 
 def _gap_reason(reason: str) -> str:
@@ -617,11 +900,12 @@ def _gap_reason(reason: str) -> str:
     Stats only; never raises.
     """
     from kiro_crew.agent_sdk.drivers.acp import kiro_cli_spawn_binary
+    from kiro_crew.shell_quoting import shell_quoted
 
     binary = kiro_cli_spawn_binary()
     if binary is None:
         return reason
-    return f"{reason} (read from the help `{binary} acp --help` printed)"
+    return f"{reason} (read from the help `{shell_quoted(binary)} acp --help` printed)"
 
 
 def apply_kas_cli_floor(
@@ -655,7 +939,10 @@ def apply_kas_cli_floor(
     (``acp.kas_engine_refusal``). With no stored pick at stake nothing is started:
     a refusal on record for this kiro-cli is a gap the same way, so a defaulted or
     chosen KAS falls back before the first chat, and otherwise the help probe
-    alone confirms and a later refusal at a KAS start withdraws it. Neither gap
+    alone confirms and a later refusal at a KAS start withdraws it. That help
+    verdict is what the panel's Kiro CLI row and a Bot's Kiro CLI pin read; a pick
+    saved while the gateway runs moves only after the gateway runs this check
+    again with *kiro_selected* (``process_entry._watch_saved_kiro_pick``). Neither gap
     marks anything for a KAS whose next spawn takes the bundle route chosen
     automatically (``agent_sdk.kas_bundle.kas_route``, asked only before marking):
     that spawn never runs kiro-cli. A Kiro CLI pick is not asked, as the route
@@ -708,21 +995,25 @@ def apply_kas_cli_floor(
     offers_kas, reason = kas_engine_verdict()
     start_unknown = False
     from_help = True
+    start_proved = False
     if offers_kas:
         # The help lists v3 even where kiro-cli then refuses to run it. The user's
         # own pick moves only on proof the engine runs here (one start per kiro-cli
         # install, kept in the data home); without a pick, a refusal already on
         # record for this kiro-cli is enough, and nothing is started for it.
         started, refusal = kas_engine_start_verdict(start=kiro_pick)
+        start_proved = started is True
         if kiro_pick or started is False:
             offers_kas, reason = started, refusal
             start_unknown = started is None
             from_help = False
     if offers_kas:
-        # Positive evidence only: from here a Kiro CLI pick moves to the KAS path
-        # (``KIRO_SELECTION_BACKEND``), including one the user makes later in this
-        # process, so the verdict is recorded whatever the boot backend was.
-        confirm_kiro_cli_offers_kas()
+        # Positive evidence only, recorded whatever the boot backend was: the panel's
+        # Kiro CLI row and a Bot's Kiro CLI pin read the help verdict. A stored pick
+        # moves to the KAS path (``KIRO_SELECTION_BACKEND``) only on a start that was
+        # not refused, so a pick saved later in this process without one on record
+        # keeps the v2 launch until the gateway runs this check for it.
+        confirm_kiro_cli_offers_kas(started=start_proved)
         if kiro_pick:
             agent.acp_backend = kiro_cli_pick_backend()
         return None

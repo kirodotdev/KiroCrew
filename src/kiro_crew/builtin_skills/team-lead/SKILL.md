@@ -142,7 +142,7 @@ bind. Where a `message` would be refused outright, your prompt says so:
 
 ## 5. Running the team itself
 
-Five calls about the TEAM rather than about an item. Each one is decided by a
+Seven calls about the TEAM rather than about an item. Each one is decided by a
 mechanism that already exists, so none of them is a judgement you make from
 feel. Where a rule above already says WHAT to do, the paragraph here names only
 the mechanism that decides it.
@@ -175,7 +175,7 @@ owner's consolidation verb rather than your merge mechanism.
 Round 0 says. A tracker that rules is a second lead, and two leads over one
 fleet is how an item gets dispatched twice.
 
-**One owner per shared file, one integrator per output, and a worker for the
+**One owner per shared artifact, one integrator per output, and a worker for the
 next step of its own line only**: your prompt's rules on owners and on worker
 reuse apply as written there.
 

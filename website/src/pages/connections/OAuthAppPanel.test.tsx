@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 
 /* ── api client mock ───────────────────────────────────────────────────────
@@ -135,7 +135,9 @@ describe('OAuthAppPanel — one part per pre-registered provider', () => {
 
     const as = cardFor('asana')
     expect(as.getAttribute('data-setting-id')).toBe('connections-oauth-client-asana')
-    expect(within(as).getByText(/Register an app in the Asana developer console/)).toBeInTheDocument()
+    // No intro sentence: the heading names the part and the guide link is the next step.
+    expect(within(as).queryByText(/Register an app in the Asana developer console/)).not.toBeInTheDocument()
+    expect(within(as).getByRole('link', { name: /Asana/ })).toBeInTheDocument()
     expect(within(as).getByText('Configured')).toBeInTheDocument()
     expect(within(as).queryByText('Needs configuration')).not.toBeInTheDocument()
 
@@ -227,6 +229,35 @@ describe('OAuthAppPanel — saving a client', () => {
     expect(saveMock).toHaveBeenCalledWith('github', { client_secret: 's3cret' })
   })
 
+  it('keeps a secret typed while the save was in flight', async () => {
+    let release: (v: unknown) => void = () => {}
+    saveMock.mockImplementation(() => new Promise(resolve => { release = resolve }))
+    await mount([github({ client_id: 'abc', client_id_source: 'config' })])
+    const gh = cardFor('github')
+    fireEvent.change(within(gh).getByLabelText('Client secret'), { target: { value: 'first-secret' } })
+    fireEvent.click(within(gh).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saveMock).toHaveBeenCalledWith('github', { client_id: 'abc', client_secret: 'first-secret' }))
+    fireEvent.change(within(gh).getByLabelText('Client secret'), { target: { value: 'second-secret' } })
+    // The refetch after the save reports the first secret as stored.
+    listMock.mockResolvedValue(listResponse([github({ client_id: 'abc', client_id_source: 'config', client_secret_set: true, client_secret_source: 'vault', configured: true })]))
+    await act(async () => { release({ ok: true, client: null }) })
+    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2))
+    await within(gh).findByText('Configured')
+    expect(within(gh).getByLabelText('Client secret')).toHaveValue('second-secret')
+    expect(within(gh).getByRole('button', { name: 'Save' })).toBeEnabled()
+  })
+
+  it('clears the sent secret back to its stored state when the save lands', async () => {
+    await mount([github({ client_id: 'abc', client_id_source: 'config' })])
+    const gh = cardFor('github')
+    fireEvent.change(within(gh).getByLabelText('Client secret'), { target: { value: 's3cret' } })
+    listMock.mockResolvedValue(listResponse([github({ client_id: 'abc', client_id_source: 'config', client_secret_set: true, client_secret_source: 'vault', configured: true })]))
+    fireEvent.click(within(gh).getByRole('button', { name: 'Save' }))
+    await within(gh).findByText('Configured')
+    expect(within(gh).queryByLabelText('Client secret')).not.toBeInTheDocument()
+    expect(within(gh).getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
   it('sends id and secret together when both changed', async () => {
     await mount()
     const gh = cardFor('github')
@@ -266,8 +297,8 @@ describe('OAuthAppPanel — saving a client', () => {
 
   it('names the confidential requirement per provider', async () => {
     await mount([github(), asana({ confidential: false, client_secret_set: false, client_secret_source: null })])
-    expect(within(cardFor('github')).getByText(/GitHub requires a client secret at the token endpoint/)).toBeInTheDocument()
-    expect(within(cardFor('asana')).getByText(/Asana accepts a public client, so the secret is optional/)).toBeInTheDocument()
+    expect(within(cardFor('github')).getByText(/Required by GitHub\. Stored encrypted/)).toBeInTheDocument()
+    expect(within(cardFor('asana')).getByText(/Optional: Asana accepts a public client/)).toBeInTheDocument()
   })
 })
 
@@ -282,8 +313,8 @@ describe('OAuthAppPanel — environment-sourced halves', () => {
     expect(within(gh).getByText(
       'Set by the environment variable KIROCREW_CONNECTIONS_GITHUB_CLIENT_ID, which overrides any value saved here.',
     )).toBeInTheDocument()
-    // The dashboard-stored help copy is replaced, not appended.
-    expect(within(gh).queryByText(/Public identifier of the registered app/)).not.toBeInTheDocument()
+    // The dashboard-stored help is replaced, not added to the tip.
+    expect(within(gh).queryByTitle(/public identifier/)).not.toBeInTheDocument()
   })
 
   it('names the secret variable when the secret is environment-sourced', async () => {

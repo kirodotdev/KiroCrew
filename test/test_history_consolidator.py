@@ -70,6 +70,9 @@ class TestConsolidationOffset:
         log._count_messages.return_value = msg_count
         # A fresh span is eligible; maybe_consolidate's pre-check reads this.
         log.consolidation_retry_state.return_value = (0, 0.0)
+        # No recorded prefs position, so the first count starts at the marker.
+        log.prefs_position.return_value = None
+        log.consolidated_offset.return_value = 0
         return HistoryConsolidator(log=log, memory=MagicMock(), sessions=None)
 
     def test_offset_advances_on_success(self):
@@ -301,7 +304,7 @@ class TestConsolidateSession:
 
         assert reads, "premise: the eligibility check read the transcript"
         assert all(tid != loop_thread for _kind, tid in reads), reads
-        run.assert_awaited_once_with(key, include_history=True)
+        run.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
 
     @pytest.mark.asyncio
     async def test_repeated_expiry_starts_one_read_per_transcript(self, tmp_path):
@@ -343,7 +346,7 @@ class TestConsolidateSession:
                 await asyncio.wait_for(asyncio.gather(*list(consolidator._tasks)), timeout=60)
 
         assert calls == [key]
-        run.assert_awaited_once_with(key, include_history=True)
+        run.assert_awaited_once_with(key, include_history=True, defer_unattended=True)
         assert not consolidator._counting
 
     @pytest.mark.asyncio

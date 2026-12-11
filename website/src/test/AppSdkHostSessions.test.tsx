@@ -20,6 +20,7 @@ import { AppApiProvider, useHostSessions } from '../app-sdk/index'
 import { AppIdentityProvider } from '../app-sdk/identity'
 import { AppApiPermissionError } from '../app-sdk/apiError'
 import { apiPathAllowed } from '../app-sdk/scopedApi'
+import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
 import type { RootState } from '../store'
@@ -29,7 +30,7 @@ import { createTestStore } from './helpers'
 const DOCUMENTED = ['/api/chat/slots', '=/api/config/default-agent', '=/api/chat', '/api/approvals', '=/api/dashboard/config']
 
 const SLOTS = [
-  { key: 'chat-old', title: 'Older work', messages: 3, running: false, last_ts: '2026-11-01T10:00:00Z', agent: '', last_message: 'done' },
+  { key: 'chat-old', title: 'Older work', messages: 3, running: false, last_ts: '2026-11-01T10:00:00Z', agent: '', last_message: 'done', needs_full_chat: 'yes' },
   {
     key: 'chat-new', title: 'chat-new', messages: 7, running: true, last_ts: '2026-11-02T10:00:00Z', agent: 'reviewer', agent_kind: '',
     last_message: 'working on it', waiting_for_input: false,
@@ -37,6 +38,7 @@ const SLOTS = [
   },
   {
     key: 'chat-bg', title: 'Background', messages: 1, running: false, last_ts: '2026-10-30T10:00:00Z', agent: '',
+    needs_full_chat: true,
     pending_approval_info: { origin: 'coordinator', request_id: 'c-9', request_instance: 'i-4', tool: 'spawn', tool_input: '', tool_kind: 'other' },
   },
 ]
@@ -76,17 +78,29 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function storeWithSlots() {
+/** A session's own request and a background one, each a first-use AWS card. */
+const AWS_SLOTS = [
+  {
+    key: 'chat-aws', title: 'AWS work', messages: 2, running: true, last_ts: '2026-11-02T10:00:00Z', agent: '',
+    pending_approval_info: { origin: 'native', request_id: 'r-7', request_mid: 'm-7', tool: 'aws_access', tool_input: '', tool_kind: 'other', aws_first_use: '1' },
+  },
+  {
+    key: 'chat-aws-bg', title: 'AWS background', messages: 1, running: false, last_ts: '2026-11-01T10:00:00Z', agent: '',
+    pending_approval_info: { origin: 'coordinator', request_id: 'c-7', request_instance: 'i-7', tool: 'aws_access', tool_input: '', tool_kind: 'other', aws_first_use: '1' },
+  },
+]
+
+function storeWithSlots(slots: readonly object[] = SLOTS) {
   const defaults = createTestStore().getState()
   return createTestStore({
-    dashboard: { ...defaults.dashboard, slots: SLOTS } as unknown as RootState['dashboard'],
+    dashboard: { ...defaults.dashboard, slots } as unknown as RootState['dashboard'],
   })
 }
 
 let appSeq = 0
 
-function external(api: string[]) {
-  const store = storeWithSlots()
+function external(api: string[], slots: readonly object[] = SLOTS) {
+  const store = storeWithSlots(slots)
   const name = `app-host-sessions-${++appSeq}`
   const wrapper = ({ children }: { children: ReactNode }) => createElement(Provider, { store },
     createElement(AppApiProvider, { appName: name, allowedApiPaths: api, allowedEvents: [] }, children))
@@ -132,13 +146,51 @@ describe('an external app with the documented declaration', () => {
     expect(result.current.can).toEqual({ sessions: true, send: true, decide: true, create: true })
   })
 
+  it('marks only a session whose slot says needs_full_chat: true, never a truthy non-boolean', async () => {
+    const { result } = external(DOCUMENTED)
+    await waitFor(() => expect(result.current.sessions).not.toBeNull())
+    const byKey = Object.fromEntries(result.current.sessions!.map((s) => [s.key, s.needsFullChat]))
+    expect(SLOTS[0].needs_full_chat).toBe('yes')
+    expect(byKey).toEqual({ 'chat-new': false, 'chat-old': false, 'chat-bg': true })
+  })
+
   it('sends a reply or a steer through the dashboard send', async () => {
     const { result } = external(DOCUMENTED)
     let sent: unknown
     await act(async () => { sent = await result.current.send('chat-new', 'look at the logs', { steer: true }) })
     expect(sent).toEqual({ status: 'dispatched' })
     const post = requests.find((r) => r.path === '/api/chat')!
-    expect(post.body).toMatchObject({ message: 'look at the logs', slot: 'chat-new', steer: true })
+    expect(post.body).toMatchObject({ message: 'look at the logs', slot: 'chat-new', steer: true, launch_origin: 'software' })
+  })
+
+  it('sends its text as context, since no person typed it', async () => {
+    const { result } = external(DOCUMENTED)
+    await act(async () => { await result.current.send('chat-new', 'look at the logs') })
+    const post = requests.find((r) => r.path === '/api/chat')!
+    expect(post.body).toMatchObject({ launch_origin: 'software' })
+  })
+
+  it('speaks the reply in each transcript showing that session, as a composer send is', async () => {
+    const you = { speaker: 'You', own: true }
+    const shown = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'chat-new', undefined, 0, you, true))
+    const other = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'chat-old', undefined, 0, you, true))
+    const { result } = external(DOCUMENTED)
+    await act(async () => { await result.current.send('chat-new', 'look at the logs') })
+    expect(shown.result.current.announcement).toBe('You: look at the logs')
+    expect(other.result.current.announcement).toBe('')
+  })
+
+  it('gives each send its own send id, so a tab that has the session open draws the message', async () => {
+    const { result } = external(DOCUMENTED)
+    await act(async () => { await result.current.send('chat-new', 'first') })
+    await act(async () => { await result.current.send('chat-new', 'second') })
+    const ids = requests
+      .filter((r) => r.path === '/api/chat')
+      .map((r) => (r.body as { meta?: { sendId?: string } }).meta?.sendId)
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).toMatch(/^[A-Za-z0-9_-]{1,128}$/)
+    expect(ids[1]).toMatch(/^[A-Za-z0-9_-]{1,128}$/)
+    expect(ids[0]).not.toBe(ids[1])
   })
 
   it('creates a session the person owns, not one the app owns', async () => {
@@ -200,11 +252,47 @@ describe('an external app with the documented declaration', () => {
 
   it('decides nothing for an approval it did not hand out', async () => {
     const { result } = external(DOCUMENTED)
-    const forged = { sessionKey: 'chat-new', tool: 'shell', key: 'x' }
+    const forged = { sessionKey: 'chat-new', tool: 'shell', key: 'x', rejectOnly: false }
     let outcome: unknown
     await act(async () => { outcome = await result.current.decide(forged, 'approve') })
     expect(outcome).toMatchObject({ outcome: 'gone' })
     expect(requests.some((r) => r.method === 'POST')).toBe(false)
+  })
+})
+
+describe('a first-use AWS card, whose account and role only the chat shows', () => {
+  it('is reject-only on a marked slot and on no other', async () => {
+    const marked = external(DOCUMENTED, AWS_SLOTS)
+    await waitFor(() => expect(marked.result.current.sessions).not.toBeNull())
+    expect(marked.result.current.sessions!.map((s) => s.pendingApproval?.rejectOnly)).toEqual([true, true])
+    const plain = external(DOCUMENTED)
+    await waitFor(() => expect(plain.result.current.sessions).not.toBeNull())
+    expect(plain.result.current.sessions!.map((s) => s.pendingApproval?.rejectOnly)).toEqual([false, undefined, false])
+  })
+
+  it('sends no approve and answers reject-only', async () => {
+    const { result } = external(DOCUMENTED, AWS_SLOTS)
+    await waitFor(() => expect(result.current.sessions).not.toBeNull())
+    for (const session of result.current.sessions!) {
+      let outcome: unknown
+      await act(async () => { outcome = await result.current.decide(session.pendingApproval!, 'approve') })
+      expect(outcome).toEqual({ outcome: 'reject-only', message: i18nT('appSdk.hostSessions.approve_in_chat') })
+    }
+    expect(requests.some((r) => r.method === 'POST')).toBe(false)
+  })
+
+  it('still sends a reject on either route', async () => {
+    const { result } = external(DOCUMENTED, AWS_SLOTS)
+    await waitFor(() => expect(result.current.sessions).not.toBeNull())
+    const [own, background] = result.current.sessions!
+    let outcome: unknown
+    await act(async () => { outcome = await result.current.decide(own.pendingApproval!, 'reject') })
+    expect(outcome).toEqual({ outcome: 'decided' })
+    expect(requests.find((r) => r.path === '/api/chat/slots/chat-aws/approve')!.body)
+      .toMatchObject({ action: 'rejected', origin: 'native', request_id: 'r-7', request_mid: 'm-7' })
+    await act(async () => { outcome = await result.current.decide(background.pendingApproval!, 'reject') })
+    expect(outcome).toEqual({ outcome: 'decided' })
+    expect(requests.some((r) => r.path === '/api/approvals/c-7/reject')).toBe(true)
   })
 })
 

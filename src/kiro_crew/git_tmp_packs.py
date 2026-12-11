@@ -14,11 +14,12 @@ clone-setup/commit/driver sites, the dev-fleet status refresher, and
 ``platform/update_fetch.fetch_and_pin_upstream`` (the update check's 12-hourly
 fetch and the unattended apply's, both into the operator's checkout), and
 ``cli_server_update._update``'s fetch (``kirocrew update``, whose retries after a
-killed fetch would otherwise pile orphans into the same checkout). The PR
-watcher's base-ref fetch does not call it: its clone is rebuilt right before
-the fetch, so nothing there can be older than the threshold. The tree's remaining fetch sites do NOT call it
-(``ops_mission_control``'s ledger sync, ``md_notebook``,
-``registry_pipeline``, the sync/rebase fetches inside ``dev_fleet`` itself,
+killed fetch would otherwise pile orphans into the same checkout). The Notes
+app's auto-sync fetch reaps with its own copy of this module, in its repository.
+The PR watcher's base-ref fetch does not call it: its clone is rebuilt right
+before the fetch, so nothing there can be older than the threshold. The tree's
+remaining fetch sites do NOT call it (``registry_pipeline``, the sync/rebase
+fetches inside ``dev_fleet`` itself,
 and the ``kirocrew-prepare-pr`` builtin scripts): dev-fleet's two land in the
 operator's checkout whose object store the refresher sweeps every cycle
 regardless, and the rest are one-shot, user-triggered paths a reader should
@@ -54,7 +55,9 @@ been killed by a timeout — the tree's git may be wedged), nothing younger
 than the threshold is touched, directories named ``tmp_pack_*`` are skipped,
 and every failure (unreadable dir, vanished entry, an unlink blocked because
 a live process on Windows still holds the file open) is swallowed: reaping is
-a janitor, and a janitor that raises is worse than none. Callers get the
+a janitor, and a janitor that raises is worse than none. A read-only file is
+not such a failure: Git for Windows writes its temp pack read-only, so a refused
+unlink clears that attribute and retries once before giving up. Callers get the
 reaped paths back only so a test (and a curious log line) can assert the work
 happened.
 """
@@ -62,6 +65,7 @@ happened.
 from __future__ import annotations
 
 import os
+import stat
 import time
 from pathlib import Path
 
@@ -199,8 +203,23 @@ def reap_stale_tmp_packs(
             if age < max_age_s:
                 continue  # possibly still in flight — the threshold is the guard
             try:
-                os.unlink(entry.path)
+                _unlink_tmp_pack(entry.path)
             except OSError:
                 continue  # gone already, or a live process still holds it open
             reaped.append(entry.path)
     return reaped
+
+
+def _unlink_tmp_pack(path: str) -> None:
+    """Unlink *path*, clearing a read-only attribute and retrying once if refused.
+
+    Git for Windows writes ``tmp_pack_*`` read-only, and Windows refuses to unlink
+    a read-only file. The chmod runs only on that failure path, so POSIX never pays
+    for it; a file a live process holds open still fails the retry, and the caller
+    swallows that.
+    """
+    try:
+        os.unlink(path)
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)
+        os.unlink(path)

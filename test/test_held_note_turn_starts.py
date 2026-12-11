@@ -50,6 +50,10 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("dashboard/chat_turn/agent_started.py", "_on_agent_turn"): (
         f"a turn the agent started between prompts: {_AUTOMATIC}"
     ),
+    ("dashboard/crew_api_responses.py", "_run"): (
+        "a session made for this one request and removed when it returns: it is born "
+        "with no hold and nothing restores one into it"
+    ),
     ("dashboard/chat_turn/queue_cycle.py", "_run_pending_synthesis"): (
         f"sub-agent result synthesis: {_AUTOMATIC}"
     ),
@@ -68,12 +72,6 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ),
     ("dashboard/server_runtime/workflow_startup.py", "_initialize_workflow_service"): (
         f"a finished workflow's result: {_AUTOMATIC}"
-    ),
-    ("apps/builtins/issue_radar/backend/crew_runtime_session.py", "dispatch_crew_turn"): (
-        f"an Issue Radar crew turn: {_AUTOMATIC}"
-    ),
-    ("apps/builtins/issue_radar/backend/crew_runtime_session.py", "_capped_run_chat"): (
-        "the body of the crew turn dispatch_crew_turn starts, which writes no row"
     ),
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "starts a turn only on the fresh slot it just created, which holds no note"

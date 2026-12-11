@@ -24,8 +24,8 @@ from itertools import islice
 from pathlib import Path
 
 from kiro_crew import pinned_fs, skill_trust
-from kiro_crew.atomic_write import atomic_write
-from kiro_crew.bounded_read import bounded_read_fd
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
+from kiro_crew.bounded_read import bounded_read, bounded_read_fd
 from kiro_crew.platform_compat import pinned_directory
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -37,7 +37,12 @@ from kiro_crew.skills_auto_model import (
     frontmatter_pinned,
 )
 from kiro_crew.skills_body_reads import PROJECT_SKILL_BODY_CAP, _decode_skill_text
-from kiro_crew.skills_candidate_tree import _PENDING_SCRIPT_MAX_DEPTH, _PENDING_SCRIPT_MAX_ENTRIES
+from kiro_crew.skills_candidate_tree import (
+    _PENDING_SCRIPT_MAX_DEPTH,
+    _PENDING_SCRIPT_MAX_ENTRIES,
+    _pending_candidate_shape,
+)
+from kiro_crew.skills_pending_busy import PendingCandidateBusy, is_busy_error
 from kiro_crew.skills_script_validator import MAX_SCRIPT_BYTES, validate_scripts
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
@@ -47,6 +52,18 @@ logger = logging.getLogger("kiro_crew.skills")
 _VALIDATION_REPORT_MAX_FINDINGS = 16
 _VALIDATION_REPORT_MAX_STRING_CHARS = 1024
 _VALIDATION_REPORT_TRUNCATION_KEY = "<truncated>"
+
+#: Candidate files already logged as unreadable: the pinned read runs on every
+#: detail, approve and dismiss request, and one line per file per process traces it.
+_UNREADABLE_PENDING_LOGGED: set[Path] = set()
+
+
+def _log_unreadable_pending(path: Path, step: str, exc: Exception) -> None:
+    """Warn once per process that a candidate's *path* was unreadable; never the path itself."""
+    if path in _UNREADABLE_PENDING_LOGGED:
+        return
+    _UNREADABLE_PENDING_LOGGED.add(path)
+    logger.warning("pending skill unreadable; step=%s error=%s", step, type(exc).__name__)
 
 
 class PendingApprovalRefused(Exception):
@@ -101,15 +118,15 @@ def catalog_project_skills(self, project_dir: str | Path) -> list[dict]:
     grants it. Project rows therefore cannot use the legacy Kiro workspace
     scanner, which resolves and reads link targets before the loader can
     reject them. This path enumerates through the loader's confined walker
-    and reads each row through the descriptor-pinned no-link reader.
+    and reads each row through the descriptor-pinned no-link reader. Only the
+    project root is walked once the loader holds the global catalog, whose
+    names decide which project rows an operator-installed skill shadows.
     """
     key = skill_trust.canonical_key(project_dir)
     if key is None:
         return []
     skills: list[dict] = []
-    for name, skill_file, confined_root in self._iter_uncached(key):
-        if confined_root != key:
-            continue
+    for name, skill_file, confined_root in self._project_catalog_rows(key):
         raw = self._read_enumerated_skill_bytes(
             skill_file, confined_root, max_bytes=PROJECT_SKILL_BODY_CAP
         )
@@ -142,13 +159,32 @@ def catalog_project_skills(self, project_dir: str | Path) -> list[dict]:
     return skills
 
 
-def _read_pending_meta(self, slug: str, pdir: Path | None = None) -> dict:
+def _read_pending_meta(
+    self,
+    slug: str,
+    pdir: Path | None = None,
+    *,
+    max_bytes: int | None = None,
+    refusal_reasons: list[str] | None = None,
+) -> dict:
     mf = (pdir if pdir is not None else self._pending_root() / slug) / ".meta.json"
     # Never follow an LLM-planted symlink (could point at a sensitive file).
     if mf.is_symlink():
         return {}
     try:
-        data = json.loads(mf.read_text(encoding="utf-8"))
+        if max_bytes is None:
+            text = mf.read_text(encoding="utf-8")
+        else:
+            # The cap is applied to the read, not to an earlier stat, so a
+            # file that grew or was swapped since is refused unretained.
+            with mf.open("rb") as handle:
+                raw = bounded_read(handle, max_bytes + 1)
+            if len(raw) > max_bytes:
+                if refusal_reasons is not None:
+                    refusal_reasons.append("size_cap")
+                return {}
+            text = raw.decode("utf-8")
+        data = json.loads(text)
     except (OSError, ValueError):
         return {}
     if not isinstance(data, dict):
@@ -169,7 +205,8 @@ def list_pending_skills(self) -> list[dict]:
     if not root.is_dir():
         return out
     for child in sorted(root.iterdir()):
-        if not child.is_dir() or not (child / "SKILL.md").exists():
+        shape = _pending_candidate_shape(child)
+        if shape is None:
             continue
         # Only surface canonical slugs. A crystallize direct-write could name
         # the pending dir with credential-shaped text; anything that isn't a
@@ -178,7 +215,9 @@ def list_pending_skills(self) -> list[dict]:
         # the slug-keyed handlers, which apply the same guard).
         if not _AUTO_NAME_PATTERN.match(child.name):
             continue
-        meta = self._read_pending_meta(child.name)
+        # A linked candidate directory is listed for its failing verdict, but
+        # its metadata is never read: that read would resolve through the link.
+        meta = {} if shape == "link" else self._read_pending_meta(child.name)
         # Same verdict the approve path will reach, so the card can carry a
         # warning badge WITHOUT the user expanding the row first. The
         # verdict walk is self-defending — descriptor-pinned, budgeted,
@@ -194,7 +233,9 @@ def list_pending_skills(self) -> list[dict]:
             "name": meta.get("name", f"{AUTO_SKILL_NAMESPACE}/{child.name}"),
             "description": meta.get("description", ""),
             "triggers": meta.get("triggers", ""),
-            "has_scripts": bool(meta.get("has_scripts")),
+            # Only a JSON ``true`` counts: the file is agent-written, and
+            # ``bool("false")`` is True.
+            "has_scripts": meta.get("has_scripts") is True,
             "created_at": meta.get("created_at", ""),
             "source": meta.get("source", ""),
             "kind": meta.get("kind", "new"),
@@ -286,10 +327,18 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
     the generator may write; every file under ``scripts/`` is an executable and
     read under ``MAX_SCRIPT_BYTES``, the verdict walk's own per-file cap. Either
     cap refuses the candidate whole: the read is bounded, never partial.
+
+    Raises :class:`PendingCandidateBusy` instead when the candidate directory,
+    ``SKILL.md`` or ``.meta.json`` is held open by another program (a sharing
+    violation or ``EBUSY``): the tree is plain and the read works once the hold
+    ends, so it is not the refusal ``None`` reports.
     """
     try:
         pinned = pinned_directory(pdir)
-    except OSError:
+    except OSError as exc:
+        _log_unreadable_pending(pdir, "open", exc)
+        if is_busy_error(exc):
+            raise PendingCandidateBusy("the pending candidate is in use") from exc
         return None
     with pinned:
         # Screen the whole top level BEFORE a byte is read, so the refusal this
@@ -317,24 +366,31 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
             # to AUTO_SKILL_MAX_PROCEDURE_CHARS characters, several times what a
             # bundled script may hold, and a valid candidate must open for review.
             body = pinned.read_text("SKILL.md", max_bytes=_PENDING_DOCUMENT_MAX_BYTES)
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as exc:
+            _log_unreadable_pending(pdir / "SKILL.md", "skill_md", exc)
+            if is_busy_error(exc):
+                raise PendingCandidateBusy("the pending candidate is in use") from exc
             return None
         meta: dict = {}
         if ".meta.json" in names:
             try:
                 raw = pinned.read_text(".meta.json", max_bytes=_PENDING_DOCUMENT_MAX_BYTES)
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as exc:
                 # Unreadable THROUGH THE PIN is a fence signal, not bad content:
                 # the name is not the plain file it screened as, which is the same
                 # class as SKILL.md failing above, and over the document cap is
                 # refused the same way. Refuse the candidate rather than serve it
                 # with empty metadata.
+                _log_unreadable_pending(pdir / ".meta.json", "meta", exc)
+                if is_busy_error(exc):
+                    raise PendingCandidateBusy("the pending candidate is in use") from exc
                 return None
             try:
                 parsed = json.loads(raw)
-            except ValueError:
+            except ValueError as exc:
                 # Malformed JSON is the agent writing nonsense, not a swap. The
                 # reviewer still sees SKILL.md and the scripts.
+                _log_unreadable_pending(pdir / ".meta.json", "meta_json", exc)
                 parsed = None
             if isinstance(parsed, dict):
                 # Recursively redact secrets from LLM-produced metadata before it
@@ -620,14 +676,13 @@ def get_pending_skill(self, slug: str) -> dict | None:
     if not self._is_pending_slug_safe(slug):
         return None
     pdir = self._pending_root() / slug
-    if not (pdir / "SKILL.md").exists():
-        # The ordinary "no such candidate" answer. Not a security check -- the
-        # pinned read below is -- so probing by name here costs nothing.
+    if _pending_candidate_shape(pdir) is None:
         return None
     # ONE descriptor-pinned traversal both validates and reads: the body, the
     # metadata and every script come back from opens that refuse a link AT THE
     # NAME, so there is no screen-then-read gap for a candidate to flip a name
     # through and no way to point the detail API at a file outside the candidate.
+    # A held file raises PendingCandidateBusy to the caller, which answers retryably.
     read = self._read_candidate_pinned(pdir)
     if read is None:
         logger.warning("Refusing to read pending %s: candidate is not a plain tree of files", slug)
@@ -715,7 +770,10 @@ def approve_pending_as_read(self, slug: str, content_sha256: str) -> str:
         # read returned, so a stray entry would otherwise vanish unrefused.
         if not self._candidate_layout_ok(queued, f"{AUTO_SKILL_NAMESPACE}/{slug}"):
             raise PendingApprovalRefused("invalid_layout")
-        read = self._read_candidate_pinned(queued)
+        try:
+            read = self._read_candidate_pinned(queued)
+        except PendingCandidateBusy:
+            read = None
         if read is None or _candidate_digest(*read) != content_sha256:
             raise PendingApprovalRefused("content_changed")
         try:
@@ -1387,7 +1445,7 @@ def approve_pending_skill_checked(self, slug: str, *, src: Path | None = None) -
     # survive the resolve.
     consumed_at = datetime.now(tz=timezone.utc).isoformat()
     try:
-        shutil.move(str(src), str(dest))
+        rename_with_retry(src, dest)
     except OSError:
         # Promotion failed after we deleted the pending bookkeeping — restore
         # .meta.json AND the redacted files so the candidate stays intact in

@@ -1,6 +1,6 @@
 """Sections that configure the gateway's background services.
 
-Owns the DTOs and defaults for ``taskrunner``, ``messaging``,
+Owns the DTOs and defaults for ``taskrunner``, ``messaging``, ``cron``,
 ``cron_history``, ``monitoring``, ``heartbeat``, ``watchdog`` and ``power``. The monitoring
 runtime bounds come from ``monitoring.limits``, their single owner.
 ``config.sections`` re-exports every name; this module never imports it, the
@@ -12,7 +12,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, field_default
-from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS, MAX_RUNTIME_CEILING_SECS
+from kiro_crew.monitoring.limits import (
+    DEFAULT_RUNTIME_CEILING_SECS,
+    MAX_BUDGET_NOTICE_PCT,
+    MAX_RUNTIME_CEILING_SECS,
+)
 from kiro_crew.work_vocab import (
     WORK_MAX_DEPTH_DEFAULT,
     WORK_MAX_DEPTH_MAX,
@@ -145,6 +149,22 @@ class MessagingConfig:
 
 
 @dataclass
+class CronConfig:
+    sign_in_notice: bool = field(
+        default=True,
+        metadata=_meta(
+            "Sign-in notice for held runs",
+            "Tell the job's owner when a scheduled run is not started because this host's own "
+            "sign-in has expired: the dashboard bell, the job's conversation or channel, or a "
+            "direct message, once per wait. Off tells nobody, for every job on this gateway, "
+            "silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules "
+            "page still shows the held run as an error with the sign-in remedy. Only an edition "
+            "whose tools sign in with the host's credential holds a run.",
+        ),
+    )
+
+
+@dataclass
 class CronHistoryConfig:
     cron_summary_cap: int = field(
         default=200,
@@ -218,6 +238,37 @@ class MonitoringConfig:
         ),
     )
 
+    budget_notice_pct: int = field(
+        default=0,
+        metadata=_meta(
+            "Budget notice on a watch's wake (percent)",
+            "When a structured watch's wake arrives with this share or more of its agent "
+            "turns, tokens or runtime used, the wake carries one extra line stating the "
+            "used and the total of each bound, so the agent can ask for a larger budget "
+            "with monitor_update before the watch stops. 0 turns it off and the wake is "
+            "unchanged. Accepts 1 to 99; any other value reads as 0. Read on every wake, "
+            "so no restart is needed.",
+            min=0,
+            max=MAX_BUDGET_NOTICE_PCT,
+        ),
+    )
+
+    require_system_cli: bool = field(
+        default=False,
+        metadata=_meta(
+            "Monitors run only system-installed gh, glab and az",
+            "Which gh, glab and az the pull request and workflow-run monitors may "
+            "run with the owner's sign-in. Off, the default: the copy the gateway "
+            "user could run in a terminal, under the rule Issue Radar and the pull "
+            "request sidebar use, so a user-owned install (Homebrew, a package "
+            "manager's own bin directory) works. On: only a copy owned by root, "
+            "unwritable by this account through every parent, at a path with no "
+            "symbolic links. Set it with kirocrew "
+            "config set or config.json; KIROCREW_PROVIDER_BIN_STRICT=1 also turns "
+            "it on. Read on every probe, so no restart is needed.",
+        ),
+    )
+
 
 @dataclass
 class HeartbeatConfig:
@@ -234,6 +285,19 @@ class HeartbeatConfig:
             # The loader reads any other value as 'slack', so the write gate
             # refuses it instead of storing what the reader drops.
             enum=["slack", "dashboard"],
+        ),
+    )
+    keep_backoff: bool = field(
+        default=False,
+        metadata=_meta(
+            "Space out a retained task",
+            "A heartbeat task that keeps being retained (it answers HEARTBEAT_KEEP, fails, "
+            "times out or is refused by fair admission) waits 1, 2, 4, 8 and then 15 minutes "
+            "between runs instead of running on every 60-second tick, and stays in "
+            "HEARTBEAT.md meanwhile. Each run starts a new session, so spacing the retries "
+            "saves the context it builds. A new or edited task runs on the next tick; a "
+            "restart starts the ladder again. Off by default: every retained task runs on "
+            "every tick.",
         ),
     )
 

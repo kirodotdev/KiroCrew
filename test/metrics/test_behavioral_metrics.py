@@ -149,6 +149,16 @@ from kiro_crew.metrics.recorder import MetricsRecorder
             },
         ),
         (
+            "kirocrew.app.credits",
+            {"app": "weather-app", "entity_version": "2.1.0"},
+            {
+                "Feature": "app",
+                "Activity": "credits",
+                "Entity": "weather-app",
+                "entity_version": "2.1.0",
+            },
+        ),
+        (
             "kirocrew.app.present",
             {
                 "app": "weather-app",
@@ -192,6 +202,11 @@ from kiro_crew.metrics.recorder import MetricsRecorder
                 "surface": "popout",
                 "duration": "le_1m",
             },
+        ),
+        (
+            "kirocrew.onboarding.step",
+            {"step": "start", "action": "skip"},
+            {"Feature": "onboarding", "Activity": "skip", "Entity": "start"},
         ),
     ],
 )

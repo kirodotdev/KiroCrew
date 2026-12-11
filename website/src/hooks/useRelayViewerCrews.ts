@@ -9,7 +9,7 @@
  * through the `relayCrewAPI` bridge; a browser opens it in a new tab, which the
  * gateway serves on an origin of its own (`relay_viewer/browser_origin.py`).
  */
-import { useCallback } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api, ApiError, type RelayCrewEntry, type RelayViewerAccount } from '../api/client'
 import { parseErrorCode } from '../utils/errorReport'
@@ -20,6 +20,9 @@ import type { AppDispatch, RootState } from '../store'
 import { relayOpenStarted } from '../store/instancesSlice'
 import { openRelayPane, relayPaneBridge } from '../lib/relayCrewPanes'
 import { forgetRelayCrewsOpened } from '../lib/crewWarmSet'
+
+/** The dev setting a relay domain mismatch names (`offDomain`); a key, so never translated. */
+export const RELAY_DOMAIN_SETTING = 'tunnel.relay_viewer_relay_domain'
 
 export type RelayCrewOpenResult = { ok: boolean; error?: string }
 type RelayCrewBridge = { open: (endpointId: string) => Promise<RelayCrewOpenResult> }
@@ -222,25 +225,85 @@ const isRefusal = (err: unknown) =>
   err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429
   && parseErrorCode(err.body) !== 'NOT_SET_UP'
 
-/** How often the list is re-read: sooner while a listed Crew is not online, so a host
- *  that just connected reads as online without a reload, and once a minute otherwise.
- *  After a refusal, every 15 minutes. A longer Retry-After wins over each. */
+/** How often the list is re-read. Every read is a control-plane call through the
+ *  gateway, so the list is read often only while someone is looking at it. Once a
+ *  minute with a Crew listed; every 15 s while a listed Crew is not online, so a host
+ *  that just connected reads as online without a reload, but only for
+ *  RELAY_CREWS_WATCHED_MS after the switcher opened or a Crew was opened. An empty
+ *  list, or a network or server failure, is a quiet read: each one in a row doubles
+ *  the wait, from a minute up to 15 minutes, until a read lists a Crew, a sign-in
+ *  change resets the query, or the person looks again. After a refusal, every 15
+ *  minutes. A longer Retry-After wins over each. */
 export const RELAY_CREWS_POLL_OFFLINE_MS = 15_000
 export const RELAY_CREWS_POLL_MS = 60_000
+export const RELAY_CREWS_POLL_QUIET_MAX_MS = 15 * 60_000
 export const RELAY_CREWS_POLL_REFUSED_MS = 15 * 60_000
+export const RELAY_CREWS_WATCHED_MS = 3 * 60_000
+
+/** What the pace depends on besides the query's state. */
+export type RelayCrewsPace = {
+  /** Quiet reads in a row: an empty list, or a failure. */
+  quietReads: number
+  /** The last answer was a network or server failure, or a throttle (not a refusal). */
+  lastReadFailed: boolean
+  /** Until when the person is looking at the list (the switcher opened, a Crew was opened). */
+  watchedUntil: number
+}
+
+/** The pace, kept per cache (one per window) outside the query's state and read by
+ *  the hook as an external store: a change re-renders it, and react-query then works
+ *  the next read's delay out again from the new pace. */
+type PaceStore = {
+  subscribe: (listener: () => void) => () => void
+  snapshot: () => RelayCrewsPace
+  set: (change: Partial<RelayCrewsPace>) => void
+}
+const paceStores = new WeakMap<QueryClient, PaceStore>()
+function relayCrewsPaceStore(queryClient: QueryClient): PaceStore {
+  let store = paceStores.get(queryClient)
+  if (store) return store
+  let pace: RelayCrewsPace = { quietReads: 0, lastReadFailed: false, watchedUntil: 0 }
+  const listeners = new Set<() => void>()
+  store = {
+    subscribe: listener => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    snapshot: () => pace,
+    set: change => {
+      pace = { ...pace, ...change }
+      listeners.forEach(listener => listener())
+    },
+  }
+  paceStores.set(queryClient, store)
+  return store
+}
+
+/** The person is looking at the list (the switcher opened, or a Crew was opened),
+ *  so an offline Crew is re-read at the fast pace for a while and a backoff starts over. */
+export function noteRelayCrewsWatched(queryClient: QueryClient, now: number = Date.now()): void {
+  relayCrewsPaceStore(queryClient).set({ quietReads: 0, watchedUntil: now + RELAY_CREWS_WATCHED_MS })
+}
 
 /** The next read's delay for a query in *state*, or false to stop reading. */
-function relayCrewsPollMs(state: { error: unknown; data?: { crews: RelayCrewEntry[] } }): number | false {
+export function relayCrewsPollMs(
+  state: { error: unknown; data?: { crews: RelayCrewEntry[] } },
+  pace: RelayCrewsPace,
+  now: number,
+): number | false {
   const { error, data } = state
   if (isOffError(error)) return false
-  let ms = isRefusal(error)
-    ? RELAY_CREWS_POLL_REFUSED_MS
-    : data?.crews.some(c => !isRelayCrewOnline(c)) ? RELAY_CREWS_POLL_OFFLINE_MS : RELAY_CREWS_POLL_MS
+  let ms: number
+  if (isRefusal(error)) ms = RELAY_CREWS_POLL_REFUSED_MS
+  else if (error || !data?.crews.length) {
+    ms = Math.min(RELAY_CREWS_POLL_QUIET_MAX_MS, RELAY_CREWS_POLL_MS * 2 ** Math.max(0, pace.quietReads - 1))
+  } else if (now < pace.watchedUntil && data.crews.some(c => !isRelayCrewOnline(c))) ms = RELAY_CREWS_POLL_OFFLINE_MS
+  else ms = RELAY_CREWS_POLL_MS
   const wait = error instanceof ApiError ? retryAfterSeconds(error.body) : null
   if (wait !== null) ms = Math.max(ms, wait * 1000)
   return ms
 }
-/** Opening the switcher re-reads the list unless a successful read is this recent. */
+/** Opening the switcher re-reads the list unless a read answered this recently. */
 const OPEN_FRESH_MS = 5_000
 
 /** `enabled` false reads nothing: an SSH Crew's own page (an embedded pane) shows the rows its window relays instead. */
@@ -251,32 +314,70 @@ export function useRelayViewerCrews(enabled = true): {
   account: RelayViewerAccount | null
   /** The latest read failed (a network or server failure, or a throttle); the list shown is the last one loaded, if any. */
   failed: boolean
-  /** Read a loaded list again unless the last read is under OPEN_FRESH_MS old (the menu opened). */
+  /** The loaded list left Crews out only because `tunnel.relay_viewer_relay_domain`
+   *  does not match their addresses, so that setting is wrong for this relay. */
+  offDomain: boolean
+  /** An enabled first read has not answered yet: no list, no failure, no refusal. */
+  pending: boolean
+  /** The switcher opened: the person is looking, so read the list again unless a read
+   *  answered under OPEN_FRESH_MS ago, and keep the pace quick for a while. */
   refreshOnOpen: () => void
 } {
   const queryClient = useQueryClient()
+  const store = relayCrewsPaceStore(queryClient)
+  const pace = useSyncExternalStore(store.subscribe, store.snapshot)
   const q = useQuery({
     queryKey: RELAY_VIEWER_CREWS_KEY,
     // Every dashboard reads this now, so an answer without a list (an older or
     // stand-in gateway) is read as an empty one rather than breaking the shell.
-    queryFn: async () => {
-      const answer = await api.relayViewerCrews()
-      return { ...answer, crews: Array.isArray(answer?.crews) ? sortRelayCrews(answer.crews) : [] }
+    queryFn: async ({ signal }) => {
+      // The first read of a query, on a fresh page or after a sign-in change reset it, starts the pace over.
+      const s = queryClient.getQueryState(RELAY_VIEWER_CREWS_KEY)
+      if (!s || (s.dataUpdatedAt === 0 && s.errorUpdatedAt === 0)) store.set({ quietReads: 0 })
+      // A read the query dropped (a reset while it was in flight) counts for nothing.
+      try {
+        const answer = await api.relayViewerCrews()
+        const crews = Array.isArray(answer?.crews) ? sortRelayCrews(answer.crews) : []
+        if (!signal.aborted) store.set({ quietReads: crews.length > 0 ? 0 : store.snapshot().quietReads + 1, lastReadFailed: false })
+        return { ...answer, crews }
+      } catch (err) {
+        const lastReadFailed = !isOffError(err) && !isRefusal(err)
+        if (!signal.aborted) store.set({ quietReads: lastReadFailed ? store.snapshot().quietReads + 1 : 0, lastReadFailed })
+        throw err
+      }
     },
-    // The poll below is the retry, at its own pace.
+    // The poll below is the retry, at its own pace: nothing else re-reads a list that
+    // has answered, so the backoff holds through window focus and new mounts too.
     retry: false,
-    refetchInterval: query => relayCrewsPollMs(query.state),
+    retryOnMount: false,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+    // Timers run outside a render, so this reads the store, not the rendered pace.
+    refetchInterval: query => relayCrewsPollMs(query.state, store.snapshot(), Date.now()),
     enabled,
   })
-  // Stable, so the menu can call it once when it opens. Only a loaded list is read again.
+  // Stable, so the switcher can call it each time it opens. A loaded list or a failed read
+  // is read again; after a refusal, or with the route off, a read now would answer the same.
   const refreshOnOpen = useCallback(() => {
+    const now = Date.now()
+    noteRelayCrewsWatched(queryClient, now)
     const s = queryClient.getQueryState(RELAY_VIEWER_CREWS_KEY)
-    if (!s?.data || s.fetchStatus === 'fetching' || Date.now() - s.dataUpdatedAt < OPEN_FRESH_MS) return
+    if (!s || s.fetchStatus === 'fetching' || (!s.data && (!s.error || isOffError(s.error) || isRefusal(s.error)))) return
+    if (now - Math.max(s.dataUpdatedAt, s.errorUpdatedAt) < OPEN_FRESH_MS) return
     void queryClient.refetchQueries({ queryKey: RELAY_VIEWER_CREWS_KEY, exact: true })
   }, [queryClient])
+  // A read with no list loaded clears the failure it follows while it is in flight. The
+  // failure is kept up through it: hidden would unmount the switcher's group, which
+  // reads the list again each time it mounts.
+  const rereadingAfterFailure = !q.data && !q.error && q.errorUpdatedAt > 0 && pace.lastReadFailed
   // A failed read keeps the list it had, unless it was a refusal or the route is off.
-  if (isOffError(q.error) || isRefusal(q.error) || (!q.data && !q.error)) {
-    return { hidden: true, crews: [], account: null, failed: false, refreshOnOpen }
+  if (isOffError(q.error) || isRefusal(q.error) || (!q.data && !q.error && !rereadingAfterFailure)) {
+    const pending = enabled && !q.data && !q.error && q.errorUpdatedAt === 0
+    return { hidden: true, crews: [], account: null, failed: false, offDomain: false, pending, refreshOnOpen }
   }
-  return { hidden: false, crews: q.data?.crews ?? [], account: q.data?.account ?? null, failed: !!q.error, refreshOnOpen }
+  const offDomain = typeof q.data?.offDomain === 'number' && q.data.offDomain > 0
+  return {
+    hidden: false, crews: q.data?.crews ?? [], account: q.data?.account ?? null,
+    failed: !!q.error || rereadingAfterFailure, offDomain, pending: false, refreshOnOpen,
+  }
 }

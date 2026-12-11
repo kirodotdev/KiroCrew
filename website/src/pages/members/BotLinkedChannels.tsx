@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, Link2, Pause } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -9,7 +9,8 @@ import { slotRowByKey } from '../../store/slotIndex'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { useLabelTip } from '../../components/InstantTip'
 import LinkedSurfacesSection from '../../components/LinkedSurfacesSection'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuSeparator, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
+import SearchMenuRow from '../../components/chatHistorySearch/SearchMenuRow'
 import HeaderControl from './HeaderControl'
 
 /**
@@ -22,31 +23,50 @@ import HeaderControl from './HeaderControl'
  * The chip stays while the Bot chat has a link OR a channel it can connect to:
  * the rows' Connect offers are how an unlinked chat links again, so hiding the
  * chip with the last link would make an Unlink a one-way door. With no link
- * and nothing configured to connect to there is nothing to offer, and no chip
- * (unless the read of what can be connected failed: then the menu says so).
+ * and nothing configured to connect to there is nothing to offer, so the
+ * header shows the Search button in the chip's place. The header names no
+ * channel settings: setting a channel up is not about this Bot, and
+ * Settings → Messaging Channels is where it is done. A failed read of what
+ * can be connected keeps the chip, whose menu says so.
  *
  * shortcut: the chip names the first link only; a Bot linked to two channels
  * still gets every row in the menu. Name them all if that becomes common.
  */
-export default function BotLinkedChannels({ slotKey, inBar }: { slotKey: string; inBar: boolean }) {
+export default function BotLinkedChannels({ slotKey, inBar, onOpenSearch, searchFallback = null }: {
+  /** The CONFIRMED slot, or null while there is none: the rows write, so no
+   *  chip shows for a slot the thread endpoint has not confirmed. The header
+   *  renders this component either way, so the Search fallback keeps one place
+   *  in the tree as the slot confirms. */
+  slotKey: string | null | undefined
+  inBar: boolean
+  /** Opens the chat's history search. While the chip shows, Search is the
+   *  first row of its menu: the header holds the chip and the panel opener,
+   *  two peers (`max-two-buttons-per-row`), and the chip keeps its label. */
+  onOpenSearch?: () => void
+  /** What the header shows in the chip's place while there is no chip: the
+   *  Search button, so Search stays one click away. */
+  searchFallback?: ReactNode
+}) {
   const { t } = useTranslation()
-  const link = useAppSelector(s => slotRowByKey(s.dashboard.slots, slotKey))?.links?.[0]
+  const link = useAppSelector(s => (slotKey ? slotRowByKey(s.dashboard.slots, slotKey) : undefined))?.links?.[0]
   // The same query, key and shape the rows' offers read, so the two share one
   // cache entry and agree on whether anything can be connected.
-  const { data: targets = [], errorUpdatedAt, dataUpdatedAt } = useQuery({
+  const { data, errorUpdatedAt, dataUpdatedAt } = useQuery({
     queryKey: ['channel-targets'],
     queryFn: () => api.channelTargets().then(result => (
       Array.isArray(result) ? result as ConfiguredChannelTarget[] : []
     )),
     refetchInterval: 30_000,
+    enabled: !!slotKey,
   })
+  const targets = data ?? []
   // A failed target read keeps the chip too: its menu carries the rows' own
   // load-error notice, which a hidden chip would make unreachable. Read as
   // "the last outcome was an error", not `isError`: that flag drops while the
   // rows' own mount refetches, which would hide the chip, unmount the rows and
   // start the loop again.
   const targetsFailed = errorUpdatedAt > dataUpdatedAt
-  const visible = !!link || targets.length > 0 || targetsFailed
+  const visible = !!slotKey && (!!link || targets.length > 0 || targetsFailed)
   const label = link
     ? t(link.paused ? 'pages.membersPage.linked_to_paused' : 'pages.membersPage.linked_to', { label: link.label })
     : t('pages.membersPage.connect_channel')
@@ -60,7 +80,7 @@ export default function BotLinkedChannels({ slotKey, inBar }: { slotKey: string;
     // menu when the chip goes: drop the open state with the chip, or the menu
     // would pop open by itself when the chip comes back.
     if (open) setOpen(false)
-    return null
+    return <>{searchFallback}</>
   }
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -101,7 +121,14 @@ export default function BotLinkedChannels({ slotKey, inBar }: { slotKey: string;
           target.focus()
         }}
       >
-        <LinkedSurfacesSection slotKey={slotKey} variant="dropdown" withoutSessionMenu />
+
+        {onOpenSearch && (
+          <>
+            <SearchMenuRow onSelect={onOpenSearch} testId="member-header-search" />
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <LinkedSurfacesSection slotKey={slotKey ?? ''} variant="dropdown" withoutSessionMenu />
       </DropdownMenuContent>
     </DropdownMenu>
   )

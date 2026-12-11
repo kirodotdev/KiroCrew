@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import work_ledger_projection_helpers as helpers
+from session_once_helpers import without_once_fields
 from work_ledger_projection_helpers import _SLOTS, ACCEPTANCE, CONDUCTOR, _record
 
 import kiro_crew
@@ -73,7 +74,7 @@ class Crews:
             return 200, {"ok": True}  # the title rename
         self.creates.append(iid)
         if crew.get("create") == "busy":
-            return 503, _BUSY
+            return 503, crew.get("busy", _BUSY)
         if crew.get("create") == "refused":
             return 500, {"error": "boom"}
         item_id = body["work_item"]["item_id"]
@@ -180,7 +181,10 @@ def test_the_tool_places_only_with_the_switch_on(monkeypatch, enabled):
         ctx.client.post.assert_not_called()
         return
     path, payload = ctx.client.post.call_args.args
-    assert (path, payload) == ("/api/session-control/create", {"work_item": "it_0000abcd"})
+    assert (path, without_once_fields(payload)) == (
+        "/api/session-control/create",
+        {"work_item": "it_0000abcd"},
+    )
     assert "on crew `lab`" in out and "picked this crew by headroom" in out
     # Two crews may both be named lab; only the id reaches the one chosen.
     assert "crew=`lab-2`" in out
@@ -283,6 +287,69 @@ def test_every_crew_busy_leaves_the_item_open_and_unbound(recorded, crews):
     _run(crews, 1, body)
 
 
+@pytest.mark.parametrize(
+    "payload, detail",
+    [
+        (
+            {"short": "memory", "headroom": {"mem_free_gb": 23.4, "open_workers": 4}},
+            "23.4 GB available, 4 open hub workers each holding one estimate",
+        ),
+        (
+            {"short": "disk", "headroom": {"disk_free_gb": 3.0, "open_workers": 1}},
+            "3.0 GB free, 1 open hub worker holding one estimate",
+        ),
+        (
+            {"short": "cpu", "headroom": {"load_per_cpu": 1.25, "open_workers": 0}},
+            "load 1.25 per cpu, 0 open hub workers",
+        ),
+    ],
+)
+def test_crew_busy_names_what_the_peer_measured_and_reserved(payload, detail):
+    exc = routes.CrewBusyError(payload)
+    assert exc.message == f"that crew has no room: it is short on {payload['short']} ({detail})"
+    assert exc.reason == f"short on {payload['short']} ({detail})"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"short": "memory"},
+        {"short": "memory", "headroom": "23.4"},
+        {"short": "memory", "headroom": {"mem_free_gb": "23.4", "open_workers": True}},
+        {"short": "memory", "headroom": {"mem_free_gb": -1.0, "open_workers": -4}},
+        {"short": "memory", "headroom": {"mem_free_gb": float("nan"), "open_workers": 2.0}},
+        {"short": "memory", "headroom": {"mem_free_gb": 10**309, "open_workers": 10**309}},
+    ],
+)
+def test_crew_busy_with_no_readable_headroom_names_only_the_short_word(payload):
+    exc = routes.CrewBusyError(payload)
+    assert exc.message == "that crew has no room: it is short on memory"
+    assert exc.reason == "short on memory"
+
+
+def test_a_busy_crew_s_measurements_reach_the_none_available_refusal(recorded, crews):
+    crews.add(
+        "a",
+        create="busy",
+        busy={
+            "code": "crew_busy",
+            "short": "memory",
+            "headroom": {"mem_free_gb": 23.4, "open_workers": 4},
+        },
+    )
+    crews.add("b", mem=10, create="busy")
+
+    async def body(state, items):
+        exc = await _refused(state, items[0])
+        assert exc.code == placement.CREW_NONE_AVAILABLE
+        assert (
+            "a answered crew_busy: short on memory (23.4 GB available, "
+            "4 open hub workers each holding one estimate); b answered crew_busy: short on disk"
+        ) in exc.message
+
+    _run(crews, 1, body)
+
+
 def test_a_refusal_other_than_busy_stops_the_placement(recorded, crews):
     crews.add("a", mem=40, create="refused")
     crews.add("b", mem=10)
@@ -301,7 +368,6 @@ def test_a_refusal_other_than_busy_stops_the_placement(recorded, crews):
     "over",
     [
         {"state": "disconnected"},
-        {"version": "0.0.1"},
         {"headroom": {"mem_free_gb": 50, "disk_free_gb": 200, "load_per_cpu": 1.0}},
         {"headroom": {"mem_free_gb": 1.9, "disk_free_gb": 200, "load_per_cpu": 0}},
         {"headroom": {"mem_free_gb": 50, "disk_free_gb": 9.9, "load_per_cpu": 0}},
@@ -321,16 +387,27 @@ def test_an_ineligible_crew_is_skipped(recorded, crews, over):
     assert crews.creates == ["b"]
 
 
+def test_a_version_skewed_crew_is_still_placed_on(recorded, crews):
+    crews.add("a", mem=99, version="0.0.1")
+    crews.add("b", mem=4)
+
+    async def body(state, items):
+        assert await _place(state, items[0]) == "a"
+
+    _run(crews, 1, body)
+    assert crews.creates == ["a"]
+
+
 def test_a_stalling_crew_probe_is_skipped(recorded, crews, monkeypatch):
     """A crew whose headroom probe never returns is skipped; ineligibility is
-    decided by the probe stub returning None, not by a wall-clock race."""
+    decided by the probe stub returning _UNREAD, not by a wall-clock race."""
     crews.add("a", mem=99)
     crews.add("b", mem=4)
     real_candidate = placement._candidate
 
     async def _candidate_stub(state, mgr, row, mem_gb, disk_gb, requires):
         if getattr(row, "id", "") == "a":
-            return None  # simulates _candidate timing out on a stalled probe
+            return placement._UNREAD  # simulates _candidate timing out on a stalled probe
         return await real_candidate(state, mgr, row, mem_gb, disk_gb, requires)
 
     monkeypatch.setattr(placement, "_candidate", _candidate_stub)
@@ -342,8 +419,8 @@ def test_a_stalling_crew_probe_is_skipped(recorded, crews, monkeypatch):
     assert crews.creates == ["b"]
 
 
-def test_candidate_returns_none_when_probe_stalls(crews, monkeypatch):
-    """_candidate returns None and the stall Event is cancelled when the probe
+def test_candidate_reads_a_stalled_probe_as_unread(crews, monkeypatch):
+    """_candidate returns _UNREAD and the stall Event is cancelled when the probe
     takes longer than PROBE_TIMEOUT_S.
 
     Only crew 'a' is probed here, so PROBE_TIMEOUT_S applies to that one probe
@@ -358,7 +435,7 @@ def test_candidate_returns_none_when_probe_stalls(crews, monkeypatch):
         state = _state(crews)
         row = next(r for r in state.instances_registry.list() if r.id == "a")
         result = await placement._candidate(state, crews, row, 2.0, 10.0)
-        assert result is None
+        assert result == placement._UNREAD
         assert crews.probe_cancelled, "wait_for must have cancelled the stalled probe"
 
     asyncio.run(go())
@@ -582,6 +659,15 @@ def test_parse_requires_keeps_order_drops_repeats_and_reads_empty_as_nothing():
     assert not placement.parse_requires({})
 
 
+@pytest.mark.parametrize("name", ["-gpu", "_gpu"])
+def test_a_name_starting_with_a_separator_is_refused_naming_the_first_character_rule(name):
+    with pytest.raises(routes.CrewCallError) as exc:
+        placement.parse_requires({"tags": [name]})
+    assert exc.value.status == 400 and exc.value.code == placement.REQUIRES_INVALID
+    assert "starting with a letter or digit" in exc.value.message
+    assert placement.parse_requires({"tags": ["gpu"]}).tags == ("gpu",)
+
+
 def test_a_crew_without_the_login_is_skipped_however_much_room_it_has(recorded, crews):
     crews.add("a", headroom=_room(mem_free_gb=99.0, logins={"gh": "expired"}))
     crews.add("b", headroom=_room(mem_free_gb=8.0, logins={"gh": "valid"}, tags=["gpu"]))
@@ -621,6 +707,30 @@ def test_no_qualifying_crew_is_refused_naming_what_each_lacked(recorded, crews, 
 
     _run(crews, 1, body)
     assert crews.creates == []  # no blind pick
+
+
+@pytest.mark.parametrize(
+    "unread",
+    [{"headroom_status": 404}],
+    ids=["headroom-404"],
+)
+def test_a_crew_that_could_not_be_read_is_named_in_the_refusal(recorded, crews, unread):
+    crews.add("a", headroom=_room(tags=["cpu"]))
+    crews.add("b", headroom=_room(tags=["gpu"]), **unread)
+    crews.add("c", state="disconnected", headroom=_room(tags=["gpu"]))
+
+    async def body(state, items):
+        with pytest.raises(routes.CrewCallError) as exc:
+            await _place_with(state, items[0], {"tags": ["gpu"]})
+        assert exc.value.code == placement.CREW_REQUIREMENTS_UNMET
+        assert exc.value.status == 503
+        assert "(a lacks tag gpu; b could not be checked)" in exc.value.message
+        assert "c could not be checked" not in exc.value.message  # not connected
+        item = work_ledger.read_work_item(CONDUCTOR, items[0])
+        assert item is not None and item.state == "open" and not item.worker_instance_id
+
+    _run(crews, 1, body)
+    assert crews.creates == []
 
 
 def test_a_qualifying_crew_with_no_room_answers_no_room_not_requirements(recorded, crews):
@@ -709,7 +819,10 @@ def test_the_tool_forwards_requires_and_refuses_it_on_a_local_create(monkeypatch
     ctx.client.post.return_value = {"target": "c", "crew": "lab", "placed": True}
     _run_session_create({"work_item": "it_0000abcd", "requires": {"tags": ["gpu"]}}, ctx)
     _, payload = ctx.client.post.call_args.args
-    assert payload == {"work_item": "it_0000abcd", "requires": {"tags": ["gpu"]}}
+    assert without_once_fields(payload) == {
+        "work_item": "it_0000abcd",
+        "requires": {"tags": ["gpu"]},
+    }
     ctx.client.post.reset_mock()
     out = _run_session_create({"requires": {"tags": ["gpu"]}}, ctx)
     assert out == "Error: requires is taken only with crew or work_item."

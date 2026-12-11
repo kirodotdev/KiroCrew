@@ -193,6 +193,10 @@ class StubSession:
         self.init_result: Optional[dict] = None
         #: Successful reconnects so far, for logging and the audit record.
         self.reconnects: int = 0
+        #: Set when a reconnect reached a gateway that has stopped serving this
+        #: server (it was switched off sharing): the gateway answered, so the
+        #: terminal error must not say it stopped responding.
+        self.target_withdrawn: bool = False
         self._subscribed: bool = False
         self._line_q: Optional["asyncio.Queue[bytes]"] = None
         #: Lines already taken off the queue that no pump has forwarded yet.
@@ -416,6 +420,9 @@ async def run_bridge(
     # received a response. The liveness monitor fires ONLY while this set is
     # non-empty, so idle/slow-but-alive sessions are never timed out.
     _outstanding_ids: set = set()
+    # Set by the stdin pump when a request starts, so an idle monitor sleeps
+    # until there is something to ping instead of waking every interval to look.
+    _request_started = asyncio.Event()
     # Pong receipt flag: set by the stdout pump when a pong arrives, cleared
     # by the monitor each tick. Lightweight alternative to a counter/queue.
     _pong_received = asyncio.Event()
@@ -456,6 +463,7 @@ async def run_bridge(
                     session.note_outbound(line, msg)
                     if "method" in msg and "id" in msg:
                         _outstanding_ids.add(msg["id"])
+                        _request_started.set()
                     elif msg.get("method") == "notifications/cancelled":
                         # A cancelled request is owed no response, so it stops
                         # being outstanding: it neither keeps the liveness
@@ -545,7 +553,9 @@ async def run_bridge(
             while True:
                 try:
                     line = await reader.readuntil(b"\n")
-                except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+                except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
+                    # OSError: a reset or closing pipe (Windows raises
+                    # BrokenPipeError here) is the same transport loss as EOF.
                     session.reason = session.reason or "socket_eof"
                     return
                 if not line:
@@ -600,6 +610,15 @@ async def run_bridge(
             # Best-effort stop signal; the daemon thread is never joined, so
             # shutdown never blocks on it regardless.
             if writer_thread is not None:
+                queued, failed = write_q.qsize(), writer_failed.is_set()
+                if queued or failed:
+                    # Frames kiro-cli may never get: the stub can exit before
+                    # the writer drains them, or the writer is already gone.
+                    logger.info(
+                        "stub stdout pump ended: queued_frames=%d writer_failed=%s",
+                        queued,
+                        failed,
+                    )
                 try:
                     write_q.put_nowait(None)
                 except queue.Full:
@@ -609,7 +628,7 @@ async def run_bridge(
         """Ping the gateway ONLY while requests are outstanding, and declare the
         peer dead after ``ping_max_misses`` consecutive unanswered pings.
 
-        Every cycle consumes exactly ONE ``ping_interval``, whichever way it
+        Every ping cycle consumes exactly ONE ``ping_interval``, whichever way it
         ends: a MISSED pong consumes it as the wait itself, and an ANSWERED pong
         consumes what is left of it as a sleep. So the advertised grace is
         ``ping_interval × ping_max_misses`` rather than twice that, and the ping
@@ -629,8 +648,12 @@ async def run_bridge(
         consecutive_misses = 0
         while not stop_event.is_set() and not _peer_dead_evt.is_set():
             if not _outstanding_ids:
-                # Idle: burn one interval, then re-check. A stop during the wait
-                # exits cleanly.
+                # Idle: sleep with no timer armed until a request starts (a stop
+                # cancels this task), then give it one interval before its first
+                # ping, so a request answered inside that interval is never
+                # pinged. A stop during that interval exits cleanly.
+                _request_started.clear()
+                await _request_started.wait()
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=ping_interval)
                     return
@@ -644,7 +667,9 @@ async def run_bridge(
             try:
                 await _write_frame(writer, {"type": _BRIDGE_PING_TYPE})
             except (OSError, ConnectionError, BrokenPipeError):
-                # Socket already broken — bridge will tear down on its own.
+                # Socket already broken. This task can end the bridge before a
+                # pump sees the loss, so name it here or it ends as "unknown".
+                session.reason = session.reason or "socket_write_failed"
                 return
             # Stamped AFTER the write, not before: _write_frame awaits the
             # shared writer lock and drain, so a stamp taken first would count

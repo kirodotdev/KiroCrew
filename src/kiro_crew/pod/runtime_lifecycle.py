@@ -324,7 +324,7 @@ def restart_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
 def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
     """Stop pod *name* and reclaim its isolated HOME, or say why it could not.
 
-    Teardown lives HERE on both platforms rather than in a post-stop service hook.
+    Teardown lives HERE on every backend rather than in a post-stop service hook.
     systemd runs ``ExecStopPost`` before the final kill of the unit's cgroup, so a
     hook-based delete raced the pod's own surviving subprocesses — they reopened
     their audit log in append mode and recreated the directory behind it — and it
@@ -344,8 +344,7 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
             return _stop_pod_windows(cfg, name)
         # A unit installed by an OLDER build still carries the destructive
         # ExecStopPost, and `systemctl stop` runs it before our drain — deleting
-        # the HOME under the pod's own live processes, which is the exact defect
-        # this path exists to remove. Refresh BEFORE stopping: daemon-reload
+        # the HOME under the pod's own live processes. Refresh BEFORE stopping: daemon-reload
         # re-parses the fragment for an already-running unit, and the stop job has
         # not started yet, so the refreshed (hookless) definition is what runs.
         #
@@ -355,10 +354,9 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         # directives can leave the stop timeout unbounded by our wait.
         # An unanswerable hook query counts as "hook present".
         #
-        # Refuse rather than proceed when the reload fails. Proceeding would mean
-        # knowingly triggering the hook-races-live-processes defect this change
-        # removes, on the argument that the HOME is being deleted anyway — the
-        # same reasoning the fix rejects. A pod left running after a loud,
+        # Refuse rather than proceed when the reload fails. Proceeding would
+        # knowingly let the hook race the pod's live processes, and that the HOME
+        # is being deleted anyway does not justify it. A pod left running after a loud,
         # retryable failure is the safer end state.
         if loaded_teardown_hook(cfg, name) is not False or not unit_mod.unit_is_current(cfg):
             refused = _refresh_stale_unit(cfg)
@@ -452,7 +450,7 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
                 stdout=cp.stdout or "",
                 stderr=(
                     f"pod stopped and its HOME was reclaimed, but the boot override at "
-                    f"{unit_mod.dropin_path(cfg, name)} could not be removed — this pod "
+                    f"{dropin_path} could not be removed — this pod "
                     f"is NOT zero-residue. Delete it, then run `systemctl --user "
                     "daemon-reload`."
                 ),

@@ -252,6 +252,57 @@ other languages keep, so a shared key forces a translator to guess:
 
 If a value's part of speech is not obvious from the key, **put it in the key**.
 
+## No reassurance lines
+
+This is one case of the wider rule in
+[frontend-conventions § UI copy](frontend-conventions.md#ui-copy-show-dont-describe),
+which also caps an English value at 40 words.
+
+**Every line must tell the reader something the control, title or state does
+not.** A sentence like "Nothing is sent until you press send", "Nothing changes
+until you install" or "Nothing is created until you confirm" fails that test: the
+button is right there, and pressing it is the only way anything happens. Delete
+the sentence. When the action has a consequence the reader cannot infer, state
+that consequence directly instead ("Billable.", "the instance keeps running and
+billing until you delete it in AWS").
+
+`src/i18n/noReassuranceCopy.test.ts` fails on any English catalog value with
+"nothing … until you" (or "none of them … until you") inside one clause. When you
+remove such a sentence, remove the matching sentence in every locale too; never
+write new translated text for it.
+
+## Error lines say what to do
+
+A person who sees an error is already annoyed, and every extra word they must
+read tires them more. An error line is short, to the point, and tells them what
+to do.
+
+**An error or failure line opens with what the reader does next**, in one
+sentence: "Turn on MCP sign-in by Kiro Crew, then press Connect again." Name a
+cause only when the reader cannot see it and needs it to choose what to do.
+
+- Do not restate what the screen already shows: nothing opened, the action
+  failed, it is not connected.
+- No "X, so Y": a cause clause, then ", so" and a result. "Gmail did not ask for
+  a sign-in, so nothing was connected." is the shape to avoid.
+- No prefix that carries nothing ("Action failed:", "Error:") in front of a line
+  that already says what to do.
+- Never raw codes, exception text, or a bare "Something went wrong".
+- A state the person fixes by turning something on (a setting that is off, a
+  step not done yet) is not a failure and does not show as a red error
+  ([rfc-error-notice-impact](../../docs/request-for-change/rfc-error-notice-impact.md),
+  see its Non-goals on states that did not fail). Where the page can know it before the press, offer the action
+  before the person fails, not after.
+
+When the reader can do nothing, one plain sentence says so; do not invent an
+action.
+
+`src/i18n/noSoErrorCopy.test.ts` fails on an English error or failure string (a
+key naming an error, a failure or something unavailable) with ", so" after a
+clause. The strings that had the shape when the test landed are listed in
+`src/i18n/noSoErrorCopy.baseline.json`; that list may only shrink. When you
+rewrite one, delete its key from the list.
+
 ## Destructive-confirm operands must be quoted
 
 A confirm string that interpolates a user-supplied name without quotes lets an
@@ -308,7 +359,7 @@ An app's `displayName`, `description`, `highlights[]`, `useCases[]`,
 `configuration[]`, and `ui.pages[0].label` live in
 `src/kiro_crew/apps/builtins/<app>/app.json` on the **Python** side, and the App Store
 components interpolate them raw. So they were English in every locale, and the nav rail
-read `Papyrus` while that app's own page header was translated.
+read `Mochi` while that app's own page header was translated.
 
 `src/components/appstore/appManifest.ts` holds `APP_MANIFEST_KEY`: one entry per
 built-in id, mapping each field to a catalog key under `apps.<camelId>.manifest.*`.
@@ -365,9 +416,33 @@ A bell note the gateway writes follows the same additive rule: the note keeps it
 English, and names its copy with `NotificationPayload.i18n`, which `noteText`
 (`components/notifications/notifMeta.tsx`) resolves through two `as const` maps to
 keys under `components.notifications.systemNote`. Give a new producer an entry in
-both maps, keys in `en.manual.json` whose English matches the note's, and the eleven
-translations. The spec is `docs/system-specs/modules/app-notifications.md`
+both maps (when the body is the user's own text, as for `heartbeat_result`, the title
+map alone plus its branch in `noteText`, which shows the stored body), keys in
+`en.manual.json` whose English matches the note's, and the eleven translations. The spec is `docs/system-specs/modules/app-notifications.md`
 § Localized copy.
+
+A Discover editorial card's curator copy follows it too: the published editorial
+document keeps one English title and blurb per card, and
+`components/appstore/editorialCopy.ts` maps each one's exact English to a key under
+`components.appstore.editorialCopy`. A card is translated only when the table knows
+every field it carries; otherwise it renders as published, so a reworded field never
+shows a stale translation. When the catalog publishes a new collection or rewords
+one, add its English to `EDITORIAL_COPY_KEY`, the keys to `en.manual.json` with the
+same English, and the eleven translations. The decision is
+`docs/decisions/2026-11-23-a-discover-cards-curator-copy-reads-in-the-dashboard-language-when-known.md`.
+
+A curated feature tip follows it too. `src/kiro_crew/data/tips_curated.json` keeps its
+English, and `src/utils/curatedTips.ts` maps each tip id to keys under
+`components.tipCard.curated` (`<id>_title`, `<id>_body`, `<id>_action`) in
+`en.manual.json`, which `TipCard` and the Settings tip list resolve through
+`localizedTip`. A tip shows the catalog copy only while the server sends, in every
+field, the English that copy holds, so an edition's tip pool or a generated tip that
+reuses a curated id keeps its own text. To add or edit a curated tip: edit the JSON,
+give `en.manual.json` the same English (`{{productName}}` for the product name), add the
+id to the title and body maps (and to the action map when the tip has a button), and
+translate into the eleven catalogs. `src/test/TipCard.test.tsx` fails while a curated
+tip has no copy, its two English copies differ, or the catalog keeps copy for a tip the
+JSON no longer has.
 
 ## Formatting follows the app language, not the browser
 
@@ -514,7 +589,13 @@ wired; there is no in-repo producer of those attributes yet.
 Latin family in front silently returns zh-CN, ja, ko, hi and bn to whatever the
 platform picks for a missing glyph. A test pins the `:root` tokens, every
 declaration site (including the theme blocks, which redeclare both), the
-`html:lang(zh-CN/ja/ko)` overrides, and the ordering.
+`html:lang(zh-CN/ja/ko)` overrides, and the ordering. The one exception is the
+rich-text composer (`[data-lexical-composer]`): Lexical keeps a U+200B after an
+open IME composition and an alias has no space glyph to draw it with, so
+`src/styles/chat-transcript.css` lists the bundled Latin face ahead of the
+aliases there. No character that paints changes face, because the Latin faces'
+ranges overlap no alias range; `src/i18n/composerImeFonts.test.ts` pins those two
+stacks, which the ordering test does not read.
 
 **No letter-spacing under a Hindi or Bengali UI.** Devanagari and Bengali hang
 each word from one headline stroke and join letters into conjuncts, so
@@ -539,6 +620,30 @@ is kilobytes and not "knowledge base", that `K` is a keyboard key you must leave
 alone, and that `Run` is the verb. If a short or ambiguous string has no entry, add
 one to `en.context.json` rather than guessing twice. `split` warns and emits no
 context files when the sidecar is missing.
+
+The sidecar's `entries` stay in key order: add a new entry where its key sorts,
+never at the end. Each addition then changes its own lines, so two branches that
+each add one merge without a conflict unless their keys sort next to each other.
+`npm run i18n:context:sort` puts the entries in order, and `contextSidecar.test.ts`
+fails on an entry out of order.
+
+A branch that appended its entries at the end conflicts with the key order once.
+Take main's side of the file and replay the branch's own entry changes onto it.
+During `git rebase origin/main`, from the repository root:
+
+```bash
+git checkout --ours website/src/i18n/en.context.json &&
+  npm --prefix website run i18n:context:sort -- --replay REBASE_HEAD &&
+  git add website/src/i18n/en.context.json
+```
+
+During a merge of main, main's side is `--theirs`, and the replay takes the
+branch's range: `--replay "$(git merge-base HEAD MERGE_HEAD)..HEAD"`.
+
+If main changed an entry, or the `_comment`, that the branch also changed, to
+something else, the replay keeps main's value for it, names each such key with
+both values and exits 1, so the `git add` does not run and the file stays
+unmerged. Set each one to the value it should have, then add the file.
 
 **Reassemble with `node scripts/i18n-translate.mjs merge <baseDir>`, never with
 `i18n-shard.mjs join`.** `join` rewrites the catalog from shards keyed off the

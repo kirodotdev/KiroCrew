@@ -17,9 +17,14 @@ from kiro_crew.dashboard.chat_utils import (
     slack_mirror_is_paused,
 )
 from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
+from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.egress import channel_egress_parts, send_channel_parts
-from kiro_crew.messaging.link import CHAT_TYPE_DIRECT, parse_session_key
+from kiro_crew.messaging.link import (
+    CHAT_TYPE_DIRECT,
+    parse_session_key,
+    split_namespaced_channel_id,
+)
 from kiro_crew.messaging.outbound_files import (
     OutboundFile,
     extract_local_refs_off_loop,
@@ -30,12 +35,15 @@ from kiro_crew.messaging.renderer import MIRROR_ECHO_LABEL, split_options_traile
 from kiro_crew.messaging.upload_gate import uploads_restricted
 from kiro_crew.mirror_admission import admission_required, verify_mirror_admission
 from kiro_crew.platform import redact_via_context
+from kiro_crew.span_rewrite import rewrite_spans
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         _RECIPIENT_LOGGED,
         _RECIPIENT_LOGGED_CAP,
         SLACK_NAMESPACE,
+        STOP_REASON_CANCELLED,
+        _reply_by_voice,
         append_and_surface,
         code_channel_post_thread,
         logger,
@@ -605,6 +613,126 @@ def slack_publication_withheld(state: Any, slot: Any, channel_id: Any, thread_ts
     return publication_withheld(state, slot, (None, str(thread_ts), str(channel_id)))
 
 
+async def app_link_withheld(channel_id: Any, thread_ts: Any) -> bool:
+    """Whether a turn may not post into Slack thread *thread_ts* of *channel_id*, as an app's link.
+
+    A thread an app linked (``ctx.slack.link_thread``) takes a turn only while a post of
+    that app's there would pass (``apps.slack_sdk.linked_thread_refusal``: which app linked
+    it is read by the thread alone from the sandbox-hidden store, never from the session
+    map, then its grant, a configured channel and governance are asked again now), so a
+    revocation after the link holds. A thread no app linked withholds nothing here. An
+    error withholds.
+    """
+    if not thread_ts:
+        return False
+    try:
+        # Deferred: the seam's module is only needed for a linked thread.
+        from kiro_crew.apps.slack_sdk import linked_thread_refusal
+
+        refusal = await asyncio.to_thread(
+            linked_thread_refusal, str(channel_id or ""), str(thread_ts)
+        )
+    except Exception:
+        logger.warning(
+            "a Slack link could not be vetted as an app's; nothing is sent there", exc_info=True
+        )
+        return True
+    return bool(refusal)
+
+
+#: How many times a vet re-reads a Slack destination that moved while it was asked before
+#: it gives up and withholds: a destination churning that fast is answered on the dashboard.
+_LINK_VET_ROUNDS = 3
+
+
+def _slack_link_pair(value: Any) -> tuple[str, str] | None:
+    """``(thread_ts, channel_id)`` from a ``get_slack_link`` answer, or ``None`` for no link."""
+    try:
+        thread_ts, channel_id = value
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(thread_ts, str) or not thread_ts:
+        return None
+    return thread_ts, channel_id if isinstance(channel_id, str) else ""
+
+
+def _turn_link_pairs(state: Any, slot: Any, session_key: str) -> list[tuple[str, str]]:
+    """The Slack destinations a turn could post into now: the session's link and the slot's."""
+    pairs: list[tuple[str, str]] = []
+    sessions = getattr(state, "sessions", None)
+    if sessions is not None:
+        try:
+            pair = _slack_link_pair(sessions.get_slack_link(session_key))
+        except Exception:
+            logger.debug("the session's Slack link could not be read", exc_info=True)
+            pair = None
+        if pair is not None:
+            pairs.append(pair)
+    own = _slack_link_pair(
+        (getattr(slot, "_slack_thread_ts", ""), getattr(slot, "_slack_channel", ""))
+    )
+    if own is not None and own not in pairs:
+        pairs.append(own)
+    return pairs
+
+
+async def app_link_verdicts(state: Any, slot: Any, session_key: str) -> dict[tuple[str, str], bool]:
+    """Whether each Slack destination this turn could post into is withheld.
+
+    Keyed by ``(thread_ts, channel_id)``, asked when the turn is dispatched
+    (:func:`app_link_withheld`) for the session's link (``get_slack_link``, where the mirror
+    posts) and the slot's own (``_slack_thread_ts``, where an approval prompt posts). Each
+    ask awaits, so the destinations are read again after it and any that moved meanwhile is
+    asked too, until the read finds every one answered; the caller reads its destination
+    with no await after this returns, so the answer it finds is for the destination it
+    posts to. One still moving after :data:`_LINK_VET_ROUNDS` reads has no answer, which
+    its reader takes as withheld.
+    """
+    verdicts: dict[tuple[str, str], bool] = {}
+    for _round in range(_LINK_VET_ROUNDS):
+        pending = [
+            pair for pair in _turn_link_pairs(state, slot, session_key) if pair not in verdicts
+        ]
+        if not pending:
+            break
+        for thread_ts, channel_id in pending:
+            verdicts[(thread_ts, channel_id)] = await app_link_withheld(channel_id, thread_ts)
+    return verdicts
+
+
+async def slack_approval_withheld(turn: Any, slot: Any) -> bool:
+    """Whether an approval prompt may not go into the slot's Slack thread, as an app's link.
+
+    The answer :func:`app_link_verdicts` gave when the turn was dispatched when it covers
+    the slot's destination, with no await. A destination the slot was linked to after that
+    is asked now (:func:`app_link_withheld`), so a thread a person linked during the turn
+    takes its prompt as before and one an app linked is held to the app's rules. That ask
+    awaits, so the destination is read again after it and asked again if it moved; the
+    answer returned is for the destination the slot holds when this returns, which the
+    caller posts to with no await between. One still moving after
+    :data:`_LINK_VET_ROUNDS` reads withholds. The caller asks before the card's future
+    exists: the prompt's post is the one cancellable await between that future and the
+    block that pops it.
+    """
+    try:
+        verdicts = turn._slack_link_verdicts
+    except (AttributeError, NameError):
+        verdicts = {}
+    if not isinstance(verdicts, dict):
+        verdicts = {}
+    for _round in range(_LINK_VET_ROUNDS):
+        destination = _slack_link_pair(
+            (getattr(slot, "_slack_thread_ts", ""), getattr(slot, "_slack_channel", ""))
+        )
+        if destination is None:
+            return False
+        if destination in verdicts:
+            return bool(verdicts[destination])
+        withheld = await app_link_withheld(destination[1], destination[0])
+        verdicts = {**verdicts, destination: withheld}
+    return True
+
+
 async def _deliver_linked_slack_message(
     state: Any,
     slot: Any,
@@ -613,16 +741,21 @@ async def _deliver_linked_slack_message(
     message: str,
 ) -> None:
     """Mirror one system message to a linked Slack thread."""
-    slack_client = getattr(state, "slack_client", None)
-    if slack_client is None:
-        return
-    if slack_mirror_is_paused(state, session_key):
-        return
     thread_ts = getattr(slot, "_slack_thread_ts", "")
     channel_id = getattr(slot, "_slack_channel", "")
     if (not thread_ts or not channel_id) and sessions is not None:
         thread_ts, channel_id = sessions.get_slack_link(session_key)
     if not (thread_ts and channel_id):
+        return
+    # A thread an app linked takes the notice only while a post of the app's would pass.
+    if await app_link_withheld(channel_id, thread_ts):
+        return
+    # A reconnect may have taken the client: post through the one it publishes.
+    await wait_for_slack_reconnect(state)
+    slack_client = getattr(state, "slack_client", None)
+    if slack_client is None:
+        return
+    if slack_mirror_is_paused(state, session_key):
         return
     try:
         # Top-level in a code channel, like every other post its session makes.
@@ -673,11 +806,11 @@ def _label_local_images(text: str) -> str:
     (``outbound_files.iter_local_refs``), so inline code, fences and remote
     destinations are left as written. Blocking; call it off the event loop.
     """
-    for ref in reversed(iter_local_refs(text)):
+    labels: list[tuple[int, int, str]] = []
+    for ref in iter_local_refs(text):
         name = _local_file_name(strip_url_syntax(ref.dest))
-        label = f"{_ECHO_IMAGE_PREFIX}{name}" if name else ""
-        text = text[: ref.start] + label + text[ref.end :]
-    return text
+        labels.append((ref.start, ref.end, f"{_ECHO_IMAGE_PREFIX}{name}" if name else ""))
+    return rewrite_spans(text, labels)
 
 
 async def _mirror_upload_roots(state: Any, session_key: str) -> tuple[str, str]:
@@ -828,6 +961,71 @@ def _notice_unsigned_mirror_refusal(state: Any, slot: Any, session_key: str, lin
         logger.debug("cross-surface: could not show the mirror refusal notice", exc_info=True)
 
 
+#: The channel the unlinked-origin notice speaks for. A Feishu DM row can carry its
+#: ``feishu:<open_id>`` origin with no binding (one saved by a build that did not bind
+#: Feishu conversations); there the origin spells the very location the inbound bind
+#: writes, and no session-resume pick can move the conversation, so one message from the
+#: DM links it to the session that answers there. Other channels get no notice: Discord,
+#: Teams and Webex spell the origin differently from the bound location, Telegram,
+#: Discord and Teams offer resume picks, WhatsApp and iMessage bind nothing, WeCom can push
+#: only into a conversation the user has written to, and Weixin, which binds as Feishu
+#: does, has no notice of its own.
+_UNLINKED_ORIGIN_CHANNEL = "feishu"
+
+
+async def _notice_unlinked_origin(state: Any, slot: Any, session_key: str) -> None:
+    """Tell the dashboard chat that its replies reach no channel, though one shows as linked.
+
+    Called after the cross-surface leg found no binding at all. A channel-born
+    session can hold only its namespaced origin in ``slack_channel_id`` and no
+    ``mirror`` row. The dashboard draws that origin as a live link, but this leg
+    sends through the ``mirror`` row alone, so every reply is dropped until a
+    message from the conversation binds the session that answers it
+    (``bind_origin_mirror``). Says so once per conversation, in the chat and at
+    WARNING, for a :data:`_UNLINKED_ORIGIN_CHANNEL` DM key whose origin is on that
+    channel, while the channel runs, the origin is not muted and the conversation
+    has not opted out. Decides nothing: nothing was sent. Best-effort, never fails
+    a turn.
+    """
+    if slot is None:
+        return
+    try:
+        sessions = state.sessions
+        origin = split_namespaced_channel_id(sessions.get_slack_link(session_key)[1])
+        parsed = parse_session_key(session_key)
+        if origin is None or parsed is None or parsed.chat_type != CHAT_TYPE_DIRECT:
+            return
+        channel_type, conversation_id = origin
+        if channel_type != _UNLINKED_ORIGIN_CHANNEL or parsed.surface != channel_type:
+            return
+        if state.get_channel_transport(channel_type) is None:
+            return
+        if mirror_is_paused(state, session_key, origin=True):
+            return
+        # Off the loop: this read promotes a legacy opt-out, which writes the map.
+        if await asyncio.to_thread(sessions.mirror_opt_out, session_key):
+            return
+        # Ids stay out of the WARNING, as out of the admission refusals above.
+        _log_once(
+            ("unlinked-origin", channel_type, conversation_id),
+            logging.WARNING,
+            "cross-surface: a %s channel session has no mirror binding to the "
+            "conversation it started in, so its dashboard replies are not sent there; "
+            "the next message from that conversation binds the session that answers it",
+            channel_type,
+        )
+        text = (
+            f"This reply was not sent to the {channel_type} conversation this session "
+            "started in, because this session is not linked to it. One message from "
+            "that conversation links it to the session that answers there."
+        )
+        if not _session_notice_is_new(slot, text, channel_type, conversation_id):
+            return
+        append_and_surface(state, slot, "notice", text, "msg msg-info")
+    except Exception:  # noqa: BLE001 - an informational row must never fail a turn
+        logger.debug("cross-surface: could not show the unlinked-origin notice", exc_info=True)
+
+
 async def _deliver_cross_surface_reply(
     state: Any, session_key: str, assistant_text: str, *, slot: Any = None
 ) -> None:
@@ -837,9 +1035,11 @@ async def _deliver_cross_surface_reply(
     mirror link, resolves the registered ``MessagingTransport`` for that channel
     and pushes the reply via ``send_message`` — capability-gated on
     ``supports_proactive_send``. Slack keeps its dedicated rich streaming mirror
-    inline in the turn loop, so it is skipped here. Silent no-op when the session
+    inline in the turn loop, so it is skipped here. Sends nothing when the session
     has no non-Slack mirror, the transport is not registered, or the channel
-    cannot send proactively (WhatsApp outside its 24-hour window). A channel whose
+    cannot send proactively (WhatsApp outside its 24-hour window). A Feishu DM
+    with no binding says so in the chat (:func:`_notice_unlinked_origin`), as a
+    refused unsigned row does (:func:`_notice_unsigned_mirror_refusal`). A channel whose
     push is per-TARGET rather than blanket answers that in ``send_message`` itself
     — WeCom pushes through ``aibot_send_msg`` but only into a conversation the user
     has already written to. Best-effort: a delivery failure never disrupts the
@@ -886,7 +1086,10 @@ async def _deliver_cross_surface_reply(
         return
     target = _resolve_channel_target(state, session_key, binding[0])
     if target is None:
-        _notice_unsigned_mirror_refusal(state, slot, session_key, binding[0])
+        if binding[0] is None:
+            await _notice_unlinked_origin(state, slot, session_key)
+        else:
+            _notice_unsigned_mirror_refusal(state, slot, session_key, binding[0])
         return
     link, transport = target
     # Local images first, BEFORE any splitter (the outbound-files contract): a
@@ -904,8 +1107,8 @@ async def _deliver_cross_surface_reply(
     text, images, notes = await _cross_surface_images(
         state, session_key, link.channel_type, assistant_text, limits
     )
-    # Strip, display-redact, number the ``[OPTIONS:]`` choices (``send_message``
-    # takes none, so the mirror builds no button), chunk and send: the shared
+    # Strip, display-redact, number the ``[OPTIONS:]`` choices (neither send takes
+    # any, so the mirror builds no button), chunk and send: the shared
     # unattended-egress leg, ``messaging.egress``. Chunking keeps a long reply
     # whole rather than hard-truncated by the transport (Telegram caps at 4096).
     # An answer that was nothing but images sends only the images.
@@ -915,7 +1118,10 @@ async def _deliver_cross_surface_reply(
         else []
     )
     try:
-        await send_channel_parts(transport, link.channel_id, parts, thread_id=link.thread_id)
+        # The reply is the agent's markdown; the image notes below are host text.
+        await send_channel_parts(
+            transport, link.channel_id, parts, thread_id=link.thread_id, markdown=True
+        )
         await _send_mirror_images(transport, link, images, notes)
         if notes:
             # A follow-up rather than appended text: prose after an
@@ -1044,6 +1250,35 @@ _MIRROR_ECHO_LIMIT = 500
 #: The dashboard -> Slack mirror's working placeholder, posted under the prompt
 #: echo and deleted once the task stream, the answer or the turn's end takes over.
 _MIRROR_THINKING = "_Thinking…_"
+
+
+async def _speak_linked_reply(turn: Any, spoken: str) -> None:
+    """Speak *spoken*, the answer the linked-Slack mirror just posted, into that thread.
+
+    Only a turn that answers a message routed from the thread carries
+    ``_slack_voice`` (the session key the thread resolved to, the sender, and whether
+    it was a voice memo), and ``_reply_by_voice`` then applies the voice settings an
+    unlinked thread's answer gets. A cancelled turn has no finished answer to speak,
+    and a bound code channel's own session (posted top-level, ``mirror_post_thread``
+    gives None) stays text-only, a button answer as much as a typed message.
+    The clip reaches every member of the thread, so it is made in the CHANNELS seam,
+    as the thread's text is, not in the turn's own CHAT seam.
+    """
+    voice = turn._slack_voice
+    if voice is None or turn._mirror_post_ts is None or turn._stop_reason == STOP_REASON_CANCELLED:
+        return
+    thread_key, user_id, had_voice_input = voice
+    with redaction_seams.output_seam(redaction_seams.CHANNELS):
+        await _reply_by_voice(
+            turn.state.slack_client,
+            turn._mirror_chan,
+            turn._mirror_post_ts,
+            user_id,
+            thread_key,
+            spoken,
+            spoken,
+            had_voice_input,
+        )
 
 
 async def _retire_mirror_thinking(slack_client: Any, channel: str | None, ts: str) -> str:

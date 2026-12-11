@@ -23,7 +23,8 @@ here rather than imported, because the gateway core must not depend on a
 built-in app's backend.
 
 Providers are entries in :data:`_PROVIDERS`: one ``validate`` and one ``search``
-function each; Linear's are installed by its own module (``linear``). A provider
+function each; Linear's and ServiceNow's are installed by their own modules
+(``linear``, ``servicenow``). A provider
 named in :data:`_PLANNED_PROVIDERS` gets ``provider_not_supported`` instead of
 ``invalid_request``.
 """
@@ -226,7 +227,7 @@ def parse_issue_query(body: Any) -> tuple[IssueProvider, IssueQuery]:
         )
     provider = _PROVIDERS.get(provider_id)
     if provider is None:
-        raise IssueQueryError("provider must be one of: github, gitlab, jira, linear.")
+        raise IssueQueryError("provider must be one of: github, gitlab, jira, linear, servicenow.")
     scope = _text_field(body, "scope", _MAX_SCOPE_CHARS)
     if not scope:
         raise IssueQueryError("scope is required.")
@@ -926,10 +927,12 @@ def _gitlab_summary(query: IssueQuery, item: dict[str, Any]) -> dict[str, Any] |
     if isinstance(number, bool) or not isinstance(number, int) or number <= 0:
         return None
     state = "closed" if item.get("state") == "closed" else "open"
+    # A self-managed instance under a relative URL root keeps that root.
+    url_root = hosts._gitlab_url_root(query.host)
     return {
         "provider": "gitlab",
         # Built from the validated host and project, never from web_url.
-        "url": f"https://{query.host}/{query.scope}/-/issues/{number}",
+        "url": f"https://{query.host}{url_root}/{query.scope}/-/issues/{number}",
         "key": f"#{number}",
         "number": number,
         "title": str(item.get("title") or ""),
@@ -1395,7 +1398,7 @@ _PLANNED_PROVIDERS: frozenset[str] = frozenset()
 
 def install_provider(provider_id: str, provider: IssueProvider) -> None:
     """Serve *provider_id* with *provider*: for an owner listed after this module
-    (``linear``), which installs itself on import. Idempotent per id."""
+    (``linear``, ``servicenow``), which installs itself on import. Idempotent per id."""
     _PROVIDERS[provider_id] = provider
 
 
@@ -1411,10 +1414,11 @@ async def search_issues(body: Any, *, refresh: bool = False) -> dict[str, Any]:
     # Load the host allowlists off the loop before validation reads them.
     await hosts.ensure_gitlab_hosts_loaded()
     provider, query = parse_issue_query(body)
-    return await cache.search_issues(
-        query.cache_key(),
-        lambda: provider.fetch(query),
-        lambda rows: provider.project(query, rows),
-        finish_issue_list,
-        refresh=refresh,
-    )
+    with runner._cli_needed_notice(query.provider, "issues"):
+        return await cache.search_issues(
+            query.cache_key(),
+            lambda: provider.fetch(query),
+            lambda rows: provider.project(query, rows),
+            finish_issue_list,
+            refresh=refresh,
+        )

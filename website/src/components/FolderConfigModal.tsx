@@ -1,24 +1,25 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { Zap, FolderOpen, ChevronRight, Check, Plus, Send, X, Loader2, MessageSquareText } from 'lucide-react'
+import { Zap, FolderOpen, ChevronRight, Check, Plus, Send, X, Loader2, MessageSquareText, Timer } from 'lucide-react'
 import Modal from './Modal'
 import ErrorNotice from './ErrorNotice'
 import { Input, Btn } from './ui'
 import FolderGlyph from './FolderGlyph'
 import ProjectPicker from './ProjectPicker'
+import TruncatedText from './TruncatedText'
 import SearchableSelect, { SearchableSelectOption } from './SearchableSelect'
 import { FOLDER_COLOR_PALETTE } from './folderColorCatalog'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { ApiError } from '../api/apiError'
 import { parseErrorCode } from '../utils/errorReport'
-import { resolveFolderAgent, resolveFolderProjectDir, resolveFolderSteeringDirs } from '../utils/folderAgent'
+import { resolveFolderAgent, resolveFolderChatExpiryHours, resolveFolderProjectDir, resolveFolderSteeringDirs } from '../utils/folderAgent'
 import { ChatFolder, ChatTag } from '../types'
 import { folderAgentOptions, type FolderAgentRow } from './folderAgentOptions'
 import { i18nT } from '../i18n/t'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
 
 /** The folder fields this modal owns. */
-export type FolderConfigField = 'name' | 'color' | 'icon' | 'projectDir' | 'defaultAgent' | 'defaultDestinationCrew' | 'defaultPrompt' | 'tags' | 'steeringDirs'
+export type FolderConfigField = 'name' | 'color' | 'icon' | 'projectDir' | 'defaultAgent' | 'defaultDestinationCrew' | 'defaultPrompt' | 'chatExpiryHours' | 'tags' | 'steeringDirs'
 
 export interface FolderConfigDraft {
   name: string
@@ -40,6 +41,9 @@ export interface FolderConfigDraft {
   /** Text put in the composer of each new chat created in this folder, unsent;
    *  '' = an empty composer. */
   defaultPrompt: string
+  /** The Chat expiry time field as typed, in whole hours; '' = not set (the
+   *  nearest ancestor's value, else the global idle setting). */
+  chatExpiryHours: string
   /** Tag ids the folder carries; copied onto new chats filed into it. */
   tags: string[]
   /** Extra steering directories loaded for every chat in this folder's subtree
@@ -120,7 +124,20 @@ function ancestorChain(folders: ChatFolder[], id: string | undefined): ChatFolde
   return out
 }
 
-const EMPTY: FolderConfigDraft = { name: '', color: '', icon: '', regenerateIcon: false, projectDir: '', defaultAgent: '', defaultDestinationCrew: '', defaultPrompt: '', tags: [], steeringDirs: [], touched: [] }
+const EMPTY: FolderConfigDraft = { name: '', color: '', icon: '', regenerateIcon: false, projectDir: '', defaultAgent: '', defaultDestinationCrew: '', defaultPrompt: '', chatExpiryHours: '', tags: [], steeringDirs: [], touched: [] }
+
+/** The most hours a folder's Chat expiry time takes (the server's
+ *  `MAX_FOLDER_CHAT_EXPIRY_HOURS`: 3650 days). */
+const MAX_CHAT_EXPIRY_HOURS = 87600
+
+/** Whether the typed Chat expiry time is one the server stores: empty (not
+ *  set), or whole hours from 1 to {@link MAX_CHAT_EXPIRY_HOURS}. */
+function validExpiryHours(text: string): boolean {
+  const t = text.trim()
+  if (!t) return true
+  const n = Number(t)
+  return Number.isInteger(n) && n >= 1 && n <= MAX_CHAT_EXPIRY_HOURS
+}
 
 /** Set-equality on two tag-id lists (order-insensitive): the picker toggles
  *  membership, so "changed?" is about which ids are present, not their order. */
@@ -236,6 +253,7 @@ export default function FolderConfigModal({
         defaultAgent: f.default_agent ?? '',
         defaultDestinationCrew: f.default_destination_crew ?? '',
         defaultPrompt: f.default_prompt ?? '',
+        chatExpiryHours: f.chat_expiry_hours ? String(f.chat_expiry_hours) : '',
         tags: Array.isArray(f.tags) ? (known ? f.tags.filter(t => vocab.has(t)) : [...f.tags]) : [],
         steeringDirs: Array.isArray(f.steering_dirs) ? [...f.steering_dirs] : [],
         touched: [],
@@ -330,9 +348,17 @@ export default function FolderConfigModal({
   const agents = projectRoster?.dir === liveDir ? projectRoster.agents : installedAgents
   const rosterFailed = !!liveDir && rosterFailedDir === liveDir
 
+  // A folder with no Chat expiry time of its own uses the nearest ancestor's,
+  // so the empty field shows the hours it would inherit, like the directory.
+  const inheritedExpiry = useMemo(() => {
+    const from = mode === 'edit' ? folder?.parent_id : parentId
+    return from ? resolveFolderChatExpiryHours(folders, from) : undefined
+  }, [folders, mode, folder?.parent_id, parentId])
+  const expiryInvalid = !validExpiryHours(draft.chatExpiryHours)
+
   const trimmedName = draft.name.trim()
   // Save waits for a live preview, so it never closes before the pick lands.
-  const canSubmit = trimmedName.length > 0 && !generating
+  const canSubmit = trimmedName.length > 0 && !generating && !expiryInvalid
 
   // A folder can reference an agent that is no longer installed (uninstalled or
   // renamed). Without an option for it the select falls back to showing the
@@ -404,6 +430,7 @@ export default function FolderConfigModal({
     if (draft.defaultAgent !== seeded.defaultAgent) edited.push('defaultAgent')
     if (draft.defaultDestinationCrew !== seeded.defaultDestinationCrew) edited.push('defaultDestinationCrew')
     if (draft.defaultPrompt !== seeded.defaultPrompt) edited.push('defaultPrompt')
+    if (draft.chatExpiryHours !== seeded.chatExpiryHours) edited.push('chatExpiryHours')
     if (tagsEdited) edited.push('tags')
     if (!sameDirs(draft.steeringDirs, seeded.steeringDirs)) edited.push('steeringDirs')
     setSaving(true); setSaveErr(''); setIconErr(false)
@@ -459,6 +486,7 @@ export default function FolderConfigModal({
   if (draft.defaultAgent !== seed.defaultAgent) touched.push('defaultAgent')
   if (draft.defaultDestinationCrew !== seed.defaultDestinationCrew) touched.push('defaultDestinationCrew')
   if (draft.defaultPrompt !== seed.defaultPrompt) touched.push('defaultPrompt')
+  if (draft.chatExpiryHours !== seed.chatExpiryHours) touched.push('chatExpiryHours')
   if (!sameTags(draft.tags, seed.tags)) touched.push('tags')
   if (!sameDirs(draft.steeringDirs, seed.steeringDirs)) touched.push('steeringDirs')
   const isDirty = touched.length > 0
@@ -786,7 +814,7 @@ export default function FolderConfigModal({
                     className="flex items-center gap-2 bg-bg-elevated border border-border rounded-lg px-2.5 py-1.5"
                   >
                     <FolderOpen size={12} className="text-accent shrink-0" />
-                    <span className="flex-1 min-w-0 font-mono text-[12px] text-text truncate" title={dir}>{dir}</span>
+                    <TruncatedText full={dir} className="flex-1 min-w-0 font-mono text-[12px] text-text" />
                     <button
                       type="button"
                       data-testid={`folder-config-steering-dir-remove-${i}`}
@@ -811,7 +839,7 @@ export default function FolderConfigModal({
                 {inheritedSteeringDirs.map((dir, i) => (
                   <div key={`inh-${dir}-${i}`} className="flex items-center gap-2 opacity-60 px-2.5 py-1">
                     <FolderOpen size={12} className="text-muted shrink-0" />
-                    <span className="flex-1 min-w-0 font-mono text-[12px] text-muted truncate" title={dir}>{dir}</span>
+                    <TruncatedText full={dir} className="flex-1 min-w-0 font-mono text-[12px] text-muted" />
                   </div>
                 ))}
               </div>
@@ -896,6 +924,27 @@ export default function FolderConfigModal({
               className="bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden resize-y transition-colors focus-ring"
             />
             <span id="folder-config-default-prompt-hint" className="text-[11px] text-muted-strong">{i18nT('components.folderConfigModal.default_prompt_hint')}</span>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-muted">
+              <Timer size={12} className="shrink-0" /> {i18nT('components.folderConfigModal.chat_expiry')}
+            </span>
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={MAX_CHAT_EXPIRY_HOURS}
+              step={1}
+              className="w-32"
+              data-testid="folder-config-chat-expiry"
+              aria-label={i18nT('components.folderConfigModal.chat_expiry')}
+              aria-describedby="folder-config-chat-expiry-hint"
+              aria-invalid={expiryInvalid || undefined}
+              placeholder={inheritedExpiry}
+              value={draft.chatExpiryHours}
+              onChange={e => setDraft(d => ({ ...d, chatExpiryHours: e.target.value }))}
+            />
+            <span id="folder-config-chat-expiry-hint" className={`text-[11px] ${expiryInvalid ? 'text-danger' : 'text-muted-strong'}`}>{i18nT('components.folderConfigModal.chat_expiry_hint')}</span>
           </div>
           {(destinationOptions || destinationCrewsFailed) && (
             <div className="flex flex-col gap-1.5">

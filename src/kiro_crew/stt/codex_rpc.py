@@ -231,6 +231,10 @@ class CodexRpc:
                 ) from exc
         finally:
             self.pending.pop(ident, None)
+            if future.done() and not future.cancelled():
+                # The reader fails every pending call when Codex exits, even one whose
+                # write is still draining; read that failure, or asyncio logs it.
+                future.exception()
 
     async def _read(self) -> None:
         try:

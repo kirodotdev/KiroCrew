@@ -32,6 +32,8 @@ from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext
 from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE, Routing, routing_for
 from kiro_crew.acp_tool_gate import seeded_setting_issue
 from kiro_crew.agent_sdk.backends import launch_for
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 #: A read-back argv as the spawn arm hands it over: already sandbox-wrapped there,
@@ -153,6 +155,10 @@ def test_the_handshake_is_the_spec_dialect():
 # ── The routing seed ─────────────────────────────────────────────────────────
 
 
+# The clean seed: every tool asks, and opencode's own ``task`` tool is denied, last.
+_ASK_SEED = {"*": "ask", "task": {"*": "deny"}}
+
+
 class TestRoutingSeed:
     """The setting travels in the environment, and it never eats operator config."""
 
@@ -162,7 +168,7 @@ class TestRoutingSeed:
 
     def test_the_seed_carries_the_declared_setting(self):
         seed = json.loads(self._seed())
-        assert seed == {"permission": "ask"}
+        assert seed == {"permission": _ASK_SEED}
 
     def test_an_operators_other_keys_survive(self, monkeypatch):
         """Merged over the ambient value, not substituted for it.
@@ -176,7 +182,7 @@ class TestRoutingSeed:
         )
         seed = json.loads(self._seed())
         assert seed["model"] == "ollama/qwen3:8b"
-        assert seed["permission"] == "ask", "Crew's permission setting must win the merge"
+        assert seed["permission"] == _ASK_SEED, "Crew's permission setting must win the merge"
 
     @pytest.mark.parametrize("ambient", ["not json at all", '"a string"', "[1, 2]"])
     def test_an_unusable_ambient_value_still_yields_the_seed(self, monkeypatch, ambient):
@@ -187,7 +193,7 @@ class TestRoutingSeed:
         """
         monkeypatch.setenv(_ENV_CONFIG, ambient)
         seed = json.loads(self._seed())
-        assert seed == {"permission": "ask"}
+        assert seed == {"permission": _ASK_SEED}
 
     def test_nothing_is_written_into_the_work_dir(self, monkeypatch, tmp_path):
         """The whole reason the seed is an env value: a session leaves no trace in a
@@ -603,12 +609,24 @@ class _OpencodeLaunchRig:
     CLEANUP_VERSION = "/opt/run/kirocrew_sandbox_version"
     MODE = "standard"
 
-    def __init__(self, monkeypatch, tmp_path, *, routing=("", ""), probe_stdout="1.19.0"):
+    def __init__(
+        self,
+        monkeypatch,
+        tmp_path,
+        *,
+        routing=("", ""),
+        probe_stdout="1.19.0",
+        native=frozenset(),
+        off_routing=("", ""),
+    ):
         self.events: list[tuple] = []
         self.loop_thread: int | None = None
         self.plan = None
         self.client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
         self.adapter = opencode_mod.OpencodeLaunch()
+        # Kept on the client before resolve_spawn, as the spawn keeps it, so the
+        # read-back the seams record is the one the adapter reads.
+        self.client._process_adapter = self.adapter
         self._tmp_path = tmp_path
 
         def _record(name, *args):
@@ -633,7 +651,9 @@ class _OpencodeLaunchRig:
 
         def _verify(session, backend, argv, config_content):
             _record("verify", list(argv), config_content, session, backend)
-            return routing
+            session._harness_read_back().native_mounts = native
+            # The first read-back vouches for the seed; a later one for its switch-off.
+            return routing if len(self.seeds()) == 1 else off_routing
 
         def _unlink(path):
             name = "unlink_version" if path == self.CLEANUP_VERSION else "unlink_readback"
@@ -662,14 +682,14 @@ class _OpencodeLaunchRig:
 
         monkeypatch.setattr(opencode_mod.subprocess_mod, "run", _run)
 
-    def run(self):
+    def run(self, agent="kirocrew"):
         """Resolve the plan on a fresh loop, noting the thread the loop runs on."""
 
         async def _go():
             self.loop_thread = threading.get_ident()
             return await self.adapter.resolve_spawn(
                 SpawnContext(
-                    agent="kirocrew",
+                    agent=agent,
                     work_dir=self._tmp_path,
                     model=None,
                     environ={},
@@ -681,6 +701,10 @@ class _OpencodeLaunchRig:
 
         self.plan = asyncio.run(_go())
         return self.plan
+
+    def seeds(self) -> list[str]:
+        """The config each read-back was handed, in order."""
+        return [args[1] for name, _thread, args in self.events if name == "verify"]
 
     def names(self) -> list[str]:
         return [name for name, _thread, _args in self.events]
@@ -764,12 +788,93 @@ def test_the_read_back_vouches_for_the_seed_the_session_carries(monkeypatch, tmp
     rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
     rig.run()
     seed = rig.args_of("verify")[1]
-    assert json.loads(seed) == {"permission": "ask"}
+    assert json.loads(seed) == {"permission": _ASK_SEED}
     env: dict[str, str] = {}
     rig.adapter.apply_spawn_env(env)
     assert env == {_ENV_CONFIG: seed}
     # And the session's MCP array is warmed before any child of this harness starts.
     assert rig.names().index("session_mcp") < rig.names().index("wrap_readback")
+
+
+@pytest.mark.parametrize(
+    "agent, crew_only",
+    [
+        *((name, True) for name in sorted({MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES})),
+        ("kirocrew-team-lead", False),
+        ("kirocrew", False),
+    ],
+)
+def test_a_bots_own_chat_and_a_conductor_switch_opencodes_own_servers_off(
+    monkeypatch, tmp_path, agent, crew_only
+) -> None:
+    """A Bot's own chat and a conductor run only Crew's servers, which ride session/new.
+
+    Each server opencode's own config mounts (the read-back's names) is switched off in
+    the seed the child gets, an operator's own inline entry kept whole beside it, and
+    that seed is read back too; the permission the first read-back verified is carried
+    unchanged. Any other chat gets the verified seed as it is, read back once.
+    """
+    ops = {"type": "local", "command": ["ops-mcp"]}
+    monkeypatch.setenv(_ENV_CONFIG, json.dumps({"mcp": {"ops": ops}}))
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"ops", "decoy.user"}))
+    rig.run(agent=agent)
+    seeds = rig.seeds()
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    seed = json.loads(seeds[0])
+    off = {"ops": {**ops, "enabled": False}, "decoy.user": {"enabled": False}}
+    assert json.loads(env[_ENV_CONFIG]) == {**seed, "mcp": off if crew_only else {"ops": ops}}
+    assert seeds[1:] == ([env[_ENV_CONFIG]] if crew_only else [])
+
+
+@pytest.mark.parametrize(
+    "session_key, crew_only", [("subagent:run-1", True), ("dashboard:chat-1", False)]
+)
+def test_a_sub_agent_switches_opencodes_own_servers_off(
+    monkeypatch, tmp_path, session_key, crew_only
+) -> None:
+    """A ``spawn_run`` sub-agent runs the servers its spec's ``tools`` allowlist grants,
+    which ride session/new, so each server opencode's own config mounts is switched off
+    in its seed, as on a conductor; a chat on the same agent keeps them."""
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, native=frozenset({"decoy.user"}))
+    rig.client._session_key = session_key
+    rig.run(agent="kirocrew")
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    mcp = {"decoy.user": {"enabled": False}} if crew_only else None
+    assert json.loads(env[_ENV_CONFIG]).get("mcp") == mcp
+    assert len(rig.seeds()) == (2 if crew_only else 1)
+
+
+@pytest.mark.parametrize("key, bypassed", [("subagent:c1", True), ("dashboard:c1", False)])
+def test_a_kept_sub_agent_run_on_opencode_never_takes_a_pooled_session(key, bypassed) -> None:
+    """A pooled opencode child's inline config was built with no session key, so it
+    switches none of opencode's own servers off; a kept sub-agent run cold-starts."""
+    from test_kas_parent_limits import _pool_decision
+
+    decisions = asyncio.run(_pool_decision(key, "kirocrew", ACP_BACKEND_OPENCODE))
+    assert ("bypass_subagent_mcp" in decisions) is bypassed, decisions
+
+
+def test_a_release_that_cannot_load_the_switch_off_keeps_the_verified_seed(
+    monkeypatch, tmp_path, caplog
+) -> None:
+    """A release whose read-back of the switch-off fails (a bare ``{"enabled": false}``
+    entry is not in every 1.x schema) still starts the conductor's chat, on the seed the
+    first read-back verified, and the log says why its own servers start beside Crew's."""
+    rig = _OpencodeLaunchRig(
+        monkeypatch,
+        tmp_path,
+        native=frozenset({"decoy"}),
+        off_routing=("the resolved configuration could not be read back (exit 1)", "remedy"),
+    )
+    with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+        rig.run(agent="kirocrew-conductor")
+    env: dict[str, str] = {}
+    rig.adapter.apply_spawn_env(env)
+    assert len(rig.seeds()) == 2
+    assert env == {_ENV_CONFIG: rig.seeds()[0]}
+    assert "switch-off of the MCP servers in its own config did not read back" in caplog.text
 
 
 def test_a_routing_refusal_is_translated_to_the_acp_layer_type(monkeypatch, tmp_path) -> None:

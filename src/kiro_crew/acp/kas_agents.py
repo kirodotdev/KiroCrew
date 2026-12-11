@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_cleanup  # noqa: F401
-from kiro_crew import _facade_mirror
+from kiro_crew import _facade_mirror, platform_compat
 from kiro_crew.acp import kas_engine_features as engine  # noqa: F401
 from kiro_crew.acp import kas_env_launch, session_label  # noqa: F401
 from kiro_crew.acp.kas_agents_mcp_servers import (  # noqa: F401 - re-exported
@@ -87,6 +87,7 @@ from kiro_crew.acp.kas_agents_mcp_servers import (  # noqa: F401 - re-exported
     NOT_RUN_INSECURE_URL,
     NOT_RUN_REGISTRY,
     NOT_RUN_REGISTRY_IF_GOVERNED,
+    NOT_RUN_SCOPE_MUTED,
     WithheldOut,
     _project_mcp_servers,
 )
@@ -117,6 +118,7 @@ from kiro_crew.acp.kas_app_identity import (  # noqa: F401
     without_noop_restrictions,
 )
 from kiro_crew.acp.kas_auto_approve import auto_approve_refs
+from kiro_crew.acp.kas_deny_cli_forms import with_sent_as
 from kiro_crew.acp.kas_env_literals import (  # noqa: F401 - re-exported
     _loggable_key_names,
     _relayable_literal,
@@ -137,6 +139,7 @@ from kiro_crew.acp.kas_legacy_negotiation import _pin_legacy_negotiation  # noqa
 from kiro_crew.acp.kas_managed_entries import (  # noqa: F401 - re-exported for the KAS harness
     resolve_managed_entries,
 )
+from kiro_crew.acp.kas_permissions import spec_shell_allowlist  # noqa: F401 - re-exported
 from kiro_crew.acp.kas_permissions import (
     CREW_ANSWERED_BUILTINS_KEY,
     CREW_ANSWERED_COMMANDS_KEY,
@@ -159,13 +162,13 @@ from kiro_crew.acp.kas_permissions import (
     projection_accepts,
     projection_dropped_rules,
     shell_denies_carried,
-    spec_shell_allowlist,
     spec_write_allowlist,
     tools_settings_to_permissions,
     trusted_agents_withheld,
     withhold_answered_under_authored_rules,
     withhold_hook_gated_auto_approval,
 )
+from kiro_crew.acp.kas_policy_bundle import bundle_ids
 from kiro_crew.acp.kas_projection_reads import (  # noqa: F401
     _gated_off_managed_servers,
     _registry_governed,
@@ -180,6 +183,8 @@ from kiro_crew.acp.kas_prompt import (
 )
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
 from kiro_crew.acp.kas_settings_mcp import include_mcp_json
+from kiro_crew.acp.kas_shell_grant_lift import kas_shell_allowlist
+from kiro_crew.acp.kas_shell_refused import shell_refused_mark
 from kiro_crew.acp.kas_skill_scope import _skill_scope_summary
 from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases, with_use_aws_denies
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
@@ -189,6 +194,8 @@ from kiro_crew.acp.kas_spec_denies import (
     uncarried_denied_commands,
     web_fetch_carried,
     web_fetch_gate,
+    web_fetch_regranted,
+    with_blocked_host_asks,
 )
 from kiro_crew.acp.kas_spec_grants import SHELL_SETTINGS_KEYS, shell_auto_allows_readonly
 from kiro_crew.acp.kas_tool_limits import (  # noqa: F401
@@ -197,15 +204,19 @@ from kiro_crew.acp.kas_tool_limits import (  # noqa: F401
 )
 from kiro_crew.acp.kas_tool_limits import disabled_tool_exclusions as _disabled_tool_exclusions
 from kiro_crew.acp.kas_unread_commands import name_unreadable_entries, trusted_over_limit_items
+from kiro_crew.agent_discovery import spec_by_declared_name  # noqa: F401
 from kiro_crew.agent_discovery import (
     AgentsDirMemo,
     AmbiguousAgentSpecError,
+    declared_spec_claim,
+    declared_spec_entry,
+    held_spec_refusal,
     plain_markdown_document,
     read_agent_spec_strict,
-    spec_by_declared_name,
     spec_welcome_message,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS  # noqa: F401
+from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
 from kiro_crew.agent_sdk.spec_hooks import spec_script_hooks, user_hook_files
 from kiro_crew.agent_sdk.tools_settings_reach import GATE_READ_MARK, tools_settings_unapplied
 from kiro_crew.agent_spec_format import agent_spec_candidates, is_markdown_spec
@@ -228,6 +239,7 @@ from kiro_crew.platform.governance import (
     may_skip_gate_for_session,
     may_skip_gate_now,
 )
+from kiro_crew.platform.operator_deny_grants import sibling_tool_grants, stand_in_note
 from kiro_crew.platform.tool_names import (
     canonical_kiro_cli_tool_name,
     expand_kiro_cli_allowed_tools,
@@ -279,6 +291,8 @@ def spec_keys_without_carrier(
     translates_tools_settings: bool = False,
     discards_mcp_oauth: bool = False,
     withholds_oauth_secret: bool = False,
+    sends_oauth_secret: bool = False,
+    oauth_features: frozenset[str] = frozenset(),
     session_key: str = "",
     governance_app: str | None = None,
 ) -> list[str]:
@@ -302,7 +316,12 @@ def spec_keys_without_carrier(
     on KAS, whose projection sends nothing from a block that names a
     ``clientSecret`` or keeps no key it can send
     (``mcp_oauth_projection.oauth_withheld``); each declared server with such a
-    block is then named the same way, whatever the engine keeps.
+    block is then named the same way, whatever the engine keeps. With
+    *sends_oauth_secret* (an engine that takes a secret through ``setClientSecret``),
+    a confidential block that keeps a ``clientId`` is sent and so not named.
+    *oauth_features* are the engine's ``oauth`` wire features
+    (``kas_engine_features.version_features``): a block that keeps only a ``mode``
+    the engine takes is sent, and so not named.
     """
     lost = [k for k in SPEC_KEYS_WITHOUT_CARRIER if spec.get(k)]
     lost.extend(projected_resources(spec.get("resources"))[1])
@@ -310,7 +329,11 @@ def spec_keys_without_carrier(
         lost.append("toolAliases")
     if discards_mcp_oauth or withholds_oauth_secret:
         servers = servers_with_discarded_oauth(
-            spec, _registry_governed, withheld_only=not discards_mcp_oauth
+            spec,
+            _registry_governed,
+            withheld_only=not discards_mcp_oauth,
+            sends_secret=sends_oauth_secret,
+            features=oauth_features,
         )
         lost.extend(oauth_lost_keys(servers))
     raw = spec.get("toolsSettings")
@@ -335,9 +358,16 @@ def spec_keys_without_carrier(
     deny_keys = {f"{key}.deniedCommands" for key in SHELL_SETTINGS_KEYS}
     # JSON preserves structured facts across the existing list[str] notice API.
     # Only the final notice renderer formats the raw rule for a person.
+    refused = shell_refused_mark(authored)
     deny_notices = [
         json.dumps(
-            {"deniedCommand": {**item, "key": f"toolsSettings.{as_authored(raw, item['key'])}"}}
+            {
+                "deniedCommand": {
+                    **with_sent_as(item),
+                    **refused,
+                    "key": f"toolsSettings.{as_authored(raw, item['key'])}",
+                }
+            }
         )
         for item in deny_items
         if item["key"] in named
@@ -347,6 +377,8 @@ def spec_keys_without_carrier(
     )
     if authored is not None and not projection_accepts(authored):
         lost.append("permissions")
+    elif bundle_ids(authored):
+        lost.append("permissions.policies")
     lost.extend(f"permissions.rules[{i}]" for i in projection_dropped_rules(authored))
     gate = may_skip_gate_for_session(session_key, governance_app)
     lost.extend(
@@ -386,7 +418,7 @@ def spec_keys_without_carrier(
     # says it has no effect.
     gate_read = set()
     if isinstance(tools_settings, dict):
-        if spec_shell_allowlist(tools_settings, spec.get("allowedTools"), translated) is not None:
+        if kas_shell_allowlist(spec, tools_settings, translated) is not None:
             gate_read |= {
                 f"toolsSettings.{as_authored(raw, key)}.allowedCommands"
                 for key in ("execute_bash", "shell")
@@ -432,6 +464,18 @@ def _allowed_commands_withheld(
 
 class KasAgentTranslationError(ValueError):
     """A spec cannot be projected onto KAS's schema at all."""
+
+
+class AgentSpecFileError(KasAgentTranslationError):
+    """The spec file is there but could not be read (*unreadable*) or is not a spec.
+
+    Its own class so the session start can tell the person what to do about the
+    file (``acp.spec_read_remedy``) instead of only what went wrong.
+    """
+
+    def __init__(self, message: str, *, unreadable: bool) -> None:
+        super().__init__(message)
+        self.unreadable = unreadable
 
 
 class KasAgentSpecAbsent(KasAgentTranslationError):
@@ -525,19 +569,22 @@ def resolve_prompt(
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
     if _is_unsafe_prompt_path(path):
         raise KasAgentTranslationError(
-            f"agent {agent_id!r} prompt path {path} is not an allowed location; refusing to inline it"
+            f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
+            "refusing to inline it"
         )
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise KasPromptFileUnreadable(
-            f"agent {agent_id!r} prompt file {path} is unreadable: {exc}. Point the "
+            f"agent {agent_id!r} prompt file {str(path)!r} is unreadable: {exc}. Point the "
             f"spec's prompt at a readable file, delete the {agent_id!r} spec in "
             f"{agents_dir}, or choose another agent",
             path,
         ) from exc
     if not text.strip():
-        raise KasPromptFileUnreadable(f"agent {agent_id!r} prompt file {path} is empty", path)
+        raise KasPromptFileUnreadable(
+            f"agent {agent_id!r} prompt file {str(path)!r} is empty", path
+        )
     return text
 
 
@@ -595,6 +642,29 @@ def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:
     return []
 
 
+#: What a kiro-cli ``excludedTools`` entry of ``@*`` (every MCP server) is on KAS.
+#: KAS matches an exclusion against each tool's tags too, and its built-ins carry
+#: ``@builtin``, so ``@*`` there withholds every tool, the built-ins the spec's
+#: ``tools`` grants included. ``@mcp`` and ``@powers`` are the tags of MCP-served
+#: and Powers tools, which is what ``@*`` names on kiro-cli and in Crew's own reads
+#: (``default_crew_servers.opted_out``, ``mcp_refs.entry_reaches``).
+_KAS_MCP_WILDCARD_EXCLUSIONS: tuple[str, ...] = ("@mcp", "@powers")
+
+
+def _kas_mcp_wildcard(entries: list[str]) -> list[str]:
+    """*entries* with each exact ``@*`` replaced by :data:`_KAS_MCP_WILDCARD_EXCLUSIONS`.
+
+    Only an exclusion list is rewritten, so the built-ins the agent keeps are still
+    the ones its ``tools`` list names. Every other entry stays as written.
+    """
+    if "@*" not in entries:
+        return entries
+    out: list[str] = []
+    for entry in entries:
+        out.extend(_KAS_MCP_WILDCARD_EXCLUSIONS if entry == "@*" else (entry,))
+    return list(dict.fromkeys(out))
+
+
 def _authored_allow_gate(session_key: str, governance_app: str | None) -> Callable[[str], bool]:
     """The ceiling predicate for the spec's own allows (``allowedTools``, ``permissions``).
 
@@ -637,15 +707,26 @@ def _ceiling_permitted(
             permitted.append(entry)
         else:
             withheld.append(entry)
+    # A server withheld only by an operator deny keeps its other tools' grants.
+    stand_ins = [
+        exact
+        for entry in withheld
+        for exact in sibling_tool_grants(entry, permits)
+        if exact not in permitted
+    ]
+    permitted.extend(stand_ins)
     if withheld:
         names = ", ".join(sorted(withheld))
         logger.info(
             "agent %r: the governance ceiling withholds auto-approval for %s; "
-            "projecting no rule for them, so they keep prompting",
+            "projecting no rule for them, so they keep prompting%s",
             agent_id,
             names,
+            stand_in_note(stand_ins),
         )
-        _audit_permission_decision(names, "withheld", "governance ceiling", agent_id)
+        _audit_permission_decision(
+            names + stand_in_note(stand_ins), "withheld", "governance ceiling", agent_id
+        )
     return permitted
 
 
@@ -739,24 +820,33 @@ def to_client_custom_agent(
     forward_ssh_auth_sock: bool = False,
     governance_app: str | None = None,
     scope_muted: frozenset[str] | None = None,
+    prereg_out: dict[str, str] | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Project one Crew agent spec onto a KAS ``ClientCustomAgent`` descriptor.
 
     Pure: *prompt* is already-resolved content (see :func:`resolve_prompt`).
-    *withheld_out* and *forward_ssh_auth_sock* are handed to :func:`_project_mcp_servers`.
+    *withheld_out*, *forward_ssh_auth_sock*, *prereg_out* and *dropped_out* are
+    handed to :func:`_project_mcp_servers`.
 
     *stub_server_names* are the servers that will arrive as the session-level
     ``mcpServers`` param and must not also be declared here — see
     :func:`_project_mcp_servers`. The default is empty, which is correct for a
     caller with no shared gateway: nothing is stubbed, so nothing is subtracted.
 
-    *member_dispatch* widens the projection for a crew member's DM session:
-    ``@kirocrew-dashboard`` joins ``tools`` (the server itself arrives as a
-    session-level entry, but KAS grants only what ``tools`` names), and the
-    member's approval-free dashboard verbs join the ``allowedTools`` input
-    BEFORE the governance ceiling filter — the conductor grant set plus the
-    write verbs the server-side ``created_by`` ownership fence bounds, passed
-    through the same ceiling every other grant crosses.
+    *member_dispatch* widens the projection for a session that mounts session
+    control: ``@kirocrew-dashboard`` joins ``tools`` (the server itself arrives as a
+    session-level entry, but KAS grants only what ``tools`` names). A crew member's
+    DM session on *session_key* (``members.is_member_session_key``) also takes the
+    member's approval-free dashboard verbs, joined to the ``allowedTools`` input
+    BEFORE the governance ceiling filter — the conductor grant set plus the write
+    verbs the server-side ``created_by`` ownership fence bounds, passed through the
+    same ceiling every other grant crosses. Any other mounted session, a caller
+    passing no key included, takes no verb here: a Bot's conducting worker carries
+    its conductor-mode verbs (``agent._CONDUCTOR_DASHBOARD_GRANTS``) on its own spec
+    (``mate_worker_conducts.conducting_worker_kit``), where its Bot's revocations and
+    held limits strip them as they strip every grant, and its seeds and closes go
+    through the own-child exemption.
 
     *crew_panel* widens it the same way for the member's own webview:
     ``@kirocrew-panel`` joins ``tools`` and ``agent._MEMBER_PANEL_GRANTS`` joins
@@ -821,11 +911,17 @@ def to_client_custom_agent(
         # circular import: agent imports the config loader, which sits below
         # this module; resolved at call time like the other heavy seams here.
         from kiro_crew.agent import _MEMBER_DASHBOARD_GRANTS
+        from kiro_crew.members import is_member_session_key
 
-        base_allowed = allowed_tools_input if isinstance(allowed_tools_input, list) else []
-        merged = list(base_allowed)
-        merged.extend(g for g in _MEMBER_DASHBOARD_GRANTS if g not in merged)
-        allowed_tools_input = merged
+        # The member set is the thread's alone, picked by its key and never by the
+        # worker template, so a mounted key this cannot place takes no verb here. A
+        # Bot's conducting worker brings its conductor-mode verbs on its spec, after
+        # its Bot's revocations and held limits have stripped them.
+        if is_member_session_key(session_key):
+            base_allowed = allowed_tools_input if isinstance(allowed_tools_input, list) else []
+            merged = list(base_allowed)
+            merged.extend(g for g in _MEMBER_DASHBOARD_GRANTS if g not in merged)
+            allowed_tools_input = merged
 
     if crew_panel:
         # Same two moves as the block above, and for the same reason: the panel
@@ -932,6 +1028,11 @@ def to_client_custom_agent(
     except Exception:  # noqa: BLE001 - the guard never refuses more
         logger.debug("batch guard projection step failed for %s", agent_id, exc_info=True)
         guard_answered = []
+    # The AWS access tool always comes back as a request, whatever the spec allows:
+    # only a person answers it (``acp.kas_aws_ask``).
+    from kiro_crew.acp import kas_aws_ask
+
+    permissions = kas_aws_ask.with_access_ask(permissions)
     unhooked = permissions
     permissions = withhold_hook_gated_auto_approval(
         permissions,
@@ -952,6 +1053,11 @@ def to_client_custom_agent(
         block["rules"] = [*(block.get("rules") or []), *skill_scope_rules]
         permissions = block
         _audit_skill_scope(skill_scope_rules, agent_id)
+    # A `web_fetch.blocked` entry KAS cannot carry as a host deny that Crew's gate
+    # refuses: an `ask` on its host brings a fetch there to the gate. Read before
+    # them: whether those asks alone hold back a fetch the policy ran unprompted.
+    web_fetch_lifted = web_fetch_regranted(tools_settings, spec.get("permissions"), permissions)
+    permissions = with_blocked_host_asks(permissions, tools_settings)
     if permissions:
         out["permissions"] = permissions
     # Read before the hook asks AND from the raw inputs: an ``ask`` or ``deny`` the
@@ -989,11 +1095,15 @@ def to_client_custom_agent(
         commands=answered_commands,
         commands_answered=CREW_ANSWERED_COMMANDS_KEY in out,
     )
-    # A plain-URL `web_fetch.trusted` grant, held back by any blocked match.
+    # A plain-URL `web_fetch.trusted` grant, held back by any blocked match, and
+    # the blocked entries the gate refuses; with the asks above, a fetch they hold
+    # back that no entry reaches is granted by name.
     web_fetch = web_fetch_gate(tools_settings, spec.get("permissions"))
     if web_fetch:
         base = denies or {"builtins": [], "commands": [], "deniedCommands": [], "deniedPaths": []}
         denies = {**base, **web_fetch}
+        if web_fetch_lifted:
+            denies["builtins"] = sorted({*denies["builtins"], "web_fetch"})
     # A `deniedCommands` entry KAS received no rule for: the gate refuses what it
     # names on every approval policy, so an auto-approved call cannot run it. It
     # grants nothing (a record with no lifted grant only refuses).
@@ -1006,15 +1116,17 @@ def to_client_custom_agent(
     # `toolsSettings.shell.denyByDefault`: the only commands the shell may run.
     # A restriction, so recorded whatever the ceiling says; the gate refuses every
     # other shell call of this agent (`spec-shell-allowlist` tier), unless
-    # `allowedTools` names the shell and every deny rides *permissions*.
-    shell_allowlist = spec_shell_allowlist(
-        tools_settings, spec.get("allowedTools"), authored_policy
-    )
+    # `allowedTools` names the shell, every deny rides *permissions* and the
+    # `kas_subagents` preview is not on (`kas_shell_grant_lift`).
+    shell_allowlist = kas_shell_allowlist(spec, tools_settings, authored_policy)
     if shell_allowlist is not None:
         out[CREW_SHELL_ALLOWLIST_KEY] = shell_allowlist
-        # `autoAllowReadonly`: a read-only command passes, unless a deny cannot travel.
+        # `autoAllowReadonly`: a read-only command passes, unless a deny cannot travel
+        # or travels only split into branches. shortcut: read-only commands then stay
+        # refused, stricter than kiro-cli; lift it once a real run shows the engine
+        # holds every split branch here.
         if shell_auto_allows_readonly(tools_settings) and shell_denies_carried(
-            tools_settings, authored_policy
+            tools_settings, authored_policy, splits=False
         ):
             out[CREW_SHELL_READONLY_KEY] = True
     answered_paths = crew_answered_paths(tools_settings)
@@ -1048,7 +1160,7 @@ def to_client_custom_agent(
             # with the restricting direction's polarity: a spec that excludes
             # ``fs_read`` for kiro-cli must not leave ``read_file`` mounted here,
             # and one that excludes ``fs_write`` must not leave ``delete_file``.
-            out["excludedTools"] = expand_kiro_cli_tool_exclusions(entries)
+            out["excludedTools"] = _kas_mcp_wildcard(expand_kiro_cli_tool_exclusions(entries))
     switched_off, unusable = _disabled_tool_exclusions(spec)
     if unusable:
         raise KasAgentTranslationError(
@@ -1109,6 +1221,8 @@ def to_client_custom_agent(
         engine_features=engine_features,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         scope_muted=scope_muted,
+        prereg_out=prereg_out,
+        dropped_out=dropped_out,
     )
     if mcp_servers:
         out["mcpServers"] = mcp_servers
@@ -1121,12 +1235,12 @@ def to_client_custom_agent(
 # The declared-name scan's resolved answers, pinned to the agents directory's
 # stat-only revision. Its own instance, not the tool-policy read's: the two
 # scans carry different SEL ``operation`` labels and must not share answers.
-_SPEC_SCAN_MEMO: AgentsDirMemo[dict[str, Any] | None] = AgentsDirMemo()
+_SPEC_SCAN_MEMO: AgentsDirMemo[tuple[Path, dict[str, Any]] | None] = AgentsDirMemo()
 
 
-def _declared_spec(agents_dir: Path, agent_id: str) -> dict[str, Any] | None:
-    """The spec that declares *agent_id*, memoised; the one directory scan both
-    :func:`load_agent_spec` and :func:`agent_spec_absent` read."""
+def _declared_spec(agents_dir: Path, agent_id: str) -> tuple[Path, dict[str, Any]] | None:
+    """The file that declares *agent_id* and its spec, memoised; the one directory
+    scan both :func:`load_agent_spec` and :func:`agent_spec_absent` read."""
     # The pin is part of the key: the revision is of the directory, and a pin change
     # in config.json must not be answered from the previous choice. One snapshot
     # keys and resolves, so a concurrent pin write cannot cross the two.
@@ -1136,10 +1250,43 @@ def _declared_spec(agents_dir: Path, agent_id: str) -> dict[str, Any] | None:
     return _SPEC_SCAN_MEMO.get(
         agents_dir,
         pinned_memo_key(agent_id, pins),
-        lambda: spec_by_declared_name(
+        lambda: declared_spec_entry(
             agents_dir, agent_id, operation="kas_agent_projection", source="unknown", pins=pins
         ),
     )
+
+
+def refuse_held_spec(agents_dir: Path, agent_id: str) -> None:
+    """Refuse a KAS session start while a spec file stays held open past the read retry.
+
+    Asked by the start only, before it resolves the spec, so every other reader of
+    :func:`load_agent_spec` keeps its answer. With a readable file declaring *agent_id*,
+    a file held and no pin, the held file may be a second, differing claimant, so the
+    start is refused as an adapter host's is (``agent_discovery.held_spec_refusal``). A
+    contest, a broken pin or an unreadable folder is left to the resolution, which
+    refuses them itself. Only Windows holds a file against a reader, so elsewhere this
+    reads nothing.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return
+    from kiro_crew import agent_spec_pins
+
+    pins = agent_spec_pins.spec_pins()
+    held: list[Path] = []
+    try:
+        claim = declared_spec_claim(
+            agents_dir,
+            agent_id,
+            operation="kas_agent_projection",
+            source="unknown",
+            pins=pins,
+            held=held,
+        )
+    except (AmbiguousAgentSpecError, OSError):
+        return
+    refusal = held_spec_refusal(agent_id, claim, held, pins)
+    if refusal is not None:
+        raise KasAgentTranslationError(str(refusal)) from refusal
 
 
 def agent_spec_absent(agents_dir: Path, agent_id: str) -> bool:
@@ -1162,7 +1309,9 @@ def agent_spec_absent(agents_dir: Path, agent_id: str) -> bool:
     return declared is None
 
 
-def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
+def load_agent_spec(
+    agents_dir: Path, agent_id: str, *, read_from: list[Path] | None = None
+) -> dict[str, Any]:
     """Read a materialized agent spec.
 
     Takes the directory explicitly rather than resolving it here so this module
@@ -1217,6 +1366,11 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
     resolve or open on every supported version, so an unsearchable agents dir
     reaches this function as an ``OSError`` and the conversion is what makes
     the failure uniform. Neither exception leaves anything in the memo.
+
+    *read_from*, when given, gets the path the spec was read from: the declaring
+    file as the scan listed it, or the ``<agent_id>.json`` (or ``.md``) read. A
+    caller names that file without a second lookup, which could answer another
+    file of the agent's name (``kas_shell_refused.shell_refused_notice``).
     """
     candidates = agent_spec_candidates(agents_dir, agent_id)
     path = candidates[0]
@@ -1225,13 +1379,16 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
     except AmbiguousAgentSpecError as exc:
         raise KasAgentTranslationError(str(exc)) from exc
     except OSError as exc:
+        # The directory scan, not this file: no file remedy applies.
         raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
     if declared is not None:
+        if read_from is not None:
+            read_from.append(declared[0])
         # An iterative copy, not ``copy.deepcopy``: the reader admits a spec
         # nested hundreds of levels deep, and a recursive copy of it would
         # raise ``RecursionError`` out of session start instead of projecting
         # or refusing it.
-        return copy_json_document(declared)
+        return copy_json_document(declared[1])
     # ``<id>.json`` first: beside an ``<id>.md`` twin the JSON wins, the same
     # rule the directory scan applies (see ``agent_spec_format``).
     present = [p for p in candidates if p.is_file()]
@@ -1254,20 +1411,32 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
                 "so it is a plain markdown document, not an agent spec"
             ) from None
         if isinstance(exc, OSError):
-            raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
-        raise KasAgentTranslationError(f"agent spec {path} is not a valid spec: {exc}") from exc
+            msg = f"agent spec {path} is unreadable: {exc}"
+            raise AgentSpecFileError(msg, unreadable=True) from exc
+        msg = f"agent spec {path} is not a valid spec: {exc}"
+        raise AgentSpecFileError(msg, unreadable=False) from exc
     if not isinstance(raw, dict):
-        raise KasAgentTranslationError(f"agent spec {path} is not an object")
+        raise AgentSpecFileError(f"agent spec {path} is not an object", unreadable=False)
+    if read_from is not None:
+        read_from.append(path)
     return raw
 
 
-def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ...]:
+def pre_tool_hook_matchers(
+    agent_id: str,
+    spec: dict[str, Any],
+    *,
+    session_key: str = "",
+    checkout: str | None = None,
+) -> tuple[str, ...]:
     """The matchers of every PreToolUse hook a KAS session's calls meet.
 
-    Three sources, all fired by Crew's permission path on KAS: the spec's own
+    Four sources, all fired by Crew's permission path on KAS: the spec's own
     ``hooks`` (Crew fires them on KAS, see :mod:`kiro_crew.agent_sdk.spec_hooks`),
-    the Hooks page's store, and the user's standalone ``~/.kiro/hooks/*.json``
-    files (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`). The projection
+    the Hooks page's store, the user's standalone ``~/.kiro/hooks/*.json``
+    files (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`), and the
+    session's *checkout*'s own ``.kiro/hooks/*.json`` files when its choice lets
+    them run (:func:`kiro_crew.agent_sdk.project_hook_files.project_hook_files_for_gating`). The projection
     withholds auto-approval for what they cover, because an auto-approved call
     never reaches that path -- a user-file PreToolUse hook that exits 2 would
     otherwise be skipped on exactly the calls KAS auto-approves. Read at session
@@ -1279,13 +1448,27 @@ def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ..
     Fails toward gating. A source that cannot be read answers ``("*",)``, which
     withholds every auto-approval, rather than an empty tuple that would let a call
     past a hook nobody could list.
+
+    A Hooks-page hook scoped to a bot or a folder counts only for a *session_key*
+    it fires in (:func:`kiro_crew.hook_scope.hook_in_scope`), so it does not take
+    auto-approval away from every other chat. With no *session_key* yet (a pooled
+    runtime projected before any session claims it) every scoped hook counts:
+    withholding costs a permission prompt, and the gate then decides from the
+    claiming session.
     """
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+
     try:
         # A process that registers no store (``kirocrew run``) still has the
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
         store = get_global_hook_store() or persisted_hook_store()
-        hooks = [*spec_script_hooks(agent_id, spec), *store.list_all(), *user_hook_files()]
+        hooks = [
+            *spec_script_hooks(agent_id, spec),
+            *store.list_all(),
+            *user_hook_files(),
+            *project_hook_files_for_gating(checkout),
+        ]
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring
         logger.warning(
             "PreToolUse hooks for %r could not be listed; no call is auto-approved",
@@ -1293,10 +1476,15 @@ def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ..
             exc_info=True,
         )
         return ("*",)
+    key = str(session_key or "")
+    scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
     return tuple(
         h.matcher
         for h in hooks
-        if h.enabled and h.event == HOOK_EVENT_PRE_TOOL_USE and h.command.strip()
+        if h.enabled
+        and h.event == HOOK_EVENT_PRE_TOOL_USE
+        and h.command.strip()
+        and (not key or not is_scoped(h) or in_scope(h, scope, key))
     )
 
 
@@ -1316,11 +1504,20 @@ def build_kas_custom_agents(
     forward_ssh_auth_sock: bool = False,
     governance_app: str | None = None,
     scope_muted: frozenset[str] | None = None,
+    prereg_out: dict[str, str] | None = None,
+    hook_checkout: str | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build the ``_meta.kiro.customAgents`` batch that binds *agent_id* on KAS.
 
-    *withheld_out*, *engine_features*, *forward_ssh_auth_sock* and *scope_muted* are handed to
-    :func:`_project_mcp_servers`.
+    *hook_checkout* is the session's folder when the batch projects its folder
+    hooks (``kas_spec_projection.session_projects_folder_hooks``), so a PreToolUse
+    hook in that folder's ``.kiro/hooks`` files withholds what it covers.
+
+    *withheld_out*, *engine_features*, *forward_ssh_auth_sock*, *scope_muted*,
+    *prereg_out* and *dropped_out* are handed to :func:`_project_mcp_servers`. Only this, the
+    session's own agent, collects secrets: ``setClientSecret`` names a server of
+    the session, so a sub-agent target's confidential block stays withheld.
 
     A ``file://`` prompt that is missing, unreadable or empty
     (:class:`KasPromptFileUnreadable`) is projected as ``""``, as kiro-cli runs it
@@ -1366,13 +1563,17 @@ def build_kas_custom_agents(
             member_dispatch=member_dispatch,
             crew_panel=crew_panel,
             session_key=session_key,
-            pre_tool_hook_matchers=pre_tool_hook_matchers(agent_id, spec),
+            pre_tool_hook_matchers=pre_tool_hook_matchers(
+                agent_id, spec, session_key=session_key, checkout=hook_checkout
+            ),
             skill_scope_rules=skill_scope_rules,
             withheld_out=withheld_out,
             engine_features=engine_features,
             forward_ssh_auth_sock=forward_ssh_auth_sock,
             governance_app=governance_app,
             scope_muted=scope_muted,
+            prereg_out=prereg_out,
+            dropped_out=dropped_out,
             # Any key turns the relay on (its reference is shared), so a session
             # with none yet (a background or pooled runtime) still relays env.
             launch_key=session_key or f"unkeyed-{secrets.token_hex(8)}",

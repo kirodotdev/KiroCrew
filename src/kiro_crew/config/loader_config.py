@@ -12,6 +12,7 @@ import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import kiro_crew.config.resolution as _resolution
 from kiro_crew import model_registry, model_scope, platform_compat
@@ -25,6 +26,7 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, capabilities_for
 from kiro_crew.config.integration_sections import (
     AppSettingsConfig,
+    AppUpdatesConfig,
     AwsConfig,
     TemplateSettingsConfig,
 )
@@ -37,7 +39,6 @@ from kiro_crew.config.loader_builders import (
 from kiro_crew.config.loader_credentials import (
     _JIRA_TOKEN_RE,
     CREDENTIAL_KEYS,
-    EnvFileWideEncodingError,
     _shadow_checked_env_keys,
     _warned_env_keys,
     adopt_env_owned_keys_from_reexec,
@@ -90,6 +91,7 @@ from kiro_crew.config.sections import (
     BrowserConfig,
     ChannelConfig,
     ComputerUseConfig,
+    CronConfig,
     CronHistoryConfig,
     DashboardConfig,
     DecisionsConfig,
@@ -135,6 +137,9 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.effort import is_valid_effort, model_supports_effort
 
+if TYPE_CHECKING:
+    from kiro_crew.required_harness import StartableRequiredPick
+
 logger = logging.getLogger("kiro_crew.config.loader")
 
 
@@ -168,6 +173,10 @@ class KiroCrewConfig:
     messaging: MessagingConfig = field(
         default_factory=MessagingConfig,
         metadata=_meta("Messaging", "Channel-neutral messaging transport settings."),
+    )
+    cron: CronConfig = field(
+        default_factory=CronConfig,
+        metadata=_meta("Cron", "Scheduled job notices."),
     )
     cron_history: CronHistoryConfig = field(
         default_factory=CronHistoryConfig,
@@ -500,14 +509,35 @@ class KiroCrewConfig:
             "Templates", "Per-template user settings, keyed by the agent template's name."
         ),
     )
+    app_updates: AppUpdatesConfig = field(
+        default_factory=AppUpdatesConfig,
+        metadata=_meta(
+            "Installed app updates",
+            "Whether installed apps update themselves when a newer version is published.",
+        ),
+    )
     auto_update: bool = field(
         default=True,
         metadata=_meta(
             "Auto Update",
-            "Where the install can apply updates, true downloads and prepares them "
-            "automatically and they take effect the next time you restart Kiro Crew; "
-            "nothing restarts by itself. False only notifies. Elsewhere it has no "
-            "effect. On those same installs a policy minimum version applies regardless.",
+            "Retired: replaced by overnight_update and no longer read. An old false "
+            "value does not turn the overnight update off; set overnight_update to false "
+            "for that.",
+            deprecated=True,
+        ),
+    )
+    #: A new key, not a rename of ``auto_update``: an install that turned the old
+    #: switch off still gets the overnight update (the maintainer's ruling), and only
+    #: a false written to this key turns it off. Parsed like the old key: absent is
+    #: ON, an unreadable value is OFF.
+    overnight_update: bool = field(
+        default=True,
+        metadata=_meta(
+            "Update overnight",
+            "When an update is ready, Kiro Crew restarts onto it shortly after midnight "
+            "in your time zone (the timezone setting, else the computer's). Chats that "
+            "were running pick up where they stopped, and every chat keeps its settings. "
+            "False only shows that an update is available.",
         ),
     )
     #: Opt-in for the Connections gallery, which is merged but held for a later
@@ -558,6 +588,10 @@ class KiroCrewConfig:
         repr=False,
         compare=False,
     )
+
+    #: Sections discarded by this load alone, without process-wide sticky observations.
+    #: None denotes a manually constructed snapshot without read provenance.
+    _read_degraded_sections: frozenset[str] | None = field(default=None, repr=False, compare=False)
 
     #: True when the load that built this instance found ``config.json`` present
     #: but unparseable, so every base setting here is a DEFAULT, not the user's.
@@ -640,6 +674,11 @@ class KiroCrewConfig:
         if channel_id.startswith("D"):
             return ChannelConfig(activation=self.slack_dm_activation)
         return ChannelConfig(activation=ACTIVATION_MENTION)
+
+    def slack_show_thinking(self, channel_id: str) -> bool:
+        """``slack.channels.<id>.show_thinking`` when set, else ``slack.show_thinking``."""
+        override = self.channel_config(channel_id).show_thinking
+        return self.slack.show_thinking if override is None else override
 
     @property
     def slack_enterprise_ids(self) -> set[str]:
@@ -776,8 +815,15 @@ class KiroCrewConfig:
             "default_workspace": self.default_workspace,
             "memory_stores": {name: asdict(ms_cfg) for name, ms_cfg in self.memory_stores.items()},
             "default_memory_store": self.default_memory_store,
-            "apps": {name: asdict(app_cfg) for name, app_cfg in self.apps.items()},
+            # ``auto_update`` only when set: its empty value means "follow the
+            # global setting", and writing it into every app's entry would turn
+            # each model pick into a two-key record nobody asked for.
+            "apps": {
+                name: {k: v for k, v in asdict(app_cfg).items() if k != "auto_update" or v}
+                for name, app_cfg in self.apps.items()
+            },
             "templates": {name: asdict(t_cfg) for name, t_cfg in self.templates.items()},
+            "app_updates": asdict(self.app_updates),
             "stt": asdict(self.stt),
             "computer_use": asdict(self.computer_use),
             "aws": asdict(self.aws),
@@ -790,6 +836,7 @@ class KiroCrewConfig:
             "power": asdict(self.power),
             "resource_limits": asdict(self.resource_limits),
             "messaging": asdict(self.messaging),
+            "cron": asdict(self.cron),
             "cron_history": asdict(self.cron_history),
             "knowledge": asdict(self.knowledge),
             "heartbeat": asdict(self.heartbeat),
@@ -803,6 +850,7 @@ class KiroCrewConfig:
             "snapshot_dir": self.snapshot_dir,
             "timezone": self.timezone,
             "auto_update": self.auto_update,
+            "overnight_update": self.overnight_update,
             # Emitted unconditionally, like every other modelled top-level
             # value: _KNOWN_CONFIG_SECTIONS must equal the key set to_dict()
             # writes (test_known_sections_equals_emitted_sections), and a key
@@ -1057,7 +1105,6 @@ class KiroCrewConfig:
                 model = data.get("model", "")
                 if model:
                     return model
-        # Bundled defaults.json
         bundled = config_package_dir() / "defaults.json"
         if bundled.is_file():
             try:
@@ -1311,7 +1358,9 @@ class KiroCrewConfig:
             enforce_env_permissions(ep)
             try:
                 env_text = read_env_text(ep)
-            except EnvFileWideEncodingError as exc:
+            except UnicodeDecodeError as exc:
+                # A UTF-16/UTF-32 save, or a byte invalid in the active encoding:
+                # empty with one warning, as the live watcher reads it.
                 warn_undecodable_env(ep, exc)
                 env_text = ""
             creds.update(parse_env_lines(env_text))
@@ -1463,6 +1512,8 @@ class KiroCrewConfig:
         create a per-session subdirectory under ``workspace_root()``.
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider
+        from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
+        from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV, uses_shared_backends
         from kiro_crew.session_work_dir import is_disposable_session_key
 
         model = self.agent.model
@@ -1470,6 +1521,7 @@ class KiroCrewConfig:
             model = self._resolve_agent_model()
 
         sandbox = self.agent.sandbox
+        harness_sandbox = self.agent.harness_sandbox
         tool_search = self.agent.tool_search
         tool_search_min_pct = self.agent.tool_search_min_pct
         tool_search_min_tokens = self.agent.tool_search_min_tokens
@@ -1533,6 +1585,14 @@ class KiroCrewConfig:
             # same reason: swallowed, its claude session would load and write
             # Claude Code's auto-memory.
             include_memory: bool = True,
+            # A Default the dashboard slot recorded with no live clear. NAMED for
+            # the same reason: swallowed, the start would read back the level the
+            # slot's earlier pick left in the workspace cli.json.
+            clear_effort_overlay: bool = False,
+            # A required run's harness, confirmed by the pre-gate check
+            # (``required_harness.required_backend_pick``). NAMED for the same reason:
+            # swallowed, the run would start where ``backend_override`` degrades to.
+            required_pick: StartableRequiredPick | None = None,
             **_kwargs: object,
         ):  # return type inferred from build_acp_provider (SDK boundary: config may not name AcpProvider)
             wdir = Path(cwd) if cwd else _session_work_dir(session_key)
@@ -1591,6 +1651,7 @@ class KiroCrewConfig:
                 crew_backend=(
                     crewmate_backend_pin(self, session_key) if backend_override is None else None
                 ),
+                required_pick=required_pick,
             )
             # LTS (RFC D6): a session on KAS is refused here, before any process
             # exists, when boot proved KAS cannot start on this host. KAS sessions only:
@@ -1616,7 +1677,7 @@ class KiroCrewConfig:
             # cli.json overlay is written from it at spawn — without this, a
             # kiro cold start (or the handler's reset-then-respawn) would only
             # pick up effort already recovered from a pre-existing overlay,
-            # never the freshly-set slot value. Mirrors the _claude_code path.
+            # never the freshly-set slot value.
             _eff_per_model: dict[str, str] = {}
             # Everything below an explicit override — the crew's pin, then the
             # role-aware default — resolves in resolve_session_effort, which the
@@ -1696,12 +1757,18 @@ class KiroCrewConfig:
                         session_key or "?",
                         m,
                     )
+            _tier = harness_sandbox_mode(_backend, sandbox, harness_sandbox)
+            if _gw_overlay is not None and not uses_shared_backends(_backend, _tier):
+                # Fenced tighter than a shared backend: its stubs run every server per chat.
+                extra_env = {**(extra_env or {}), PER_CHAT_ENV: "1"}
             return build_acp_provider(
                 work_dir=wdir,
                 model=m,
                 agent=agent,
                 crew_agent=crew_agent,
-                sandbox_mode=sandbox,
+                # The session's tier, chosen once with its backend: the launch's mask
+                # preflight and its wrap both read it (``agent.harness_sandbox``).
+                sandbox_mode=_tier,
                 session_key=session_key,
                 channel_id=channel_id,
                 extra_env=extra_env,
@@ -1725,6 +1792,7 @@ class KiroCrewConfig:
                 on_gate_queued=on_gate_queued,
                 side_read_only=side_read_only,
                 include_memory=include_memory,
+                clear_effort_overlay=clear_effort_overlay,
                 # Only a work dir DERIVED from a one-run key is the provider's
                 # to reclaim at shutdown; an explicit ``cwd`` is the caller's
                 # directory whatever the key says (session_work_dir).

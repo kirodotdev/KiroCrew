@@ -17,7 +17,7 @@ import { http, HttpResponse } from 'msw'
 import { server } from '../../integration/mocks/server'
 import '../api/client'
 import { i18nT } from '../i18n/t'
-import { applyCardUpdate, cardsQueryKey, CARD_KINDS, type Card } from '../api/cards'
+import { applyCardUpdate, cardsQueryKey, CARD_KINDS, type Card, type CardChange } from '../api/cards'
 import { CARD_REGISTRY } from './cardRegistry'
 import { fillBody } from './runPlan'
 import ConversationCard, { readCardRef } from './ConversationCard'
@@ -26,6 +26,8 @@ import type { ChatMessage } from '../types'
 import { CardAuthorContext, cardProposer } from './cardAuthor'
 import { mergeRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
 import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
+import { invalidateRefreshQueries } from '../hooks/useWebSocket'
+import { toolMeta } from '../components/crew/toolMeta'
 
 const L = (k: string, v?: Record<string, unknown>) => i18nT(`components.changeCards.${k}`, v)
 const SLOT = 'slot-A'
@@ -72,8 +74,8 @@ const row = (c: Pick<Card, 'id' | 'kind' | 'title' | 'status'> & { slot_key?: st
 })
 
 /** One conversation row per card the store serves, as the transcript holds them. */
-function renderCards(rows: ChatMessage[] = pending.map(c => row(c))) {
-  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderCards(rows: ChatMessage[] = pending.map(c => row(c)), queries: { staleTime?: number } = {}, client?: QueryClient) {
+  qc = client ?? new QueryClient({ defaultOptions: { queries: { retry: false, ...queries } } })
   return render(
     <Provider store={reduxStore}>
       <QueryClientProvider client={qc}>
@@ -149,7 +151,7 @@ describe('card registry', () => {
     pending = CARD_KINDS.map((kind, i) => card({ id: `k${i}`, kind, created_at: 1_700_000_000 + i }))
     renderCards()
     await waitFor(() => expect(screen.getAllByTestId('change-card')).toHaveLength(CARD_KINDS.length))
-    for (const kind of CARD_KINDS) expect(screen.getAllByText(CARD_REGISTRY[kind].primary()).length).toBeGreaterThan(0)
+    for (const kind of CARD_KINDS) expect(screen.getAllByText(CARD_REGISTRY[kind].primary(pending.find(c => c.kind === kind))).length).toBeGreaterThan(0)
   })
 
   it('fills only the declared fields, from the user or an earlier step response', () => {
@@ -292,6 +294,23 @@ describe('shared change card layout', () => {
     expect(screen.queryByText(L('reason_label', { name: 'Kiro Crew' }))).toBeNull()
   })
 
+  it('names the first Bot as the roster shows it, never by its key, when it has no display name', async () => {
+    server.use(http.get('*/v1/crew/owner/bots', () => HttpResponse.json({ members: [
+      { name: 'mate', slug: 'mate', slot_key: SLOT, running: false },
+    ] })))
+    pending = [card({
+      kind: 'crewmate.check_ins',
+      title: 'Set the check-ins for “Bot”',
+      reason: 'You asked for a daily nudge.',
+      changes: [{ field: 'daily', label: 'Daily Goal Reminder', before: false, after: true }],
+      params: { member: 'mate', daily: true },
+    })]
+    renderCards()
+    const shown = i18nT('components.assistantWelcome.default_name')
+    expect(await screen.findByText(L('reason_label', { name: shown }), {}, ROSTER_CHAIN)).toBeInTheDocument()
+    expect(screen.queryByText(L('reason_label', { name: 'mate' }))).toBeNull()
+  })
+
   it('keeps a typed secret when the proposer resolves after the card is drawn', async () => {
     let release!: () => void
     const gate = new Promise<void>(r => { release = r })
@@ -374,6 +393,20 @@ describe('shared change card layout', () => {
     expect(L('cancel')).toBe('Decline')
     expect(screen.getByTestId('change-card-apply').textContent).toBe(L('primary_crewmate_goal'))
   })
+
+  // A muted, borderless label beside the filled accept button reads as
+  // disabled, so the footer's decline and dismiss are the shared secondary
+  // Btn as it is drawn, with only the 44px height added.
+  it('draws the decline and the dismiss as the shared secondary button, not muted', async () => {
+    pending = [card({ id: 'k1' }), card({ id: 'k2', expires_at: NOW - 1000 })]
+    renderCards()
+    const buttons = [await screen.findByTestId('change-card-cancel'), await screen.findByTestId('change-card-dismiss')]
+    for (const button of buttons) {
+      const classes = button.className.split(/\s+/)
+      expect(classes).not.toContain('text-muted')
+      expect(classes).toEqual(expect.arrayContaining(['text-text', 'border-border']))
+    }
+  })
 })
 
 describe('change card', () => {
@@ -442,6 +475,175 @@ describe('change card', () => {
     expect(stepCalls().map(c => c.url)).toEqual(['/api/agents'])
   })
 
+  it.each([
+    ['bot_deleted', 'refusal_hook_bot_deleted'],
+    ['folder_moved', 'refusal_hook_folder_moved'],
+  ])('leaves one control after a %s refusal, and a way to ask for a new card', async (code, key) => {
+    server.use(
+      http.post('/api/hooks', () => HttpResponse.json({ error: 'gone', code }, { status: 409 })),
+      http.post('/api/cards/:id/cancel', () => HttpResponse.json({ card: { ...pending[0], status: 'cancelled' } })),
+      http.post('/api/cards/:id/dismiss', () => HttpResponse.json({ ok: true })),
+    )
+    pending = [card({ kind: 'hook.create', plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null } })]
+    reduxStore.dispatch({ type: 'chat/stageToMainComposer', payload: null })
+    renderCards()
+    fireEvent.click(await screen.findByTestId('change-card-apply'))
+    const notice = () => screen.getByTestId('change-card-error')
+    await waitFor(() => expect(notice().textContent).toContain(L(key)))
+    // No press, no Decline: the line's ✕ is the card's one control.
+    expect(screen.queryByTestId('change-card-apply')).toBeNull()
+    expect(screen.queryByTestId('change-card-cancel')).toBeNull()
+    expect(screen.queryByTestId('change-card-dismiss')).toBeNull()
+    expect(screen.queryByTestId('change-card-footer')).toBeNull()
+    // The way forward stages a request in this chat's box and sends nothing.
+    fireEvent.click(within(notice()).getByRole('button', { name: L('ask_new_card') }))
+    expect(reduxStore.getState().chat.mainComposerAppend).toEqual({ slot: SLOT, text: L('ask_new_card_prompt') })
+    fireEvent.click(within(notice()).getByRole('button', { name: L('dismiss_card') }))
+    await waitFor(() => expect(calls.map(c => c.url)).toContain('/api/cards/c1/dismiss'))
+  })
+
+  it('names the bot to ask, and the folder that moved, when the card knows them', async () => {
+    server.use(http.post('/api/hooks', () => HttpResponse.json({ error: 'moved', code: 'folder_moved' }, { status: 409 })))
+    pending = [card({
+      kind: 'hook.create',
+      editable: ['scope_bot', 'scope_folder'],
+      params: { offer_bot: 'm-1', offer_folder: '/work/repo', scope_bot: '', scope_folder: '/work/repo' },
+      changes: [{ field: 'hook_scope_offer', label: 'Runs in', bot: 'm-1', bot_name: 'Ray Bot', folder: '/work/repo', after: { bot: '', folder: '/work/repo' } } as never],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    fireEvent.click(await screen.findByTestId('change-card-apply'))
+    const notice = () => screen.getByTestId('change-card-error')
+    await waitFor(() => expect(notice().textContent).toContain(L('refusal_hook_folder_moved_named', { folder: '/work/repo' })))
+    expect(within(notice()).getByRole('button', { name: L('ask_bot_new_card', { name: 'Ray Bot' }) })).toBeTruthy()
+    // No tick can lead to a press any more.
+    for (const id of ['change-card-hook-scope-bot', 'change-card-hook-scope-folder', 'change-card-hook-scope-all']) {
+      expect((screen.getByTestId(id) as HTMLInputElement).disabled, id).toBe(true)
+    }
+  })
+
+  it('keeps Create after a refusal a retry can clear, and shows the next failure again', async () => {
+    server.use(http.post('/api/hooks', () => HttpResponse.json({ error: 'busy', code: 'card_busy' }, { status: 409 })))
+    pending = [card({ kind: 'hook.create', plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null } })]
+    renderCards()
+    fireEvent.click(await screen.findByTestId('change-card-apply'))
+    const error = () => screen.queryByTestId('change-card-error')?.textContent ?? ''
+    await waitFor(() => expect(error()).toContain(L('refusal_card_busy')))
+    fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button'))
+    expect(error()).toBe('')
+    await waitFor(() => expect((screen.getByTestId('change-card-apply') as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByTestId('change-card-apply'))
+    await waitFor(() => expect(error()).toContain(L('refusal_card_busy')))
+  })
+
+  it('names the deleted bot when the card knows it', async () => {
+    server.use(http.post('/api/hooks', () => HttpResponse.json({ error: 'gone', code: 'bot_deleted' }, { status: 409 })))
+    pending = [card({
+      kind: 'hook.create',
+      changes: [{ field: 'hook_scope_offer', label: 'Runs in', bot: 'm-1', bot_name: 'Release Helper', folder: '', after: { bot: 'm-1', folder: '' } } as unknown as CardChange],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    fireEvent.click(await screen.findByTestId('change-card-apply'))
+    await waitFor(() => expect(screen.getByTestId('change-card-error').textContent).toContain(i18nT('components.changeCards.refusal_hook_bot_deleted_named', { name: 'Release Helper' })))
+    // The deleted bot is never named as the one to ask.
+    const notice = screen.getByTestId('change-card-error')
+    expect(within(notice).getByRole('button', { name: L('ask_new_card') })).toBeTruthy()
+    expect(notice.textContent).not.toContain(L('ask_bot_new_card', { name: 'Release Helper' }))
+    // The card's one control says what it does where a pointer user reads it.
+    expect(within(notice).getByRole('button', { name: L('dismiss_card') }).textContent).toBe(L('dismiss_card'))
+  })
+
+  it('reads what a hook does above the warning, and keeps the other rows below it', async () => {
+    pending = [card({
+      kind: 'hook.create',
+      risk: 'code_exec',
+      changes: [
+        { field: 'hook_matcher', label: 'Runs before', after: 'execute_bash' },
+        { field: 'hook_does', label: 'Does', after: 'Stops git checkout in /work/repo' },
+        { field: 'hook_effect', label: 'When it matches', after: 'can_stop' },
+        { field: 'hook_command', label: 'Command', after: 'exit 0' },
+      ],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    const lead = await screen.findByTestId('change-card-lead')
+    // The bot's words, then the system's: what happens when the hook matches.
+    const said = lead.textContent ?? ''
+    const effect = L('hook_effect_can_stop', { runs_before: L('field_hook_matcher') })
+    expect(said.indexOf('Stops git checkout')).toBeLessThan(said.indexOf(effect))
+    expect(said).toContain(L('field_hook_effect'))
+    // It names the card's own Runs before row, never "the call" or "matches".
+    expect(effect).toContain(L('field_hook_matcher'))
+    expect(effect).not.toMatch(/\bcall\b|\bmatch/i)
+    expect(screen.getByTestId('change-card-risk').textContent).not.toMatch(/\bcall\b|\bmatch/i)
+    const risk = screen.getByTestId('change-card-risk')
+    const rows = screen.getByTestId('change-card-rows')
+    expect(lead.textContent).toContain('Stops git checkout in /work/repo')
+    expect(lead.compareDocumentPosition(risk) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(risk.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(rows.textContent).not.toContain('Stops git checkout')
+    expect(rows.textContent).toContain(toolMeta('execute_bash').label)
+    // The warning names where the hook is turned off, as a link to the Hooks page.
+    expect(within(risk).getByTestId('change-card-hooks-link').getAttribute('href')).toBe('/hooks')
+  })
+
+  it('links a created hook\'s result line to the Hooks page', async () => {
+    pending = [card({
+      kind: 'hook.create',
+      risk: 'code_exec',
+      status: 'applied',
+      changes: [{ field: 'hook_command', label: 'Command', after: 'exit 0' }],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    const link = await screen.findByTestId('change-card-result-link')
+    expect(link.getAttribute('href')).toBe('/hooks')
+    expect(link.textContent).toBe(i18nT('pages.hooksPage.hooks'))
+  })
+
+  it('shows a refused tick again after the person closed the same refusal', async () => {
+    server.use(http.post('/api/cards/:id/preview', () => HttpResponse.json({ error: 'busy', code: 'card_busy' }, { status: 409 })))
+    pending = [card({
+      kind: 'hook.create',
+      editable: ['scope_bot', 'scope_folder'],
+      params: { offer_bot: 'm-1', offer_folder: '/work/repo', scope_bot: 'm-1', scope_folder: '' },
+      changes: [{ field: 'hook_scope_offer', label: 'Runs in', bot: 'm-1', bot_name: 'Ray Bot', folder: '/work/repo', after: { bot: 'm-1', folder: '' } } as never],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    const error = () => screen.queryByTestId('change-card-error')?.textContent ?? ''
+    fireEvent.click(await screen.findByTestId('change-card-hook-scope-folder'))
+    await waitFor(() => expect(error()).toContain(L('refusal_card_busy')))
+    fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button'))
+    expect(error()).toBe('')
+    fireEvent.click(screen.getByTestId('change-card-hook-scope-folder'))
+    await waitFor(() => expect(error()).toContain(L('refusal_card_busy')))
+  })
+
+  it('dismisses a card whose re-preview found the bot deleted, from its one control', async () => {
+    server.use(
+      http.post('/api/cards/:id/preview', () => HttpResponse.json({ error: 'the bot on the card was deleted', code: 'bot_deleted' }, { status: 400 })),
+      http.post('/api/cards/:id/cancel', () => HttpResponse.json({ card: { ...pending[0], status: 'cancelled' } })),
+      http.post('/api/cards/:id/dismiss', () => HttpResponse.json({ ok: true })),
+    )
+    pending = [card({
+      kind: 'hook.create',
+      editable: ['scope_bot', 'scope_folder'],
+      params: { offer_bot: 'm-1', offer_folder: '/work/repo', scope_bot: 'm-1', scope_folder: '' },
+      changes: [{ field: 'hook_scope_offer', label: 'Runs in', bot: 'm-1', bot_name: 'Ray Bot', folder: '/work/repo', after: { bot: 'm-1', folder: '' } } as never],
+      plan: { apply: [{ method: 'POST', path: '/api/hooks', body: {} }], undo: null },
+    })]
+    renderCards()
+    fireEvent.click(await screen.findByTestId('change-card-hook-scope-folder'))
+    const notice = () => screen.getByTestId('change-card-error')
+    await waitFor(() => expect(notice().textContent).toContain(L('refusal_hook_bot_deleted_named', { name: 'Ray Bot' })))
+    expect(screen.queryByTestId('change-card-cancel')).toBeNull()
+    fireEvent.click(within(notice()).getByRole('button', { name: L('dismiss_card') }))
+    // A pending card is declined, then dismissed.
+    await waitFor(() => expect(calls.map(c => c.url)).toEqual(expect.arrayContaining(['/api/cards/c1/cancel', '/api/cards/c1/dismiss'])))
+  })
+
   it('fills a later step from the earlier step response', async () => {
     server.use(http.post('/api/agents', () => HttpResponse.json({ ok: true, member_id: 'm-42', name: 'radar' })))
     pending = [card({
@@ -491,6 +693,166 @@ describe('change card', () => {
     expect(await screen.findByText(L('result_applied', { title: 'Shorter replies' }))).toBeTruthy()
     // No separate, un-headered poll of the mint route.
     expect(calls.filter(c => c.url.startsWith('/api/connections/mint') && !c.headers['x-card-id'])).toHaveLength(0)
+  })
+
+  const ASK = i18nT('components.askAgent.ask_the_agent')
+  const connectFailed = (code: string) => card({
+    kind: 'connection.connect',
+    status: 'failed',
+    params: { slug: 'gmail' },
+    error: { code, message: 'not completed', step: 1, op: 'apply' },
+    plan: { apply: [{ method: 'POST', path: '/api/connections/mint', body: { slug: 'gmail' } }], undo: null },
+  })
+  // A no-sign-in card waits on a chain of two reads: /api/cards/pending mounts
+  // the card, and only then does the card read /api/connections/status. Every
+  // wait that spans both gets this ceiling instead of Testing Library's 1 s.
+  const CARD_THEN_STATUS_MS = 5000
+  const ROW_KEY = ['connections-status', 'crew-sign-in-row', 'gmail']
+  const KAS = 'Gmail did not ask for a sign-in, so nothing was connected. Turn on MCP sign-in by Kiro Crew to connect it.'
+  const OTHER = "Gmail did not ask for a sign-in, so nothing was connected. Connecting again won't change that here."
+  const RECORDED = 'not completed'
+  const gmail = (over: Record<string, unknown>) => ({ slug: 'gmail', status: 'not_connected', grantPresent: false, ...over })
+
+  // One row per state the status feed can give a failed no-sign-in Connect.
+  it.each([
+    { name: 'read loading', feed: 'loading', line: null, link: false, retry: true },
+    { name: 'read failed', feed: 'failed', line: RECORDED, link: false, retry: true },
+    { name: 'provider missing from the feed', feed: [], line: RECORDED, link: false, retry: false },
+    { name: 'connected since', feed: [gmail({ status: 'connected', grantPresent: true })], line: RECORDED, link: false, retry: false },
+    { name: 'connected since, Crew holds it', feed: [gmail({ status: 'connected', grantPresent: true, crewHeld: true })], line: RECORDED, link: false, retry: false },
+    { name: 'mint refused: sign-in off', feed: [gmail({ crewMintRefused: 'sign_in_off', needsCrewSignIn: true })], line: OTHER, link: false, retry: false },
+    { name: 'mint refused: not owned', feed: [gmail({ crewMintRefused: 'not_owned', crewSignInNotOwned: true })], line: OTHER, link: false, retry: false },
+    { name: 'no OAuth client', feed: [gmail({ needsClientConfig: true })], line: OTHER, link: false, retry: false },
+    { name: 'no OAuth client, Crew holds it', feed: [gmail({ needsClientConfig: true, crewHeld: true })], line: OTHER, link: false, retry: false },
+    { name: 'Crew holds it', feed: [gmail({ crewHeld: true })], line: RECORDED, link: false, retry: true },
+    { name: 'switch offered', feed: [gmail({ backendLacksOauth: true, crewSignInOffered: true })], line: KAS, link: true, retry: false },
+    { name: 'backend lacks oauth', feed: [gmail({ backendLacksOauth: true })], line: OTHER, link: false, retry: false },
+    { name: 'backend lacks oauth, grant unreadable', feed: [gmail({ backendLacksOauth: true, grantIndeterminate: true })], line: OTHER, link: false, retry: false },
+    { name: 'no flag', feed: [gmail({})], line: OTHER, link: false, retry: false },
+  ] as const)('a failed no-sign-in Connect card: $name', async ({ feed, line, link, retry }) => {
+    let statusReads = 0
+    let release: (() => void) | undefined
+    server.use(http.get('/api/connections/status', async () => {
+      statusReads += 1
+      if (feed === 'failed') return HttpResponse.json({ detail: 'status feed down' }, { status: 503 })
+      if (feed === 'loading') await new Promise<void>(resolve => { release = resolve })
+      return HttpResponse.json({ schema_version: 1, connections: feed === 'loading' ? [] : feed })
+    }))
+    pending = [connectFailed('mint_no_sign_in_request')]
+    renderCards()
+    try {
+      await waitFor(() => expect(statusReads).toBeGreaterThan(0), { timeout: CARD_THEN_STATUS_MS })
+      if (feed !== 'loading') {
+        await waitFor(() => expect(qc.getQueryState(ROW_KEY)?.status).not.toBe('pending'), { timeout: CARD_THEN_STATUS_MS })
+      }
+      const notice = () => screen.queryByTestId('change-card-error')
+      if (line === null) {
+        expect(notice()).toBeNull()
+      } else {
+        await waitFor(() => expect(notice()?.textContent).toContain(line), { timeout: CARD_THEN_STATUS_MS })
+        expect(screen.getAllByTestId('change-card-error')).toHaveLength(1)
+        if (line !== OTHER) expect(notice()?.textContent).not.toContain('Connecting again')
+      }
+      if (link) {
+        // The shared link the MCP tab draws: same target, same text, same look.
+        const a = within(screen.getByTestId('change-card-crew-sign-in-link')).getByRole('link', { name: i18nT('pages.connectionsPage.open_crew_sign_in_setting') })
+        expect(a.getAttribute('href')).toContain('developer.mcp-sign-in-by-kiro-crew')
+        expect(a.className).toContain('underline')
+      } else {
+        expect(screen.queryByTestId('change-card-crew-sign-in-link')).toBeNull()
+      }
+      if (retry) expect(screen.getByTestId('change-card-apply').textContent).toContain(L('retry'))
+      else expect(screen.queryByTestId('change-card-apply')).toBeNull()
+      expect(screen.getByTestId('change-card-dismiss')).toBeTruthy()
+      if (line !== null) {
+        // The hand-off drafts the notice in this chat's own box.
+        reduxStore.dispatch({ type: 'chat/stageToMainComposer', payload: null })
+        fireEvent.click(within(screen.getByTestId('change-card-error')).getByRole('button', { name: ASK }))
+        const staged = reduxStore.getState().chat.mainComposerAppend
+        expect(staged?.slot).toBe(SLOT)
+        if (feed === 'failed') {
+          expect(staged?.text).toContain('/api/connections/status')
+          expect(staged?.text).toContain('HTTP 503')
+        } else {
+          expect(staged?.text).toContain(line)
+        }
+      }
+    } finally {
+      release?.()
+    }
+  })
+
+  // Row 8 (switch offered) turns into row 7 (Crew holds it) once the switch is on elsewhere.
+  const offeredThenHeld = () => {
+    let feed = [gmail({ backendLacksOauth: true, crewSignInOffered: true })]
+    let statusReads = 0
+    server.use(http.get('/api/connections/status', () => {
+      statusReads += 1
+      return HttpResponse.json({ schema_version: 1, connections: feed })
+    }))
+    return { reads: () => statusReads, turnOn: () => { feed = [gmail({ crewHeld: true })] } }
+  }
+  const expectRow7 = async () => {
+    await waitFor(() => expect(screen.getByTestId('change-card-apply').textContent).toContain(L('retry')), { timeout: CARD_THEN_STATUS_MS })
+    expect(screen.getByTestId('change-card-error').textContent).toContain(RECORDED)
+    expect(screen.queryByTestId('change-card-crew-sign-in-link')).toBeNull()
+  }
+
+  it('reads the status row again when the card shows again, under the app\'s endless staleTime', async () => {
+    const status = offeredThenHeld()
+    pending = [connectFailed('mint_no_sign_in_request')]
+    const first = renderCards(undefined, { staleTime: Infinity })
+    await screen.findByTestId('change-card-crew-sign-in-link', undefined, { timeout: CARD_THEN_STATUS_MS })
+    expect(screen.queryByTestId('change-card-apply')).toBeNull()
+    const client = qc
+    first.unmount()
+    status.turnOn()
+    renderCards(undefined, {}, client)
+    await expectRow7()
+    expect(status.reads()).toBe(2)
+  })
+
+  it('follows the config refresh frame while the card stays shown', async () => {
+    const status = offeredThenHeld()
+    pending = [connectFailed('mint_no_sign_in_request')]
+    renderCards(undefined, { staleTime: Infinity })
+    await screen.findByTestId('change-card-crew-sign-in-link', undefined, { timeout: CARD_THEN_STATUS_MS })
+    status.turnOn()
+    act(() => { invalidateRefreshQueries(qc, ['config']) })
+    await expectRow7()
+  })
+
+  it('moves focus to Dismiss when the status row takes Try again away under it', async () => {
+    let release: (() => void) | undefined
+    let asked = false
+    server.use(http.get('/api/connections/status', async () => {
+      asked = true
+      await new Promise<void>(resolve => { release = resolve })
+      return HttpResponse.json({ schema_version: 1, connections: [gmail({})] })
+    }))
+    pending = [connectFailed('mint_no_sign_in_request')]
+    renderCards()
+    try {
+      await waitFor(() => expect(asked).toBe(true), { timeout: CARD_THEN_STATUS_MS })
+      const apply = screen.getByTestId('change-card-apply')
+      act(() => { apply.focus() })
+      await waitFor(() => expect(release).toBeDefined())
+      release?.()
+      await waitFor(() => expect(screen.queryByTestId('change-card-apply')).toBeNull(), { timeout: CARD_THEN_STATUS_MS })
+      expect(document.activeElement).toBe(screen.getByTestId('change-card-dismiss'))
+    } finally {
+      release?.()
+    }
+  })
+
+  it.each(['authorization_not_completed', 'mint_timeouterror'])('keeps the recorded text on a failed Connect card with code %s', async code => {
+    pending = [connectFailed(code)]
+    renderCards()
+    await waitFor(() => expect(screen.getByTestId('change-card-error').textContent).toContain('not completed'))
+    expect(screen.queryByTestId('change-card-crew-sign-in-link')).toBeNull()
+    // The generic line keeps no hand-off.
+    expect(within(screen.getByTestId('change-card-error')).queryByRole('button', { name: ASK })).toBeNull()
+    expect(screen.getByTestId('change-card-apply').textContent).toContain(L('retry'))
   })
 
   it('shows the error when the card cannot be re-read between polls, and frees the button', async () => {
@@ -794,6 +1156,18 @@ describe('result line', () => {
     expect(screen.getByTestId('change-card-undo-unavailable').textContent).toBe(L('undo_unavailable_overwrites'))
   })
 
+  it('says a gateway restart is needed only when the applied record says so', async () => {
+    const caps = { kind: 'crewmate.capabilities', status: 'applied' as const, title: 'Give Scout tiny', params: { member: 'Scout' } }
+    pending = [
+      card({ ...caps, id: 'a', gateway_restart_required: true, created_at: 1 }),
+      card({ ...caps, id: 'b', created_at: 2 }),
+    ]
+    renderCards()
+    const [waits, served] = await screen.findAllByTestId('change-card-result-body')
+    expect(within(waits).getByTestId('change-card-restart-required').textContent).toBe(L('gateway_restart_required'))
+    expect(within(served).queryByTestId('change-card-restart-required')).toBeNull()
+  })
+
   it('reads an undone card as restored, with no undo', async () => {
     pending = [card({ status: 'undone' })]
     renderCards()
@@ -1003,6 +1377,22 @@ describe('a card in the conversation', () => {
     renderCards([row(card({ status: 'applied' }))])
     expect(await screen.findByTestId('change-card-read-error')).toBeTruthy()
     expect(screen.getByTestId('change-card-record').getAttribute('data-card-status')).toBe('applied')
+  })
+
+  it('never flashes an unfinished proposal as expired while a failed read is re-read', async () => {
+    let settle = () => {}
+    server.use(
+      http.get('/api/cards/pending', () => HttpResponse.json({ error: 'card store unavailable', code: 'x' }, { status: 500 }), { once: true }),
+      http.get('/api/cards/pending', () => new Promise<Response>(resolve => { settle = () => resolve(HttpResponse.json({ cards: [card()] })) })),
+    )
+    renderCards([row(card({ status: 'pending' }))])
+    await screen.findByTestId('change-card-read-error')
+    void qc.refetchQueries({ queryKey: cardsQueryKey(SLOT) })
+    await waitFor(() => expect(screen.queryByTestId('change-card-read-error')).toBeNull())
+    expect(screen.queryByTestId('change-card-record')).toBeNull()
+    settle()
+    expect(await screen.findByTestId('change-card')).toBeTruthy()
+    expect(screen.queryByTestId('change-card-record')).toBeNull()
   })
 
   it('never flashes a live proposal as expired while the store is still answering', async () => {

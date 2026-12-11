@@ -42,10 +42,20 @@ from kiro_crew.chat_attachments import (
 )
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history_cache import (
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
+)
+from kiro_crew.history_files import (
+    STAGED_PURGE_HINT,
+    archive_segments_listed,
+    path_present,
+    purge_staged_archive,
+    restore_staged_archive,
+    stage_archive_removal,
 )
 from kiro_crew.history_metadata_line import (  # noqa: F401 - facade surface
     METADATA_LINE_CORRUPT,
@@ -58,14 +68,23 @@ from kiro_crew.history_projection_contract import (
     TranscriptRevisionChanged,
     _history_facade,
 )
-from kiro_crew.history_rewrite import rewrite_metadata_line, rewrite_transcript
+from kiro_crew.history_rewrite import (
+    rewrite_head_streaming,
+    rewrite_metadata_line,
+    rewrite_transcript,
+)
 from kiro_crew.jsonl_util import (
     bounded_raw_records,
     raise_if_splitlines_boundary,
     strict_raw_records_with_offsets,
 )
 from kiro_crew.preview_text import speech_preview
-from kiro_crew.transcript_count import count_messages, message_row
+from kiro_crew.transcript_count import (
+    bump_after_append,
+    count_messages,
+    message_row,
+    stamp_before_append,
+)
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 if TYPE_CHECKING:
@@ -143,6 +162,7 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: Literal[False] = ...,
+        keep_archive: bool = ...,
     ) -> bool: ...
 
     @overload
@@ -151,6 +171,7 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: Literal[True],
+        keep_archive: bool = ...,
     ) -> bool | None: ...
 
     def delete_session(
@@ -158,8 +179,13 @@ class SessionMetadataProjection:
         key: str,
         *,
         skip_pinned: bool = False,
+        keep_archive: bool = False,
     ) -> bool | None:
         """Delete a session atomically with its optional pin check.
+
+        ``keep_archive`` leaves the archive segments in place, for a caller that
+        moves the conversation rather than deleting it (the channel migration
+        merges only the live rows of the copy it retires).
 
         ``None`` means deletion was skipped because pinned metadata was
         unreadable or asserted the pin.  The lock sidecar intentionally remains:
@@ -218,6 +244,17 @@ class SessionMetadataProjection:
                         "delete_session: search index present but unreadable, so a "
                         "copy of this session's text may remain; not deleting "
                         "key=%s (remove the index to proceed)",
+                        key,
+                    )
+                    return False
+                # The chat's history search cache keeps its redacted message
+                # text, so it goes before the transcript too.
+                from kiro_crew import chat_search_cache
+
+                if existed and not chat_search_cache.drop(self._log._dir, identities):
+                    _HISTORY_LOGGER.warning(
+                        "delete_session: could not remove the chat's search cache, "
+                        "not deleting key=%s",
                         key,
                     )
                     return False
@@ -347,9 +384,56 @@ class SessionMetadataProjection:
                             exc_info=True,
                         )
                         return False
+                # The archive holds the rotated head and the rows a rewind dropped:
+                # this conversation's own text. Left behind, a later session under
+                # the same key would read it as its own older history. Staged in
+                # the same step as the unlink, so a refusal of either keeps both.
+                # Gated on ``existed`` like the derived-row drops above, which
+                # must go before the text they were derived from. Every spelling
+                # of the key that names no other transcript: a legacy Slack file
+                # lives under the bare ``<ts>`` while a rewrite archives under the
+                # canonical key's spelling, and the lock covers all of them. So is
+                # the stem a merged dashboard copy left its segments under.
+                archive_staged: list[tuple[Path, Path]] = []
                 try:
+                    adir = _history_facade()._archive_dir(path.parent)
+                    if existed and not keep_archive:
+                        # circular import: channel_transcript_migration imports history.
+                        from kiro_crew.channel_transcript_migration import retired_copy_stem
+                        from kiro_crew.history_archive_text import forget_rotated_record
+
+                        # A link would carry the delete outside the session store,
+                        # onto files that are not ours, so it is never followed.
+                        linked = platform_compat.is_link_or_junction(adir)
+                        safe_key = _history_facade()._safe_key
+                        stems = [safe_key(i) for i in sorted(identities)]
+                        stems += [copy for copy in map(retired_copy_stem, stems) if copy]
+                        # Recorded with the staged segments, so the pass that
+                        # finishes a delete an exit cut off can tell this chat
+                        # from a new one under the same key.
+                        created_at = self._log.thread_transcript_identity(key)
+                        for stem in dict.fromkeys(stems):
+                            # ``path_present``, not ``exists``: a stat that fails would
+                            # otherwise read as "no other transcript" and stage its text.
+                            if stem != path.stem and path_present(path.parent / f"{stem}.jsonl"):
+                                continue
+                            if linked:
+                                # Readers do follow it: a segment of this chat behind
+                                # the link is text a later chat under the key reads back.
+                                if archive_segments_listed(adir, stem):
+                                    _HISTORY_LOGGER.warning(
+                                        "delete_session: archive directory is a link holding "
+                                        "segments of key=%s, not deleting",
+                                        key,
+                                    )
+                                    raise OSError(f"archive directory {adir} is a link")
+                                continue
+                            archive_staged += stage_archive_removal(adir, stem, path, created_at)
+                            # Derived from the segments; a refused delete rebuilds it.
+                            forget_rotated_record(adir, stem)
                     path.unlink(missing_ok=True)
                 except OSError:
+                    restore_staged_archive(archive_staged)
                     if staged is not None:
                         restore_staged_attachments(staged, path.parent, path.stem)
                     if threads_staged is not None:
@@ -373,6 +457,7 @@ class SessionMetadataProjection:
                     if threads_dir_fd >= 0:
                         os.close(threads_dir_fd)
                     return False
+                purge_staged_archive(archive_staged)
                 if staged is not None:
                     purge_staged_attachments(staged)
                 if threads_staged is not None:
@@ -380,7 +465,10 @@ class SessionMetadataProjection:
                         if threads_dir_fd >= 0:
                             os.unlink(threads_staged.name, dir_fd=threads_dir_fd)
                         else:
-                            threads_staged.unlink(missing_ok=True)
+                            with contextlib.suppress(FileNotFoundError):
+                                platform_compat.remove_with_retry(
+                                    threads_staged, retry_hint=STAGED_PURGE_HINT
+                                )
                     except OSError:
                         # Nothing references the staged bytes any more: an
                         # orphan for an operator, never a served reply.
@@ -423,7 +511,9 @@ class SessionMetadataProjection:
         the lock.
         """
         rewrite_metadata_line(
-            self._log, key, lambda _path, text: self._metadata_replacement(key, text, fields)
+            self._log,
+            key,
+            lambda _path, head, _rows: self._metadata_replacement(key, head, fields),
         )
         if "tab_id" in fields:
             self._log.invalidate_tab_id_cache()
@@ -536,6 +626,22 @@ class SessionMetadataProjection:
         """
         path = self._log._path(key)
         previous_mtime = _history_facade()._safe_mtime(path)
+        # Only line 0 changes, so the rows are copied in chunks rather than read
+        # into memory; None means this file needs the whole-file path below.
+        count_before = stamp_before_append(path)
+        streamed = rewrite_head_streaming(
+            path,
+            lambda head: self._metadata_replacement(key, head, fields),
+            fsync=durable,
+            replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
+        )
+        if streamed is not None:
+            if streamed:
+                _history_facade()._restore_mtime(path, previous_mtime)
+                # The rows are unchanged, so their stored count still holds.
+                bump_after_append(path, count_before, "")
+                self._log._invalidate_cache(key)
+            return streamed
         # An undecodable first line comes back as a blank placeholder, so the
         # corrupt-line rewrite below can replace it (see _split_transcript_bytes).
         text = "".join(_split_transcript_bytes(path.read_bytes())) if path.exists() else None
@@ -682,6 +788,8 @@ _BOUND_FOR_IMPORTERS = (
     IO,
     Iterator,
     _FileChangeCacheEntry,
+    _LRUCache,
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
     _time,

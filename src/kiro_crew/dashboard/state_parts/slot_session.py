@@ -12,25 +12,26 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
-``_effort_pick_gen``, ``_fork_lock``, ``_fork_title_spent``,
+``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
 ``_mcp_banner_shown``, ``_mcp_report``,
-``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``, ``_model_pick_gen``,
-``_model_pick_lock``, ``_model_runtime_pick_gen``, ``_model_withheld``,
+``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
+``_model_pick_lock``, ``_model_withheld``,
 ``_model_withheld_for``, ``_origin``, ``_pending_discard_conversation_key``,
-``_deferred_model_switch_key``, ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
+``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
-``_pending_reset_history_key``, ``_prefetch_ttl_task``, ``_project_hook_files_notice_shown``, ``_reasoning_effort``,
+``_pending_reset_history_key``, ``_prefetch_ttl_task``, ``_project_hook_files_notice_shown``,
 ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
-``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
+``_summary_pass_owed``, ``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
-``_title_retry_pending``, ``_title_task``, ``_titled``,
-``_welcome_preview``, ``_welcomed_agent``, ``agent_kind``, ``app_agent_owner``, ``backend``,
-``channel_origin``, ``created_at``, ``crew_mode_agent``, ``executor``, ``forked_from``, ``instance_id``,
-``jev_route``, ``memory_store``,
-``remote_slot``, ``served_model``.
+``_title_retry_pending``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
+``_unconfirmed_creator``,
+``_welcome_preview``, ``_welcomed_agent``, ``app_agent_owner``, ``backend``,
+``channel_origin``, ``created_at``, ``cron_run_read_only``, ``executor``, ``fork_direction``,
+``fork_point_mid``, ``fork_point_ts``, ``forked_from``, ``instance_id``,
+``remote_slot``, ``served_model``, ``session_title_notice``.
 Reads only: ``model``.
 
 A function whose first parameter is ``self`` is a ``_ChatSlot`` method: the
@@ -45,6 +46,7 @@ import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.dashboard.live_thinking import LiveThinking
 from kiro_crew.dashboard.transcript_binding import TranscriptBinding
 from kiro_crew.history import MEMORY_MODES
 
@@ -105,20 +107,25 @@ class CrewLogPrevious(NamedTuple):
 
 def init_session_fields(self: _ChatSlot) -> None:
     """Set this module's slot fields to their defaults (``_ChatSlot.__init__``)."""
-    # Which namespace ``agent`` was chosen in: "member" (a configured crew),
-    # "template" (a shared provider template), or "" when the choice was
-    # made by name alone or restored from history. Display provenance for
-    # the picker; never an authorization input.
-    self.agent_kind = ""
+    # A private binding until ``bind_transcript`` joins it to a live alias group.
+    # Created first: the agent unit (``agent``, ``agent_kind``, ``crew_mode_agent``,
+    # ``workspace``, ``memory_store``) and the model unit (``model``, ``jev_route``,
+    # ``reasoning_effort`` and the pick counters) live in it, with their defaults.
+    self._binding = TranscriptBinding()
     # The harness the session was created on (``session_create(backend=...)``),
     # in the stored spelling (``"kiro"``, ``"claude"``, ...); "" = no pick, so the
     # selection gate decides as before. Set at birth and restored with the slot;
     # every allocation passes it as ``backend_override``.
     self.backend = ""
-    # The agent Crew Mode turned on with ("" when the chat never turned it on):
-    # stamped by the agent switch (``crew_mode.stamp_for_switch``) and persisted,
-    # so the chat stays in Crew Mode after ``agent.crew_mode_agent`` changes.
-    self.crew_mode_agent = ""
+    # The skills a conductor chose for this worker's trigger matching
+    # (``session_create(skills=...)``, ``worker_trigger_skills``); ``None`` = no list.
+    # Set at birth, never cleared, and restored with the slot.
+    self.trigger_skills = None
+    # The context groups this session's creator left out
+    # (``session_create(include_memory=..., include_lessons=...)``,
+    # ``session_context_scope``); empty = none. Set at birth, never cleared, and
+    # restored with the slot.
+    self.context_withheld = frozenset()
     # ``"<app>/<agent>"`` when this session was opened by an app's palette
     # command to run as that app's OWN agent; "" otherwise. Every turn checks it
     # (``chat_runner``): the bare ``agent`` name must still resolve to that app's
@@ -126,6 +133,11 @@ def init_session_fields(self: _ChatSlot) -> None:
     # name, or the app-authored prompt would run with that spec's tools. Bound to
     # the agent name, so a later switch to another agent leaves it inert.
     self.app_agent_owner = ""
+    # ``{"app", "item_id", "project_dir"}`` while the app whose Sessions New row
+    # created this session waits to hear its first automatic title; ``None``
+    # otherwise. Restored with the slot, never copied by a fork
+    # (``dashboard/app_title_notice.py``).
+    self.session_title_notice = None
     # The agent whose ``welcomeMessage`` this slot has already rendered.
     # The hint is a ONE-SHOT per activation: the switch row emits it and
     # the session start that the switch's own reset produces must not emit
@@ -139,15 +151,6 @@ def init_session_fields(self: _ChatSlot) -> None:
     # (``dashboard/agent_welcome.py``). Not persisted: it is read again at the
     # next create or pick, and from the first row on the row carries it.
     self._welcome_preview = ("", "", "", "")
-    # Whether the owner asked Jev to pick this turn's model tier
-    # (`decisions.points.model_route`), set by the picker's "Auto (decision model)" entry
-    # and cleared by any concrete pick. A FLAG beside `model`, never a
-    # sentinel inside it: `model` is a provider model id -- it reaches
-    # `session/set_model`, the session allocation and the composer chip -- and
-    # a value no provider advertises would have to be filtered at each of
-    # those, which is one filter per reader and a real breakage the first time
-    # one is missed. The flag leaves `model` meaning exactly what it meant.
-    self.jev_route = False
     # Spawn-time withhold verdict for `model`, and the model id it was
     # computed for. Read through the `model_withheld` property, never these
     # two directly: the pairing is what makes the verdict self-invalidating
@@ -166,9 +169,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     # the first real turn -- and the eager one publishes its successor over
     # the slot's mapping before the turn runs, so a turn that read the mapping
     # itself would read the successor and name no predecessor at all. Written
-    # only while empty, because the second observation is the successor rather
-    # than an earlier store. Cleared once `session/opened` has carried it, so
-    # the next supersede of this slot latches afresh. "" = nothing to follow.
+    # only while nothing is determined, because the second observation is the
+    # successor rather than an earlier store. Cleared once `session/opened` has
+    # carried it, so the next supersede of this slot latches afresh. "" =
+    # nothing to follow.
     self._crew_log_previous_sid = ""
     # Whether the resolver COULD NOT NAME this slot's predecessor, as opposed to
     # there being none. Both leave the id above empty and they are different
@@ -203,27 +207,13 @@ def init_session_fields(self: _ChatSlot) -> None:
     # inheriting rather than pinning. "" = unknown. Written through
     # `record_served_model`.
     self.served_model = ""
-    # Reasoning effort: "" = provider default, else one of
-    # low/medium/high/xhigh/max (``EFFORT_LEVELS`` in ``effort.py``). A live
-    # session applies it as ``session/set_config_option`` on the backends in
-    # ``ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION`` (claude, codex, deepseek, KAS as
-    # ``effortLevel``, pi) and as the ``/effort`` command on kiro-cli.
-    # Every write that changes the level bumps ``_effort_pick_gen`` (see the
-    # property), so a queued session_set_model effort can tell that a newer
-    # choice landed even when that choice returned to the level it saw.
-    self._effort_pick_gen = 0
-    self._reasoning_effort = ""
-    # The crew's memory silo, or "" for the global store. Held on the slot
-    # rather than re-resolved per save because it is SLOT-OWNED metadata:
-    # absence retracts it, so a save that could not name it would drop the
-    # binding and silently return that session to the global store.
-    self.memory_store = ""
+    # The served model an engine promotion moved this slot's session onto, for
+    # a slot with no pin of its own. "" = none. Written by `engine_fallback`.
+    self._engine_promoted_model = ""
     # Transcript fields can restore display state, never a new private
     # assignment. Only a protected binding or an explicit owner pick clears
     # that admission boundary; this marker is not persisted in the transcript.
     self._memory_assignment_from_history = False
-    # A private binding until ``bind_transcript`` joins it to a live alias group.
-    self._binding = TranscriptBinding()
     # Relay-archive binding, read off disk. ``executor`` is "local" for every
     # ordinary slot; "remote" marks a chat an older build ran on the peer
     # ``instance_id`` (its slot ``remote_slot``). Such a slot is read-only:
@@ -232,6 +222,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     self.executor = "local"
     self.instance_id = ""
     self.remote_slot = ""
+    # In memory only: set by the History resume (``relay_archive``) on a cron
+    # run's transcript whose tab could never save a reply.
+    self.cron_run_read_only = False
     self.created_at = datetime.now(timezone.utc).isoformat()
     self._titled = False  # True once a title has been assigned
     # Provenance of the current title: "auto" (LLM auto-titler or its
@@ -286,6 +279,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     # summary pass outlives the turn that triggered it, so a fast follow-up
     # turn would otherwise start a second pass over the same transcript.
     self._summary_in_flight = False
+    # Set when a turn-end summary pass is skipped because another pass is
+    # running; that pass runs it when it ends. In memory only.
+    self._summary_pass_owed = False
     # Serializes the slot-detail render offload (see api_chat_slot_detail):
     # rendering redacts the ENTIRE history with a regex battery, so on a
     # multi-MB session two concurrent refetches (WS reconnect + switchSlot)
@@ -293,9 +289,15 @@ def init_session_fields(self: _ChatSlot) -> None:
     # payload. The lock queues them instead; each holder re-renders from
     # fresh state, so a queued waiter never serves a stale response.
     self._detail_render_lock = asyncio.Lock()
+    # The running turn's reasoning copies, for audience-specific slot-detail reads.
+    self._live_thinking = LiveThinking()
     # User-turn count at the last successful summary, so the configured
     # regeneration cadence can be honored without re-reading the sidecar.
     self._summary_turn_mark = 0
+    # Transcript content generation the mark was counted under, so a rewind
+    # or Regenerate (which moves it) restarts the count instead of waiting
+    # for the shorter transcript to pass the old mark.
+    self._summary_turn_generation = 0
     # Stop reason of the most recently completed turn. Recorded because a
     # turn that ended on a timeout, cancel or tool stall did not really
     # finish, and deriving anything from it would describe work that was
@@ -321,6 +323,13 @@ def init_session_fields(self: _ChatSlot) -> None:
     #: save writes it back in place of ``unverified:creator``. It grants nothing:
     #: session-control ownership reads ``_created_by`` alone.
     self._saved_created_by = ""
+    #: The ``created_by`` a restart's restore read and could not confirm yet, while
+    #: ``_created_by`` holds ``unverified:creator``; ``""`` otherwise. In memory only.
+    #: The session tree may learn the creation record after the restore (a seed that
+    #: lands later, a unit admitted later), so each tree change re-checks this claim
+    #: and lifts the fence when the crew log confirms it
+    #: (``session_revive.reconfirm_restored_creators``). Never read as ownership.
+    self._unconfirmed_creator = ""
     #: The creator's ACP session id, FROZEN at mint (see ``session_control``).
     #: Read at the child's first turn to stamp ``parent_sid`` on the immutable
     #: ``session/opened`` crew log entry -- never re-read live, so a creator slot
@@ -362,6 +371,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._mcp_report = None
     # The session the cached report describes — see set_mcp_report.
     self._mcp_report_session_id = ""
+    # A tag of the backend session of each tool row a dashboard turn appended, by
+    # row `meta.mid`, pruned to the rows the slot holds: see `_note_turn_tool_rows`
+    # (chat_turn/tool_rows.py). In memory only.
+    self._tool_row_sessions = {}
     # The rejected MCP sign-in banners this slot already showed, per server:
     # (digest of the ACP session id, sign-in round, digest of the text). In
     # memory only and bounded; see dashboard.mcp_banner_dedupe.
@@ -371,12 +384,17 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._telemetry_notice_shown = ""
     self._project_hook_files_notice_shown = ""
     self._session_notice_marks = []
+    self._project_hooks_last_shown = {}
     # Set by api_chat_slot_project; consumed in _run_chat instead of
     # inline because the endpoint can be reached from inside the kiro-cli
     # process group via the set_project MCP tool.
     self._pending_reset_history_key = None
     # True only while the queued reset is a project clear's, so a model-only reset keeps the cwd.
     self._pending_reset_clears_cwd = False
+    # True while only project changes armed the queued reset (arm_project_reset); any
+    # other arm clears it. Such a reset is spent with no teardown once the session
+    # already runs in the chat's project.
+    self._pending_reset_project_only = False
     # Set by the reset_conversation directive; consumed alongside the
     # project-change reset above. Deferred for the same reason: the tool is
     # called from inside the turn it wants to end, and the immediate route
@@ -392,14 +410,6 @@ def init_session_fields(self: _ChatSlot) -> None:
     # the caller's authorization and commits the model in one synchronous
     # step. Runtime only: a pick does not survive a gateway restart.
     self._pending_model_pick = None
-    # Set by api_chat_slot_model when the pick arrives while a turn is in
-    # flight: slot.model is already committed, and this names the session the
-    # live session was on, so the turn boundary knows which session still runs
-    # the old model. Consumed by session_control.apply_deferred_model_switch at
-    # the end of that turn (and at the next turn's start as the backstop), which
-    # moves the now-idle session live or arms the deferred reset. Runtime only:
-    # a restart cold-starts on the committed slot.model anyway.
-    self._deferred_model_switch_key = ""
     # Debounced speculative session-creation task (session.eager_spawn).
     # At most one per slot: scheduling a new one cancels the previous, so
     # rapid signals (create + project set) collapse into a single spawn.
@@ -419,20 +429,6 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._slack_channel = ""
     self._slack_thread_ts = ""
     self._pending_thread_parent = None
-    # Explicit model-pick generation. Bumped ONLY by the explicit set-model
-    # surfaces (single-slot pick, bulk switch, provider-switch clear) —
-    # never by the automatic provider backfill — so the fallback restore
-    # probe can tell a genuine user pick (drop sticky state, never
-    # override) from the backfill writing the served fallback into an
-    # unpinned slot (heal and restore). _fallback_pick_gen is the value
-    # snapshotted when the fallback activated.
-    self._model_pick_gen = 0
-    # The pick generation a RUNTIME write produced (the provider-switch clear),
-    # or None. That write bumps _model_pick_gen like a pick does, for the
-    # fallback probe's sake, but nobody chose it: a reader that treats a moved
-    # generation as a person's pick (the Issue Radar crew's triage model
-    # switch) skips a generation that equals this one.
-    self._model_runtime_pick_gen = None
     # A save thread records a stricter folded line mode for loop-side adoption.
     self._pending_memory_mode = None
     self._app = ""  # App identity tag (App Kit §5.2)
@@ -463,6 +459,13 @@ def init_session_fields(self: _ChatSlot) -> None:
     # The parent transcript's created_at when forked: a chat later created
     # on the parent's key after a permanent delete has another.
     self.forked_from_created_at = ""
+    # Where in the parent the fork was cut: the ``meta.mid`` and ``ts`` of the
+    # parent's last row at or before the cut, and ``"head"`` or ``"tail"``. All
+    # None on a slot that is not a fork, and on a fork made before they were
+    # recorded. A row with no ``mid`` leaves only the timestamp to find it by.
+    self.fork_point_mid = None
+    self.fork_point_ts = None
+    self.fork_direction = None
     self._fork_lock = asyncio.Lock()  # serialises concurrent forks on this slot
     # Serialises explicit model-pick transactions (check → mutate → live
     # switch → rollback) on this slot: picks interleaving at the set_model
@@ -572,7 +575,9 @@ def latch_crew_log_previous(
     second observation names the successor rather than an earlier store.
     Keeping the FIRST observation keeps the predecessor a `session/opened` can
     cite, and an empty ``sid`` latches nothing rather than latching a store
-    with no name.
+    with no name. A first answer that DETERMINED there is none (``undecided``
+    false) is kept the same way: the turn's later read finds the successor the
+    prefetch mapped, and citing it would cite the store being written.
 
     ``sid`` is what the slot's MAPPING answers, and the mapping is a proxy for
     this question rather than its authority. An allocation whose history replay
@@ -591,7 +596,7 @@ def latch_crew_log_previous(
     resumability instead, and the store's own units carry a wall-clock stamp
     and are written by a background writer that has not run yet.
     """
-    if self._crew_log_previous_sid:
+    if self._crew_log_previous_sid or self._crew_log_previous_undecided is False:
         return
     chosen = self._crew_log_opened_sid or sid
     if chosen:
@@ -618,7 +623,7 @@ def latch_crew_log_previous(
     #
     # ASSIGNED, not merely set. Two latches before one entry is owed is ordinary,
     # since the eager prefetch and the turn each run their own resolver, and a
-    # later answer supersedes an earlier one: a prefetch whose store read REFUSED
+    # later answer supersedes an earlier undetermined one: a prefetch whose store read REFUSED
     # carries no information about the content, so leaving its refusal standing
     # would have the entry report a predecessor as existing-but-unnameable for a
     # slot the turn's own successful read determined has none. The branch above
@@ -704,3 +709,4 @@ def forget_session_model_state(self: _ChatSlot) -> None:
     self.record_model_withheld(None)
     self._session_requested_model = None
     self.record_served_model(None)
+    self._engine_promoted_model = ""

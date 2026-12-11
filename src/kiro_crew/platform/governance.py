@@ -415,7 +415,7 @@ def _declared_auto_approve(emitted: Mapping[str, object]) -> Mapping[str, tuple[
 def _auto_approve_is_honoured() -> bool:
     """Whether the operator opted in to keeping an undeclared ``autoApprove``.
 
-    Fail-closed: unreadable config withholds it; the value decides whether a gate runs.
+    A config load that raises withholds it; the value decides whether a gate runs.
     """
     try:
         from kiro_crew.config import live
@@ -651,6 +651,26 @@ def _confirm_tool_patterns() -> tuple[str, ...] | None:
     watcher's last good values while it keeps them, and the real values once
     the loader's process-lifetime degradation flag has gone stale.
     """
+    return _operator_tool_lists()[0]
+
+
+def _auto_deny_tool_patterns() -> tuple[str, ...] | None:
+    """The operator's ``hooks.auto_deny_tools`` patterns, as the gate reads them.
+
+    Read in the same load as ``confirm_tools`` (:func:`_operator_tool_lists`), and
+    judged the same way when that load stood in defaults: ``None`` while a file
+    does not read as written and some config file names the key, so the patterns
+    the load missed may deny any grant.
+    """
+    return _operator_tool_lists()[1]
+
+
+def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
+    """``(confirm_tools, auto_deny_tools)`` from one config load, memoized.
+
+    See :func:`_confirm_tool_patterns` for how a load that stood in defaults is
+    read; each list is unknown there when some file names its own key.
+    """
     global _CONFIRM_PATTERNS_MEMO
     loaded = True
     memo_key: tuple | None = None
@@ -691,28 +711,37 @@ def _confirm_tool_patterns() -> tuple[str, ...] | None:
         logger.warning("config read failed; judging hooks.confirm_tools from the files")
         logger.debug("hooks.confirm_tools read failed", exc_info=True)
         hooks, stood_in, loaded = None, True, False
+    raw_deny = hooks.get("auto_deny_tools") if isinstance(hooks, dict) else None
+    # As ``HooksConfig.from_dict`` reads it: a value that is not a list denies nothing.
+    deny: tuple[str, ...] | None = (
+        tuple(p for p in raw_deny if isinstance(p, str)) if isinstance(raw_deny, list) else ()
+    )
     if stood_in:
-        torn, names_key = _config_files_state()
+        torn, names_key, names_deny = _config_files_state()
+        if (torn or not loaded) and names_deny:
+            deny = None
         if (torn or not loaded) and names_key:
-            return None
+            return None, deny
         if not loaded:
-            return ()
+            return (), deny
         # Every file reads as written, or none that does not names the key:
         # the loaded values below are the whole story.
         # A load that stood in defaults also reads process state the file
         # fingerprint does not carry, so its answer is never reused.
         memo_key = None
-    patterns = _patterns_from_hooks(hooks)
+    lists = (_patterns_from_hooks(hooks), deny)
     if memo_key is not None:
-        _CONFIRM_PATTERNS_MEMO = (memo_key, patterns)
-    return patterns
+        _CONFIRM_PATTERNS_MEMO = (memo_key, lists)
+    return lists
 
 
-#: ``(key, patterns)`` of the last :func:`_confirm_tool_patterns` answer read
-#: from a clean load, keyed on the config files' fingerprint and the loader
-#: cache's invalidation generation. Process-wide cache of file-derived data,
-#: never per-caller state.
-_CONFIRM_PATTERNS_MEMO: tuple[tuple, tuple[str, ...] | None] | None = None
+#: ``(key, (confirm_tools, auto_deny_tools))`` of the last
+#: :func:`_operator_tool_lists` answer read from a clean load, keyed on the
+#: config files' fingerprint and the loader cache's invalidation generation.
+#: Process-wide cache of file-derived data, never per-caller state.
+_CONFIRM_PATTERNS_MEMO: (
+    tuple[tuple, tuple[tuple[str, ...] | None, tuple[str, ...] | None]] | None
+) = None
 
 
 def _patterns_from_hooks(hooks: object) -> tuple[str, ...] | None:
@@ -727,8 +756,8 @@ def _patterns_from_hooks(hooks: object) -> tuple[str, ...] | None:
     return tuple(p for p in raw if isinstance(p, str))
 
 
-def _config_files_state() -> tuple[bool, bool]:
-    """``(torn, names_key)`` for the config files on disk now.
+def _config_files_state() -> tuple[bool, bool, bool]:
+    """``(torn, names_key, names_deny)`` for the config files on disk now.
 
     *torn*: a present ``config.json`` / ``config.local.json`` cannot be read,
     does not parse as a JSON object, or holds a ``hooks`` value that is not an
@@ -736,7 +765,8 @@ def _config_files_state() -> tuple[bool, bool]:
     names the ``confirm_tools`` key, or cannot be read at all (bytes that cannot
     be read cannot show the key unset). Only an operator who wrote the key can
     have asked for a confirmation, so a torn file without it (a trailing comma)
-    keeps every grant, Crew's own ``@kirocrew-*`` included.
+    keeps every grant, Crew's own ``@kirocrew-*`` included. *names_deny* is the
+    same for the ``auto_deny_tools`` key.
     """
     try:
         from kiro_crew.config.loader import (
@@ -748,8 +778,8 @@ def _config_files_state() -> tuple[bool, bool]:
         paths = (config_path(), config_local_path())
     except Exception:  # noqa: BLE001 — a config read must not break a writer
         logger.debug("config paths unavailable", exc_info=True)
-        return True, True
-    torn = names_key = False
+        return True, True, True
+    torn = names_key = names_deny = False
     for path in paths:
         try:
             # As the load reads it: where the sandbox seals these files, a deleted or
@@ -759,8 +789,9 @@ def _config_files_state() -> tuple[bool, bool]:
             continue
         except Exception:  # noqa: BLE001 — bytes that cannot be read cannot show the key unset
             logger.debug("config file unreadable: %s", path, exc_info=True)
-            return True, True
+            return True, True, True
         names_key = names_key or "confirm_tools" in text
+        names_deny = names_deny or "auto_deny_tools" in text
         try:
             data = json.loads(text)
         except ValueError:
@@ -768,7 +799,7 @@ def _config_files_state() -> tuple[bool, bool]:
             continue
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
             torn = True
-    return torn, names_key
+    return torn, names_key, names_deny
 
 
 def confirm_tools_unknown() -> bool:
@@ -828,17 +859,9 @@ def server_requires_confirmation(server: str, patterns: Sequence[str]) -> bool:
     target = server.lower()
     heads = (f"@{target}/", f"running: @{target}/")
     exact = (f"@{target}", f"running: @{target}")
-    for pattern in patterns:
-        text = pattern.strip().lower()
-        cut = min((i for i, ch in enumerate(text) if ch in "*?["), default=-1)
-        if cut < 0:
-            if text in exact or text.startswith(heads):
-                return True
-            continue
-        prefix = text[:cut]
-        if prefix.startswith(heads) or any(head.startswith(prefix) for head in heads):
-            return True
-    return False
+    from kiro_crew.platform.server_pattern_reach import may_match_spelling
+
+    return any(may_match_spelling(p.strip().lower(), exact, heads) for p in patterns)
 
 
 def _operator_requires_confirmation(ref: str) -> bool:
@@ -873,6 +896,60 @@ def _operator_requires_confirmation(ref: str) -> bool:
     return server_requires_confirmation(server, patterns)
 
 
+def _operator_denies(ref: str) -> bool:
+    """Whether a ``hooks.auto_deny_tools`` pattern names a tool or server ``ref`` grants.
+
+    The gate refuses such a call, but only a call that reaches it, and a static
+    grant runs it with no permission request. A pattern names a grant when it
+    matches a name the gate judges the granted call under: a built-in under its
+    own name and its KAS ids, ``@server/tool`` under ``Running: @server/tool``,
+    ``@server``, ``mcp__server__tool`` and the bare tool. A grant of a whole
+    server (``@server``, ``@server/q*``) is withheld by every pattern that can
+    match one of those for some tool of that server
+    (``server_pattern_reach.may_name_server_call``), a bare name or wildcard
+    (``read_private``, ``delete_*``) included. It is kept under a pattern
+    qualified to another server (``@other/*``, ``Running: @other/*``,
+    ``mcp__other__*``), under one with whitespace that cannot spell
+    ``Running: @server/<tool>`` (``*rm -rf*``), which binds the calls that reach
+    the gate. Kiro Crew's own managed servers are judged against their real tools
+    instead, so ``*curl*`` or ``web_fetch`` keeps ``@kirocrew-core`` and
+    ``delete_*`` (its ``delete_message``) withholds it. Any other wildcard
+    grant is withheld while a pattern is set, since what it covers is not known
+    here. Case-insensitive ``fnmatch``, as the gate matches. A list that cannot be
+    read (``None``) withholds every grant, as an unknown ``confirm_tools`` does.
+    """
+    import fnmatch
+
+    from kiro_crew.platform.server_pattern_reach import may_name_server_call
+    from kiro_crew.platform.tool_names import expand_kiro_cli_tool_exclusions
+
+    if not isinstance(ref, str):
+        return False
+    patterns = _auto_deny_tool_patterns()
+    if patterns is None:
+        return True
+    if not patterns:
+        return False
+
+    def wild(text: str) -> bool:
+        return any(ch in text for ch in "*?[")
+
+    def named(name: str) -> bool:
+        return any(fnmatch.fnmatch(name.lower(), p.lower()) for p in patterns)
+
+    if not ref.startswith("@"):
+        if wild(ref):
+            return True
+        return any(named(n) for n in expand_kiro_cli_tool_exclusions([ref]))
+    server, _, tool = ref[1:].partition("/")
+    if not server or wild(server):
+        return True
+    if tool and not wild(tool):
+        names = (ref, f"Running: {ref}", f"@{server}", f"mcp__{server}__{tool}", tool)
+        return any(named(n) for n in names)
+    return any(may_name_server_call(p, server) for p in patterns)
+
+
 def may_skip_gate_now(ref: str) -> bool:
     """:func:`may_skip_gate` against the CURRENTLY installed ceiling.
 
@@ -890,9 +967,24 @@ def may_skip_gate_now(ref: str) -> bool:
     "skip the gate" to that is the bypass itself.
 
     The operator's own ``hooks.confirm_tools`` opt-in withholds too: a server it
-    names asks on every call, so no writer may grant it statically.
+    names asks on every call, so no writer may grant it statically. So does a
+    ``hooks.auto_deny_tools`` pattern that names the grant: the gate refuses
+    its calls, and a granted call never reaches the gate.
+
+    Inside one :func:`kiro_crew.build_reuse.one_build` block (one session start)
+    each *ref* is answered once; an answer that raises is not kept.
     """
-    return _policy_may_skip_gate_now(ref) and not _operator_requires_confirmation(ref)
+    from kiro_crew.build_reuse import reuse
+
+    return reuse(
+        ("governance.may_skip_gate_now", ref),
+        lambda: (
+            _policy_may_skip_gate_now(ref)
+            and not _operator_requires_confirmation(ref)
+            and not _operator_denies(ref)
+        ),
+        weight=lambda _: len(ref),
+    )
 
 
 def may_skip_gate_for_session(session_key: str, app: Optional[str]) -> Callable[[str], bool]:
@@ -903,9 +995,9 @@ def may_skip_gate_for_session(session_key: str, app: Optional[str]) -> Callable[
     (``governance_profiles.session_profiles_govern``), never every configured one:
     a profile bound to another surface or another app does not withhold a grant
     from this session. *app* is the session's governance app, or ``None`` when it
-    is not known, which counts every app-bound profile. The ceiling and
-    ``hooks.confirm_tools`` are asked as :func:`may_skip_gate_now` asks them, at
-    each call, and an error withholds.
+    is not known, which counts every app-bound profile. The ceiling,
+    ``hooks.confirm_tools`` and ``hooks.auto_deny_tools`` are asked as
+    :func:`may_skip_gate_now` asks them, at each call, and an error withholds.
     """
 
     def permits(ref: str) -> bool:
@@ -920,7 +1012,7 @@ def may_skip_gate_for_session(session_key: str, app: Optional[str]) -> Callable[
         except Exception:  # noqa: BLE001 - cannot tell -> withhold
             logger.warning("cannot evaluate the session's governance for %r; withholding", ref)
             return False
-        return not _operator_requires_confirmation(ref)
+        return not _operator_requires_confirmation(ref) and not _operator_denies(ref)
 
     return permits
 
@@ -1014,6 +1106,15 @@ def withheld_by_confirm_tools(ref: str) -> bool:
     confirm list is not reported as an enterprise ceiling.
     """
     return _policy_may_skip_gate_now(ref) and _operator_requires_confirmation(ref)
+
+
+def withheld_by_auto_deny_tools(ref: str) -> bool:
+    """Whether ``hooks.auto_deny_tools``, and not the security policy, withholds ``ref``'s grant.
+
+    The doctor twin of :func:`withheld_by_confirm_tools`, so a deny rule the
+    operator wrote is not reported as an enterprise ceiling either.
+    """
+    return _policy_may_skip_gate_now(ref) and _operator_denies(ref)
 
 
 def _policy_may_skip_gate_now(ref: str) -> bool:
@@ -1257,7 +1358,8 @@ __all__ = [
 #   ``parsing`` -- a policy or profile document into its carrier
 #   ``signature`` -- proving a policy's ``identity.signature``
 #   ``tiers`` -- the tier ladder and the installed ceiling
-#   ``evaluator`` -- ``resolve``, ``resolve_ordinal``, ``gate_decision``, the command pins
+#   ``evaluator`` -- ``resolve``, ``resolve_ordinal``, ``gate_decision``,
+#   ``command_chain_refusal``, the command pins
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.platform.governance_parts.matching",
@@ -1347,11 +1449,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         compose_profiles,
         deny_all_profile,
         registry_local_control_plane_permitted,
+        registry_mode_set_by_policy,
         telemetry_otlp_endpoint,
     )
     from kiro_crew.platform.governance_parts.catalog import (  # noqa: F401
         _SCOPE_ALIASES,
         CAPABILITY,
+        COMMAND_CHAINS_SCOPE,
         COMMANDS_SCOPE,
         RETIRED_SCOPES,
         RULESET,
@@ -1365,8 +1469,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PERMIT_NOT_GOVERNED,
         _anchored_read_target,
         _every_operation_names_a_path,
+        _mcp_title_restates_ref,
         _policy_level,
         _query_level,
+        command_chain_refusal,
         resolve,
         resolve_ordinal,
         resolve_pinned_commands,
@@ -1388,6 +1494,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _looks_like_host,
         _Marker,
         _match_command,
+        _match_denied_command,
         _match_denied_path,
         _match_host,
         _match_identifier,
@@ -1396,8 +1503,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _match_mcp,
         _match_origin,
         _match_path,
+        _norm_expanded,
         _norm_item,
+        _norm_items,
         _origin_form,
+        _path_allowed,
         _UnmatchableCommand,
         _upper_drive,
         _url_host,
@@ -1410,6 +1520,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROFILE_NAME_RE,
         _SANDBOX_FLAGS_SCOPE,
         _SANDBOX_RESERVED_FLAGS,
+        _SKILL_BUDGET_KEYS,
         _STRUCTURAL_KEYS,
         ALLOW_ONLY_IN_LTS,
         POLICY_VERSION,
@@ -1418,7 +1529,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ipv6_or_none,
         _parse_control,
         _parse_controls,
-        _parse_registry_local_control_plane,
+        _parse_policy_flag,
+        _parse_skill_budgets,
         _parse_yolo_max_seconds,
         _read_json_file,
         _refuse_inexact_origin_entries,
@@ -1467,6 +1579,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _with_baseline_controls,
         _with_lts_baseline,
         _with_lts_value_floors,
+        bundled_tier_loaded,
         compose_installed_ceiling,
         compose_tier_ladder,
         last_composed_ceiling,

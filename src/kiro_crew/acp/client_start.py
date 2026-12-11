@@ -3,7 +3,7 @@
 ``_spawn``, ``_admit_scope``, ``_initialize_params``, ``_initialize_session``,
 ``_new_session_following_substitution`` and ``ensure_ready``, the entry point that drives
 them, with ``_harness_read_back`` and ``_adapter_session_mcp_servers``, which ask the kept
-process adapter.
+process adapter. ``_start_exit_error`` reads a start's exit for the steps that send.
 
 Each function here whose first parameter is ``self`` is an ``AcpClient`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -16,7 +16,7 @@ Instance fields written: ``_activated_model``, ``_agent_accepts_image``,
 ``_mode_frame_superseded``, ``_native_skill_projection``, ``_pid``, ``_process``,
 ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
 ``_resume_session_id``, ``_resumed``, ``_scope_unit``, ``_session_id``,
-``_spawn_start_token``, ``_start_time``, ``_stderr_task``, ``_work_dir_ready``.
+``_spawn_start_token``, ``_spawned``, ``_start_time``, ``_stderr_task``, ``_work_dir_ready``.
 
 Instance fields read: ``_agent``, ``_available_mode_ids``, ``_batch_window``,
 ``_channel_id``, ``_extra_env``, ``_model``, ``_modes_advertised``, ``_sandbox_mode``,
@@ -28,45 +28,58 @@ Instance fields read: ``_agent``, ``_available_mode_ids``, ``_batch_window``,
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import logging
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import __version__, acp_tool_gate, agent_scratch
 from kiro_crew import kiro_cli as kiro_cli_mod
 from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
+from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_process_tree, scope_admission
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.client_native_children import client_capabilities_for
 from kiro_crew.acp.client_spawn_env import (
     KIRO_CLI_BIN,
     KIRO_CLI_SUBCMD,
+    _exit_origin,
     _KiroExecutableTrustError,
     _launch_tools,
     _resolve_kiro_bin_for_spawn,
+    _resolve_spawn_env,
     finish_suspended_spawn,
     kiro_cli_not_found_message,
 )
 from kiro_crew.acp.client_timeouts import (
     _ACP_RESPAWN_BACKOFF_S,
+    _INIT_EXIT_REAP_SECS,
     _INIT_TIMEOUT,
     _SCOPE_ADMISSION_RESERVE,
     _SCOPE_ADMISSION_TIMEOUT,
 )
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext, SpawnPlan
+from kiro_crew.acp.install_removed import (
+    AcpInstallRemoved,
+    is_own_install_removed,
+    restart_available,
+)
 from kiro_crew.acp.launch import LaunchRequest, launch
+from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
 from kiro_crew.acp.scope_not_admitted import AcpScopeNotAdmitted
 from kiro_crew.acp.session_mcp import refuse_contested_agent_spec
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, AcpSpawnBlocked
+from kiro_crew.acp.stderr_tail import safe_stderr_tail
 from kiro_crew.acp.transport_errors import (
     AcpAuthRequired,
     AcpError,
@@ -118,11 +131,14 @@ from kiro_crew.agent_sdk.backends import (
     can_restore_session,
     launch_for,
 )
+from kiro_crew.bot_chat_ending_fence import client_session_start
 from kiro_crew.config.paths import data_home, kiro_sessions_dir
 from kiro_crew.constants import KIROCREW_SPAWN_HOME_ENV, KIROCREW_SPAWN_INSTANCE_ENV
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
 from kiro_crew.executors import subprocess_executor
+from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.owner_only_files import ensure_directory
+from kiro_crew.platform.interfaces import SpawnIdentity
 from kiro_crew.sandbox import (
     _CLIENT_SCOPE_UNIT_PREFIX,
     assert_voice_runtime_outside_agent_workspace,
@@ -139,10 +155,6 @@ if TYPE_CHECKING:
 
 #: The client's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp.client")
-
-#: Bound by ``kiro_crew.acp.client``, which defines it: the spawn audit, the
-#: subprocess-encoding baseline and the cross-platform gate key it on that path.
-_resolve_spawn_env: Callable[..., dict[str, str]]
 
 
 #: The name sent as ``clientInfo.name``. It IS the kiro-cli client-application
@@ -181,7 +193,7 @@ PROTOCOL_VERSION_MIMOCODE = launch_for(ACP_BACKEND_MIMOCODE).protocol_version
 # verified off its own wire; its own literal for the same H10 reason.
 PROTOCOL_VERSION_PI = 1
 # goose answers ``initialize`` with an integer ``protocolVersion`` of 1, measured on
-# goose 1.50.1's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
+# goose 1.61.1's own wire (``test/fixtures/acp_frames/goose/handshake-live.jsonl``);
 # its own literal for the same H10 reason.
 PROTOCOL_VERSION_GOOSE = launch_for(ACP_BACKEND_GOOSE).protocol_version
 # DeepSeek Harness answers ``initialize`` with an integer ``protocolVersion`` of 1,
@@ -379,6 +391,13 @@ async def _spawn(self: AcpClient) -> None:
         )
         if shadowed:
             raise AcpError(shadowed)
+        # And a checkout's own spec for a project agent reaches kiro-cli whole,
+        # MCP servers and hooks included.
+        commands = await asyncio.to_thread(
+            project_commands_mod.project_agent_command_refusal, self._agent, self._work_dir
+        )
+        if commands:
+            raise AcpError(commands)
         # The agents-tree seal is a launcher rule, and a spawn delegated to
         # kiro-cli's internal sandbox never sees the launcher — so on those
         # paths a workspace overlapping the agents directory is the one way
@@ -517,12 +536,16 @@ async def _spawn(self: AcpClient) -> None:
             agent_env=self._agent_env_snapshot,
             extra_hidden_dirs=plan.extra_hidden_dirs,
             extra_expose_files=plan.extra_expose_files,
+            wrap_child=plan.wrap_child,
             internal_sandbox=self.backend in ACP_BACKENDS_INTERNAL_SANDBOX,
             pod_home_remap=self.backend in ACP_BACKENDS_POD_HOME_REMAP,
+            identity=SpawnIdentity(session_key=self._session_key or ""),
         ),
         _launch_tools(),
     )
+    self._start_time = None
     self._process = launched.process
+    self._spawned = True
     self._pid = self._process.pid
     self._kill_sent = None
     self._process_tree_confirmed_dead = False
@@ -561,7 +584,11 @@ async def _spawn(self: AcpClient) -> None:
             lambda: asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(),
                 functools.partial(
-                    finish_suspended_spawn, self._process, self._pid, label=_spawn_label
+                    finish_suspended_spawn,
+                    self._process,
+                    self._pid,
+                    label=_spawn_label,
+                    before_resume=functools.partial(admitted_until_resume, self),
                 ),
             )
         )
@@ -656,6 +683,13 @@ async def _spawn(self: AcpClient) -> None:
             early_descendants = await _loop.run_in_executor(
                 subprocess_executor(), runtime_process_tree._get_child_pids, self._pid
             )
+        elif not runtime_process_tree.walk_observes_descendants():
+            # Windows: the POSIX walk sees nothing, so the guarded pass records
+            # the tree with its own walk. A failed record must not fail the spawn.
+            try:
+                await self.refresh_process_tree()
+            except Exception:
+                logger.warning("Early descendant record failed", exc_info=True)
         if early_descendants:
             self._child_pids = await _loop.run_in_executor(
                 subprocess_executor(),
@@ -747,6 +781,7 @@ async def _new_session_following_substitution(self: AcpClient) -> dict:
     self._last_substitution_model = None
     if self._is_pi:
         await self._republish_pi_mcp_handoff()
+    await self._claim_stubs_before_session()
     session_id = await self._send_request(METHOD_SESSION_NEW, new_params)
     session_resp = await self._wait_for_response(
         session_id,
@@ -827,51 +862,106 @@ async def _admit_scope(self: AcpClient) -> float:
     )
 
 
-async def _initialize_session(self: AcpClient) -> None:
-    """Handshake: initialize → session/load or session/new → set_mode → set_model."""
-    # 1. Initialize, once systemd has admitted the spawn's scope. Inside the try, so
-    # a start that ends at admission discards the launch MCP config as well.
-    try:
-        budget = await self._admit_scope()
-        init_id = await self._send_request(METHOD_INITIALIZE, self._initialize_params())
-        init_resp = await self._wait_for_response(init_id, timeout=budget)
-    finally:
-        # Copilot CLI reads its launch MCP config when it boots (measured on 1.0.100:
-        # the file deleted right after the initialize answer, the stdio server it
-        # names still mounted and answered tools/call). It carries a session
-        # credential, so it goes now, on a failed handshake too. The Strands CLI reads
-        # its --mcp-config file at start as well, before it serves initialize.
-        if self._is_copilot or self._is_strands:
-            await self._discard_copilot_mcp_config()
-    logger.info("ACP initialized (protocol=%s)", init_resp.get("protocolVersion"))
+async def _start_exit_error(client: AcpClient, exc: AcpError, stage: str) -> AcpError | None:
+    """The error a start ends with when its child exited during ``stage``, else ``None``.
 
-    # Whether this harness can restore a session at all, read the way the shared
-    # runtime reads it (``backends_sessions.can_restore_session``).
-    capabilities = init_resp.get("agentCapabilities") or {}
-    self._can_load_session = can_restore_session(self.backend, capabilities)
-    # Read on every handshake so a respawn onto a harness that dropped image
-    # support cannot keep a stale yes. Only a literal ``true`` counts.
-    prompt_capabilities = capabilities.get("promptCapabilities")
-    self._agent_accepts_image = (
-        isinstance(prompt_capabilities, dict) and prompt_capabilities.get("image") is True
+    A child that exits on its own during the scope admission wait, ``initialize``,
+    ``session/load`` or ``session/new`` (a bad shebang, a missing runtime, a crash at
+    start) has said why on stderr. The start ends as a non-transient error carrying
+    that tail, which a chat shows once, instead of the death it retries behind
+    "Connection lost". An error frame with a JSON-RPC code, a kill this client sent,
+    an admission timeout and a pipe that broke with the child still running get
+    ``None``, so they keep their error.
+    """
+    process = client._process
+    if (
+        process is None
+        or client._kill_sent is not None
+        or exc.code is not None
+        or isinstance(exc, AcpScopeNotAdmitted)
+    ):
+        return None
+    if process.returncode is None and isinstance(exc, AcpProcessDied):
+        # The write can meet the closed pipe before the child is reaped.
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(process.wait(), _INIT_EXIT_REAP_SECS)
+    if process.returncode is None:
+        return None
+    await client._settle_stderr()
+    # A teardown closes the pipes before it signals the child, so its kill
+    # can land during the two waits above.
+    if client._kill_sent is not None or client._process is not process:
+        return None
+    tail = (
+        safe_stderr_tail(client._stderr_lines, "; ") if client.memory_mode == "persistent" else ""
     )
-    # No harness this core drives narrows the session MCP array against the
-    # advertised ``mcpCapabilities``: every one of them either reads no array
-    # or accepts the shapes Crew already sends, opencode being the measured
-    # case of the latter (stdio, http and sse alike -- see
-    # ``OpencodeAcpClient._opencode_session_mcp_servers``). The harness that DOES narrow reads
-    # the handshake on the core that drives it, in
-    # ``acp.harness.codex.session_mcp_servers``, so nothing is held here.
-    self._agent_version = agent_version_from_init(init_resp)
-    self._agent_version_read = True
-    self._steering_advertised = steering_advertised(init_resp)
-    self._initialize_result = init_resp if isinstance(init_resp, dict) else {}
-    self._note_pi_adapter_version()
-    self._note_harness_adapter_version()
-    # Copilot only: a release other than the verified one is refused here, before
-    # any session exists; the AcpToolGateUnroutable it raises ends the child with no
-    # respawn (see ``ensure_ready``).
-    self._refuse_unverified_copilot_version()
+    detail = f" — {tail}" if tail else ""
+    code = process.returncode
+    origin = _exit_origin(code, client._kill_sent)
+    error = AcpError(
+        f"the agent exited during {stage} (code={code}{origin}){detail}", transient=False
+    )
+    error.startup_process_exit = True
+    return error
+
+
+@client_session_start
+async def _initialize_session(self: AcpClient, *, new_session_only: bool = False) -> None:
+    """Handshake: initialize → session/load or session/new → set_mode → set_model.
+
+    *new_session_only* opens a second session on a process that already answered
+    ``initialize``, so it skips that and any resume or fork (:func:`new_conversation`).
+    """
+    if not new_session_only:
+        # 1. Initialize, once systemd has admitted the spawn's scope. Inside the try, so
+        # a start that ends at admission discards the launch MCP config as well.
+        try:
+            try:
+                budget = await self._admit_scope()
+                init_id = await self._send_request(METHOD_INITIALIZE, self._initialize_params())
+                init_resp = await self._wait_for_response(init_id, timeout=budget)
+            except AcpError as exc:
+                exited = await _start_exit_error(self, exc, METHOD_INITIALIZE)
+                if exited is None:
+                    raise
+                raise exited from exc
+        finally:
+            # Copilot CLI reads its launch MCP config when it boots (measured on 1.0.100:
+            # the file deleted right after the initialize answer, the stdio server it
+            # names still mounted and answered tools/call). It carries a session
+            # credential, so it goes now, on a failed handshake too. The Strands CLI reads
+            # its --mcp-config file at start as well, before it serves initialize.
+            if self._is_copilot or self._is_strands:
+                await self._discard_copilot_mcp_config()
+        logger.info("ACP initialized (protocol=%s)", init_resp.get("protocolVersion"))
+
+        # Whether this harness can restore a session at all, read the way the shared
+        # runtime reads it (``backends_sessions.can_restore_session``).
+        capabilities = init_resp.get("agentCapabilities") or {}
+        self._can_load_session = can_restore_session(self.backend, capabilities)
+        # Read on every handshake so a respawn onto a harness that dropped image
+        # support cannot keep a stale yes. Only a literal ``true`` counts.
+        prompt_capabilities = capabilities.get("promptCapabilities")
+        self._agent_accepts_image = (
+            isinstance(prompt_capabilities, dict) and prompt_capabilities.get("image") is True
+        )
+        # No harness this core drives narrows the session MCP array against the
+        # advertised ``mcpCapabilities``: every one of them either reads no array
+        # or accepts the shapes Crew already sends, opencode being the measured
+        # case of the latter (stdio, http and sse alike -- see
+        # ``OpencodeAcpClient._opencode_session_mcp_servers``). The harness that DOES narrow reads
+        # the handshake on the core that drives it, in
+        # ``acp.harness.codex.session_mcp_servers``, so nothing is held here.
+        self._agent_version = agent_version_from_init(init_resp)
+        self._agent_version_read = True
+        self._steering_advertised = steering_advertised(init_resp)
+        self._initialize_result = init_resp if isinstance(init_resp, dict) else {}
+        self._note_pi_adapter_version()
+        self._note_harness_adapter_version()
+        # Copilot only: a release other than the verified one is refused here, before
+        # any session exists; the AcpToolGateUnroutable it raises ends the child with no
+        # respawn (see ``ensure_ready``).
+        self._refuse_unverified_copilot_version()
 
     # The subprocess has now read its agent spec, which closes the window the
     # pre-spawn snapshot opened: a write landing before this point is caught here,
@@ -897,10 +987,13 @@ async def _initialize_session(self: AcpClient) -> None:
 
     # 2. Try session/load if we have a resume ID and kiro-cli supports it
     self._resumed = False
-    resume_sid = self._resume_session_id
-    self._resume_session_id = None  # consume — no retry loop
-    fork_request = self._fork_request
-    self._fork_request = None
+    if new_session_only:
+        resume_sid, fork_request = None, None
+    else:
+        resume_sid = self._resume_session_id
+        self._resume_session_id = None  # consume — no retry loop
+        fork_request = self._fork_request
+        self._fork_request = None
     if fork_request and not resume_sid and self._can_load_session:
         # A successful fork is then restored like any resume.
         resume_sid = await self._fork_session(*fork_request, capabilities)
@@ -985,6 +1078,7 @@ async def _initialize_session(self: AcpClient) -> None:
                 self._guard_unresolved_mcp_refs(_roster_of(self, load_params.get("mcpServers")))
                 if self._is_pi:
                     await self._republish_pi_mcp_handoff()
+                await self._claim_stubs_before_session()
                 load_id = await self._send_request(restore_method, load_params)
                 load_resp = await self._wait_for_response(
                     load_id,
@@ -1012,7 +1106,11 @@ async def _initialize_session(self: AcpClient) -> None:
                         await self._reseed_after_capture()
                     self._store_session_config(load_resp)
                     logger.info("ACP session resumed: %s", resume_sid)
-            except (AcpError, AcpTimeoutError):
+            except AcpError as exc:
+                # A child that exited cannot answer the session/new fallback either.
+                exited = await _start_exit_error(self, exc, restore_method)
+                if exited is not None:
+                    raise exited from exc
                 logger.info(
                     "%s failed for %s, falling back to session/new",
                     restore_method,
@@ -1048,7 +1146,13 @@ async def _initialize_session(self: AcpClient) -> None:
         # use it to detect whether substitution happened. Comparing self._model
         # before vs after is the reliable signal.
         model_before = self._model
-        session_resp = await self._new_session_following_substitution()
+        try:
+            session_resp = await self._new_session_following_substitution()
+        except AcpError as exc:
+            exited = await _start_exit_error(self, exc, METHOD_SESSION_NEW)
+            if exited is None:
+                raise
+            raise exited from exc
         sent_snapshot = self._session_mcp_snapshot
         self._session_id = session_resp.get("sessionId")
         self.last_prompt_stats.begin_cost_session(self._session_id or "")
@@ -1173,7 +1277,10 @@ async def _initialize_session(self: AcpClient) -> None:
             )
             logger.info("ACP agent activated: %s", self._agent)
         else:
-            cause, remedy = await asyncio.to_thread(unavailable_mode_explanation, self._agent)
+            # Inside ``self._is_kiro``: this client drives kiro-cli's v2 engine.
+            cause, remedy = await asyncio.to_thread(
+                unavailable_mode_explanation, self._agent, kiro_cli_engine=True
+            )
             raise AcpError(
                 f"Agent mode {self._agent!r} is not available on this session "
                 f"(advertised modes: {self._available_mode_ids or 'none'}); {cause} "
@@ -1257,7 +1364,7 @@ async def ensure_ready(self: AcpClient) -> None:
         # A stalled child stopped reading stdin with a frame possibly
         # buffered: it is killed BEFORE a replacement starts, so it cannot
         # act on that frame while the new turn runs.
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
         if (
             getattr(self, "_stdin_stalled", False)
             and self._process is not None
@@ -1413,6 +1520,16 @@ async def ensure_ready(self: AcpClient) -> None:
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     raise AcpSpawnBlocked(getattr(exc, SPAWN_BLOCKED_BINARY_ATTR)) from exc
+                elif is_own_install_removed(exc):
+                    # An update removed the folder this gateway runs from, and the
+                    # retry met the same missing interpreter: say so, as the
+                    # runtime path does, instead of the bare file error.
+                    _startup_outcome = "install_removed"
+                    await self._cleanup_failed_live_spawn()
+                    self._reset_state()
+                    raise AcpInstallRemoved(
+                        sys.executable, can_restart=await restart_available()
+                    ) from exc
                 else:
                     # Read the ring BEFORE the cleanup below clears it: a
                     # startup that died with a throttled registration on its
@@ -1429,12 +1546,33 @@ async def ensure_ready(self: AcpClient) -> None:
                         _startup_outcome = "registration_rate_limited"
                     else:
                         _startup_outcome = "error"
+                    # Read before the cleanup. On a release outside the tested range the
+                    # way back comes first in the error, and the harness's own text
+                    # follows as its details: a surface that joins lines still shows two.
+                    # Only for a harness failure (an error frame, a death, a timeout)
+                    # after a handshake: a claude spawn clears the flag, and a refusal
+                    # Crew raised itself carries no code and names its own fix. Lazy: this
+                    # module and client_turn_control are both loaded by the client facade.
+                    from kiro_crew.acp.client_turn_control import untested_startup_hint
+
+                    _key = str(getattr(self, "_session_key", None) or "")
+                    _hint = ""
+                    if getattr(self, "_agent_version_read", False) and (
+                        getattr(exc, "code", None) is not None
+                        or isinstance(exc, (AcpProcessDied, AcpTimeoutError))
+                        or (isinstance(exc, AcpError) and exc.startup_process_exit)
+                    ):
+                        _scheduled = _key.startswith(("cron:", "cron_"))
+                        _hint = untested_startup_hint(self, scheduled=_scheduled)
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
                     if _throttled is not None and not isinstance(exc, AcpAuthRequired):
                         raise registration_rate_limited_error(
                             "ACP session startup failed", _throttled
                         ) from exc
+                    if _hint and isinstance(exc, AcpError) and exc.args:
+                        if not isinstance(exc, AcpAuthRequired):
+                            exc.args = (f"{_hint}\n\nDetails: {exc.args[0]}", *exc.args[1:])
                     raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired
@@ -1451,11 +1589,19 @@ async def ensure_ready(self: AcpClient) -> None:
             # provider is never loaded during config.loader's import chain.
             from kiro_crew.metrics.provider import get_recorder
 
+            # ``channel`` and ``backend`` as the kiro path labels them, so a
+            # slow start here names the surface that paid it and the harness.
             get_recorder().histogram(
                 "kirocrew.session.startup.duration",
                 (time.monotonic() - _startup_t0) * 1000.0,
                 unit="ms",
-                attrs={"outcome": _startup_outcome, "spawned": _startup_spawned},
+                attrs={
+                    "outcome": _startup_outcome,
+                    "spawned": _startup_spawned,
+                    "channel": telemetry_channel_of(self._session_key),
+                    # Kiro CLI's id is the empty string, so it files as "kiro".
+                    "backend": self.backend or "kiro",
+                },
             )
         except Exception:  # never let telemetry break session startup
             logger.debug("session startup metric emit failed", exc_info=True)

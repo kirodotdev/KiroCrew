@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
+from kiro_crew.relay_client.access_token import access_scope
 from kiro_crew.relay_client.backoff import ConnectionEnd
 from kiro_crew.relay_client.ingress import CrewIngress, IngressUnavailable
 from kiro_crew.relay_client.protocol import (
@@ -63,7 +64,7 @@ from kiro_crew.relay_client.streams import (
     WsStream,
     decode_body_data,
 )
-from kiro_crew.relay_client.token_source import HostCredential
+from kiro_crew.relay_client.token_source import HostCredential, token_claims
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +163,10 @@ class HostConnection:
         #: Set when the relay asked this connection to move; the client opens the next one.
         self.move_requested = asyncio.Event()
         self.move_close_in: float = 0.0
+        #: The ``reason`` of the relay's latest ``reconnect`` (``max-age``, ``drain``).
+        self.move_reason = ""
+        #: HTTP requests still open when this connection ended and were cut.
+        self.cut_http_requests = 0
         #: Set when the relay said it will relay no more requests here (``move-done``).
         self.move_done = asyncio.Event()
         #: True once a drain gave up waiting for ``move-done`` and used the grace.
@@ -263,6 +268,9 @@ class HostConnection:
         finally:
             self._ended.set()
             keepalive.cancel()
+            self.cut_http_requests = sum(
+                1 for s in self._streams.values() if isinstance(s, HttpStream)
+            )
             await self._cancel_streams()
             if not ws.closed:
                 await self._close_ws(ws, 1000 if self._closing_code is None else self._closing_code)
@@ -524,7 +532,11 @@ class HostConnection:
         try:
             # Bound before ready is marked, so no request this connection carries
             # can reach the ingress ahead of its binding.
-            self._ingress.bind_host(crew_kind=crew_kind, owner_user_id=owner_user_id)
+            self._ingress.bind_host(
+                crew_kind=crew_kind,
+                owner_user_id=owner_user_id,
+                access_scope=access_scope(token_claims(self._credential.token)),
+            )
         except IngressUnavailable as exc:
             logger.error("the dashboard's relay ingress refused the host binding: %s", exc)
             ws = self._ws
@@ -557,6 +569,7 @@ class HostConnection:
             frame["reason"],
             frame["closeInSeconds"],
         )
+        self.move_reason = frame["reason"]
         self.move_close_in = float(min(frame["closeInSeconds"], MOVE_WINDOW_MAX_SECONDS))
         self.move_requested.set()
 

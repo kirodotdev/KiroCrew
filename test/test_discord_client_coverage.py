@@ -32,6 +32,8 @@ from kiro_crew.discord.client import (
     _OP_RECONNECT,
     _OP_RESUME,
     DISCORD_MAX_TEXT,
+    DISCORD_OK,
+    DiscordApiResult,
     DiscordClient,
     DiscordInbound,
     DiscordInteraction,
@@ -409,11 +411,11 @@ class TestOutboundRest:
         client = _make_client()
         calls: list[tuple[str, str, Any]] = []
 
-        async def _api(method: str, path: str, payload: Any, timeout: int = 30, **_kw: Any) -> Any:
+        async def _api_json(method: str, path: str, payload: Any, **_kw: Any) -> DiscordApiResult:
             calls.append((method, path, payload))
-            return {"id": "t9"}
+            return DiscordApiResult(DISCORD_OK, {"id": "t9"}, status=200)
 
-        monkeypatch.setattr(client, "_api", _api)
+        monkeypatch.setattr(client, "api_json", _api_json)
         result = await client.create_thread_from_message("c1", "m2", "Topic")
 
         assert result == "t9"
@@ -595,7 +597,7 @@ class TestAttachmentDownloadGuards:
 
         class _Content:
             async def iter_chunked(self, size: int) -> Any:
-                assert size == 8192
+                assert size == 65536
                 yield b"ab"
                 yield b"cd"
 
@@ -1236,9 +1238,9 @@ class TestDispatchNormalization:
             username="zed",
         )
 
-    @pytest.mark.parametrize("kind", [1, 4, 5])
+    @pytest.mark.parametrize("kind", [1, 5])
     def test_unanswerable_interaction_types_are_ignored(self, kind: int) -> None:
-        """PING, autocomplete and modal submit are dropped at the boundary.
+        """PING and modal submit are dropped at the boundary.
 
         Each needs its own callback shape inside Discord's ~3s deadline, so
         forwarding one to a handler that cannot answer it would leave the user's
@@ -1519,6 +1521,7 @@ class TestResolveProxy:
     def test_no_proxy_variables_resolves_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for name in _PROXY_VARS:
             monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
         assert _resolve_proxy() is None
 
     def test_empty_variable_is_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:

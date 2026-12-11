@@ -9,9 +9,10 @@ its presence alone proves nothing), and the per-platform executable path -- the 
 Playwright's registry uses for the same builds.
 
 Sources, in order: Google's own Chrome for Testing bucket, then Playwright's CDN,
-which mirrors it and is the only host of the ``linux-arm64`` build. Both are HTTPS;
-neither publishes a digest, so the archive is trusted the way the old Playwright
-download was. The version pin is what makes a bump a reviewed change.
+which mirrors it. Both are HTTPS, and neither is trusted for the bytes: each
+archive's sha256 and size are pinned in :data:`ARCHIVE_PINS`, and an archive that
+does not match is refused before it is unpacked, whichever host served it. The
+version pin and the digest pins together are what make a bump a reviewed change.
 
 Two builds of that version exist. The full one (``chrome``) is what every host
 gets, except a Linux host whose libcups is too old for it (:mod:`.libcups`:
@@ -24,6 +25,8 @@ launches does too.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import os
 import platform as _platform
@@ -72,6 +75,44 @@ DOWNLOAD_URLS: tuple[str, ...] = (
     "https://storage.googleapis.com/chrome-for-testing-public/{version}/{platform}/{build}-{platform}.zip",
     "https://cdn.playwright.dev/builds/cft/{version}/{platform}/{build}-{platform}.zip",
 )
+
+#: sha256 and byte size of every archive :func:`download_chromium` can fetch, keyed
+#: by ``(version, platform, build)``. The version is written out, not
+#: :data:`CHROMIUM_VERSION`, so a version bump without new pins finds no entry and
+#: fails ``test_every_archive_the_pinned_version_can_fetch_has_a_pin``. To refill:
+#: download each archive from the first host, take its sha256 and size, and check
+#: its md5 against the ``x-goog-hash`` header Google's bucket sends for the object;
+#: then fetch the same path from the second host and compare the sha256.
+ARCHIVE_PINS: dict[tuple[str, str, str], tuple[str, int]] = {
+    ("154.0.8037.0", "linux64", "chrome"): (
+        "653722163d58ef998a028352db9ffe9a038c937acb8962b6abe4ffafc2fb77f5",
+        196289395,
+    ),
+    ("154.0.8037.0", "linux-arm64", "chrome"): (
+        "51f69faf816adcb9264905daa31a7068138e7beefc4d4206edf552311be287d8",
+        196474766,
+    ),
+    ("154.0.8037.0", "mac-arm64", "chrome"): (
+        "087abf7d9405bde17889b4ccbe7d12f4a4d12a0164cc087fedd3bfe46817baa7",
+        191396177,
+    ),
+    ("154.0.8037.0", "mac-x64", "chrome"): (
+        "9187f275918cdfdeeed6e41b9b90e8f54d3eee9e9d08b74d975a89c633d68876",
+        201605834,
+    ),
+    ("154.0.8037.0", "win64", "chrome"): (
+        "ed8b09ec970e5d5709678e05a2dafb7014c94c2ad959214e7e0f19ae69d2da12",
+        205733764,
+    ),
+    ("154.0.8037.0", "linux64", "chrome-headless-shell"): (
+        "d98816b9928479516101a699137ef551f6d21c9aad54f3a6aa541bb1bd61e7a2",
+        120531469,
+    ),
+    ("154.0.8037.0", "linux-arm64", "chrome-headless-shell"): (
+        "a0f769dbbd7621c346246f496ae237db1be11599734aad713f5e6c823091398e",
+        121198813,
+    ),
+}
 
 #: Executable inside the extracted ``chrome-<platform>`` directory, per platform.
 _EXECUTABLES: dict[str, tuple[str, ...]] = {
@@ -246,6 +287,11 @@ def download_chromium(
     current = chromium_state(prefix, key, build=build)
     if current.present and not refresh:
         return current
+    pin = ARCHIVE_PINS.get((CHROMIUM_VERSION, key, build))
+    if pin is None:
+        raise ChromiumDownloadError(
+            f"no pinned sha256 for {build}-{key} {CHROMIUM_VERSION}; refusing to install it"
+        )
     root.mkdir(parents=True, exist_ok=True)
     notify = progress or (lambda _stage, _detail: None)
     with tempfile.TemporaryDirectory(
@@ -258,7 +304,7 @@ def download_chromium(
             url = template.format(version=CHROMIUM_VERSION, platform=key, build=build)
             notify(STAGE_DOWNLOADING, url)
             try:
-                _fetch(url, archive, opener, should_stop)
+                _fetch(url, archive, opener, should_stop, pin)
                 break
             except ChromiumDownloadStopped:
                 raise
@@ -361,8 +407,13 @@ def _fetch(
     url: str,
     dest: Path,
     opener: Callable[[str, float], object] | None,
-    should_stop: Callable[[], bool] | None = None,
+    should_stop: Callable[[], bool] | None,
+    pin: tuple[str, int],
 ) -> None:
+    """Stream *url* into *dest*; raise unless the bytes are exactly the pinned archive."""
+    expected_sha256, expected_size = pin
+    digest = hashlib.sha256()
+    received = 0
     open_url = opener or _default_opener
     with open_url(url, _READ_TIMEOUT_SECS) as response, dest.open("wb") as out:  # type: ignore[attr-defined]
         while True:
@@ -372,7 +423,22 @@ def _fetch(
             chunk = response.read(_CHUNK_BYTES)
             if not chunk:
                 break
+            received += len(chunk)
+            if received > expected_size:
+                raise ChromiumDownloadError(
+                    f"served more than the pinned {expected_size} bytes; refused"
+                )
+            digest.update(chunk)
             out.write(chunk)
+    if received != expected_size:
+        raise ChromiumDownloadError(
+            f"truncated download: {received} of the pinned {expected_size} bytes; refused"
+        )
+    actual = digest.hexdigest()
+    if not hmac.compare_digest(actual, expected_sha256):
+        raise ChromiumDownloadError(
+            f"sha256 mismatch: got {actual}, pinned {expected_sha256}; refused"
+        )
 
 
 def _default_opener(url: str, timeout: float) -> object:

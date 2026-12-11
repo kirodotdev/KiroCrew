@@ -12,17 +12,18 @@ The pinned copy, the consistent SQLite capture and the bundle format live in
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import socket
 import stat as _stat
 import tarfile
-import tempfile
 from contextlib import ExitStack
 from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
+from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
@@ -38,12 +39,31 @@ from kiro_crew.snapshot_archive import (
 from kiro_crew.snapshot_components import (
     _LINKABLE_TREE_ROOTS,
     COMPONENTS,
+    NAMED_WORKSPACES,
     Purpose,
     UnsafeComponentRoot,
     _facade,
+    is_named_workspace_tree,
+    name_crons_for_archive,
     safe_tree_root,
 )
-from kiro_crew.staging import staging_dir
+from kiro_crew.snapshot_scratch import scratch_tree
+
+
+def _caller_name(default: str = "unknown") -> str:
+    """The account running the command, for the audit row and the manifest.
+
+    ``USER`` first, so a run with a non-empty ``USER`` records that name; then
+    ``USERNAME``, which Windows sets instead; then the login the OS reports; *default*
+    when none of them names one.
+    """
+    name = os.environ.get("USER") or os.environ.get("USERNAME")
+    if name:
+        return name
+    try:
+        return getpass.getuser() or default
+    except (ImportError, KeyError, OSError):
+        return default
 
 
 def _fsize(p: Path) -> int:
@@ -51,6 +71,42 @@ def _fsize(p: Path) -> int:
         return p.stat().st_size
     except OSError:
         return 0
+
+
+def _configured_named_workspace_trees(mc: Path) -> tuple[str, ...]:
+    """The data-home folders ``named-workspaces`` stages: one per configured workspace whose
+    folder is ``<data home>/workspace-<name>`` (`is_named_workspace_tree`).
+
+    Compared by absolute path, not resolved, so a folder reached through a link is still
+    found here and then recorded as skipped by staging's `safe_tree_root`, never followed.
+    A workspace placed anywhere else is not carried; the left-out notice names it.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.loader_locations import workspace_dir_from_entry
+
+    try:
+        workspaces = KiroCrewConfig.load().workspaces
+    except Exception:
+        # A config that does not load names no workspace; the left-out notice reports the
+        # same, so nothing is carried silently.
+        return ()
+    home = Path(os.path.abspath(mc))
+    found: set[str] = set()
+    for entry in workspaces.values():
+        try:
+            rel = Path(os.path.abspath(workspace_dir_from_entry(entry))).relative_to(home)
+        except (RuntimeError, ValueError):
+            continue  # an unknown "~user", or a folder outside the data home
+        if len(rel.parts) == 1 and is_named_workspace_tree(rel.parts[0]):
+            found.add(rel.parts[0])
+    return tuple(sorted(found))
+
+
+def _staged_trees(mc: Path, comp: str) -> tuple[str, ...]:
+    """The trees component *comp* stages from the data home *mc*."""
+    if comp == NAMED_WORKSPACES:
+        return _configured_named_workspace_trees(mc)
+    return COMPONENTS[comp].trees
 
 
 def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
@@ -107,7 +163,7 @@ def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
         spec = COMPONENTS[comp]
         for f in spec.files:
             _count(mc / f)
-        trees.extend(spec.trees)
+        trees.extend(_staged_trees(mc, comp))
     # A tree covered by an ANCESTOR in the selection is dropped, as in staging: `seen`
     # dedupes bytes but not refusals, and the shared subtree is walked only once.
     covered = set(trees)
@@ -135,10 +191,9 @@ def _report_named_workspaces_left_out(mc: Path, selected: list[str]) -> list[tup
     """Name each configured workspace whose folder this bundle's *selected* components do
     not carry, and return them as ``(name, folder)``.
 
-    shortcut: a named workspace's folder is wherever its ``dir`` points (``workspace-<name>``
-    by default, or any path), so it cannot be a static component tree, and a bundle that
-    took them by default could cross the 4 GiB bound a working backup is under today. Until
-    a component carries them, the snapshot says plainly which ones it left out.
+    The opt-in ``named-workspaces`` component carries a folder placed at
+    ``workspace-<name>`` in the data home; one placed anywhere else, or a run that did not
+    select the component, is named here so an operator moving hosts knows what to copy.
 
     Advisory only, so nothing here may end the snapshot: it runs after the bundle is written
     and before ``--keep`` prunes. A config that does not load names nothing, and a ``dir``
@@ -152,7 +207,7 @@ def _report_named_workspaces_left_out(mc: Path, selected: list[str]) -> list[tup
         workspaces = KiroCrewConfig.load().workspaces
     except Exception:
         return []
-    trees = [PurePosixPath(t) for c in selected for t in COMPONENTS[c].trees]
+    trees = [PurePosixPath(t) for c in selected for t in _staged_trees(mc, c)]
     home = mc.resolve()
     left: list[tuple[str, str]] = []
     for name, entry in sorted(workspaces.items()):
@@ -185,6 +240,7 @@ def _build_snapshot(
     allow_unpinned: bool = False,
     skipped_out: list[dict[str, str]] | None = None,
     max_archive_bytes: int | None = None,
+    scratch_dir: Path | None = None,
 ) -> Path:
     """Stage the data home into a temporary tree and publish it as one tarball.
 
@@ -205,6 +261,9 @@ def _build_snapshot(
     *max_archive_bytes* is the bound ``kirocrew restore`` applies (default
     ``_MAX_ARCHIVE_BYTES``). The staged tree is checked before the tarball exists, so an
     unrestorable bundle is never published (:class:`_ArchiveTooLarge`, nothing written).
+
+    *scratch_dir* is where the staging tree is made (`snapshot_scratch.scratch_tree`); by
+    default its own directory under the masked staging root.
     """
     facade = _facade()
     arcname = root_name or name
@@ -226,15 +285,10 @@ def _build_snapshot(
         skipped.append({"reason": reason, "path": rel})
         facade._report_skip(reason, path)
 
-    # Stage under the data home's ``staging`` leaf, not the system temp dir: the tree can
-    # be GBs and a tmpfs /tmp would hold it in RAM. The leaf is owner-only and unmasked,
-    # no more exposed than the visible ``snapshots`` archive it becomes (the AWS nightly
-    # backup stages here too). A crash orphan is reclaimed by ``staging.sweep_staging``.
-    with tempfile.TemporaryDirectory(dir=str(staging_dir())) as work:
-        # Locked down before staging: Windows inherits the parent DACL and ignores the
-        # 0700 mode mkdtemp sets.
-        platform_compat.restrict_dir_to_owner(work)
-        stage = Path(work) / arcname
+    # The tree holds every selected file in the clear, so it is made where no sandbox can
+    # read it, on the data home's disk rather than a tmpfs /tmp (`snapshot_scratch`).
+    with scratch_tree("snapshot-", scratch_dir) as work:
+        stage = work / arcname
         # Always created, so an empty selection still gets its manifest. Only the ROOT:
         # the staging primitive creates each tree and refuses one that already exists.
         stage.mkdir(parents=True, exist_ok=True)
@@ -247,12 +301,15 @@ def _build_snapshot(
         try:
             for comp in selected:
                 for f in COMPONENTS[comp].files:
-                    src = mc / f
+                    # Where the file is READ from: a home whose cron store could not be
+                    # moved still holds the jobs at the old location. Staged under ``f``.
+                    read_as = component_source(mc, f)
+                    src = mc / read_as
                     if mc_fd is not None:
                         # Stat through mc_fd: a link or junction is not S_ISREG, and no
                         # name is left for a swap to redirect. An absent file is not an
                         # omission; only one that exists and is not regular is recorded.
-                        live_st = pinned_fs.stat_at(mc_fd, f)
+                        live_st = pinned_fs.stat_at(mc_fd, read_as)
                         if live_st is None:
                             continue
                         if not _stat.S_ISREG(live_st.st_mode):
@@ -290,29 +347,32 @@ def _build_snapshot(
                             str(src),
                             str(stage / f),
                             dir_fd=mc_fd,
-                            name=f,
+                            name=read_as,
                             on_skip=_record_skip,
                         )
                     else:
+                        (stage / f).parent.mkdir(parents=True, exist_ok=True)
                         pinned_fs.copy_file_pinned(str(src), str(stage / f), on_skip=_record_skip)
         finally:
             if mc_fd is not None:
                 os.close(mc_fd)
+        name_crons_for_archive(stage)
 
         # Trees. Selections overlap (`memory` names workspace/memory, `workspace` the whole
         # tree), so a tree covered by an ANCESTOR in the selection is dropped: the staging
         # primitive refuses a destination that already exists in a tree it created.
         wanted_trees: list[tuple[str, str]] = []
         for comp in selected:
-            for tree in COMPONENTS[comp].trees:
+            for tree in _staged_trees(mc, comp):
                 # An unsafe root FAILS the snapshot rather than being skipped: a manifest
                 # declaring a component whose tree is missing is worse than no backup.
                 # safe_tree_root returns None only for an unsafe or unresolvable root, not
                 # for an absent one, so a fresh data home passes.
                 if safe_tree_root(mc / tree, what="component root", home=mc) is None:
-                    if tree in _LINKABLE_TREE_ROOTS and platform_compat.is_link_or_junction(
-                        mc / tree
-                    ):
+                    # A named workspace kept on another disk behind a link is a supported
+                    # placement too, so it is left out the same way `members/` is.
+                    linkable = tree in _LINKABLE_TREE_ROOTS or comp == NAMED_WORKSPACES
+                    if linkable and platform_compat.is_link_or_junction(mc / tree):
                         # A supported setup, not an unsafe one: recorded in the manifest
                         # as a missing component and left out, so the backup is still
                         # written and retention keeps the last bundle that holds it.
@@ -401,7 +461,7 @@ def _build_snapshot(
             "version": MANIFEST_VERSION,
             "created_at": facade.datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "hostname": socket.gethostname(),
-            "user": os.environ.get("USER", "unknown"),
+            "user": _caller_name(),
             "kirocrew_dir": str(mc),
             "purpose": purpose.value,
             # Which components rode, and what each declared about credential material.

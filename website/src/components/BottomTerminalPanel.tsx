@@ -10,18 +10,17 @@ import { TAB_ID_ATTR, useRevealActiveTab } from '../hooks/useRevealActiveTab'
 import { useKeyboardLift } from '../hooks/useKeyboardLift'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { beginPanelSlide } from '../utils/panelSlide'
-import { isTerminalFullscreenAllowed, findKeycap, fullscreenKeycap } from '../utils/terminalFullscreen'
-import { TerminalSquare, Plus, X, ChevronDown, ChevronRight, PictureInPicture2, MoreHorizontal, PanelRight, PanelBottom, Loader2, Maximize2, Minimize2, Search } from 'lucide-react'
-import {
-  DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
-} from './ui/dropdown-menu'
+import { isTerminalFullscreenAllowed, findKeycap, fullscreenKeycap, fullscreenAriaKeyshortcuts, terminalChord } from '../utils/terminalFullscreen'
+import { TerminalSquare, Plus, X, XSquare, PictureInPicture2, MoreHorizontal, EyeOff, PanelRight, PanelBottom, Loader2, Maximize2, Minimize2, Search, Copy } from 'lucide-react'
+import { DropdownMenuItem } from './ui/dropdown-menu'
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from './ui/context-menu'
 import { Input } from './ui'
 import { AllTabsMenu } from './AllTabsMenu'
 import { useTranslation } from 'react-i18next'
 import { TabCloseMenuItems, batchCloseConfirm, openTabCloseMenu, type TabCloseActions } from './TabCloseMenu'
 import { useConfirm } from './ConfirmDialog'
-import CliPanel, { disposeTerminalSession, useDeleteTerminalSession, prewarmTerminal, openTerminalSearch } from './CliPanel'
+import { disposeTerminalSession, useDeleteTerminalSession, prewarmTerminal, preloadTerminal, openTerminalSearch, copyTerminalOutput } from './terminalSessions'
+import CliPanel from './LazyCliPanel'
 import ErrorNotice from './ErrorNotice'
 import { getTerminalTitle, useTerminalTitle, disposeTerminalConnection } from '../utils/terminalRegistry'
 import { useAppSelector } from '../store'
@@ -31,19 +30,24 @@ import {
   useBottomTerminal, useTerminalHydratePending, addTab, removeTab, hasTab, setActiveTab, setTabsOrder,
   renameTab, capTerminalName,
   openBottomTerminal, closeBottomTerminal, setBottomTerminalHeight, setBottomTerminalWidth,
-  toggleTerminalPosition, toggleTerminalFullscreen, setTerminalFullscreen, useTerminalFullscreen, MAX_TERMINALS, MIN_WIDTH, MAX_VH, MAX_VW,
+  toggleTerminalPosition, toggleTerminalFullscreen, setTerminalFullscreen, useTerminalFullscreen, MIN_WIDTH, MAX_VH, MAX_VW,
   setTerminalCloseFailed, useTerminalCloseFailed,
   type TermTab,
 } from '../hooks/useBottomTerminal'
+import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
 
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { isMac } from '../utils/platform'
 import { TERMINAL_TAB_COMMAND_EVENT, type TerminalTabCommand } from '../lib/panelToggleShortcuts'
+import { whenIdle as whenIdleWithin } from '../lib/whenIdle'
 
 /** Longest a phone waits for an idle moment to build a restored terminal. */
 const PREWARM_IDLE_TIMEOUT_MS = 4000
+
+/** Run `fn` at an idle moment (at most PREWARM_IDLE_TIMEOUT_MS away); returns the cancel. */
+const whenIdle = (fn: () => void) => whenIdleWithin(fn, PREWARM_IDLE_TIMEOUT_MS)
 /** Latest: open the terminal even if the slide never reports completion. */
 const SETTLE_CEILING_MS = 700
 
@@ -261,7 +265,7 @@ function TabChip({ tab, active, closing = false, hintId, closeActions, onSelect,
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => { e.stopPropagation(); clearPriorActive(); if (!closing) onClose() }}
                 disabled={closing}
-                className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active || closing ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 [@media(hover:none)]:opacity-70'}`}
+                className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active || closing ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70'}`}
                 title={closing ? t('components.bottomTerminalPanel.closing_terminal') : t('components.bottomTerminalPanel.close_terminal')}
                 aria-label={closing ? t('components.bottomTerminalPanel.closing_terminal') : t('components.bottomTerminalPanel.close_terminal')}
               >
@@ -383,6 +387,10 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
   useEffect(() => {
     if (!fullscreenAllowed && fullscreen) setTerminalFullscreen(false)
   }, [fullscreenAllowed, fullscreen])
+  const fullscreenShortcut = fullscreenKeycap(isMac)
+  const exitFullscreenTitle = fullscreenShortcut
+    ? i18nT('components.bottomTerminalPanel.exit_fullscreen_shortcut', { shortcut: fullscreenShortcut })
+    : i18nT('components.bottomTerminalPanel.exit_fullscreen')
   // Tabs restored from storage are unverified until the backend has said which
   // shells still exist. Nothing is drawn for them before that ruling — a
   // mounted CliPanel would reconnect and spawn a shell for a tab the probe is
@@ -537,7 +545,21 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
     for (const t of tabs) disposeTerminalConnection(t.id)
   }, [tabs])
 
-  const atCap = tabs.length >= MAX_TERMINALS
+  const tabListProps = {
+    groups: [{ id: 'terminals', rows: tabs.map(t => ({ id: t.id, glyph: <TerminalSquare size={13} />, title: <TermTabRowTitle tab={t} /> })) }],
+    currentId: activeId,
+    onSelect: (id: string) => { if (id === activeId) reveal(id); else setActiveTab(id) },
+    label: i18nT('pages.chat.sidePanel.all_tabs'),
+    // The one place that closes every tab without a right-click or a long-press
+    // on a chip, so phones have it too. With one tab its own × closes it, so
+    // the action shows from two.
+    footer: tabs.length >= 2 ? {
+      label: i18nT('components.tabCloseMenu.close_all_terminals'),
+      icon: <XSquare size={13} />,
+      onSelect: () => closeTabs(tabs.map(tab => tab.id)),
+      testId: 'terminal-tabs-close-all',
+    } : undefined,
+  }
 
   if (hydratePending) return null
 
@@ -555,7 +577,7 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
         {/* Wrapper for the edge cues: the fades anchor to this non-scrolling
             parent, not the scrolled Reorder.Group. min-w-0 lets the scroller
             shrink below its content like the group did. */}
-        <div className="relative min-w-0 flex items-center">
+        <div className="relative min-w-0 flex items-center" {...OWNS_SCROLL_X_PROPS}>
         <Reorder.Group
           ref={attachScroller}
           axis="x"
@@ -599,44 +621,43 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
         </div>
         {/* + opens a new terminal tab instantly (no menu). */}
         <button
-          className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+          className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
           onClick={() => addTab(activeSlotProject)}
-          disabled={atCap}
-          title={atCap ? i18nT('components.bottomTerminalPanel.maximum_terminals', { n: MAX_TERMINALS }) : i18nT('components.bottomTerminalPanel.new_terminal')}
+          title={i18nT('components.bottomTerminalPanel.new_terminal')}
           aria-label={i18nT('components.bottomTerminalPanel.new_terminal')}
         >
           <Plus size={15} />
         </button>
-        <AllTabsMenu
-          groups={[{ id: 'terminals', rows: tabs.map(t => ({ id: t.id, glyph: <TerminalSquare size={13} />, title: <TermTabRowTitle tab={t} /> })) }]}
-          currentId={activeId}
-          onSelect={id => { if (id === activeId) reveal(id); else setActiveTab(id) }}
-          label={i18nT('pages.chat.sidePanel.all_tabs')}
-        />
+        {/* The popout has no More actions menu, so its tab list keeps the
+            chevron beside +, without Close all (a chip's menu has it there). */}
+        {variant === 'popout' && <AllTabsMenu {...tabListProps} footer={undefined} />}
         {variant === 'dock' ? (
           <div className="flex items-center gap-0.5 ml-auto shrink-0">
-            <DropdownMenu guideScope="menu:shell.terminal-more">
-              <DropdownMenuTrigger asChild>
+            {/* One menu for the dock: the tab list, the panel's actions, then
+                Close all. A second chevron beside + read as a twin of Hide. */}
+            <AllTabsMenu
+              {...tabListProps}
+              guideScope="menu:shell.terminal-more"
+              guideProbe
+              trigger={
                 <button
-                  className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
+                  className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 data-[state=open]:bg-bg-hover data-[state=open]:text-text"
                   aria-label={i18nT('components.bottomTerminalPanel.more_actions')}
                   title={i18nT('components.bottomTerminalPanel.more_actions')}
+                  data-testid="terminal-more-trigger"
                   {...uiLocation('shell.terminal-more')}
                 >
                   <MoreHorizontal size={14} />
                 </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="end"
-                className="min-w-[180px]"
-                onCloseAutoFocus={(e) => {
-                  // Find hands focus to the find bar's input: keep the menu from
-                  // restoring it to the trigger once its focus trap releases.
-                  if (!menuFindRef.current) return
-                  menuFindRef.current = false
-                  if (activeId && openTerminalSearch(activeId)) e.preventDefault()
-                }}
-              >
+              }
+              onCloseAutoFocus={(e) => {
+                // Find hands focus to the find bar's input: keep the menu from
+                // restoring it to the trigger once its focus trap releases.
+                if (!menuFindRef.current) return
+                menuFindRef.current = false
+                if (activeId && openTerminalSearch(activeId)) e.preventDefault()
+              }}
+            >
                 {/* Find in the active terminal's scrollback. On Linux/Windows the
                     shell keeps Ctrl+F (readline forward-char, less/vim paging),
                     so this item and Ctrl+Shift+F are the ways in; macOS also has
@@ -650,22 +671,31 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
                   </span>
                 </DropdownMenuItem>
                 )}
+                {/* The active terminal's whole scrollback; its pane says
+                    whether the copy landed. */}
+                {activeId && (
+                <DropdownMenuItem onSelect={() => copyTerminalOutput(activeId)} data-testid="terminal-menu-copy-all">
+                  <Copy size={13} className="shrink-0" />
+                  {i18nT('components.bottomTerminalPanel.copy_all_output')}
+                </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onSelect={toggleTerminalPosition} {...uiLocation('shell.terminal-more.position')}>
                   {position === 'bottom' ? <PanelRight size={13} className="shrink-0" /> : <PanelBottom size={13} className="shrink-0" />}
                   {position === 'bottom' ? i18nT('components.bottomTerminalPanel.move_panel_to_right') : i18nT('components.bottomTerminalPanel.move_panel_to_bottom')}
                 </DropdownMenuItem>
-                {fullscreenAllowed && (
+                {/* Fullscreen is a menu row so the header keeps Hide one click
+                    away (the row holds two buttons: More actions + Hide).
+                    While fullscreen the header's slot becomes Exit fullscreen,
+                    so this row only goes in. The macOS chord is keycap data,
+                    not copy (i18n-opaque); Linux/Windows have none, since
+                    Ctrl+Shift+F is find there. */}
+                {fullscreenAllowed && !fullscreen && (
                 <DropdownMenuItem onSelect={toggleTerminalFullscreen} data-testid="terminal-menu-fullscreen">
-                  {fullscreen ? <Minimize2 size={13} className="shrink-0" /> : <Maximize2 size={13} className="shrink-0" />}
-                  {fullscreen ? i18nT('components.bottomTerminalPanel.exit_fullscreen') : i18nT('components.bottomTerminalPanel.fullscreen')}
-                  {/* The chord a sighted user can otherwise never discover, same
-                      muted-trailing-span shape as the F2 rename hint. macOS only
-                      (fullscreenKeycap): Linux/Windows have no fullscreen chord,
-                      since Ctrl+Shift+F is find there, so no keycap shows. The
-                      glyph is keycap data, not copy, so it is i18n-opaque. */}
-                  {fullscreenKeycap(isMac) && (
+                  <Maximize2 size={13} className="shrink-0" />
+                  {i18nT('components.bottomTerminalPanel.fullscreen')}
+                  {fullscreenShortcut && (
                   <span aria-hidden="true" data-i18n-opaque="" data-testid="terminal-fullscreen-shortcut" className="ml-auto pl-4 text-[11px] leading-none text-muted">
-                    {fullscreenKeycap(isMac)}
+                    {fullscreenShortcut}
                   </span>
                   )}
                 </DropdownMenuItem>
@@ -674,40 +704,51 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
                   <PictureInPicture2 size={13} className="shrink-0" />
                   {i18nT('components.bottomTerminalPanel.pop_out_to_window')}
                 </DropdownMenuItem>
-                {/* While fullscreen, the header's second slot is Exit
-                    fullscreen, so Hide moves in here (the row keeps two
-                    buttons). */}
-                {fullscreen && fullscreenAllowed && (
+                {/* Hide is also a menu row, so it sits beside the panel's
+                    other actions and stays reachable while fullscreen, when
+                    the header's slot is Exit fullscreen. */}
+                {fullscreenAllowed && (
                 <DropdownMenuItem onSelect={() => closeBottomTerminal()} data-testid="terminal-menu-hide">
-                  {position === 'bottom' ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
+                  <EyeOff size={13} className="shrink-0" />
                   {i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
                 </DropdownMenuItem>
                 )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            {/* While fullscreen covers the content area (and the resize grip is
-                gone), the header's second slot is a visible Exit fullscreen
-                button in place of Hide: on Linux/Windows there is no fullscreen
-                chord, so without it the only exit would be hidden inside the
-                overflow menu. */}
+            </AllTabsMenu>
+            {/* The header's second slot: Hide, one click. While fullscreen
+                covers the content area it is Exit fullscreen instead, because
+                Linux/Windows have no fullscreen chord and the way out must be
+                visible. Same element in both states, so focus stays on it.
+                Hide is icon-only like More actions: the eye-slash reads as
+                "hide" on its own, and title + aria-label carry the name. */}
             {fullscreen && fullscreenAllowed ? (
             <button
-              className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
+              className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 whitespace-nowrap"
               onClick={() => setTerminalFullscreen(false)}
-              title={i18nT('components.bottomTerminalPanel.exit_fullscreen')}
+              // Claim the advertised chord so the global ⇧⌘F binding skips it.
+              onKeyDown={e => {
+                if (terminalChord(e, isMac) !== 'fullscreen') return
+                e.preventDefault()
+                setTerminalFullscreen(false)
+              }}
+              title={exitFullscreenTitle}
               aria-label={i18nT('components.bottomTerminalPanel.exit_fullscreen')}
+              aria-keyshortcuts={fullscreenAriaKeyshortcuts(isMac)}
               data-testid="terminal-exit-fullscreen"
             >
-              <Minimize2 size={14} />
+              <Minimize2 size={13} aria-hidden="true" />
+              {i18nT('components.bottomTerminalPanel.exit_fullscreen')}
             </button>
             ) : (
             <button
               className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
-              onClick={() => closeBottomTerminal()}
+              // A double-click on Exit fullscreen lands its second click here
+              // (same element); only a fresh click hides the panel.
+              onClick={e => { if (e.detail <= 1) closeBottomTerminal() }}
               title={i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
               aria-label={i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
+              data-testid="terminal-hide"
             >
-              {position === 'bottom' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              <EyeOff size={14} aria-hidden="true" />
             </button>
             )}
           </div>
@@ -824,16 +865,12 @@ export default function BottomTerminalPanel() {
   const hydratePending = useTerminalHydratePending()
   useEffect(() => {
     if (!isMobile || open || hydratePending || !activeId || !tabs.some(t => t.id === activeId)) return
-    const run = () => prewarmTerminal(activeId, window.innerWidth, height)
-    const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (h: number) => void }
-    if (w.requestIdleCallback && w.cancelIdleCallback) {
-      const h = w.requestIdleCallback(run, { timeout: PREWARM_IDLE_TIMEOUT_MS })
-      const cancel = w.cancelIdleCallback
-      return () => cancel(h)
-    }
-    const t = window.setTimeout(run, PREWARM_IDLE_TIMEOUT_MS)
-    return () => window.clearTimeout(t)
+    return whenIdle(() => prewarmTerminal(activeId, window.innerWidth, height))
   }, [isMobile, open, hydratePending, activeId, tabs, height])
+  // Also on a phone, the terminal's code must be loaded before the tap that
+  // opens a first terminal: its focus stand-in raises the keyboard only when it
+  // takes focus inside that tap (see LazyCliPanel).
+  useEffect(() => (isMobile ? whenIdle(preloadTerminal) : undefined), [isMobile])
   const [dragging, setDragging] = useState(false)
   // The docked panel's guide scope (`shell.terminal-panel`), reported from
   // outside its `open` guard so "closed" is said while it is hidden.

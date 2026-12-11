@@ -21,12 +21,13 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import html
 import logging
 import secrets
 import socket
 import string
 import urllib.parse
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
 
@@ -51,11 +52,31 @@ _T = TypeVar("_T")
 
 # The tab's answer once the code exchange has run. Fixed words: the exchange error
 # can carry the auth service's response body, which never reaches the page.
-_SIGNED_IN_PAGE = "Login complete. You can close this window."
+_SIGNED_IN_PAGE = (
+    "Login complete. You can close this window and go back to the Kiro Crew dashboard."
+)
 _EXCHANGE_FAILED_PAGE = (
     "Sign-in could not finish: the sign-in service did not complete it. Go back to "
-    "the dashboard and finish signing in with the code shown there."
+    "the Kiro Crew dashboard and finish signing in with the code shown there."
 )
+# A hit after the first outcome, and a tab of a sign-in a newer one replaced.
+_FINISHED_PAGE = (
+    "This sign-in has already finished. Go back to the Kiro Crew dashboard to see the result."
+)
+_REPLACED_PAGE = (
+    "This sign-in was replaced by a newer one. You can close this window and finish "
+    "signing in from the Kiro Crew dashboard."
+)
+# Every page the tab lands on is titled, so the tab does not read as an untitled page.
+_PAGE_HEAD = (
+    "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+    "<meta name='color-scheme' content='light dark'><title>Kiro Crew sign-in</title>"
+    "<style>body{font:16px/1.5 system-ui,sans-serif;max-width:36em;margin:3em auto;"
+    "padding:0 1em}</style></head><body>"
+)
+
+# Close tasks of signed-in listeners still answering late tabs (held against GC).
+_CLOSING: set[asyncio.Task[None]] = set()
 
 # The failed page's reason for each RFC 6749 section 4.1.2.1 error code, in fixed
 # words: the callback request is untrusted and error_description is developer text,
@@ -130,9 +151,23 @@ def bind_allowed_port() -> tuple[socket.socket, int]:
     raise PortalAuthError(f"all callback ports in use; last error: {last_err}")
 
 
-def build_auth_url(port: int, state: str, challenge: str) -> str:
+def build_auth_url(
+    port: int,
+    state: str,
+    challenge: str,
+    *,
+    signin_methods: str = "",
+    external_idp: Mapping[str, str] | None = None,
+) -> str:
+    """The portal ``/signin`` URL for this listener.
+
+    *signin_methods* narrows the choices the portal offers (``external_idp`` for the
+    organization sign-in). *external_idp* adds the portal's optional lookup hints
+    (``external_idp_domain``, ``external_idp_start_url``, ``external_idp_region``);
+    only those keys are sent, and only when non-empty.
+    """
     redirect_base = f"http://localhost:{port}"
-    return (
+    url = (
         f"{portal_url()}/signin"
         f"?state={state}"
         f"&code_challenge={challenge}"
@@ -140,6 +175,36 @@ def build_auth_url(port: int, state: str, challenge: str) -> str:
         f"&redirect_uri={urllib.parse.quote(redirect_base, safe='')}"
         f"&redirect_from=kirocli"
     )
+    extra: dict[str, str] = {}
+    if signin_methods:
+        extra["signin_methods"] = signin_methods
+    for key in EXTERNAL_IDP_HINT_KEYS:
+        value = (external_idp or {}).get(key, "")
+        if value:
+            extra[key] = value
+    if extra:
+        url += "&" + urllib.parse.urlencode(extra)
+    return url
+
+
+#: The portal's optional organization-lookup hints for the external_idp sign-in.
+EXTERNAL_IDP_HINT_KEYS = ("external_idp_domain", "external_idp_start_url", "external_idp_region")
+
+#: ``login_option`` value of the portal's external_idp hand-off leg.
+EXTERNAL_IDP_LOGIN_OPTION = "external_idp"
+
+#: Callback path the customer IdP redirects back to with the authorization code.
+IDP_CALLBACK_PATH = "/oauth/callback"
+
+#: Answers the portal's external_idp leg: given its query, return the IdP
+#: authorization URL to redirect the browser to and the ``state`` that URL carries.
+IdpHandoff = Callable[[Mapping[str, str]], Awaitable[tuple[str, str]]]
+
+
+def _page(text: str, status: int = 200) -> web.Response:
+    """The tab's answer: *text* on the titled sign-in page."""
+    body = f"{_PAGE_HEAD}<p>{html.escape(text)}</p></body></html>"
+    return web.Response(status=status, text=body, content_type="text/html")
 
 
 def rebuild_redirect_uri(port: int, callback_path: str, login_option: str) -> str:
@@ -198,6 +263,8 @@ async def wait_for_callback(
     expected_state: str,
     finish: Callable[[dict], Awaitable[_T]],
     timeout_secs: float = 600,
+    *,
+    on_idp_handoff: IdpHandoff | None = None,
 ) -> _T:
     """Serve the pre-bound loopback socket until the portal redirects back, then finish.
 
@@ -207,16 +274,38 @@ async def wait_for_callback(
     it says "Login complete" only once the exchange has succeeded, and names a
     failure when it raises. ``finish`` runs as its own task, so a tab closed early
     does not stop it. Any other GET path carrying this sign-in's state fails the
-    sign-in at once. Raises PortalAuthError on a portal-reported error, a state
-    mismatch (the CSRF check — someone other than our browser tab hit the
-    listener), or timeout, and whatever ``finish`` raises. ``timeout_secs`` bounds
-    the wait for the callback; ``finish`` brings its own bound. The socket is taken
-    over by aiohttp for the duration and closed with the listener.
+    sign-in at once. Raises PortalAuthError on a portal-reported error, a callback
+    with no state or no code, or timeout, and whatever ``finish`` raises. A
+    callback carrying another sign-in's state (the CSRF check) is answered and
+    changes nothing. ``timeout_secs`` bounds the wait for the callback; ``finish``
+    brings its own bound. The socket is taken over by aiohttp and closed with the
+    listener: at once on a failure, timeout or cancel; after a sign-in at the
+    deadline, or sooner by :func:`close_finished_listeners`, so a second tab of
+    this sign-in still gets a page.
+
+    With *on_idp_handoff* the listener runs the two-leg organization sign-in. The
+    first hit carrying this sign-in's state must be the portal's
+    ``login_option=external_idp`` leg (no code); it is answered with a 302 to the
+    URL *on_idp_handoff* returns, and from then on only the state that URL carries
+    completes the sign-in. The second hit is the customer IdP's redirect with the
+    code, handed to ``finish`` with ``login_option`` ``external_idp`` and ``path``
+    :data:`IDP_CALLBACK_PATH`. A code before the hand-off fails the sign-in. The
+    hand-off leg again with this sign-in's own state (the dashboard's "open the
+    sign-in page again" replays the first portal URL) gets the same 302 and
+    changes nothing; any other hit with that state after the hand-off fails it.
     """
     loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_secs
     # Resolves to the running exchange once a valid callback arrives.
     result: asyncio.Future[asyncio.Future[_T]] = loop.create_future()
     reason = ""
+    # The organization sign-in's hand-off: once it ran, only the IdP's state completes.
+    expected = expected_state
+    handed_off = False
+    handoff_redirect = ""
+    # Serialises the callback decision: the hand-off awaits discovery, and a second
+    # hit must not read the state or the hand-off while the first is still deciding.
+    serial = asyncio.Lock()
 
     async def _exchange_page(exchange: asyncio.Future[_T]) -> web.Response:
         try:
@@ -229,34 +318,92 @@ async def wait_for_callback(
             text = _EXCHANGE_FAILED_PAGE
         else:
             text = _SIGNED_IN_PAGE
-        return web.Response(text=text, content_type="text/html")
+        return _page(text)
+
+    def _matches(state: str, wanted: str) -> bool:
+        return hmac.compare_digest(state.encode(), wanted.encode())
+
+    async def _decide(request: web.Request) -> web.Response | None:
+        """Settle *result* for one hit, or answer it without settling (a page or a 302).
+
+        None means *result* was settled here and the caller answers from it.
+        """
+        nonlocal reason, expected, handed_off, handoff_redirect
+        # First terminal outcome wins; a later hit (a refresh, a second tab) is told so.
+        if result.done():
+            return _page(_FINISHED_PAGE)
+        query = request.query
+        state = query.get("state", "")
+        if (
+            handed_off
+            and state
+            and _matches(state, expected_state)
+            and not query.get("code")
+            and query.get("login_option") == EXTERNAL_IDP_LOGIN_OPTION
+        ):
+            raise web.HTTPFound(handoff_redirect)
+        if handed_off and state and _matches(state, expected_state):
+            # This sign-in's portal state on the IdP leg: only the IdP's state may finish.
+            result.set_exception(PortalAuthError("state mismatch on portal callback"))
+            return None
+        if state and not _matches(state, expected):
+            # An older sign-in's tab, back on this reused port: its code is never
+            # exchanged, and this sign-in keeps waiting for its own tab.
+            return _page(_REPLACED_PAGE)
+        error = query.get("error")
+        if error:
+            reason = _PORTAL_ERROR_REASONS.get(error, "")
+            result.set_exception(PortalAuthError(f"portal returned error: {error[:200]}"))
+        elif not state:
+            result.set_exception(PortalAuthError("portal callback carried no state"))
+        elif on_idp_handoff is not None and not handed_off:
+            if query.get("code") or query.get("login_option") != EXTERNAL_IDP_LOGIN_OPTION:
+                result.set_exception(
+                    PortalAuthError("portal callback was not the organization sign-in hand-off")
+                )
+                return None
+            try:
+                redirect_url, next_state = await on_idp_handoff(query)
+            except Exception as err:  # noqa: BLE001 - every hand-off failure ends the login
+                handoff_error: Exception | None = err
+            else:
+                handoff_error = None
+            if result.done():
+                # The listener timed out or was cancelled while discovery ran.
+                return _page(_FINISHED_PAGE)
+            if handoff_error is not None:
+                result.set_exception(
+                    PortalAuthError(f"organization sign-in hand-off failed: {handoff_error}")
+                )
+                return None
+            handed_off = True
+            expected = next_state
+            handoff_redirect = redirect_url
+            raise web.HTTPFound(redirect_url)
+        elif not query.get("code"):
+            result.set_exception(PortalAuthError("portal callback carried no code"))
+        else:
+            idp = on_idp_handoff is not None
+            callback = {
+                "login_option": (
+                    EXTERNAL_IDP_LOGIN_OPTION if idp else query.get("login_option", "")
+                ),
+                "code": query["code"],
+                "state": state,
+                "path": IDP_CALLBACK_PATH if idp else request.path,
+            }
+            result.set_result(asyncio.ensure_future(finish(callback)))
+        return None
 
     async def _handle(request: web.Request) -> web.Response:
-        nonlocal reason
-        # First terminal outcome wins; later hits (refresh, favicon retry) are inert.
-        if not result.done():
-            query = request.query
-            error = query.get("error")
-            if error:
-                reason = _PORTAL_ERROR_REASONS.get(error, "")
-                result.set_exception(PortalAuthError(f"portal returned error: {error}"))
-            elif query.get("state") != expected_state:
-                result.set_exception(PortalAuthError("state mismatch on portal callback"))
-            elif not query.get("code"):
-                result.set_exception(PortalAuthError("portal callback carried no code"))
-            else:
-                callback = {
-                    "login_option": query.get("login_option", ""),
-                    "code": query["code"],
-                    "state": query["state"],
-                    "path": request.path,
-                }
-                result.set_result(asyncio.ensure_future(finish(callback)))
-        if result.done() and not result.cancelled() and result.exception() is None:
+        async with serial:
+            page = await _decide(request)
+        if page is not None:
+            return page
+        if result.exception() is None:
             return await _exchange_page(result.result())
         failed = f"Login failed: {reason}." if reason else "Login failed."
-        text = f"{failed} You can close this window and retry from the dashboard."
-        return web.Response(text=text, content_type="text/html")
+        return _page(f"{failed} You can close this window and retry from the Kiro Crew dashboard.")
 
     async def _unexpected_path(request: web.Request) -> web.Response:
         # The token exchange must echo the exact redirect path, so a near-miss
@@ -274,14 +421,11 @@ async def wait_for_callback(
                     "which is not a callback address this computer listens on"
                 )
             )
-        return web.Response(
+        return _page(
+            "Sign-in could not finish here: the browser came back to an address this "
+            "computer does not handle. Go back to the Kiro Crew dashboard and finish "
+            "signing in with the code shown there.",
             status=404,
-            text=(
-                "Sign-in could not finish here: the browser came back to an address "
-                "this computer does not handle. Go back to the dashboard and finish "
-                "signing in with the code shown there."
-            ),
-            content_type="text/html",
         )
 
     app = web.Application()
@@ -294,6 +438,7 @@ async def wait_for_callback(
     await site.start()
     logger.debug("waiting for portal callback on loopback port %d", port)
     exchange: asyncio.Future[_T] | None = None
+    signed_in = False
     try:
         try:
             exchange = await asyncio.wait_for(asyncio.shield(result), timeout=timeout_secs)
@@ -301,7 +446,9 @@ async def wait_for_callback(
             raise PortalTimeoutError(
                 f"timed out after {timeout_secs:.0f}s waiting for the portal callback"
             ) from None
-        return await exchange
+        finished = await exchange
+        signed_in = True
+        return finished
     finally:
         if not result.done():
             # A callback landing during shutdown then starts no exchange.
@@ -311,5 +458,34 @@ async def wait_for_callback(
         if exchange is not None:
             # A sign-in abandoned mid-exchange stops it; a no-op once it finished.
             exchange.cancel()
-        # Waits for the in-flight tab reply, so the page the exchange chose goes out.
-        await runner.cleanup()
+        if signed_in:
+            _close_later(runner, deadline - loop.time())
+        else:
+            # Waits for the in-flight tab reply, so the page the exchange chose goes out.
+            await runner.cleanup()
+
+
+def _close_later(runner: web.AppRunner, delay: float) -> None:
+    """Close a signed-in listener ``delay`` seconds from now, off the caller's path."""
+
+    async def _close() -> None:
+        try:
+            await asyncio.sleep(delay)
+        finally:
+            await runner.cleanup()
+
+    # Eager: it is inside its ``try`` before anyone can cancel it, so the close runs.
+    task = asyncio.eager_task_factory(asyncio.get_running_loop(), _close())
+    _CLOSING.add(task)
+    task.add_done_callback(_CLOSING.discard)
+
+
+async def close_finished_listeners() -> None:
+    """Close every signed-in listener still answering late tabs, and wait until closed."""
+    tasks = list(_CLOSING)
+    for task in tasks:
+        # A second cancel would interrupt the cleanup a first one started.
+        if not task.cancelling():
+            task.cancel()
+    if tasks:
+        await asyncio.wait(tasks)

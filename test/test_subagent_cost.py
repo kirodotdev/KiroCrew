@@ -264,6 +264,55 @@ def test_compaction_per_agent_independent(cost_log):
     assert sum(1 for r in lines if r["agent"] == "b") == 5
 
 
+_BAD_TS = ["yesterday", None, [1], {"a": 1}, float("nan"), 10**400]
+_BAD_TS_IDS = ["str", "none", "list", "dict", "nan", "huge-int"]
+
+
+@pytest.mark.parametrize("bad_ts", _BAD_TS, ids=_BAD_TS_IDS)
+def test_compaction_survives_a_ts_that_is_not_a_number(cost_log, bad_ts):
+    rows = [{"agent": "a", "mem_gb": 1.0, "cpu_cores": 1.0, "ts": 1000 + i} for i in range(30)]
+    rows.append({"agent": "a", "mem_gb": 1.0, "cpu_cores": 1.0, "ts": bad_ts})
+    _seed(cost_log, rows)
+    sc.compact_cost_log(window=10)
+    assert len(cost_log.read_text(encoding="utf-8").splitlines()) == 10
+
+
+def test_compaction_orders_by_finite_stamps_and_reads_the_rest_as_zero(cost_log):
+    rows = [{"agent": "a", "mem_gb": 1.0, "cpu_cores": 1.0, "ts": 50 + i} for i in range(5)]
+    rows.append({"agent": "a", "mem_gb": 2.0, "cpu_cores": 1.0, "ts": "yesterday"})
+    rows.append({"agent": "a", "mem_gb": 3.0, "cpu_cores": 1.0})
+    rows.append({"agent": "a", "mem_gb": 4.0, "cpu_cores": 1.0, "ts": True})
+    _seed(cost_log, rows)
+    sc.compact_cost_log(window=8)  # every record fits: nothing is rewritten
+    assert len(cost_log.read_text(encoding="utf-8").splitlines()) == 8
+    sc.compact_cost_log(window=7)
+    kept = [json.loads(x) for x in cost_log.read_text(encoding="utf-8").splitlines()]
+    # The oldest record is dropped by the window; the survivors sort by stamp, and
+    # a record with no usable stamp reads as 0 and keeps its read order.
+    assert [r["mem_gb"] for r in kept] == [2.0, 3.0, 4.0, 1.0, 1.0, 1.0, 1.0]
+    assert [r.get("ts") for r in kept[:3]] == ["yesterday", None, True]
+
+
+def test_compaction_sorts_int_and_float_stamps_together_and_stably(cost_log):
+    def row(agent: str, mem: float, ts) -> dict:
+        return {"agent": agent, "mem_gb": mem, "cpu_cores": 1.0, "ts": ts}
+
+    rows = [
+        row("a", 8.0, 0),
+        row("a", 1.0, 7),
+        row("a", 2.0, 7),
+        row("a", 3.0, 30.5),
+        row("a", 4.0, 10**400),
+        row("b", 5.0, 10),
+        row("b", 6.0, 10),
+        row("b", 7.0, 25.0),
+    ]
+    _seed(cost_log, rows)
+    sc.compact_cost_log(window=4)
+    kept = [json.loads(x) for x in cost_log.read_text(encoding="utf-8").splitlines()]
+    assert [r["mem_gb"] for r in kept] == [1.0, 2.0, 5.0, 6.0, 7.0, 3.0, 4.0]
+
+
 class TestOverCapRecordDoesNotLoseData:
     """Compaction REPLACES the log with what it parsed.
 

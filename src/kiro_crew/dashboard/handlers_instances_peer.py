@@ -1,7 +1,7 @@
 """The Instances routes that read a connected peer, and the proxy to it.
 
-The proxy path policy, the peer's capabilities, approval state and versions, its live
-session list, the redaction of a peer's replies, and ``api_instances_proxy``.
+The proxy path policy, the peer's capabilities, approval state, versions and bots, its
+live session list, the redaction of a peer's replies, and ``api_instances_proxy``.
 
 Owner of :mod:`kiro_crew.dashboard.handlers_instances`, which is its only import path:
 callers and tests reach every name here as ``handlers_instances.<name>``.
@@ -282,8 +282,7 @@ def _cap_rows(payload: object, fields: dict[str, int]) -> list[dict[str, object]
     Allowlist, not passthrough: the browser gets the keys this gateway knows how
     to render and nothing else, so a peer on a build with extra fields cannot
     inject content into a picker. ``context_window`` is the one numeric field and
-    is coerced rather than clamped — a bogus value reads as "unknown", which the
-    frontend already handles by falling back to the reference window.
+    is coerced rather than clamped — a bogus value reads as "unknown" (0).
     """
     if not isinstance(payload, list):
         return []
@@ -568,6 +567,64 @@ async def api_instances_versions(request: web.Request) -> web.Response:
     return web.json_response({"local_version": local, "instances": rows})
 
 
+async def api_instances_bots(request: web.Request) -> web.Response:
+    """GET /api/instances/bots — the bots on every CONNECTED crew, for the Bots page.
+
+    The page lists them in a section of their own, one group per crew, so a user
+    who remembers a bot but not which crew hosts it finds it in one place. One
+    ``/api/agents`` read per connected crew through
+    :meth:`SshTunnelManager.peer_capability`, the closed-path carrier the crew
+    window's header already reads that roster through, run concurrently: no
+    carrier path and no proxy prefix is added. A crew whose read fails carries the
+    carrier's code in ``error`` and no bots, so the page can say so rather than
+    leave the crew out. The rows are the crew's roster up to the row cap, not the
+    subset its own Bots page lists by default (they carry none of the fields that
+    page filters on); the rows past the cap are counted in ``omitted``.
+
+    Owner-only through ``_guard``: the reads run on each peer with the owner's
+    manager-held credential.
+    """
+    denied = _guard(request, "bots")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    mgr = getattr(state, "instances_manager", None)
+    if mgr is None:
+        _audit("bots", "success", request_id="no-manager")
+        return web.json_response({"crews": []})
+    connected = [
+        iid
+        for iid, st in mgr.status_all().items()
+        if getattr(st, "state", None) is TunnelState.CONNECTED
+    ]
+    results = await asyncio.gather(
+        *(mgr.peer_capability(iid, "/api/agents") for iid in connected),
+        return_exceptions=True,
+    )
+    crews: list[dict[str, object]] = []
+    for iid, outcome in zip(connected, results):
+        bots: list[dict[str, object]] = []
+        read_error = ""
+        omitted = 0
+        if isinstance(outcome, BaseException):
+            logger.info("Peer bots read on %s raised (%s)", iid, type(outcome).__name__)
+            read_error = "capability_unreachable"
+        else:
+            ok, payload = outcome
+            if ok:
+                rows = _cap_list(payload, "agents")
+                bots = _cap_rows(rows, {"name": 128, "display_name": 128})
+                if isinstance(rows, list):
+                    omitted = max(0, len(rows) - _CAP_MAX_ROWS)
+            else:
+                read_error = (
+                    _cap_str(payload.get("code"), 64) if isinstance(payload, dict) else ""
+                ) or "capability_error"
+        crews.append({"id": iid, "bots": bots, "error": read_error, "omitted": omitted})
+    _audit("bots", "success")
+    return web.json_response({"crews": crews})
+
+
 #: Every field ``useInstanceSessions.ts`` reads off a peer slot, with the clamp
 #: each one gets. An ALLOWLIST rather than a passthrough, for the same reason as
 #: ``_cap_rows``: the peer's ``/api/chat/slots`` projection carries far more than
@@ -692,6 +749,12 @@ def _clean_peer_slot(row: object) -> dict[str, object] | None:
     if row.get("slack_list_hidden") is True:
         out["slack_list_hidden"] = True
     return out
+
+
+#: The chat-slots read's codes for a crew that did not answer at all, which
+#: :func:`api_instances_chat_slots` answers ``proxy_peer_restarting`` while this
+#: hub is restarting that crew (``SshTunnelManager.restart_in_progress``).
+_NO_ANSWER_CODES = frozenset({"proxy_peer_unreachable", "peer_slots_interrupted"})
 
 
 class PeerSlotsUnavailable(Exception):
@@ -933,6 +996,13 @@ async def api_instances_chat_slots(request: web.Request) -> web.Response:
         peer = await read_peer_slots(state, instance_id)
     except PeerSlotsUnavailable as e:
         _audit("chat_slots", e.outcome, request_id=instance_id, error=e.audit_detail)
+        # A crew that does not answer while this hub restarts it is its Update or
+        # Restart, not a fault: the sidebar's poll leaves this code out of the
+        # error journal. Only the no-answer codes; a refusal keeps its own.
+        if e.code in _NO_ANSWER_CODES and state.instances_manager.restart_in_progress(instance_id):
+            return web.json_response(
+                {"error": "the crew is restarting", "code": "proxy_peer_restarting"}, status=503
+            )
         return web.json_response({"error": e.message, "code": e.code}, status=e.status)
 
     shaped = [
@@ -1270,6 +1340,16 @@ async def api_instances_proxy(request: web.Request) -> web.StreamResponse:
         # 503 (not connected / no credential) or 502 (peer-side failure).
         if e.http_status == 503:
             return web.json_response({"error": e.message, "code": e.code}, status=503)
+        # A read while this hub restarts the crew, as on the chat-slots route. A
+        # write keeps the 502: no answer does not prove the crew never acted on it.
+        if (
+            e.code == "proxy_peer_unreachable"
+            and request.method.upper() == "GET"
+            and mgr.restart_in_progress(instance_id)
+        ):
+            return web.json_response(
+                {"error": "the crew is restarting", "code": "proxy_peer_restarting"}, status=503
+            )
         return web.json_response({"error": e.message, "code": e.code}, status=502)
 
 

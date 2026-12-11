@@ -67,7 +67,7 @@ from kiro_crew.agent_sdk.backends import (
 #   paths, pinned to ``default`` mode (``AcpClient._claude_session_meta``,
 #   ``_pin_claude_starting_mode``). No write tool exists for an allow rule to
 #   pre-approve, and the ``ask`` rules override ``default`` mode's silent in-cwd
-#   reads. Captured on claude-agent-acp 0.94.0
+#   reads. Captured on claude-agent-acp 0.113.0
 #   (``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl`` and
 #   ``side-read-ask-live.jsonl``): without the rules four in-cwd reads ran unasked;
 #   with them all five asked. Its routing (``Routing.SEEDED_SETTINGS``) is declared
@@ -76,8 +76,8 @@ from kiro_crew.agent_sdk.backends import (
 #   ``user.always_allow`` tools run unasked in ``approve`` mode. The side session
 #   gets its own goose home (``GOOSE_PATH_ROOT``,
 #   ``acp.harness.goose.build_side_goose_root``): the user's config linked in except
-#   ``permission.yaml``, ``config.yaml`` copied without ``extensions``, no MCP
-#   server. Measured on goose 1.50.1: with ``permission.yaml`` allowing ``shell``,
+#   ``permission.yaml``, ``config.yaml`` copied with ``extensions`` replaced by
+#   ``summon`` and ``extensionmanager`` switched off, no MCP server. Measured on goose 1.61.1: with ``permission.yaml`` allowing ``shell``,
 #   ``tree``, ``analyze`` and ``read_image``, every tool called on the separate home
 #   asked and a rejected ``shell`` write left no file; on the user's home the same
 #   call ran unasked. A read is proved only from the (extension, tool) pairs
@@ -89,7 +89,7 @@ from kiro_crew.agent_sdk.backends import (
 # * deepseek: not through ``DSH_PERMISSION_MODE``, which denies instead of asking
 #   and so leaves no READ_ONLY decision or SEL row. Crew's verified gate plugin
 #   turns every stock dsh ``tools/pre-execute`` allow into ``ask``.
-#   Captured on dsh 0.2.0-rc.2 with the composed plugin
+#   Captured on dsh 0.2.2-rc.5 with the composed plugin
 #   (``test/fixtures/acp_frames/deepseek/side-read-only-live.jsonl``): ``read``,
 #   ``grep``, ``glob``, ``write``, ``bash`` and an unknown ``mcp__probe__read`` all
 #   asked; rejected writes and commands left no file. Only stock dsh-owned
@@ -97,7 +97,7 @@ from kiro_crew.agent_sdk.backends import (
 #   unknown, shadowed, MCP and command tools fail closed.
 # * strands: no pre-approval store in project mode. Crew's gate module
 #   (``agent_sdk/gate_extensions/strands``) raises one interrupt per tool call,
-#   naming the tool's owner. Captured on Strands CLI 0.2.3
+#   naming the tool's owner. Captured on Strands CLI 0.6.0
 #   (``test/fixtures/acp_frames/strands/side-read-only-live.jsonl``): the built-in
 #   ``read`` of an absolute path ran; ``shell`` running ``ls`` and ``write`` were
 #   refused and left no file. No MCP server is mounted, only that built-in ``read``
@@ -365,16 +365,39 @@ ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS = ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS
 #: rows refuse what they do not cover, ``AUTO_APPROVE`` included. KAS gets the same
 #: stamps from the shared runtime's session handle, so it is not a member here.
 #:
-#: claude is the member. Its settings seed adds ``permissions.ask`` rules for the
+#: claude is a member. Its settings seed adds ``permissions.ask`` rules for the
 #: shell and the file-write tools while either allowlist is set, so a call the
 #: harness would approve on its own (a read-only command, an edit under
 #: ``acceptEdits``) still raises the request the gate answers.
+#:
+#: opencode is a member. Its seed (``ACP_BACKEND_PERMISSION_SETTING``) puts
+#: ``"*": "ask"`` last in its resolved ``permission`` rules, which the read-back
+#: confirms before the session starts, and denies its ``task`` sub-agent. Measured
+#: on 1.18.30: every ``bash``, ``write`` and ``edit`` call then sent
+#: ``session/request_permission``, a project config allowing ``bash`` and ``edit``
+#: included. Its own allow-always would stop it asking, so the client answers it
+#: once only (``client_permissions.approve_tool``).
+#:
+#: goose is a member. Its seed is ``GOOSE_MODE=approve``, and every chat session
+#: runs on a goose home Crew builds for the spawn
+#: (``acp.harness.goose.build_session_goose_root``): no ``permission.yaml``, so no
+#: ``user.always_allow`` entry skips the request, and ``summon`` (``delegate``,
+#: whose sub-agent's calls name no tool) and ``extensionmanager`` switched off.
+#: Measured on goose 1.61.1 on that home, with the user's ``permission.yaml``
+#: allowing ``shell`` and ``write``: every ``shell`` and ``write`` call sent
+#: ``session/request_permission``. A session restored from before still carries
+#: ``delegate``; its own request names the ``summon`` extension, which the client
+#: refuses as a server it never placed. goose's allow-always would stop it asking
+#: for the rest of the process, so the client answers it once only. Windows hosts
+#: refuse a goose chat session, since no such home is built there.
 #:
 #: kiro-cli is NOT a member and must never become one: it reads ``toolsSettings``
 #: off disk and enforces it itself, and Crew's narrower pattern subset would refuse
 #: commands kiro-cli allows. The other backends stay out until their seed is shown
 #: to make every shell and write call ask.
-ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS: FrozenSet[str] = frozenset({ACP_BACKEND_CLAUDE})
+ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS: FrozenSet[str] = frozenset(
+    {ACP_BACKEND_CLAUDE, ACP_BACKEND_GOOSE, ACP_BACKEND_OPENCODE}
+)
 
 #: Backends whose session never reads the agent spec's ``resources``, so Crew puts
 #: the steering documents its ``file://`` entries name into the prompt, with the
@@ -399,8 +422,10 @@ ACP_BACKENDS_CREW_LOADS_SPEC_STEERING: FrozenSet[str] = frozenset(
 #: (``agent_sdk.drivers.acp.reads_project_agents_md``). Crew sends the project as
 #: the ACP ``cwd``. codex is a member: its project-doc discovery reads ``AGENTS.md``
 #: from it. opencode and pi are members: each loads ``AGENTS.md`` from its working
-#: directory and the folders above it into its system prompt. claude is not: Crew's
-#: load is how the file reaches it.
+#: directory and the folders above it into its system prompt. claude is not: it reads
+#: the file only through a project ``CLAUDE.md`` that imports or links to it, and only
+#: when its session loads the project's memory files, so the load leaves it out there
+#: per session (``context_assembly.agent_spec.harness_reads_agents_md``), not by label.
 ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD: FrozenSet[str] = frozenset(
     {ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI}
 )
@@ -553,11 +578,13 @@ ACP_BACKEND_PERMISSION_CONFIG: dict = {
 #:
 #: Codex's ``read-only`` mode makes Codex build its own OS sandbox (bubblewrap,
 #: Seatbelt) inside Crew's, which Crew's seccomp filter and macOS both refuse, so
-#: every shell command fails. ``external-sandbox`` (offered only
-#: when the harness sets ``CODEX_ACP_EXTERNAL_SANDBOX=true``) runs commands inside
-#: Crew's wrap with Codex's ``untrusted`` approvals, so commands and edits still
-#: ask. ``resolve_spawn_masks`` refuses every unwrapped tier, so the host sandbox
-#: this mode relies on is always there.
+#: no command runs inside Codex's own sandbox; one runs only when Codex asks to
+#: leave that sandbox and Crew's gate approves the ask, still inside Crew's wrap.
+#: ``external-sandbox`` (offered only when the harness sets
+#: ``CODEX_ACP_EXTERNAL_SANDBOX=true``) runs commands inside Crew's wrap with
+#: Codex's ``untrusted`` approvals, so commands and edits still ask.
+#: ``resolve_spawn_masks`` refuses every unwrapped tier, so the host sandbox this
+#: mode relies on is always there.
 ACP_BACKEND_PREFERRED_PERMISSION_CONFIG: dict = {
     ACP_BACKEND_CODEX: ("mode", "external-sandbox"),
 }
@@ -704,7 +731,10 @@ ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST: dict = {
 #: session there if the HARNESS moves itself, which is why a member here is watched
 #: for the whole session (``AcpClient._tripwire_session_config``): a
 #: ``config_option_update`` reporting the permission option off its required value,
-#: or a ``current_mode_update`` naming one of these modes, stops the harness. Copilot
+#: or a ``current_mode_update`` naming one of these modes, stops the harness. For a
+#: member whose permission option IS ``mode`` (Antigravity), a ``current_mode_update``
+#: naming any mode other than the required one stops it, so this row is not what
+#: decides there. Copilot
 #: CLI 1.0.100's ``autopilot`` mode is described by the harness as one that "enables
 #: allow-all and runs until task completion without user interaction", and a
 #: ``mode`` write of it was measured turning ``allow_all`` on. Crew never writes a
@@ -727,14 +757,25 @@ def session_config_drift_issue(backend: str, update: object) -> str:
     if forbidden is None or not isinstance(update, dict):
         return ""
     kind = update.get("sessionUpdate")
+    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     if kind == "current_mode_update":
         mode = update.get("currentModeId")
+        if option_id == "mode":
+            # The routed value IS a session mode, so every other mode id is drift: an
+            # allowlist of one. A list of the modes known to approve tools would pass a
+            # mode a later release adds or renames (the agy CLI calls its auto-approve
+            # modes ``accept-edits`` and ``auto``).
+            if mode != required:
+                return (
+                    f"the harness switched itself to mode {mode!r}; "
+                    f"Kiro Crew requires {required!r}"
+                )
+            return ""
         if isinstance(mode, str) and mode in forbidden:
             return f"the harness switched itself to mode {mode!r}, which approves tools on its own"
         return ""
     if kind != "config_option_update":
         return ""
-    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     options = update.get("configOptions")
     if not option_id or not isinstance(options, list):
         return ""
@@ -896,19 +937,26 @@ class KnownLimitation:
 #:
 #: codex: Crew writes ``mode=external-sandbox`` only when the adapter offers it
 #: (:data:`ACP_BACKEND_PREFERRED_PERMISSION_CONFIG`); without it the session keeps
-#: ``read-only``, whose own OS sandbox Crew's sandbox refuses, so every shell command
-#: fails. The condition is that same offer, so the notice cannot disagree with what
-#: the session writes. No codex-acp release offers it yet
-#: (agentclientprotocol/codex-acp#732 is unmerged), so ``fixed_in`` is empty.
+#: ``read-only``, whose own OS sandbox Crew's sandbox refuses, so no command runs
+#: inside Codex's own sandbox; one runs only when Codex asks to leave that sandbox
+#: and Crew's gate approves the ask, still inside Crew's wrap. The condition is
+#: that same offer, so the notice cannot disagree with what the session writes. No
+#: codex-acp release offers it yet (agentclientprotocol/codex-acp#732 is
+#: unmerged), so ``fixed_in`` is empty.
 KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
     KnownLimitation(
         id="codex_shell_in_crew_sandbox",
         harness=ACP_BACKEND_CODEX,
         missing_config_value=ACP_BACKEND_PREFERRED_PERMISSION_CONFIG[ACP_BACKEND_CODEX],
         message=(
-            "Shell commands, git included, fail in this codex chat: this codex-acp "
-            "does not offer the external-sandbox mode Kiro Crew's sandbox needs. "
-            "No codex-acp release adds it yet (agentclientprotocol/codex-acp#732). "
+            "Shell commands, git included, cannot run inside Codex's own sandbox in "
+            "this codex chat: this codex-acp does not offer the external-sandbox "
+            "mode Kiro Crew's sandbox needs. Codex may then ask to run a command "
+            "outside its own sandbox. Kiro Crew answers that request as it answers "
+            "any other command: it asks you unless this chat already lets the "
+            "command run, and the command still runs inside Kiro Crew's sandbox. "
+            "No codex-acp release adds the mode yet "
+            "(agentclientprotocol/codex-acp#732). "
             "Once one does, a Kiro Crew update will name the release to install."
         ),
         # ``ACP_BACKEND_NODE_ADAPTER_PACKAGES[codex]``, spelled out: this leaf may not

@@ -60,13 +60,15 @@ _NOT_FROM_JSON: dict[tuple[str, str], str] = {
     ("teams", "app_password"): "env-only credential, never read from config.json",
 }
 
-#: Enum-validated fields, with a VALID non-default probe. Listed rather than
-#: exempted: an exemption removes coverage, and these are exactly the fields where
-#: a rejected arbitrary probe is indistinguishable from a field the loader never
-#: read — which is the bug this file exists to catch.
+#: Enum- or shape-validated fields, with a VALID non-default probe. Listed rather
+#: than exempted: an exemption removes coverage, and these are exactly the fields
+#: where a rejected arbitrary probe is indistinguishable from a field the loader
+#: never read — which is the bug this file exists to catch.
 _ENUM_PROBES: dict[tuple[str, str], str] = {
     ("imessage", "service"): "sms",
     ("telegram", "forum_activation"): "mention",
+    # A Discord snowflake: the loader drops a non-digit value to "".
+    ("discord", "owner_id"): "123456789012345678",
 }
 
 #: Fields whose loader CLAMPS to a range, so the probe has to land inside it. A
@@ -223,3 +225,17 @@ def test_telegram_show_thinking_specifically_round_trips(
         json.dumps({"telegram": {"show_thinking": True}}), encoding="utf-8"
     )
     assert KiroCrewConfig.load().telegram.show_thinking is True
+
+
+@pytest.mark.parametrize(
+    ("section", "expected"),
+    [({"show_timing_footer": False}, False), ({"show_timing_footer": True}, True), ({}, True)],
+    ids=["false", "true", "missing"],
+)
+def test_slack_show_timing_footer_round_trips_and_defaults_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: dict, expected: bool
+) -> None:
+    """Off only when set off: a missing key keeps the footer, as before the setting."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    (tmp_path / "config.json").write_text(json.dumps({"slack": section}), encoding="utf-8")
+    assert KiroCrewConfig.load().slack.show_timing_footer is expected

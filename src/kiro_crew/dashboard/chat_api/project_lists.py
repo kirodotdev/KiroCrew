@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         atomic_write,
         config_dir,
         deny_non_dashboard_caller,
+        is_sensitive_canonical_path,
         is_sensitive_path,
         read_bounded_json,
         read_bytes_with_retry,
@@ -69,6 +70,24 @@ def _save_recent_project(path: str) -> None:
         atomic_write(fp, json.dumps(existing[:_MAX_RECENT_PROJECTS]), mode=0o600)
 
 
+def _hidden_from_display(d: str) -> bool:
+    """Whether the recents and favourites lists withhold stored entry `d`; worker only.
+
+    An entry stored in its canonical spelling, as the favourites add, the project pick
+    and the `set_project` directive write it, is judged by the canonical gate, which
+    answers inline here, so a resolver stall cooldown cannot hide a healthy directory.
+    Any other spelling, and an entry whose `realpath` fails, keeps the bounded gate,
+    which also judges the spelling as written: an entry spelled under a protected
+    folder stays hidden wherever it links.
+    """
+
+    try:
+        canonical = os.path.realpath(d) == d
+    except OSError:
+        canonical = False
+    return is_sensitive_canonical_path(d) if canonical else is_sensitive_path(d)
+
+
 async def api_recent_projects(request: web.Request) -> web.Response:
     """GET /api/recent-projects — list recently used project directories."""
 
@@ -83,7 +102,9 @@ async def api_recent_projects(request: web.Request) -> web.Response:
         except OSError:
             dirs = []
         return [
-            d for d in dirs if isinstance(d, str) and os.path.isdir(d) and not is_sensitive_path(d)
+            d
+            for d in dirs
+            if isinstance(d, str) and os.path.isdir(d) and not _hidden_from_display(d)
         ]
 
     dirs = await asyncio.to_thread(_read_recent_projects)
@@ -159,7 +180,7 @@ def _read_favorite_projects() -> list[str]:
 
     with _favorite_projects_lock:
         stored = _load_favorite_projects()
-    return [d for d in stored if os.path.isdir(d) and not is_sensitive_path(d)]
+    return [d for d in stored if os.path.isdir(d) and not _hidden_from_display(d)]
 
 
 def _write_favorite_projects(paths: list[str]) -> None:
@@ -181,13 +202,18 @@ def _probe_favorite_candidate(path: str) -> tuple[str, bool, bool]:
     One function so the add handler can hand every filesystem probe to a worker thread
     in a single call: `realpath` walks the symlink chain and the sensitivity check
     resolves too, and on a stalled network mount either would freeze the event loop.
+
+    The path is already canonical here, so the sensitivity check is the canonical-path
+    gate: off the loop it answers inline with the same gate list, where
+    `is_sensitive_path` would resolve again on the resolver pool and read a stall
+    cooldown over a healthy directory as a match.
     """
 
     try:
         resolved = os.path.realpath(os.path.expanduser(path))
     except ValueError:  # a NUL byte or a lone surrogate in the path
         return path, False, False
-    return resolved, os.path.isdir(resolved), is_sensitive_path(resolved)
+    return resolved, os.path.isdir(resolved), is_sensitive_canonical_path(resolved)
 
 
 def _add_favorite_project(path: str) -> list[str]:
@@ -286,8 +312,8 @@ async def api_favorite_project_add(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "path must be a string", "code": "path_not_a_string"}, status=400
         )
-    path = path.strip()
-    if not path:
+    # Kept as sent: a folder name can end in a space.
+    if not path.strip():
         return web.json_response({"error": "path is required", "code": "path_required"}, status=400)
     path, is_dir, sensitive = await asyncio.to_thread(_probe_favorite_candidate, path)
     if not is_dir:
@@ -338,8 +364,8 @@ async def api_favorite_project_remove(request: web.Request) -> web.Response:
     denied = deny_non_dashboard_caller(request, "favorite_project_remove")
     if denied is not None:
         return denied
-    path = (request.query.get("path") or "").strip()
-    if not path:
+    path = request.query.get("path") or ""
+    if not path.strip():
         return web.json_response({"error": "path is required", "code": "path_required"}, status=400)
     try:
         dirs = await asyncio.to_thread(_remove_favorite_project, path)

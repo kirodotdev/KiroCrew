@@ -10,6 +10,7 @@ once, never lost, never promoted again after the move is sealed.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -26,7 +27,14 @@ from kiro_crew import (
 )
 from kiro_crew.apps import bot_grant_store, protected_app_state
 from kiro_crew.config.paths import data_home
-from kiro_crew.dashboard import local_authorization
+from kiro_crew.dashboard import (
+    crew_api_approval_records,
+    crew_api_conversations,
+    crew_api_event_records,
+    crew_api_idempotency,
+    crew_api_response_records,
+    local_authorization,
+)
 
 _SLUG = "atlas"
 _MEMBER = "Atlas"
@@ -66,6 +74,7 @@ def _as_old_layout(home: Path, contents: dict[str, bytes]) -> None:
         (old / f"{_SLUG}.json").write_bytes(data)
         (root / kind / f"{_SLUG}.json").unlink()
     (root / member_records.MIGRATION_MARKER).unlink()
+    member_records._sealed_homes.clear()
 
 
 def _reads() -> tuple[str, list[str], dict | None]:
@@ -109,7 +118,7 @@ def test_the_leaf_is_masked_precreated_and_never_aliased() -> None:
 
 
 def test_the_spelled_names_match_their_owners() -> None:
-    from kiro_crew.apps import protected_app_ui
+    from kiro_crew.apps import app_slack_posts, app_turn_transcripts, protected_app_ui
 
     assert member_records.RECORD_KINDS == (
         members.RULES_DIR_NAME,
@@ -122,6 +131,16 @@ def test_the_spelled_names_match_their_owners() -> None:
         bot_grant_store.APP_BOT_GRANTS_KIND,
         local_authorization.LOCAL_GRANTS_KIND,
         protected_app_ui.APP_UI_KIND,
+        protected_app_state.APP_BROWSER_SITES_KIND,
+        protected_app_state.APP_STARTUP_KIND,
+        crew_api_approval_records.APPROVALS_KIND,
+        crew_api_response_records.RESPONSES_KIND,
+        crew_api_conversations.CONVERSATIONS_KIND,
+        crew_api_event_records.EVENTS_KIND,
+        app_turn_transcripts.KIND,
+        crew_api_idempotency.IDEMPOTENCY_KIND,
+        app_slack_posts.KIND,
+        members.SOUL_DIR_NAME,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,
@@ -414,3 +433,128 @@ def test_a_fresh_home_seals_with_nothing_to_move(home) -> None:
     assert sorted(os.listdir(home / "member-records")) == sorted(
         [member_records.LOCK_NAME, member_records.MIGRATION_MARKER]
     )
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="a mode-0 directory is readable here"
+)
+def test_a_masked_records_directory_reads_unsealed_and_stays_unreadable(home, monkeypatch) -> None:
+    """A sandboxed child whose entry point dropped the marker hits the mask.
+
+    It must not raise out of every record path, and it must not loosen anything: the
+    move reads unsealed and is not attempted, a kind with old records still refuses,
+    a spawn from there is still refused, and no record becomes readable.
+    """
+    contents = _write_all_three()
+    _as_old_layout(home, contents)
+    # Seal the move again, then mask the directory, so only the mask makes it unsealed.
+    root = home / member_records.MEMBER_RECORDS_LEAF
+    (root / member_records.MIGRATION_MARKER).write_text("1\n")
+    before = sorted(os.listdir(root))
+    monkeypatch.setattr(member_records, "last_failure", "")
+    root.chmod(0)
+    try:
+        assert member_records.ensure_migrated() is False
+        assert "is not readable" in member_records.last_failure
+        with pytest.raises(member_records.RecordsNotMoved):
+            member_records.records_dir("member-rules")
+        assert protected_app_state.owner_disabled("fixture"), "an unreadable disable stands"
+        with pytest.raises(PermissionError):
+            protected_app_state.read_grants_text("fixture")
+        with pytest.raises(sandbox.SandboxCeilingUnsealable, match="is not readable"):
+            sandbox._member_records_move()
+    finally:
+        root.chmod(0o700)
+    assert sorted(os.listdir(root)) == before, "nothing was written under the mask"
+    for kind in contents:
+        assert (home / "trust" / kind / f"{_SLUG}.json").exists(), kind
+
+
+def _is_file_as_python_314(self, *, follow_symlinks=True):
+    """``Path.is_file()`` as Python 3.14 answers it: ``False`` for any ``stat`` error."""
+    try:
+        return stat.S_ISREG(os.stat(self, follow_symlinks=follow_symlinks).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="a mode-0 directory is readable here"
+)
+def test_a_masked_records_directory_reads_unsealed_on_python_314(home, monkeypatch) -> None:
+    """3.14's ``Path.is_file()`` swallows the ``EACCES``; the mask must still be named."""
+    root = home / member_records.MEMBER_RECORDS_LEAF
+    root.mkdir(parents=True, exist_ok=True)
+    (root / member_records.MIGRATION_MARKER).write_text("1\n")
+    monkeypatch.setattr(Path, "is_file", _is_file_as_python_314)
+    monkeypatch.setattr(member_records, "last_failure", "")
+    moves: list[Path] = []
+    monkeypatch.setattr(member_records, "migrate_from_trust", lambda r, _t: moves.append(r))
+    root.chmod(0)
+    try:
+        assert member_records.ensure_migrated() is False
+    finally:
+        root.chmod(0o700)
+    assert "is not readable" in member_records.last_failure
+    assert moves == [], "no move is attempted under the mask"
+
+
+def test_a_sealed_home_is_answered_without_touching_the_filesystem(home, monkeypatch) -> None:
+    assert member_records.ensure_migrated()
+
+    def untouched(*_args, **_kwargs):
+        raise AssertionError("the sealed move check touched the filesystem")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "resolve", untouched)
+        patched.setattr(Path, "is_file", untouched)
+        patched.setattr(member_records, "migrate_from_trust", untouched)
+        assert member_records.ensure_migrated()
+
+
+def test_an_unsealed_home_is_checked_again_on_every_call(home, monkeypatch) -> None:
+    real_stat = os.stat
+    marker_checks = {"n": 0}
+    passes = {"n": 0}
+
+    def counted_stat(path, *args, **kwargs):
+        if (
+            isinstance(path, (str, os.PathLike))
+            and Path(path).name == member_records.MIGRATION_MARKER
+        ):
+            marker_checks["n"] += 1
+        return real_stat(path, *args, **kwargs)
+
+    def failing_pass(_root, _trust):
+        passes["n"] += 1
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", counted_stat)
+        patched.setattr(member_records, "migrate_from_trust", failing_pass)
+        assert member_records.ensure_migrated() is False
+        assert member_records.ensure_migrated() is False
+    assert passes["n"] == 2
+    assert marker_checks["n"] == 2
+    assert member_records.ensure_migrated()
+
+
+def test_a_spawn_rechecks_a_seal_this_process_already_saw(home, monkeypatch) -> None:
+    assert member_records.ensure_migrated()
+    (home / "member-records" / member_records.MIGRATION_MARKER).unlink()
+    real = member_records.atomic_write
+
+    def no_marker(path, data, **kwargs):
+        if Path(path).name == member_records.MIGRATION_MARKER:
+            raise OSError(28, "No space left on device")
+        return real(path, data, **kwargs)
+
+    monkeypatch.setattr(member_records, "atomic_write", no_marker)
+    assert member_records.ensure_migrated()
+    with pytest.raises(sandbox.SandboxCeilingUnsealable, match="No space left on device"):
+        sandbox._member_records_move()
+    assert member_records.ensure_migrated() is False
+
+    monkeypatch.setattr(member_records, "atomic_write", real)
+    assert sandbox._member_records_move() is True
+    assert member_records.ensure_migrated()

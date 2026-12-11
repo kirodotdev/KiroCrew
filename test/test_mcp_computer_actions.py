@@ -15,8 +15,9 @@ from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
+from skill_script_helpers import skill_text
 
-from kiro_crew import mcp_computer
+from kiro_crew import mcp_computer, platform_compat
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import policy as cu_policy
 from kiro_crew.computer_use import service as cu_service
@@ -30,6 +31,8 @@ from kiro_crew.computer_use.types import (
     TOOL_CLICK,
     TOOL_DRAG,
     TOOL_GET_STATE,
+    TOOL_LAUNCH_APP,
+    TOOL_LIST_APPS,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
     TOOL_SET_VALUE,
@@ -43,9 +46,7 @@ from kiro_crew.testing.fake_computer_use import (
 )
 from kiro_crew.validation import ValidationError
 
-# ──────────────────────────────────────────────────────────────────────────
 # Coordinate clicking + drag: the one-of rule, the enums, and `auto`
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def _pressable_index() -> int:
@@ -614,7 +615,7 @@ class TestTheSkillContractMatchesTheRuntime:
         assert "invocation-owned partial frame" in text
 
     def test_the_skill_does_not_advertise_an_optional_element_index(self):
-        text = self._SKILL.read_text(encoding="utf-8")
+        text = skill_text(self._SKILL)
         assert "element_index?" not in text
         # And it says WHY, so a reader does not "helpfully" make it optional again.
         assert "required" in text.lower()
@@ -657,7 +658,7 @@ class TestTheSkillContractMatchesTheRuntime:
 
         An example call without ``element_index`` is refused, so a model copying it fails.
         """
-        text = self._SKILL.read_text(encoding="utf-8")
+        text = skill_text(self._SKILL)
         offenders: list[str] = []
         for line in text.splitlines():
             stripped = line.strip()
@@ -679,12 +680,47 @@ class TestTheSkillContractMatchesTheRuntime:
         """
         from kiro_crew.computer_use.types import TRUNCATED_WINDOW_NOTE
 
-        text = self._SKILL.read_text(encoding="utf-8")
+        text = skill_text(self._SKILL)
         # The distinctive opening clause, not the whole sentence: the table wraps it.
         head = TRUNCATED_WINDOW_NOTE.split(",")[0]
         assert head in text, f"SKILL.md does not document the {head!r} response"
         # And the remedy the model can actually act on.
         assert "max_tree_nodes" in TRUNCATED_WINDOW_NOTE
+
+
+def _pin_platform(monkeypatch: pytest.MonkeyPatch, *, windows: bool) -> None:
+    monkeypatch.setattr(platform_compat, "IS_MACOS", not windows)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(platform_compat, "IS_LINUX", False)
+
+
+def test_the_app_examples_name_forms_the_hosts_resolver_accepts(monkeypatch):
+    """Windows has no bundle id, so a macOS example there is refused.
+
+    ``apps_windows.resolve_app`` matches an app name, an image name, the exe stem or a
+    title fragment. The macOS text stays as it was.
+    """
+    _pin_platform(monkeypatch, windows=True)
+    tools = {t["name"]: t for t in mcp_computer._tool_definitions()}
+    shared = [
+        t["inputSchema"]["properties"]["app"]["description"]
+        for name, t in tools.items()
+        if "app" in t["inputSchema"]["properties"] and name != TOOL_LAUNCH_APP
+    ]
+    assert shared
+    for text in shared:
+        assert "'notepad.exe'" in text
+        assert "com.apple" not in text and "bundle id" not in text
+    assert "bundle id" not in tools[TOOL_LIST_APPS]["description"]
+    assert '"notepad.exe"' in skill_text(TestTheSkillContractMatchesTheRuntime._SKILL)
+
+    _pin_platform(monkeypatch, windows=False)
+    macos = {t["name"]: t for t in mcp_computer._tool_definitions()}
+    assert macos[TOOL_GET_STATE]["inputSchema"]["properties"]["app"]["description"] == (
+        "Application to target: a display name ('Finder', 'Preview') or a bundle id "
+        "('com.apple.finder'). Call computer_list_apps to see what is on screen."
+    )
+    assert "with their bundle id and window title" in macos[TOOL_LIST_APPS]["description"]
 
 
 class TestTheDriftWalkHonoursTheSnapshotBudget:

@@ -62,6 +62,7 @@ from kiro_crew.agent_files import (
 from kiro_crew.mcp_gateway.overlay_prune import prune_stale_json
 from kiro_crew.mcp_gateway.rewriter_launch import _WRAPPER_MARKER, _WRAPPER_MARKER_LEGACY
 from kiro_crew.mcp_gateway.rewriter_overlay import _source_sig
+from kiro_crew.members import is_single_path_component
 
 # Logged under the rewriter's logger so an operator reading one pass reads one stream.
 logger = logging.getLogger("kiro_crew.mcp_gateway.rewriter")
@@ -77,6 +78,36 @@ MATE_IDENTITY_PREFIX = "crewmate:"
 def mate_identity(file_id: str) -> str:
     """The stub identity of crewmate file *file_id*: ``crewmate:<id>``."""
     return f"{MATE_IDENTITY_PREFIX}{file_id}"
+
+
+def session_governance_identity(session_key: str, agent: str) -> str:
+    """The identity that governs an app callback from *session_key*, running *agent*.
+
+    A crewmate's worker session runs ``kirocrew-mate-worker`` but is governed as
+    that crewmate too, as a stub it launches is (``crewmate:<id>``, which
+    :func:`governance_agents` expands to both names). Any other session is its
+    *agent*. A worker whose crewmate owns no file stays the worker. ``""``, which
+    the caller refuses, when the session cannot be read. Blocking.
+
+    The execution record is the session's own transcript metadata, which its
+    agent can edit, so this narrows a view's calls and is not a boundary: losing
+    the crewmate name leaves the worker's governance, which already bounds every
+    tool call the agent makes itself.
+    """
+    if agent != MATE_WORKER_AGENT or not session_key:
+        return agent
+    from kiro_crew import mate_worker
+    from kiro_crew.execution_context import read_session_execution
+
+    try:
+        execution = read_session_execution(session_key)
+        if not mate_worker.is_own_worker_execution(execution):
+            return agent
+        name = mate_worker.mate_file_for_member(str(execution.member_id))  # type: ignore[union-attr]
+    except Exception:  # noqa: BLE001 - an identity that cannot be read governs nothing
+        logger.warning("session %s: crewmate identity not readable", session_key, exc_info=True)
+        return ""
+    return mate_identity(name) if _is_file_id(name) else agent
 
 
 def mate_overlay_dir(overlay_dir: Path | str) -> Path:
@@ -95,6 +126,7 @@ class MateSources:
 
     files: tuple[Path, ...] = ()
     complete: bool = True
+    declared_incomplete: bool = False
 
 
 def governance_agents(identity: str) -> tuple[str, ...] | None:
@@ -119,9 +151,8 @@ def governance_agents(identity: str) -> tuple[str, ...] | None:
     return (MATE_WORKER_AGENT, identity)
 
 
-def _is_file_id(name: str) -> bool:
-    """Whether *name* names one file in a folder rather than a path."""
-    return bool(name) and "/" not in name and "\\" not in name and name not in (".", "..")
+#: Whether a name names one file in a folder rather than a path: the shared rule.
+_is_file_id = is_single_path_component
 
 
 def mate_dir_refused(target: Path) -> bool:
@@ -199,14 +230,15 @@ def with_conductor_source(sources: list[Path], mate_dir: Path | None) -> list[Pa
 def list_mate_sources(mate_dir: Path) -> MateSources:
     """The crewmate files under *mate_dir* this pass may rewrite.
 
-    Taken: a plain ``<id>.json`` / ``<id>.md`` that is not the mate conductor or
-    worker spec and that the crewmate owner record names (an id this instance
-    wrote). Skipped with a log line, and treated as absent rather than as a
-    doubt: a symlinked or non-folder *mate_dir*, a symlinked file, and an id the
-    record does not name. The set stays complete (cacheable) and sets no
-    ``live_incomplete``, as the agents loop treats a source its hardened reader
-    refuses. Only an unreadable listing or owner record makes it incomplete.
-    Blocking.
+    Taken: a plain ``<id>.json`` / ``<id>.md`` (the id its name maps back to,
+    ``mate_config.mate_id_of_file``) that is not the mate conductor or worker
+    spec and that the crewmate owner record names (an id this instance wrote).
+    Skipped with a log line, and treated as absent rather than as a doubt: a
+    symlinked or non-folder *mate_dir*, a symlinked file, a name that is not its
+    Bot's own file, and an id the record does not name. The set stays complete
+    (cacheable) and sets no ``live_incomplete``, as the agents loop treats a
+    source its hardened reader refuses. Only an unreadable listing or owner
+    record makes it incomplete. Blocking.
     """
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
 
@@ -223,7 +255,7 @@ def list_mate_sources(mate_dir: Path) -> MateSources:
         logger.warning(
             "crewmate folder %s is a symlink or not a folder; no crewmate overlays", mate_dir
         )
-        return MateSources()
+        return MateSources(declared_incomplete=True)
     try:
         listing = iter_agent_spec_files_strict(mate_dir)
     except OSError as exc:
@@ -231,17 +263,23 @@ def list_mate_sources(mate_dir: Path) -> MateSources:
             "crewmate folder %s cannot be listed (%s); no crewmate overlays", mate_dir, exc
         )
         return MateSources(complete=False)
-    from kiro_crew.mate_config import MateConfigError, crewmate_file_on_record
+    from kiro_crew.mate_config import MateConfigError, crewmate_file_on_record, mate_id_of_file
 
     taken: list[Path] = []
+    declared_incomplete = False
     for path in listing:
-        if is_mate_service_agent(path.stem):
-            continue
         if not _is_plain_file(path):
             logger.warning("crewmate file %s is a symlink or not a file; no overlay for it", path)
+            declared_incomplete = True
+            continue
+        mate_id = mate_id_of_file(path)
+        if not mate_id:
+            logger.warning("crewmate file %s is not its Bot's own file; no overlay for it", path)
+            continue
+        if is_mate_service_agent(mate_id):
             continue
         try:
-            on_record = crewmate_file_on_record(path.stem)
+            on_record = crewmate_file_on_record(mate_id)
         except MateConfigError as exc:
             logger.warning("%s; no crewmate overlays this pass", exc)
             return MateSources(complete=False)
@@ -252,7 +290,7 @@ def list_mate_sources(mate_dir: Path) -> MateSources:
             )
             continue
         taken.append(path)
-    return MateSources(tuple(taken))
+    return MateSources(tuple(taken), declared_incomplete=declared_incomplete)
 
 
 def establish_mate_sources(mate_dir: Path) -> tuple[MateSources, dict[str, Any]]:
@@ -290,6 +328,7 @@ class MatePass:
     written: set[str] = field(default_factory=set)
     results: dict[str, int] = field(default_factory=dict)
     incomplete: bool = False
+    declared_incomplete: bool = False
 
 
 def rewrite_mate_overlays(
@@ -311,7 +350,7 @@ def rewrite_mate_overlays(
     writes it to the given path, returning its wrapped-server count or ``None``
     when the write failed.
     """
-    out = MatePass(incomplete=not sources.complete)
+    out = MatePass(incomplete=not sources.complete, declared_incomplete=sources.declared_incomplete)
     target_dir = mate_overlay_dir(overlay_dir)
     if mate_dir_refused(target_dir):
         # Nothing is written into, or pruned from, a folder that is not ours.
@@ -354,6 +393,7 @@ def _write_each(
     agents_dir: Path | None = None,
 ) -> None:
     from kiro_crew.agent_discovery import read_agent_spec_strict
+    from kiro_crew.mate_config import mate_id_of_file
     from kiro_crew.mcp_gateway.rewriter import _overlay_names_collide
 
     # Overlay names by casefold, as the agents loop keeps them: a second name
@@ -361,23 +401,26 @@ def _write_each(
     # file in *target_dir* (a case-insensitive folder), never just for folding.
     claimed: dict[str, str] = {}
     for path in sources.files:
-        identity = mate_identity(path.stem)
+        # The overlay is named like the Bot's file; the identity is the Bot's id.
+        mate_id = mate_id_of_file(path)
+        identity = mate_identity(mate_id)
         overlay_name = f"{path.stem}.json"
         if identity in taken:
             logger.warning(
                 "crewmate %r: an agent in ~/.kiro/agents declares the name %r, which is "
                 "this crewmate's broker identity; no overlay for the crewmate until one "
                 "is renamed",
-                path.stem,
+                mate_id,
                 identity,
             )
+            out.declared_incomplete = True
             continue
-        shadowed = _shadowed_by_agent(agents_dir, path.stem)
+        shadowed = _shadowed_by_agent(agents_dir, mate_id)
         if shadowed is None:
             out.incomplete = True
             continue
         if shadowed:
-            app = _own_app_export(agents_dir, path.stem)
+            app = _own_app_export(agents_dir, mate_id)
             if app:
                 # Registration rewrites this export on every start, so a warning here
                 # would repeat on every pass for a precedence that is by design.
@@ -385,14 +428,14 @@ def _write_each(
                     "crewmate %r: enabled app %r exports an agent of the same name to "
                     "~/.kiro/agents, so the Bot's chats run that app's agent, not this "
                     "crewmate file; no overlay for it",
-                    path.stem,
+                    mate_id,
                     app,
                 )
             else:
                 logger.warning(
                     "crewmate %r: an agent in ~/.kiro/agents has the same name, so no "
                     "session binds this crewmate file; no overlay for it until one is renamed",
-                    path.stem,
+                    mate_id,
                 )
             continue
         first = claimed.get(overlay_name.casefold())
@@ -400,9 +443,10 @@ def _write_each(
             logger.warning(
                 "crewmate %r: its overlay is the same file as %s on this case-insensitive "
                 "folder; no overlay for it",
-                path.stem,
+                mate_id,
                 first,
             )
+            out.declared_incomplete = True
             continue
         try:
             spec = read_agent_spec_strict(path, operation="mcp_overlay_rewrite", source="unknown")
@@ -414,9 +458,11 @@ def _write_each(
             # cached, so the next one retries.
             logger.warning("crewmate file %s unreadable (%s); no overlay for it", path, exc)
             out.incomplete = out.incomplete or not isinstance(exc, ValueError)
+            out.declared_incomplete = True
             continue
         if not isinstance(spec, dict):
             logger.warning("crewmate file %s is not an agent spec; no overlay for it", path)
+            out.declared_incomplete = True
             continue
         claimed.setdefault(overlay_name.casefold(), overlay_name)
         # The file's own ``name`` is not trusted for the identity: it is the id.
@@ -578,8 +624,12 @@ def worker_overlay_spec(overlay_dir: Path, session_key: str | None) -> dict[str,
                 if shaped is not None:
                     stubs[server] = shaped
     if _is_file_id(name):
+        from kiro_crew.mate_config import mate_config_path
+
         mates = mate_overlay_dir(overlay_dir)
-        overlay = None if mate_dir_refused(mates) else _read_mate_overlay(mates / f"{name}.json")
+        # Named like the Bot's own file, as the pass writes it (:func:`_write_each`).
+        own = mates / f"{mate_config_path(name).stem}.json"
+        overlay = None if mate_dir_refused(mates) else _read_mate_overlay(own)
         if overlay is not None and overlay.get("name") != mate_identity(name):
             logger.warning("crewmate overlay for %r carries another identity; no stubs", name)
             overlay = None

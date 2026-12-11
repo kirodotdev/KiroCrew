@@ -19,6 +19,7 @@ import { waitFor, fireEvent, act } from '@testing-library/react'
 import { PENDING_PATH, PRESENCE_PATH } from '../apps/crew-companion/constants'
 import type { SessionWatchOptions } from '../apps/crew-companion/sessionWatch'
 import { namedCeiling } from './namedCeiling'
+import { pressMouse } from './mousePress'
 
 // The theme adopt is a real same-origin read in production; here it just resolves so
 // the bootstrap gets as far as `createRoot`.
@@ -271,7 +272,7 @@ function ringDoorbell(): void {
 /** Press and release on the companion at one point — a tap, not a drag. */
 function tapPet(at = { x: 340, y: 240 }): void {
   const pet = petEl()
-  fireEvent.mouseDown(pet, { clientX: at.x, clientY: at.y, button: 0 })
+  pressMouse(pet, { clientX: at.x, clientY: at.y, button: 0 })
   fireEvent.click(pet, { clientX: at.x, clientY: at.y })
 }
 
@@ -754,7 +755,7 @@ describe('pointer and keyboard on the companion', () => {
   it('does NOT open the panel when the press turned into a drag', async () => {
     await mountPet()
     const pet = petEl()
-    fireEvent.mouseDown(pet, { clientX: 340, clientY: 240, button: 0 })
+    pressMouse(pet, { clientX: 340, clientY: 240, button: 0 })
     // Past CLICK_SLOP (6px) the release is a drop, not a tap.
     fireEvent.click(pet, { clientX: 420, clientY: 300 })
     expect(api.panelOpen).not.toHaveBeenCalled()
@@ -809,7 +810,7 @@ describe('pointer and keyboard on the companion', () => {
     )
     expect(labels).toEqual(['Change avatar', 'Turn off companion'])
     // The backdrop is a real element under the cursor, so a press on it closes.
-    fireEvent.mouseDown(document.querySelector('.cc-menu-backdrop') as HTMLElement)
+    pressMouse(document.querySelector('.cc-menu-backdrop') as HTMLElement)
     await waitFor(() => expect(document.querySelector('.cc-menu-host')).toBeNull())
   })
 

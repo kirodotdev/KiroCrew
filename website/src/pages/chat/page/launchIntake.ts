@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { SetURLSearchParams } from 'react-router-dom'
 
+import type { LaunchOrigin } from '../../../api/client/chat'
 import type { ChatLaunchOptions } from '../../../app-sdk'
 import { chatLaunchOpensDraft } from '../../../app-sdk/chatLaunch'
 import type { ComposerDraftStore } from '../../../chat-core/composer/draftStore'
@@ -18,9 +19,9 @@ import { uniqueNotificationTs } from './notificationTs'
 
 /**
  * How text reaches the composer from outside a keystroke: the Redux
- * `pendingInput` hand-off (the Projects page, the command palette, a follow-up
- * card), a popout's `?prefill=` fallback URL, an error surface's "Ask the
- * agent" hand-off, an app's launch intent, the auto-send those arm, and a
+ * `pendingInput` hand-off (the command palette, a follow-up card), a popout's
+ * `?prefill=` fallback URL, an error surface's "Ask the agent" hand-off, an
+ * app's launch intent, the auto-send those arm, and a
  * widget action's prefill. Only an explicit request
  * (`?autoSend=1`, a signed token, an app launch) ever sends; everything else
  * seeds the composer for the user to review.
@@ -66,7 +67,7 @@ export function usePendingInputIntake({
   setInput,
   raisePrefillHint,
 }: PendingInputIntakeOptions) {
-  // Consume pendingInput from Redux (e.g. from "Chat" button on Projects page)
+  // Consume pendingInput from Redux (e.g. from the command palette)
   useEffect(() => {
     if (pendingInput) {
       dispatch(setPendingInput(null))
@@ -492,7 +493,11 @@ export function useAppLaunchIntake({
 
 interface AutoSendIntakeOptions {
   connected: boolean
-  send: (optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean) => Promise<boolean>
+  send: (
+    optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean, sendNow?: boolean,
+    onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void,
+    ownFiles?: readonly string[], launchOrigin?: LaunchOrigin,
+  ) => Promise<boolean>
   autoSendTick: number
   autoSendRef: MutableRefObject<string | null>
   appLaunchSendRef: MutableRefObject<{ slotKey?: string } | null>
@@ -520,7 +525,11 @@ export function useAutoSendIntake({
     const appLaunch = appLaunchSendRef.current
     autoSendRef.current = null
     appLaunchSendRef.current = null
-    const start = () => send(txt, appLaunch?.slotKey, undefined, !!appLaunch)
+    // A launch's text was not typed by the person, so it goes out as context,
+    // forwarded from a pop-out or not.
+    const start = () => appLaunch
+      ? send(txt, appLaunch.slotKey, undefined, true, false, undefined, undefined, undefined, 'software')
+      : send(txt, undefined, undefined, false)
     // A channel challenge link's prompt is already in its thread (`channelChallengeSend`).
     if (takeChallengeAutoSend(autoSendRef, txt)) void sendAsChallenge(start)
     else void start()

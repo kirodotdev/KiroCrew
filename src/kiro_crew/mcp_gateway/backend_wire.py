@@ -14,7 +14,10 @@ import asyncio
 import contextlib
 import json
 from dataclasses import dataclass, replace
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from kiro_crew.mcp_caller import (
     CALLER_META_KEY,
@@ -117,6 +120,11 @@ class _PendingRequest:
     # lease transition the reply confirms or refuses. Empty for every other
     # method.
     resource_uri: str = ""
+    # The URIs a request's ``params.notifications.resourceSubscriptions`` names
+    # (only a ``subscriptions/listen`` carries one), so a resource update
+    # tagged with that listen reaches its stub only for a URI the stub itself
+    # asked about. Empty for every other request.
+    listen_uris: frozenset[str] = frozenset()
     # For a ``resources/subscribe``/``unsubscribe`` on an identity-capable
     # server: the caller whose block was injected into the forward. Recorded
     # into ``_grant_callers`` when the server GRANTS, so a later release can
@@ -462,25 +470,54 @@ def _inject_tenant_meta(msg: dict[str, Any], nonce: str) -> dict[str, Any]:
 # --- Helpers ----------------------------------------------------------------
 
 
-async def _write_json_line(writer: asyncio.StreamWriter, obj: Any) -> None:
+class ForwardWithdrawn(Exception):
+    """A frame was not written: its sender stopped being admitted while it waited.
+
+    Raised by :func:`_write_json_lines` when its ``admitted`` check, asked once the
+    backend's write lock is held, answers False.
+    """
+
+
+ForwardWithdrawn.__module__ = "kiro_crew.mcp_gateway.backend"
+
+
+async def _write_json_line(
+    writer: asyncio.StreamWriter, obj: Any, admitted: Optional[Callable[[], bool]] = None
+) -> None:
     """Serialize ``obj`` as one JSON-RPC line and drain the writer.
 
     Backpressure matters: without ``drain()`` a slow backend can let the
     OS pipe buffer fill and silently stall the gateway loop (Phase-0
     item #2). Every write goes through this helper.
     """
-    await _write_json_lines(writer, [obj])
+    await _write_json_lines(writer, [obj], admitted=admitted)
 
 
-async def _write_json_lines(writer: asyncio.StreamWriter, objs: list[Any]) -> None:
+async def _write_json_lines(
+    writer: asyncio.StreamWriter,
+    objs: list[Any],
+    *,
+    before_write: Optional[Callable[[], bool]] = None,
+    admitted: Optional[Callable[[], bool]] = None,
+) -> bool:
     """:func:`_write_json_line` for several frames in ONE write and one drain,
-    so no other writer's frame can land between them."""
+    so no other writer's frame can land between them.
+
+    *before_write* runs once the write lock is held; when it returns False
+    nothing is written and this returns False (a serialized call cancelled
+    while it waited behind another write, ``backend_caller_scope``).
+    *admitted*, when given, is asked next, right before the write; False raises
+    :class:`ForwardWithdrawn` with nothing written."""
     payload = b"".join(
         json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n" for obj in objs
     )
     lock = getattr(writer, "_mc_write_lock", None)
     guard: Any = lock if lock is not None else contextlib.nullcontext()
     async with guard:
+        if before_write is not None and not before_write():
+            return False
+        if admitted is not None and not admitted():
+            raise ForwardWithdrawn("the sender is no longer admitted")
         writer.write(payload)
         # Bounded: a backend that stopped reading its stdin must not hang the
         # forwarding coroutine (and the heartbeat sweeper) forever. On timeout
@@ -490,3 +527,4 @@ async def _write_json_lines(writer: asyncio.StreamWriter, objs: list[Any]) -> No
             await asyncio.wait_for(writer.drain(), timeout=_WRITE_DRAIN_TIMEOUT_SECS)
         except asyncio.TimeoutError as exc:
             raise BrokenPipeError("backend stdin drain timed out") from exc
+    return True

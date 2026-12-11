@@ -23,6 +23,7 @@ the map.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures  # noqa: F401 - owner: path_probe
 import contextlib  # noqa: F401
 import datetime as _dt  # noqa: F401
 import errno  # noqa: F401
@@ -82,6 +83,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     update_config_locked,
 )
 from kiro_crew.config.sections import (  # noqa: F401
+    DEFAULT_APPROVAL_MODES,
     LINK_PATTERN_PATTERN_MAX_LEN,
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
@@ -159,7 +161,9 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
     _branch_file_patch,
     _cat_file_blobs,
     _cat_file_lines,
+    _dubious_ownership_response,
     _git_repo_listing,
+    _is_dubious_ownership_verdict,
     _is_not_a_repo_verdict,
     _porcelain_unquote,
     _probe_git_dir,
@@ -220,6 +224,7 @@ from kiro_crew.dashboard.file_api.path_probe import (  # noqa: F401
     _probe_request_path,
     _run_path_probe,
     _tracked_path_probe,
+    _unc_path_refused,
     _validate_dashboard_path,
 )
 from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
@@ -299,6 +304,9 @@ from kiro_crew.dashboard.file_api.sheet import (  # noqa: F401
     api_file_sheet,
 )
 from kiro_crew.dashboard.file_api.transfer import (  # noqa: F401
+    _close_late_checked_file,
+    _close_late_media,
+    _close_off_loop,
     _download_read_chunk,
     _parse_range_header,
     _stream_unscanned_download,
@@ -341,6 +349,9 @@ from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     require_owner_dashboard_request,
 )
 from kiro_crew.dashboard.handlers.messaging import _resolve_session_target  # noqa: F401
+from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: uploads
+    _is_path_too_long_error,
+)
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SESSION_FOLDER_ROOT_MAX_CHARS,
@@ -369,23 +380,33 @@ from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
 )
+from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
+    GIT_DUBIOUS_OWNERSHIP_CODE,
+    GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
+    GIT_DUBIOUS_OWNERSHIP_MESSAGE,
+)
 from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,
     patch_hunks,
 )
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope  # noqa: F401
+from kiro_crew.git_worktree_scope import (  # noqa: F401
+    git_path_output,
+    worktree_probe_failure_is_empty_scope,
+)
 from kiro_crew.github_runner import validate_provider_executable  # noqa: F401
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
     is_unc_shape,
     safe_read_file_bytes,
     safe_read_prefix,
+    unc_probe_allowed,
 )
 from kiro_crew.image_refs import PATH_MARKS  # noqa: F401 - owner: uploads
 from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned_io
 from kiro_crew.messaging.display_safety import redact_for_display  # noqa: F401
 from kiro_crew.messaging.outbound_files import OutboundFile  # noqa: F401
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime  # noqa: F401
+from kiro_crew.notifications.config_syntax_note import ring_for_refused_save  # noqa: F401
 from kiro_crew.owner_only_files import (  # noqa: F401 - owner: uploads, pinned_io
     OWNER_ONLY_FILE_MODE,
     SQLITE_SIDECAR_SUFFIXES,
@@ -484,6 +505,8 @@ logger = logging.getLogger(__name__)
 # ``channel_upload`` owner. Bound by attribute: the one ``import`` of this name stays the
 # function-local one from ``kiro_crew.slack.handler``.
 is_tracked_channel = _owner_channel_upload.is_tracked_channel
+# Its code-channel sibling, bound the same way and for the same reason.
+code_channel_workdir = _owner_channel_upload.code_channel_workdir
 
 # The per-leg caption-ceiling refusal shared by the two upload legs, defined in the
 # ``channel_upload`` owner. Bound by attribute so the composed endpoints (which run
@@ -625,6 +648,11 @@ _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per file
 #: Largest file ``/api/file-download`` reads whole into memory. A larger one is
 #: streamed in bounded chunks. The route is owner-only and does not scan content.
 _DOWNLOAD_SCAN_MAX_BYTES = _MAX_UPLOAD_BYTES
+#: The byte count of a ``/api/file-download`` body, sent beside Content-Length.
+#: A proxy that re-frames the body, such as an HTTP/2 tunnel, drops
+#: Content-Length and keeps this header, and the dashboard reads it to choose
+#: between buffering the file in the page and the browser's own download.
+_FILE_SIZE_HEADER = "X-File-Size"
 #: How long one chunk read of an unscanned download may take before the
 #: response is dropped. A healthy disk answers a chunk in milliseconds; a hung
 #: network mount never does, and the read must not hold the response open.
@@ -741,7 +769,10 @@ _ALLOWED_TEXT_EXT = {
     ".ts",
     ".tsx",
     ".jsx",
+    # The viewer renders these only inside a fully sandboxed frame: no script
+    # and no same-origin access.
     ".html",
+    ".htm",
     ".css",
     ".sh",
     ".bash",
@@ -753,10 +784,9 @@ _ALLOWED_TEXT_EXT = {
     ".cpp",
     ".h",
     ".hpp",
-    # More source and config text. Stored as uploaded bytes and read back as
-    # text: file-read answers text/plain, file-download is attachment + nosniff,
-    # and none of these is a .html/.htm the viewer would render. A server-side
-    # language extension (.php) is never executed here.
+    # More source and config text, stored as uploaded bytes: file-read answers
+    # text/plain, file-download is attachment + nosniff, the viewer renders none
+    # of these as a page, and a server-side language (.php) never executes here.
     ".php",
     ".sql",
     ".kt",
@@ -776,6 +806,9 @@ _ALLOWED_DOC_EXT = {
     ".ppt",
     ".pptx",
     ".potx",
+    # Outlook messages. No signature check: .msg also names plain-text files
+    # (ROS message definitions, Tcl message catalogs).
+    ".msg",
     ".odt",
     ".ods",
     ".odp",
@@ -783,6 +816,7 @@ _ALLOWED_DOC_EXT = {
     ".zip",
     ".tar",
     ".gz",
+    ".tgz",
 }
 #: Video containers accepted at the upload boundary. Deliberately narrower than
 #: ``FileRenderers``' VIDEO_EXTS: every entry here must be verifiable by
@@ -875,6 +909,7 @@ _RASTER_EXT_MIME: dict[str, str] = {
 _MAGIC_PREFIXES: dict[str, tuple[bytes, ...]] = {
     ".pdf": (b"%PDF-",),
     ".gz": (b"\x1f\x8b",),
+    ".tgz": (b"\x1f\x8b",),
 }
 #: Read-path extras the shared raster table does not cover (served by
 #: ``api_file_raw`` but never accepted at the upload boundary).
@@ -887,6 +922,13 @@ _READ_PATH_EXTRA_MAGIC: tuple[tuple[bytes, str], ...] = (
 #: program holds the file without sharing it for reading (a Windows sharing or
 #: lock violation), and the same request succeeds once that program closes it.
 _FILE_BUSY_ERROR = "the file is open in another program; close it there and retry"
+#: The ``error`` a file read answers with its 400 ``unc_path_refused``: opening a
+#: network path makes Windows connect to that host, so only shares under the
+#: gateway's own folders are opened (see ``hooks.unc_probe_allowed``).
+_UNC_PATH_REFUSED_ERROR = (
+    "network (UNC) paths outside Kiro Crew's own folders are not opened; for a WSL "
+    "project, run Kiro Crew inside WSL and open its dashboard from the Windows browser"
+)
 
 
 #: Canonical upload extension per sniffed raster type: the suffix a mislabelled
@@ -1208,7 +1250,7 @@ async def api_browse_dirs(request: web.Request) -> web.Response:
             return _probe_busy_response(resource="drives", operation="browse_dirs", caller=caller)
         _sel().log_api_access(caller=caller, operation="browse_dirs", outcome="allowed", resources="drives")
         return web.json_response({"path": "", "parent": "", "dirs": drives})
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     # Off-loop: realpath then the isdir probe, on a caller-supplied root (the
     # shared resolver answers $HOME for an unnamed one). is_sensitive_path below
     # resolves on its own bounded pool, so it cannot wedge the loop.
@@ -1260,7 +1302,7 @@ async def api_browse_files(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     # Off-loop: realpath then the isdir probe, on a caller-supplied root (the
     # shared resolver answers $HOME for an unnamed one). is_sensitive_path below
     # resolves on its own bounded pool, so it cannot wedge the loop.

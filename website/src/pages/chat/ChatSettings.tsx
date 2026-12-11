@@ -109,12 +109,24 @@ export interface ChatConfig {
    *  reply card beside it (`NeedsMeHoverCard`). Default true. When false no
    *  card opens; the rows and their badges are unchanged. */
   needsMeHoverCard: boolean
+  /** Desktop: a two-finger sideways trackpad swipe opens and closes the side
+   *  panel on the chat page and the Bots page (`useSidePanelSwipe`). Default
+   *  true. When false neither page listens for it; the panel's toggle button,
+   *  its keyboard shortcut and the phone's finger drag are unchanged. */
+  sidePanelSwipe: boolean
   /** How many lines a session card's title may wrap onto before it is cut
    *  off. 1 (the default) keeps the single-line ellipsis. */
   sessionTitleLines: CardLineCount
   /** How many lines a session card's latest-message preview may wrap onto
    *  before it is cut off. 1 (the default) keeps the single-line ellipsis. */
   sessionPreviewLines: CardLineCount
+  /** Show the owning agent's name on the first line of a session card. Default
+   *  true. When false the name is dropped and the rest of that line (the
+   *  timestamp and markers) moves up beside the title, so each card loses a
+   *  row: useful when every session belongs to the same agent. */
+  showAgentNameOnCards: boolean
+  /** Render sidebar session cards as title-only rows. */
+  compactSessionCards: boolean
   /** Opt in to a plain click on a sidebar session giving it its own session
    *  tab, as the row menu's "Open in a session tab" does, instead of replacing
    *  the session in the active tab. Default false: the replace is what keeps
@@ -131,6 +143,9 @@ export interface ChatConfig {
    *  the user's call rather than something a client with no stored config
    *  inherits. Cmd/Ctrl+Shift+V remains the per-paste escape hatch either way. */
   showFullPastes: boolean
+  /** Fence a paste that is clearly code with its language. Default true;
+   *  Cmd/Ctrl+Shift+V skips it for one paste. */
+  fencePastedCode: boolean
   /** Open tool call rows (the per-call pill and the group row around several
    *  calls) expanded instead of collapsed. Initial state only: a row the user
    *  toggled keeps that choice. Default false, so a client with no stored
@@ -146,10 +161,6 @@ export interface ChatConfig {
    *  than something a client with no stored config inherits. The pencil button
    *  is the edit path either way. */
   doubleClickToEdit: boolean
-  /** Opt in to Escape in the composer needing a second press to stop a running
-   *  turn (#23462): the first arms and shows "Esc again to stop". Default false,
-   *  so a client with no stored choice keeps the single-press stop (#22315). */
-  doubleEscapeToStop: boolean
   /** Move the transcript to the bottom when you send (#25754). Default true.
    *  When false a send leaves the view where it is; following a streaming reply
    *  while you are already at the bottom is unchanged. */
@@ -185,7 +196,7 @@ const LS_KEY = 'mc-chat-config'
  *  it. The sidebar's view toggle persists this flag BEFORE creating its first
  *  column, so a deliberate board user always has an explicit `true` stored and
  *  is unaffected by the default. */
-const DEFAULTS: ChatConfig = { historyExpanded: true, showTimestamps: true, showTurnStats: true, sendOnEnter: 'enter', collapseAllSteps: true, confirmCloseSession: false, simplifiedToolNames: true, contentWidth: 'compact', widenTables: false, codeWrap: 'auto', tagColumnsEnabled: false, fileChipStyle: 'expanded', followUpLayout: 'scroll', streamMode: 'smooth', showContextPct: false, showContextTokens: false, pinLastPrompt: true, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false, sidebarClickOpensTab: false, spellcheck: true, arrowKeyPromptHistory: true, inlineMarkdown: false, optimizeBeforeSend: false, showOptimizePrompt: true, showFullPastes: false, toolCallsStartExpanded: false, reasoningStartsExpanded: false, doubleClickToEdit: false, doubleEscapeToStop: false, scrollOnSend: true, dimInactivePanes: true, minimapSide: 'left', messageFontSize: DEFAULT_MESSAGE_FONT_SIZE, fullTitlesOnScroll: false, needsMeHoverCard: true, sessionTitleLines: 1, sessionPreviewLines: 1 }
+const DEFAULTS: ChatConfig = { historyExpanded: true, showTimestamps: true, showTurnStats: true, sendOnEnter: 'enter', collapseAllSteps: true, confirmCloseSession: false, simplifiedToolNames: true, contentWidth: 'compact', widenTables: false, codeWrap: 'auto', tagColumnsEnabled: false, fileChipStyle: 'expanded', followUpLayout: 'scroll', streamMode: 'smooth', showContextPct: false, showContextTokens: false, pinLastPrompt: true, hideEmptyFolderBody: false, countSubfolderContents: false, hideEmptyFolders: false, sidebarClickOpensTab: false, spellcheck: true, arrowKeyPromptHistory: true, inlineMarkdown: false, optimizeBeforeSend: false, showOptimizePrompt: true, showFullPastes: false, fencePastedCode: true, toolCallsStartExpanded: false, reasoningStartsExpanded: false, doubleClickToEdit: false, scrollOnSend: true, dimInactivePanes: true, minimapSide: 'left', messageFontSize: DEFAULT_MESSAGE_FONT_SIZE, fullTitlesOnScroll: false, needsMeHoverCard: true, sidePanelSwipe: true, sessionTitleLines: 1, sessionPreviewLines: 1, showAgentNameOnCards: true, compactSessionCards: false }
 
 const clampMessageFontSize = (n: number): number =>
   Math.max(MIN_MESSAGE_FONT_SIZE, Math.min(MAX_MESSAGE_FONT_SIZE, Math.round(n)))
@@ -244,10 +255,13 @@ export function loadChatConfig(): ChatConfig {
     if (typeof cfg.hideEmptyFolders !== 'boolean') cfg.hideEmptyFolders = false
     if (typeof cfg.fullTitlesOnScroll !== 'boolean') cfg.fullTitlesOnScroll = false
     if (typeof cfg.needsMeHoverCard !== 'boolean') cfg.needsMeHoverCard = true
+    if (typeof cfg.sidePanelSwipe !== 'boolean') cfg.sidePanelSwipe = true
     // Coerced, not trusted: anything but 1, 2 or 3 would pick no clamp class
     // and leave the card's text unbounded.
     if (!isCardLineCount(cfg.sessionTitleLines)) cfg.sessionTitleLines = 1
     if (!isCardLineCount(cfg.sessionPreviewLines)) cfg.sessionPreviewLines = 1
+    if (typeof cfg.showAgentNameOnCards !== 'boolean') cfg.showAgentNameOnCards = true
+    if (typeof cfg.compactSessionCards !== 'boolean') cfg.compactSessionCards = false
     // Coerced, not trusted: a stored non-boolean must not decide whether a
     // sidebar click opens a tab.
     if (typeof cfg.sidebarClickOpensTab !== 'boolean') cfg.sidebarClickOpensTab = false
@@ -255,12 +269,12 @@ export function loadChatConfig(): ChatConfig {
     // string turn off paste collapsing, which is the main-thread guard for a
     // very large paste.
     if (typeof cfg.showFullPastes !== 'boolean') cfg.showFullPastes = false
+    if (typeof cfg.fencePastedCode !== 'boolean') cfg.fencePastedCode = true
     if (typeof cfg.toolCallsStartExpanded !== 'boolean') cfg.toolCallsStartExpanded = false
     if (typeof cfg.reasoningStartsExpanded !== 'boolean') cfg.reasoningStartsExpanded = false
     // Coerced, not trusted: a stored non-boolean must not attach the
     // double-click gesture that replaces word selection on the bubble.
     if (typeof cfg.doubleClickToEdit !== 'boolean') cfg.doubleClickToEdit = false
-    if (typeof cfg.doubleEscapeToStop !== 'boolean') cfg.doubleEscapeToStop = false
     if (typeof cfg.scrollOnSend !== 'boolean') cfg.scrollOnSend = true
     if (typeof cfg.dimInactivePanes !== 'boolean') cfg.dimInactivePanes = true
     if (cfg.minimapSide !== 'left' && cfg.minimapSide !== 'right') cfg.minimapSide = 'left'
@@ -426,8 +440,12 @@ export interface DashboardConfig {
   restore_window_minutes: number
   merge_queued_messages: boolean
   default_memory_mode: MemoryMode
+  /** The approval mode the owner's plain New chat opens on (`dashboard.default_approval_mode`). */
+  default_approval_mode?: 'normal' | 'trust_reads'
   /** New chats start in conductor mode where it is offered (`dashboard.new_chat_crew_mode`). */
   new_chat_crew_mode?: boolean
+  /** New chats open in the previous chat's working directory (`dashboard.new_chat_previous_project`). */
+  new_chat_previous_project?: boolean
   widget_density: 'more' | 'less'
   verbosity: 'default' | 'concise' | 'answer_only'
   /** Language code the agent replies in; '' = the language of the user's message. */
@@ -435,6 +453,7 @@ export interface DashboardConfig {
   quick_send: boolean
   session_grid: boolean
   tail_fork_enabled: boolean
+  fork_inherits_pin: boolean
   link_previews: boolean
   link_patterns: { pattern: string; url: string }[]
   mcp_app_panel: boolean

@@ -2,7 +2,7 @@ import { memo, useState, type ReactNode } from 'react'
 import { KiroSignInStrip, requestIdOf } from '../../components/KiroSignInDialog'
 import KiroCliSignInRow from './KiroCliSignInRow'
 import { useMutation } from '@tanstack/react-query'
-import { ExternalLink, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
+import { ChevronRight, ExternalLink, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
 
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -25,6 +25,8 @@ import { AgentSpecChoiceCard, agentSpecAmbiguity } from './AgentSpecChoiceCard'
 import { injectOpensTurn } from './RecoveryCard'
 import { HostSandboxUnavailableCard, isHostSandboxUnavailable } from './HostSandboxUnavailableCard'
 import { resumeProseFor } from './gatewayNotice'
+import { fmtMessageTime, fmtMessageTimeFull } from './messageTime'
+import { useRowDisclosure } from './rowDisclosure'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 
@@ -209,23 +211,20 @@ const KIRO_CLI_MISSING_KIND = 'kiro_cli_missing'
 export const isKiroCliMissing = (m: Pick<ChatMessage, 'kind' | 'meta'>): boolean =>
   m.kind === KIRO_CLI_MISSING_KIND || (m.meta as { kind?: string } | undefined)?.kind === KIRO_CLI_MISSING_KIND
 
-/** Row kinds the backend stamps on the error a Kiro Cloud chat leaves when it
- *  moved onto a new cloud sandbox (`providers/acp_runtime_start.py`): its cloud
- *  session could not be reopened (`replayed`), or Edit & Resend, a reset or
- *  compaction dropped it (`replaced`). The row's wire text is the channel
- *  fallback; the card shows the localized sentence instead. */
-const CLOUD_SESSION_NOTICE_KEYS: Record<string, string> = {
-  cloud_session_replayed: 'sessionEnvironments.kiroCloud.replayed',
-  cloud_session_replaced: 'sessionEnvironments.kiroCloud.replaced',
-  // The same kind of start notice, for a chat whose folder was an earlier run's
-  // scratch folder (`session_allocation_parts/get_or_create.py`).
+/** Row kinds the backend stamps on a session-start notice, with the catalog key
+ *  the card shows instead of the row's wire text (the channel fallback): a chat
+ *  whose folder was an earlier run's scratch folder
+ *  (`session_allocation_parts/get_or_create.py`). Rows of the removed Kiro Cloud
+ *  Sessions (`cloud_session_replayed`, `cloud_session_replaced`) are not listed,
+ *  so an old chat still shows them with their stored text. */
+const START_NOTICE_KEYS: Record<string, string> = {
   hidden_scratch_cwd_skipped: 'pages.chat.errorCard.hidden_scratch_folder',
 }
 
-/** The catalog key of a Kiro Cloud sandbox notice row, or `''`. */
-const cloudSessionNoticeKey = (meta: ChatMessage['meta']): string => {
+/** The catalog key of a session-start notice row, or `''`. */
+const startNoticeKey = (meta: ChatMessage['meta']): string => {
   const kind = (meta as { kind?: string } | undefined)?.kind
-  return (kind && Object.hasOwn(CLOUD_SESSION_NOTICE_KEYS, kind) && CLOUD_SESSION_NOTICE_KEYS[kind]) || ''
+  return (kind && Object.hasOwn(START_NOTICE_KEYS, kind) && START_NOTICE_KEYS[kind]) || ''
 }
 
 /** Consecutive tagged session-start failures at which the card stops offering
@@ -366,6 +365,12 @@ export interface ErrorCardProps {
    */
   sessionStartRepeat?: boolean
   /**
+   * The newest row is an `install_removed` start refusal whose gateway said a
+   * restart from it can run. With `onRestartGateway` the card is the restart
+   * card, and its one sentence names the button it shows.
+   */
+  installRemovedRestart?: boolean
+  /**
    * The in-product remedy for a `sessionStartRepeat` row: restart the gateway
    * (`POST /api/restart`) through the shared two-step `RestartGatewayButton`.
    * Omitted on a surface that cannot drive the gateway (embed, popout); the
@@ -448,6 +453,41 @@ export interface ErrorCardProps {
   /** Internal: render a `host_sandbox_unavailable` row as every other row, the
    *  machine owner's view (`HostSandboxUnavailableCard`). */
   hostSandboxOwnerView?: boolean
+  /**
+   * Every row of the run of identical failures this card stands for, oldest
+   * (this row) first (`errorRuns.ts`). The card then says how many times it
+   * happened and when the newest did, and lists each attempt's time when
+   * expanded. Omitted for a row that is a card of its own.
+   */
+  attempts?: readonly Pick<ChatMessage, 'ts'>[]
+  /** The row's disclosure key, so an expanded attempt list survives a remount. */
+  disclosureKey?: string
+}
+
+/** The run line of a card that stands for several identical failures. */
+function RunAttempts({ attempts, disclosureKey }: { attempts: readonly Pick<ChatMessage, 'ts'>[]; disclosureKey?: string }) {
+  const [open, setOpen] = useRowDisclosure(disclosureKey, false)
+  return (
+    <div className="text-[12px] leading-5 text-muted mt-1" data-testid="error-card-run">
+      <button
+        type="button"
+        onClick={() => setOpen(v => !v)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1 text-left hover:text-text transition-colors"
+        data-testid="error-card-run-toggle"
+      >
+        <ChevronRight size={12} className={`lucide-inline shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden="true" />
+        {i18nT('pages.chat.errorCard.repeated_in_a_row', { count: attempts.length, time: fmtMessageTime(attempts[attempts.length - 1].ts) })}
+      </button>
+      {open && (
+        <ol className="list-decimal pl-8" data-testid="error-card-run-attempts">
+          {attempts.map((a, i) => (
+            <li key={i}><time dateTime={a.ts} title={fmtMessageTimeFull(a.ts)}>{fmtMessageTime(a.ts)}</time></li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
 }
 
 // No `shrink-0` and no `truncate`: every action sits in a flex row, and a
@@ -528,9 +568,13 @@ function restartHint(variant: keyof typeof RESTART_HINT_KEYS = 'terminal'): Reac
  *  install (`_resolve_restart_target`): pressing again meets the same refusal. */
 const CANNOT_RUN_CODES: ReadonlySet<string> = new Set(['restart_launcher_invalid', 'restart_interpreter_missing'])
 
-function RestartGatewayCard({ displayText, onRestartGateway }: {
+function RestartGatewayCard({ displayText, onRestartGateway, installRemoved = false }: {
   displayText: string
   onRestartGateway: () => Promise<unknown>
+  /** The install this gateway runs from was removed (`install_removed`): the
+   *  prose already says what to press, the cost line stays beside the button,
+   *  and a restart that cannot run leaves the quit-and-open step. */
+  installRemoved?: boolean
 }) {
   const [restarting, setRestarting] = useState(false)
   // The failure, and the one next step it leaves. `owner`: the owner gate
@@ -575,6 +619,12 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
       />
     </div>
   )
+  // What the press costs, beside the button in the first and retry states.
+  // The install-removed card's red line already says to press, so its grey
+  // line keeps only the cost.
+  const costLine = installRemoved
+    ? i18nT('pages.chat.gatewayNotice.install_removed_restart_cost')
+    : i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')
   let body: ReactNode
   if (restarting) {
     body = (
@@ -591,11 +641,14 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
     // use a terminal" beside the button. With no server
     // sentence (a network error) the title alone is the message, said once.
     const hasDetail = Boolean(failure.detail) && failure.detail !== failure.title
+    // A removed install whose restart cannot run: the server's cause sentence
+    // adds nothing to the one step left, quitting and opening the app again.
+    const quitInstead = installRemoved && failure.next === 'terminal'
     body = (
       <>
         <ErrorNotice
-          title={hasDetail ? failure.title : undefined}
-          message={hasDetail ? failure.detail : failure.title}
+          title={hasDetail && !quitInstead ? failure.title : undefined}
+          message={hasDetail && !quitInstead ? failure.detail : failure.title}
           messagePlacement="below"
           variant="inline"
           noHandoffReason="This card exists because this chat's agent session cannot start; an Ask-the-agent chat would need the same start and fail the same way."
@@ -606,16 +659,19 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
             {restartHint('refused')}
           </div>
         ) : failure.next === 'terminal' ? (
-          <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-repeat-hint">
-            {restartHint('terminal')}
-          </div>
+          // A removed install's quit step is the red line itself (`prose`).
+          installRemoved ? null : (
+            <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-repeat-hint">
+              {restartHint('terminal')}
+            </div>
+          )
         ) : (
           <>
             {/* The cost line stays wherever the button does: a retry is the
                 same disruptive restart, so it must be decided with the same
                 warning in view. */}
             <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-restart-hint">
-              {i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')}
+              {costLine}
             </div>
             <div className="text-[13px] leading-5 text-text" data-testid="error-card-restart-retry-hint">
               {restartHint('retry')}
@@ -626,25 +682,37 @@ function RestartGatewayCard({ displayText, onRestartGateway }: {
       </>
     )
   } else {
+    // The press stops every other chat's running turn, which the person
+    // cannot see from here, so the cost line sits above the button on both cards.
     body = (
       <>
         <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-restart-hint">
-          {i18nT('pages.chat.errorCard.session_start_repeat_restart_hint')}
+          {costLine}
         </div>
         {button}
       </>
     )
   }
+  // A removed install's red line names the press; once a refusal drops the
+  // button it must not say "Press" any more. A restart that cannot run leaves
+  // quitting and opening the app again; a viewer the owner gate refused keeps
+  // only the cause, and the line below names who can restart.
+  const prose = installRemoved && failure?.next === 'terminal'
+    ? i18nT('pages.chat.gatewayNotice.install_removed_quit')
+    : installRemoved && failure?.next === 'owner'
+      ? i18nT('pages.chat.gatewayNotice.install_removed_cause')
+      : displayText
   return (
     <div
       className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
       data-testid="error-card"
-      data-session-start-repeat="true"
+      data-session-start-repeat={installRemoved ? undefined : 'true'}
+      data-install-removed={installRemoved ? 'true' : undefined}
     >
       {/* Muted once the restart is accepted: the failure it reports is being
           fixed, and red text above the restarting line reads as still broken. */}
       <div className={`${restarting ? 'text-muted' : 'text-danger'} text-[13px] leading-5 min-w-0`} style={{ overflowWrap: 'anywhere' }} data-testid="error-card-session-start-prose">
-        {withOriginLink(displayText)}
+        {withOriginLink(prose)}
       </div>
       {body}
     </div>
@@ -687,6 +755,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
     limitContinueSlot,
     kiroCliMissing,
     sessionStartRepeat,
+    installRemovedRestart = false,
     onRestartGateway,
     onOpenCapabilities,
     onOpenTurnLimit,
@@ -696,6 +765,8 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
     onRepairImages,
     repairImages = 'idle',
     hostSandboxOwnerView,
+    attempts,
+    disclosureKey,
   } = props
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   if (isHostSandboxUnavailable(meta) && !hostSandboxOwnerView) {
@@ -713,9 +784,9 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
   // Swap the gateway's "please retry" wording ONLY on a row that renders the
   // Resume button. A row with no control keeps the wire text: telling the
   // reader to resume beside nothing is worse than the mismatch it would fix.
-  const cloudNotice = cloudSessionNoticeKey(meta)
-  const content = cloudNotice
-    ? i18nT(cloudNotice)
+  const startNotice = startNoticeKey(meta)
+  const content = startNotice
+    ? i18nT(startNotice)
     : (onContinue && (resumeContent ?? retryProse(wireContent))) || wireContent
   if (featureRequestFormUrl) {
     // A feature request the plan could not afford: the one action that still
@@ -847,6 +918,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
       <div className="self-center w-full max-w-full min-w-0" data-testid="error-card" data-auth-required="true">
         <KiroSignInStrip
           title={signInWorks ? content : i18nT('components.kiroSignInPrompt.keep_title')}
+          teammateTitle={signInWorks ? undefined : i18nT('components.kasLogin.crew_signed_out')}
           reauth
           requestId={requestIdOf(rawContent ?? wireContent)}
           testId="error-card-sign-in"
@@ -1121,6 +1193,19 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
       </div>
     )
   }
+  if (installRemovedRestart && onRestartGateway && !onContinue) {
+    // The install this gateway runs from was removed and a restart from it can
+    // run: one sentence names the press, quoting the button's own label.
+    return (
+      <RestartGatewayCard
+        displayText={i18nT('pages.chat.gatewayNotice.install_removed_press', {
+          button: i18nT('pages.settings.aboutPanel.restart_gateway'),
+        })}
+        onRestartGateway={onRestartGateway}
+        installRemoved
+      />
+    )
+  }
   if (sessionStartRepeat && onRestartGateway && !onContinue) {
     // The same start failed twice and this surface can drive the gateway: the
     // remedy is a press on the card, not a trip to a terminal. The backend's
@@ -1147,6 +1232,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
       >
         {withOriginLink(displayText)}
         <LimitResetLine meta={meta} />
+        {attempts && <RunAttempts attempts={attempts} disclosureKey={disclosureKey} />}
         {limitHeld}
         {elsewhere && (
           <div className="text-[12px] leading-5 text-muted mt-1" data-testid="error-card-elsewhere-hint">
@@ -1195,6 +1281,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
       <div className="text-danger text-[13px] leading-5 flex-1 min-w-0" style={{ overflowWrap: 'anywhere' }}>
         {withOriginLink(displayText)}
         <LimitResetLine meta={meta} />
+        {attempts && <RunAttempts attempts={attempts} disclosureKey={disclosureKey} />}
         {limitHeld}
       </div>
       {resumeButton}

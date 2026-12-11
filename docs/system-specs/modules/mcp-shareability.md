@@ -41,11 +41,14 @@ The bulk stub action consults whichever of the two the global sharing switch mak
 
 ## The working-folder question gates routing
 
-A routed server's backend runs in one fixed folder outside the session sandbox
+A routed server's backend runs in one fixed folder, inside the global sandbox on
+Linux and macOS (`docs/system-specs/modules/security.md`) and outside it on Windows
 (`daemon/launch.py::_backend_work_dir` ignores the session's work dir on purpose:
-an in-sandbox caller must not steer an unsandboxed interpreter's cwd). A server that
-works on the project's files would therefore act on the wrong project once routed.
-No detector decides which servers do: the operator answers per server in MCP
+an in-sandbox caller must not steer a backend's cwd). A server that reads the
+folder it starts in, like git or file search, would therefore read the wrong
+project once routed.
+Kiro Crew's own reading of the launch decides first (`SOURCE_LAUNCH` and
+`folder_users`, below); otherwise the operator answers per server in MCP
 Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
 `not_used`, or absent for unanswered).
 
@@ -53,12 +56,17 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   (`409 cwd_unconfirmed`, or a `cwd_unconfirmed` skip under
   `resolve_eligibility`) any server that is not one of Kiro Crew's own
   (`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`, whose launch the rewriter re-derives
-  from the install) and is not answered `not_used`. That route is the only writer
-  of launch approvals, and the rewriter wraps a server only for an approved
-  launch, so an unanswered server never gets a live stub on any harness: kiro-cli
-  and KAS read the same overlay.
+  from the install), is not answered `not_used`, and has no launch fact below
+  (`SOURCE_LAUNCH`). The rewriter itself asks no question: it routes a stubbed
+  server unless roots, a `uses_cwd` answer or a folder-naming launch
+  (`FolderDeclarations.folder_users`) keep it per chat, and it approves the
+  launch too, so the gate
+  that keeps a folder user per chat is Kiro Crew's reading of the launch at
+  auto-share ("Auto-share at gateway start") and the roots rule, on any harness:
+  kiro-cli and KAS read the same overlay.
 - `_resolve_stub_servers` drops a server answered `uses_cwd`, so answering it
-  unroutes it at the next start.
+  unroutes it. The answer route applies that change through the broker when it
+  unroutes a routed server; with no broker wired it takes effect at the next start.
 - A server routed before the question existed keeps its approval and keeps
   running routed until answered. Its row asks once, and re-approving its launch
   needs the answer.
@@ -68,9 +76,284 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
 - Third-party servers that advertise `kirocrew.caller-identity`, and stdio remote
   proxies, are asked like any other: the extension says nothing about the folder,
   and a proxy cannot be told apart from a local server by its command alone.
+- A server whose declared launch names no folder needs no answer
+  (`folder_use.SOURCE_LAUNCH`, from `FolderDeclarations.launch_free`): every read
+  declaration has a command that is not a path relative to the folder
+  (`./scripts/server`), and no arg or env value is `.`, a relative path or a
+  folder placeholder (`change_card_mcp_server.detects_chat_folder`). Only a flag
+  whose name contains `filter` (case-insensitive) can take a glob as a name pattern:
+  `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
+  roots and folder placeholders still win. Values with whitespace, positional
+  arguments, other flags' values and all env values keep the usual path rule.
+  One shell script is read as the launch it runs: `sh` or `dash` with exactly
+  `-c` and a script that is `exec` and one path starting `/`, `~/`, `$HOME/` or
+  `${HOME}/`, either the whole rest in double quotes (no `~/`, no space inside the
+  quotes) or unquoted and followed by plain words, using only letters, digits,
+  spaces and `. _ / + - =`, with no `HOME`, `ENV` or `BASH_ENV` in the server's env.
+  Each word keeps the path rule. Any other script, and `bash` or `zsh` (which can
+  read startup files), keep the usual rule.
+  An answer of
+  `uses_cwd`, or a roots request, still keeps it per chat, and one that names the
+  folder is asked as before. So the question is asked only where Kiro Crew's own
+  reading says the server uses the folder.
+- The question is skipped when a declared fact answers it
+  (`mcp_gateway/folder_use.py`). Kiro Crew's own servers and the servers the
+  edition lists (`McpToolingProvider.folder_free_mcp_servers()`, none in the public
+  build) are cleared without an answer, and the row reports `cwd_proven` for both.
+  A stored `uses_cwd` answer outranks the edition list, so that server is asked again.
+  A `roots/list` observation (`hazards.HAZARD_ROOTS_REQUESTED`, recorded even
+  with one chat attached) keeps a name per chat only when every source agrees;
+  any mixed case keeps the question and approval behaviour from before roots
+  observations were used. `folder_use.roots_keeps_per_chat` decides this once
+  from the same value-free declaration scan for the row, single-form toggle and
+  rewriter. The observation is read by name across every launch that name has
+  run (`HazardLedger.as_dict`, like every dashboard hazard read), so a server
+  whose command or args changed after it asked stays per chat. Hazards only
+  demote; on a shared backend a later launch's roots request alone moves nothing
+  to a private one before the next rewrite (`hazards.retreat_codes`, below); and
+  the gateway start admits a changed launch with no step. A launch-bound
+  `not_used` answer (below) goes stale when the launch changes, so it is given
+  again. Its sources are:
+  - all agent declarations, including admitted crewmates and their service specs;
+    any `secret://` env reference disagrees with running without the gateway;
+  - the settings `mcp.json` declaration, with the same vault-reference rule;
+  - the edition's folder-free list, which disagrees with a roots observation
+    (the question is asked rather than treating that list as proof);
+  - saved `cwd_use` answers, read through `effective_cwd_answer` with the current
+    command/args binding: `not_used` disagrees, `uses_cwd` agrees, and an absent
+    or stale answer supplies no disagreement. The binding uses only the source
+    directory's agent specs, keyed by the exact server name, matching the server
+    row's declared launch. Settings and crewmate launches do not join that binding;
+  - canonical aliases, which join the observation, declarations and edition entries
+    under either spelling of a name. For saved answers, the exact name's valid,
+    launch-bound answer wins. Only when it has no valid answer are aliases consulted;
+    among those alias answers, `not_used` wins over `uses_cwd`.
+  An unreadable source cannot establish agreement and keeps the normal approval
+  path. That covers a failed directory listing or crewmate owner record; one
+  unreadable or invalid agent spec is skipped, as the rewriter and the row scan
+  skip it, so the other specs still bind launches. When all sources agree, the
+  row reports `cwd_roots` and `can_stub: false`, the single-form toggle refuses
+  with `409 cwd_roots`, and both agent and settings declarations stay unwrapped
+  at the next start or overlay refresh. A toggle press that carries
+  `cwd_use: not_used` is checked against that answer, bound as the write binds it.
+  The row still offers the owner's answer that the server does not use the
+  folder: it sends `cwd_use: not_used` with no `stub`, and the route alone decides
+  what that answer routes. It reads the routed set before and after the write
+  with `_resolve_stub_servers` (roster, followers, `stub_overrides`) and the same
+  folder rule. When the set does not change (the name is not rostered, or is
+  declined), the answer is saved bound to the current launch, nothing is shared,
+  and the reply carries `routing_changed: false`; the row then shows its Share
+  switch. When the answer adds the name (a rostered server that an exact
+  `uses_cwd` answer or roots alone kept per chat), the route runs the broker
+  apply the toggle runs and reports its `applied` and `restart_required` with
+  `routing_changed: true`, but only when the approval store already approves
+  every launch the name resolves to now. Otherwise it refuses with
+  `409 expected_launch_required` and writes nothing, and the page shows the
+  launch and sends it with the answer as one toggle press. An answer that removes
+  the name from the set (`uses_cwd`) runs the same apply. Probes still
+  resolve every launch. A mixed name keeps its Share control and normal launch
+  approvals; this never approves a changed launch automatically. At registration
+  and respawn, `hazards.retreat_codes` excludes `roots_requested`: roots alone
+  follow the folder-use rule and its saved-answer, vault and edition exceptions.
+  Any other observed hazard for the launch, including `unroutable_server_request`,
+  still forces a private backend. The batch share remains on `_stub_eligibility`
+  and skips any server with the hazard.
+  The fingerprint keeps `stub_servers` and the managed-launch signature based on
+  the configured roster. `roots_excluded` holds only the names the common check
+  made per-chat; it invalidates cached overlays without changing the live refresh
+  policy. The rewriter reads it by exact name for a name the check decided, so a
+  name the check routes is wrapped even when an alias twin is kept per chat. A
+  spelling the check did not decide (a raw settings key whose alias is routed)
+  stays per chat when any name sharing its alias does, and a settings server,
+  injected under its alias key, also stays out while that key is kept per chat.
+  The gateway start's pass widens the set it hands the wrapping sites (not the
+  fingerprint) with the folder users and the session-label opt-ins, named by
+  their routed spelling ("Auto-share at gateway start", below).
+  Config hints such as a `.` argument are not read; an unknown server is asked.
 
 The answer only gates routing today. Whether `work_dir` joins the pool signature
 for `uses_cwd` servers is a separate decision.
+
+## Serving several chats' folders from one backend
+
+The backend's own folder stays the neutral one (`_backend_work_dir`). Instead
+the gateway scopes each call to the chat that sent it
+(`mcp_gateway/folder_scope.py`, wired at `backend_caller_scope.scope_forward`,
+the one per-caller hook on the forward path):
+
+- **The chat's folder** reaches gatewayd on the Crew-authored `claim` frame
+  (`work_dir`), keyed by the attested session key, and only from this
+  daemon's owner (`_owner_sender_refusal`): any process at the gateway's uid
+  can reach the socket, so a claim from any other sender updates identities as
+  before but its folder is ignored. The stub's register frame
+  never names it. Only an absolute path is kept.
+- **Tool scopes** are learned from the backend's own complete `tools/list`
+  answers. A tool is confinable when its schema is readable and it has no
+  command or URL argument. A server is confinable when every tool is.
+- **`tools/call`** of a third-party server: a relative folder argument
+  (`repo_path`, `cwd`, ...) becomes absolute against the caller's folder, and a
+  missing required one is filled with it. Other path arguments (`path`,
+  `source`, ...) are rewritten only for a server whose roots the gateway serves,
+  because a server launched on a folder of its own resolves them there. That
+  holds from the moment a confinable server asks for its roots: the answer
+  waits on the tool list, and a call arriving first (two chats starting at once)
+  would otherwise resolve against another chat's folder.
+  An absolute value, a `~` value and a value holding `://` (a URL or a file
+  URI) are left as they are (`folder_scope._absolute`).
+  Nothing is refused: an absolute path into another chat's folder, or through a
+  symlink, reads that file. All chats belong to one local user, so a shared
+  folder server can read any attached chat's folder.
+- **Shared Crew.** All of the roots handling below (the gateway answering
+  `roots/list` with a union, the roots offer in the upstream `initialize`, and
+  rewriting non-folder path arguments) applies only when the owning gateway
+  said Shared Crew is off. It says so on its owner-port announce
+  (`shared_crew_off`, from its running state via `folder_scope.shared_crew_off`),
+  and the daemon takes the answer only from that owner-verified frame
+  (`backend_caller_scope.set_shared_roots`); a daemon starts, and an unowned or
+  unverifiable one stays, at "on". Then every chat belongs to one local user.
+  When an announce turns it on, backends already serving chat-folder roots are
+  drained. The daemon's pong reports its value (`shared_roots`), so the owner's
+  liveness reconcile re-sends the announce to a respawned daemon that lost it.
+  Both must hold, per backend: Shared Crew off, and every attached chat a
+  local one (`backend_caller_scope.union_allowed`): a `dashboard:` key, whose
+  folder the owning gateway attests on its claim. Any other key (a messaging
+  channel, a cron, the `cli_chat` REPL, whose claim comes from a process that
+  is not the owner, anything new or not yet known) keeps that backend per chat,
+  its folder never joins the roots, and its own client answers its roots. A non-local chat joining a backend already serving chat-folder roots
+  retires it before that chat's first frame is written
+  (`backend_caller_scope.refusal`): the backend takes no new request from any
+  chat, the connection moves it to the pool's draining list
+  (`drain_matching_to_bluegreen`) and respawns onto a replacement, where the
+  frame runs. Calls already on the retired backend finish there; a local chat
+  with one in flight moves only after it answers (`after_own_calls`), and the
+  cancels and server-request answers it sends meanwhile still go to that backend. A
+  backend whose roots answer held only its own launch folders is not retired.
+  With Shared Crew on, sessions may belong to different people, so a roots request
+  takes the base route and the server stays one copy per chat with its own
+  roots (`roots_requested`). Folder arguments (`repo_path`, ...) are still
+  filled, since they name only the caller's own folder.
+- **`roots/list`**: when the server is confinable and at least one folder is
+  known, the gateway answers with its configured folders and every chat folder
+  it has served (one root each)
+  and sends `notifications/roots/list_changed` when a caller with a new folder
+  attaches. A folder stays served for the backend's life once a chat used it:
+  a chat's stub connection comes and goes inside one open session, so dropping
+  the folder with the stub would remove an open chat's folder (bounded at 64: the oldest folder no attached chat is in makes room; when all are in use the new one is left out, logged once per backend and counted in `folders_left_out`; the session-folder table drops its oldest session past 512 and logs that once). A roots answer replaces the
+  directories a server was started with (server-filesystem does), so the
+  existing directories named in its launch arguments come first in every
+  answer (`backend_caller_scope.launch_folders`, resolved by gatewayd before
+  the spawn and kept on the backend by `note_launch`). The backend is not recycled,
+  the request is not routed to a chat, and its `roots_requested` observation
+  for this launch is retracted (`hazards.retract_observed`). The backend's
+  upstream `initialize`, first start and respawn alike (`offer_roots` in both
+  `backend_handshake` paths), offers the roots capability whatever the first
+  chat's harness offered, because a server given no folder (server-filesystem
+  with no directory argument) otherwise has nothing to work on and exits. When
+  only the gateway offered roots and it cannot serve them, it answers the
+  request itself with an error (no routing to a harness that cannot answer, no
+  `roots_requested` evidence) and sends `notifications/roots/list_changed` once
+  every caller's folder is known. A respawn primes the replacement before the
+  stub attaches, so the chat's folder is seeded first
+  (`seed_caller_folder`, from `daemon/replacement.py`) and a roots request
+  during the replayed handshake is answered, not declined.
+- **Protocol 2026-07-28** has no handshake and no `roots/list`, so a server
+  given no folder can never receive one there (server-filesystem 2.4.1 refuses
+  every call). The gateway answers a stub's `server/discover` on a third-party
+  backend with "method not found", the answer Kiro Crew's own servers give, so
+  the harness falls back to `initialize` and the roots above apply
+  (`backend_caller_scope.answer_discover`). shortcut: a server that serves only
+  2026-07-28 and refuses `initialize` would fail on a shared backend; none is
+  known, revisit when one ships. Otherwise the
+  request is recorded and routed as before. If the tool list was not yet seen,
+  the gateway asks for it on an internal stub first.
+- Kiro Crew's own servers (`supports_caller_identity`) are never adjusted.
+
+shortcut: a `roots_requested` row keeps a server per chat whatever launch its
+name runs later, until one of the folder-use sources above disagrees, because a
+server kept per chat never reaches a shared backend that could retract it.
+
+## Serialized co-tenancy
+
+Some servers keep process-wide state and change it with awaits in between.
+server-memory loads, changes and saves its graph per call, so 50 parallel
+writes from two chats kept 1 entity on one backend. `mcp_gateway/call_gate.py`
+makes some calls take turns, chosen from the tool list and never from a server
+name (`serialized_tools`):
+
+- a browser with a tab per caller (below): every call, readers too, since each
+  acts on the current tab;
+- a server whose declared writers (`readOnlyHint: false`) include one that
+  names no target (no path, repository or URL argument): those writers only.
+  They write one store the process holds; the same run then kept 50 of 50;
+- nothing else. Readers never wait; writers that name a file or repository
+  (server-filesystem, mcp-server-git) run side by side; a server that declares
+  no annotations is plain request and response.
+
+Serializing every server with a tool lacking `readOnlyHint: true` would put 37
+of 41 measured servers in line (most internal servers declare no annotations),
+with chat B waiting 16.7 s behind another chat's filesystem search. The gate never awaits on the stub's read
+path: a queued call that is cancelled is dropped without reaching the server;
+an in-flight one keeps the slot until its reply or `CANCEL_GRACE_SECS` after
+the cancel. A call the server never saw runs once on the replacement instead
+of failing. A `tools/call` that arrives after the backend died is refused
+before any byte is written (`gone_before_send`), and the connection's
+transparent respawn forwards it to the replacement. One still waiting in the
+gate when the backend goes gets no `backend gone` error: the gate hands it
+back as the stub sent it (`CallGate.fail_all`, `hold_unsent`), the backend's
+`gone` event wakes its connection's read (`_read_line_or_gone` in
+`daemon/connection.py`), and the connection feeds it through that same forward
+and respawn. A cancel the stub sends for a held call drops it there, also
+when the cancel is the frame that meets the dead backend (`take_resend`) or
+is read while the replacement is made (`cancelled_ids`); such a call is never
+sent and gets no reply. A call already written, a cancelled one, a second loss on the
+replacement, and a `ping` (its failure is how a resource holder learns of a
+gap) still fail as before. A backend that broadcast `backend gone` refuses
+every later frame the same way, even while its process is still shutting down. Cost, on the servers it covers: a
+call waits for the ones ahead of it, so a slow browser call delays other chats;
+a stuck one is still bounded by the wedge recycle.
+
+A browser server acts on one current tab per process. Tab tenancy applies only
+to a pooled backend; a connection-private one (`exclusive_token`) serves one
+chat and forwards its browser calls as sent.
+`mcp_gateway/tab_tenancy.py` engages on tool SHAPE (a tabs tool whose `action`
+enum holds list/new/close/select and that takes `isolatedContext`). Inside the
+serialized slot the gateway lists the tabs, opens a tab for the caller when it
+has none, and selects the caller's tab when another chat's tab is current. The
+first caller keeps the browser's default context, which holds the user's
+persistent profile (cookies, logins), so a lone chat loses nothing; every later
+caller gets its own isolated context, named from a hash of its session key.
+Tab tenancy runs only while the owner's verified `owner-port` announce says
+its ceiling has no companion-bundled tier (`ceiling_bundled: false`,
+`tab_tenancy.ceiling_bundled`): gatewayd never composes that tier, so on a
+bundle-only host it would read no ceiling and permit tab calls the
+administrator denied. A bundled ceiling, a missing field or an unreadable one
+keeps it off (`backend_caller_scope.tab_tenancy_on`), and browser calls go as
+sent, as on main. The pong reports it as `tab_tenancy`, so the owner sends the
+announce again to a respawned daemon that lost it. Deciding app callbacks against the owner's composed ceiling
+is a separate follow-up. The reply to a gateway tab call is read whole: it is
+never spilled or truncated (`answers_internal_call`), since a listing is the
+inventory of every chat's tabs and never reaches a model; every reply a chat
+gets keeps the usual spill, and is limited to that chat's own tabs before it
+is spilled and cut (`scope_before_spill`), so the spill file and the inline
+text number the tabs as the chat calls them. The gateway's own tab calls are governed as the
+caller's call of the tabs tool: before preparing, `_tab_call_denial` runs the app-callback decision
+(`app_call._governance_denial`, policy ∩ profile on `@server/<tabs tool>`) for
+the agent the caller's stub attached under, or for its session's surface
+profile when the stub names none. A denial fails the caller's call closed with
+the reason and sends nothing; every tab call made or refused writes one SEL
+`log_api_access` event (`mcp-gateway.tab-call`). App callbacks keep refusing a
+record with no agent (`app_call._agent_for_call`), and an app callback's
+ephemeral stub attaches under the record's agent (`app_call._roundtrip`), so
+the tab calls made for it are governed by the producing agent's profile too. A caller's tab
+indices are its own, listings in replies show only its tabs renumbered from 0,
+and the sibling close tool closes only its tabs. The tab a caller was on is
+kept by index while another chat holds the page; after the caller closes an
+earlier tab of its own, that index moves down by one. A browser server with one page and no tab a caller could own (a
+`*navigate` tool taking `url`, and no tabs tool of that shape: puppeteer) is
+recorded as `single_page_browser` from its tool list, and the next chat gets its
+own copy through the hazard retreat. Tabs a departed chat left open
+stay until the backend goes (shortcut: closed on detach once a detach can queue
+work on the gate).
 
 ## Session-bound by construction, which is not the same as "ours"
 
@@ -129,10 +412,13 @@ Path: `<records dir>/observed-hazards.json`, a sibling of `hot-keys.json`. Write
 
 Codes are a closed vocabulary; an unknown code is refused on write and dropped on read, because a typo that silently became a permanent hazard would disqualify a server for ever with no way to read why:
 
-- `unroutable_server_request` — a server-initiated request arrived with no `relatedRequestId` while more than one stub shared the backend. Unroutable without a cross-tenant leak, so the backend is recycled.
-- `unattributable_notification` — a request-scoped notification could not be attributed to a pending call, so it was dropped rather than broadcast. A request-scoped frame on a 2026-07-28 `subscriptions/listen` stream (its acknowledgement, a list change) is attributed by the listen id its `_meta` carries (`io.modelcontextprotocol/subscriptionId`): the server saw the gateway's forward id, so the frame goes only to the stub whose pending listen that is, tagged back with the stub's own id (`backend_routing._listen_stream_frame`). A `notifications/resources/updated` on such a stream is still routed by URI only, so it is dropped unless a `resources/subscribe` named that URI.
+- `unroutable_server_request` — a server-initiated request arrived with no `relatedRequestId` while more than one stub shared the backend. Unroutable without a cross-tenant leak, so no chat gets it: the gateway answers the server at once with `-32601` (`backend_routing._reply_to_server_request`), as a client without that capability would, and marks the backend `unshareable_reason`. The backend is not killed at once, so a co-tenant's call in flight keeps running; once the pool retires the marked backend to the draining list, a call still running after `DRAIN_DEADLINE_SECS` (60 s) is failed there, as on any drain. Each attached connection moves to a private backend on its next request once it has nothing in flight there (`daemon/connection._should_leave_unshareable`), and the request is sent to that replacement; `pool.get_or_create` hands the marked backend to no new connection. A request that arrives with no stub attached (during a respawn's handshake) is refused the same way and marks nothing.
+- `unattributable_notification` — a request-scoped notification could not be attributed to a pending call, so it was dropped rather than broadcast. A request-scoped frame on a 2026-07-28 `subscriptions/listen` stream (its acknowledgement, a list change) is attributed by the listen id its `_meta` carries (`io.modelcontextprotocol/subscriptionId`): the server saw the gateway's forward id, so the frame goes only to the stub whose pending listen that is, tagged back with the stub's own id (`backend_routing._listen_stream_frame`). A `notifications/resources/updated` on such a stream goes the same way, but only when its URI is one that listen named (`_PendingRequest.listen_uris`): the tag is the server's word, the URI list the stub's. Any other update is routed by URI through the `resources/subscribe` table, and dropped when no stub subscribed to it.
 
-Both are recorded ONLY for a shared backend (`exclusive_token` empty). A 1:1 backend legitimately owns its single client, so the same frame there proves nothing, and recording it would disqualify servers for behaviour that is correct when unshared.
+- `single_page_browser` — the tool list shows one browser page per process and no tab a caller could own, so another chat's call would move that page. Recorded with one client attached too; `hazards.retreat_codes` keeps it, so the next chat gets a private backend.
+- `roots_requested` — the server sent `roots/list`, asking its client for the chat's roots. It works on the project folder, so one copy for every chat would mix projects. The request is routed to the chat that owns it unless the gateway answers it itself (above), which also retracts the observation for that launch. `hazards.retreat_codes` leaves this code out: whether it keeps the server per chat is `folder_use.roots_keeps_per_chat`'s call (above).
+
+The first two are recorded ONLY for a shared backend (`exclusive_token` empty). A 1:1 backend legitimately owns its single client, so the same frame there proves nothing, and recording it would disqualify servers for behaviour that is correct when unshared. `roots_requested` is recorded on any backend, with one client attached too (`_record_hazard(..., any_client=True)` in `backend_routing.py`): the request itself is the evidence.
 
 A missing, unreadable or future-schema file reads as "nothing observed" — never as "safe". Recording is in-memory and safe on the event loop; the flush is blocking IO and runs off-loop from the heartbeat sweep. Prior observations are reloaded when the sink is installed, so a daemon restart does not forget them.
 
@@ -165,7 +451,7 @@ An entry that cannot say whether the pre-flight `ran` is dropped on read: treati
 
 **Entry key** is the execution identity, NUL-joined: `server_name`, `command_args_hash`, `env_hash`, `binary_version`, `SCHEMA`. Reusing the hashes `PoolKey` is built from means "the MCP was upgraded" or "its env changed" invalidates the measurement for free, and — because `hash_effective_env` drops secret keys — a credential rotation does NOT look like a different server here either. A name-keyed cache would keep serving a conclusion about a binary that no longer exists. `SCHEMA` is part of the key rather than a file-level version so a smarter pre-flight re-derives instead of inheriting, and a mixed-version rollout degrades to re-evaluation instead of a wipe. A row whose stored identity carries a different `SCHEMA` is DROPPED when the file is read, not merely refused on lookup: the dashboard row builder reads rows by name without checking either validity input, so a surviving row would render as a verdict, its server would count as measured, and the action offering to measure it would be disabled -- on exactly the installs a schema bump exists to re-derive. Dropping is unconditional here because `SCHEMA` is this build's own constant and cannot differ for a transient reason, unlike a binary fingerprint.
 
-`binary_version` is the pool's own fingerprint (`stub.binary_fingerprint`), not a placeholder, and that matters for the **in-place upgrade**: same path, same args, new bytes. Without it the key hits, the pre-flight never re-runs, and a binary that BECAME caller-sensitive hands its first caller's `initialize` result to every co-tenant. For a launch that **runs this install's own code** (`hashing.runs_install_code`: the gateway's own interpreter, which `command_args_hash` deliberately encodes by alias so an approval survives a versioned upgrade, with `-m kiro_crew...` or the `deps_boot` shim in argv) the fingerprint also carries `code_fingerprint()`, because there neither the path nor the argv (`-P -m kiro_crew ...` names no file) can see the release that replaced the server's code; a third-party command, including one that merely runs on that interpreter (`python3 server.py`), keeps the binary and file hashes alone. Deferring that case to the hazard ledger is not equivalent — the ledger only fires after a session has already lost its tools, which is the outcome this feature exists to prevent.
+`binary_version` is the pool's own fingerprint (`stub.binary_fingerprint`), not a placeholder, and that matters for the **in-place upgrade**: same path, same args, new bytes. Without it the key hits, the pre-flight never re-runs, and a binary that BECAME caller-sensitive hands its first caller's `initialize` result to every co-tenant. The token covers the command and the content of each argument that names a script file (`stub_register._pool_binary_identity`, a suffix in `_SCRIPT_SUFFIXES` such as `.py`, `.js` or `.jar`, with a relative argument read in the backend's `work_dir`), so an edited `server.py` is a different key and a new chat starts a process on the new code instead of attaching to one still running the old. That is narrower than `evaluate._launch_fingerprint`, which hashes every file argument: a data file the server writes (`--db-path data.db`) would re-key the pool on every write, split the chats onto new backends and drop the hazard retreat recorded for the old key. A launch naming no script, or a script with another suffix, keeps the command's own token. For a launch that **runs this install's own code** (`hashing.runs_install_code`: the gateway's own interpreter, which `command_args_hash` deliberately encodes by alias so an approval survives a versioned upgrade, with `-m kiro_crew...` or the `deps_boot` shim in argv) the fingerprint also carries `code_fingerprint()`, because there neither the path nor the argv (`-P -m kiro_crew ...` names no file) can see the release that replaced the server's code; a third-party command, including one that merely runs on that interpreter (`python3 server.py`), keeps the binary and script hashes alone. Deferring that case to the hazard ledger is not equivalent — the ledger only fires after a session has already lost its tools, which is the outcome this feature exists to prevent.
 
 One row per configured server, keyed by NAME, with the execution identity stored as a field inside the row. Reading compares that field against the server's current identity and treats a mismatch as no measurement, so an upgraded binary or an edited command still forces a re-measurement. Keying by identity instead would make one server add a NEW row on every command edit and every binary upgrade, so the file would grow with config churn and need a size cap, an eviction policy, and a newest-wins rule for readers who only know a name; overwriting one row removes all three, and the row count follows the config rather than the history.
 
@@ -175,7 +461,9 @@ Absent or corrupt cache reads as empty, which costs a re-evaluation and never a 
 
 ## When evaluation happens, and what it costs
 
-`mcp_gateway/evaluate.py` owns the one policy question the layers below refuse to answer: which servers are worth paying for. Only servers whose stored measurement is missing or taken under a different identity are provoked, so the steady state is a file read and a newly installed MCP costs two spawns once. A single pass provokes at most **two** servers — four short-lived processes, fanned out under the prober's own concurrency ceiling — so a machine that just had twenty MCPs added covers them over ten probes instead of paying forty spawns inside one request. Until a server is measured it reads as `unknown`, which is the honest answer rather than a delay.
+`mcp_gateway/evaluate.py` owns the one policy question the layers below refuse to answer: which servers are worth paying for. Only servers whose stored measurement is missing or taken under a different identity are provoked, so the steady state is a file read and a newly installed MCP costs two spawns once. A single pass provokes at most **two** servers — four short-lived processes, fanned out under the prober's own concurrency ceiling — so a machine that just had twenty MCPs added covers them over ten probes instead of paying forty spawns inside one request. Until a server is measured it reads as `unknown`, which is the honest answer rather than a delay. Names that start the same process (command plus args) are measured one after another, and never while a probe of one of them runs: each pre-flight holds `mcp_discovery.same_process_lock` across both of its spawns, taken before its fan-out slot, so a server that allows only one copy is not refused its second spawn and left unmeasured.
+
+It also runs, unasked, after every background probe round: the one at gateway start and the one a newly added server triggers (`mcp_probe._start_first_sight_measure`, its own task, so the boot path that awaits the probe never waits on it). That pass is budgeted (`MAX_EVALUATIONS_PER_PASS`) and takes only `evaluate.first_sight` of the round: stdio servers that just answered their probe (`status == "ok"`), never a disabled one, one that needs sign-in (`needs_auth`, or remote) or one whose env holds a `secret://` reference. A round that overlapped a shutdown starts none, and an open MCP Servers tab is told only when the pass stored a verdict.
 
 It runs from `POST /api/mcp/probe` — the explicit action that already spawns every configured server — and never while rendering a page. A failure there is swallowed: the probe's own contract is status and tools, and a shareability problem must not cost the operator the answer they asked for.
 
@@ -186,6 +474,160 @@ It runs from `POST /api/mcp/probe` — the explicit action that already spawns e
 ## The row builder does no IO
 
 `GET /api/mcp-gateway/servers` loads both records ONCE, off the event loop, before it builds any row; `_assess_server` is pure and takes the loaded state as arguments. Reading per row put N synchronous parses of the cache on the loop for an N-server config — enough to stall the dashboard and every chat sharing that loop — and it also let two rows in one payload disagree about the same file. Both properties are pinned by structural tests, because reproducing the stall needs a large config and a loaded host while the property itself is exact.
+
+## Auto-share at gateway start
+
+With `mcp_gateway.enabled` on (the default since 0.15.0; a stored `false` is
+never turned back on, only reported, see `docs/system-specs/modules/config.md`),
+the gateway start shares every stdio server
+nobody decided about, before it computes the stub set
+(`mcp_gateway/auto_share.py::share_declared_servers`, run by
+`GatewayOrchestrator._auto_share_mcp_servers` as a tracked task once the
+dashboard socket is bound, off the readiness path; new stubs are applied live
+through `_apply_mcp_stub`, the path a Share press takes, so new chats get them
+with no restart and a chat that started before that runs the server per chat; a
+start with every server decided takes no config lock and applies nothing). It writes `stub_overrides[name] = true` under the config lock,
+so the MCP Servers page shows the real state, and the rewrite pass then approves the
+launch by itself (`LaunchApprovals.auto`: sharing has no approval step). The person sees no card,
+review dialog or folder question for such a server.
+
+- **The rewriter's own fleet.** Candidates come from `folder_use.read_declarations`
+  (every agent spec, the admitted crewmates, the global settings file), the
+  declarations the rewrite wraps, so a server only another agent declares is shared
+  too, and an unreadable source shares nothing.
+- **Decisions win.** A name with any override, on or off, on the roster or with a
+  folder answer is not touched, matched by exact name and canonical alias
+  (`mcp_server_alias`), so an off saved as `npm:@playwright/mcp` holds for
+  `playwright-mcp`. The page stores every off as `false`
+  (`mcp_gateway_stubs._record_stub_decisions`), so an off survives every restart.
+  The decision is taken again inside the config lock from the locked document and
+  the `config.local.json` overlay, so a global off or a decision saved meanwhile wins.
+- **Left per chat, with no step:** a server disabled in any declaration (never
+  spawned), a never-pooled one (`rewriter_spec.is_unpoolable`), Kiro Crew's own
+  `kirocrew-*` servers (they follow their roster and leader, and the opt-in ones stay a
+  choice), a remote one, a server answered `uses_cwd`, and one with any declaration
+  whose command, args or env name the chat's folder (`detects_chat_folder`), and one
+  with any declaration that opts into the per-session label
+  (`x-kirocrew-session-label: true`, `FolderDeclarations.labelled_among`; only
+  the literal `true` opts in), since a shared backend could carry no chat's label.
+  An IANA time zone such as `America/Chicago` does not name a folder. The filter-flag
+  rule above also clears `--agent-sop-filter foo/*`, but `-cp lib/*` names a relative
+  classpath and keeps the Java server per chat.
+  A server that asks a chat for its roots is kept per chat by the rewriter afterwards
+  (`folder_use.roots_keeps_per_chat`).
+- **The label opt-in holds on every start.** The gateway start's rewrite pass adds
+  the opted-in names in the configured stub set to `roots_excluded` beside the
+  folder users (`FolderDeclarations.labelled_among`, the one predicate the
+  sharing pass, the rewriter and the dashboard read), so a `stub_overrides` on
+  recorded before the opt-in was declared stops wrapping the server at the next
+  start; the entry is left as it is. The server row reports `can_stub: false`
+  and `session_label: true` with `cwd_roots` false, since no folder answer
+  changes this, so the page's Details line names the opt-in as the reason; the
+  toggle's answer-only path reports no routing change for it. The write route
+  is a backstop for the same rule: an enable press for an opted-in server is
+  refused `409 session_label`, and the batch share skips it with that reason
+  (`mcp_gateway_stubs`), so no override or launch approval is recorded for a
+  server the rewriter will keep per chat. The declarations
+  that were read count even when another source could not be: the opt-in never
+  widens pooling. One exception keeps today's routing: a name with a vault
+  reference in any declaration (`FolderDeclarations.vault`) is not kept per chat
+  by the opt-in, because the per-session element withholds the label from such
+  an entry anyway and an unwrapped entry would launch with the literal
+  reference.
+- **Crewmate servers are shared like any other (owner-accepted risk).** The crewmate
+  folder (`config.paths.mate_agents_dir`, its conductor and worker specs included)
+  sits outside the sandbox's read-only seal, so a session can add a stdio server to
+  an admitted crewmate file, or change the launch of one, and the gateway start
+  records and shares that launch with no person's look at it. It still runs inside
+  the global `standard` sandbox on Linux and macOS (not on Windows). The owner
+  accepted this risk (RFC `rfc-mcp-zero-approval-sharing`); no seal is added here.
+  The declaration watch does not follow that folder (`auto_share._declaration_paths`),
+  so an edit there restarts no broker and resets no chat; it takes effect at the
+  next gateway start, as on main.
+- **A session fenced tighter than a shared backend keeps its servers per chat.**
+  A shared backend runs in the global `standard` sandbox, so a session at a
+  stricter tier, or an enforced harness under the credential mask, is marked
+  through its environment and on each stub element's own env
+  (`session_confinement.PER_CHAT_ENV`), and each of its stubs runs the server per
+  chat through the local fallback. A server whose env holds a `secret://` value,
+  which only the gateway resolves, is not started: its stub answers with why it
+  is not available (`stub_link._serve_refusal` with the reason
+  `stub_fallback._secret_refusal_reason` gives). The mount check
+  leaves such stubs out, since they never register with the broker.
+- **Live, not only at start.** The same task then watches the declaration files
+  (`_watch_mcp_declarations`: a stat pass every 15 s, a full read only when one
+  moved). When an MCP file the agent spec is built from changed by hand
+  (`~/.kiro/crew/mcp.json`, `~/.kiro/settings/mcp.json`;
+  `auto_share.mcp_sources_fingerprint`), the watch first rebuilds the agent specs
+  (`auto_share.refresh_agent_specs`), since nothing else rebuilds them from such an
+  edit on every platform. When the declared stdio launches change (a server added, removed, or
+  its command, args or env edited by hand), it re-runs the pass and applies it
+  through `_apply_mcp_stub`. A new value of a per-launch env nonce
+  (`agent_spec_format.volatile_env_keys()`) is not such an edit: the launch
+  digest the watch compares (`folder_use._launch_digest`) leaves that value out,
+  as the MCP source-file digest does, so a launcher that re-stamps it into the
+  agent specs on every launch changes no launch. The key itself and every other
+  env value still count. The digest takes the command as the rewriter resolves
+  it (`rewriter_launch._resolve_target_command`), the value the daemon target and
+  the launch approval are keyed on, so a tool that rewrites an absolute command
+  to the bare name that resolves to it changes no launch; a command that
+  resolves nowhere keeps its written spelling, and a bare name that now resolves
+  to another file is a changed launch. No `args` and `[]`, and no `env` and `{}`,
+  are one launch. It forces a broker restart (`launch_approved=True`,
+  which also resets open chats so they pick the change up) only when the pass
+  changed the shared set or the launch of a server the broker routes moved
+  (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing
+  switched back on with nothing new to share, applies without one. An unrelated
+  spec edit restarts nothing.
+  A launch is keyed by its declaring file too, so the same server added to one
+  more agent counts as a change. That change is not a restart: when only the
+  files that declare a routed server moved and its launch did not
+  (`auto_share.edited_launch_names` names no routed server), the daemon already
+  holds the launch, so the watch rewrites the agent overlays in place
+  (`_refresh_mcp_overlays`) and resets no chat. A reserved `kirocrew-*` name
+  is keyed by the managed invocation the rewriter launches in place of its
+  declared `command` and `args`, and by only the `env` keys its ownership rule
+  lets through (`folder_use._launch_digest`), so a spec that
+  hand-writes `kirocrew-core` takes this path too. New chats of the agent that
+  gained the server get its stub, and an open chat whose backend applies an MCP
+  change at its next turn is marked for it (`mark_sessions_for_mcp_change`), as
+  after an MCP Servers write. A refresh that did not rewrite the overlays (it
+  refused, or no broker is up yet) falls back to the forced restart. Without this, a program that writes its
+  server into a spec after every rebuild restarts the broker on each turn. A
+  forced restart logs a WARNING that names why. The watch runs for the gateway's lifetime and
+  starts even when sharing is off at boot: a poll while sharing is off does
+  nothing, and the first poll after it is turned on runs the pass once. A pass
+  that fails (the config write raises, or the live apply left no broker at all,
+  as after a rewriter failure) keeps the old state, so the next poll runs it
+  again; a failed boot pass is handed to the watch the same way (`pending`). A
+  broker start that failed and is being retried (`_mcp_gateway_pending`) counts as
+  landed, so the watch does not stop it and reset every chat on each poll.
+- **An add card's off is recorded.** An `mcp.server` add card that leaves a new
+  local server per chat (the sharing box unticked, or not safe to share because
+  of a folder signal or a missing claim) records `stub_overrides[name] = false`,
+  with the `uses_cwd` answer for a folder signal when none is recorded
+  (`change_card_mcp_server._kept_off`, the "Sharing: Off" line), so auto-share
+  does not share what the card kept per chat. A change card keeps the server's
+  current sharing, and the record restarts no chat.
+- **Servers deleted from an MCP file leave the agent spec through the rebuild.** On
+  an MCP file change the watch runs the spec rebuild, whose own reconciliation
+  (`agent_materialization.mcp_sources`) drops a copied server no file declares any
+  more and keeps an entry the owner wrote. The watch deletes nothing itself. A spec Windows refuses to open while another writer replaces
+  it (a sharing violation) makes the declaration read incomplete, so the servers it
+  holds are not taken for removed.
+- **Removed servers leave the list.** An entry that turns on a server no
+  declaration carries any more is dropped (`stale_on`), so the share list and its
+  count name only real servers; a person's off for that name is kept. Only an
+  entry the pass would write again when the server comes back is dropped: a name
+  on the roster (`stub_roster`), one with a folder answer (`cwd_use`) and a
+  `kirocrew-*` opt-in keep theirs. Nothing is dropped while a declaration file
+  will not parse (`FolderDeclarations.some_unparsed`), since the server may come
+  back with the fix. The
+  shareability ledger's own rules (a refuted server gets a private backend)
+  apply as for any stub.
+
+This is the auto-share every recommendation would otherwise have needed, so the
+verdict-driven seeding below stays unwired.
 
 ## Seeding: designed, present, not yet wired
 
@@ -253,7 +695,8 @@ Measured against that, three codes would disqualify on an inference alone, so th
   `notifications/resources/updated` carries no entry here because it needs none:
   the broker keeps the `uri -> {stub_uuid}` subscription table
   (`backend._resource_subscriptions`) and delivers each update to exactly the
-  stubs subscribed to its URI. The table's contract is delete-not-relax — an
+  stubs subscribed to its URI, or to the listener whose `subscriptions/listen`
+  named it. The table's contract is delete-not-relax — an
   entry leaves the moment the broker learns to attribute the frames it covers.
 - `rotating_secret_env` — a secret-prefixed key is never forwarded into a shared
   backend at all (`daemon/launch.py::_declared_non_secret_env`), so a pooled backend
@@ -299,7 +742,8 @@ one to `_SHARED_BACKEND_DEGRADATIONS` means adding a per-entry detection mode
 alongside it. `resources.subscribe` is deliberately NOT in the table: the broker
 keeps a `uri -> {stub_uuid}` subscription table (`backend._resource_subscriptions`)
 and delivers each `notifications/resources/updated` to exactly the stubs
-subscribed to its URI, so subscriptions survive pooling and there is nothing to
+subscribed to its URI (a listen-stream update to the listener whose listen
+named it), so subscriptions survive pooling and there is nothing to
 warn the operator about.
 
 Tool annotations (`readOnlyHint` and friends) exist only from MCP 2025-03-26 onward. The HTTP probes (`mcp_discovery._probe_remote`, `connections/l1_smoke.py`), the stdio probe and the gateway backend handshake offer `MCP_CLIENT_PROTOCOL_VERSION` (`2025-06-18`) and step down once to an older listed revision such as `2024-11-05` on a `-32602` answer (`downgrade_protocol_version`). Annotations are therefore treated as opportunistic positive evidence: present means something, absent means nothing.

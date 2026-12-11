@@ -50,7 +50,7 @@ from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.platform.governance import parse_policy
-from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant
+from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant, SpecParentLimits
 
 _HOME = Path.home()
 
@@ -207,6 +207,19 @@ TIER_SCENARIOS: tuple[Scenario, ...] = (
             identity_trusted=True,
             kas_builtin_ids=True,
             spec_unjudged_denies=(r".*rm\s+-r(f)?\s+~($|\s|/).*",),
+        ),
+    ),
+    Scenario(
+        "spec-parent-limits",
+        TOOL_DENY,
+        ToolCall(
+            title="Run Command",
+            is_shell=True,
+            command="make clean",
+            mcp_tool="run_command",
+            identity_trusted=True,
+            kas_builtin_ids=True,
+            spec_parent_limits=(SpecParentLimits(agent="boss", shell_allowlist=("git status",)),),
         ),
     ),
     Scenario(
@@ -442,12 +455,14 @@ BRANCH_SCENARIOS: tuple[Scenario, ...] = (
         _FLEET,
         config={"auto_approve_tool_identities": ["@ops/list"], "confirm_tools_unknown": True},
     ),
-    # A hand-written ``auto_approve_tools`` entry keeps main's title fallback.
+    # A hand-written ``auto_approve_tools`` entry is matched against a shell call's
+    # command, not its title (``shell_grant_match``).
+    Scenario("", TOOL_ALLOW, _FORGED_IDENTITY_SHELL, config={"auto_approve_tools": ["@ops/list"]}),
     Scenario(
         "operator-grants",
         TOOL_AUTO_APPROVE,
         _FORGED_IDENTITY_SHELL,
-        config={"auto_approve_tools": ["@ops/list"]},
+        config={"auto_approve_tools": ["make report"]},
         flags={"identity_grant": False},
     ),
     *_ARGUMENT_SCENARIOS,
@@ -540,6 +555,7 @@ def test_the_table_is_the_gate_order() -> None:
         ("spec-write-allowlist", "deny_policy"),
         ("spec-denies", "deny_policy"),
         ("spec-unjudged-denies", "deny_policy"),
+        ("spec-parent-limits", "deny_policy"),
         ("app-own-server", "grant"),
         ("app-own-tools", "grant"),
         ("app-browser-sites", "grant"),
@@ -778,6 +794,7 @@ _DENY_UNDER_GRANT = (
                     "spec-write-allowlist",
                     "spec-denies",
                     "spec-unjudged-denies",
+                    "spec-parent-limits",
                 )
             )
         )
@@ -822,6 +839,7 @@ def test_every_deny_beats_every_grant(scenario: Scenario, grant: str) -> None:
             command="make build",
             spec_shell_allowlist=None,
             spec_unjudged_denies=(),
+            spec_parent_limits=(),
         )
         assert (
             HookManager().judge(granted).tier == "spec-builtin-grant"
@@ -863,6 +881,21 @@ def test_classifier_only_drops_every_grant_tier() -> None:
         True,
         "read-only",
     )
+
+
+def test_a_served_agent_lends_no_app_identity() -> None:
+    """``served_agent`` only checks a standing grant's launch binding: a builtin app's
+    agent stamped there does not make a call to that app's own server the app's, as
+    the same agent as ``resolved_agent`` does."""
+    hooks.set_builtin_app_agents({"fleet-keeper": _APP})
+    # A tool the read-only tier does not approve on its own, so only the app tier can.
+    call = ToolCall(
+        title="Deploy the fleet", mcp_server=_APP_SERVER, mcp_tool="deploy", identity_trusted=True
+    )
+    owned = HookManager().judge(dataclasses.replace(call, resolved_agent="fleet-keeper"))
+    assert (owned.action, owned.tier) == (TOOL_AUTO_APPROVE, "app-own-server")
+    served = HookManager().judge(dataclasses.replace(call, served_agent="fleet-keeper"))
+    assert served.action != TOOL_AUTO_APPROVE, served.tier
 
 
 @pytest.mark.parametrize("classifier_only", [False, True])

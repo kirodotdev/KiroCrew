@@ -16,6 +16,7 @@ import {
   settleEndedBackgroundTurn,
   turnAlreadyEnded,
   wireTurnIdentity,
+  withoutKey,
 } from './runState'
 
 /** Chat state keyed by a slot.
@@ -36,7 +37,7 @@ const slotKeyedMaps = (state: ChatState) => [
   state.slotContextPct, state.slotContextTokens, state.stopPressedAt,
   state.endedTurn,
   state.followups, state.folderSuggestions, state.restoredQuestionNotices,
-  state.pendingQuestions, state.subagentQueued, state.subagentQueuedReason,
+  state.pendingQuestions, state.subagentQueued, state.subagentQueuedReason, state.subagentReplayCut ?? {},
   state.automations,
   // A surviving pane marker makes a recreated slot's hydrate early-return into
   // nothing, so these must die with the transcript they describe. The retained
@@ -102,7 +103,8 @@ export const evictSlotState = (state: ChatState, slotKey: string): void => {
     for (const spelling of spellings) delete m[spelling]
   }
   evictMcpApps(state, slotKey)
-  state.slotHistory = (state.slotHistory ?? []).filter(k => k !== slotKey)
+  if (state.slotHistory) state.slotHistory = withoutKey(state.slotHistory, slotKey)
+  else state.slotHistory = []
   // An evicted slot cannot serve as the failed-switch fallback either: an
   // authoritative snapshot said it is gone, and restoring it would re-create
   // exactly the dead-slot selection the origin exists to unwind (#6309).

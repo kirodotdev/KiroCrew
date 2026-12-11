@@ -26,7 +26,7 @@ import urllib.request
 import pytest
 
 import kiro_crew.cloud.source as source_mod
-from kiro_crew.cloud import aws, ec2, launch_engine, sizes
+from kiro_crew.cloud import aws, ec2, launch_engine, release_dashboard, sizes
 
 _BOUNDARY_ARN = "arn:aws:iam::123456789012:policy/kirocrew-instance-boundary"
 
@@ -241,16 +241,23 @@ class TestReleaseTagExists:
         assert seen["agent"]
 
     @pytest.mark.parametrize(
-        "exc",
+        "exc, answer",
         [
-            urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b"")),  # type: ignore[arg-type]
-            urllib.error.HTTPError("u", 403, "rate limited", {}, io.BytesIO(b"")),  # type: ignore[arg-type]
-            urllib.error.URLError("no network"),
-            TimeoutError("timed out"),
-            http.client.BadStatusLine("garbled"),
+            (urllib.error.HTTPError("u", 404, "Not Found", {}, io.BytesIO(b"")), False),  # type: ignore[arg-type]
+            (urllib.error.HTTPError("u", 403, "rate limited", {}, io.BytesIO(b"")), None),  # type: ignore[arg-type]
+            (urllib.error.URLError("no network"), None),
+            (
+                urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed"),
+                None,
+            ),
+            (TimeoutError("timed out"), None),
+            (http.client.BadStatusLine("garbled"), None),
         ],
     )
-    def test_https_probe_failure_is_a_miss(self, monkeypatch, exc, caplog) -> None:
+    def test_https_probe_failure_is_a_miss_or_undecided(
+        self, monkeypatch, exc, answer, caplog
+    ) -> None:
+        """Only a 404 says the tag is absent; any other failure could not tell."""
         monkeypatch.setattr(ec2.platform_compat, "trusted_git_bin", lambda: None)
 
         def raiser(request, timeout):
@@ -258,7 +265,7 @@ class TestReleaseTagExists:
 
         monkeypatch.setattr(urllib.request, "urlopen", raiser)
         with caplog.at_level("WARNING"):
-            assert ec2.release_tag_exists("v0.7.0") is False
+            assert ec2.release_tag_exists("v0.7.0") is answer
         assert "v0.7.0" in caplog.text
 
     def test_explicit_repo_is_the_remote_probed(self, monkeypatch, trusted_git) -> None:
@@ -272,16 +279,18 @@ class TestReleaseTagExists:
         assert ec2.release_tag_exists("v0.7.0", "https://example.com/fork.git") is True
         assert seen["argv"][-2] == "https://example.com/fork.git"
 
-    @pytest.mark.parametrize("returncode", [2, 128])
-    def test_non_zero_exit_is_a_miss(self, monkeypatch, trusted_git, returncode, caplog) -> None:
-        """2 = no such ref; 128 = the remote could not be reached. Both: no tag."""
+    @pytest.mark.parametrize("returncode, answer", [(2, False), (128, None)])
+    def test_non_zero_exit_is_a_miss_or_undecided(
+        self, monkeypatch, trusted_git, returncode, answer, caplog
+    ) -> None:
+        """2 = no such ref; 128 = the remote could not be reached, so no answer."""
         monkeypatch.setattr(
             subprocess,
             "run",
             lambda argv, **kw: subprocess.CompletedProcess(argv, returncode, "", "fatal"),
         )
         with caplog.at_level("WARNING", logger="kiro_crew.cloud.ec2"):
-            assert ec2.release_tag_exists("v0.7.0") is False
+            assert ec2.release_tag_exists("v0.7.0") is answer
         assert "v0.7.0" in caplog.text
 
     @pytest.mark.parametrize(
@@ -292,13 +301,13 @@ class TestReleaseTagExists:
             PermissionError("git"),
         ],
     )
-    def test_spawn_failure_is_a_miss(self, monkeypatch, trusted_git, exc, caplog) -> None:
+    def test_spawn_failure_is_undecided(self, monkeypatch, trusted_git, exc, caplog) -> None:
         def raiser(argv, **kw):
             raise exc
 
         monkeypatch.setattr(subprocess, "run", raiser)
         with caplog.at_level("WARNING", logger="kiro_crew.cloud.ec2"):
-            assert ec2.release_tag_exists("v0.7.0") is False
+            assert ec2.release_tag_exists("v0.7.0") is None
         assert "could not probe" in caplog.text
 
 
@@ -355,6 +364,38 @@ class TestResolvePublicRef:
         assert "could not confirm release tag v0.7.0" in text
         assert "development build from main" in text and "refuse to pair" in text
 
+    def test_undecided_probe_stops_the_launch_naming_the_fix(self, monkeypatch) -> None:
+        """A refused certificate must not quietly become an install of main."""
+        monkeypatch.setattr(ec2, "__version__", "0.7.0rc5")
+        monkeypatch.setattr(ec2.release_channel, "__version__", "0.7.0rc5")
+        answers = {"v0.7.0-insider.5": False, "v0.7.0-rc.5": None}
+        monkeypatch.setattr(ec2, "release_tag_exists", lambda ref, repo="": answers[ref])
+        with pytest.raises(aws.AWSError) as err:
+            ec2.resolve_public_ref()
+        text = str(err.value)
+        assert "v0.7.0-insider.5 / v0.7.0-rc.5" in text
+        assert "stopped before creating anything" in text
+        assert "certificate store" in text and "HTTPS_PROXY" in text
+        # The dashboard's launch job shows the first 400 characters.
+        assert len(text) <= 400
+
+    def test_undecided_then_confirmed_pins_the_tag(self, monkeypatch) -> None:
+        monkeypatch.setattr(ec2.release_channel, "__version__", "0.7.0rc5")
+        answers = {"v0.7.0-insider.5": None, "v0.7.0-rc.5": True}
+        monkeypatch.setattr(ec2, "release_tag_exists", lambda ref, repo="": answers[ref])
+        assert ec2.resolve_public_ref() == "v0.7.0-rc.5"
+
+    def test_no_trusted_git_and_a_refused_certificate_stops(self, monkeypatch) -> None:
+        monkeypatch.setattr(ec2.release_channel, "__version__", "0.7.0")
+        monkeypatch.setattr(ec2.platform_compat, "trusted_git_bin", lambda: None)
+
+        def refused(request, timeout):
+            raise urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED]")
+
+        monkeypatch.setattr(urllib.request, "urlopen", refused)
+        with pytest.raises(aws.AWSError, match="api.github.com"):
+            ec2.resolve_public_ref()
+
     def test_no_trusted_git_still_pins_this_builds_tag(self, monkeypatch) -> None:
         monkeypatch.setattr(ec2, "__version__", "0.7.0")
         monkeypatch.setattr(ec2.release_channel, "__version__", "0.7.0")
@@ -406,6 +447,40 @@ class TestDeployPinsTheRef:
         ec2.deploy(tag="t1", tier=sizes.default_tier(), profile="dev", region="us-east-1")
 
         assert "KirocrewRef" not in _overrides(captured["argv"])
+
+    @pytest.mark.parametrize("tag, said", [("", 1), ("v0.7.0", 0)], ids=["miss", "hit"])
+    def test_probe_miss_tells_the_caller_main_stands(self, monkeypatch, tag, said) -> None:
+        """The CLI's terminal shows no internal record, so a miss reaches it as a sentence."""
+        _real_deploy(monkeypatch, {})
+        monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": tag)
+        notes: list[str] = []
+
+        ec2.deploy(
+            tag="t1",
+            tier=sizes.default_tier(),
+            profile="dev",
+            region="us-east-1",
+            on_main_fallback=notes.append,
+        )
+
+        assert len(notes) == said
+        assert all("development build from main" in note for note in notes)
+
+    def test_undecided_probe_creates_nothing(self, monkeypatch) -> None:
+        captured: dict = {}
+        _real_deploy(monkeypatch, captured)
+        monkeypatch.setattr(ec2.release_channel, "__version__", "0.7.0")
+        monkeypatch.setattr(ec2, "release_tag_exists", lambda ref, repo="": None)
+        monkeypatch.setattr(
+            source_mod,
+            "ensure_instance_boundary",
+            lambda *a, **k: pytest.fail("nothing may be created"),
+        )
+
+        with pytest.raises(aws.AWSError):
+            ec2.deploy(tag="t1", tier=sizes.default_tier(), profile="dev", region="us-east-1")
+
+        assert "argv" not in captured
 
     def test_explicit_ref_wins_over_the_release_tag(self, monkeypatch) -> None:
         captured: dict = {}
@@ -464,6 +539,72 @@ class TestDeployPinsTheRef:
         overrides = _overrides(captured["argv"])
         assert overrides["KirocrewRepo"] == "https://example.com/fork.git"
         assert overrides["KirocrewRef"] == "v0.7.0"
+
+    _WHEEL = "https://download.crew.kiro.dev/cli/stable/0.7.0/kirocrew-0.7.0-py3-none-any.whl"
+    _SHA = "a" * 64
+
+    @pytest.mark.parametrize("repo", ["", ec2.PUBLIC_REPO_URL], ids=["default", "explicit"])
+    def test_public_release_clone_passes_the_signed_dashboard(self, monkeypatch, repo) -> None:
+        captured: dict = {}
+        _real_deploy(monkeypatch, captured)
+        monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": "v0.7.0")
+        calls: list = []
+        monkeypatch.setattr(
+            release_dashboard,
+            "signed_wheel",
+            lambda timeout: calls.append(timeout) or (self._WHEEL, self._SHA),
+        )
+
+        ec2.deploy(
+            tag="t1", tier=sizes.default_tier(), profile="dev", region="us-east-1", repo=repo
+        )
+
+        overrides = _overrides(captured["argv"])
+        assert overrides["DashboardWheelUrl"] == self._WHEEL
+        assert overrides["DashboardWheelSha256"] == self._SHA
+        assert calls == [ec2._REF_PROBE_TIMEOUT_SECONDS]
+
+    def test_no_signed_dashboard_passes_neither_parameter(self, monkeypatch) -> None:
+        captured: dict = {}
+        _real_deploy(monkeypatch, captured)
+        monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": "v0.7.0")
+        monkeypatch.setattr(release_dashboard, "signed_wheel", lambda timeout: ("", ""))
+
+        ec2.deploy(tag="t1", tier=sizes.default_tier(), profile="dev", region="us-east-1")
+
+        overrides = _overrides(captured["argv"])
+        assert overrides["KirocrewRef"] == "v0.7.0"
+        assert not {"DashboardWheelUrl", "DashboardWheelSha256"} & set(overrides)
+
+    @pytest.mark.parametrize(
+        "how", ["explicit-ref", "checkout", "fork", "main-fallback", "dry-run"]
+    )
+    def test_other_launch_shapes_never_ask_for_the_dashboard(self, monkeypatch, how) -> None:
+        captured: dict = {}
+        _real_deploy(monkeypatch, captured)
+        monkeypatch.setattr(
+            release_dashboard,
+            "signed_wheel",
+            lambda timeout: pytest.fail(f"{how}: no dashboard lookup"),
+        )
+        monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": "v0.7.0")
+        kwargs: dict = {"tag": "t1", "tier": sizes.default_tier()}
+        if how == "explicit-ref":
+            kwargs["ref"] = "v0.7.0"
+        elif how == "checkout":
+            monkeypatch.setattr(source_mod, "find_repo_root", lambda: object())
+            monkeypatch.setattr(source_mod, "upload_source", lambda *a, **k: ("bucket", "key"))
+        elif how == "fork":
+            kwargs["repo"] = "https://example.com/fork.git"
+        elif how == "main-fallback":
+            monkeypatch.setattr(ec2, "resolve_public_ref", lambda repo="": "")
+        else:
+            kwargs["dry_run"] = True
+
+        result = ec2.deploy(**kwargs)
+
+        argv = result.argv if how == "dry-run" else captured["argv"]
+        assert not any(a.startswith("DashboardWheel") for a in argv)
 
 
 class TestLaunchersReachTheSeam:

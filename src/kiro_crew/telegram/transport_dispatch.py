@@ -70,6 +70,7 @@ from kiro_crew.messaging.attachments import IngestLimits, append_attachment_cont
 from kiro_crew.messaging.attachments import cleanup as cleanup_attachments  # noqa: F401
 from kiro_crew.messaging.commands import (  # noqa: F401
     YOLO_PHRASING_PLAIN,
+    clean_compact_focus,
     compact_unsupported_backend,
     compact_unsupported_reply,
     context_recycle_warning,
@@ -424,6 +425,9 @@ class TelegramDispatcher:
         # session_key -> (chat id, provider) of the turn holding it; the mid-turn
         # steer checks both.
         self._turn_chats: dict[str, tuple[int, object]] = {}
+        # Session keys whose /compact this dispatcher is running; the mid-turn steer
+        # reads it.
+        self._compacting: set[str] = set()
         # route -> the model id the user picked with /model, applied to every
         # session this conversation starts from now on. Keyed by ROUTE, not
         # session_key, so the choice survives /new and the idle/daily rotation
@@ -452,6 +456,10 @@ class TelegramDispatcher:
         # that, so a button carries an INDEX into one of these tables.
         self._model_pickers: dict[str, _Picker] = {}
         self._agent_pickers: dict[str, _Picker] = {}
+        # "chat:message" of each [OPTIONS:] keyboard a press already answered,
+        # oldest first, so a second tap on it is a no-op. The value says whether
+        # the keyboard's removal landed; only those entries may be evicted.
+        self._answered_options: dict[str, bool] = {}
 
     @property
     def dashboard_state(self) -> Any:
@@ -653,7 +661,9 @@ class TelegramDispatcher:
         # governance gate refused never happened as far as the operator's own
         # traffic figures go, but everything past this point did.
         Stats().inc_message_received()
-        _activation = self._activation_outcome(msg)
+        # Asked on arrival only. The drain replays text this gate served on arrival,
+        # in an envelope with no reply target or entity list to address the bot with.
+        _activation = self._activation_outcome(msg) if interpret_commands or origin_tag else None
         if _activation is not None:
             sel().log_api_access(
                 caller=str(msg.user_id) or "unknown",
@@ -718,7 +728,10 @@ class TelegramDispatcher:
             return
         if cmd == "compact":
             self._conv.clear_awaiting(route)
-            await self._handle_compact(route, chat_id, session_key=resumed_key)
+            focus = clean_compact_focus(parse_command_argument(text))
+            await self._handle_compact(
+                route, chat_id, session_key=resumed_key, **({"focus": focus} if focus else {})
+            )
             return
         if cmd == "link":
             await self._handle_link(route, chat_id, resumed_key=resumed_key)
@@ -959,12 +972,15 @@ class TelegramDispatcher:
                 return
         # Shared Crew fair admission (``shared_crew.turn_gate``): a pass-through
         # when admission is off; a refused message is told so in its chat.
+        from kiro_crew.shared_crew.admission import ReasonCode
         from kiro_crew.shared_crew.turn_gate import capacity_note, run_channel_turn
 
         async def _refused(reason: Any) -> None:
             nonlocal drain
             drain = False
-            await self._notify(chat_id, capacity_note(reason), thread=reply_thread)
+            # A message its sender stopped while it waited is not a capacity refusal.
+            if reason is not ReasonCode.CANCELLED_BY_USER:
+                await self._notify(chat_id, capacity_note(reason), thread=reply_thread)
 
         reached_drain = await run_channel_turn(
             session_key=session_key,
@@ -983,9 +999,15 @@ class TelegramDispatcher:
                 interpret_commands=interpret_commands,
                 drain=False,
                 agent=turn_agent,
+                # Only an option press carries a tag; its label goes as written.
+                quick_prompts=not origin_tag,
             ),
             refused=_refused,
+            # The token ``/stop`` and the queue name this sender by.
+            owner=_entry_owner(_inbound_origin(msg)),
         )
+        if resumed_key is None:
+            self._conv.record_turn_end(route, time.time())
         # The drain runs after this turn's admission settled, so the next queued
         # message faces admission itself instead of waiting behind this one.
         if drain and reached_drain is True:
@@ -1289,6 +1311,22 @@ class TelegramDispatcher:
     def _authorized(self, user_id: int) -> bool:
         # Deny-by-default (callbacks bypass transport.receive, so re-check here).
         return bool(user_id) and bool(self._allowed) and user_id in self._allowed
+
+    def _is_owner(self, user_id: int) -> bool:
+        """Whether *user_id* may change YOLO and answer approval prompts here.
+
+        ``telegram.owner_user_id`` when it is set, else the only id in
+        ``allowed_user_ids`` (:func:`is_channel_owner`). Read live, so a config
+        change takes effect on the next message.
+        """
+        # Imported here so the facade's pinned name surface does not grow.
+        from kiro_crew.messaging.commands import is_channel_owner
+
+        return self._authorized(user_id) and is_channel_owner(
+            (user_id,),
+            owner=getattr(self._live_cfg().telegram, "owner_user_id", 0),
+            allowed=self._allowed,
+        )
 
     def _configured_agent(self, route: tuple[str, str] | None = None) -> str:
         """The agent *route*'s current conversation uses when the user has picked none."""

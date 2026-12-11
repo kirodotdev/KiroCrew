@@ -1,4 +1,4 @@
-"""The Discord settings API: ``GET``/``PUT /api/discord/config``.
+"""The Discord settings API: ``GET``/``PUT /api/discord/config``, ``GET /api/discord/intents``.
 
 The bot token lives in config_dir/.env as DISCORD_BOT_TOKEN (0600), with
 config.json's discord.bot_token as a legacy fallback. Non-secret config
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -53,13 +54,17 @@ async def _validate_discord_token(token: str) -> str | None:
     # proxy verifies the token the way the running bot will use it. Imported
     # here: the client module is heavy and only this call needs it.
     from kiro_crew.discord.client import _resolve_proxy
+    from kiro_crew.http_proxy import proxy_for_url
 
+    url = "https://discord.com/api/v10/users/@me"
+    # Reading the OS proxy settings blocks, so it runs off the loop.
+    proxy = proxy_for_url(await asyncio.to_thread(_resolve_proxy), url)
     timeout = aiohttp.ClientTimeout(total=_TOKEN_VERIFY_TIMEOUT)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(
-            "https://discord.com/api/v10/users/@me",
+            url,
             headers={"Authorization": f"Bot {token}"},
-            proxy=_resolve_proxy(),
+            proxy=proxy,
         ) as resp:
             if 200 <= resp.status < 300:
                 return None
@@ -75,6 +80,12 @@ async def _validate_discord_token(token: str) -> str | None:
 
 async def api_discord_config_get(request: web.Request) -> web.Response:
     """GET /api/discord/config — read Discord config + masked secret status."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "discord.config.read")
+    if owner_denied is not None:
+        return owner_denied
     from kiro_crew.config.loader import (  # noqa: F811
         CRED_DISCORD_BOT_TOKEN,
         KiroCrewConfig,
@@ -89,6 +100,22 @@ async def api_discord_config_get(request: web.Request) -> web.Response:
     token = creds.get(CRED_DISCORD_BOT_TOKEN, "") or cfg.discord.bot_token
     dc = cfg.discord
     state: DashboardState = request.app["state"]
+    # The bot's invite links, built from the application id READY gave the live
+    # client. Read off the transport the channel lifecycle keeps registered (it
+    # drops a closed or superseded start's, by identity), so the links name the
+    # running bot and none other. The id is remote input: build_install_url
+    # refuses anything but a snowflake. No secret in them.
+    from kiro_crew.discord.install_url import build_install_url
+
+    install_url = install_url_dm_only = ""
+    transport = (getattr(state, "channel_transports", None) or {}).get("discord")
+    app_id = str(getattr(getattr(transport, "client", None), "application_id", "") or "")
+    if app_id:
+        try:
+            install_url = build_install_url(app_id)
+            install_url_dm_only = build_install_url(app_id, dm_only=True)
+        except ValueError:
+            install_url = install_url_dm_only = ""
     return web.json_response(
         {
             # True only when the Gateway WebSocket transport actually started
@@ -110,8 +137,42 @@ async def api_discord_config_get(request: web.Request) -> web.Response:
             "auto_thread": bool(dc.auto_thread),
             "reactions_enabled": bool(dc.reactions_enabled),
             "show_thinking": bool(dc.show_thinking),
+            "show_timing_footer": bool(dc.show_timing_footer),
             "soft_threshold_pct": int(dc.soft_threshold_pct),
             "session_folder": dc.session_folder,
+            "install_url": install_url,
+            "install_url_dm_only": install_url_dm_only,
+        }
+    )
+
+
+async def api_discord_intents_get(request: web.Request) -> web.Response:
+    """GET /api/discord/intents — whether the app's Message Content intent is on.
+
+    A route of its own rather than a field of ``GET /api/discord/config``: it
+    waits on Discord (up to the probe's timeout), and the config read must stay
+    fast for the panel and for ``kirocrew doctor``'s 2-second liveness read.
+    The stored token authenticates one read-only call; it is never returned.
+    ``error`` is the probe's short reason (a status code or an exception type).
+    """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "discord.intents.read")
+    if owner_denied is not None:
+        return owner_denied
+    from kiro_crew.config.loader import CRED_DISCORD_BOT_TOKEN, KiroCrewConfig  # noqa: F811
+    from kiro_crew.discord import intent_probe
+
+    cfg = KiroCrewConfig.load()
+    # Off-loop and without propagation, as the config read above.
+    creds = await asyncio.to_thread(cfg.load_credentials, propagate=False)
+    token = creds.get(CRED_DISCORD_BOT_TOKEN, "") or cfg.discord.bot_token
+    grants = await intent_probe.cached_intent_grants(token)
+    return web.json_response(
+        {
+            "message_content": grants.message_content,
+            "application_id": grants.application_id,
+            "error": grants.error[:80],
         }
     )
 
@@ -119,9 +180,12 @@ async def api_discord_config_get(request: web.Request) -> web.Response:
 async def api_discord_config_save(request: web.Request) -> web.Response:
     """PUT /api/discord/config — persist Discord secret (.env) + config (config.json).
 
-    Every Discord field is read once at gateway startup (token, enabled flag,
-    allowlist are consumed in the orchestrator's constructor), so any actual
-    change returns ``restart_required`` for the UI hint.
+    Every field applies without a gateway restart while the config watcher
+    runs: the allow-lists and render toggles live, a new token by reconnecting
+    the running client in place, the enable flag by restarting the channel.
+    ``restart_required`` says so, and ``reconnect_error`` carries what a
+    reconnect this save scheduled could not apply (a token Discord rejected,
+    server-thread intents it refused), never a token value.
 
     Serialized with every other config.json writer via the repository-wide
     ``_get_config_lock()`` (also used by the MCP, memory, and agent
@@ -136,7 +200,19 @@ async def api_discord_config_save(request: web.Request) -> web.Response:
         # A save is a config.json + credential transaction: a cancelled request
         # (client gone, gateway shutting down) must not abandon it between its
         # phases -- see ``run_to_completion``.
-        return await run_to_completion(_discord_config_save_locked(request))
+        resp = await run_to_completion(_discord_config_save_locked(request))
+    if resp.status != 200:
+        return resp
+    # Outside the config lock: a reconnect waits on Discord's handshake, and no
+    # other settings save should wait behind it.
+    from kiro_crew.discord.gateway import reconcile_for_save
+
+    error = await reconcile_for_save(request.app.get("state"))
+    if not error:
+        return resp
+    payload = json.loads(resp.body)  # type: ignore[arg-type]  # json_response holds bytes
+    payload["reconnect_error"] = error
+    return web.json_response(payload)
 
 
 async def _discord_config_save_locked(request: web.Request) -> web.Response:
@@ -311,16 +387,20 @@ async def _discord_config_save_locked(request: web.Request) -> web.Response:
             staged["soft_threshold_pct"] = pct
             applied.append("soft_threshold_pct")
 
-    # Both render toggles are read per turn by the dispatcher, not at boot, so a
+    # The render toggles are read per turn by the dispatcher, not at boot, so a
     # change takes effect on the next message. `channel_restart_required` keeps
     # `restart_required` honest about that; promising a restart the user does not
     # need is how a settings page trains people to restart for everything.
-    for toggle in ("reactions_enabled", "show_thinking"):
+    # Each maps to its DiscordConfig default. A stored value compares as the
+    # loader reads it: absent or wrong-typed (a hand-edited null) is the default,
+    # so a save that differs from what GET showed is never dropped as unchanged.
+    render_toggles = {"reactions_enabled": True, "show_thinking": False, "show_timing_footer": True}
+    for toggle, default in render_toggles.items():
         if toggle in body:
             val = body.get(toggle)
             if not isinstance(val, bool):
                 return _deny(f"{toggle} must be a boolean")
-            if val != bool(dc_cfg.get(toggle, toggle == "reactions_enabled")):
+            if val != coerce_config_field(dc_cfg, toggle, bool, default):
                 staged[toggle] = val
                 applied.append(toggle)
 
@@ -423,9 +503,11 @@ async def _discord_config_save_locked(request: web.Request) -> web.Response:
         source="dashboard",
         resources=",".join(applied + list(env_updates.keys())),
     )
-    # The restart hint is answered from the schema: the token is hoisted from the
-    # environment at connect time, so a credential write still needs a restart;
-    # the config fields are applied by the watcher above.
+    # The restart hint is answered from the schema for the config fields. A
+    # token write is applied by the running config watcher too: it reconnects
+    # the live client with the new token (``discord.gateway.reconnect_discord``),
+    # or restarts the channel when the token is for another bot or was cleared.
+    # Only a gateway with no watcher running still needs a restart for it.
     # Answer only once the watcher has applied the write: a narrowed allow-list
     # is in force before the caller sees "saved", not one poll interval later.
     await _hot_apply_after_write()
@@ -433,8 +515,11 @@ async def _discord_config_save_locked(request: web.Request) -> web.Response:
         {
             "ok": True,
             "restart_required": channel_restart_required(
-                "discord", staged.keys(), env_updates=env_updates
+                "discord",
+                staged.keys(),
+                env_updates=None if live.watch().started else env_updates,
             ),
             "verify_warning": verify_warning,
+            "reconnect_error": "",
         }
     )

@@ -245,8 +245,8 @@ _ERROR_ROWS = [
         _frame("Improperly formed request"),
         None,
         "The request was rejected as malformed. This is a structural problem with the "
-        "request, so retrying it as-is will not help. Try `/compact` to shrink and repair "
-        "the conversation, or start a new conversation.",
+        "request, so retrying it as-is will not help, and neither will `/compact`: it sends "
+        "the same conversation to be summarized. Start a new conversation.",
         _tags(structural=True),
         id="malformed-request",
     ),

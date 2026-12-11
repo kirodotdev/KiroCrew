@@ -7,8 +7,10 @@ call (the browser entry in ``docs/decisions/``):
 
 * each call asks a person on its own card, which the op route opens and checks
   (``dashboard/handlers/browser_card_ask.py``), so it holds whatever the agent's
-  spec or the chat's trust auto-approves; no site grant names these ops
-  (``op_classes.card_only``);
+  spec or the chat's trust auto-approves; no site grant names ``cdp`` or
+  ``http_get`` (``op_classes.card_only``). Later rulings lift the card from all
+  three on a person's chat that trusts all tools or that YOLO reaches, and from
+  ``js`` in the current tab of a site that chat trusted for acting;
 * ``capabilities.browse`` is asked at the route and again on every helper call;
 * the own-tab fence: a ``js`` ``target_id`` and a ``cdp`` ``params.targetId`` must
   be a tab of the caller's (``ctx.agent_targets()``, what ``tabs switch`` admits);
@@ -119,9 +121,9 @@ async def _own_frames(ctx: _ops.OpContext) -> dict[str, str]:
     return _frames_of(ctx, await _browser_targets(ctx))
 
 
-def _gated(ctx: _ops.OpContext, url: str) -> bool:
+async def _gated(ctx: _ops.OpContext, url: str) -> bool:
     """Whether a tab or frame on *url* passes the navigate gate (a blank page does)."""
-    return url in ("", "about:blank") or ctx.url_allowed(url)
+    return url in ("", "about:blank") or await _ops.url_passes(ctx, url)
 
 
 async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, Any] | None:
@@ -139,15 +141,15 @@ async def _refuse_named_target(ctx: _ops.OpContext, target: Any) -> dict[str, An
     if target not in tabs and target not in _frames_of(ctx, by_id):
         return _ops.refusal("not_agent_tab", f"js: {_NOT_AGENT_TAB}")
     url = str(by_id[target].get("url") or "")
-    if _gated(ctx, url):
+    if await _gated(ctx, url):
         return None
     from kiro_crew.browser_harness.recording import clean_url
 
     return _ops.refusal(
         "url_blocked",
-        f"js: that tab or frame is on {clean_url(url)[:120]}, which is not a "
-        "public http(s) URL or a loopback origin the user listed (or, for an app's own "
-        "session, not one of the pages the app may browse)",
+        f"js: that tab or frame is on {clean_url(url)[:120]}, which is not a public "
+        "http(s) URL other than this dashboard or a loopback origin the user listed (or, "
+        "for an app's own session, not one of the pages the app may browse)",
     )
 
 
@@ -268,6 +270,13 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     url = url.strip()
     if not url.lower().startswith(("http://", "https://")) or not ctx.url_allowed(url):
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
+    # A host name is resolved here and the worker connects only to what was approved,
+    # so the name cannot be pointed somewhere else between this check and the socket.
+    # A request urllib sends to a proxy keeps no pin (``helper_worker._PinnedOpen``).
+    check = await ctx.check_host(url)
+    if check is not None and check.inward:
+        return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
+    pin = {"addresses": list(check.addresses)} if check is not None and check.addresses else {}
     headers = _headers(args.get("headers"))
     if isinstance(headers, str):
         return _ops.refusal("bad_headers", headers)
@@ -278,7 +287,11 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     await _ops._step(ctx, f"Fetch {shown}")
     _audit("http_get", f"url={shown}")
     text = await ctx.helper(
-        "http_get", url=url, headers=headers, timeout=float(min(timeout, HTTP_TIMEOUT_MAX_S))
+        "http_get",
+        url=url,
+        headers=headers,
+        timeout=float(min(timeout, HTTP_TIMEOUT_MAX_S)),
+        **pin,
     )
     return _answer(text)
 
@@ -297,7 +310,7 @@ async def iframe_target(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, 
     if not isinstance(sub, str) or len(sub) > URL_SUBSTR_MAX:
         return _ops.refusal("bad_url_substr", "iframe_target needs a `url_substr` string")
     for target_id, url in (await _own_frames(ctx)).items():
-        if sub in url and _gated(ctx, url):
+        if sub in url and await _gated(ctx, url):
             return {"ok": True, "target_id": target_id, "url": clean_url(url)}
     return {"ok": True, "target_id": None}
 

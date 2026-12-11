@@ -81,7 +81,6 @@ import io
 import logging
 import os
 import socket
-import ssl
 import stat
 import time
 import urllib.error
@@ -92,7 +91,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew._ssl_compat import _ssl_context_has_ca_trust
+from kiro_crew._ssl_compat import _ssl_context_has_ca_trust, ssl
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, replace_with_retry
 
 logger = logging.getLogger(__name__)
@@ -299,13 +298,12 @@ def build_opener(
     """An opener that verifies TLS and pins redirects.
 
     The one way the callers of THIS module — the embedding-model transfer, the
-    feature-video manifest and clip transfers, the Papyrus (Tectonic) and PPTX
-    Maker (engine archive) app installs, the whisper model and ffmpeg decoder
-    fetches (``stt.models.stream_pinned_payload``) and the update engine's
-    manifest and wheel fetch (``wheel_engine_transfer._read_bounded``) — make an
-    outbound request. A caller reaching for ``urllib.request.urlopen`` directly
-    gets urllib's default redirect handler back, which is the SSRF this exists to
-    close.
+    feature-video manifest and clip transfers, the whisper model and ffmpeg decoder
+    fetches (``stt.models.stream_pinned_payload``), the update engine's
+    manifest and wheel fetch (``wheel_engine_transfer._read_bounded``) and the App
+    Kit verified download (``apps.download_sdk``) — make an outbound request. A
+    caller reaching for ``urllib.request.urlopen`` directly gets urllib's default
+    redirect handler back, which is the SSRF this exists to close.
 
     *allow_cross_host_redirects* selects :class:`_HttpsOnlyRedirectHandler` in
     place of :class:`_SameHostRedirectHandler`. It is for a url the operator set
@@ -349,11 +347,21 @@ def redact_url(url: str) -> str:
         return "<unparseable-url>"
 
 
+#: On Windows these names hold the Winsock numbers a socket error carries (10054 for
+#: a reset), so one table serves every platform.
+_ERRNO_CAUSES = {
+    errno.ECONNRESET: "the connection was reset",
+    errno.ECONNABORTED: "the connection was closed",
+    errno.EHOSTUNREACH: "the host is unreachable",
+    errno.ENETUNREACH: "the network is unreachable",
+}
+
+
 def network_failure_cause(exc: BaseException) -> str:
     """Why a connection failed, in a user's words, or ``""`` for any other failure.
 
-    Read from the exception types, never their text: urllib carries the socket
-    error in ``URLError.reason``, aiohttp in ``ClientConnectorError.os_error``.
+    Read from the exception types and errno, never their text: urllib carries the
+    socket error in ``URLError.reason``, aiohttp in ``ClientConnectorError.os_error``.
     """
     for err in (exc, getattr(exc, "reason", None), getattr(exc, "os_error", None)):
         if isinstance(err, socket.gaierror):
@@ -362,6 +370,8 @@ def network_failure_cause(exc: BaseException) -> str:
             return "connection refused"
         if isinstance(err, TimeoutError):
             return "timed out"
+        if isinstance(err, OSError) and err.errno in _ERRNO_CAUSES:
+            return _ERRNO_CAUSES[err.errno]
     return ""
 
 
@@ -915,6 +925,7 @@ def download_to(
     out: "io.BufferedWriter | None" = None
     offset = 0
     digest = hashlib.sha256()
+    installing = False
     try:
         if resume:
             resumed = _resume_partial(where, staging_name, size=size)
@@ -1000,6 +1011,7 @@ def download_to(
         if min_bytes and downloaded < min_bytes:
             where.unlink(staging_name)
             return False, f"downloaded file too small ({downloaded} bytes)"
+        installing = True
         install_verified(
             where, staging_name, path.name, verified=verified, restrict_to_owner=restrict_to_owner
         )
@@ -1045,6 +1057,18 @@ def download_to(
         cause = network_failure_cause(exc)
         if cause:
             return False, f"{_ERROR_PREFIX} from {redact_url(url)}: {cause}"
+        if installing:
+            # A local rename refusal (a Windows hold outlasting the retry, a directory
+            # at the name) would otherwise read as the host's fault and log nothing.
+            # The errno and winerror are numbers, so the record still carries no
+            # exception text.
+            logger.warning(
+                "%s install rename failed (errno=%s winerror=%s) for %s",
+                label,
+                getattr(exc, "errno", None),
+                getattr(exc, "winerror", None),
+                redact_url(url),
+            )
         return False, f"{_ERROR_PREFIX}: {type(exc).__name__} from {redact_url(url)}"
     except Exception as exc:
         # A resumable partial is KEPT on a transport failure — that is the whole

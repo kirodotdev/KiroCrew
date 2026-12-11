@@ -84,6 +84,10 @@ class _Session:
     # The env is the caller's own map: the successor's allocation applies the
     # ``aws.project_profiles`` binding again. It can hold secrets, so no ``repr``.
     backend_override: str | None = None
+    # A required run's confirmed pick (``required_harness.StartableRequiredPick``), or
+    # ``None``. Carried with ``backend_override`` so a successor keeps the pick, and
+    # its session start runs the same checks, instead of meeting the gate's degrade.
+    required_pick: Any = None
     extra_env: dict[str, str] | None = field(default=None, repr=False)
     reasoning_effort_override: str | None = None
     # The app launch copy kiro-cli was asked for in place of ``agent``
@@ -106,6 +110,14 @@ class _Session:
     # Set by a lifecycle holder for the whole of its turn, INCLUDING the setup before the
     # provider registers one. ``has_active_turn`` cannot see that window.
     lifecycle_turn_active: bool = False
+    # Whether the last turn released on this session was started by automation
+    # (``session_idle_clock.turn_was_automated``), so the idle sweep applies
+    # ``session.automated_idle_timeout_secs``. A person's turn clears it.
+    last_turn_automated: bool = False
+    # When an explicit ``/new`` moved this session's chat onto a newer generation
+    # (``SessionManager.reserve_generation``); ``None`` otherwise. Unused since,
+    # the session gets no idle grace (``session_idle_clock.idle_limit``).
+    superseded_at: float | None = None
     prompt_count: int = 0
     consecutive_failures: int = 0
     # Bounded rather than plain: a release() call that lands on this object
@@ -121,6 +133,11 @@ class _Session:
     # The release that ends a recorded holding clears it in the same step, so it
     # never names a task that has let the permit go.
     turn_owner: Any = None
+    # The task registering this brand-new session, until that task takes the
+    # turn permit above. The allocation awaits between registering the session
+    # and that take, and ``try_acquire`` refuses the permit while this task runs:
+    # the session belongs to the turn starting it, not to whoever asks first.
+    registering_task: Any = None
     # Set by the allocation layer when a claim or registration adopted entries a
     # forced stop parked (``session_lifecycle.adopt_parked_queue``); ``release``
     # reads and clears it to wake those entries' channel drains once the lease
@@ -189,6 +206,10 @@ class _Session:
     # Consumed one-shot by the next prompt builder to re-inject the skills
     # index so the model can still discover skills post-compaction.
     needs_context_reinjection: bool = False
+    # Set once this record consumed the post-compaction mark. The session map's
+    # copy (``session_map.COMPACTED_FLAG``) stays until a turn lands, so this
+    # keeps the record from reading that copy again on every turn meanwhile.
+    compaction_mark_taken: bool = False
     # The exit-0 stdout of this session's ``agentSpawn`` hooks, kept from the
     # session's first turn so a turn after a compaction can send it again
     # without running the hooks a second time.
@@ -224,6 +245,7 @@ class _Session:
         self.consecutive_failures = 0
         self.prev_turn_cancelled = False
         self.needs_context_reinjection = False
+        self.compaction_mark_taken = False
         # The fresh provider's first turn runs the agentSpawn hooks again.
         self.agent_spawn_context = ()
         # A recycled provider replays history on its first turn, so its first

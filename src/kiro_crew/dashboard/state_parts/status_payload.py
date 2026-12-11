@@ -2,9 +2,10 @@
 
 Instance fields of ``DashboardState`` this module reads and writes:
 
-Reads only: ``_build_info``, ``context_builder``, ``lessons``, ``messages_received``,
-``no_crons``, ``sessions``, ``slack_client``, ``slack_socket_connected``,
-``start_time``, ``subagents``.
+Reads only: ``_build_info``, ``context_builder``, ``lessons``, ``no_crons``,
+``sessions``, ``slack_client``, ``slack_socket_connected``, ``start_time``,
+``subagents``. The message and tool-call counts come from the process-wide
+``Stats`` counters.
 
 A function whose first parameter is ``self`` is a ``DashboardState`` method: the
 class binds it under the same name (``state_parts/dashboard_state.py``), so it reads
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.platform.update_capability import runs_in_container
 from kiro_crew.release_channel import channel as _release_channel_of_build
 from kiro_crew.safety_override import cached_disabled_approval_modes
+from kiro_crew.stats import Stats
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
@@ -121,6 +123,9 @@ def status_snapshot(
     update_check_interval_secs: int = 43200,
     update_required: bool = False,
     update_min_version: str = "",
+    update_required_by_policy: bool = False,
+    update_image_version: str = "",
+    update_image_command: str = "",
     update_can_arm: bool = False,
     update_auto_effect: str = "unknown",
     update_auto_manual_only: bool = False,
@@ -154,6 +159,7 @@ def status_snapshot(
     """
     uptime = int(time.time() - self.start_time)
     branch, commit = self._build_info
+    counts = Stats().snapshot()
     return {
         "uptime": _fmt_duration(uptime),
         # Auto-approve modes forbidden by the ``approval_modes`` policy
@@ -162,7 +168,8 @@ def status_snapshot(
         "disabled_approval_modes": cached_disabled_approval_modes(),
         "start_time": self.start_time,
         "sessions": self.sessions.count,
-        "messages": self.messages_received,
+        "messages": counts["messages_received"] + counts["messages_admitted"],
+        "tool_calls": counts["tool_calls"],
         "cron_jobs": cron_jobs,
         "lessons": lessons,
         "subagents": self.subagents.count if self.subagents else 0,
@@ -263,6 +270,12 @@ def status_snapshot(
         # mandatory.
         "update_required": update_required,
         "update_min_version": update_min_version,
+        # The policy floor binds: the prompt it requires is never closable.
+        "update_required_by_policy": update_required_by_policy,
+        # A container's newer pullable image and its pull command: what the
+        # mandatory prompt offers there, since a container reports no update.
+        "update_image_version": update_image_version,
+        "update_image_command": update_image_command,
         # The RUNNING build's version folded for display (clean base on
         # the stable channel; see `_display_version` in
         # handlers/updates_verdict.py). DISPLAY-ONLY sibling of the raw `version`

@@ -27,9 +27,11 @@ else ever reaches the pipe.
 from __future__ import annotations
 
 import base64
+import functools
 import gzip
 import json
 import re
+import socket
 import sys
 import time
 import traceback
@@ -41,8 +43,8 @@ from typing import Any, Callable
 #: with ``_local_`` is a function in THIS file, built from Harness's ``cdp`` primitive
 #: (the mouse moves Harness has no helper for) or, for ``http_get``, from urllib.
 _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
-    "goto": ("goto_url", ("url",)),
-    "click": ("click_at_xy", ("x", "y", "button", "clicks")),
+    "goto": ("_local_goto", ("url",)),
+    "click": ("_local_click", ("x", "y", "button", "clicks")),
     "mouse_move": ("_local_mouse_move", ("x", "y")),
     "drag": ("_local_drag", ("x", "y", "to_x", "to_y")),
     "type_text": ("type_text", ("text",)),
@@ -67,7 +69,7 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "current_tab": ("current_tab", ()),
     "js": ("js", ("expression", "target_id")),
     "cdp": ("_local_cdp", ("method", "params")),
-    "http_get": ("_local_http_get", ("url", "headers", "timeout")),
+    "http_get": ("_local_http_get", ("url", "headers", "timeout", "addresses")),
     "js_isolated": ("_local_js_isolated", ("expression",)),
     "frame_owner_count": ("_local_frame_owner_count", ()),
     "closed_secret_count": ("_local_closed_secret_count", ()),
@@ -95,6 +97,23 @@ REPLY_CAP_BYTES = 4 * 1024 * 1024
 #: Most body bytes one ``http_get`` reads. JSON-escaped at its worst (six bytes a
 #: character) it still fits :data:`REPLY_CAP_BYTES`.
 HTTP_BODY_CAP_BYTES = 512 * 1024
+#: How long ``goto`` waits for the daemon's ``Page.navigate`` reply. Harness's
+#: ``goto_url`` uses its 5 s default for every CDP call, which reports a slow page
+#: that renders a moment later as a failed navigate. Only ``goto`` gets this wait;
+#: every other helper keeps Harness's default. It stays inside the supervisor's helper
+#: round trip (``supervisor.CALL_TIMEOUT_SECS``) and the navigate op's budget
+#: (``budgets.SLOW_OP_TIMEOUT_S``). A sign-in re-open bounds its whole navigate,
+#: this wait plus the commit wait, by ``budgets.SIGN_IN_NAV_S``.
+NAVIGATE_RESPONSE_TIMEOUT_S = 10.0
+
+
+def _local_goto(helpers: Any, url: str) -> Any:
+    """Harness ``goto_url``'s ``Page.navigate``, with :data:`NAVIGATE_RESPONSE_TIMEOUT_S`.
+
+    ``goto_url``'s optional domain-skills listing is left out: the gateway reads only
+    ``errorText`` from the reply.
+    """
+    return helpers.cdp("Page.navigate", url=url, _response_timeout=NAVIGATE_RESPONSE_TIMEOUT_S)
 
 
 def _local_mouse_move(helpers: Any, x: float, y: float) -> dict[str, float]:
@@ -121,8 +140,58 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _pinned_connect(addresses: list[str]) -> Callable[..., socket.socket]:
+    """``HTTPConnection._create_connection`` dialing only *addresses*, in order."""
+
+    def connect(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+        last: OSError = OSError(f"{address[0]} did not resolve to an approved address")
+        for ip in addresses:
+            try:
+                return socket.create_connection((ip, address[1]), *args, **kwargs)
+            except OSError as exc:
+                last = exc
+        raise last
+
+    return connect
+
+
+class _PinnedOpen:
+    """A handler whose DIRECT connection goes only to the addresses the gateway approved.
+
+    The gateway resolved the URL's host name and vetted every answer; dialing those
+    addresses, not the name, keeps a second lookup from landing somewhere else. The
+    TLS name check still uses the host name. A request through a proxy
+    (``HTTP(S)_PROXY``) is left alone: the proxy, not this process, reaches the host.
+    """
+
+    addresses: list[str] = []
+
+    def do_open(self, http_class: Any, req: Any, **kwargs: Any) -> Any:
+        if not (req.has_proxy() or req._tunnel_host):
+            http_class = functools.partial(_pinned_conn, http_class, self.addresses)
+        return super().do_open(http_class, req, **kwargs)  # type: ignore[misc]
+
+
+def _pinned_conn(base: Any, addresses: list[str], host: str, **kwargs: Any) -> Any:
+    conn = base(host, **kwargs)
+    conn._create_connection = _pinned_connect(addresses)
+    return conn
+
+
+class _PinnedHTTP(_PinnedOpen, urllib.request.HTTPHandler):
+    pass
+
+
+class _PinnedHTTPS(_PinnedOpen, urllib.request.HTTPSHandler):
+    pass
+
+
 def _local_http_get(
-    helpers: Any, url: str, headers: dict[str, str] | None = None, timeout: float = 20.0
+    helpers: Any,
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: float = 20.0,
+    addresses: list[str] | None = None,
 ) -> Any:
     """Harness ``http_get``'s plain urllib GET, without following a redirect.
 
@@ -130,12 +199,19 @@ def _local_http_get(
     ``{"status", "location"}`` and the next hop is a new call that is judged and
     asked again. At most :data:`HTTP_BODY_CAP_BYTES` of the body are read (after
     gzip), so a huge response cannot fill this process; the gateway cuts far below
-    that. Harness's hosted fetch proxy is not used.
+    that. Harness's hosted fetch proxy is not used. *addresses*, when given, are the
+    only ones a direct connection may dial (:class:`_PinnedOpen`); an empty list
+    means the name did not resolve, so no direct connection is made.
     """
     del helpers
     h = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
     h.update(headers or {})
-    opener = urllib.request.build_opener(_NoRedirect)
+    pinned: list[Any] = []
+    if addresses is not None:
+        for handler in (_PinnedHTTP(), _PinnedHTTPS()):
+            handler.addresses = [str(a) for a in addresses]
+            pinned.append(handler)
+    opener = urllib.request.build_opener(_NoRedirect, *pinned)
     try:
         with opener.open(urllib.request.Request(url, headers=h), timeout=timeout) as r:
             body: Any = r
@@ -149,6 +225,46 @@ def _local_http_get(
             return {"status": exc.code, "location": location}
         raise
     return data.decode("utf-8", errors="replace")
+
+
+#: ``buttons`` bit for each ``button`` (the DOM MouseEvent.buttons mask).
+_BUTTON_BITS = {"left": 1, "right": 2, "middle": 4, "back": 8, "forward": 16}
+
+
+def _local_click(
+    helpers: Any, x: float, y: float, button: str = "left", clicks: int = 1
+) -> dict[str, Any]:
+    """Click a viewport point the way a real pointer does: move there first, then
+    press and release, with ``buttons`` set while the button is down.
+
+    A press with no move before it reaches the page at a point the pointer never
+    entered: editors that place the caret from their own pointer tracking (Word
+    on the web) keep the caret where it was, so the keys that follow land
+    elsewhere or nowhere. A double click repeats the press/release pair with a
+    rising ``clickCount``, as Chrome does for a real one.
+    """
+    bit = _BUTTON_BITS.get(button, 0)
+    helpers.cdp("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    for count in range(1, max(1, int(clicks)) + 1):
+        helpers.cdp(
+            "Input.dispatchMouseEvent",
+            type="mousePressed",
+            x=x,
+            y=y,
+            button=button,
+            buttons=bit,
+            clickCount=count,
+        )
+        helpers.cdp(
+            "Input.dispatchMouseEvent",
+            type="mouseReleased",
+            x=x,
+            y=y,
+            button=button,
+            buttons=0,
+            clickCount=count,
+        )
+    return {"x": x, "y": y, "button": button, "clicks": clicks}
 
 
 def _local_drag(helpers: Any, x: float, y: float, to_x: float, to_y: float) -> dict[str, Any]:
@@ -304,7 +420,7 @@ def _local_js_isolated(helpers: Any, expression: str) -> Any:
     return (out.get("result") or {}).get("value")
 
 
-def _local_set_files(helpers: Any, expression: str, files: Any) -> dict[str, bool]:
+def _local_set_files(helpers: Any, expression: str, files: Any) -> dict[str, Any]:
     """Set one ``<input type=file>`` to *files* (1 to :data:`_MAX_FILES` gateway-staged paths).
 
     *expression* is the walker's ``fileInput(ref, true)``, evaluated in the same
@@ -312,6 +428,15 @@ def _local_set_files(helpers: Any, expression: str, files: Any) -> dict[str, boo
     element only when it is a visible, enabled file input, else ``null``, and then
     nothing is set (``{"ok": false}``). ``DOM.setFileInputFiles`` on that node fires
     the page's own ``input`` and ``change`` events.
+
+    A folder field (``webkitdirectory``) is filled by the browser listing the staged
+    folder, which the full Chrome build does only for the active tab, and Harness
+    opens its tabs in the background: the tab is brought to the front first. The
+    browser's own ``input`` event on the field, noted by a listener in this world, must
+    fire within :data:`_FOLDER_WAIT_S`, else ``folder_field_unsupported``; ``files`` is
+    not read, since the page's ``change`` handler may clear it. A flag read that fails
+    because a new document replaced the page after the set (the page acted on the
+    files, as one that submits on its own ``change`` does) counts as filled.
     """
     _check_files(files, "set_files")
     out = helpers.cdp(
@@ -327,7 +452,27 @@ def _local_set_files(helpers: Any, expression: str, files: Any) -> dict[str, boo
     if found.get("subtype") != "node" or not isinstance(object_id, str):
         return {"ok": False}
     try:
+        folder = _node_value(helpers, object_id, "this.webkitdirectory") is True
+        if folder:
+            _node_value(helpers, object_id, _ARM_FOLDER_INPUT)
+            helpers.cdp("Page.bringToFront")
+            loader = _top_loader(helpers)
         helpers.cdp("DOM.setFileInputFiles", files=files, objectId=object_id)
+        if folder:
+            deadline = time.monotonic() + _FOLDER_WAIT_S
+            while True:
+                try:
+                    if _node_value(helpers, object_id, f"this.{_FOLDER_INPUT_FLAG}") is True:
+                        break
+                except Exception:
+                    # The world went with its document: filled only when a new document
+                    # replaced the page after the set, as a page submitting on change does.
+                    if loader is None or _top_loader(helpers) in (None, loader):
+                        raise
+                    break
+                if time.monotonic() >= deadline:
+                    return {"ok": False, "code": "folder_field_unsupported"}
+                time.sleep(_POLL_S)
     finally:
         try:
             helpers.cdp("Runtime.releaseObject", objectId=object_id)
@@ -336,11 +481,42 @@ def _local_set_files(helpers: Any, expression: str, files: Any) -> dict[str, boo
     return {"ok": True}
 
 
+def _node_value(helpers: Any, object_id: str, value: str) -> Any:
+    """*value* (an expression over ``this``) read on the node *object_id*, in its own world."""
+    out = helpers.cdp(
+        "Runtime.callFunctionOn",
+        objectId=object_id,
+        functionDeclaration=f"function() {{ return {value}; }}",
+        returnByValue=True,
+    )
+    return (out.get("result") or {}).get("value")
+
+
+def _top_loader(helpers: Any) -> str | None:
+    """The ``loaderId`` of the tab's top frame, which a new document there replaces."""
+    tree = helpers.cdp("Page.getFrameTree").get("frameTree") or {}
+    loader = (tree.get("frame") or {}).get("loaderId")
+    return loader if isinstance(loader, str) and loader else None
+
+
 #: Most paths one helper call hands the browser; the gateway's ``upload``
 #: (``UPLOAD_MAX_TREE_FILES``) is the same, kept equal by a test.
 _MAX_FILES = 100
 #: How long a click is given to open a file chooser before ``no_chooser``.
 _CHOOSER_WAIT_S = 3.0
+#: How long the browser is given to list a staged folder into a folder field.
+_FOLDER_WAIT_S = 3.0
+#: Set on the folder field's wrapper in the walker's world by the browser's own next
+#: ``input`` event (``isTrusted``: one the page makes is ignored), seen in capture on the
+#: field's root (its document or shadow root, where ``target`` is still the field) before
+#: a page listener on the field can stop it; reset on every call, since that world is
+#: reused across calls.
+_FOLDER_INPUT_FLAG = "__kcFolderInput"
+_ARM_FOLDER_INPUT = (
+    f"(this.{_FOLDER_INPUT_FLAG} = false, ((n, r) => r.addEventListener('input', "
+    f"function noted(e) {{ if (e.isTrusted && e.target === n) {{ n.{_FOLDER_INPUT_FLAG} = true; "
+    f"r.removeEventListener('input', noted, true); }} }}, true))(this, this.getRootNode()))"
+)
 _POLL_S = 0.05
 
 
@@ -618,10 +794,12 @@ def _split_camel(text: str) -> str:
 
 
 _LOCAL: dict[str, Callable[..., Any]] = {
+    "_local_goto": _local_goto,
     "_local_cdp": _local_cdp,
     "_local_http_get": _local_http_get,
     "_local_dialog": _local_dialog,
     "_local_mouse_move": _local_mouse_move,
+    "_local_click": _local_click,
     "_local_drag": _local_drag,
     "_local_page_clock": _local_page_clock,
     "_local_screenshot_clip": _local_screenshot_clip,

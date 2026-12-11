@@ -24,6 +24,7 @@ from conftest import requires_symlinks
 from kiro_crew import portability
 from kiro_crew import snapshot as snapshot_mod
 from kiro_crew import snapshot_merge
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX link fixtures")
 
@@ -72,11 +73,12 @@ def test_the_index_is_not_installed_through_a_dangling_link(tmp_path):
     assert not target.exists(), "the index copy followed a dangling link"
 
 
-@pytest.mark.parametrize("name,component", [("memory.db", "memory"), ("crons.json", "crons")])
+@pytest.mark.parametrize("name,component", [("memory.db", "memory"), (_CRONS_FILE, "crons")])
 def test_a_hardlink_alias_in_staging_is_not_installed(tmp_path, capsys, name, component):
     snap, mc, outside = _dirs(tmp_path)
     secret = outside / "credential"
     secret.write_bytes(SECRET)
+    (snap / name).parent.mkdir(parents=True, exist_ok=True)
     os.link(secret, snap / name)
 
     snapshot_mod._do_merge(snap, mc, [component])
@@ -101,15 +103,16 @@ def test_absent_core_files_are_still_installed_with_their_mode(tmp_path, capsys)
     snap, mc, _ = _dirs(tmp_path)
     (snap / "memory.db").write_bytes(b"db")
     (snap / "memory_index.db").write_bytes(b"index")
-    (snap / "crons.json").write_text(_crons("a"), encoding="utf-8")
-    os.chmod(snap / "crons.json", 0o640)
+    (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (snap / _CRONS_FILE).write_text(_crons("a"), encoding="utf-8")
+    os.chmod(snap / _CRONS_FILE, 0o640)
 
     snapshot_mod._do_merge(snap, mc, ["memory", "crons"])
 
     assert (mc / "memory.db").read_bytes() == b"db"
     assert (mc / "memory_index.db").read_bytes() == b"index"
-    assert json.loads((mc / "crons.json").read_text())["jobs"][0]["name"] == "a"
-    assert (mc / "crons.json").stat().st_mode & 0o777 == 0o640
+    assert json.loads((mc / _CRONS_FILE).read_text())["jobs"][0]["name"] == "a"
+    assert (mc / _CRONS_FILE).stat().st_mode & 0o777 == 0o640
     out = capsys.readouterr().out
     assert "Memory: copied" in out and "Crons: copied" in out
     assert "✅ memory" in out and "✅ crons" in out
@@ -164,7 +167,9 @@ def test_a_staged_link_is_refused_where_open_cannot_refuse_links(tmp_path, monke
 
 def _cron_pair(tmp_path: Path) -> tuple[Path, Path, Path]:
     snap, mc, outside = _dirs(tmp_path)
-    src, dst = snap / "crons.json", mc / "crons.json"
+    src, dst = snap / _CRONS_FILE, mc / _CRONS_FILE
+    src.parent.mkdir(parents=True, exist_ok=True)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     src.write_text(_crons("imported"), encoding="utf-8")
     dst.write_text(_crons("local"), encoding="utf-8")
     return src, dst, outside
@@ -300,7 +305,9 @@ def test_the_rewrite_keeps_the_live_stores_access_control_acl(tmp_path):
 
     if shutil.which("setfacl") is None:
         pytest.skip("setfacl not installed")
-    subprocess.run(["setfacl", "-m", "u:nobody:---", str(dst)], check=True)
+    # A named entry for this process's own uid: a uid the host maps, where "nobody"
+    # is the overflow uid a user namespace cannot name in an ACL (EINVAL).
+    subprocess.run(["setfacl", "-m", f"u:{os.getuid()}:---", str(dst)], check=True)
     before = os.getxattr(dst, acl)
     ino = dst.stat().st_ino
 
@@ -354,8 +361,10 @@ def test_an_occupied_live_name_is_named_without_pointing_at_a_report_that_is_not
     tmp_path, capsys
 ):
     snap, mc, outside = _dirs(tmp_path)
-    (snap / "crons.json").write_text(_crons("a"), encoding="utf-8")
-    (mc / "crons.json").symlink_to(outside / "planted")
+    (snap / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (snap / _CRONS_FILE).write_text(_crons("a"), encoding="utf-8")
+    (mc / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (mc / _CRONS_FILE).symlink_to(outside / "planted")
 
     snapshot_mod._do_merge(snap, mc, ["crons"])
 

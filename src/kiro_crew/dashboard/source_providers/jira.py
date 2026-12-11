@@ -26,13 +26,28 @@ from kiro_crew.config.loader import (
     normalize_jira_host,
     read_env_file_credential,
 )
-from kiro_crew.dashboard.handlers._shared import read_capped_response
 from kiro_crew.dashboard.source_providers import adf, projection, sanitize
 from kiro_crew.dashboard.source_providers.contract import SourceProviderError, SourceRef
+from kiro_crew.dashboard.upstream_read import read_capped_response
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
 _JIRA_FETCH_TIMEOUT = 15  # seconds per HTTP call
 _JIRA_MAX_COMMENTS = 50
+#: The fields the panel maps itself; the host's custom fields are requested after them.
+_JIRA_ISSUE_FIELDS = (
+    "summary,status,issuetype,assignee,description,labels,comment,priority,reporter,"
+    "created,updated,resolution,resolutiondate,issuelinks,fixVersions"
+)
+#: With no host list, a custom field shows when it is of a standard type, the
+#: kind a Jira admin creates fields from (text, select, number, date, user...),
+#: or is story points or Epic Link. Other types (Rank, Sprint, the development summary, SLA
+#: timers, most apps' fields) are Jira's or an app's own bookkeeping, set on
+#: nearly every issue; they show only when the host lists them by id.
+_JIRA_STANDARD_FIELD_TYPE = "com.atlassian.jira.plugin.system.customfieldtypes:"
+_JIRA_READABLE_SOFTWARE_TYPES = frozenset(
+    {"com.pyxis.greenhopper.jira:jsw-story-points", "com.pyxis.greenhopper.jira:gh-epic-link"}
+)
 
 
 def _get_jira_auth(host: str) -> tuple[str, str] | None:
@@ -157,6 +172,85 @@ def _is_secret_ref(value: str) -> bool:
     return value.startswith("secret://")
 
 
+def _jira_custom_field_ids(host: str) -> list[str] | None:
+    """The field ids *host*'s ``jira_auth`` entry lists, or None for the default set."""
+    try:
+        entries = KiroCrewConfig.load().dashboard.jira_auth
+    except Exception as exc:
+        raise ValueError(f"jira_config_error: Could not load Jira configuration: {exc}") from exc
+    normalized = normalize_jira_host(host)
+    for entry in entries:
+        if normalize_jira_host(entry.host) == normalized:
+            return entry.custom_fields
+    return None
+
+
+def _jira_field_text(value: Any, *, _nested: bool = False) -> str:
+    """One custom field value as panel text, or ``""`` when it has none.
+
+    Rich text (ADF) becomes markdown and a string stays as sent, as the
+    description does. An option, user, version or similar object becomes its
+    label, escaped so it reads literally (a cascading select's child follows its
+    parent), and a list joins its items. Any other value (an object with no
+    label, a list inside a list) is skipped.
+    """
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))  # story points arrive as 3.0
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, dict):
+        if value.get("type") == "doc":
+            return adf._adf_to_markdown(value).strip()
+        for key in ("displayName", "name", "value"):
+            label = value.get(key)
+            if isinstance(label, str) and label.strip():
+                child = projection._as_dict(value.get("child")).get("value")
+                if isinstance(child, str) and child.strip():
+                    return f"{_jira_label(label)} \u203a {_jira_label(child)}"
+                return _jira_label(label)
+        return ""
+    if isinstance(value, list) and not _nested:
+        return ", ".join(t for t in (_jira_field_text(v, _nested=True) for v in value) if t)
+    return ""
+
+
+def _jira_label(text: str) -> str:
+    """A label as markdown that reads literally (``1. High`` stays text, not a list)."""
+    return adf._md_escape_block_leads(adf._adf_attr_label(text))
+
+
+def _jira_custom_fields(data: dict[str, Any], wanted: list[str] | None) -> list[dict[str, str]]:
+    """The custom fields of one issue response that carry a value, as ``{id, name, value}``.
+
+    *wanted* is the host's configured field ids, kept in that order; None takes
+    every ``customfield_*`` key of a type shown by default, in the order Jira
+    returned them. Names come from ``expand=names``, types from ``expand=schema``.
+    """
+    fields = projection._as_dict(data.get("fields"))
+    names = projection._as_dict(data.get("names"))
+    schema = projection._as_dict(data.get("schema"))
+    ids = wanted
+    if ids is None:
+        ids = []
+        for k in fields:
+            custom = str(projection._as_dict(schema.get(k)).get("custom") or "")
+            if k.startswith("customfield_") and (
+                custom.startswith(_JIRA_STANDARD_FIELD_TYPE)
+                or custom in _JIRA_READABLE_SOFTWARE_TYPES
+            ):
+                ids.append(k)
+    rows: list[dict[str, str]] = []
+    for field_id in ids:
+        value = _jira_field_text(fields.get(field_id))
+        if value:
+            rows.append(
+                {"id": field_id, "name": str(names.get(field_id) or field_id), "value": value}
+            )
+    return rows
+
+
 def _resolve_jira_token_from_vault(name: str) -> str:
     """Return the vault secret *name*, or ``""`` if absent/unavailable.
 
@@ -204,7 +298,6 @@ def _jira_linked_changes(fields: dict[str, Any], base_url: str) -> list[dict[str
         if not issue_key or issue_key in seen:
             continue
         seen.add(issue_key)
-        # Derive browse URL from base_url
         url = f"{base_url}/browse/{issue_key}"
         # Extract state from statusCategory
         status_obj = projection._as_dict(
@@ -343,8 +436,9 @@ async def _jira_get_json(
     """
     timeout = aiohttp.ClientTimeout(total=_JIRA_FETCH_TIMEOUT)
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-            async with session.get(url, allow_redirects=False) as resp:
+            async with session.get(url, allow_redirects=False, proxy=proxy) as resp:
                 if resp.status == 401:
                     raise SourceProviderError(
                         "Jira authentication failed. For Cloud, verify both email and API token in "
@@ -409,22 +503,29 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
     configured (frontend uses this to show the link-out fallback).
     """
     headers = await _jira_request_headers(ref.host)
+    custom_ids = await asyncio.to_thread(_jira_custom_field_ids, ref.host)
     is_cloud = _jira_is_cloud(ref.host)
     # Cloud uses API v3 (ADF description); Server/DC uses v2 (wiki/text).
     api_version = "3" if is_cloud else "2"
     issue_key = f"{ref.owner}-{ref.number}" if ref.owner else f"{ref.repo}-{ref.number}"
     # Preserve the context path prefix from the validated URL (e.g. /jira in
     # https://corp.example/jira/browse/PROJ-123) so Server/DC instances
-    # behind a reverse proxy reach the correct REST endpoint.
+    # behind a reverse proxy reach the correct REST endpoint. Jira Cloud has
+    # no context path: its REST API lives at the site root even when a link
+    # was copied as https://acme.atlassian.net/jira/browse/PROJ-123, where
+    # /jira is a web-app route, so a Cloud prefix is dropped rather than
+    # sent to a URL that answers with the HTML app.
     parsed = urlparse(ref.url)
     browse_idx = parsed.path.find("/browse/")
-    context_path = parsed.path[:browse_idx] if browse_idx > 0 else ""
+    context_path = parsed.path[:browse_idx] if not is_cloud and browse_idx > 0 else ""
     base_url = f"https://{ref.host}{context_path}"
+    # `*all` adds every field, custom ones included; `expand=names,schema` maps
+    # each field id to the display name the panel shows and to its type.
+    requested = ["*all"] if custom_ids is None else custom_ids
     issue_url = (
         f"{base_url}/rest/api/{api_version}/issue/{issue_key}"
-        f"?fields=summary,status,issuetype,assignee,description,labels,"
-        f"comment,priority,reporter,created,updated,resolution,resolutiondate,"
-        f"issuelinks,fixVersions"
+        f"?fields={quote(','.join([_JIRA_ISSUE_FIELDS, *requested]), safe=',*')}"
+        "&expand=names,schema"
     )
     data = await _jira_get_json(
         issue_url,
@@ -463,7 +564,6 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
     category_key = str(status_category.get("key") or "").lower()
     state = "closed" if category_key == "done" else "open"
 
-    # Resolution as state reason
     resolution = fields.get("resolution")
     state_reason = ""
     if isinstance(resolution, dict):
@@ -473,7 +573,6 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
     reporter = projection._as_dict(fields.get("reporter"))
     author = str(reporter.get("displayName") or reporter.get("name") or "")
 
-    # Assignee
     assignee_obj = fields.get("assignee")
     assignees: list[str] = []
     if isinstance(assignee_obj, dict):
@@ -481,7 +580,6 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
         if name:
             assignees.append(name)
 
-    # Labels
     _raw_labels = fields.get("labels")
     raw_labels: list[Any] = _raw_labels if isinstance(_raw_labels, list) else []
     labels = [{"name": str(lbl), "color": "", "description": ""} for lbl in raw_labels if lbl]
@@ -500,22 +598,24 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
         if tname:
             labels.insert(0, {"name": tname, "color": "0052cc", "description": ""})
 
-    # Comments
     comment_obj = fields.get("comment") or {}
-    comment_list = projection._as_list(
+    read_comments = projection._as_list(
         comment_obj.get("comments") if isinstance(comment_obj, dict) else []
     )
+    comment_list = read_comments[:_JIRA_MAX_COMMENTS]
     partial_sections: list[str] = []
     total_comments = (
         projection._int_or_zero(comment_obj.get("total"))
         if isinstance(comment_obj, dict)
-        else len(comment_list)
+        else len(read_comments)
     )
-    if total_comments > len(comment_list):
+    # Partial when the issue holds more than the panel keeps: comments the read
+    # left out and comments the cap cuts from the read are the same loss.
+    if max(total_comments, len(read_comments)) > len(comment_list):
         projection._mark_partial(partial_sections, "comments")
 
     comments = []
-    for c in comment_list[:_JIRA_MAX_COMMENTS]:
+    for c in comment_list:
         c_author = projection._as_dict(c.get("author"))
         c_body_raw = c.get("body")
         if isinstance(c_body_raw, dict):
@@ -565,6 +665,7 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
         "reactions": None,  # Jira has no reactions
         "comments": comments,
         "linkedChanges": _jira_linked_changes(fields, base_url),
+        "customFields": _jira_custom_fields(data, custom_ids),
         "partialSections": partial_sections,
         # The comments ride the one issue read, so no section read can fail alone.
         "failedSections": [],

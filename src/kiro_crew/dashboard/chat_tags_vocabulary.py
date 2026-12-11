@@ -459,7 +459,9 @@ async def api_chat_tag_update(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    if "name" in body:
+    # Test the VALUE, like the folder route: ``str(None)`` would rename the tag
+    # to "None", so an explicit null leaves the name as it is.
+    if body.get("name") is not None:
         new_name = str(body["name"]).strip()[:_NAME_MAX]
         if not new_name:
             return web.json_response(
@@ -493,7 +495,7 @@ async def api_chat_tag_update(request: web.Request) -> web.Response:
 
         pre_snapshot = [dict(t) for t in state._tags]
 
-        if "name" in body:
+        if body.get("name") is not None:
             # Redact BEFORE truncation (same reasoning as tag create).
             safe_name = str(body["name"]).strip()
             safe_name, _ = redact_exfiltration_urls(safe_name)
@@ -668,7 +670,7 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
     and rolls memory back. A crash between revoke and persist leaves the tag
     present but closed — fail-closed, never stale-open. A crash after the
     vocabulary commit leaves only dangling tag ids on slots/boards, which
-    are harmless and pruned on the next load (see ``prune_tag_ids``).
+    are harmless and hidden on the next load (see ``split_tag_ids``).
     """
     state: DashboardState = request.app["state"]
     tid = request.match_info["id"]
@@ -751,7 +753,7 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
             raise cancels.commit
 
         # ── Best-effort cleanup: strip the (now nonexistent) id ──────────
-        # Failures here are tolerable: a dangling id on disk is pruned on
+        # Failures here are tolerable: a dangling id on disk is hidden on
         # the next load; mark the slot dirty so the periodic flush retries.
         # The grant row was already revoked BEFORE the vocabulary commit
         # (see above) — deletion must never outlive the authority it removes.
@@ -799,7 +801,7 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
                         # the id is already gone from the vocabulary — so mark
                         # dirty and let the periodic flush persist wherever the
                         # slot now routes; a dangling id left on the old
-                        # transcript is pruned on the next load.
+                        # transcript is hidden on the next load.
                         slot._dirty = True
                         logger.warning(
                             "tag delete: slot strip save refused for %s "
@@ -850,7 +852,7 @@ async def api_chat_tag_delete(request: web.Request) -> web.Response:
                     boards_snapshot = [dict(c) for c in state._tag_boards]
                     await asyncio.to_thread(state.save_tag_boards_snapshot, boards_snapshot)
                 except Exception:
-                    # Dangling board reference — pruned on next load.
+                    # Dangling board reference — hidden on next load.
                     logger.warning(
                         "tag delete: board strip persist failed for %s", tid, exc_info=True
                     )

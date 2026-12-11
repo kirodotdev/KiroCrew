@@ -36,6 +36,11 @@ def parse_cls_meta(cls_val: str) -> dict | None:
     """
     if not cls_val:
         return None
+    # Only a JSON object becomes meta, and its text opens with "{" after any
+    # whitespace. Most rows carry a CSS class ("msg msg-a"), answered here
+    # without a json.loads that can only fail.
+    if isinstance(cls_val, str) and not cls_val.lstrip().startswith("{"):
+        return None
     try:
         meta = json.loads(cls_val)
         if not isinstance(meta, dict):
@@ -60,7 +65,7 @@ def chat_message_frame(note: dict, *, include_metadata: bool) -> dict[str, Any]:
     """Serialise a broadcast note into the wire ``chat_message`` frame.
 
     ONE serialiser for both delivery doors — the WebSocket arm in
-    ``_broadcast_note`` and the SSE arm in ``handlers/updates_streams.py:api_stream``.
+    ``slots_push._broadcast`` and the SSE arm in ``handlers/updates_streams.py:api_stream``.
     They are fed the same note by ``_broadcast()``, so a field added here
     reaches both; building the frame twice is how the SSE door drifts into
     dropping ``meta`` while the WS one carries it.
@@ -539,9 +544,9 @@ def is_interruption_stale(messages: list[dict], now: float) -> bool:
     return False
 
 
-#: ``chat_utils.AUTH_REQUIRED_KIND``, spelled here for the reason
-#: ``_MODEL_UNAVAILABLE_KIND`` is (``test_newest_error_is_sign_in.py`` pins the two equal).
-_AUTH_REQUIRED_KIND = "auth_required"
+#: ``chat_utils.AUTH_REQUIRED_KIND`` and ``KIRO_CLI_SIGN_IN_KIND``, spelled here for the
+#: reason ``_MODEL_UNAVAILABLE_KIND`` is (``test_newest_error_is_sign_in.py`` pins them equal).
+_SIGN_IN_KINDS = ("auth_required", "kiro_cli_sign_in")
 
 
 def newest_error_is_sign_in(messages: list[dict]) -> bool:
@@ -558,7 +563,7 @@ def newest_error_is_sign_in(messages: list[dict]) -> bool:
         if not isinstance(meta, dict):
             meta = {}
         if role == "error":
-            return _AUTH_REQUIRED_KIND in (m.get("kind"), meta.get("kind"))
+            return m.get("kind") in _SIGN_IN_KINDS or meta.get("kind") in _SIGN_IN_KINDS
         if role in ("assistant", "nudge", "subagent") or (role == "user" and not meta.get("steer")):
             return False
         if role == "inject" and meta.get("injectKind") in TURN_OPENING_INJECT_KINDS:

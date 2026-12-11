@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import QueueStack, { SubagentDeliveryProgress, isAppMessageQueued, isServerWrittenQueued, isSystemDelivery, isNonInteractiveQueued } from '../components/QueueStack'
 import type { ChatMessage } from '../types'
+import { hydrateQueuedBubbles, normalizeQueueEntries } from '../store/chatSlice'
 import { buildOutgoingTurn } from '../chat-core/composer/outgoingTurn'
 import { quoteBlock } from '../chat-core/composer/messageQuote'
 import type { KnowledgeBlock } from '../pages/chat/useKnowledgeFetch'
@@ -214,6 +215,30 @@ describe('QueueStack pasted entry', () => {
     // The edit is on record under its new wire text, so the store finds the
     // blocks for the edited row and the sent bubble finds them after a reload.
     expect(readStoredPaste(expected.trim())).toMatchObject({ displayTxt: `look at ${T1} now`, pastes: [P1] })
+  })
+
+  it('keeps a fenced chip through a queued edit when typed fences wrap it', () => {
+    const fenced: PasteBlock = { id: 'fenced', seq: 2, lines: 3, content: '```python\na = 1\nb = 2\n```' }
+    const token = formatToken(fenced)
+    const typed = `\`\`\`\n${token}\n\`\`\``
+    const row = pasted({ text: typed, pastes: [fenced] })
+    const onEdit = vi.fn()
+    const view = render(<QueueStack messages={[row]} onCancel={() => {}} onEdit={onEdit} />)
+
+    const input = openEditor()
+    expect(input.value).toBe(typed)
+    const edited = `${typed}\nthanks`
+    fireEvent.change(input, { target: { value: edited } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const wire = buildOutgoingTurn({ text: edited, pastes: [fenced] }, 'send').wire
+    expect(onEdit).toHaveBeenCalledWith('q1', wire, [fenced])
+    expect(readStoredPaste(wire.trim())).toMatchObject({ displayTxt: edited, pastes: [fenced] })
+
+    view.unmount()
+    const editedRow = { ...row, content: wire, meta: { ...row.meta, pastes: [fenced] } } as ChatMessage
+    render(<QueueStack messages={[editedRow]} onCancel={() => {}} onEdit={() => {}} />)
+    expect(openEditor().value).toBe(edited)
   })
 
   it('records the edit only when it commits, never per keystroke, and without the attachment list', () => {
@@ -719,6 +744,78 @@ describe('QueueStack editor hold', () => {
     expect(outgoing.mock.calls).toEqual([['q1', true], ['q1', false]])
     expect(incoming).not.toHaveBeenCalled()
   })
+
+  /** Two cards, the stack expanded, A's editor open; returns B's pencil and A's input. */
+  function openFirstOfTwo(onEditOpen: (queueId: string, open: boolean) => void) {
+    const { unmount } = render(<QueueStack messages={[queued('card a', 'qa'), queued('card b', 'qb')]} onCancel={() => {}} onEdit={() => {}} onEditOpen={onEditOpen} />)
+    fireEvent.click(screen.getByRole('button', { expanded: false }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit queued message' })[0])
+    const input = screen.getByRole('textbox', { name: 'Edit queued message' })
+    const pencilB = () => screen.getAllByRole('button', { name: 'Edit queued message' }).at(-1)!
+    return { input, pencilB, unmount }
+  }
+
+  // Pressing B's pencil blurs A's editor, whose release (or save) goes out
+  // before the click opens B. B's hold goes out on the press, so the server
+  // sees it first and the queue never runs between the two editors.
+  it("sends the next card's hold on the press, before the open editor's blur releases its card", () => {
+    const onEditOpen = vi.fn()
+    const { input, pencilB } = openFirstOfTwo(onEditOpen)
+    fireEvent.mouseDown(pencilB())
+    fireEvent.blur(input)
+    fireEvent.mouseUp(pencilB())
+    fireEvent.click(pencilB())
+    // The open holds B again, which only renews the hold its press placed.
+    expect(onEditOpen.mock.calls).toEqual([['qa', true], ['qb', true], ['qa', false], ['qb', true]])
+    expect(screen.getByRole('textbox', { name: 'Edit queued message' })).toHaveValue('card b')
+  })
+
+  it('releases the pressed card when the press is dragged off its pencil', () => {
+    const onEditOpen = vi.fn()
+    const { input, pencilB } = openFirstOfTwo(onEditOpen)
+    fireEvent.mouseDown(pencilB())
+    fireEvent.blur(input)
+    fireEvent.mouseLeave(pencilB())
+    fireEvent.mouseUp(screen.getByText('card b'))
+    expect(onEditOpen.mock.calls).toEqual([['qa', true], ['qb', true], ['qa', false], ['qb', false]])
+    expect(screen.queryByRole('textbox', { name: 'Edit queued message' })).toBeNull()
+  })
+
+  // B's pencil can move or unmount under a still pointer, so no mouseleave
+  // ends its press: the next editor that opens, or the unmount, releases it.
+  it('releases a pressed card that never became a click when another card opens', () => {
+    const onEditOpen = vi.fn()
+    const { input, pencilB } = openFirstOfTwo(onEditOpen)
+    fireEvent.mouseDown(pencilB())
+    fireEvent.blur(input)
+    fireEvent.mouseUp(screen.getByText('card b'))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Edit queued message' })[0])
+    expect(onEditOpen.mock.calls).toEqual([['qa', true], ['qb', true], ['qa', false], ['qb', false], ['qa', true]])
+  })
+
+  it('releases a pressed card when the stack unmounts before the click', () => {
+    const onEditOpen = vi.fn()
+    const { pencilB, unmount } = openFirstOfTwo(onEditOpen)
+    fireEvent.mouseDown(pencilB())
+    fireEvent.mouseUp(pencilB())
+    unmount()
+    expect(onEditOpen.mock.calls).toEqual([['qa', true], ['qb', true], ['qa', false], ['qb', false]])
+  })
+
+  // A right or middle press, or a Ctrl press (the context menu on macOS),
+  // never becomes a click, and the pointer can stay on the pencil, so it must
+  // not leave the card held with no editor open.
+  it('sends no hold for a right, middle or Ctrl press', () => {
+    const onEditOpen = vi.fn()
+    const { pencilB } = openFirstOfTwo(onEditOpen)
+    // Each press ends in a release, as a real one does: React's select event
+    // stays suppressed after a mousedown until a mouseup reaches its root.
+    for (const init of [{ button: 2 }, { button: 1 }, { button: 0, ctrlKey: true }]) {
+      fireEvent.mouseDown(pencilB(), init)
+      fireEvent.mouseUp(pencilB(), init)
+    }
+    expect(onEditOpen.mock.calls).toEqual([['qa', true]])
+  })
 })
 
 describe('QueueStack durable verdict', () => {
@@ -855,6 +952,17 @@ describe('QueueStack server-written entry (resource wake, MCP-App message)', () 
     expect(screen.queryByLabelText('Edit queued message')).toBeNull()
     expect(screen.getByLabelText('Cancel queued message')).toHaveAttribute('title', 'Cancel queued message')
     expect(screen.getByTestId('queue-card').textContent).toContain('demo')
+  })
+
+  it('a written entry offers no edit, and a cancel only when it is withdrawable', () => {
+    const card = (withdrawable: boolean) => hydrateQueuedBubbles([], normalizeQueueEntries([{ id: 'q1', content: 'held', meta: { written: true, withdrawable } }]))[0]
+    const { rerender } = render(<QueueStack messages={[card(false)]} onCancel={vi.fn()} onEdit={vi.fn()} />)
+    expect(screen.queryByLabelText('Cancel queued message')).toBeNull()
+    rerender(<QueueStack messages={[card(true), queued('next', 'q2')]} onCancel={vi.fn()} onEdit={vi.fn()} onReorder={vi.fn()} onInterrupt={vi.fn()} />)
+    fireEvent.click(document.querySelector('[aria-expanded]')!)
+    const held = screen.getAllByTestId('queue-card')[0]
+    expect([...held.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Send now', 'Cancel queued message'])
+    expect(held.querySelector('[aria-label="Cancel queued message"]')).toHaveAttribute('title', 'Cancel queued message')
   })
 
   it('the person\'s own queued message keeps its pencil and its move-back-to-input cancel', () => {

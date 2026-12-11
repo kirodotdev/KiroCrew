@@ -171,14 +171,15 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          # need SHA / merge_base X Y -- see the script's header.
+          # need SHA / base_tip BASE / merge_base X Y -- see the script's header.
           . "$GITHUB_WORKSPACE/.github/scripts/review-merge-base.sh"
           need "$BASE_SHA"
           tip="$(git rev-parse HEAD)"
-          tree="$(merge_base "$BASE_SHA" "$tip")"
+          base="$(base_tip "$BASE_SHA")"
+          tree="$(merge_base "$base" "$tip")"
           need "$tree"
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
-          echo "merge-base of $BASE_SHA and the checkout $tip: $tree"
+          echo "merge-base of $base and the checkout $tip: $tree"
 
       # Load AUTOSDE rules from the BASE commit, not the PR HEAD, so a PR
       # cannot weaken the rules that govern it.
@@ -350,6 +351,51 @@ jobs:
           model_reasoning_effort = "medium"
           web_search = "disabled"
           EOF
+
+      # The diff the GPT reviewer starts from, written by the same base-owned
+      # builder as every other lane's prefetch (whole-file deletion bodies off
+      # the security-relevant paths are omitted). The shared repo-context prompt
+      # names this workspace path; the reviewer keeps its read-only shell, so a
+      # deleted body is one `git show` away. The builder runs from its BASE
+      # commit blob, never from this checkout, which is the change under
+      # review. See docs/ci/ci-and-reviews.md, "The diff a review lane reads".
+      - name: Prefetch the review diff (data only)
+        if: >-
+          github.event.pull_request.head.repo.full_name == github.repository
+          && (
+          github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
+          )
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_BASE: ${{ steps.merge_base.outputs.tree }}
+        run: |
+          set -uo pipefail
+          # Remove before creating: this checkout is the PR's merge ref, so a
+          # tracked symlink at this path would redirect the write below.
+          rm -rf .review-diff
+          mkdir .review-diff
+          PATCH=.review-diff/pr.diff
+          builder=.github/scripts/review_diff.py
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "$builder")"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for $builder; failing closed."
+            exit 1
+          elif [ -n "$listed" ]; then
+            staged="$(mktemp -d "$RUNNER_TEMP/review-diff.XXXXXX")/review_diff.py"
+            git show "$BASE_SHA:.github/scripts/review_diff.py" > "$staged" \
+              && python3 "$staged" --base-commit "$BASE_SHA" "$MERGE_BASE..HEAD" > "$PATCH" \
+              || { echo "::error::The base-owned review diff builder failed; failing closed."; exit 1; }
+          else
+            echo "::warning::$builder is absent on the base commit ($BASE_SHA); writing the raw diff (bootstrap for the pull request that introduces it)."
+            if git --attr-source="$BASE_SHA" rev-parse --verify -q "$BASE_SHA^{commit}" > /dev/null 2>&1; then
+              git --attr-source="$BASE_SHA" diff --no-color "$MERGE_BASE..HEAD" > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            else
+              echo "::warning::This git cannot read attributes from the base commit; diffing every file as text."
+              git diff --no-color "$MERGE_BASE..HEAD" --text --no-textconv --no-ext-diff > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            fi
+          fi
+          echo "Prefetched $(wc -c < "$PATCH") bytes of diff for review."
 
       - name: Write review prompt
         if: >-
@@ -1197,6 +1243,9 @@ jobs:
             #   - `no-test-side-effects` -- guards against out-of-tmp writes;
             #     a wrong downgrade auto-clears data destruction on the
             #     machine running the suite.
+            #   - `yolo-and-trust-stay-unbound` -- its findings include a
+            #     YOLO or Trust grant reaching a caller the decision does not
+            #     name; a wrong downgrade auto-clears that grant leak.
             #   - NOT fenced (downgrade adjudication is the intended path):
             #     no-blocking-call-on-event-loop, no-new-work-on-gateway-boot-
             #     path, top-level-imports, changelog-is-written-at-version-
@@ -1214,7 +1263,11 @@ jobs:
             #     an-operator-facing-string-states-what-was-measured,
             #     a-gateway-status-row-carries-a-notice-token,
             #     a-module-level-cache-ships-its-per-test-reset,
-            #     a-wheel-install-job-pins-its-python, and the
+            #     a-wheel-install-job-pins-its-python,
+            #     a-route-declares-its-action-and-tier,
+            #     a-cross-file-check-reruns-on-latest-main,
+            #     a-shell-byte-filter-runs-in-the-c-locale,
+            #     a-test-size-is-not-checked-against-the-real-host, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:
@@ -1235,7 +1288,7 @@ jobs:
             # upstream grep and misread a real security finding as unfenced.
             if grep -qE -- "$CHAIN_RE" "$f" \
                && { grep -E -- "$CHAIN_RE" "$f" | grep -Ei "$SECURITY_RE" >/dev/null \
-                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects" >/dev/null; }; then
+                    || grep -Ei '^[[:space:]]*[-*]?[[:space:]]*(\*\*)?Anchor:' "$f" | grep -Ei "$SECURITY_RE|\bsecurity\b|residual/|harness-parity|no-test-side-effects|yolo-and-trust-stay-unbound" >/dev/null; }; then
               fenced=$((fenced + 1))
               fenced_ids="$fenced_ids F$count"
               { printf -- '--- F%s (security class -- withheld from adjudication) ---\n' "$count"; cat "$f"; } \

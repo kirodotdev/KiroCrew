@@ -17,11 +17,18 @@ from unittest import mock
 import pytest
 from discord_helpers import _drop_live_config_snapshot  # noqa: F401
 from discord_helpers import FakeProvider, _dispatcher, _inbound, _inbound_with_id, _live_discord
+from tapped_option_helpers import quick_prompt_cr  # noqa: F401
+from tapped_option_helpers import BODY, LABEL, recording_builder
 
 import kiro_crew.discord.transport_dispatch as td_mod
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, AcpEvent
 from kiro_crew.discord.client import DiscordInteraction
-from kiro_crew.discord.commands import COMMAND_SPEC, application_command_payload, parse_command
+from kiro_crew.discord.commands import (
+    COMMAND_SPEC,
+    MESSAGE_COMMAND_NAME,
+    application_command_payload,
+    parse_command,
+)
 from kiro_crew.discord.renderer import DiscordApprovalDecider, session_provenance_tag
 from kiro_crew.messaging.queue_receipt import receipt_text as _receipt_text
 from kiro_crew.messaging.transport import InboundMessage
@@ -643,7 +650,6 @@ class TestInteractions:
         """A long-running bot keeps at most the cap of full choices; the oldest go first."""
         from kiro_crew.discord import renderer_components as rc
 
-        monkeypatch.setattr(rc, "_FULL_CHOICES", rc.OrderedDict())
         monkeypatch.setattr(rc, "_FULL_CHOICES_MAX", 3)
         refs = []
         for n in range(5):
@@ -658,11 +664,10 @@ class TestInteractions:
         for ref, text, label in refs[2:]:
             assert rc.full_choice_text("a" * 12, ref, label) == text
 
-    def test_a_choice_past_the_length_ceiling_is_not_kept(self, monkeypatch) -> None:
+    def test_a_choice_past_the_length_ceiling_is_not_kept(self) -> None:
         """The map is bounded in characters too: an oversized choice is never stored."""
         from kiro_crew.discord import renderer_components as rc
 
-        monkeypatch.setattr(rc, "_FULL_CHOICES", rc.OrderedDict())
         huge = "y" * (rc._FULL_CHOICE_MAX_CHARS + 1)
         at_cap = "z" * rc._FULL_CHOICE_MAX_CHARS
         buttons = rc.build_option_components([huge, at_cap], "b" * 12)[0]["components"]
@@ -793,12 +798,13 @@ class TestSlashAndReplyCommands:
     async def test_status_over_slash_answers_the_interaction_ephemerally(self) -> None:
         d, cli, _ = _dispatcher({"u1"})
         await d.on_interaction(self._cmd("status"))
-        # The reply rides the interaction callback, NOT a channel message: an
-        # ephemeral answer is the whole reason the slash surface exists here.
+        # The reply rides the interaction's own webhook, NOT a channel message:
+        # a private answer is the whole reason the slash surface exists here.
         assert cli.sent == []
-        assert len(cli.responses) == 1
-        interaction_id, body, ephemeral = cli.responses[0]
-        assert interaction_id == "i9" and ephemeral is True and "uptime" in body
+        assert cli.defers == [("i9", "c1")]
+        assert len(cli.webhook_writes) == 1
+        verb, _token, body, _components, _destination = cli.webhook_writes[0]
+        assert verb == "edit_original" and "uptime" in body
 
     @pytest.mark.asyncio
     async def test_a_slash_command_is_never_pre_acked_as_a_component(self) -> None:
@@ -814,7 +820,7 @@ class TestSlashAndReplyCommands:
         await d.handle_message(_inbound("!help"))
         text_card = cli.sent[-1][0]
         await d.on_interaction(self._cmd("help"))
-        slash_card = cli.responses[-1][1]
+        slash_card = cli.webhook_writes[-1][2]
         assert text_card == slash_card
         # Every catalogued command appears, so the card cannot drift from the
         # registered menu.
@@ -827,7 +833,7 @@ class TestSlashAndReplyCommands:
         await d.on_interaction(self._cmd("nope"))
         # It replays through the text path, where an unrecognized `!nope` is
         # ordinary text; what must NOT happen is a silent drop with no reply.
-        assert cli.responses, "the interaction must be answered either way"
+        assert cli.webhook_writes, "the interaction must be answered either way"
 
 
 class TestModelPicker:
@@ -861,9 +867,12 @@ class TestModelPicker:
             )
         )
         assert d._model_pref[d._scope_id("u1", "")] == "m-fast"
-        # One edit carries the outcome AND retires the buttons.
-        last_id, body, components = cli.edits[-1]
-        assert last_id == message_id and components == [] and "m-fast" in body
+        # One edit carries the outcome AND retires the buttons, through the
+        # press's own token: the one route that also reaches a private picker.
+        verb, token, body, components, destination = cli.webhook_writes[-1]
+        assert (verb, token, destination) == ("edit_original", "tok", "c1")
+        assert components == [] and "m-fast" in body
+        assert cli.edits == []
         # The live session was switched in place, not merely recorded.
         assert sess._gp.set_models == ["m-fast"]
 
@@ -909,7 +918,7 @@ class TestModelPicker:
         )
         await d.on_interaction(press)
         await d.on_interaction(press)
-        assert "no longer active" in cli.edits[-1][1]
+        assert "no longer active" in cli.webhook_writes[-1][2]
 
     @pytest.mark.asyncio
     async def test_an_expired_picker_is_refused_and_names_no_model(self) -> None:
@@ -928,7 +937,7 @@ class TestModelPicker:
                 custom_id="m:1",
             )
         )
-        assert "no longer active" in cli.edits[-1][1]
+        assert "no longer active" in cli.webhook_writes[-1][2]
         assert d._model_pref == {}
 
     @pytest.mark.asyncio
@@ -1012,9 +1021,10 @@ class TestCommandSurfaceParity:
                     command_name=name,
                 )
             )
-        # Either the interaction itself was answered, or it was acknowledged and
-        # replayed onto the text path which then replied. Silence is the failure.
-        assert cli.responses or cli.sent, name
+        # Either the interaction itself was answered privately, or (a DM session
+        # picker) the text path posted into the DM. Silence is the failure.
+        answered = [w for w in cli.webhook_writes if w[0] != "delete_original"]
+        assert answered or cli.sent, name
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("name", [name for name, _desc in COMMAND_SPEC])
@@ -1023,8 +1033,10 @@ class TestCommandSurfaceParity:
         assert parse_command(f"/{name}") == name
 
     def test_the_registered_payload_covers_exactly_the_catalogue(self) -> None:
+        # The catalogue's slash rows, then the one message command.
         assert [row["name"] for row in application_command_payload()] == [
-            name for name, _desc in COMMAND_SPEC
+            *(name for name, _desc in COMMAND_SPEC),
+            MESSAGE_COMMAND_NAME,
         ]
 
 
@@ -1092,11 +1104,17 @@ class TestRenderTogglesAreWiredPerTurn:
     @pytest.mark.asyncio
     async def test_the_dispatcher_reads_the_toggles_fresh_for_each_turn(self) -> None:
         d, _cli, _sess = _dispatcher({"u1"})
-        seen: list[tuple[bool, bool]] = []
+        seen: list[tuple[bool, bool, bool]] = []
         real = td_mod.DiscordRenderer
 
         def _spy(*args: Any, **kwargs: Any) -> Any:
-            seen.append((kwargs["reactions_enabled"], kwargs["show_thinking"]))
+            seen.append(
+                (
+                    kwargs["reactions_enabled"],
+                    kwargs["show_thinking"],
+                    kwargs["show_timing_footer"],
+                )
+            )
             return real(*args, **kwargs)
 
         # The dispatcher also reads `DiscordRenderer.channel_type` as a CLASS
@@ -1105,20 +1123,20 @@ class TestRenderTogglesAreWiredPerTurn:
 
         with (
             mock.patch.object(td_mod, "DiscordRenderer", _spy),
-            _live_discord(reactions_enabled=False, show_thinking=True),
+            _live_discord(reactions_enabled=False, show_thinking=True, show_timing_footer=False),
         ):
             await d.handle_message(_inbound("hi"))
         # Read per TURN, not off the boot config, so the dashboard toggle takes
         # effect on the next message instead of the next restart.
-        assert seen == [(False, True)]
+        assert seen == [(False, True, False)]
 
     def test_an_unreadable_config_keeps_the_shipped_defaults(self) -> None:
         """Neither toggle is a security control, so a failed load must not fail
-        the turn: reactions stay on (the loud default) and reasoning stays off
-        (the quiet one)."""
+        the turn: reactions and the timing footer stay on (the loud defaults) and
+        reasoning stays off (the quiet one)."""
         d, _cli, _sess = _dispatcher({"u1"})
         with mock.patch("kiro_crew.config.loader.KiroCrewConfig.load", side_effect=OSError):
-            assert d._render_config() == (True, False)
+            assert d._render_config() == (True, False, True)
 
 
 class TestGuildCommandRefusalsAreVisible:
@@ -1174,15 +1192,17 @@ class TestGuildCommandRefusalsAreVisible:
             return False
 
         # Denied in both namespaces that read the ceiling, so a strict read
-        # anywhere on the way in drops the stop.
+        # anywhere on the way in drops the stop. The outbound read is denied too,
+        # as in production, where both read the same `channels` allowlist.
         monkeypatch.setattr(dispatch, "channel_inbound_permitted", _denied)
         monkeypatch.setattr(td_mod, "channel_inbound_permitted", _denied)
+        monkeypatch.setattr(td_mod, "channel_outbound_permitted", _denied)
         d, cli, sess = _dispatcher({"u1"})
         sess._busy = True
         await d.on_interaction(self._cmd())
         assert "disabled by policy" in cli.responses[-1][1] and sess._gp.cancelled == 0
         await d.on_interaction(self._cmd(name="stop"))
-        assert sess._gp.cancelled == 1 and "Stopped" in cli.sent[-1][0]
+        assert sess._gp.cancelled == 1 and "Stopped" in cli.webhook_writes[-1][2]
 
     @pytest.mark.asyncio
     async def test_an_unauthorized_user_gets_nothing_at_all(self) -> None:
@@ -1197,8 +1217,8 @@ class TestGuildCommandRefusalsAreVisible:
         d, cli, _ = _dispatcher({"u1"}, allowed_threads={"t1"})
         cli.thread_channels.add("t1")
         await d.on_interaction(self._cmd(guild="g1", channel="t1"))
-        assert len(cli.responses) == 1
-        assert "uptime" in cli.responses[0][1]
+        assert len(cli.webhook_writes) == 1
+        assert "uptime" in cli.webhook_writes[0][2]
 
 
 class TestRendererIsFullyWired:
@@ -1299,6 +1319,29 @@ class TestOptionChoiceIsNeverACommand:
             "Answer" in text for _mid, text, _c in cli.edits
         )
 
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("quick_prompt_cr")
+    async def test_a_pressed_option_sends_its_quick_prompt_label_as_written(self, tmp_path) -> None:
+        """A label the model wrote never loads a quick prompt; the same text typed does."""
+        d, _cli, _sess = _dispatcher({"u1"})
+        builder = recording_builder(tmp_path)
+        d.ctx_builder = builder  # type: ignore[assignment]
+        await d.on_interaction(
+            DiscordInteraction(
+                interaction_id="i1",
+                interaction_token="tok",
+                channel_id="c1",
+                user_id="u1",
+                message_id="m1",
+                custom_id=f"opt:0:{session_provenance_tag(d.current_session_key('u1'))}",
+                label=LABEL,
+            )
+        )
+        assert builder.requests() == [LABEL]
+
+        await d.handle_message(_inbound(LABEL))
+        assert BODY in builder.built[-1]
+
 
 class TestReviewFindingRegressions:
     """Guards for the four findings the PR review raised."""
@@ -1321,9 +1364,9 @@ class TestReviewFindingRegressions:
         assert _owner_dm_target(threads) == "user:1"
 
     @pytest.mark.asyncio
-    async def test_guild_slash_model_refuses_rather_than_posting_the_list(self) -> None:
-        """The slash surface promises a private reply, and the picker cannot be
-        one: its buttons need an editable channel message."""
+    async def test_guild_slash_model_posts_a_private_picker(self) -> None:
+        """The slash surface promises a private reply, so the picker is one: a
+        press edits it through its own interaction token."""
         d, cli, sess = _dispatcher({"u1"}, allowed_threads={"t1"})
         cli.thread_channels.add("t1")
         sess._gp.models = [{"modelId": "m-fast", "name": "Fast"}]
@@ -1339,13 +1382,13 @@ class TestReviewFindingRegressions:
                 command_name="model",
             )
         )
-        assert len(cli.responses) == 1 and cli.responses[0][2] is True
-        assert "cannot be private here" in cli.responses[0][1]
+        verb, _token, _body, components, destination = cli.webhook_writes[0]
+        assert verb == "edit_original" and components and destination == "t1"
         # Nothing was posted to the thread, so no model list leaked.
         assert cli.sent == []
 
     @pytest.mark.asyncio
-    async def test_a_dm_slash_model_still_posts_the_picker(self) -> None:
+    async def test_a_dm_slash_model_posts_the_picker_privately(self) -> None:
         d, cli, sess = _dispatcher({"u1"})
         sess._gp.models = [{"modelId": "m-fast", "name": "Fast"}]
         await d.on_interaction(
@@ -1359,7 +1402,7 @@ class TestReviewFindingRegressions:
                 command_name="model",
             )
         )
-        assert any(components for _text, components in cli.sent)
+        assert any(w[3] for w in cli.webhook_writes) and cli.sent == []
 
     def test_the_install_url_grants_thread_creation(self) -> None:
         """`auto_thread` promotes a channel message into a NEW public thread, so
@@ -1440,3 +1483,22 @@ class TestAgentCommand:
         assert any("No agent named" in t for t, _ in cli.sent)
         await d.handle_message(self._msg("hi"))
         assert sess.last_agent == "kirocrew"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("command", ["!agent", "!agents", "/agents"])
+    async def test_bare_agent_points_at_bot(self, monkeypatch, command) -> None:
+        # A user who calls their Bots "agents" must be told where Bots are.
+        monkeypatch.setattr("kiro_crew.telegram.transport_dispatch.list_agents", _agent_roster)
+        d, cli, _ = _dispatcher({"u1"})
+        assert not cli.sent
+        await d.handle_message(self._msg(command))
+        assert "isn't a command" not in cli.sent[-1][0]
+        assert cli.sent[-1][0].endswith("Looking for a Bot? Send `!bot` in a DM.")
+
+    @pytest.mark.asyncio
+    async def test_agent_switch_carries_no_bot_hint(self, monkeypatch) -> None:
+        monkeypatch.setattr("kiro_crew.telegram.transport_dispatch.list_agents", _agent_roster)
+        d, cli, _ = _dispatcher({"u1"})
+        await d.handle_message(self._msg("!agents beta"))
+        assert any("Agent set to `beta`" in t for t, _ in cli.sent)
+        assert not any("Looking for a Bot?" in t for t, _ in cli.sent)

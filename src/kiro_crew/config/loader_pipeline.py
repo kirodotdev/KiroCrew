@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
@@ -26,12 +26,16 @@ from kiro_crew.config import sections as _sections
 from kiro_crew.config import windows_exec_adoption
 from kiro_crew.config.fields import _coerce_bool, _safe_str
 from kiro_crew.config.integration_sections import (
+    APP_AUTO_UPDATE_OVERRIDES,
+    APP_UPDATE_MODES,
     AppSettingsConfig,
+    AppUpdatesConfig,
     AwsConfig,
     TemplateSettingsConfig,
 )
 from kiro_crew.config.loader_agents import _crew_autocompact_pct
 from kiro_crew.config.loader_builders import (
+    KIRO_CLI_PICK_STORED_ATTR,
     _build_agent_config,
     _build_dashboard_config,
     _build_session_config,
@@ -94,9 +98,11 @@ from kiro_crew.config.resolution import (
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
+    _build_cron_config,
     _build_cron_history_config,
     _build_discord_config,
     _build_feishu_config,
+    _build_heartbeat_config,
     _build_imessage_config,
     _build_instances_config,
     _build_knowledge_config,
@@ -131,7 +137,6 @@ from kiro_crew.config.sections import (
     BrowserConfig,
     ChannelConfig,
     DecisionsConfig,
-    HeartbeatConfig,
     InstancesConfig,
     KiroCrewAgentConfig,
     MemoryStoreConfig,
@@ -148,12 +153,40 @@ from kiro_crew.config.sections import (
     _validate_activation,
     coerce_effort,
 )
-from kiro_crew.config.superseded_defaults import SupersededDefault, auto_adoptable
+from kiro_crew.config.superseded_defaults import (
+    SupersededDefault,
+    adoption_held,
+    auto_adoptable,
+)
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.config.validation import validate_config_data as _validate_config_data
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, memory_store_name_defect
 
 logger = logging.getLogger("kiro_crew.config.loader")
+
+
+def _drop_unsafe_agent_rows(data: dict) -> None:
+    """Remove each ``agents`` row whose key or ``member_id`` is not one path component.
+
+    The row is dropped, not repaired: blanking a ``member_id`` would read as "no identity
+    yet" and let the upgrade mint a new one. One log line per row names the key, cut short.
+    """
+    from kiro_crew.path_component import is_single_path_component
+
+    agents = data.get("agents")
+    if not isinstance(agents, dict):
+        return
+    for key, row in list(agents.items()):
+        member_id = row.get("member_id") if isinstance(row, dict) else None
+        if is_single_path_component(key) and not (
+            isinstance(member_id, str) and member_id and not is_single_path_component(member_id)
+        ):
+            continue
+        del agents[key]
+        logger.warning(
+            "config agents: dropped row %r: its name or member_id is not a single path component",
+            str(key)[:40],
+        )
 
 
 def _recording_config_reader(
@@ -165,7 +198,8 @@ def _recording_config_reader(
     exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
     missing without opening it, as the plain loader did. For the *overlay*, a name that
     is not a regular file reads as missing (no overlay), and a world-writable one is
-    reported.
+    reported. The read retries the Windows sharing-violation window, so only a read
+    still refused after it reaches the caller's ``_mark_file_degraded``.
     """
 
     def _read(p: Path) -> bytes:
@@ -182,7 +216,7 @@ def _recording_config_reader(
                     st_mode & 0o777,
                     p,
                 )
-        seen.append(read_config_text(p).encode("utf-8"))
+        seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
         return seen[-1]
 
     return _read
@@ -215,9 +249,15 @@ def workspace_dir_for(workspace: str | None = None) -> Path:
     ws = workspace or ""
     configured_default = ""
     try:
-        cfg = KiroCrewConfig.load()
-        mapping = cfg.workspaces
-        configured_default = cfg.default_workspace
+        from kiro_crew.config import load_memo
+
+        # The table and the default name are read from the memo while the config files
+        # are unchanged; the caller only reads the table and never keeps it.
+        mapping, configured_default = load_memo.memoized(
+            "config.workspace_table",
+            KiroCrewConfig.load,
+            lambda c: (c.workspaces, c.default_workspace),
+        )
         ws = workspace or configured_default
     except Exception:
         logger.warning(
@@ -699,6 +739,10 @@ def read_config_document() -> ConfigDocument:
     agents_before = data.get("agents")
     names_before = set(agents_before) if isinstance(agents_before, dict) else None
     _validate_config_data(data)
+    # A roster key or member id that is not one path component is joined into file paths
+    # later, so its row is not part of the roster. Dropped here, before ``kept`` is
+    # taken, so the read reports it as a repair.
+    _drop_unsafe_agent_rows(data)
     # A present ``agents`` that is not an object, or a name the build will not read as
     # a crewmate (dropped, or left as a non-object), is a repair of this read. It is
     # recorded per load, never in the sticky set: once the file is fixed the next read
@@ -794,9 +838,13 @@ def _parse_app_settings(raw: Any) -> dict[str, AppSettingsConfig]:
             continue
         reader = _sections.SectionReader(AppSettingsConfig, entry)
         model = reader.get("model")
+        auto_update = reader.get("auto_update")
         apps[name] = AppSettingsConfig(
             model=model if isinstance(model, str) else "",
             mute_sessions=reader.get("mute_sessions") is True,
+            # An unknown spelling follows the global setting: it can neither pin
+            # an app nor opt it into an update the owner did not choose.
+            auto_update=auto_update if auto_update in APP_AUTO_UPDATE_OVERRIDES else "",
         )
     return apps
 
@@ -821,6 +869,17 @@ def _parse_template_settings(raw: Any) -> dict[str, TemplateSettingsConfig]:
         model = _sections.SectionReader(TemplateSettingsConfig, entry).get("model")
         templates[name] = TemplateSettingsConfig(model=model if isinstance(model, str) else "")
     return templates
+
+
+def _parse_app_updates(raw: dict[str, Any]) -> AppUpdatesConfig:
+    """The ``app_updates`` section. An unreadable ``mode`` reads as ``off``.
+
+    ``off`` is the safe direction for the same reason ``auto_update`` falls back
+    to off: an update not applied is a note, one applied against the owner's
+    wish replaces code they did not ask to replace.
+    """
+    mode = _sections.SectionReader(AppUpdatesConfig, raw).get("mode")
+    return AppUpdatesConfig(mode=mode if mode in APP_UPDATE_MODES else "off")
 
 
 def build_config(
@@ -864,6 +923,7 @@ def build_config(
         # could not read what they configured". Carry the observation
         # through so the caller can tell them apart.
         cfg = config_cls(_degraded_sections=frozenset(_OBSERVED_DEGRADED_SECTIONS))
+        cfg._read_degraded_sections = frozenset()
         # An absent key, so an edition's ``default_stt()`` applies here too.
         cfg.stt.provider = _sections.default_stt_provider()
         agent_defaults = _sections.SectionReader(AgentConfig, {})
@@ -872,6 +932,7 @@ def build_config(
             agent_defaults, {}, "member_acp_backend", inherit=cfg.agent.acp_backend
         )
         mark_member_backend_inherited(cfg.agent, True)
+        setattr(cfg.agent, KIRO_CLI_PICK_STORED_ATTR, False)
         cfg._base_unreadable = doc.base_unreadable
         cfg._overlay_unreadable = doc.overlay_unreadable
         if (
@@ -901,6 +962,7 @@ def build_config(
     agent_data = _coerced_section(data, "agent", _degraded)
     session_data = _coerced_section(data, "session", _degraded)
     taskrunner_data = _coerced_section(data, "taskrunner", _degraded)
+    cron_data = _coerced_section(data, "cron", _degraded)
     cron_history_data = _coerced_section(data, "cron_history", _degraded)
     memory_data = _coerced_section(data, "memory", _degraded)
     hooks_data = _coerced_section(data, "hooks", _degraded)
@@ -978,12 +1040,7 @@ def build_config(
     mint_timeout_raw = instances.get("mint_timeout_secs")
     mcp_gateway_data = _coerced_section(data, "mcp_gateway", _degraded)
     mcp_data = _coerced_section(data, "mcp", _degraded)
-    heartbeat = _sections.SectionReader(
-        HeartbeatConfig, _coerced_section(data, "heartbeat", _degraded)
-    )
-    heartbeat_default_deliver = str(heartbeat.get("default_deliver")).strip().lower()
-    if heartbeat_default_deliver not in ("slack", "dashboard"):
-        heartbeat_default_deliver = heartbeat.default("default_deliver")
+    heartbeat_data = _coerced_section(data, "heartbeat", _degraded)
     # A stored document written before this key existed has no "monitoring"
     # object at all, and that is the case that must keep working: the miss
     # resolves to the dataclass default, which is the off position. So an
@@ -1050,6 +1107,19 @@ def build_config(
                 # Both stay as written and the resolvers refuse them;
                 # ``agent list`` renders a malformed ``memory_store``.
                 raw_worker_model = crew.get("worker_model")
+                # Imported here, as the other loader owners import a helper: a module-level
+                # import would change the names the loader facade serves.
+                from kiro_crew.member_starters import clean_starters
+
+                # No credential check here: it needs the platform's redactor, and an
+                # enterprise boot loads this config before the platform is composed.
+                # The roster row and the config view each leave a credential-shaped
+                # starter out on their own.
+                starters = clean_starters(crew.get("starters"), check_credentials=False)
+                # Named on a disk read only, as the misspelled-key warnings are, so a
+                # cached load does not repeat them.
+                for warning in starters.warnings if doc.disk_read else ():
+                    logger.warning("config: agents[%r].starters: %s", name, warning)
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1097,9 +1167,16 @@ def build_config(
                     star_order=crew.read("star_order", _safe_int, lo=0, hi=STAR_ORDER_MAX),
                     # Strictly a bool, like ``starred``: a stray string reads as off.
                     dynamic_capabilities=crew.read("dynamic_capabilities", _safe_bool),
+                    # The owner's switch for conducting workers: a stray string
+                    # reads as off, the way every other per-Bot bool does.
+                    worker_conducts=crew.read("worker_conducts", _safe_bool),
                     # Hand-editable, and a safety switch: only a real bool is
                     # honoured; anything else reads as the default (off).
                     dashboard_card_send=crew.read("dashboard_card_send", _safe_bool),
+                    show_sessions_in_list=crew.read("show_sessions_in_list", _safe_bool),
+                    # Hand-editable text a button will send: each value that does not
+                    # pass is left out with a warning, so a bad one never fails the load.
+                    starters=starters.kept,
                     # Same guard family as model/triggers: config.json is
                     # hand-editable, so a junk value must collapse to 0
                     # (inherit the global window), never crash the load.
@@ -1189,6 +1266,7 @@ def build_config(
 
     apps = _parse_app_settings(data.get("apps", {}))
     templates = _parse_template_settings(data.get("templates", {}))
+    app_updates = _parse_app_updates(_coerced_section(data, "app_updates", _degraded))
 
     # The top-level keys read against KiroCrewConfig's own fields, and the slack
     # keys that land on top-level fields under the same names. Against the base
@@ -1238,6 +1316,7 @@ def build_config(
         agent=_build_agent_config(agent_data),
         session=_build_session_config(session_data),
         taskrunner=_build_taskrunner_config(taskrunner_data),
+        cron=_build_cron_config(cron_data),
         cron_history=_build_cron_history_config(cron_history_data),
         messaging=_build_messaging_config(messaging_data),
         # watchdog is advertised in config-baseline.json, served by
@@ -1302,7 +1381,15 @@ def build_config(
             if "auto_update" not in data
             else _coerce_bool(data.get("auto_update"), False)
         ),
+        # The same reading for the same reason: this key decides whether an
+        # unattended restart onto a new version runs.
+        overnight_update=(
+            top.default("overnight_update")
+            if "overnight_update" not in data
+            else _coerce_bool(data.get("overnight_update"), False)
+        ),
         connections_ui=top.read("connections_ui", _safe_bool),
+        app_updates=app_updates,
         _degraded_sections=frozenset(_degraded | _OBSERVED_DEGRADED_SECTIONS),
         timezone=top.get("timezone"),
         snapshot_dir=top.get("snapshot_dir"),
@@ -1315,7 +1402,7 @@ def build_config(
         mcp_gateway=_build_mcp_gateway_config(mcp_gateway_data),
         mcp=_build_mcp_config(mcp_data),
         instances=_build_instances_config(connect_timeout_raw, instances_data, mint_timeout_raw),
-        heartbeat=HeartbeatConfig(default_deliver=heartbeat_default_deliver),
+        heartbeat=_build_heartbeat_config(heartbeat_data),
         monitoring=_build_monitoring_config(monitoring_data, monitoring_prefer_structured_arming),
         decisions=DecisionsConfig.from_raw(decisions_data),
         browser=BrowserConfig.from_raw(browser_data),
@@ -1355,6 +1442,7 @@ def build_config(
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
+    cfg._read_degraded_sections = frozenset(_degraded)
     return cfg
 
 
@@ -1449,6 +1537,16 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                 cfg.agent.default_agent = dispatch_kiro_agent(carried)
                 pending.add(MIGRATE_STAR_DEFAULT_TEMPLATE)
 
+        # Shared Slack access that predates ``verify_with_slack`` keeps its Slack
+        # check (see MIGRATE_SHARED_ACCESS_VERIFY). Decided on the BASE document;
+        # skipped where the overlay names the key, which then wins. In memory at
+        # once: the move only keeps the stricter check this load already ran with.
+        if _migration.shared_access_verify_due(
+            data, overlay=local_data
+        ) is not None and _migration.base_shared_access_verify_due(path):
+            cfg.slack.shared_access.verify_with_slack = True
+            pending.add(_migration.MIGRATE_SHARED_ACCESS_VERIFY)
+
         # One-shot launch migration for ``connections_ui`` (see the marker
         # constant's docstring). Decided on the BASE document, not the
         # merged view: the overlay is user-owned prose we never rewrite,
@@ -1491,7 +1589,11 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # deferral, the degraded-sections branch below, an exception caught by
         # the handler at the end -- leaves it False and drops the cache in the
         # ``finally``.
-        if needs_migration and not cfg._degraded_sections:
+        if needs_migration and adoption_held():
+            # ``kirocrew config defaults`` reviews the file as stored: any write
+            # restamps it, and the old stamp is what an ``applies`` row reads.
+            persisted = False
+        elif needs_migration and not cfg._degraded_sections:
             persisted = _persist_config_migration(
                 path,
                 frozenset(pending),

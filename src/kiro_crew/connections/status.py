@@ -173,10 +173,17 @@ class ConnectionStatus(TypedDict, total=False):
     grantSharedUnconfirmed: bool
     #: True for every pre-registered provider while the backend dashboard chats
     #: run on (``agent.acp_backend``) drops a remote MCP entry's ``oauth`` block
-    #: (KAS today). Present only when true. A caveat the card shows beside
-    #: Connect and on a connected row; it never blocks the mint, which runs on
-    #: kiro-cli and writes a grant kiro-cli chats use.
+    #: (every backend outside ``ACP_BACKENDS_REMOTE_MCP_OAUTH``), and for every DCR card
+    #: while that backend is not KAS. Never on a card Crew's own sign-in serves.
+    #: Present only when true. A caveat the card shows beside Connect and on a
+    #: connected row; it never blocks the mint, which runs on kiro-cli and writes
+    #: a grant kiro-cli chats use.
     backendLacksOauth: bool
+    #: True on a ``backendLacksOauth`` row that turning MCP sign-in by Kiro Crew on
+    #: would serve: its preview is off, this build lets the owner turn it on, and
+    #: ordinary chats run on a backend that reaches it through the gateway bridge.
+    #: Present only when true. A card names that switch only on such a row.
+    crewSignInOffered: bool
     #: True while Crew holds this Connection's sign-in:
     #: ``dashboard.feature_previews.crew_oauth`` on KAS, or a Connect that signs in
     #: on the KAS engine and saves it in Crew's grant vault (``connections.mint_kas``).
@@ -269,6 +276,20 @@ def chat_backend_honors_preregistered_oauth() -> bool:
     return capabilities_for(backend).honors_remote_mcp_oauth
 
 
+def _lacks_oauth_candidate(provider: Provider, kas_chats: bool) -> bool:
+    """Whether *provider*'s card carries ``backendLacksOauth`` on a backend without the capability.
+
+    Every pre-registered provider, on KAS too: its Connect runs on kiro-cli. A
+    DCR card (``crew_oauth.DCR_SLUGS``) only off KAS: on KAS its card keeps the
+    notes it has (``signInInChat``).
+    """
+    from kiro_crew.connections.crew_oauth import DCR_SLUGS
+
+    if is_preregistered(provider):
+        return True
+    return not kas_chats and str(provider["slug"]) in DCR_SLUGS
+
+
 def chat_backend_is_kas() -> bool:
     """Whether ordinary chats run on KAS: what ``signInInChat`` and the KAS sign-in read.
 
@@ -312,7 +333,7 @@ def _load_connected_since() -> dict[str, str] | None:
     """
     try:
         raw = json.loads(_connection_state_path().read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError, RecursionError):
         return {}
     except OSError:
         return None
@@ -624,6 +645,45 @@ def _crew_sign_in_off_slugs(providers: list[Provider]) -> frozenset[str]:
     return frozenset(s for s in slugs if keeps_user_client(s) and not crew_oauth.manages(s))
 
 
+def _crew_sign_in_offered_slugs(providers: list[Provider]) -> frozenset[str]:
+    """The providers turning MCP sign-in by Kiro Crew on would serve. Blocking.
+
+    Its preview is off, this build lets the owner turn it on, ordinary chats run on
+    a backend that reaches it through the gateway bridge, Crew's sign-in holds the
+    provider's kind of grant, and the provider's configured entry, when there is
+    one, is one the bridge would serve (``crew_oauth.bridge_serves_entry``: no
+    credential header of its own, the registry's url).
+    """
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.oauth_clients import provider_for_server
+    from kiro_crew.edition_locks import local_enable_locked
+    from kiro_crew.mcp_discovery import list_servers
+
+    if (
+        crew_oauth.enabled()
+        or local_enable_locked("feature_previews")
+        or not crew_oauth._chat_backend_bridged()
+    ):
+        return frozenset()
+    entries = {
+        server.name: {
+            "url": server.url,
+            "headers": server.headers if isinstance(server.headers, dict) else {},
+        }
+        for server in list_servers()
+        if server.url
+    }
+    offered = set()
+    for provider in providers:
+        slug = str(provider["slug"])
+        if not crew_oauth._held_key(slug):
+            continue
+        entry = entries.get(slug)
+        if entry is None or crew_oauth.bridge_serves_entry(slug, entry, provider_for_server):
+            offered.add(slug)
+    return frozenset(offered)
+
+
 def card_url(value: str) -> str:
     """*value* as the Connections card compares it (``normalizedUrl`` in registry.ts)."""
     return value.strip().rstrip("/").lower()
@@ -664,6 +724,34 @@ def _crew_sign_in_not_owned_slugs(providers: list[Provider]) -> frozenset[str]:
         and crew_oauth.manages(str(p["slug"]))
         and not crew_oauth.owns(str(p["slug"]))
         and _keeps_own_sign_in(p)
+    )
+
+
+def _owner_yielded_slugs(providers: list[Provider]) -> frozenset[str]:
+    """The providers whose card yields its exact url to the owner's own entry. Blocking.
+
+    The mint refuses such an entry (``owns`` is False through
+    ``crew_oauth._left_to_owner``), and Connect does not change that: writing the
+    registry url leaves the entry the owner's. Saving an OAuth app does, so the
+    row keeps its setup steps and only its Connect and Reconnect go.
+    """
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.mcp_discovery import list_servers
+
+    yielded = {
+        str(p["slug"])
+        for p in providers
+        if crew_oauth.manages(str(p["slug"])) and not crew_oauth.owns(str(p["slug"]))
+    }
+    if not yielded:
+        return frozenset()
+    urls = {str(p["slug"]): str(p["mcp_url"]) for p in providers}
+    return frozenset(
+        s.name
+        for s in list_servers()
+        if s.name in yielded
+        and s.url == urls[s.name]
+        and crew_oauth._left_to_owner(s.name, {"url": s.url})
     )
 
 
@@ -727,10 +815,12 @@ async def collect_connection_statuses(
     redirects = await asyncio.to_thread(_sign_in_redirects, providers, crew_managed)
     crew_sign_in_off = await asyncio.to_thread(_crew_sign_in_off_slugs, providers)
     crew_not_owned = await asyncio.to_thread(_crew_sign_in_not_owned_slugs, providers)
+    owner_yielded = await asyncio.to_thread(_owner_yielded_slugs, providers)
+    crew_sign_in_offered = await asyncio.to_thread(_crew_sign_in_offered_slugs, providers)
     client_configured = await asyncio.to_thread(_client_config_map, providers)
     backend_oauth = (
         await asyncio.to_thread(chat_backend_honors_preregistered_oauth)
-        if any(is_preregistered(p) for p in providers)
+        if any(_lacks_oauth_candidate(p, kas_chats) for p in providers)
         else True
     )
     kas_sign_ins: frozenset[str] = (
@@ -761,7 +851,7 @@ async def collect_connection_statuses(
         # held grant hides the wording below, but Reconnect would still mint.
         if slug in crew_sign_in_off:
             entry["crewMintRefused"] = "sign_in_off"
-        elif slug in crew_not_owned:
+        elif slug in crew_not_owned or slug in owner_yielded:
             entry["crewMintRefused"] = "not_owned"
         if slug in crew_sign_in_off:
             # Nothing to caveat: Connect is not offered until Crew's sign-in serves chats.
@@ -770,12 +860,19 @@ async def collect_connection_statuses(
         elif slug in crew_not_owned and granted is not True and status != STATUS_AWAITING_CONSENT:
             # The mint refuses this entry, so no Connect and no caveat beside one.
             entry["crewSignInNotOwned"] = True
-        elif not backend_oauth and is_preregistered(provider) and slug not in crew_managed:
+        elif (
+            not backend_oauth
+            and _lacks_oauth_candidate(provider, kas_chats)
+            and slug not in crew_managed
+        ):
             # A caveat, not a refusal: the mint runs on kiro-cli, so the grant it
-            # writes is real for kiro-cli chats. Whether a KAS chat can use it is
-            # not established, so the flag rides every pre-registered row,
-            # connected or not, and blocks nothing.
+            # writes is real for kiro-cli chats. Whether a KAS chat can use a
+            # pre-registered one is not established, and a chat on another
+            # backend without the capability never reads it, so the flag rides
+            # every such row, connected or not, and blocks nothing.
             entry["backendLacksOauth"] = True
+            if slug in crew_sign_in_offered:
+                entry["crewSignInOffered"] = True
         elif (
             kas_chats
             and status == STATUS_CONNECTED

@@ -29,7 +29,7 @@ import threading
 from pathlib import Path
 from typing import BinaryIO, Callable, Iterator, Literal, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, step_progress
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.executors import subprocess_executor
@@ -638,7 +638,9 @@ def _staging_lock(static_parent: Path, timeout: Optional[float] = None) -> Itera
     """
     static_parent.mkdir(parents=True, exist_ok=True)
     lock_path = static_parent / _STAGING_LOCK_NAME
-    with open(lock_path, "a+") as lock_fh:
+    with open(
+        lock_path, "a+"  # owner-only-ok: lock in the install's static folder, outside the data home
+    ) as lock_fh:
         # required=True: Windows msvcrt acquisition failures are otherwise
         # swallowed, and running without exclusion is the very outage this
         # lock exists to prevent.
@@ -660,10 +662,12 @@ def _npm_build_and_stage_locked(
     npm: str,
     log: Callable[[str], None],
     build_log: Optional[BinaryIO] = None,
+    progress: Optional[step_progress.Progress] = None,
 ) -> bool:
     """Run ``npm run build`` then stage it. Caller holds the staging lock.
 
-    The build's output goes to ``build_log`` when given, else it is discarded.
+    The build's output goes to ``build_log`` when given, else it is discarded;
+    ``progress``, when given, hears how long the build has run while it runs.
 
     The build is spawned in its own process group and the whole tree is reaped
     on timeout. ``npm run build`` (website/package.json) runs several processes,
@@ -698,7 +702,7 @@ def _npm_build_and_stage_locked(
         creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
     )
     try:
-        proc.wait(timeout=_BUILD_TIMEOUT)
+        step_progress.wait_reporting(proc.wait, _BUILD_TIMEOUT, progress)
     except subprocess.TimeoutExpired:
         # Enumerate BEFORE killing: the kill reparents survivors to init and
         # erases the PPID links that identify them. The group kill alone misses
@@ -903,11 +907,14 @@ def _discard_path(path: Path) -> None:
     module publishes ``static/dist`` itself via
     :func:`platform_compat.symlink_or_junction`, which falls back to a directory
     JUNCTION on Windows, and ``is_symlink`` reports False for one. A live
-    junction would then reach the ``rmtree`` branch, whose refusal
-    ``ignore_errors=True`` swallows — leaving the entry behind for good; a
-    DANGLING junction answers False to all three and was never removed at all.
-    ``unlink_link_or_junction`` detaches either shape without touching what it
-    points at.
+    junction would then reach the ``rmtree`` branch, which refuses it —
+    leaving the entry behind for good; a DANGLING junction answers False to
+    all three and was never removed at all. ``unlink_link_or_junction``
+    detaches either shape without touching what it points at.
+
+    A real tree goes through ``rmtree_force``: a copy it cannot fully remove
+    is logged once with the count of entries left (no path), and the caller
+    carries on.
     """
     try:
         if platform_compat.is_link_or_junction(path):
@@ -915,7 +922,9 @@ def _discard_path(path: Path) -> None:
         elif path.is_file():
             path.unlink(missing_ok=True)
         elif path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
+            left: list[str] = []
+            if not platform_compat.rmtree_force(path, failures=left):
+                logger.warning("Cannot remove %d entries of a staged dashboard copy", len(left))
     except OSError:
         pass
 
@@ -1259,6 +1268,7 @@ def build_frontend_sync(
     Returns a :class:`FrontendBuildResult`; the install and build output is
     written to ``<data home>/logs/frontend-build.log``, which it names. Where no
     pinned walk exists (Windows) no log is opened and the output is discarded.
+    While the install or the build runs, it logs how long it has run so far.
     """
     website_dir = proj_path / _DIR_NAME
     if not website_dir.is_dir():
@@ -1308,6 +1318,9 @@ def build_frontend_sync(
     # and so cannot take it. A Pull+Build install overlapping one of these is
     # therefore still possible; it is tracked separately rather than papered over.
     backup = NodeModulesBackup(website_dir / "node_modules", lambda m: log(f"  Warning: {m}"))
+
+    def _indented(message: str) -> None:
+        log(f"  {message}")
 
     def _reap_tree(proc) -> None:
         """Kill the install's whole process group, then wait for it.
@@ -1359,7 +1372,11 @@ def build_frontend_sync(
                     log(f"  Warning: Frontend npm install could not start ({exc}) — tree left as it was")
                     return _build_failed(log_path, build_log)
                 try:
-                    proc.communicate(timeout=_INSTALL_TIMEOUT)
+                    step_progress.wait_reporting(
+                        proc.communicate,
+                        _INSTALL_TIMEOUT,
+                        step_progress.still_running(f"npm {install_args[0]}", _indented, log_path),
+                    )
                 except subprocess.TimeoutExpired:
                     # A timeout KILLS npm mid-install, so what it leaves is a
                     # PARTIAL tree -- exactly what the rollback exists for, not a
@@ -1394,7 +1411,8 @@ def build_frontend_sync(
                 _reap_tree(proc)
                 backup.rollback()
                 raise
-            if _npm_build_and_stage_locked(website_dir, proj_path, npm, log, build_log):
+            progress = step_progress.still_running("npm run build", _indented, log_path)
+            if _npm_build_and_stage_locked(website_dir, proj_path, npm, log, build_log, progress):
                 return FrontendBuildResult("built", log_path)
             return _build_failed(log_path, build_log)
     except OSError as exc:

@@ -17,6 +17,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import ChatInput from '../components/ChatInput'
+import { pressMouse } from './mousePress'
 
 const ROOT = '/work/proj'
 const ROWS = [
@@ -104,7 +105,7 @@ describe('ChatInput — ./ path completion', () => {
     const onChange = vi.fn()
     renderWithProviders(<Host onChange={onChange} />)
     typeInto('read ./rea')
-    fireEvent.mouseDown(await screen.findByText('readme.md'))
+    pressMouse(await screen.findByText('readme.md'))
     expect(onChange).toHaveBeenLastCalledWith('read ./readme.md ')
   })
 
@@ -145,7 +146,7 @@ describe('ChatInput — ./ path completion', () => {
   it('accepting a directory keeps the menu open on the new level', async () => {
     renderWithProviders(<Host />)
     typeInto('read ./')
-    fireEvent.mouseDown(await screen.findByText('src/'))
+    pressMouse(await screen.findByText('src/'))
     await waitFor(() => expect(mockApi.pathComplete).toHaveBeenCalledWith(ROOT, './src/', '', expect.anything()))
     expect(screen.getByRole('listbox')).toBeInTheDocument()
   })

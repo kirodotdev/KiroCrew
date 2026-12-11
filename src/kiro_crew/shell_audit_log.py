@@ -72,7 +72,10 @@ SHELL_AUDIT_LOG_NAME = "audit.log"
 #: Rotate ``audit.log`` aside once it reaches this size. At the measured rate
 #: (4.4 MB in five weeks on one install) 8 MiB is about nine and a half weeks
 #: of shell history in the live file before the first rotation, and with the
-#: one kept generation roughly four months on disk. The steady-state bound on
+#: one kept generation roughly four months on disk; fewer where shell results
+#: run long, since a record carries the result as the hook got it: whole on
+#: kiro-cli, up to ``hook_output.SPEC_HOOK_OUTPUT_CHAR_CAP`` characters where Kiro
+#: Crew runs the hook (``hook_output.spec_hook_output``). The steady-state bound on
 #: disk is this cap plus one cleanup-tick interval (at most
 #: ``SessionCleanup.MAX_TICK_INTERVAL_SECS``) of shell activity of overshoot on
 #: the live file, times the two generations kept.
@@ -192,10 +195,10 @@ def rotate_shell_audit_log(data_home: Path) -> bool:
             SHELL_AUDIT_LOG_MAX_BYTES,
         )
     else:
-        # The primitive tells its caller nothing and logs only a refused
-        # rename, so this is the only line with the sizes, and the only one at
-        # all when the attempt failed before the rename (a lock file it could
-        # not open). Without it an over-cap file whose rotation fails every
+        # The primitive tells its caller nothing, and its own WARNING (a
+        # refused rename, or a lock file it could not open) carries the path
+        # and the error class but no sizes, so this is the only line with
+        # the sizes. Without it an over-cap file whose rotation fails every
         # tick looks exactly like a file under the cap, and the file the sweep
         # exists to bound grows on with no signal an operator could act on.
         # Throttled to one line per ``SHELL_AUDIT_LOG_WARN_INTERVAL_SECS`` per data home: the

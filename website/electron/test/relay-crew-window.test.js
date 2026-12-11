@@ -10,117 +10,12 @@ const {
   openRelayCrewPane,
   paneChordIndex,
   PANE_ROOT_PROBE,
+  PANE_DRAWN,
   shownRelayPane,
 } = require("../relay-crew-window");
-
-const ENDPOINT = "abcdefghij0123456789";
-const DOMAIN = "relay.example.test";
-const CREW_URL = `https://${ENDPOINT}.${DOMAIN}`;
-const ORIGIN = CREW_URL;
-const TOKEN = "tok-SECRET-0123456789abcdef";
-
-function fakeSession() {
-  const ses = {
-    partitions: [],
-    headerRule: null,
-    completedRule: null,
-    errorRule: null,
-    permissionRequest: null,
-    permissionCheck: null,
-    cleared: 0,
-    webRequest: {
-      onBeforeSendHeaders(...args) {
-        const listener = args[args.length - 1];
-        ses.headerRule = listener === null ? null : { args, listener };
-      },
-      onCompleted(filter, listener) {
-        ses.completedRule = filter === null ? null : { filter, listener };
-      },
-      onErrorOccurred(filter, listener) {
-        ses.errorRule = filter === null ? null : { filter, listener };
-      },
-    },
-    userAgent: "Mozilla/5.0 Electron/44",
-    getUserAgent() { return ses.userAgent; },
-    setUserAgent(ua) { ses.userAgent = ua; },
-    setPermissionRequestHandler(fn) { ses.permissionRequest = fn; },
-    setPermissionCheckHandler(fn) { ses.permissionCheck = fn; },
-    clearStorageData() { ses.cleared += 1; return Promise.resolve(); },
-    clearCache() { return Promise.resolve(); },
-  };
-  return ses;
-}
-
-function fakeDeps() {
-  const ses = fakeSession();
-  const logs = [];
-  const opened = [];
-  const views = [];
-  const windows = [];
-  class WebContentsView {
-    constructor(options) {
-      this.options = options;
-      this.webContents = new EventEmitter();
-      this.webContents.loaded = [];
-      this.webContents.reloads = 0;
-      this.webContents.loadURL = (url) => { this.webContents.loaded.push(url); return Promise.resolve(); };
-      this.webContents.files = [];
-      this.webContents.loadFile = (file, opts) => { this.webContents.files.push({ file, opts }); return Promise.resolve(); };
-      this.webContents.closed = false;
-      this.webContents.ipc = new EventEmitter();
-      this.webContents.reload = () => { this.webContents.reloads += 1; };
-      this.webContents.close = () => { this.webContents.closed = true; };
-      this.webContents.setWindowOpenHandler = (fn) => { this.webContents.openHandler = fn; };
-      this.webContents.setUserAgent = (ua) => { this.webContents.userAgent = ua; };
-      this.webContents.hasFocus = false;
-      this.webContents.isFocused = () => this.webContents.hasFocus;
-      this.webContents.focus = () => { this.webContents.hasFocus = true; };
-      this.webContents.isDestroyed = () => this.webContents.closed;
-      // What the page answers the root probe: "" until its root has text and its theme is on.
-      this.webContents.rootDrawn = "";
-      this.webContents.probes = 0;
-      this.webContents.executeJavaScript = () => { this.webContents.probes += 1; return Promise.resolve(this.webContents.rootDrawn); };
-      this.visible = true;
-      this.setVisible = (v) => { this.visible = v; };
-      this.setBounds = (b) => { this.bounds = b; };
-      views.push(this);
-    }
-  }
-  class BaseWindow extends EventEmitter {
-    constructor(options) {
-      super();
-      this.options = options;
-      this.destroyed = false;
-      this.focused = 0;
-      this.minimized = false;
-      this.calls = [];
-      this.children = [];
-      this.contentView = {
-        addChildView: (v) => { this.child = v; this.children.push(v); },
-        removeChildView: (v) => { this.children = this.children.filter((c) => c !== v); },
-      };
-      windows.push(this);
-    }
-    isDestroyed() { return this.destroyed; }
-    isFocused() { return this.windowFocused !== false; }
-    getContentBounds() { return { width: 1000, height: 700 }; }
-    isMinimized() { return this.minimized; }
-    restore() { this.calls.push("restore"); this.minimized = false; this.emit("restore"); }
-    show() { this.calls.push("show"); this.emit("show"); }
-    focus() { this.calls.push("focus"); this.focused += 1; }
-    close() { this.destroyed = true; this.emit("closed"); }
-  }
-  return {
-    ses, logs, opened, views, windows,
-    deps: {
-      WebContentsView,
-      BaseWindow,
-      session: { fromPartition: (name) => { ses.partitions.push(name); return ses; } },
-      shell: { openExternal: (url) => { opened.push(url); return Promise.resolve(); } },
-      log: (m) => logs.push(m),
-    },
-  };
-}
+const {
+  ENDPOINT, DOMAIN, CREW_URL, ORIGIN, TOKEN, PANE_RECT, fakeSession, fakeDeps, openPane, flush,
+} = require("./relay-crew-window-test-helpers");
 
 function send(ses, url, requestHeaders) {
   let out;
@@ -295,15 +190,74 @@ test("view: off-origin navigation and redirects are denied, same origin allowed"
   assert.strictEqual(redirected, true);
 });
 
-test("view: window opens are denied and other web origins go to the system browser", () => {
+// The new page Electron makes for an allowed window open: an id, events, its own handler.
+function fakeContents(id) {
+  const contents = Object.assign(new EventEmitter(), { id });
+  contents.setWindowOpenHandler = (fn) => { contents.openHandler = fn; };
+  return contents;
+}
+
+// What Electron does for an allowed open: hands the page's features and the new
+// contents to the handler's `createWindow`. Answers the window main built.
+function popOut(f, opener, id, features = { width: 800, height: 600 }) {
+  const answer = opener.openHandler({ url: `${ORIGIN}/popout/chat/c${id}` });
+  assert.strictEqual(answer.action, "allow");
+  const contents = fakeContents(id);
+  assert.strictEqual(answer.createWindow({ ...features, webContents: contents }), contents);
+  return f.popoutWindows[f.popoutWindows.length - 1];
+}
+
+test("view: a pop-out on the Crew's own https origin is allowed, locked down; other web origins go to the system browser", () => {
   const f = fakeDeps();
   const { view } = createRelayCrewView({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
   const open = view.webContents.openHandler;
   assert.deepStrictEqual(open({ url: "https://docs.example.test/a" }), { action: "deny" });
-  assert.deepStrictEqual(open({ url: `${ORIGIN}/popup` }), { action: "deny" });
+  const allowed = open({ url: `${ORIGIN}/popout/chat/c1` });
+  assert.strictEqual(allowed.action, "allow");
+  assert.strictEqual(typeof allowed.createWindow, "function");
+  assert.deepStrictEqual(allowed.overrideBrowserWindowOptions, {
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+  });
+  // The Crew's host on another scheme or port is another origin; a blob: of its origin is not a page of it.
+  assert.deepStrictEqual(open({ url: `http://${ENDPOINT}.${DOMAIN}/popout/chat/c1` }), { action: "deny" });
+  assert.deepStrictEqual(open({ url: `${ORIGIN}:8443/popout/chat/c1` }), { action: "deny" });
+  assert.deepStrictEqual(open({ url: `blob:${ORIGIN}/0d6f4a52-2a8e-4c4e-9b1e-3f1f6a1e7c11` }), { action: "deny" });
+  assert.deepStrictEqual(open({ url: "about:blank" }), { action: "deny" });
   assert.deepStrictEqual(open({ url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" }), { action: "deny" });
   assert.deepStrictEqual(open({ url: "javascript:alert(1)" }), { action: "deny" });
-  assert.deepStrictEqual(f.opened, ["https://docs.example.test/a"]);
+  assert.deepStrictEqual(f.opened, [
+    "https://docs.example.test/a", `http://${ENDPOINT}.${DOMAIN}/popout/chat/c1`, `${ORIGIN}:8443/popout/chat/c1`,
+  ]);
+});
+
+test("view: a pop-out window takes only its size and place from the page, and its page cannot hold it open", () => {
+  const f = fakeDeps();
+  const { view } = createRelayCrewView({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
+  const win = popOut(f, view.webContents, 11, {
+    width: 640, height: 480, x: 10, y: 20, frame: false, alwaysOnTop: true, kiosk: true, transparent: true, show: false,
+  });
+  assert.deepStrictEqual(win.options, { width: 640, height: 480, x: 10, y: 20, show: true, webContents: win.webContents });
+  assert.ok(f.logs.some((line) => line.endsWith("pop-out window opened")));
+  // The page's beforeunload cannot keep the window open.
+  let ignored = false;
+  win.webContents.emit("will-prevent-unload", { preventDefault: () => { ignored = true; } });
+  assert.strictEqual(ignored, true);
+});
+
+test("view: a pop-out, and a pop-out of a pop-out, gets the view's guards and window-open handler", () => {
+  const f = fakeDeps();
+  const { view } = createRelayCrewView({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
+  const child = popOut(f, view.webContents, 11);
+  const grandchild = popOut(f, child.webContents, 12);
+  for (const contents of [child.webContents, grandchild.webContents]) {
+    let offOrigin = false;
+    contents.emit("will-navigate", { preventDefault: () => { offOrigin = true; } }, "https://evil.example.test/");
+    let redirected = false;
+    contents.emit("will-redirect", { url: "https://evil.example.test/", isMainFrame: true, preventDefault: () => { redirected = true; } });
+    assert.deepStrictEqual([offOrigin, redirected], [true, true]);
+    assert.strictEqual(contents.openHandler({ url: `${ORIGIN}/popout/chat/c2` }).action, "allow");
+    assert.deepStrictEqual(contents.openHandler({ url: "javascript:x" }), { action: "deny" });
+  }
 });
 
 test("window: one per Crew, loads the origin, reports main-frame status, cleans up on close", async () => {
@@ -350,6 +304,67 @@ test("window: visibility changes report hidden on minimize and hide, shown on re
   handle.close();
   f.windows[0].emit("show");
   assert.deepStrictEqual(seen, [true, false, true, false]);
+});
+
+test("window: a pop-out's own loads and retries never drive the Crew's status, notice or watch", () => {
+  const f = fakeDeps();
+  const handle = openRelayCrewWindow({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
+  const statuses = [];
+  let unreachable = 0;
+  handle.onMainFrameStatus((code) => statuses.push(code));
+  handle.onUnreachable(() => { unreachable += 1; });
+  const popout = popOut(f, f.views[0].webContents, 21);
+  f.ses.completedRule.listener({ resourceType: "mainFrame", statusCode: 401, webContentsId: 21, url: `${ORIGIN}/popout/chat/c21` });
+  f.ses.completedRule.listener({ resourceType: "mainFrame", statusCode: 503, webContentsId: 21, url: `${ORIGIN}/popout/chat/c21` });
+  f.ses.errorRule.listener({ resourceType: "mainFrame", error: "net::ERR_FAILED", webContentsId: 21, url: `${ORIGIN}/popout/chat/c21` });
+  assert.deepStrictEqual([statuses, unreachable, handle.showsError()], [[], 0, false]);
+  // The view's own (and an unattributed) request still counts, and a closed pop-out's id is the view's again to judge.
+  f.ses.completedRule.listener({ resourceType: "mainFrame", statusCode: 404, webContentsId: 1 });
+  popout.destroy();
+  f.ses.completedRule.listener({ resourceType: "mainFrame", statusCode: 401, webContentsId: 21 });
+  assert.deepStrictEqual(statuses, [404, 401]);
+  handle.close();
+});
+
+test("window: a pop-out on screen keeps renewal going while the Crew's own window is hidden", () => {
+  const f = fakeDeps();
+  const handle = openRelayCrewWindow({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps);
+  const seen = [];
+  handle.onVisibilityChange((hidden) => seen.push(hidden));
+  const popout = popOut(f, f.views[0].webContents, 31);
+  seen.length = 0;
+  f.windows[0].emit("minimize");
+  assert.deepStrictEqual(seen, [false], "the pop-out is on screen");
+  popout.minimized = true;
+  popout.emit("minimize");
+  assert.deepStrictEqual(seen, [false, true]);
+  popout.minimized = false;
+  popout.emit("restore");
+  popout.destroy();
+  assert.deepStrictEqual(seen, [false, true, false, true]);
+  handle.close();
+});
+
+test("window and pane: closing the Crew destroys its pop-outs first, while the header still reaches them", async () => {
+  for (const open of [
+    (f) => ({ handle: openRelayCrewWindow({ endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN }, f.deps), view: f.views[0] }),
+    (f) => openPane(f),
+  ]) {
+    const f = fakeDeps();
+    const { handle, view } = open(f);
+    const child = popOut(f, view.webContents, 41);
+    const grandchild = popOut(f, child.webContents, 42);
+    const atDestroy = [];
+    for (const win of [child, grandchild]) {
+      const destroy = win.destroy.bind(win);
+      win.destroy = () => { atDestroy.push([f.ses.headerRule !== null, f.ses.cleared]); destroy(); };
+    }
+    handle.close();
+    await flush();
+    assert.deepStrictEqual([child.destroyed, grandchild.destroyed], [true, true]);
+    assert.deepStrictEqual(atDestroy, [[true, 0], [true, 0]]);
+    assert.strictEqual(f.ses.cleared, 1);
+  }
 });
 
 test("window: focus restores a minimized window, then shows and focuses it", () => {
@@ -568,6 +583,41 @@ test("window: a reload the page's service worker answers with the relay's 503 is
   ok.handle.close();
 });
 
+test("window: a refused reload the page's service worker answers reaches the status listeners once", () => {
+  for (const order of ["worker", "network-first", "navigate-first"]) {
+    const w = openWithClock();
+    const wc = w.crewView.webContents;
+    const statuses = [];
+    w.handle.onMainFrameStatus((code) => statuses.push(code));
+    wc.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+    if (order === "network-first") w.completed("/", 403, "mainFrame");
+    wc.emit("did-navigate", {}, `${ORIGIN}/`, 403);
+    if (order === "navigate-first") w.completed("/", 403, "mainFrame");
+    assert.deepStrictEqual(statuses, [403], order);
+    // The next load is a new report.
+    wc.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+    wc.emit("did-navigate", {}, `${ORIGIN}/`, 401);
+    assert.deepStrictEqual(statuses, [403, 401], order);
+    assert.deepStrictEqual(w.unreachable, [], "a refusal is renewal's, not an outage");
+    w.handle.close();
+  }
+});
+
+test("window: a refusal only did-navigate reports, after a load the network hook reported, still reaches the status listeners", () => {
+  const w = openWithClock();
+  const wc = w.crewView.webContents;
+  const statuses = [];
+  w.handle.onMainFrameStatus((code) => statuses.push(code));
+  wc.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+  w.completed("/", 200, "mainFrame");
+  wc.emit("did-navigate", {}, `${ORIGIN}/`, 200);
+  // The reload the page's service worker answers: the network hook sees no main frame.
+  wc.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+  wc.emit("did-navigate", {}, `${ORIGIN}/`, 403);
+  assert.deepStrictEqual(statuses, [200, 403]);
+  w.handle.close();
+});
+
 test("window: a page the relay answered 4xx reads as an error until the Crew loads again", () => {
   const w = openWithClock();
   w.completed("/", 403, "mainFrame");
@@ -636,24 +686,7 @@ test("window: reload after a notice removes it and loads the Crew again, with a 
 
 // --- The pane: the same Crew view, inside the main window ---
 
-const PANE_RECT = { x: 0, y: 42, width: 1000, height: 658 };
 const PANE_NOTICE = { title: "t", body: "", check: "Check again", close: "Close" };
-
-function openPane(f, extra = {}) {
-  const parent = extra.parent || new f.deps.BaseWindow({});
-  const dashboard = extra.dashboard || {
-    webContents: Object.assign(new EventEmitter(), { focused: 0, focus() { this.focused += 1; }, isDestroyed: () => false }),
-  };
-  const handle = openRelayCrewPane({
-    endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN,
-    parent, dashboard, bounds: PANE_RECT, platform: "linux",
-  }, f.deps);
-  const view = f.views[f.views.length - 1];
-  // Past the load gate, so the pane may show (a failed load is the one synchronous way
-  // through it); `unloaded` keeps it before that.
-  if (!extra.unloaded) view.webContents.emit("did-fail-load");
-  return { parent, dashboard, handle, view };
-}
 
 test("pane: built by the window's own view factory, so its isolation is the window's", () => {
   const probe = (view, ses) => {
@@ -669,7 +702,11 @@ test("pane: built by the window's own view factory, so its isolation is the wind
       guards: [view.webContents.listenerCount("will-navigate"), view.webContents.listenerCount("will-redirect")],
       offOrigin,
       redirected,
-      popups: [`${ORIGIN}/popup`, "https://docs.example.test/a", "javascript:x"].map((url) => view.webContents.openHandler({ url })),
+      // A pop-out's builder is each view's own function: compare that there is one.
+      popups: [`${ORIGIN}/popup`, "https://docs.example.test/a", "javascript:x"].map((url) => {
+        const { createWindow, ...answer } = view.webContents.openHandler({ url });
+        return { ...answer, builds: typeof createWindow };
+      }),
       permission: [ses.permissionCheck(null, "media"), ses.permissionCheck(null, "notifications")],
       header: send(ses, `${ORIGIN}/`, { "Kiro-Relay-Authorization": "Bearer page" }),
       headerElsewhere: send(ses, "https://elsewhere.example.test/", { "Kiro-Relay-Authorization": "Bearer page" }),
@@ -765,6 +802,7 @@ test("pane: leaving the screen while it holds the keyboard hands focus back to t
   p.handle.setInactive(true);
   assert.strictEqual(p.dashboard.webContents.focused, 1);
   p.handle.setInactive(false);
+  await flush();
   wc.hasFocus = false;
   p.handle.setInactive(true);
   assert.strictEqual(p.dashboard.webContents.focused, 1, "no hand-back when the pane did not hold focus");
@@ -817,11 +855,12 @@ test("pane: a dashboard reload or a gone renderer closes it, and a closed pane l
   }
 });
 
-test("pane: an overlay and an inactive tab each hide it; it shows once both are off, and focus keeps the overlay", () => {
+test("pane: an overlay and an inactive tab each hide it; it shows once both are off, and focus keeps the overlay", async () => {
   const f = fakeDeps();
   const p = openPane(f);
   assert.strictEqual(p.view.visible, false, "a pane starts hidden, until the dashboard brings its tab forward");
   p.handle.setInactive(false);
+  await flush();
   assert.strictEqual(p.view.visible, true);
   p.handle.setOverlay(true);
   assert.strictEqual(p.view.visible, false);
@@ -887,8 +926,6 @@ test("pane: main reads the Crew-switch chord before the page and reports its tab
   p.handle.close();
 });
 
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-
 test("pane: stays hidden until its page has drawn the app with its theme on, then shows and says so (row 73)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fakeDeps();
@@ -934,11 +971,12 @@ test("pane: the probe answers the page's mode only once its root has text and it
   assert.strictEqual(answer(filled, "dark"), "dark");
 });
 
-test("pane: a failed load or a notice shows it at once", () => {
+test("pane: a failed load shows it without the probe, and a notice at once", async () => {
   const f = fakeDeps();
   const p = openPane(f, { unloaded: true });
   p.handle.setInactive(false);
   p.view.webContents.emit("did-fail-load");
+  await flush();
   assert.strictEqual(p.view.visible, true);
   p.handle.close();
   const g = fakeDeps();
@@ -959,6 +997,7 @@ test("pane: a page that never answers shows a while after its load finished", as
   t.mock.timers.tick(99);
   assert.strictEqual(p.view.visible, false);
   t.mock.timers.tick(1);
+  await flush();
   assert.strictEqual(p.view.visible, true);
   p.handle.close();
   const g = fakeDeps();
@@ -970,6 +1009,237 @@ test("pane: a page that never answers shows a while after its load finished", as
   t.mock.timers.tick(5000);
   await flush();
   assert.strictEqual(told, 0, "a closed pane's timers do nothing");
+});
+
+// A pane whose page answers "has it drawn" only when the test says so.
+function stagedPane(f) {
+  const p = openPane(f, { unloaded: true });
+  const drawn = [];
+  const wc = p.view.webContents;
+  wc.asked = 0;
+  wc.executeJavaScript = (src) => {
+    if (src !== PANE_DRAWN) return Promise.resolve("light");
+    wc.asked += 1;
+    return new Promise((resolve) => drawn.push(resolve));
+  };
+  return { ...p, drawn };
+}
+
+test("pane: the first time it shows it draws under the dashboard, and comes up once its page has drawn (#40292)", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  const told = [];
+  p.handle.onLoaded(() => told.push(p.view.visible));
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  assert.strictEqual(p.view.set, true, "on screen for its compositor");
+  assert.strictEqual(p.parent.children[0], p.view, "under every other view of the window");
+  assert.strictEqual(p.view.visible, false, "so nobody sees it yet");
+  assert.deepStrictEqual(told, [], "and the dashboard's cover stays");
+  assert.strictEqual(p.view.webContents.hasFocus, false, "nor does it take the keyboard");
+  p.drawn[0](2);
+  await flush();
+  assert.strictEqual(p.view.visible, true, "drawn: it comes to the top");
+  assert.strictEqual(p.parent.children.at(-1), p.view);
+  assert.deepStrictEqual(told, [true], "and only then says it loaded");
+  assert.strictEqual(p.view.webContents.hasFocus, true);
+  p.handle.setInactive(true);
+  p.handle.setInactive(false);
+  assert.strictEqual(p.view.visible, true, "a page that has drawn shows at once from then on");
+  assert.strictEqual(p.view.webContents.asked, 1);
+  p.handle.close();
+});
+
+test("pane: a first show called off before the page drew hides it again, and the next one starts over", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  let told = 0;
+  p.handle.onLoaded(() => { told += 1; });
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  p.handle.setInactive(true);
+  assert.strictEqual(p.view.set, false, "another tab was picked: off screen again");
+  assert.strictEqual(p.view.under, false, "and back on top, as a hidden pane is");
+  assert.strictEqual(told, 0, "it was never on top, so the cover is still owed");
+  p.drawn[0](2);
+  await flush();
+  assert.strictEqual(p.view.visible, false, "the late answer shows nothing");
+  p.handle.setInactive(false);
+  assert.strictEqual(p.view.under, true, "picked again: it draws under the dashboard again");
+  p.handle.setOverlay(true);
+  assert.strictEqual(p.view.set, false, "a local menu calls it off too");
+  p.handle.setOverlay(false);
+  p.drawn[2](2);
+  await flush();
+  assert.strictEqual(p.view.visible, true);
+  assert.strictEqual(told, 1, "on top: says so, once");
+  p.handle.close();
+});
+
+test("pane: renewal runs again from the moment a pane loaded behind another tab starts its first show", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  const seen = [];
+  p.handle.onVisibilityChange((hidden) => seen.push(hidden));
+  p.view.webContents.emit("did-fail-load");
+  p.handle.setInactive(true);
+  assert.deepStrictEqual(seen, [true], "behind another tab: parked");
+  p.handle.setInactive(false);
+  assert.strictEqual(p.view.under, true);
+  assert.deepStrictEqual(seen, [true, false], "its page is on screen to itself, and asking the Crew again");
+  p.parent.emit("minimize");
+  assert.deepStrictEqual(seen, [true, false, true], "the window away parks it, mid-show too");
+  p.parent.emit("restore");
+  p.drawn[0](2);
+  await flush();
+  assert.strictEqual(p.view.visible, true);
+  assert.deepStrictEqual(seen, [true, false, true, false], "and coming to the top says nothing more");
+  p.handle.setInactive(false);
+  p.handle.setInactive(true);
+  assert.deepStrictEqual(seen, [true, false, true, false, true]);
+  p.handle.close();
+});
+
+test("pane: a notice that comes up while the page is still drawing shows at once, over the page", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  let told = 0;
+  p.handle.onLoaded(() => { told += 1; });
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  assert.strictEqual(p.view.under, true);
+  p.handle.showNotice(PANE_NOTICE);
+  const notice = f.views.at(-1);
+  assert.strictEqual(notice.visible, true, "a local page: nothing to wait for");
+  assert.strictEqual(p.view.under, false, "the Crew's page is back on top of the dashboard");
+  assert.deepStrictEqual(p.parent.children.slice(-2), [p.view, notice], "and under its notice");
+  assert.strictEqual(told, 1, "the cover goes");
+  p.drawn[0](2);
+  await flush();
+  assert.deepStrictEqual(p.parent.children.slice(-2), [p.view, notice], "the page's late answer moves nothing");
+  assert.strictEqual(told, 1);
+  p.handle.close();
+});
+
+test("pane: one loaded behind another tab says so when it first shows, not when its page loaded", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  let told = 0;
+  p.handle.onLoaded(() => { told += 1; });
+  p.view.webContents.emit("did-fail-load");
+  assert.strictEqual(p.view.set, false, "a prewarmed pane stays off screen");
+  assert.strictEqual(told, 0, "so a click on it later still gets the cover while it draws");
+  p.handle.setInactive(false);
+  assert.strictEqual(p.view.under, true);
+  assert.strictEqual(told, 0);
+  p.drawn[0](2);
+  await flush();
+  assert.strictEqual(p.view.visible, true);
+  assert.strictEqual(told, 1);
+  p.handle.setInactive(true);
+  p.handle.setInactive(false);
+  assert.strictEqual(told, 1, "once");
+  p.handle.close();
+});
+
+test("pane: a page that never says it has drawn comes up after a moment, and a closed pane's wait does nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  t.mock.timers.tick(2999);
+  assert.strictEqual(p.view.visible, false);
+  t.mock.timers.tick(1);
+  assert.strictEqual(p.view.visible, true, "as long as a page that never answers the probe waits");
+  p.handle.close();
+  const g = fakeDeps();
+  const q = stagedPane(g);
+  q.handle.setInactive(false);
+  q.view.webContents.emit("did-fail-load");
+  q.handle.close();
+  t.mock.timers.tick(5000);
+  q.drawn[0](2);
+  await flush();
+  assert.strictEqual(q.view.visible, false);
+});
+
+test("pane: the page has drawn after two frames in a row whose background is settled", async () => {
+  // A fake page. `bgs[n]` is the body's background on frame n (the last one repeats), frames `step` ms
+  // apart; a running transition holds the background at `held` until the check finishes it. `frameLimit`
+  // frames come at once and then none (the compositor's ration for a page nobody can see); the page's
+  // timers still run. Answers { frames, at } (frames the check counted, ms it took), or null when it gave
+  // no answer within `until` ms.
+  const CLEAR = "rgba(0, 0, 0, 0)";
+  let askedAfter = 0;
+  const run = async (mode, bgs, { rootBgs = [CLEAR], step = 16, until = 200, noBody = false, held = null, frameLimit = Infinity } = {}) => {
+    const queue = [];
+    const timers = [];
+    let n = 0;
+    let now = 0;
+    const body = {};
+    const transition = held === null ? null : { transitionProperty: "background-color", finished: false, finish() { this.finished = true; } };
+    const spinner = { animationName: "spin", finish() { throw new Error("an infinite animation does not end"); } };
+    const stuck = { transitionProperty: "opacity", finish() { throw new Error("InvalidStateError"); } };
+    const at = (list) => list[Math.min(n, list.length - 1)];
+    const answer = require("node:vm").runInNewContext(PANE_DRAWN, {
+      document: {
+        documentElement: { dataset: mode ? { mode } : {} },
+        body: noBody ? null : body,
+        getAnimations: () => (transition && !transition.finished ? [spinner, stuck, transition] : [spinner, stuck]),
+      },
+      getComputedStyle: (el) => {
+        if (!el) throw new TypeError("parameter 1 is not of type 'Element'");
+        if (el === body && transition && !transition.finished) return { backgroundColor: held };
+        return { backgroundColor: el === body ? at(bgs) : at(rootBgs) };
+      },
+      requestAnimationFrame: (cb) => queue.push(cb),
+      setTimeout: (cb, ms) => { timers.push({ cb, due: now + ms }); return timers.length; },
+      clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].cb = null; },
+    });
+    let out = null;
+    answer.then((frames) => { out = { frames, at: now }; });
+    while (out === null && now <= until) {
+      now += step;
+      for (const t of timers) { if (t.cb && t.due <= now) { const cb = t.cb; t.cb = null; cb(); } }
+      if (queue.length && n < frameLimit) { queue.shift()(now); n += 1; }
+      await flush();
+    }
+    // Run what the check had already asked for, and count what it asks for after its answer.
+    for (const cb of queue.splice(0)) cb(now + step);
+    askedAfter = queue.length;
+    return out;
+  };
+  const frames = async (...args) => (await run(...args))?.frames ?? null;
+  const DARK = "rgb(18, 20, 26)";
+  const WHITE = "rgb(255, 255, 255)";
+  assert.strictEqual(await frames("light", [WHITE]), 2);
+  assert.strictEqual(await frames("dark", [DARK]), 2);
+  assert.strictEqual(await frames("light", [DARK, DARK, DARK, "rgb(251, 249, 255)"]), 5, "a light Crew still on the boot page's dark waits for its palette");
+  assert.strictEqual(await frames("light", [DARK, WHITE, DARK, WHITE]), 5, "two settled frames in a row, not two in all");
+  assert.strictEqual(await frames("light", [DARK]), null, "a background that disagrees is not settled in a few frames");
+  assert.strictEqual(await frames("", [DARK]), 2, "no mode (an error page): nothing to agree with");
+  assert.strictEqual(await frames("light", [CLEAR]), 2, "no background at all is settled");
+  assert.strictEqual(await frames("light", [CLEAR], { rootBgs: [DARK] }), null, "a clear body falls back to the root's");
+  assert.strictEqual(await frames("light", [CLEAR], { rootBgs: [DARK, DARK, WHITE] }), 4, "and follows the root's as it changes");
+  assert.strictEqual(await frames("light", [WHITE], { noBody: true, rootBgs: [WHITE] }), 2, "a page with no body reads the root, and does not throw");
+  // The palette's fade, held at its start while the page was hidden: finished, not waited out.
+  assert.strictEqual(await frames("light", [WHITE], { held: DARK }), 2, "a transition under way is finished on the first frame");
+  assert.deepStrictEqual(await run("light", [WHITE], { held: DARK, frameLimit: 3, until: 5000 }), { frames: 2, at: 32 }, "so the page settles inside the frames it is rationed");
+  // What never agrees comes up on a timer, since frames may have stopped coming.
+  assert.deepStrictEqual(await run("light", [DARK], { frameLimit: 3, until: 5000 }), { frames: 3, at: 624 }, "a palette darker than its mode: 600 ms after its background last changed (first seen at 16, on a 16 ms clock)");
+  assert.deepStrictEqual(await run("light", [DARK, "rgb(40, 42, 48)", "rgb(60, 62, 68)"], { step: 100, until: 5000 }), { frames: 8, at: 300 + 600 }, "counted from the last change");
+  assert.strictEqual(await frames("light", ["oklch(0.97 0 0)"]), null, "a colour this does not read is not taken to agree with a light mode");
+  assert.strictEqual(await frames("dark", ["oklch(0.2 0 0)"]), null, "nor with a dark one");
+  assert.deepStrictEqual(await run("light", ["oklch(0.97 0 0)"], { frameLimit: 3, until: 5000 }), { frames: 3, at: 624 }, "it comes up on the timer");
+  // Answered once: the frame loop stops with the answer.
+  const stops = await run("light", [DARK], { until: 5000 });
+  assert.deepStrictEqual(stops, { frames: 38, at: 624 }, "one frame per 16 ms until the timer answers");
+  assert.strictEqual(askedAfter, 0, "and none asked for after");
+  // A background that never rests (a keyframe animation) and never agrees: the check ends when the shell stops waiting.
+  const restless = Array.from({ length: 400 }, (_, i) => `rgb(${i % 60}, 20, 26)`);
+  assert.deepStrictEqual(await run("light", restless, { until: 9000 }), { frames: 187, at: 3008 }, "after 3 s, as the shell's own wait");
+  assert.strictEqual(askedAfter, 0, "and it asks for no frame after that");
 });
 
 test("pane: on a theme change it passes on the page's own mode, not a guess from the colour, latest read only", async () => {

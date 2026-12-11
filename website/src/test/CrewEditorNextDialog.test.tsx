@@ -22,6 +22,7 @@
  * i18nT resolves against the real English catalog (generated ⊕ en.manual, which
  * is runtime-merged), so assertions use the real English strings or testids.
  */
+import { i18nT } from '../i18n/t'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { useState } from 'react'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
@@ -79,6 +80,10 @@ const mockApi = vi.hoisted(() => ({
   memoryProjects: vi.fn(),
   saveMemoryPreferences: vi.fn(),
   saveMemoryProjects: vi.fn(),
+  // The Soul section: the Bots roster gives the slug, then the Soul read/write.
+  members: vi.fn(),
+  memberSoul: vi.fn(),
+  saveMemberSoul: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
 const sendErrorToChat = vi.hoisted(() => vi.fn((_prompt: string, _opts?: unknown) => true))
@@ -155,7 +160,7 @@ vi.mock('../components/CrewAvatarBuilder', () => ({
 import CrewEditorModal from '../components/crew/CrewEditorModal'
 import { useCrewEditor } from '../components/crew/useCrewEditor'
 import { NavigationLeaveGuardProvider, useGuardedLeave, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
-import type { KiroCrewAgent } from '../api/types'
+import type { KiroCrewAgent } from '../components/AgentSelector'
 import { acpBackendName } from '../api/acpBackend'
 
 const DEFAULT_CREW = { name: 'kirocrew', kiro_agent: 'kirocrew', workspace: 'core-ws', memory_store: 'core-mem' }
@@ -216,6 +221,14 @@ beforeEach(() => {
   mockApi.createWorkspace.mockResolvedValue({ name: 'staging' })
   mockApi.memoryPreferences.mockResolvedValue({ content: '' })
   mockApi.memoryProjects.mockResolvedValue({ content: '' })
+  mockApi.members.mockResolvedValue({ members: [{ name: 'oncall', slug: 'oncall-x1' }] })
+  mockApi.memberSoul.mockResolvedValue({ soul: '', voice: false, max_chars: 4000 })
+  mockApi.saveMemberSoul.mockResolvedValue({ ok: true })
+  // Reset, not clear: clearAllMocks keeps a queued ...Once refusal, so a test that
+  // stops before its preview or Save consumes it would hand it to the next test.
+  mockCaps.get.mockReset()
+  mockCaps.preview.mockReset()
+  mockCaps.save.mockReset()
   mockCaps.get.mockResolvedValue(CAPS_VIEW)
   mockCaps.preview.mockResolvedValue({ ...CAPS_VIEW, preview_token: 'tok-1', impact: [] } as CapabilityPreview)
   mockCaps.save.mockResolvedValue(CAPS_VIEW)
@@ -223,7 +236,7 @@ beforeEach(() => {
 
 const leaveSpy = vi.fn((perform: () => void | Promise<void>) => { void perform() })
 
-function Host({ memberId, openCrew }: { memberId?: string; openCrew?: string } = {}) {
+function Host({ memberId, openCrew, onOpenProfile }: { memberId?: string; openCrew?: string; onOpenProfile?: (name: string) => void } = {}) {
   const [editingCrew, setEditingCrew] = useState('')
   const crewAgentsQuery = useQuery({
     queryKey: ['kirocrew-agents'],
@@ -250,20 +263,20 @@ function Host({ memberId, openCrew }: { memberId?: string; openCrew?: string } =
           save/collision paths are exercised. */}
       <button data-testid="ctl-save" onClick={() => ctl.save()}>save</button>
       <div data-testid="ctl-colliding">{ctl.collidingCrews.join(',')}</div>
-      <CrewEditorModal ctl={ctl} />
+      <CrewEditorModal ctl={ctl} onOpenProfile={onOpenProfile} />
     </>
   )
 }
 
 let lastQc: QueryClient | undefined
-function renderHost(opts?: { memberId?: string; openCrew?: string }) {
+function renderHost(opts?: { memberId?: string; openCrew?: string; onOpenProfile?: (name: string) => void }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   lastQc = qc
   const store = configureStore({ reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer } })
   return render(
     <QueryClientProvider client={qc}>
       <Provider store={store}>
-        <MemoryRouter><Host memberId={opts?.memberId} openCrew={opts?.openCrew} /></MemoryRouter>
+        <MemoryRouter><Host memberId={opts?.memberId} openCrew={opts?.openCrew} onOpenProfile={opts?.onOpenProfile} /></MemoryRouter>
       </Provider>
     </QueryClientProvider>,
   )
@@ -271,7 +284,7 @@ function renderHost(opts?: { memberId?: string; openCrew?: string }) {
 
 /** Render the host and open the editor. The New experience is the default, so
  *  the New dialog mounts directly; wait for the options read then return it. */
-async function openNew(opts?: { memberId?: string; openCrew?: string }) {
+async function openNew(opts?: { memberId?: string; openCrew?: string; onOpenProfile?: (name: string) => void }) {
   renderHost(opts)
   fireEvent.click(screen.getByTestId('open-editor'))
   // New dialog is the default experience — it mounts directly, no toggle flip.
@@ -296,6 +309,26 @@ describe('CrewEditorModal — single editing experience', () => {
   })
 })
 
+describe('CrewEditorNextDialog — the way to the profile card', () => {
+  it('names what the profile holds and opens it through the leave guard', async () => {
+    const onOpenProfile = vi.fn()
+    const dialog = await openNew({ onOpenProfile })
+    const row = await within(dialog).findByTestId('next-open-profile-row')
+    expect(row).toHaveTextContent("oncall's sessions, goals and permission are on its profile.")
+    expect(within(row).getByText("oncall's sessions, goals and permission are on its profile.")).toHaveClass('min-w-0', 'flex-1', 'break-words')
+    expect(within(row).getByTestId('next-open-profile')).toHaveClass('shrink-0')
+    fireEvent.click(within(row).getByRole('button', { name: 'Open profile' }))
+    expect(leaveSpy).toHaveBeenCalledTimes(1)
+    expect(onOpenProfile).toHaveBeenCalledWith('oncall')
+  })
+
+  it('draws no such row for a host that has no profile card to open', async () => {
+    const dialog = await openNew()
+    await within(dialog).findByTestId('next-general-model')
+    expect(within(dialog).queryByTestId('next-open-profile-row')).toBeNull()
+  })
+})
+
 describe('CrewEditorNextDialog — section rail', () => {
   it('shows the identity header and walks every section rail entry', async () => {
     const dialog = await openNew()
@@ -306,6 +339,7 @@ describe('CrewEditorNextDialog — section rail', () => {
 
     for (const [key, pane] of [
       ['general', null],
+      ['soul', 'next-pane-soul'],
       ['builtFrom', 'next-pane-builtFrom'],
       ['approvals', 'next-pane-approvals'],
       ['schedules', 'next-pane-schedules'],
@@ -500,6 +534,40 @@ describe('CrewEditorNextDialog — section rail', () => {
     expect(draft.operations).toEqual([{ section: 'mcpServers', id: 'github', action: 'remove' }])
   })
 
+  it("lists a tool's carried settings under Tool settings and removes them on confirm", async () => {
+    mockCaps.get.mockResolvedValue({
+      ...CAPS_VIEW, mode: 'mate', template: { ...CAPS_VIEW.template, name: 'c0ffee12', scope: 'mate' },
+      worker: { rows: [{
+        section: 'toolsSettings', id: 'shell', label: 'shell', state: 'local', present: true,
+        value: { deniedCommands: ['(touch|mkdir).*'] }, managed: false, shared_reference: false,
+        remove: { section: 'toolsSettings', id: 'shell' },
+      }] },
+    })
+    mockKit.get.mockResolvedValue({ member: 'oncall', revision: 'r1', unenforced_denies: ['(touch|mkdir).*'] })
+    const dialog = await openNew()
+    fireEvent.click(await within(dialog).findByTestId('next-rail-builtFrom'))
+    const added = await within(dialog).findByTestId('next-band-added')
+    expect(await within(dialog).findByTestId('worker-kit-unenforced-current')).toBeInTheDocument()
+    expect(within(added).getByTestId('next-band-added-group-toolsSettings')).toHaveTextContent('Tool settings')
+    // The row and its confirm name what goes in words, never the file's keys.
+    const row = within(added).getByTestId('next-band-added-row')
+    expect(row).toHaveTextContent('Terminal')
+    expect(row).toHaveTextContent('blocked commands')
+    expect(row).not.toHaveTextContent('deniedCommands')
+    expect(row).not.toHaveTextContent('shell')
+    fireEvent.click(within(added).getByTestId('next-band-remove-toolsSettings-shell'))
+    const ask = await screen.findByRole('dialog', { name: 'Remove “Terminal: blocked commands”?' })
+    expect(ask).toHaveTextContent("This bot stops applying these settings and every limit that comes from them, such as blocked terminal commands. Anything they allow goes through this bot's approvals again. This is saved right away.")
+    expect(ask).not.toHaveTextContent('deniedCommands')
+    expect(ask).not.toHaveTextContent('shell')
+    mockKit.get.mockResolvedValue({ member: 'oncall', revision: 'r2', unenforced_denies: [] })
+    fireEvent.click(within(ask).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(mockCaps.save).toHaveBeenCalled())
+    expect(mockCaps.preview.mock.calls[0][1].operations).toEqual([{ section: 'toolsSettings', id: 'shell', action: 'remove' }])
+    // The notice it lifted goes with it, without reopening the editor.
+    await waitFor(() => expect(within(dialog).queryByTestId('worker-kit-unenforced-current')).toBeNull())
+  })
+
   it('removes against the revision shown when Remove was pressed, not a fresh read', async () => {
     const view: CapabilityView = {
       ...CAPS_VIEW, mode: 'mate', revision: 'r1',
@@ -550,6 +618,27 @@ describe('CrewEditorNextDialog — section rail', () => {
     fireEvent.click(within(retryAsk).getByRole('button', { name: 'Remove' }))
     await waitFor(() => expect(mockCaps.save).toHaveBeenCalledTimes(1))
     expect(mockCaps.preview.mock.calls[1][1].revision).toBe('r2')
+  })
+
+  it('says a Remove refused for an unreadable Bot file in words, never as the code', async () => {
+    mockCaps.get.mockResolvedValue({
+      ...CAPS_VIEW, mode: 'mate', revision: 'r1',
+      worker: { rows: [{
+        section: 'mcpServers', id: 'github', label: 'github', state: 'local', present: true, value: true,
+        remove: { section: 'mcpServers', id: 'github' },
+      }] },
+    })
+    mockKit.get.mockResolvedValue({ member: 'oncall', revision: 'r1' })
+    mockCaps.preview.mockRejectedValueOnce(new ApiError(409, 'invalid_spec', '{"error":"invalid_spec","code":"invalid_spec"}'))
+    const dialog = await openNew()
+    fireEvent.click(await within(dialog).findByTestId('next-rail-builtFrom'))
+    fireEvent.click(await within(dialog).findByTestId('next-band-remove-mcpServers-github'))
+    const ask = await screen.findByRole('dialog', { name: 'Remove “github”?' })
+    fireEvent.click(within(ask).getByRole('button', { name: 'Remove' }))
+    const notice = await within(dialog).findByTestId('next-builtfrom-remove-error')
+    expect(notice).toHaveTextContent("This bot's config file can't be read. Fix or restore the file, then try again.")
+    expect(notice).not.toHaveTextContent(/invalid_spec/)
+    expect(mockCaps.save).not.toHaveBeenCalled()
   })
 
   it('asks before removing an added capability, naming it, and sends nothing on cancel', async () => {
@@ -740,6 +829,16 @@ describe('CrewEditorNextDialog — Capabilities view (read-only two bands)', () 
     const notice = await within(dialog).findByTestId('next-builtfrom-error')
     expect(notice).toHaveTextContent('The gateway log has the details.')
     expect(notice).not.toHaveTextContent(/in time/)
+  })
+
+  it('says a Bot file that no longer parses can be fixed or restored, never as the code', async () => {
+    mockCaps.get.mockRejectedValue(new ApiError(409, 'invalid_spec', '{"error":"invalid_spec","code":"invalid_spec"}'))
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-builtFrom'))
+    const notice = await within(dialog).findByTestId('next-builtfrom-error')
+    expect(notice).toHaveTextContent(/load this bot.s capabilities/)
+    expect(notice).toHaveTextContent("This bot's config file can't be read. Fix or restore the file, then try again.")
+    expect(notice).not.toHaveTextContent(/invalid_spec/)
   })
 
   it('reads the capabilities again on Try again and shows them once they load', async () => {
@@ -981,6 +1080,53 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     expect(await within(approvals).findByTestId('next-approvals-runtime-failed')).toBeInTheDocument()
   })
 
+  it('points a saved spec that fails validation at a page reload, since the section has no reload control', async () => {
+    mockCaps.get.mockResolvedValue({
+      ...CAPS_VIEW,
+      runtime: { status: 'failed', saved_revision: 'rev-1', sessions: [], error_code: 'materialization_pending' },
+    } as CapabilityView)
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    const approvals = await within(dialog).findByTestId('next-approvals')
+    const notice = await within(approvals).findByTestId('next-approvals-runtime-failed')
+    expect(notice).toHaveTextContent("Couldn't validate the saved configuration. Reload this page to retry.")
+    expect(notice).not.toHaveTextContent(/server/i)
+  })
+
+  it('names the drifted agent file and says to reload when Save refuses the drift', async () => {
+    // A second Save meets the same refusal until the file is put back, so the
+    // notice carries the refusal's file instead of the generic "Try again".
+    mockCaps.get.mockResolvedValue({
+      ...CAPS_VIEW,
+      runtime: { status: 'failed', saved_revision: 'rev-1', sessions: [], error_code: 'materialization_changed' },
+    } as CapabilityView)
+    mockCaps.save.mockRejectedValueOnce(new ApiError(409, 'unreviewable_drift', '{"error":"unreviewable_drift","code":"unreviewable_drift","file":"crew-3f9a1c2e7b4d.json"}'))
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    const approvals = await within(dialog).findByTestId('next-approvals')
+    fireEvent.click(await within(approvals).findByTestId('next-approvals-save'))
+    await within(approvals).findByRole('button', { name: 'Save approvals' })
+    fireEvent.click(within(approvals).getByTestId('next-approvals-save'))
+    const refusal = await within(approvals).findByTestId('next-approvals-op-error')
+    expect(refusal).toHaveTextContent("oncall's agent file crew-3f9a1c2e7b4d.json was edited outside this page in a setting this page cannot show, so Save cannot write the fix.")
+    expect(refusal).toHaveTextContent('Undo that outside edit in crew-3f9a1c2e7b4d.json, then reload this page.')
+    // The agents folder depends on KIRO_HOME, a pod, or the file's scope, and the 409 names only the file.
+    expect(refusal).not.toHaveTextContent('~/.kiro')
+    expect(refusal).not.toHaveTextContent('Try again')
+  })
+
+  it('keeps the generic save failure for a refusal that names no drifted file', async () => {
+    mockCaps.save.mockRejectedValueOnce(new ApiError(409, 'stale_preview', '{"error":"stale_preview","code":"stale_preview"}'))
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
+    const approvals = await within(dialog).findByTestId('next-approvals')
+    fireEvent.click(within(approvals).getByTestId('next-approval-toggle-fs_read'))
+    fireEvent.click(await within(approvals).findByTestId('next-approvals-save'))
+    await within(approvals).findByRole('button', { name: 'Save approvals' })
+    fireEvent.click(within(approvals).getByTestId('next-approvals-save'))
+    expect(await within(approvals).findByTestId('next-approvals-op-error')).toHaveTextContent('That change couldn’t be saved. Try again.')
+  })
+
   it('cascades: turning an MCP server off removes the server AND its auto-approved verbs', async () => {
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-approvals'))
@@ -1178,6 +1324,31 @@ describe('CrewEditorNextDialog — General edits, footer, danger', () => {
     )
   })
 
+  it('shows the stored triggers on General and saves changed ones', async () => {
+    mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, triggers: 'incidents, outages' }] })
+    const dialog = await openNew()
+    const input = within(dialog).getByRole('textbox', { name: 'Triggers' })
+    await waitFor(() => expect(input).toHaveValue('incidents, outages'))
+    fireEvent.change(input, { target: { value: 'incidents, pager escalations' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', expect.objectContaining({ triggers: 'incidents, pager escalations' })),
+    )
+  })
+
+  it('shows the stored description under About on General and saves a changed one', async () => {
+    mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, description: 'Watches the queue.' }] })
+    const dialog = await openNew()
+    const input = within(dialog).getByRole('textbox', { name: 'About' })
+    await waitFor(() => expect(input).toHaveValue('Watches the queue.'))
+    fireEvent.change(input, { target: { value: 'Watches the on-call queue and files what it finds.' } })
+    expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeEnabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', expect.objectContaining({ description: 'Watches the on-call queue and files what it finds.' })),
+    )
+  })
+
   it('clears the stored session colour and saves the empty value', async () => {
     mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, session_color: '#ef4444' }] })
     const dialog = await openNew()
@@ -1232,6 +1403,21 @@ describe('CrewEditorNextDialog — General edits, footer, danger', () => {
     expect(pane).toHaveTextContent('A new bot can start from its memory.')
   })
 
+  it('gives the danger delete buttons a resting fill and a strong edge on its tint', async () => {
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-danger'))
+    const expectFilled = (button: HTMLElement) => {
+      expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(button).not.toHaveClass('bg-transparent')
+      expect(button).not.toHaveClass('border-border')
+    }
+    const del = await within(dialog).findByTestId('next-delete-crew')
+    expectFilled(del)
+    fireEvent.click(del)
+    expectFilled(await within(dialog).findByTestId('next-confirm-delete-crew'))
+    expectFilled(within(dialog).getByTestId('next-cancel-delete-crew'))
+  })
+
   it('cancels the armed danger delete', async () => {
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-danger'))
@@ -1277,7 +1463,23 @@ describe('CrewEditorNextDialog — Memory', () => {
   it('names a private V2 store in the status line', async () => {
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
-    expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent('This bot has its own memory (V2).')
+    expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent('This bot has its own memory.')
+  })
+
+  it('says Global memory for a bot that uses the default store', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({ memory_stores: { default: {} } })
+    mockApi.kirocrewAgents.mockResolvedValue({ agents: [DEFAULT_CREW, { ...OTHER_CREW, memory_store: 'default' }], default_agent: 'kirocrew' })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
+    expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent(i18nT('pages.kiroCrewAgentsPage.uses_global_memory_v1'))
+  })
+
+  it('names the hand-declared store a bot uses', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({ memory_stores: { default: {}, 'team-notes': {} } })
+    mockApi.kirocrewAgents.mockResolvedValue({ agents: [DEFAULT_CREW, { ...OTHER_CREW, memory_store: 'team-notes' }], default_agent: 'kirocrew' })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
+    expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent('team-notes')
   })
 
   it('shows only the diagnostic for a store another member owns', async () => {
@@ -1285,7 +1487,7 @@ describe('CrewEditorNextDialog — Memory', () => {
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
     expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent(
-      'This member’s configured memory store belongs to another member. It cannot be used here. Inspect the cause on the gateway: kirocrew doctor',
+      'This bot’s configured memory store belongs to another bot. It cannot be used here. To see why, run kirocrew doctor on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.',
     )
     expect(within(dialog).queryByTestId('next-memory-tab-memories')).toBeNull()
     expect(within(dialog).queryByTestId('next-memory-profile')).toBeNull()
@@ -1299,7 +1501,7 @@ describe('CrewEditorNextDialog — Memory', () => {
     // Another session re-owns the store; the editor's config read refetches.
     mockApi.kirocrewConfig.mockResolvedValue({ memory_stores: { default: {}, 'oncall-mem': { memory_version: 2, owner_member: 'someone-else' } } })
     await act(async () => { await lastQc!.refetchQueries({ queryKey: ['kirocrewConfig'] }) })
-    expect(await within(dialog).findByText(/belongs to another member/)).toBeInTheDocument()
+    expect(await within(dialog).findByText(/belongs to another bot/)).toBeInTheDocument()
     const kept = within(dialog).getByRole('textbox', { name: 'Preferences' })
     expect(kept).toHaveValue('typed but not saved')
     expect(kept).toBeDisabled()
@@ -1335,5 +1537,48 @@ describe('CrewEditorNextDialog — save, chat hand-off, and sharing collisions',
       const text = screen.getByTestId('ctl-colliding').textContent ?? ''
       expect(text.split(',').filter(Boolean).sort()).toEqual(['pager', 'relay'])
     })
+  })
+})
+
+describe('CrewEditorNextDialog — Soul', () => {
+  it("reads the Bot's own Soul by its roster slug and saves text and voice", async () => {
+    mockApi.memberSoul.mockResolvedValue({ soul: 'Calm and dry.', voice: false, max_chars: 4000 })
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-soul'))
+    const text = await within(dialog).findByTestId('next-soul-text')
+    await waitFor(() => expect(text).toHaveValue('Calm and dry.'))
+    expect(mockApi.memberSoul).toHaveBeenCalledWith('oncall-x1', 'oncall')
+    const voice = within(dialog).getByRole('switch', { name: i18nT('crewEditorNext.soul_voice_label') })
+    expect(voice).toHaveAttribute('aria-checked', 'false')
+    fireEvent.change(text, { target: { value: 'Warm and playful.' } })
+    fireEvent.click(voice)
+    // An unsaved Soul draft blocks leaving the section, like a memory draft.
+    expect(within(dialog).getByTestId('next-rail-general')).toBeDisabled()
+    fireEvent.click(within(dialog).getByTestId('next-soul-save'))
+    await waitFor(() => expect(mockApi.saveMemberSoul).toHaveBeenCalledWith('oncall-x1', 'oncall', 'Warm and playful.', true))
+  })
+
+  it('counts an emoji as one code point at the Soul limit', async () => {
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-soul'))
+    const text = await within(dialog).findByTestId('next-soul-text')
+    await waitFor(() => expect(text).not.toBeDisabled())
+    fireEvent.change(text, { target: { value: 'a'.repeat(3999) + '😀' } })
+    expect(within(dialog).getByTestId('next-soul-count')).toHaveTextContent(i18nT('crewEditorNext.soul_count', { used: 4000, max: 4000 }))
+    expect(within(dialog).getByTestId('next-soul-save')).not.toBeDisabled()
+    fireEvent.change(text, { target: { value: 'a'.repeat(4000) + '😀' } })
+    expect(within(dialog).getByTestId('next-soul-save')).toBeDisabled()
+  })
+
+  it('starts a Bot with no Soul yet with its voice switch on', async () => {
+    const dialog = await openNew()
+    fireEvent.click(within(dialog).getByTestId('next-rail-soul'))
+    const text = await within(dialog).findByTestId('next-soul-text')
+    await waitFor(() => expect(text).not.toBeDisabled())
+    fireEvent.change(text, { target: { value: 'Brief.' } })
+    const voice = within(dialog).getByRole('switch', { name: i18nT('crewEditorNext.soul_voice_label') })
+    expect(voice).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(within(dialog).getByTestId('next-soul-save'))
+    await waitFor(() => expect(mockApi.saveMemberSoul).toHaveBeenCalledWith('oncall-x1', 'oncall', 'Brief.', true))
   })
 })

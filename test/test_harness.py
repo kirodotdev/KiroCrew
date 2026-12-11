@@ -1377,12 +1377,10 @@ def test_spawn_real_gateway_round_trip() -> None:
     assert not handle.home.exists()
 
 
-# --------------------------------------------------------------------------- #
 # The Windows backend shim. Its whole job is to survive cmd.exe's own parsing,
 # and every rule below was added because the naive spelling breaks on a real
 # path -- so each one is asserted rather than left to the E2E run, which only
 # ever sees the happy path on a runner whose paths are plain ASCII.
-# --------------------------------------------------------------------------- #
 def test_the_backend_shim_is_the_module_path_itself_off_windows(tmp_path: Path) -> None:
     """No shim where none is needed: POSIX spawns the module file directly."""
     from kiro_crew.testing import harness as h
@@ -1843,9 +1841,7 @@ def test_gateway_launcher_fixed_command_and_restart_seed(
             )
 
 
-# --------------------------------------------------------------------------- #
 # harness_environment: the one download switch, and the pins that never move.
-# --------------------------------------------------------------------------- #
 
 
 def test_harness_environment_skips_the_model_download_by_default(tmp_path, monkeypatch) -> None:
@@ -1860,6 +1856,10 @@ def test_harness_environment_skips_the_model_download_by_default(tmp_path, monke
     from kiro_crew.acp.kas_engine_startup import SKIP_ENGINE_INSTALL_ENV
 
     assert env[SKIP_ENGINE_INSTALL_ENV] == "1"
+    # The checkout the gateway imports is no install root, so no update modal.
+    from kiro_crew.platform.update_capability import NO_CHECKOUT_ROOT_ENV
+
+    assert env[NO_CHECKOUT_ROOT_ENV] == "1"
     assert env["KIROCREW_HOME"] == str(tmp_path)
     assert env["KIRO_HOME"] == str(tmp_path / "kiro")
     assert env["PYTHONUNBUFFERED"] == "1"

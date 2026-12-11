@@ -60,7 +60,7 @@ import { isSoundMuted, loadSoundSettings, themeTriggerForNotification } from '..
 import { useIsNarrowViewport } from '../hooks/useIsMobile'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
-import { OVERLAY_Z_MAX, useThemeDecorBehindSlot, useThemeDecorSlot } from '../lib/themeDecorLayer'
+import { OVERLAY_Z_MAX, useThemeDecorBehindSlot, useThemeDecorSlot, useThemeMuteSlot } from '../lib/themeDecorLayer'
 import { useAppSelector } from '../store'
 
 import { i18nT } from '../i18n/t'
@@ -232,7 +232,11 @@ function ConsentDialogShell({ onEscape, initialFocusRef, children }: {
 }
 
 export default function ThemeExperienceLayer() {
-  const { theme: mode, colorTheme, customThemeDataMap } = useTheme()
+  // The pack is the STORED pick, so its choice and persona consent stay
+  // reachable. While the Contrast setting paints High Contrast instead
+  // (`paintedTheme` differs), the pack's overlays, top-bar strip and sounds stay off.
+  const { theme: mode, colorTheme, paintedTheme, customThemeDataMap } = useTheme()
+  const paintHeld = paintedTheme !== colorTheme
 
   // A remote Crew is a separate SPA in a full-bleed iframe; switching Crews only
   // toggles `display` on the local dashboard's wrapper inside `App`. This layer is
@@ -249,6 +253,7 @@ export default function ThemeExperienceLayer() {
   // there is no chrome to sit under yet.
   const decorSlot = useThemeDecorSlot()
   const behindSlot = useThemeDecorBehindSlot()
+  const muteSlot = useThemeMuteSlot()
 
   const active = colorTheme.startsWith('custom-')
     ? customThemeDataMap.get(colorTheme.slice('custom-'.length))
@@ -329,8 +334,8 @@ export default function ThemeExperienceLayer() {
   const dialogAnswered = failed ? failed.answered : experience.answered
   const showConsent = anyExperience && dialogAsk.length > 0
   // While the dialog is open nothing of the experience runs.
-  const soundsOn = experience.sounds && !showConsent
-  const overlaysOn = experience.overlays && !showConsent
+  const soundsOn = experience.sounds && !showConsent && !paintHeld
+  const overlaysOn = experience.overlays && !showConsent && !paintHeld
 
   const reduced = useReducedMotion()
   const [muted, setMuted] = useState(() => safeGetItem(MUTE_KEY) === '1')
@@ -570,17 +575,21 @@ export default function ThemeExperienceLayer() {
   // given notification, and a category the user chose a sound for in Settings
   // keeps that sound. playTrigger self-gates on consent/mute/reduced-motion + a
   // matching manifest entry, so an event with no matching trigger (or a muted
-  // theme) is a silent no-op. Only attach while Sounds is on.
+  // theme) is a silent no-op. Only attach while Sounds is on. Both listeners also
+  // follow the notification sound settings the built-in tone follows: they stay
+  // silent while "Play sound on new notifications" is off, a timed mute runs or
+  // the time is outside the sound hours.
   useEffect(() => {
     if (!soundsOn) return
     const onThemeSound = (e: Event) => {
-      if (isSoundMuted(loadSoundSettings())) return
+      const settings = loadSoundSettings()
+      if (!settings.enabled || isSoundMuted(settings)) return
       const trig = (e as CustomEvent<ThemeSoundDetail>).detail?.trigger
       if (typeof trig === 'string' && trig) playTrigger(trig)
     }
     const onNotification = (e: Event) => {
       const settings = loadSoundSettings()
-      if (isSoundMuted(settings)) return
+      if (!settings.enabled || isSoundMuted(settings)) return
       const kind = (e as CustomEvent<McNotificationDetail>).detail?.kind
       const trig = themeTriggerForNotification(kind, settings, activeThemeSoundTriggers())
       if (trig) playTrigger(trig)
@@ -903,6 +912,24 @@ export default function ThemeExperienceLayer() {
   const overlays = <>{mountedOverlays.filter((d) => d.layer !== 'behind').map(overlayFrame)}</>
   const behindOverlays = <>{mountedOverlays.filter((d) => d.layer === 'behind').map(overlayFrame)}</>
 
+  // Mute toggle — only while Sounds is on for a pack that ships audio. On a
+  // phone the composer dock spans the bottom edge, so a corner-pinned toggle
+  // lands on its send/stop button (#43431). While a dock is mounted the toggle
+  // portals into the dock's slot, which rides the dock's top edge whatever the
+  // draft's height; elsewhere, and from md up, it keeps the corner.
+  const muteInDock = isNarrow && muteSlot !== null
+  const muteButton = (
+    <button
+      type="button"
+      onClick={toggleMute}
+      title={muted ? i18nT('components.themeExperienceLayer.unmute_theme_sounds') : i18nT('components.themeExperienceLayer.mute_theme_sounds')}
+      aria-label={muted ? i18nT('components.themeExperienceLayer.unmute_theme_sounds') : i18nT('components.themeExperienceLayer.mute_theme_sounds')}
+      className={`mc-touch-hit ${muteInDock ? 'pointer-events-auto' : 'fixed bottom-safe-offset-4 right-safe-offset-4 z-[50]'} flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-text shadow-lg hover:bg-bg-hover`}
+    >
+      {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+    </button>
+  )
+
   return (
     <>
       {/* Themed topbar strip (static chrome — shown even under reduced-motion). */}
@@ -952,18 +979,7 @@ export default function ThemeExperienceLayer() {
       {/* Without a shell (popout, embed) nothing sits on top to cover them, so they are skipped. */}
       {behindSlot && createPortal(behindOverlays, behindSlot)}
 
-      {/* Mute toggle — only while Sounds is on for a pack that ships audio. */}
-      {soundsOn && hasAudio && (
-        <button
-          type="button"
-          onClick={toggleMute}
-          title={muted ? i18nT('components.themeExperienceLayer.unmute_theme_sounds') : i18nT('components.themeExperienceLayer.mute_theme_sounds')}
-          aria-label={muted ? i18nT('components.themeExperienceLayer.unmute_theme_sounds') : i18nT('components.themeExperienceLayer.mute_theme_sounds')}
-          className="fixed bottom-safe-offset-4 right-safe-offset-4 z-[50] flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-text shadow-lg hover:bg-bg-hover"
-        >
-          {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-        </button>
-      )}
+      {soundsOn && hasAudio && (muteInDock ? createPortal(muteButton, muteSlot) : muteButton)}
     </>
   )
 }

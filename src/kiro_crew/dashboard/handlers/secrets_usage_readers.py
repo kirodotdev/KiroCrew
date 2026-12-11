@@ -5,7 +5,8 @@ Each scanner takes the names from its owner module's own rule, reads config only
 read it now. A scanner that cannot read its config raises, and the caller marks
 its kind incomplete.
 
-Owners covered: Bitbucket Server host tokens, the Linear API key, the Jev
+Owners covered: Bitbucket Server host tokens, the Linear API key, the
+ServiceNow API key and instance, the Jev
 decision provider key, the OTLP trace headers, Sprites profiles and the
 ``kirocrew secrets authorize`` approvals. A reader added to main later shows as
 no use found until it is added here.
@@ -56,8 +57,18 @@ def scan_linear(config: Any, stored: frozenset[str], add: Add) -> None:
         add(API_KEY_NAME, _place(KIND_INTEGRATION, "Linear"))
 
 
+def scan_servicenow(config: Any, stored: frozenset[str], add: Add) -> None:
+    """The ServiceNow key and its instance: read on every ServiceNow read, with no switch."""
+    from kiro_crew.dashboard.source_providers.servicenow import API_KEY_NAME, INSTANCE_NAME
+
+    for name in (API_KEY_NAME, INSTANCE_NAME):
+        if name in stored:
+            add(name, _place(KIND_INTEGRATION, "ServiceNow"))
+
+
 def scan_decisions(config: Any, stored: frozenset[str], add: Add) -> None:
     """The Jev key: referenced by ``decisions.provider.api_key`` and consented to."""
+    from kiro_crew import decision_models
     from kiro_crew.decisions import consent
     from kiro_crew.decisions.impl_sagemaker import is_sagemaker_endpoint
     from kiro_crew.decisions.impl_systemone import HOSTED_TYPESAFE, VAULT_SECRET_NAME
@@ -76,6 +87,11 @@ def scan_decisions(config: Any, stored: frozenset[str], add: Add) -> None:
     # signs with AWS credentials and never reads this entry.
     endpoint = str(provider.endpoint or HOSTED_TYPESAFE.endpoint)
     if is_loopback_endpoint(endpoint) or is_sagemaker_endpoint(endpoint):
+        return
+    # An ``edition://`` address goes to an edition's own provider, or to nothing
+    # when no entry is registered for it: core's client, the one reader of this
+    # key, is never built for it.
+    if decision_models.is_entry_endpoint(endpoint):
         return
     if consent.permits(endpoint):
         add(VAULT_SECRET_NAME, _place(KIND_INTEGRATION, "Jev"))

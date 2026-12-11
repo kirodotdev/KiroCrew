@@ -51,8 +51,10 @@ vi.mock('../components/ArtifactPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/FolderPanel', () => ({ default: () => null }))
 vi.mock('../components/WebPreviewPanel', () => ({ default: () => null }))
 vi.mock('../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -185,6 +187,7 @@ describe('SidePanel tab middle-click-to-close', () => {
     const mouseDown = (el: HTMLElement, button: number): MouseEvent => {
       const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button })
       fireEvent(el, ev)
+      fireEvent.mouseUp(el, { button })
       return ev
     }
 

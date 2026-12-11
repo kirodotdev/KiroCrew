@@ -11,11 +11,16 @@ on:
   pull_request:
     paths:
       - "packages/kirocrew-client-py/**"
+      # The Crew API tests read the bundled spec and the operation names there.
+      - "packages/crew-sdk/spec/**"
+      - "packages/crew-sdk/tools/operation_names.json"
       - ".github/workflows/client-py.yml"
   push:
     branches: [main]
     paths:
       - "packages/kirocrew-client-py/**"
+      - "packages/crew-sdk/spec/**"
+      - "packages/crew-sdk/tools/operation_names.json"
       - ".github/workflows/client-py.yml"
   # The merge queue's required check waits on this run, so every merge group
   # gets one. `paths:` is not honoured on merge_group, and that is acceptable:
@@ -57,12 +62,12 @@ jobs:
       fail-fast: false
       matrix:
         # The package's floor and the main package's current floor.
-        python: ["3.9", "3.12"]
+        python: ["3.10", "3.12"]
         include:
-          # actions/setup-python publishes no Python 3.9 build for ubuntu-26.04,
-          # the image the larger runner and ubuntu-latest boot, so the floor job
-          # runs on the last hosted image that has one.
-          - python: "3.9"
+          # The floor job runs on ubuntu-24.04, a hosted image that
+          # actions/setup-python publishes old Python builds for; ubuntu-26.04,
+          # the image the larger runner and ubuntu-latest boot, lacks some.
+          - python: "3.10"
             runner: ubuntu-24.04
     defaults:
       run:
@@ -82,3 +87,8 @@ jobs:
           # the log into an annotation; drop it so only real failures annotate.
           echo "::remove-matcher owner=python::"
           python -m pytest -q
+      - name: Type-check the Crew API client
+        run: >-
+          python -m mypy --strict --follow-imports=silent kirocrew_client/__init__.py
+          kirocrew_client/_crew.py kirocrew_client/_transport.py kirocrew_client/_errors.py
+          kirocrew_client/streaming.py kirocrew_client/_generated

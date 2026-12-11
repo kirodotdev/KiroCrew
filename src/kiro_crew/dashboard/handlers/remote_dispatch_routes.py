@@ -30,9 +30,9 @@ Four rules hold for every call, in this order:
 only a peer slot that THIS caller created with ``session_create(crew=)`` on THAT
 crew, as recorded in gateway memory by :func:`_record_dispatch`. The record is not
 persisted: after a hub restart the conductor cannot drive the slot, and the person
-still can from the crew window. Wave 4 replaces this record with the work
-item's ``worker_session_key`` + ``worker_instance_id`` pair, which survives a
-restart.
+still can from the crew window. Wave 4 adds the work item's
+``worker_session_key`` + ``worker_instance_id`` pair as a second admission, which
+survives a restart.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ from aiohttp import web
 
 import kiro_crew
 from kiro_crew import session_ledger
-from kiro_crew.apps.version import known_version, versions_compatible
+from kiro_crew.apps.version import known_version, parse_version, versions_compatible
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.handlers_instances_gate import _registry
 from kiro_crew.dashboard.handlers_instances_peer import (
@@ -59,6 +59,8 @@ from kiro_crew.dashboard.handlers_instances_peer import (
     _redact_peer_payload,
 )
 from kiro_crew.dashboard.peer_redaction import redact_peer_text
+from kiro_crew.dashboard.remote_dispatch_headroom import busy_detail
+from kiro_crew.dashboard.session_control_replay import ATTEMPT_FIELD, REQUEST_ID_FIELD
 from kiro_crew.instances.constants import PROXY_REDACT_BUFFER_MAX_BYTES
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError
@@ -86,6 +88,10 @@ CREW_VERBS = ("create", "send", "read", "stop", "close")
 _CREATE_FIELDS = frozenset(
     {"crew", "title", "agent", "agent_kind", "model", "work_item", "requires"}
 )
+
+#: The fields ``session_control_replay.once`` reads on this hub before the create
+#: runs. Taken here, never sent to the peer: the create body below names its fields.
+_REPLAY_FIELDS = frozenset({REQUEST_ID_FIELD, ATTEMPT_FIELD})
 
 #: A peer slot key this hub will put in a path: one plain segment. A peer is
 #: untrusted, and its create reply names the key every later path is built from,
@@ -139,7 +145,11 @@ class CrewBusyError(CrewCallError):
     def __init__(self, payload: dict[str, Any]) -> None:
         short = payload.get("short")
         short = short if short in ("memory", "cpu", "disk") else "a resource"
-        super().__init__(503, CREW_BUSY, f"that crew has no room: it is short on {short}")
+        detail = busy_detail(short, payload.get("headroom"))
+        #: The short resource and what the peer measured, for this message and
+        #: the placement refusal that names every busy crew.
+        self.reason = f"short on {short}" + (f" ({detail})" if detail else "")
+        super().__init__(503, CREW_BUSY, f"that crew has no room: it is {self.reason}")
 
 
 def _response(exc: CrewCallError) -> web.Response:
@@ -198,6 +208,27 @@ async def refuse_if_disabled(caller: str, verb: str) -> web.Response | None:
         {"error": REMOTE_DISPATCH_DISABLED_MESSAGE, "code": REMOTE_DISPATCH_DISABLED},
         status=403,
     )
+
+
+async def refuse_if_switched_off(caller: str, verb: str) -> web.Response | None:
+    """The refusal while remote dispatch or ``agent.session_control`` is off, else ``None``."""
+    disabled = await refuse_if_disabled(caller, verb)
+    if disabled is not None:
+        return disabled
+    # ``agent.session_control`` withdraws every session verb at once; a crew call
+    # is one of them, so it honours the same switch the local verbs do.
+    from kiro_crew.dashboard import session_control as sc
+
+    if not await asyncio.to_thread(sc.session_control_enabled):
+        _audit(caller, verb, "denied", error="session_control_disabled")
+        return web.json_response(
+            {
+                "error": "session control is disabled (agent.session_control)",
+                "code": "session_control_disabled",
+            },
+            status=403,
+        )
+    return None
 
 
 async def authorize_remote_dispatch(request: web.Request, verb: str) -> str:
@@ -401,8 +432,23 @@ def _manager(state: "DashboardState") -> Any:
     return mgr
 
 
-async def check_version(mgr: Any, instance_id: str) -> None:
-    """Refuse a crew whose ``major.minor`` differs from this hub's (RFC §5)."""
+#: A peer reply that says the crew does not know the call: a crew on another
+#: release than this hub's, so the refusal names both versions (RFC §5).
+CREW_PEER_INCOMPATIBLE = "crew_peer_incompatible"
+#: The last version each crew reported, for :func:`incompatible_error`.
+_PEER_VERSIONS: dict[str, str] = {}
+#: ``(crew, version)`` pairs already warned about: one log line per pair, not per call.
+_SKEW_WARNED: set[tuple[str, str]] = set()
+
+
+async def check_version(mgr: Any, instance_id: str) -> str:
+    """Read the crew's version: it is ``""`` when unknown. A skew never refuses (RFC §5).
+
+    A ``major.minor`` that differs from this hub's logs one warning per crew and
+    version, and the call goes ahead: whether a route works is decided by calling
+    it, and a reply that shows the crew lacks it is :func:`incompatible_error`.
+    A crew that is down, or whose version cannot be read, is still refused.
+    """
     try:
         ok, payload = await mgr.peer_capability(instance_id, "/api/version")
     except Exception as exc:
@@ -416,13 +462,65 @@ async def check_version(mgr: Any, instance_id: str) -> None:
         raise CrewCallError(502, "crew_version_unknown", "could not read that crew's version")
     peer = payload.get("version") if isinstance(payload, dict) else ""
     peer = known_version(redact_peer_text(peer)[:64]) if isinstance(peer, str) else ""
-    if not versions_compatible(kiro_crew.__version__, peer):
-        raise CrewCallError(
-            409,
-            "crew_version_mismatch",
-            f"that crew runs {peer or 'an unknown version'}; this hub runs "
-            f"{kiro_crew.__version__} (major.minor must match)",
+    _PEER_VERSIONS[instance_id] = peer
+    if not versions_compatible(kiro_crew.__version__, peer) and (
+        (instance_id, peer) not in _SKEW_WARNED
+    ):
+        _SKEW_WARNED.add((instance_id, peer))
+        logger.warning(
+            "crew %s runs %s; this hub runs %s; calls go ahead, and a call that crew "
+            "does not know is refused as %s",
+            instance_id,
+            peer or "an unknown version",
+            kiro_crew.__version__,
+            CREW_PEER_INCOMPATIBLE,
         )
+    return peer
+
+
+def skewed_reply(status: int, payload: Any) -> bool:
+    """Whether a peer reply says the crew does not know the call.
+
+    Only a plain (non-JSON) ``404``: a route the crew does not serve (:func:`peer_call`
+    returns it with no body). A JSON ``404`` is the crew's own answer (no such
+    session), and a ``5xx`` is a fault, not a skew. No peer route the hub calls
+    refuses an unknown body field with a code of its own (slot create ignores one;
+    the ``work-item`` PATCH answers ``invalid_value`` naming the field), so a 400 is
+    left as the crew's refusal.
+    """
+    return status == 404 and payload is None
+
+
+#: The first release whose ``POST api/chat`` honours ``turn_origin: agent``.
+TURN_ORIGIN_SINCE = (0, 12, 0)
+
+
+def _ignores_turn_origin(peer: str) -> bool:
+    """Whether a crew at *peer* is KNOWN to drop the agent-origin mark on a send.
+
+    The one parameter an older crew silently ignores that crosses a safety line:
+    an agent turn read as person-sent gets the person's approval rights. This is
+    not a version gate: an unknown or unparseable version is not refused (it
+    only warns, in :func:`check_version`).
+    """
+    if not peer:
+        return False
+    try:
+        return parse_version(peer) < TURN_ORIGIN_SINCE
+    except ValueError:
+        return False
+
+
+def incompatible_error(instance_id: str, what: str) -> CrewCallError:
+    """The refusal for a call the crew does not know, naming both versions."""
+    peer = _PEER_VERSIONS.get(instance_id, "") or "an unknown version"
+    return CrewCallError(
+        502,
+        CREW_PEER_INCOMPATIBLE,
+        f"{what}: that crew runs {peer}, this hub runs {kiro_crew.__version__}, "
+        "and the crew does not know this call; check that crew's version and "
+        "upgrade the older side",
+    )
 
 
 async def peer_call(
@@ -492,8 +590,10 @@ async def peer_call(
         raise CrewCallError(502, "crew_reply_malformed", "that crew's reply is not JSON") from None
 
 
-def _peer_error(status: int, payload: Any, what: str) -> CrewCallError:
-    """A peer refusal as a hub refusal. The peer's text is already redacted."""
+def _peer_error(status: int, payload: Any, what: str, *, crew: str) -> CrewCallError:
+    """A peer refusal on *crew* as a hub refusal. The peer's text is already redacted."""
+    if skewed_reply(status, payload):
+        return incompatible_error(crew, what)
     msg = payload.get("error") if isinstance(payload, dict) else ""
     code = payload.get("code") if isinstance(payload, dict) else ""
     detail = f": {str(msg)[:300]}" if isinstance(msg, str) and msg else ""
@@ -565,7 +665,10 @@ def _fenced_target(state: "DashboardState", caller: str, instance_id: str, targe
         raise CrewCallError(
             403,
             "crew_target_not_dispatched",
-            "that crew session was not opened by this session with session_create(crew=)",
+            "this session holds no record of opening that crew session with "
+            "session_create(crew=) on that crew, and your work ledger shows no open item "
+            "bound to it there; a session_create(crew=) record lasts only until this "
+            "gateway restarts, so open a crew session you will keep driving with work_item=",
         )
     return slot
 
@@ -623,7 +726,7 @@ async def _create(
     *,
     board: str = "",
 ) -> dict[str, Any]:
-    extra = sorted(k for k in body if k not in _CREATE_FIELDS)
+    extra = sorted(k for k in body if k not in _CREATE_FIELDS and k not in _REPLAY_FIELDS)
     if extra:
         raise CrewCallError(
             400,
@@ -681,7 +784,7 @@ async def _create(
         create["model"] = fields["model"]
     work_item_id = ""
     if body.get("work_item") is not None:
-        # Wave 4: born bound (RFC §3). The peer binds the slot to its mailbox copy
+        # Born bound (RFC §3). The peer binds the slot to its mailbox copy
         # and echoes the id; this hub records the pair once it did.
         from kiro_crew.dashboard.handlers import remote_ingest
 
@@ -698,7 +801,9 @@ async def _create(
     else:
         status, payload = await peer_call(mgr, instance_id, "POST", "api/chat/slots", body=create)
         if not 200 <= status < 300:
-            raise _peer_error(status, payload, "could not create the crew session")
+            raise _peer_error(
+                status, payload, "could not create the crew session", crew=instance_id
+            )
         key = payload.get("key") if isinstance(payload, dict) else None
         if not _slot_ok(key):
             raise CrewCallError(
@@ -743,7 +848,9 @@ async def _create(
         except CrewCallError as exc:
             t_status, t_payload = 0, {"error": exc.message, "code": exc.code}
         if not 200 <= t_status < 300:
-            result["title_error"] = _peer_error(t_status, t_payload, "rename failed").message
+            result["title_error"] = _peer_error(
+                t_status, t_payload, "rename failed", crew=instance_id
+            ).message
             result["title"] = ""
     return result
 
@@ -766,11 +873,15 @@ async def _send(mgr: Any, instance_id: str, slot: str, body: dict[str, Any]) -> 
     }
     if steer:
         peer_body["steer"] = True
+    if _ignores_turn_origin(_PEER_VERSIONS.get(instance_id, "")):
+        # The one deliberate version floor: a crew that silently drops the
+        # agent-origin mark would run this turn with a person's rights.
+        raise incompatible_error(instance_id, "could not send to the crew session")
     status, payload = await peer_call(
         mgr, instance_id, "POST", "api/chat", params={"ws": "1"}, body=peer_body
     )
     if not 200 <= status < 300:
-        raise _peer_error(status, payload, "could not send to the crew session")
+        raise _peer_error(status, payload, "could not send to the crew session", crew=instance_id)
     # What the crew did, not what was asked: a steer it could not land is queued.
     steered = isinstance(payload, dict) and payload.get("steered") is True
     return {"target": slot, "crew": instance_id, "delivered": True, "steered": steered}
@@ -779,6 +890,71 @@ async def _send(mgr: Any, instance_id: str, slot: str, body: dict[str, Any]) -> 
 def _int_field(payload: dict[str, Any], name: str) -> int | None:
     value = payload.get(name)
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _held_stop_card(rows: list[Any], *, running: bool) -> int | None:
+    """Page offset of the first stop card in the page's open trailing run, or ``None``.
+
+    The rule ``read_messages`` applies to a local session, on the peer's wire
+    rows: ``_flush_segment`` walks back over the open run (tool-group rows,
+    in-flight rows, stop cards) and lands the finished reply BEFORE every stop
+    card in it, so a cursor past such a card serves it twice and the reply never.
+    The run is open while the peer reports ``running`` or the run holds an
+    in-flight row; once the peer is idle and none is left, nothing moves.
+    The caller widens a page that ends before ``total`` with the rows after it,
+    so a card is held when every row after it in that answer is a row of its run;
+    a row of any other kind after the card settles it.
+    """
+    from kiro_crew.dashboard.chat_persistence import _TRANSIENT_ROLES
+    from kiro_crew.dashboard.chat_runner import _TOOL_GROUP_ROLES
+    from kiro_crew.dashboard.state import is_stop_event_row
+
+    run_start, open_run = len(rows), running
+    for i in range(len(rows) - 1, -1, -1):
+        row = rows[i]
+        if not isinstance(row, dict):
+            break
+        role = row.get("role")
+        role = role if isinstance(role, str) else ""
+        if role in _TRANSIENT_ROLES:
+            open_run = True
+        elif role not in _TOOL_GROUP_ROLES and not is_stop_event_row(row):
+            break
+        run_start = i
+    if not open_run:
+        return None
+    return next((j for j in range(run_start, len(rows)) if is_stop_event_row(rows[j])), None)
+
+
+#: Rows read after a page that ends at a stop card before the transcript's end. A card
+#: that can still move is followed only by rows of its own run, so a row of any other
+#: kind among these settles it; a second Stop and a notice card are run rows too.
+_ROWS_AFTER_A_STOP_CARD = 8
+
+
+async def _page_with_rows_after(
+    mgr: Any, instance_id: str, slot: str, since: int, limit: int
+) -> tuple[dict[str, Any], list[Any], tuple[int, int]] | None:
+    """The rows from *since* and the next few after the page, in one peer answer.
+
+    ``None`` when the answer cannot stand in for the page (refused, malformed, or
+    cut so that it starts after *since*); the caller then keeps its own page.
+    """
+    wide = limit + _ROWS_AFTER_A_STOP_CARD
+    status, payload = await peer_call(
+        mgr,
+        instance_id,
+        "GET",
+        f"api/chat/slots/{quote(slot, safe='')}",
+        params={"limit": str(wide), "before": str(since + wide)},
+    )
+    if not 200 <= status < 300 or not isinstance(payload, dict):
+        return None
+    rows = payload.get("messages")
+    first, total = _int_field(payload, "next_before"), _int_field(payload, "total")
+    if not isinstance(rows, list) or first is None or total is None or not first <= since <= total:
+        return None
+    return payload, rows, (first, total)
 
 
 async def _read(
@@ -795,7 +971,10 @@ async def _read(
     ``[N, N+L)`` (fewer at the end), so a since read is one peer GET like a tail
     read. ``next_since`` stops before the first in-flight row (a streaming fold, a
     pending approval): those rows are replaced when they land, and a cursor past
-    them would skip the finished reply, as the local read's cursor does.
+    them would skip the finished reply, as the local read's cursor does. It also
+    stops at a stop card the segment flush can still move (:func:`_held_stop_card`);
+    when a held card sits on a page that ends before the transcript does, one wider
+    answer (:func:`_page_with_rows_after`) places the card and serves the page.
     """
     from kiro_crew.dashboard.chat_persistence import _TRANSIENT_ROLES
 
@@ -806,7 +985,7 @@ async def _read(
         mgr, instance_id, "GET", f"api/chat/slots/{quote(slot, safe='')}", params=params
     )
     if not 200 <= status < 300:
-        raise _peer_error(status, payload, "could not read the crew session")
+        raise _peer_error(status, payload, "could not read the crew session", crew=instance_id)
     if not isinstance(payload, dict):
         raise CrewCallError(502, "crew_reply_malformed", "the crew's read reply is not an object")
     rows = payload.get("messages")
@@ -840,6 +1019,15 @@ async def _read(
             )
     messages: list[dict[str, Any]] = []
     cursor: int | None = None
+    held = _held_stop_card(rows, running=payload.get("running") is True)
+    if held is not None and since is not None and span and span[0] + len(rows) < span[1]:
+        # The page ends before the transcript does, so its last rows need not be
+        # the open run. One wider answer holds the page and the rows after it;
+        # every row and the cursor below then come from that one answer.
+        wider = await _page_with_rows_after(mgr, instance_id, slot, since, limit)
+        if wider is not None:
+            payload, rows, span = wider
+            held = _held_stop_card(rows, running=payload.get("running") is True)
     for offset, row in enumerate(rows):
         if not isinstance(row, dict):
             continue
@@ -848,7 +1036,9 @@ async def _read(
         index = span[0] + offset if span is not None else None
         if index is not None and since is not None and index < since:
             continue
-        if role in _TRANSIENT_ROLES and cursor is None:
+        if index is not None and since is not None and index >= since + limit:
+            break  # rows after the page, read only to place the stop card
+        if cursor is None and (role in _TRANSIENT_ROLES or (held is not None and offset >= held)):
             cursor = index
         if since is not None and cursor is not None:
             # A since read stops at the in-flight row: the next read starts there.
@@ -900,7 +1090,7 @@ async def _stop(mgr: Any, instance_id: str, slot: str) -> dict[str, Any]:
         mgr, instance_id, "POST", f"api/chat/slots/{quote(slot, safe='')}/stop", body={}
     )
     if not 200 <= status < 300:
-        raise _peer_error(status, payload, "could not stop the crew session")
+        raise _peer_error(status, payload, "could not stop the crew session", crew=instance_id)
     # The crew can decline: a slot that is compacting answers 200 with
     # ``compacting`` and keeps running, so the receipt says what happened.
     compacting = isinstance(payload, dict) and payload.get("compacting") is True
@@ -938,9 +1128,9 @@ async def _close(
     if status == 404:
         # Already gone on the crew: nothing left to drive, so the record goes too.
         await _forget_locked(state, caller, instance_id, slot)
-        raise _peer_error(status, payload, "could not close the crew session")
+        raise _peer_error(status, payload, "could not close the crew session", crew=instance_id)
     if not 200 <= status < 300:
-        raise _peer_error(status, payload, "could not close the crew session")
+        raise _peer_error(status, payload, "could not close the crew session", crew=instance_id)
     await _forget_locked(state, caller, instance_id, slot)
     return {"target": slot, "crew": instance_id, "closed": True}
 
@@ -977,22 +1167,9 @@ async def handle_crew_call(request: web.Request, verb: str, body: dict[str, Any]
     from kiro_crew.dashboard.handlers._shared import _read_session_key
 
     declared = _read_session_key(request)
-    disabled = await refuse_if_disabled(declared, verb)
-    if disabled is not None:
-        return disabled
-    # ``agent.session_control`` withdraws every session verb at once; a crew call
-    # is one of them, so it honours the same switch the local verbs do.
-    from kiro_crew.dashboard import session_control as sc
-
-    if not await asyncio.to_thread(sc.session_control_enabled):
-        _audit(declared, verb, "denied", error="session_control_disabled")
-        return web.json_response(
-            {
-                "error": "session control is disabled (agent.session_control)",
-                "code": "session_control_disabled",
-            },
-            status=403,
-        )
+    switched_off = await refuse_if_switched_off(declared, verb)
+    if switched_off is not None:
+        return switched_off
     state: DashboardState = request.app["state"]
     crew_ref = clean_crew_ref(body.get("crew"))
     slot, limit, since, name = "", 20, None, ""

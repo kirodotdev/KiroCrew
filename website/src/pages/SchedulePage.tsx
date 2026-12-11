@@ -1,6 +1,6 @@
 import { safeSetItem } from '../utils/safeStorage'
 import { useState, useEffect, useCallback, useRef, useMemo, Fragment } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
 import Clickable from '../components/Clickable'
@@ -31,6 +31,9 @@ import { useAppSelector, useAppDispatch } from '../store'
 import { triggerRefresh } from '../store/dashboardSlice'
 import { SaveCreateLabel, scheduleLabel, scheduleMinutes } from '../utils/cronUtils'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
+import { isCancelledByUser } from '../utils/cronCancelled'
+import { runWaitingUntil } from '../utils/cronRunWait'
+import { isAutoPaused } from '../appRunState'
 import { useSortableTable } from '../hooks/useSortableTable'
 import { ResizableTableHead, SortableTableHead } from '../components/SortableHeader'
 import ExecutionsView from '../components/ExecutionsView'
@@ -41,8 +44,9 @@ import { groupJobsByFolder, loadCollapsedFolders, saveCollapsedFolders } from '.
 import type { CronFolder } from '../utils/cronFolders'
 import CronFolderHeader from '../components/CronFolderHeader'
 import CronBatchActionsMenu from '../components/CronBatchActionsMenu'
-import { useScheduleBatchActions, BatchRunConfirmDialog } from './SchedulePageBatchActions'
+import { useScheduleBatchActions, BatchRunConfirmDialog, TelegramResultNotice } from './SchedulePageBatchActions'
 import ScheduleCrewmateRosterNotice from './ScheduleCrewmateRosterNotice'
+import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
 import CronRowActions from '../components/CronRowActions'
 import AddJobSplitButton from '../components/AddJobSplitButton'
@@ -296,46 +300,6 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
   )
 }
 
-/** The roster row a job's `member_id` names. Creation stores the durable id
- *  (`bind_cron_memory`), which is the roster row's `slug` (`member_slug`), so the
- *  match is on the slug alone, as `wakesCrew` does. A slug two rows share (a
- *  legacy name-derived slug can equal another crewmate's id) names nobody, as
- *  the roster itself treats it, rather than whichever row comes first. */
-function crewmateForJob(memberId: string | undefined, roster: MemberRosterRow[]): MemberRosterRow | undefined {
-  if (!memberId) return undefined
-  const bySlug = roster.filter(r => r.slug === memberId)
-  return bySlug.length === 1 ? bySlug[0] : undefined
-}
-
-/** What a crewmate job's Type cell shows for its crewmate: the display name, or
- *  the raw id when no roster row resolves. */
-function crewmateLabel(memberId: string, roster: MemberRosterRow[]): string {
-  const row = crewmateForJob(memberId, roster)
-  return row ? crewDisplayName(row) : memberId
-}
-
-/** Type cell for a crewmate's own schedule (`member_id` set): the kind on line 1,
- *  the crewmate's face and name on line 2, linking to its Crewmates page. With no
- *  roster row (still loading, or the crewmate is gone) the raw id shows and
- *  nothing links. */
-function CrewmateTypeCell({ job, row }: { job: CronJob; row: MemberRosterRow | undefined }) {
-  return (
-    <>
-      <span className="text-muted">{i18nT('pages.schedulePage.type_crewmate')}</span>
-      {row ? (
-        <Link
-          to={`/members?member=${encodeURIComponent(row.name)}`}
-          onClick={e => e.stopPropagation()}
-          className="flex items-center gap-1 min-w-0 text-[11px] text-muted hover:text-text"
-        >
-          <CrewAvatar seed={row.name} avatar={row.avatar} size={14} className="shrink-0" />
-          <span className="truncate underline decoration-dotted underline-offset-2">{crewDisplayName(row)}</span>
-        </Link>
-      ) : <span className="block truncate text-[11px] text-muted">{job.member_id}</span>}
-    </>
-  )
-}
-
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
   const dispatch = useAppDispatch()
@@ -380,6 +344,8 @@ export default function SchedulePage() {
    * at what it was filtering.
    */
   const [detailOpen, setDetailOpen] = useState(false)
+  // The tab the detail dialog opens on: `logs` when a link asked for the run log.
+  const [detailInitialTab, setDetailInitialTab] = useState<'details' | 'logs'>('details')
   const [creating, setCreating] = useState(false)
   const [prefill, setPrefill] = useState<CronPrefill | null>(null)
   // Whether the seeded preset performs repo/issue writes (shows a notice in the create panel).
@@ -444,6 +410,17 @@ export default function SchedulePage() {
     [queryClient],
   )
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(loadCollapsedFolders)
+  // Collapsed Bot groups, keyed by `member_id` (not persisted). Held here, not
+  // in ScheduleBotSections, so select-all reads the same rule the body renders.
+  const [collapsedBots, setCollapsedBots] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleBotCollapse = useCallback((memberId: string) => {
+    setCollapsedBots(prev => {
+      const next = new Set(prev)
+      if (next.has(memberId)) next.delete(memberId)
+      else next.add(memberId)
+      return next
+    })
+  }, [])
   const [folderModal, setFolderModal] = useState<{ mode: 'create'; resolve?: (id: string | undefined) => void } | null>(null)
   const [folderModalName, setFolderModalName] = useState('')
   const folderNameIme = useImeGuard()
@@ -629,9 +606,10 @@ export default function SchedulePage() {
     },
     status: (a: CronJob, b: CronJob) => {
       // A partly blocked run sorts between a failed one and a clean one, the
-      // same order its badge reads in: worse than OK, better than Error.
+      // same order its badge reads in: worse than OK, better than Error. A
+      // cancelled one ranks with it: it did not finish, but it did not fail.
       const rank = (j: CronJob) =>
-        j.is_running ? 5 : !j.enabled ? 0 : isPartlyBlocked(j) ? 2 : j.last_status === 'error' ? 1 : j.last_status === 'ok' ? 3 : 4;
+        j.is_running ? 5 : !j.enabled ? 0 : isPartlyBlocked(j) || isCancelledByUser(j) ? 2 : j.last_status === 'error' ? 1 : j.last_status === 'ok' ? 3 : 4;
       return rank(a) - rank(b);
     },
     lastRun: (a: CronJob, b: CronJob) => (a.last_run_ts || 0) - (b.last_run_ts || 0),
@@ -640,14 +618,18 @@ export default function SchedulePage() {
   const { sorted: sortedScheduleJobs, sort: schedSort, toggle: toggleSchedSort } = useSortableTable(filteredJobs, 'cron-schedule', scheduleComparators, { key: 'nextRun', dir: 'asc' })
 
   // ── Batch selection helpers (operate over the currently visible/filtered rows) ──
-  // Rows actually visible in the table: jobs inside a collapsed folder render
-  // no row (collapse is bypassed while a filter is active), so select-all must
-  // not silently include them.
+  // Rows actually visible in the table, by the rule the body renders: a Bot
+  // job is hidden only by its collapsed Bot group (it sits there even with a
+  // folder_id, so folder collapse does not apply), the user's own job only by
+  // its collapsed folder; a filter bypasses both. Select-all must not silently
+  // include a hidden row, nor skip a shown one.
   const visibleScheduleJobs = useMemo(
     () => filterActive
       ? sortedScheduleJobs
-      : sortedScheduleJobs.filter(j => !(j.folder_id && collapsedFolders.has(j.folder_id))),
-    [sortedScheduleJobs, filterActive, collapsedFolders],
+      : sortedScheduleJobs.filter(j => j.member_id
+        ? !collapsedBots.has(j.member_id)
+        : !(j.folder_id && collapsedFolders.has(j.folder_id))),
+    [sortedScheduleJobs, filterActive, collapsedFolders, collapsedBots],
   )
   const allVisibleSelected = visibleScheduleJobs.length > 0 && visibleScheduleJobs.every(j => selectedIds.has(j.id))
   const someVisibleSelected = visibleScheduleJobs.some(j => selectedIds.has(j.id))
@@ -703,7 +685,7 @@ export default function SchedulePage() {
   }, [selectedIds, load])
   const confirmArmed = confirmText.trim().toLowerCase() === BULK_DELETE_TOKEN
 
-  const { batchBusy, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction } =
+  const { batchBusy, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction, sendToTelegram, telegramResult } =
     useScheduleBatchActions({ selectedJobs, running, load, setSelectedIds, setActionError, setBatchConfirm })
 
   // Open the create panel blank (from "Create your first job" / "Add Job").
@@ -711,20 +693,22 @@ export default function SchedulePage() {
   // Open the create panel seeded from a pre-canned schedule card.
   const openPreset = useCallback((p: SchedulePreset) => { setSelected(null); setDetailOpen(false); setPrefill({ ...p.prefill, sourcePreset: p.id, sourceTemplatePrompt: presetCanonicalPrompt(p.id) }); setPrefillWrites(!!p.writes); setPrefillNonce(n => n + 1); setCreating(true) }, [])
   // Open the detail dialog on a job (row click / calendar entry click).
-  const openDetail = useCallback((job: CronJob) => { setCreating(false); setPrefill(null); setSelected(job); setDetailOpen(true) }, [])
+  const openDetail = useCallback((job: CronJob, tab: 'details' | 'logs' = 'details') => { setCreating(false); setPrefill(null); setSelected(job); setDetailInitialTab(tab); setDetailOpen(true) }, [])
   // `?job=<id>` opens that job's detail once the list has loaded, then drops the
   // param so a reload or Back does not reopen it. A Crewmate Profile's schedule
   // row links here; an id that no longer exists simply lands on the list.
+  // `&tab=logs` opens the dialog on that job's run log.
   const [searchParams, setSearchParams] = useSearchParams()
   const deepLinkJob = searchParams.get('job')
+  const deepLinkTab = searchParams.get('tab') === 'logs' ? 'logs' : 'details'
   useEffect(() => {
     // A failed list read has not answered whether the requested job exists.
     // Preserve the param so a successful retry can still resolve it.
     if (!deepLinkJob || loading || loadError) return
     const job = jobs.find((j) => j.id === deepLinkJob)
-    if (job) openDetail(job)
-    setSearchParams((prev) => { const next = new URLSearchParams(prev); next.delete('job'); return next }, { replace: true })
-  }, [deepLinkJob, loading, loadError, jobs, openDetail, setSearchParams])
+    if (job) openDetail(job, deepLinkTab)
+    setSearchParams((prev) => { const next = new URLSearchParams(prev); next.delete('job'); next.delete('tab'); return next }, { replace: true })
+  }, [deepLinkJob, deepLinkTab, loading, loadError, jobs, openDetail, setSearchParams])
   // Dismiss the dialog. `selected` survives on purpose — see its declaration.
   const closeDetail = useCallback(() => { setDetailOpen(false); setCreating(false); setPrefill(null); setPrefillWrites(false) }, [])
   // The dialog is bound to `selected` existing, so a job deleted underneath us
@@ -869,7 +853,7 @@ export default function SchedulePage() {
                       <span className="text-[15px] font-semibold text-text-strong leading-snug">{p.title}</span>
                       <span className="text-[13px] leading-[18px] text-muted">{p.description}</span>
                       <span className="flex items-center gap-2 mt-auto">
-                        <span className="text-[12px] text-muted/80 font-medium">{formatCadence(p.prefill)}</span>
+                        <span className="text-[12px] text-muted font-medium">{formatCadence(p.prefill)}</span>
                         {p.writes && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-text bg-warn-subtle rounded-full px-2 py-0.5" title={i18nT('pages.schedulePage.writes_badge_tooltip')}>
                             <GitPullRequestArrow size={11} aria-hidden="true" />
@@ -939,6 +923,7 @@ export default function SchedulePage() {
                       await load()
                     }}
                     onNewFolder={handleNewFolder}
+                    onSendToTelegram={sendToTelegram}
                   />
                 </div>
               )}
@@ -979,6 +964,7 @@ export default function SchedulePage() {
             {actionError?.id === 'batch-action' && (
               <ErrorNotice className="mb-2" message={actionError.msg} askAgent testId="schedule-batch-action-error" />
             )}
+            {actionError?.id === 'batch-telegram' && <TelegramResultNotice failed={actionError.msg} result={telegramResult} />}
             {/* `table-fixed`: the column widths below are a CONTRACT, not a
                 hint. With auto layout a single long cell (an agent name, a cron
                 expression) widens the whole table past its container and the
@@ -1085,9 +1071,9 @@ export default function SchedulePage() {
               ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><EmptyState icon={<ClipboardList className="lucide-inline" />} title={i18nT('pages.schedulePage.no_cron_jobs')} /></TableCell></TableRow>
               : sortedScheduleJobs.length === 0
               ? <TableRow className="hover:bg-transparent"><TableCell colSpan={SCHEDULE_COLUMNS}><FilteredEmpty query={cronFilter || (activeCrewmate ? crewDisplayName(activeCrewmate) : '')} onClear={() => { setCronFilter(''); setCrewmateFilter('') }} noun={i18nT('pages.schedulePage.jobs_noun')} /></TableCell></TableRow>
-              : (() => {
-                const groups = groupJobsByFolder(sortedScheduleJobs, cronFolders, { omitEmpty: filterActive })
-                const hasFolders = cronFolders.length > 0
+              : <ScheduleBotSections jobs={sortedScheduleJobs} roster={roster} colSpan={SCHEDULE_COLUMNS} filterActive={filterActive} collapsed={collapsedBots} onToggleCollapse={toggleBotCollapse} renderJobs={(list, withFolders) => {
+                const groups = groupJobsByFolder(list, withFolders ? cronFolders : [], { omitEmpty: filterActive })
+                const hasFolders = withFolders && cronFolders.length > 0
                 return groups.map(group => {
                   const folderId = group.folder?.id
                   // Fix #3: bypass persisted collapse state while filter is active
@@ -1166,7 +1152,8 @@ export default function SchedulePage() {
                 <TableCell className="truncate" title={j.script ? j.script : j.command ? j.command : `${j.member_id ? crewmateLabel(j.member_id, roster) : agentOrDefaultLabel(j.agent, defaultAgent)}${j.model ? ` · ${j.model}` : ''}`}>
                   {j.script ? <span className="font-medium text-[var(--accent)]">{i18nT('pages.schedulePage.script_python')}</span>
                     : j.command ? <span className="font-medium text-[var(--warn)]">{i18nT('pages.schedulePage.command_shell')}</span>
-                    : j.member_id ? <CrewmateTypeCell job={j} row={crewmateForJob(j.member_id, roster)} />
+                    // The Bot's face and name sit on its group header.
+                    : j.member_id ? <span className="text-muted">{i18nT('pages.schedulePage.type_crewmate')}</span>
                     : <>
                         <span className="text-muted">{i18nT('pages.schedulePage.agent')}</span>
                         <span className="block truncate text-[11px] text-muted">{agentOrDefaultLabel(j.agent, defaultAgent)}</span>
@@ -1193,7 +1180,7 @@ export default function SchedulePage() {
                     without it. */}
                 <TableCell className="truncate" title={j.schedule}>{scheduleLabel(j)}{j.timezone && <span className="block truncate text-[11px] text-muted">{jobZoneCaption(j)}</span>}{j.strict_schedule && <span className="flex items-center gap-1 text-[11px] text-muted" title={i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')} data-testid="schedule-strict-badge"><Clock size={11} className="shrink-0" aria-hidden="true" />{i18nT('pages.schedulePage.strict_badge')}</span>}</TableCell>
                 <TableCell className="align-top"><CollapsibleMessage message={j.script ? j.script : j.command ? j.command : j.safeMessage} /></TableCell>
-                <TableCell title={j.last_error ? '' : j.last_result || ''}><span className="block truncate">{j.is_running ? <Badge variant="ok"><span className="inline-block w-1.5 h-1.5 rounded-full bg-ok animate-pulse mr-1 align-middle" />{i18nT('pages.schedulePage.running')}</Badge> : j.enabled ? (j.last_status === 'ok' ? <Badge variant="ok">{i18nT('pages.schedulePage.ok')}</Badge> : isPartlyBlocked(j) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${j.last_error || ''}`}>{i18nT('pages.schedulePage.partial')}</Badge> : j.last_status === 'error' ? <Badge variant="err">{i18nT('pages.schedulePage.error')}</Badge> : <Badge variant="ok">{i18nT('pages.schedulePage.ready')}</Badge>) : <Badge variant="warn">{i18nT('pages.schedulePage.paused')}</Badge>}</span></TableCell>
+                <TableCell title={j.last_error ? '' : j.last_result || ''}><span className="block truncate">{runWaitingUntil(j) !== null ? <Badge variant="muted" title={i18nT('pages.schedulePage.waiting_to_start_hint')} data-testid="cron-waiting-badge">{i18nT('pages.schedulePage.waiting_to_start')}</Badge> : j.is_running ? <Badge variant="ok"><span className="inline-block w-1.5 h-1.5 rounded-full bg-ok animate-pulse mr-1 align-middle" />{i18nT('pages.schedulePage.running')}</Badge> : j.enabled ? (j.never_runs ? <Badge variant="warn" className="whitespace-normal max-w-full rounded-lg leading-tight" title={i18nT('pages.schedulePage.never_runs_hint')} data-testid="cron-never-runs-badge">{i18nT('pages.schedulePage.never_runs')}</Badge> : j.last_status === 'ok' ? <Badge variant="ok">{i18nT('pages.schedulePage.ok')}</Badge> : isPartlyBlocked(j) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${j.last_error || ''}`}>{i18nT('pages.schedulePage.partial')}</Badge> : isCancelledByUser(j) ? <Badge variant="warn" title={j.last_error || ''} data-testid="cron-cancelled-badge">{i18nT('components.executionsView.cancelled')}</Badge> : j.last_status === 'error' ? <Badge variant="err">{i18nT('pages.schedulePage.error')}</Badge> : <Badge variant="ok">{i18nT('pages.schedulePage.ready')}</Badge>) : isAutoPaused(j) ? <Badge variant="err" className="whitespace-normal max-w-full rounded-lg leading-tight">{i18nT('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })}</Badge> : <Badge variant="warn">{i18nT('pages.schedulePage.paused')}</Badge>}</span>{runWaitingUntil(j) !== null && <span className="block whitespace-normal text-[11px] leading-tight text-muted" data-testid="cron-waiting-starts-by">{i18nT('pages.schedulePage.starts_by', { time: fmtTime(runWaitingUntil(j)) })}</span>}</TableCell>
                 <TableCell className="text-muted">
                   <span className="block truncate">{fmtAgo(j.last_run_ts)}</span>
                   {/* Retry telemetry for the LAST run only: a job that needed
@@ -1238,7 +1225,12 @@ export default function SchedulePage() {
                     >
                       <span className="block truncate">{fmtIn(j.next_run_ts)}</span>
                       {backoffNote && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn">{backoffNote}</span>
+                        <span className="block whitespace-normal text-[11px] leading-tight text-warn-text">{backoffNote}</span>
+                      )}
+                      {/* A schedule that matches no date (Feb 30) has no next run
+                          to show: a short note here, the full sentence on the badge. */}
+                      {j.never_runs && (
+                        <span className="block whitespace-normal text-[11px] leading-tight text-warn-text" data-testid="cron-never-runs-note">{i18nT('pages.schedulePage.never_runs_note')}</span>
                       )}
                     </TableCell>
                   )
@@ -1259,7 +1251,7 @@ export default function SchedulePage() {
                   {jobsTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
                   <div className="flex items-center gap-1.5">
                     {j.is_running
-                      ? <span title={i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
+                      ? <span title={runWaitingUntil(j) !== null ? i18nT('pages.schedulePage.cancel_waiting_run') : i18nT('pages.schedulePage.cancel_running_execution')}><Btn danger onClick={() => { if (!cancelling.has(j.id)) cancelRun(j.id) }} aria-disabled={cancelling.has(j.id) || undefined} aria-busy={cancelling.has(j.id) || undefined} className="relative aria-disabled:cursor-progress">{cancelling.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={cancelling.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.cancel')}</span></Btn></span>
                       : <span title={j.enabled ? i18nT('pages.schedulePage.run_now_2') : i18nT('pages.schedulePage.resume_to_run')}><Btn onClick={() => { if (!running.has(j.id)) runNow(j.id) }} disabled={!j.enabled} aria-disabled={running.has(j.id) || undefined} aria-busy={running.has(j.id) || undefined} className="relative aria-disabled:cursor-progress" {...uiLocation('schedule.row-run')}>{running.has(j.id) && <Loader2 aria-hidden className="absolute inset-0 m-auto lucide-inline motion-safe:animate-spin" />}<span className={running.has(j.id) ? 'opacity-0' : undefined}>{i18nT('pages.schedulePage.run')}</span></Btn></span>}
                     {/* The armed state must explain itself IN THE LABEL: the
                         `title` tooltip below is hover-only, so on touch it does
@@ -1307,7 +1299,7 @@ export default function SchedulePage() {
                     ))}</Fragment>
                   )
                 })
-              })()}</TableBody></Table>
+              }} />}</TableBody></Table>
             {/* Seam cue for the pinned Actions column, same measured treatment
                 as the strips that already ship it (SessionRefStrip, FollowUpBar,
                 SidePanelLayout): a gradient says columns continue beneath the
@@ -1333,6 +1325,7 @@ export default function SchedulePage() {
           <JobDetailDialog
             key={creating ? (prefill ? `preset#${prefillNonce}` : 'new') : selected?.id}
             job={creating ? undefined : selected || undefined}
+            initialTab={creating ? 'details' : detailInitialTab}
             prefill={creating ? prefill || undefined : undefined}
             prefillWrites={creating && !!prefill && prefillWrites}
             agents={agents}
@@ -1389,7 +1382,7 @@ export default function SchedulePage() {
       />
 
       <Dialog open={batchConfirm} onOpenChange={next => { if (!next && !batchDeleting) closeBatchConfirm() }}>
-        <DialogContent maxWidth={460}>
+        <DialogContent maxWidth={460} onCloseAutoFocus={batchMenuLayer.onDialogCloseAutoFocus}>
           <DialogHeader>
             <Trash2 size={16} className="text-danger shrink-0" aria-hidden="true" />
             <DialogTitle>
@@ -1449,7 +1442,7 @@ export default function SchedulePage() {
         </DialogContent>
       </Dialog>
 
-      <BatchRunConfirmDialog ids={runConfirmIds} skipped={runSkipped} busy={batchBusy} onClose={closeRunConfirm} onConfirm={ids => void applyBatch('run', ids)} />
+      <BatchRunConfirmDialog ids={runConfirmIds} skipped={runSkipped} busy={batchBusy} onClose={closeRunConfirm} onCloseAutoFocus={batchMenuLayer.onDialogCloseAutoFocus} onConfirm={ids => void applyBatch('run', ids)} />
     </div>
   )
 }
@@ -1801,16 +1794,15 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 /** `confirmed`: the server refused the save, so it was not saved. */
 type LateSaveFailure = { name: string; message: string; confirmed: boolean }
 
-function JobDetailDialog({ job, prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure }: {
-  job?: CronJob; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void
+function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure }: {
+  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [saving, setSaving] = useState(false)
   const [panelError, setPanelError] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
-  const [detailTab, setDetailTab] = useState<'details' | 'logs'>('details')
-  useEffect(() => { setDetailTab('details') }, [job?.id])
+  const [detailTab, setDetailTab] = useState<'details' | 'logs'>(initialTab)
   const submitRef = useRef<(() => void) | null>(null)
   // Closing never cancels a request, so an answer can arrive after this dialog
   // is gone. It still refreshes the list, but only a live dialog closes: a late
@@ -1854,7 +1846,7 @@ function JobDetailDialog({ job, prefill, prefillWrites, agents, defaultAgent, ro
           </div>
         )}
         {detailTab === 'logs' && job ? (
-          <JobLogsView jobId={job.id} jobName={job.name} canHideIdle={!!job.script} isRunning={job.is_running} runningSince={job.running_since} cancelError={panelError} onCancel={async () => { setPanelError(null); try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }} />
+          <JobLogsView jobId={job.id} jobName={job.name} canHideIdle={!!job.script} isRunning={job.is_running} runningSince={job.running_since} waitingUntil={runWaitingUntil(job)} cancelError={panelError} onCancel={async () => { setPanelError(null); try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }} />
         ) : (
           <>
             {job && <TemplateUpdatedNotice job={job} />}

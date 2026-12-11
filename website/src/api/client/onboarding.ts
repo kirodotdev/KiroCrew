@@ -84,7 +84,9 @@ export interface KiroPrerequisiteStatus {
   sandbox_detail: string
   /**
    * Machine-readable host mechanism behind a Linux user-namespace denial:
-   * 'apparmor_userns' | 'max_user_namespaces' | 'no_user_ns' | 'userns_denied' | ''.
+   * 'apparmor_userns' | 'max_user_namespaces' | 'userns_cap_zero' | 'no_user_ns' |
+   * 'userns_denied' | ''. 'userns_cap_zero' is the cap read as 0 (user namespaces
+   * disabled), on either failure kind.
    * Selects which concrete remedy the gate renders — the errno alone leaves the
    * user with nothing to act on.
    */
@@ -193,6 +195,12 @@ export interface KasBundleStatus {
   /** Whether `agent.kas_bundle` is saved at all, so `engine_choice` is the user's. */
   choice_saved?: boolean
   /**
+   * Whether the saved choice is not yet the engine that runs: the last KAS process
+   * this gateway started took the other one, and keeps it until the gateway
+   * restarts. False before the first one. Optional: an older gateway sends no such key.
+   */
+  restart_pending?: boolean
+  /**
    * Owner only: kiro-cli is signed in here and Kiro Crew is not, so new chats stay on
    * kiro-cli until Kiro Crew is signed in once, then move to the built-in engine.
    */
@@ -240,6 +248,17 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /**
+   * Owner only: the built-in engine's next spawn signs in with the `KIRO_API_KEY`
+   * set on this host (`agent.kas_api_key_sign_in`), so a chat starts with no sign-in
+   * stored here. A flag only: the key itself never leaves the gateway.
+   */
+  api_key_in_use?: boolean
+  /**
+   * Owner only: a `KIRO_API_KEY` is set on this host, but new chats run on the
+   * built-in engine, which is started without it.
+   */
+  api_key_ignored?: boolean
 }
 
 export interface KasLoginStatus {
@@ -276,23 +295,45 @@ export interface KasLoginStatus {
    */
   usable: boolean
   /**
+   * The AWS Region and 12-digit AWS account of the Kiro profile a company
+   * sign-in (IAM Identity Center or External IdP) runs in, from its profile
+   * ARN. null for any other sign-in, whose profile is Kiro's own, and when
+   * signed out; absent on an older gateway.
+   */
+  profile?: { region: string; account: string } | null
+  /**
+   * True when `kasLoginBeginProfileChoice` would offer this sign-in its Kiro
+   * profiles: an IAM Identity Center sign-in whose profile nothing pins. Absent
+   * on an older gateway.
+   */
+  can_change_profile?: boolean
+  /**
    * What the Company SSO form starts filled in with when this browser has
    * submitted none: the saved `agent.kas_sso_start_url` / `agent.kas_sso_region`,
    * else the edition's default. Both '' when nothing supplies one; absent on an
    * older gateway.
    */
   company_sign_in?: { start_url: string; region: string }
+  /**
+   * Company portal URLs whose sign-in turns the local agent off (an edition's own
+   * sign-in, `crew_client` preview). Empty while the preview is off; absent on an
+   * older gateway.
+   */
+  local_agent_off_start_urls?: string[]
+  /**
+   * True in an LTS build: only Company SSO can start, since a Builder ID or
+   * social sign-in would close its gate. Absent on an older gateway.
+   */
+  organisation_only?: boolean
 }
 
 /** One stored sign-in as `/api/kas-login/sources` names it. No token, no ARN. */
 export interface KasLoginSourceAccount {
   /** Whether a sign-in is stored; `null` when the store could not be read. */
   stored: boolean | null
-  /** kiro-cli only: a session could run on the stored sign-in (LTS: its access token has not expired). */
-  usable?: boolean
-  /** The kind of account, in `kiro-cli whoami`'s spelling ('BuilderId', 'IamIdentityCenter', 'SocialGoogle'). */
+  /** kiro-cli only: the kind of account, in `kiro-cli whoami`'s spelling ('BuilderId', 'IamIdentityCenter', 'SocialGoogle'). */
   account_type?: string
-  /** Host of the sign-in portal, for an organisation sign-in that recorded one. */
+  /** kiro-cli only: host of the sign-in portal, for an organisation sign-in that recorded one. */
   portal_host?: string
   /** kiro-cli only, and only for the dashboard owner. */
   email?: string
@@ -308,10 +349,18 @@ export interface KasLoginSources {
   name_pending: boolean
   /** The read of kiro-cli's account name failed: the name is unknown, the sign-in is not. */
   name_unreadable: boolean
-  /** Whether the two stored sign-ins are one account; `null` when that cannot be told. */
-  same_account: boolean | null
-  /** Removing this app's own sign-in would put sessions on kiro-cli's. */
-  can_use_kiro_cli: boolean
+  /**
+   * The main harness is Kiro CLI (kiro-cli's own launch), which runs only on
+   * kiro-cli's sign-in: this app's own is used by Kiro Agent alone. Absent from
+   * a gateway that predates the field, which reads as false.
+   */
+  kiro_cli_harness?: boolean
+  /**
+   * A Kiro Agent session with no sign-in stored here would run on kiro-cli's.
+   * Asked on every harness. Absent from a gateway that predates the field, which
+   * reads as false.
+   */
+  relay_runs_on_kiro_cli?: boolean
 }
 
 export interface KasLoginDeviceSession {
@@ -325,8 +374,21 @@ export interface KasLoginDeviceSession {
   expires_at: string
 }
 
+/** One Kiro profile a company sign-in offers on `choose_profile`. */
+export interface KasLoginProfile {
+  arn: string
+  name: string
+  region: string
+}
+
+/** The HTTP status and the error type of a profile lookup Kiro did not finish. */
+export interface KasLoginRefusal {
+  status: number
+  type?: string
+}
+
 export interface KasLoginPollResult {
-  status: 'pending' | 'authorized' | 'expired' | 'error'
+  status: 'pending' | 'authorized' | 'expired' | 'error' | 'choose_profile'
   /**
    * Machine-readable failure code — error responses carry one too. On an
    * `authorized` answer it can be `previous_identity_not_removed`: the new
@@ -335,9 +397,26 @@ export interface KasLoginPollResult {
    */
   code?: string
   error?: string
+  /** On `profile_lookup_failed` and `profile_lookup_throttled`: what Kiro answered
+   *  to the profile lookup. `type` is the error type's bare name, when the answer
+   *  named one. Absent when the lookup got no answer to read them from. */
+  refusal?: KasLoginRefusal
   /** On `authorized` after a begin with `replaces`: every other stored slot the
    *  switch removed so the new account is the one the store resolves to. */
   replaced?: string[]
+  /** On `choose_profile`: the profiles of every Kiro region this company sign-in
+   *  can use, and the one to preselect. The sign-in waits until a poll names one. */
+  profiles?: KasLoginProfile[]
+  selected?: string
+}
+
+/** The stored company sign-in's profiles, offered again: `login_id` takes the pick or the cancel. */
+export interface KasLoginProfileChoice {
+  login_id: string
+  profiles: KasLoginProfile[]
+  selected: string
+  /** The profile in use; '' when it is not one of `profiles`. */
+  current: string
 }
 
 /**
@@ -412,7 +491,7 @@ export interface AgentImportApplyResponse {
   agent_spec_rewritten?: boolean
 }
 
-export function createOnboardingEndpoints({ get, post, put, j, jNullable }: ClientTransport) {
+export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLoginRead }: ClientTransport) {
   const readiness = {
     // Background polls read the gateway's latched state (no kiro-cli subprocess).
     // `refresh` is the explicit user action (Refresh / Check again) that forces a
@@ -449,9 +528,9 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable }: Clie
     // read; every step that changes sign-in state is a POST for the same
     // CSRF/audit reasons as the spec repair above. Error responses carry a
     // machine-readable `code` field alongside the human message.
-    kasLoginStatus: () => get('/api/kas-login').then(j) as Promise<KasLoginStatus>,
+    kasLoginStatus: () => get('/api/kas-login').then(jKasLoginRead) as Promise<KasLoginStatus>,
     // Read-only: which stored sign-in sessions run as, and what each account is called.
-    kasLoginSources: () => get('/api/kas-login/sources').then(j) as Promise<KasLoginSources>,
+    kasLoginSources: () => get('/api/kas-login/sources').then(jKasLoginRead) as Promise<KasLoginSources>,
     // `replaces` names the vault slot (`KasLoginStatus.identity`) a signed-in
     // user is switching away from; the gateway removes it only once THIS login's
     // credential has landed, so a failed switch leaves the old account intact
@@ -464,12 +543,32 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable }: Clie
       post('/api/kas-login/device', { provider, ...(extra ?? {}) }).then(
         j,
       ) as Promise<KasLoginDeviceSession>,
-    kasLoginPoll: (login_id: string) =>
-      post('/api/kas-login/poll', { login_id }).then(j) as Promise<KasLoginPollResult>,
+    // `profile_arn` picks one of a `choose_profile` answer's profiles; a profile the
+    // sign-in did not offer answers 400 `unknown_profile`.
+    kasLoginPoll: (login_id: string, profile_arn?: string) =>
+      post('/api/kas-login/poll', profile_arn ? { login_id, profile_arn } : { login_id }).then(
+        j,
+      ) as Promise<KasLoginPollResult>,
+    // Lists the stored company sign-in's Kiro profiles again, with no new approval.
+    // `kasLoginPoll(login_id, arn)` stores the pick and `kasLoginCancel` drops it.
+    // A coded 409 says why there is nothing to choose (`no_other_profile`, ...).
+    kasLoginBeginProfileChoice: () =>
+      post('/api/kas-login/profiles').then(j) as Promise<KasLoginProfileChoice>,
     // Loopback begin answers 409 `loopback_unavailable` when this install shape
     // cannot receive the callback (or every allowlisted port is busy); the gate
-    // treats that as "start the device flow instead", not as a failure.
-    kasLoginBeginLoopback: (provider: string, extra?: { replaces?: string }) =>
+    // treats that as "start the device flow instead", not as a failure -- except
+    // for `external_idp` (the organization sign-in), which has no device flow, so
+    // the same 409 is shown as the reason it cannot start. The `external_idp_*`
+    // fields and `region` are that sign-in's optional organization lookup hints.
+    kasLoginBeginLoopback: (
+      provider: string,
+      extra?: {
+        replaces?: string
+        external_idp_domain?: string
+        external_idp_start_url?: string
+        region?: string
+      },
+    ) =>
       post('/api/kas-login/loopback', { provider, ...(extra ?? {}) }).then(
         j,
       ) as Promise<KasLoginLoopbackSession>,

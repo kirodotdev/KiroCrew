@@ -45,7 +45,11 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
     _entry = next((i for i in slot._queue if i["id"] == queue_id), None)
     from kiro_crew.dashboard import responsive_chat
 
-    if _entry is not None and responsive_chat.row_already_written(slot, _entry):
+    if (
+        _entry is not None
+        and responsive_chat.row_already_written(slot, _entry)
+        and not _entry.get(responsive_chat.PUT_BACK_KEY)
+    ):
         # Its user row is already in the transcript: removing only the queue
         # entry would leave the message there and hand the text back to the
         # composer, where sending it again writes a second copy.
@@ -61,6 +65,10 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
     if content is None:
         return web.json_response({"error": "queue item not found"}, status=404)
     _remove_queued_by_id(slot.messages, queue_id)
+    # A requeued steer's row says it runs as its own message; cancelled, it never will.
+    from kiro_crew.dashboard import steer_retract
+
+    steer_retract.settle_cancelled_requeue(state, slot, _entry)
     slot.invalidate_source_links()
     # A cross-session delivery has a sender holding a "queued, will run later"
     # receipt, and the retracted card below is on this session, which the sender
@@ -104,6 +112,8 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
     Accepts ``{"content": "new text"}`` and replaces the content of the
     matching queue item in place (order preserved).  Broadcasts a
     ``queue_edit`` WebSocket event so all connected clients update in sync.
+    An optional ``holder`` names the saving editor, whose hold alone the save
+    releases (400 when it is not a string or is too long).
     """
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -121,6 +131,11 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
     content = body.get("content")
     if not isinstance(content, str) or not content.strip():
         return web.json_response({"error": "content must be a non-empty string"}, status=400)
+    from kiro_crew.dashboard.queue_edit_hold import holder_of, release_and_drain
+
+    holder, holder_err = holder_of(body)
+    if holder_err is not None:
+        return holder_err
     queued = next((i for i in slot._queue if i.get("id") == queue_id), None)
     from kiro_crew.dashboard import responsive_chat
 
@@ -169,10 +184,9 @@ async def api_chat_slot_queue_edit(request: web.Request) -> web.Response:
         frame["editRev"] = edit_rev
     state.broadcast_ws("queue_edit", frame)
     # The edit is stored, so the hold its open editor placed can go: a turn
-    # that ended while the person typed starts now, with these words.
-    from kiro_crew.dashboard.queue_edit_hold import release_and_drain
-
-    release_and_drain(state, slot, entry)
+    # that ended while the person typed starts now, with these words. Only
+    # this editor's hold: another tab may still have the card open.
+    release_and_drain(state, slot, entry, holder)
     state.push_slots_update()
     sel().log_tool_invocation(
         session_key=f"dashboard:{name}",
@@ -220,9 +234,10 @@ async def api_chat_slot_queue_reorder(request: web.Request) -> web.Response:
     # Reorder: place requested ids first in given order, then any remaining
     reordered = [by_id[qid] for qid in order if qid in by_id]
     remaining = [item for item in slot._queue if item["id"] not in set(order)]
-    slot._queue[:] = reordered + remaining
-    # Reorder the queued messages in the messages list to match
-    _reorder_queued_rows(slot.messages, order)
+    from kiro_crew.dashboard.responsive_chat import keep_put_back_groups
+
+    slot._queue[:] = keep_put_back_groups(reordered + remaining, slot._queue)
+    _reorder_queued_rows(slot.messages, [item["id"] for item in slot._queue])
     slot.invalidate_source_links()
     state.broadcast_ws(
         "queue_reorder", {"slot": name, "order": [item["id"] for item in slot._queue]}

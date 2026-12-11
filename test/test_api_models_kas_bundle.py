@@ -25,6 +25,7 @@ from aiohttp import web
 
 from kiro_crew import model_registry
 from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk import engine_sign_in as _sign_in
 from kiro_crew.agent_sdk import kas_model_catalog as catalog
 from kiro_crew.auth.service import KasLoginService
 from kiro_crew.auth.store import KasToken, TokenStore
@@ -50,7 +51,7 @@ def _isolated_registry(_floor_monkeypatch):
 def ready(monkeypatch):
     """Engine installed and the vault signed in: the gate passes."""
     monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
-    monkeypatch.setattr(bundle, "_vault_signed_in", lambda: True)
+    monkeypatch.setattr(bundle, "_engine_signed_in", lambda: True)
     monkeypatch.setattr(catalog, "vault_identity", lambda: _ID)
 
 
@@ -99,7 +100,7 @@ class TestReadiness:
     async def test_an_engine_this_host_cannot_run_is_a_coded_503(self, monkeypatch):
         monkeypatch.setattr(bundle, "_bundle_installed", lambda: False)
         monkeypatch.setattr(bundle, "_engine_installable_here", lambda: False)
-        monkeypatch.setattr(bundle, "_vault_signed_in", lambda: True)
+        monkeypatch.setattr(bundle, "_engine_signed_in", lambda: True)
         resp = await bundle.api_models_kas_bundle(_request())
         assert resp.status == 503
         assert _body(resp)["code"] == bundle.KAS_BUNDLE_NOT_INSTALLED_CODE
@@ -111,7 +112,7 @@ class TestReadiness:
         # raising=False: if the seam is ever removed, the test fails on the
         # assertion rather than on the patch.
         monkeypatch.setattr(bundle, "_engine_installable_here", lambda: True, raising=False)
-        monkeypatch.setattr(bundle, "_vault_signed_in", lambda: True)
+        monkeypatch.setattr(bundle, "_engine_signed_in", lambda: True)
         monkeypatch.setattr(catalog, "vault_identity", lambda: _ID)
         resp = await bundle.api_models_kas_bundle(_request())
         assert resp.status == 200
@@ -119,7 +120,7 @@ class TestReadiness:
 
     async def test_a_signed_out_vault_is_a_coded_503(self, monkeypatch):
         monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
-        monkeypatch.setattr(bundle, "_vault_signed_in", lambda: False)
+        monkeypatch.setattr(bundle, "_engine_signed_in", lambda: False)
         resp = await bundle.api_models_kas_bundle(_request())
         assert resp.status == 503
         body = _body(resp)
@@ -136,6 +137,13 @@ class TestTheList:
         (row,) = _body(resp)
         assert row["model_name"] == "auto"
         assert row["context_window"] > 0
+        # Unmarked: this route's cold probe sends ``models_changed`` once it records.
+        assert "cold" not in row
+
+    async def test_the_workload_route_marks_its_cold_answer(self, ready):
+        """It starts no probe either, so the page has to be told to read again."""
+        (row,) = _body(await bundle.api_models_kas_workload(_request()))
+        assert row.get("cold") is True
 
     async def test_cold_starts_the_background_probe_and_a_recording_does_not(
         self, ready, monkeypatch
@@ -148,8 +156,23 @@ class TestTheList:
         )
         await bundle.api_models_kas_bundle(_request())
         assert calls == [ACP_BACKEND_KAS]
-        _record({"id": "auto", "name": "Auto", "rate": 1})
+        _record({"id": "auto", "name": "Auto", "rate": 1}, {"id": "model-x", "rate": 2})
         await bundle.api_models_kas_bundle(_request())
+        assert calls == [ACP_BACKEND_KAS]
+
+    async def test_a_recording_of_auto_alone_is_served_and_read_again(self, ready, monkeypatch):
+        """After a restart, a reopened chat on an engine whose model list has not
+        landed answers ``auto`` alone and that is recorded; the probe still runs,
+        so the account's full list replaces it instead of ``auto`` staying for good."""
+        from kiro_crew.dashboard.handlers import models_cold_probe
+
+        calls: list[str] = []
+        monkeypatch.setattr(
+            models_cold_probe, "start_cold_model_probe", lambda _s, b: calls.append(b) or True
+        )
+        _record({"id": "auto", "name": "Auto", "rate": 1})
+        (row,) = _body(await bundle.api_models_kas_bundle(_request()))
+        assert (row["model_name"], row["rate_multiplier"]) == ("auto", 1)
         assert calls == [ACP_BACKEND_KAS]
 
     async def test_recorded_rows_carry_the_multiplier_and_only_known_windows(self, ready):
@@ -208,6 +231,60 @@ class TestTheList:
         namespace = agents.model_registry_namespace(ACP_BACKEND_KAS)
         assert set(model_registry.advertised_models(namespace)) >= {"auto", "model-x"}
         assert model_registry.rate_multiplier("model-x", namespace) == 2.0
+
+
+@pytest.mark.asyncio
+class TestAKeySignIn:
+    """``agent.kas_api_key_sign_in``: the engine signs in with ``KIRO_API_KEY``, so the
+    gate passes and the list is kept under the key's own account key."""
+
+    @pytest.fixture
+    def signin(self, monkeypatch):
+        """The engine's sign-in as ``engine_sign_in`` reads it; a test moves ``now``."""
+        state = SimpleNamespace(now=_sign_in.EngineSignIn(_sign_in.API_KEY, "api-key:first"))
+        monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
+        monkeypatch.setattr(_sign_in, "engine_sign_in", lambda *_a, **_kw: state.now)
+        return state
+
+    async def test_the_key_passes_the_gate_and_a_cold_list_starts_the_probe(
+        self, signin, monkeypatch
+    ):
+        """RED on main: the gate asked the vault alone and answered 503."""
+        from kiro_crew.dashboard.handlers import models_cold_probe
+
+        calls: list[str] = []
+        monkeypatch.setattr(
+            models_cold_probe, "start_cold_model_probe", lambda _s, b: calls.append(b) or True
+        )
+        resp = await bundle.api_models_kas_bundle(_request())
+        assert resp.status == 200
+        assert [row["model_name"] for row in _body(resp)] == ["auto"]
+        assert calls == [ACP_BACKEND_KAS]
+
+    async def test_the_keys_list_is_served_to_that_key_alone(self, signin):
+        """A changed key and a sign-in stored beside the key each read as another
+        account: cold, never the first key's list. A key that does not sign the engine
+        in is the coded 503, and the first key coming back is served its list again."""
+        _record({"id": "auto", "rate": 1}, {"id": "seat-model"}, identity="api-key:first")
+        served = _body(await bundle.api_models_kas_bundle(_request()))
+        assert [row["model_name"] for row in served] == ["auto", "seat-model"]
+
+        for other in (
+            _sign_in.EngineSignIn(_sign_in.API_KEY, "api-key:rotated"),
+            _sign_in.EngineSignIn(_sign_in.LOGIN, "fingerprint-of-account-a", key_ignored=True),
+        ):
+            signin.now = other
+            cold = await bundle.api_models_kas_bundle(_request())
+            assert [row["model_name"] for row in _body(cold)] == ["auto"], other
+
+        signin.now = _sign_in.EngineSignIn(_sign_in.NONE, "", key_ignored=True)
+        refused = await bundle.api_models_kas_bundle(_request())
+        assert refused.status == 503
+        assert _body(refused)["code"] == bundle.KAS_BUNDLE_SIGN_IN_REQUIRED_CODE
+
+        signin.now = _sign_in.EngineSignIn(_sign_in.API_KEY, "api-key:first")
+        again = _body(await bundle.api_models_kas_bundle(_request()))
+        assert [row["model_name"] for row in again] == ["auto", "seat-model"]
 
 
 @pytest.mark.asyncio
@@ -326,6 +403,16 @@ class TestTheCrewSignInRelay:
         (row,) = _body(await agents.api_models(_request()))
         assert row["model_name"] == "auto"
 
+    async def test_a_cold_answer_is_marked_and_a_recorded_auto_alone_is_not(self, relay):
+        """The mark is how the dashboard tells a cold ``auto`` from a list that holds
+        only ``auto``: a cold one is not saved as its last-good list, and it reads again."""
+        (cold,) = _body(await agents.api_models(_request()))
+        assert cold.get("cold") is True
+        _record({"id": "auto"})
+        (row,) = _body(await agents.api_models(_request()))
+        assert row["model_name"] == "auto"
+        assert "cold" not in row
+
     @staticmethod
     def _timed_out() -> web.Response:
         """The gate's own answer when its kiro-cli check timed out."""
@@ -336,9 +423,9 @@ class TestTheCrewSignInRelay:
     async def test_a_timed_out_check_with_nothing_recorded_keeps_the_gates_503(
         self, relay, monkeypatch
     ):
-        """A timeout passes on a later read, so the 503 keeps the dashboard on the
-        list it holds and reading again. A cold ``auto`` here would be saved over
-        that list and end the retry."""
+        """A timeout passes on a later read: it is a failed read the page reports,
+        not a cold list, so the 503 keeps the dashboard on the list it holds and
+        reading again."""
         monkeypatch.setattr(
             agents, "reject_if_kiro_unverified", AsyncMock(return_value=self._timed_out())
         )

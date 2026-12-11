@@ -25,6 +25,7 @@ from kiro_crew.instances.registry import (
     InstancesRegistry,
     ancestor_ids,
 )
+from kiro_crew.instances.ssh_tunnel_manager import TunnelState
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.sel import sel
 
@@ -236,6 +237,22 @@ def _moves_the_tunnel(reg, instance_id: str, changes: dict) -> bool:
 def _status_for(state: "DashboardState", instance_id: str) -> dict:
     """Live tunnel status dict for an instance, or a disconnected default.
 
+    ``connected`` here is a promise that the crew can answer a request over its
+    forward, which the proxy refuses until the crew's token is stored
+    (``proxy_no_credential``). ``connect`` opens the forward first and mints over
+    it afterwards, so the tunnel is CONNECTED for the whole mint with no token
+    behind it; a crew in that state is reported ``connecting``, because the
+    sidebar polls a connected crew's sessions and a poll landing then would be
+    journaled as an error on a crew that is coming up fine. Derived from the
+    token store on each read rather than recorded, so nothing goes stale: a
+    connect cancelled mid-mint reads ``connecting`` until the connect handler's
+    token probe re-mints, and a self-heal rebuild that moved the forward and
+    dropped the old token reads ``connecting`` until its own mint is stored. A
+    headless or Fargate crew's forward reaches a turn API and needs no token (its
+    status carries the turn URL), so it reads ``connected`` as soon as it is up.
+    The manager's own ``status()`` is untouched: the peer requests and the
+    remote verbs ask it about the forward, and keep their own refusals.
+
     When there is no live tunnel but the manager retained a failure reason from
     a failed connect/reconnect (e.g. a startup auto-revive that couldn't reach
     the host), report an ``error`` state carrying that reason so a sticky tab
@@ -246,6 +263,12 @@ def _status_for(state: "DashboardState", instance_id: str) -> dict:
         st = mgr.status(instance_id)
         if st is not None:
             d = st.to_dict()
+            if (
+                d.get("state") == TunnelState.CONNECTED.value
+                and not d.get("turn_url")
+                and not mgr.get_token(instance_id)
+            ):
+                d["state"] = TunnelState.CONNECTING.value
             # Surface token TTL remaining (lives on the manager, not the status).
             ttl = mgr.token_ttl_remaining(instance_id)
             if ttl is not None:
@@ -260,7 +283,11 @@ def _status_for(state: "DashboardState", instance_id: str) -> dict:
             return d
         last_err = mgr.last_error(instance_id)
         if last_err:
-            return {"instance_id": instance_id, "state": "error", "error": last_err}
+            d = {"instance_id": instance_id, "state": "error", "error": last_err}
+            code = mgr.last_error_code(instance_id)
+            if code:
+                d["error_code"] = code
+            return d
     return {"instance_id": instance_id, "state": "disconnected"}
 
 

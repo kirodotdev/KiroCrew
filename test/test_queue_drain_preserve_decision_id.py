@@ -1,16 +1,17 @@
 """A merged queue drain keeps every ``spec_decision_delivery_id`` it folds.
 
 A spec decision answer that arrives while the slot is busy is queued, carrying
-``meta.spec_decision_delivery_id`` (the id its outbox row matches on in
-``decision_outbox._deliver_pending_decision``). When two answers are queued the
-drain can fold them into one user row, and the row's meta is the union of the
-entries' meta. ``spec_decision_delivery_id`` is a scalar, so a plain union keeps
-only the last writer -- the earlier answer's outbox record then finds no row
-carrying its id and reports the answer as un-relayed, so it is dispatched again.
+``meta.spec_decision_delivery_id`` (the id Spec Builder's decision outbox matches
+a row on). When two answers are queued the drain can fold them into one user row,
+and the row's meta is the union of the entries' meta. ``spec_decision_delivery_id``
+is a scalar, so a plain union keeps only the last writer -- the earlier answer's
+outbox record then finds no row carrying its id and reports the answer as
+un-relayed, so it is dispatched again.
 
 These pins cover the merged-row shape (``spec_decision_delivery_ids`` names every
-id the row stands for), the single-entry case (unchanged scalar shape), and the
-matcher reading both the scalar and the list.
+id the row stands for) and the single-entry case (unchanged scalar shape). The
+matcher that reads both the scalar and the list is the app's own, pinned in its
+repository (``tests/test_decision_outbox_merged_rows.py``).
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ def _user_rows(slot) -> list[dict]:
 
 
 def _queue_decision_answer(slot, text: str, delivery_id: str) -> None:
-    """Mimic runtime._dispatch_turn's busy branch for a decision answer.
+    """Mimic Spec Builder's busy branch for a decision answer.
 
     It queues with ``meta`` carrying the decision delivery id next to the
     containment snapshot and marks the entry user-origin, which is what lets two
@@ -105,28 +106,3 @@ async def test_single_entry_keeps_the_scalar_shape(tmp_path, monkeypatch):
     meta = rows[-1].get("meta") or {}
     assert meta.get("spec_decision_delivery_id") == _ID_A
     assert "spec_decision_delivery_ids" not in meta
-
-
-def test_matcher_reads_both_scalar_and_list():
-    """The outbox already-relayed scan matches a delivery id against both the
-    scalar key and the merged list, so a folded earlier answer is still seen."""
-    from kiro_crew.apps.builtins.spec_builder.backend.orchestration.decision_outbox import (
-        _row_carries_delivery_id,
-    )
-
-    # Scalar match (single-entry row, the common case).
-    assert _row_carries_delivery_id({"meta": {"spec_decision_delivery_id": _ID_A}}, _ID_A)
-    # List match: the earlier id on a merged row, which the scalar lost.
-    assert _row_carries_delivery_id(
-        {
-            "meta": {
-                "spec_decision_delivery_id": _ID_B,
-                "spec_decision_delivery_ids": [_ID_A, _ID_B],
-            }
-        },
-        _ID_A,
-    )
-    # No false positive.
-    assert not _row_carries_delivery_id({"meta": {"spec_decision_delivery_id": _ID_B}}, _ID_A)
-    assert not _row_carries_delivery_id({"meta": {}}, _ID_A)
-    assert not _row_carries_delivery_id({}, _ID_A)

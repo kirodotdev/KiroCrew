@@ -14,6 +14,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import (
@@ -35,13 +36,16 @@ if TYPE_CHECKING:
         KIRO_TOOL_ALIASES,
         TOOL_AUTO_APPROVE,
         SpecDeniedGrant,
+        SpecParentLimits,
         ToolHookResult,
         _bounded_pattern_search,
         _every_operation_names_a_path,
+        as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
         computer_use_action_from_title,
         logger,
+        mcp_title_to_ref,
         policy_aliases,
         security,
         target_paths,
@@ -104,9 +108,9 @@ class ToolCall:
     #: ``description`` rather than the literal command (``select_tool_title`` in
     #: ``acp/_dispatch_parts/surfaced_text.py`` prefers ``description`` over ``command``), so it is
     #: UNTRUSTED for security decisions: every deny tier also runs against
-    #: ``command`` when one is present, and a match on EITHER denies. Auto-approve
-    #: stays keyed on the title only -- failing to auto-approve merely falls
-    #: through to interactive approval.
+    #: ``command`` when one is present, and a match on EITHER denies. A shell
+    #: call without a verified MCP identity has its ``auto_approve_tools`` grant
+    #: read from ``command``, never the title (``shell_grant_match``).
     title: str
     #: The ACP semantic kind (``read``/``edit``/``fetch``/…), passed through
     #: verbatim from the frame, so an arbitrary agent-influenced string. It lets
@@ -231,17 +235,31 @@ class ToolCall:
     #: ``AcpEvent.spec_granted_read_paths``: the same for the read ``allowedPaths``,
     #: against the target of a file read. Empty grants nothing.
     spec_granted_read_paths: tuple[str, ...] = ()
+    #: ``AcpEvent.spec_parent_limits``: for a KAS sub-agent run, one
+    #: ``SpecParentLimits`` per agent above it. Read by the ``spec-parent-limits``
+    #: row only, which REFUSES what any of them refuses. Empty refuses nothing.
+    spec_parent_limits: tuple[SpecParentLimits, ...] = ()
     #: ``AcpEvent.harness_builtin_tool``: the kiro-cli read built-in a claude call
     #: is for, from the name claude-agent-acp stamped on the tool_call frame. A
     #: deny target, so a rule on ``web_fetch`` binds claude's WebFetch, and the
     #: claude half of the read-only built-in proof. Never a grant.
     harness_builtin_tool: str = ""
+    #: The URL of a proven web fetch (:func:`proven_fetch_url`), which the path rule
+    #: does not resolve. Empty for every other call.
+    fetch_url: str = ""
     #: ``AcpEvent.deepseek_tool_name``: the DeepSeek Harness tool a call is for, as
     #: its tool_call frame stated it. Read by the gate on a ``classifier_only``
     #: (READ_ONLY) turn only: a deny target and a governance identity under both
     #: its own name and its kiro-cli policy name, and the deepseek half of the
     #: read-only built-in proof.
     deepseek_tool_name: str = ""
+    #: The ``mcp__<server>__<tool>`` name the harness's own ``tool_call`` frame
+    #: stated for the call (:func:`stated_mcp_name`). claude-agent-acp sends no
+    #: ``_meta.kiro`` and titles an MCP call ``<server>: <tool>``, so this is the
+    #: only place such a call keeps the name a deny rule is written in. A deny
+    #: target, and the ``mcp-auto-deny`` tier's reading of a call with no server.
+    #: Never a grant: which ``__`` ends the server is a guess.
+    stated_mcp_name: str = ""
     #: The ``spawn_run`` target the governance spawn policy judges.
     spawn_target: str = ""
     #: The agent that ACTUALLY ran (``read_effective_agent``), never the slot's
@@ -249,6 +267,14 @@ class ToolCall:
     #: for a slot that carries none. Not on the event, so ``from_event`` leaves it
     #: empty unless the site overrides it; empty yields no identity (fail-closed).
     resolved_agent: str = ""
+    #: The agent the session was started with (``wrapper_chain.effective_agent``,
+    #: the reading behind ``resolved_agent``), for a surface that stamps no
+    #: ``resolved_agent``. A subagent and a task step stamp the one the session's own
+    #: switch moved it to; else a subagent stamps the agent its run names, since its
+    #: shared runtime's ``_agent`` is the parent's. Read only to check a standing
+    #: grant's launch binding (``tool_grant_launch_audit``), so it lends no app
+    #: identity. Not on the event; empty leaves the binding unchecked.
+    served_agent: str = ""
     #: ``(app, agent)`` of an unattended run that has no slot: the app the gateway
     #: stamped on the run (a cron job's ``created_by``) and the agent that actually
     #: ran it. Read by the ``app-own-tools`` grant alone, and only when the surface
@@ -318,8 +344,11 @@ class ToolCall:
             "spec_granted_read_paths": _granted_patterns(
                 getattr(event, "spec_granted_read_paths", None)
             ),
+            "spec_parent_limits": as_parent_limits(getattr(event, "spec_parent_limits", ())),
             "harness_builtin_tool": getattr(event, "harness_builtin_tool", "") or "",
+            "fetch_url": proven_fetch_url(event),
             "deepseek_tool_name": getattr(event, "deepseek_tool_name", "") or "",
+            "stated_mcp_name": stated_mcp_name(event),
             "spawn_target": getattr(event, "spawn_target", "") or "",
         }
         values.update(overrides)
@@ -328,9 +357,9 @@ class ToolCall:
     def kwargs(self) -> dict[str, Any]:
         """The event-derived keywords of ``HookManager.on_tool_call`` for this call.
 
-        ``title``, ``resolved_agent`` and ``app_run`` are left out: a site passes
-        the title positionally and the other two beside the surface keywords, so a
-        splat of this dict can never collide with any of them.
+        ``title``, ``resolved_agent``, ``served_agent`` and ``app_run`` are left
+        out: a site passes the title positionally and the others beside the surface
+        keywords, so a splat of this dict can never collide with any of them.
         """
         return {
             "tool_kind": self.kind,
@@ -355,10 +384,17 @@ class ToolCall:
             "spec_shell_readonly": self.spec_shell_readonly,
             "spec_granted_paths": self.spec_granted_paths,
             "spec_granted_read_paths": self.spec_granted_read_paths,
+            "spec_parent_limits": self.spec_parent_limits,
             "harness_builtin_tool": self.harness_builtin_tool,
+            "fetch_url": self.fetch_url,
             "deepseek_tool_name": self.deepseek_tool_name,
+            "stated_mcp_name": self.stated_mcp_name,
             "spawn_target": self.spawn_target,
         }
+
+    def names_fetch_url(self, text: str) -> bool:
+        """*text* is this call's proven fetch URL (:attr:`fetch_url`) or ``Fetch <url>``."""
+        return is_fetch_url_text(text, self.fetch_url)
 
 
 def _granted_names(value: object) -> frozenset[str]:
@@ -841,7 +877,9 @@ def set_builtin_app_agents(mapping: "Mapping[str, str]") -> None:
     Called beside the two sets (``builtin_adoption_gate.publish_gate_app_trust``)
     with ``apps.execution.builtin_app_agents()`` —
     derived only from shipped manifests whose install is builtin-owned (or adopted
-    with a kept server, ``apps.builtin_adoption_gate``), with
+    from its pin with a kept server or with agent tools its wheel copy declares,
+    ``apps.builtin_adoption_gate``; once a release deleted that copy, the agent
+    names its pin row froze), with
     ambiguous names already dropped. Dependency-inverted like
     ``set_builtin_app_names`` so ``hooks`` never imports ``apps``. Idempotent; a
     later call replaces the map.
@@ -876,7 +914,9 @@ def _builtin_app_for_agent(resolved_agent: str) -> str:
     itself is built solely from IMMUTABLE shipped manifests, so nothing the
     client sent decides which app an agent belongs to.
 
-    Used ONLY to satisfy the app-own-server auto-approve. Deliberately NOT
+    Used ONLY to satisfy the app-own-server auto-approve and the app-own-tools
+    one (``apps.own_agent_tools.gate_grants``, which also needs the run's own app
+    stamp to name the same app). Deliberately NOT
     written back to ``Slot._app``: that field also drives app ISOLATION (which
     app may delete or retitle a slot), so marking a dashboard-created slot
     app-owned would widen those checks. Pure in-memory lookup; fail-closed before
@@ -907,6 +947,90 @@ def mcp_identity_ref(mcp_server_name: str, mcp_tool_name: str) -> str:
     if not mcp_tool_name:
         return f"@{mcp_server_name}"
     return f"@{mcp_server_name}/{mcp_tool_name}"
+
+
+def mcp_deny_refs(call: ToolCall, normalized: str) -> list[str]:
+    """The spellings of *call*'s MCP identity the ``mcp-auto-deny`` tier matches:
+    ``@server/tool``, ``Running: @server/tool`` and the bare ``@server``.
+
+    The identity is the ``_meta.kiro`` server/tool pair when the call carries one
+    (verified or not). A call with no server is read from the two places a harness
+    that sends no ``_meta.kiro`` (claude) names its MCP tool as
+    ``mcp__<server>__<tool>``: its title without the display prefix (*normalized*),
+    and the name its ``tool_call`` frame stated (:attr:`ToolCall.stated_mcp_name`),
+    which is all that keeps the name once the title reads ``<server>: <tool>``.
+    Each goes through ``mcp_title_to_ref``, the last-``__`` split the governance
+    ceilings use, and a rule on either denies. This reading feeds that deny and
+    nothing else: the title is agent-influenced and the split is a guess, so no
+    grant tier ever sees it.
+    """
+    if call.mcp_server:
+        tool_ref = mcp_identity_ref(call.mcp_server, call.mcp_tool)
+        identities = [(tool_ref, mcp_identity_ref(call.mcp_server, ""))]
+    else:
+        tool_refs = [
+            mcp_title_to_ref(name)
+            for name in dict.fromkeys((normalized, call.stated_mcp_name))
+            if name.startswith("mcp__")
+        ]
+        identities = [(ref, ref.partition("/")[0]) for ref in tool_refs]
+    return [
+        ref
+        for tool_ref, server_ref in identities
+        if server_ref != "@"
+        for ref in (tool_ref, f"Running: {tool_ref}", server_ref)
+    ]
+
+
+def stated_mcp_name(event: object) -> str:
+    """The ``mcp__<server>__<tool>`` name the harness stated for the call, or ``""``.
+
+    Read from ``harness_tool_id``, the name the harness itself stamped on the
+    preceding ``tool_call`` frame (claude: ``claude#mcp__srv__tool``), never from
+    the title. Any other stated name, and an id no harness table qualifies, is ``""``.
+    """
+    # Imported at call time, as in ``proven_fetch_url``.
+    from kiro_crew.agent_sdk import harness_id_tool_name
+
+    name = harness_id_tool_name(_plain_str(getattr(event, "harness_tool_id", "")))
+    return name if name.startswith("mcp__") else ""
+
+
+def proven_fetch_url(event: object) -> str:
+    """The URL a proven web-fetch call opens over the network, or ``""``.
+
+    Proven by ``harness_tool_id``, the name the harness itself stamped on the
+    preceding ``tool_call`` frame (claude: ``claude#WebFetch``), never by this
+    frame's ``tool_kind``, which the payload can forge (Antigravity alone names an
+    unnamed call from its kind, ``ANTIGRAVITY_TOOL_ID_BY_KIND``); no table row
+    names an MCP tool. The URL is the trusted params' ``url``, and only a whole
+    ``http(s)`` URL with a host.
+    On any other tool a URL-shaped string is still a path to resolve:
+    ``https://.aws/credentials`` reaches a credential file through a planted
+    ``https:`` link.
+    """
+    # Imported at call time: an owner's own imports are inert for its functions
+    # (:mod:`kiro_crew.hook_runtime`), and the ``hooks`` facade does not import the SDK.
+    from kiro_crew.agent_sdk import is_harness_web_fetch
+
+    if not is_harness_web_fetch(_plain_str(getattr(event, "harness_tool_id", ""))):
+        return ""
+    if getattr(event, "raw_params_trusted", False) is not True:
+        return ""
+    params = getattr(event, "raw_tool_params", None)
+    url = params.get("url") if isinstance(params, dict) else None
+    if not isinstance(url, str):
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    return url if parts.scheme in ("http", "https") and parts.hostname else ""
+
+
+def is_fetch_url_text(text: str, fetch_url: str) -> bool:
+    """*text* is the proven fetch URL, or the ``Fetch <url>`` title claude gives it."""
+    return bool(fetch_url) and text in (fetch_url, f"Fetch {fetch_url}")
 
 
 def title_is_trusted_mcp_identity(
@@ -1090,6 +1214,21 @@ def _tool_matches(pattern: str, tool_name: str) -> bool:
     if pattern == "*":
         return True
     return fnmatch.fnmatch(tool_name.lower(), pattern.lower())
+
+
+def _grant_matches(pattern: str, tool_name: str) -> bool:
+    """Match an ``auto_approve_tools`` grant the way :func:`_tool_matches` does,
+    except that ``/`` and ``\\`` stay different characters.
+
+    ``fnmatchcase`` on lowered strings, not ``fnmatch``: on Windows ``fnmatch``
+    runs ``ntpath.normcase``, which also folds ``/`` into ``\\``, so a grant for
+    ``Running: del /q foo`` would approve ``Running: del \\q foo``. Deny and
+    confirm lists keep :func:`_tool_matches`; folding there only denies or asks
+    more.
+    """
+    if pattern == "*":
+        return True
+    return fnmatch.fnmatchcase(tool_name.lower(), pattern.lower())
 
 
 def _hook_matcher_alternatives(matcher: str) -> list[str]:

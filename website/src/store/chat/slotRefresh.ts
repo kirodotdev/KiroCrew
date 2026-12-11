@@ -7,7 +7,7 @@ import type { ChatMessage } from '../../types'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, safeKey, type SlotQueueItem } from './wire'
-import { deduplicateByMid, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch } from './transcript'
+import { deduplicateByMid, endsInRunningCall, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
 import { PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING, SLOT_DETAIL_MAX_LIMIT, countMatchedFetchLimit, pagingCursorAfterKeptHead, slotCoverageShortfall } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import {
@@ -21,6 +21,9 @@ import { hydrateQueuedBubbles } from './queue'
 import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
 import { walkWindowBackTo } from './windowWalk'
+import { recordSlotRead } from '../../dev/slotReadCounts'
+import { settleToolLogFromRows, settleUnreturnedToolCalls } from './activity'
+import { rowsLandedDuringFetch } from './slotSwitch'
 
 /** The two row kinds a person decides on and the client stamps locally: a tool
  *  permission and an MCP server's elicitation. Both are held out of a refreshed
@@ -222,6 +225,7 @@ export const refreshSlot = createAsyncThunk<
     ).length
     const want = matched ?? Math.min(Math.max(held, PANE_HYDRATE_LIMIT), REFRESH_LIMIT_CEILING)
     const spanIsTrustworthy = !(want > held && hasUnidentifiedDurableRow(view))
+    recordSlotRead(key)
     const page = await fetchSlotDetail(key, want)
     /* Is this page safe to hand a reducer that REPLACES the transcript with it?
      * It is, on any one of three counts -- and each is a different relationship
@@ -285,7 +289,10 @@ export const refreshSlot = createAsyncThunk<
     const reachMid = reachMidForTs(viewNow, reachTs)
     const pageHoldsReach = !reachMid || page.messages.some(m => m.meta?.mid === reachMid)
     if (!page.hasMore || spansView || (overlapsView && pageHoldsReach)) return finish(page)
-    const walked = await walkWindowBackTo(key, page, viewNow, reachMid)
+    const countAs = import.meta.env.DEV
+      ? `refresh:${refreshWalkReason({ overlapsView, pageHoldsReach, spanIsTrustworthy, viewNow, serverRowsNow, page: page.messages, viewCounts, pageCounts })}`
+      : undefined
+    const walked = await walkWindowBackTo(key, page, viewNow, reachMid, countAs)
     /* The walk adds up to `WINDOW_WALK_MAX_PAGES` more awaits, and every row it
      * returns is no newer than the FIRST page. A live chunk or a new row that
      * reduces in that window is in the view but not in the walked payload, and
@@ -306,6 +313,35 @@ export const refreshSlot = createAsyncThunk<
     return finish(walked)
   },
 )
+
+/** Dev-build only (`slotReadCounts`): the first condition, in this order, that
+ *  sent a refresh into its walk. Built from the checks the thunk already ran;
+ *  `unidentified-floor` uses the walk's own anchor rule (no `requireTs`). */
+function refreshWalkReason(c: {
+  overlapsView: boolean
+  pageHoldsReach: boolean
+  spanIsTrustworthy: boolean
+  viewNow: ChatMessage[]
+  serverRowsNow: ChatMessage[]
+  page: ChatMessage[]
+  viewCounts: Map<string, number>
+  pageCounts: Map<string, number>
+}): string {
+  if (c.overlapsView && !c.pageHoldsReach) return 'reach-missing'
+  if (c.serverRowsNow.length === 0) return 'no-identity'
+  const viewOldest = c.serverRowsNow[0].meta?.mid
+  if (!c.spanIsTrustworthy && idAnchorsOneRow(viewOldest, c.viewNow, c.page, c.viewCounts, c.pageCounts)) {
+    return 'unidentified-floor'
+  }
+  const ambiguous = (id: unknown): boolean => {
+    if (typeof id !== 'string' || id.length === 0) return false
+    if ((c.viewCounts.get(id) ?? 0) > 1 || (c.pageCounts.get(id) ?? 0) > 1) return true
+    const inView = c.viewNow.find(m => m.meta?.mid === id)?.ts
+    const inPage = c.page.find(m => m.meta?.mid === id)?.ts
+    return !!inView && !!inPage && inView !== inPage
+  }
+  return ambiguous(viewOldest) || ambiguous(c.page[0]?.meta?.mid) ? 'ambiguous-mid' : 'disjoint'
+}
 
 /** The `meta.mid` of the one durable row in `view` whose `ts` is `ts`, or
  *  undefined when none or more than one row carries it, or the row has no mid. */
@@ -417,6 +453,7 @@ export const warmSlotCache = createAsyncThunk(
      * page-back away, upgrade when such history stops existing. */
     const legacyUnbounded = limit === undefined
     const pageLimit = limit ?? SLOT_DETAIL_MAX_LIMIT
+    recordSlotRead(key)
     const first = await fetchSlotDetail(key, pageLimit)
     /* Coverage, MEASURED against the rows this pane holds -- the same check
      * `switchSlot` runs after its bounded read, for the same reason: the window
@@ -436,7 +473,13 @@ export const warmSlotCache = createAsyncThunk(
     const reachMid = reachMidForTs(cache, reachTs)
     const missesReach = reachMid && !first.messages.some(m => m.meta?.mid === reachMid)
     if (legacyUnbounded || missesReach || slotCoverageShortfall({ cached: cache, window: first.messages }) > 0) {
-      const walked = await walkWindowBackTo(key, first, cache, reachMid)
+      const countAs = import.meta.env.DEV
+        ? `warm:${unplaceable ? 'no-ts'
+          : legacyUnbounded
+            ? cache.some(m => isDurableRow(m) && typeof m.meta?.mid === 'string' && m.meta.mid.length > 0) ? 'unidentified-floor' : 'no-identity'
+            : missesReach ? 'reach-missing' : 'shortfall'}`
+        : undefined
+      const walked = await walkWindowBackTo(key, first, cache, reachMid, countAs)
       /* A hole the walk cannot close: the window anchors the cache, yet the cache
        * holds a row at or after that anchor which the window lacks. Walking older
        * cannot reach a row that is NEWER than the window's start -- either a
@@ -520,6 +563,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       if (endedTurnHistory) return
       // This page loads the pane a failed open left empty (see `slotOpenFailed`).
       if (state.slotOpenFailed === key) state.slotOpenFailed = null
+      if (state.switchSlotGone?.kind === 'failed' && state.switchSlotGone.key === key) state.switchSlotGone = null
       // A queue hand-off emits no `chat_done` for the turn it ends, so the guard
       // above cannot see a page captured before a requeued steer's drain. Such a
       // page still shows the steer's old row un-retired and lacks the drained
@@ -683,7 +727,12 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
           end += 1
         }
       }
-      const raced = running
+      // The segment, tool and card rows a live frame added after the page was read
+      // (see `rowsLandedDuringFetch`). One proves an idle page was read before the
+      // turn that wrote it, as a live send does (`switchSlot.fulfilled` reads it
+      // so), and that turn's reply is the tab's own as on a running page.
+      const landedDuringRead = rowsLandedDuringFetch(rowsBeforeRefresh, action.payload.idsAtDispatch, state.messages)
+      const raced = running || landedDuringRead.length > 0
         ? racedStreamingRows(rowsBeforeRefresh, messages, state.messages, floorForGen(state.lastChunkSeq, state.lastChunkGen, snapshotChunkGen(messages)))
         : undefined
       if (raced?.replace) {
@@ -701,7 +750,44 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         }
         state.messages.splice(at, 0, ...raced.rows)
       }
-      const pagePredatesLiveSend = !running && liveSends.length > 0
+      // Each one `raced` has not put back goes after the nearest row above it on
+      // screen that the rebuilt view holds, and past any page row the view never
+      // held (one the tab missed), since a live row is newer than the whole page.
+      // So a tool card keeps its place between its segment and the reply; one with no
+      // such row goes last, above the queue.
+      const liveRows = tailNotInPage(landedDuringRead, state.messages)
+      // A live segment finalizes the text the page still folds into its streaming
+      // row. `raced` has already replaced that row, or the page had none and the
+      // only streaming row is the tab's own reply.
+      if (!raced && liveRows.some(m => m.role === 'assistant')) state.messages = state.messages.filter(m => m.role !== 'streaming')
+      const viewIds = new Set(identitiesOf(rowsBeforeRefresh))
+      for (const row of liveRows) {
+        const rowAt = rowsBeforeRefresh.indexOf(row)
+        let at = -1
+        for (let prev = rowAt - 1; prev >= 0 && at < 0; prev -= 1) {
+          // The reply streaming right above the row (a stop card pressed under it)
+          // has no identity; the rebuilt view's own streaming row stands for it.
+          if (prev === rowAt - 1 && rowsBeforeRefresh[prev].role === 'streaming') {
+            at = state.messages.findLastIndex(m => m.role === 'streaming')
+            continue
+          }
+          const ids = rowIdentities(rowsBeforeRefresh[prev])
+          if (ids.length) at = state.messages.findIndex(m => rowIdentities(m).some(id => ids.includes(id)))
+        }
+        if (at < 0) {
+          at = state.messages.length
+          while (at > 0 && state.messages[at - 1].role === 'queued') at -= 1
+        } else {
+          at += 1
+          while (at < state.messages.length && state.messages[at].role !== 'queued') {
+            const ids = rowIdentities(state.messages[at])
+            if (!ids.length || ids.some(id => viewIds.has(id))) break
+            at += 1
+          }
+        }
+        state.messages.splice(at, 0, row)
+      }
+      const pagePredatesLiveSend = !running && (liveSends.length > 0 || landedDuringRead.length > 0)
       // The active slot's server snapshot flipping to running is a turn
       // start (see `ChatState.runEpoch`), as it is in
       // syncSlotRunningFromServer; the hand-back in `enterActiveSlot` reads
@@ -726,6 +812,10 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         state.slotState = 'idle'
         state.slotStopping = false
         finalizeTrailingStreaming(state.messages)
+        // This is the turn's end for this tab (no `_done` reached it), and an
+        // idle `slots` row that lands later finds the chat idle and settles
+        // nothing (`settleEndedActiveTurn`), so the calls it left settle here.
+        settleUnreturnedToolCalls(state.toolLog, action.payload.readStartedAt)
       }
       // Last write to `messages` in this reducer: every helper above may copy or
       // edit rows in place, and a reused row is frozen store state. Most turn
@@ -750,6 +840,11 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       }
       setPagingCursor(state, keptCursor.hasMore, keptCursor.nextBefore)
       seedContextUsage(state, key, action.payload.context)
+      settleToolLogFromRows(state.toolLog, messages, action.payload.readStartedAt)
+      // A view that opened mid-call read `tool_running` from its page and has no tool-log entry. A snapshot
+      // whose rows show no call still running hands the quiet back to the model, as the call's own result does.
+      if (state.slotState === 'tool_running' && !state.toolLog.some(e => e.type === 'tool')
+        && !endsInRunningCall(state.messages)) state.slotState = 'streaming'
     })
     .addCase(warmSlotCache.fulfilled, (state, action) => {
       if (!action.payload) return
@@ -917,13 +1012,17 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // below would restore them. It sits after the head: `cutIdx > 0` vs `< 0`.
       // An unanchored walk replaces too: either disjoint branch would publish the
       // gap between cache and walked window as contiguous history.
+      // The page's streaming row can fold a reply segment the tab finalized
+      // after the read (a tool boundary raced the fetch). The finalized segment
+      // is rescued below, so that fold is dropped rather than shown beside it.
+      const page = withoutFinalizedFold(warmed, newerTail)
       const base = olderHead.length
-        ? [...olderHead, ...warmed]
+        ? [...olderHead, ...page]
         : serverShrank || walkUnanchored
-          ? warmed
+          ? page
           : priorEndsBeforePage
-            ? [...prior, ...tailNotInPage(warmed, prior)]
-            : keptPrior ? prior : warmed
+            ? [...prior, ...tailNotInPage(page, prior)]
+            : keptPrior ? prior : page
       // The rescued tail recovers prior rows the base DROPPED, so a base already
       // carrying all of prior must not append it again -- that duplicates rows.
       const keepsAllPrior = keptPrior || priorEndsBeforePage
@@ -948,7 +1047,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       const revived = mergePreservedThinking(priorAll, merged, hydrated)
       // Omitting boundedLen DELETES the marker, while omitting hasMore keeps the
       // OLD value -- and its presence is what stops a late hydrate prepending.
-      const warmIsPrefix = base === warmed
+      const warmIsPrefix = base === page
       // The marker is an INDEX INTO the array written, and reviving inserts rows
       // above it, so it is re-derived against `revived` rather than taken as
       // `warmed.length`. The helper pushes incoming rows by reference, so the
@@ -956,7 +1055,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // unrevived length rather than guessing.
       // Queued bubbles are not server page rows and the collapse above moves
       // them past the tail, so the boundary tracks the page's own last row.
-      const pageRows = warmed.filter(m => m.role !== 'queued')
+      const pageRows = page.filter(m => m.role !== 'queued')
       const boundaryIdx = pageRows.length ? revived.indexOf(pageRows[pageRows.length - 1]) : -1
       const boundedLen = boundaryIdx >= 0 ? boundaryIdx + 1 : pageRows.length
       // An unanchored walk may replace only the cache it read. Immer changes the
@@ -1052,5 +1151,8 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         }
       }
       seedContextUsage(state, key, action.payload.context)
+      // A mounted background pane's tool log misses a `tool_result` sent while
+      // the socket was down, as the active one does.
+      settleToolLogFromRows(state.slotActivity[key]?.toolLog, fetchedMessages, action.payload.readStartedAt)
     })
 }

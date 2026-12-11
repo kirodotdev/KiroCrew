@@ -25,6 +25,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE
+from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.memory_provider import chokepoints
 from kiro_crew.memory_provider.contract import NewItem, ProviderError, truncate_text
 
@@ -47,8 +49,11 @@ _EXTRACTION_PROMPT = (
     "At most 5.\n"
     '4. "lessons": array of {"rule": "...", "applies": "always" | "on_topic"} for '
     "corrections the user taught without asking to remember them. At most 5. "
+    f"Each rule is at most {MAX_SHORT_STRING} characters: a longer one is refused "
+    "whole, never shortened, so state it briefly. "
     "{lesson_rule}\n\n"
-    "## Conversation to Process\n{conversation}\n\nRespond with ONLY valid JSON, no "
+    + PERSON_FACTS_RULE
+    + "{several_people}\n\n## Conversation to Process\n{conversation}\n\nRespond with ONLY valid JSON, no "
     "markdown fences."
 )
 
@@ -66,7 +71,11 @@ def _strings(result: dict, key: str, field: str) -> list[tuple[str, dict]]:
 
 def extracted_items(result: dict) -> list[NewItem]:
     """The model's answer as contract items, with Crew's content screens applied."""
-    from kiro_crew.memory_provider.migration import redact_model_written, screen_refuses
+    from kiro_crew.memory_provider.migration import (
+        published_lesson_reason,
+        redact_model_written,
+        screen_refuses,
+    )
 
     items: list[NewItem] = []
     entry = result.get("history_entry")
@@ -88,7 +97,12 @@ def extracted_items(result: dict) -> list[NewItem]:
         )
     # The same screens Crew's own stores run, so a provider never keeps what they refuse,
     # and the model's words are redacted: a secret it repeats never leaves for a provider.
-    return [redact_model_written(item) for item in items if not screen_refuses(item)]
+    # The content screens read the model's own words; the length cap reads the
+    # redacted text that is published, since redaction can grow or shrink it.
+    redacted = [
+        redact_model_written(item) for item in items if not screen_refuses(item, new_lesson=False)
+    ]
+    return [item for item in redacted if published_lesson_reason(item) is None]
 
 
 async def publish(
@@ -148,9 +162,14 @@ async def publish(
         # Crew's own path, so a slice that starts inside a code fence is not stripped again.
         conversation = "\n".join(_fmt_message(m, prestripped=prestripped) for m in rows)
         tier_mode = _tier_policy.configured_mode()
-        prompt = _EXTRACTION_PROMPT.replace(
-            "{lesson_rule}", _tier_policy.prompt_rule_for(tier_mode)
-        ).replace("{conversation}", conversation)
+        from kiro_crew.shared_crew.speaker import extraction_block
+
+        # The conversation goes in last, so text in it is never read as a placeholder.
+        prompt = (
+            _EXTRACTION_PROMPT.replace("{lesson_rule}", _tier_policy.prompt_rule_for(tier_mode))
+            .replace("{several_people}", extraction_block(rows, keyed=False))
+            .replace("{conversation}", conversation)
+        )
         failure = ""
         try:
             result = await consolidator._call_llm(prompt, session_key=key)
@@ -166,9 +185,22 @@ async def publish(
                 return refused
             return None
         # The lesson origin gate and tier policy Crew's own write path applies, on the
-        # rows the model read, before any lesson becomes a provider item.
+        # rows the model read, before any lesson becomes a provider item. The tier
+        # policy's quotes are scored with Crew's own embedder when one is open; with none, no
+        # quote backs its rule. Nothing is logged here, so shadow sends no quote call.
+        quotes = None
+        if _tier_policy.quotes_in_answer(tier_mode):
+            crew_store = getattr(consolidator, "_vector_store", None)
+            quotes = await _tier_policy.gather_quotes(
+                result,
+                rows,
+                ask=None,
+                embed=getattr(crew_store, "embed_lesson", None),
+            )
         result = gate_consolidation_lessons(result, rows, _origin_mode(), session_key=key).result
-        result = _tier_policy.apply_tier_policy(result, rows, tier_mode, session_key=key).result
+        result = _tier_policy.apply_tier_policy(
+            result, rows, tier_mode, session_key=key, quotes=quotes
+        ).result
         extracted = extracted_items(result)
         from kiro_crew.history_consolidation import _lesson_extraction_disabled
 

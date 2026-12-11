@@ -69,8 +69,10 @@ from .exfil_url_rules import (  # noqa: F401  # _URL_RE: kiro_crew.security serv
 from .redaction import (
     _contains_fixed_credential,
     _credential_redaction_plan,
+    _RedactionSpan,
     _splice,
     _text_contains_bare_secret,
+    redact_credentials,
 )
 from .redaction_entropy import _outlook_web_link_tail
 from .redaction_switch import always_scan
@@ -504,12 +506,21 @@ def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
     The BLOCKING decisions over URLs (:func:`scan_exfiltration_urls` over a command,
     :func:`oauth_url_contains_credential`) are separate and unchanged.
     """
+    out, warnings, _plan = _redact_urls_keeping_plan(text)
+    return out, warnings
+
+
+def _redact_urls_keeping_plan(
+    text: str,
+) -> tuple[str, list[str], list[_RedactionSpan] | None]:
+    """:func:`redact_exfiltration_urls`, plus the whole-text credential plan when the
+    text comes back unchanged and a plan was made; ``None`` otherwise."""
     urls = [m.span() for m in _URL_SCAN_RE.finditer(text)]
     if not urls:
-        return text, []
+        return text, [], None
     spans, _warnings, _rules = _credential_redaction_plan(text)
     if not spans:
-        return text, []
+        return text, [], spans
     starts = [start for start, _end in urls]
     kept = []
     for start, end, tag in spans:
@@ -517,9 +528,23 @@ def redact_exfiltration_urls(text: str) -> tuple[str, list[str]]:
         if i >= 0 and end <= urls[i][1]:
             kept.append((start, end, tag))
     if not kept:
-        return text, []
+        return text, [], spans
     warnings = [f"Redacted credential in a URL ({end - start} chars)" for start, end, _t in kept]
-    return _splice(text, kept), warnings
+    return _splice(text, kept), warnings, None
+
+
+def redact_exfiltration_urls_then_credentials(text: str) -> str:
+    """``redact_credentials(redact_exfiltration_urls(text)[0])[0]``, byte for byte.
+
+    The URL pass plans every credential in the whole text to find the ones inside a
+    URL. When it changes nothing, the credential pass would plan the same text again
+    under the same scope, so that plan is spliced instead. When the URL pass
+    did rewrite the text, the credential pass plans the rewritten text as before.
+    """
+    out, _warnings, plan = _redact_urls_keeping_plan(text)
+    if plan is None:
+        return redact_credentials(out)[0]
+    return _splice(out, plan) if plan else out
 
 
 # Markerless 40-character values collide with OAuth entropy only for these
@@ -1337,20 +1362,27 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BASH_EXFIL_RULE_BY_PATTERN,
         _CARVEOUT_VERBS,
         _DATA_EXFIL_FILE_BODY_RULE,
+        _FILE_BODY_PATTERN,
         _NC_FILE_REDIRECT_PATTERN,
         _NC_FILE_REDIRECT_RULE,
+        _POWERSHELL_SEARCH_VERB,
         _READ_ONLY_GH,
         _backslashes_are_quoted_literals,
         _data_at_carveout_allows,
         _exfil_rule_id_for_match,
+        _file_body_line_is_inert,
         _inert_line_allows,
         _is_read_only_gh,
         _nc_redirect_line_allows,
         audit_bash_exfiltration,
     )
     from kiro_crew.security.exfil_git_object import (  # noqa: F401
+        _HEX_PAIR_RE,
+        _PASCAL_WORDS_RE,
         _QUERY_WORD_RE,
         _is_plus_joined_words,
+        _is_slash_joined_words,
+        _word_list_run,
     )
     from kiro_crew.security.exfil_oauth import (  # noqa: F401
         _ENDPOINT_EXTENSION_CAP,
@@ -1408,9 +1440,11 @@ if TYPE_CHECKING:  # project names it serves from outside its owners, from their
     )
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _INERT_SEARCH_VERBS,
+        _SHELL_TITLE_PREFIX,
         BUILTIN_DENIED_RULES,
         _exception_eligible,
     )
+    from kiro_crew.security.redaction_patterns import _CDK_WORDS  # noqa: F401
     from kiro_crew.security.shell_commands import pipelines as _pipelines  # noqa: F401
     from kiro_crew.security.shell_commands import read_commands as _read_commands  # noqa: F401
     from kiro_crew.sel import (  # noqa: F401

@@ -154,6 +154,14 @@ class TestTheRewritePass:
         flags = expand_stub_flags(_mate_overlay(home)["mcpServers"][SERVER]["args"])
         assert flags[flags.index("--env-file") + 1] == str(sidecar)
 
+    def test_a_device_named_bots_file_gets_its_overlay_under_the_bots_id(self, home):
+        """``_Nul.json`` is Bot ``Nul``'s own file (``mate_config.mate_config_path``)."""
+        _device_named_bot(home)
+        _rewrite(home)
+        overlay = _mate_overlay(home, "_Nul")
+        assert overlay["name"] == "crewmate:Nul"
+        assert _agent_flag(overlay["mcpServers"][SERVER]) == "crewmate:Nul"
+
     def test_a_file_not_on_the_crewmate_record_gets_no_overlay(self, home):
         home.on_record.clear()
         _rewrite(home)
@@ -254,6 +262,15 @@ class TestTheRewritePass:
         assert not stray.exists()
 
 
+def _device_named_bot(home) -> None:
+    """Bot ``Nul``, whose own file is ``_Nul.json``, on this instance's record."""
+    launch = {"command": sys.executable, "args": ["-V"]}
+    _write(
+        home.mates / "_Nul.json", {"name": "Nul", "tools": ["*"], "mcpServers": {SERVER: launch}}
+    )
+    home.on_record.add("Nul")
+
+
 def _worker_session(monkeypatch, home, *, merged_servers, member="m-1", base_servers=None):
     """Bind one worker session to crewmate ``pixel`` with the given merged spec."""
     execution = SimpleNamespace(selection_kind="template", template_id=WORKER, member_id=member)
@@ -282,7 +299,7 @@ class TestTheWorkerLookup:
         assert "autoApprove" not in spec["mcpServers"][SERVER]
         assert spec["mcpServers"][SERVER]["disabledTools"] == ["write"]
         injected = session_servers.pooled_session_servers(
-            home.overlay, WORKER, kas_worker_session_key="chat-1"
+            home.overlay, WORKER, worker_session_key="chat-1"
         )
         assert [e["name"] for e in injected] == [SERVER]
 
@@ -304,15 +321,15 @@ class TestTheWorkerLookup:
         spec = mate_overlays.worker_overlay_spec(home.overlay, "chat-1")
         assert "autoApprove" not in spec["mcpServers"][SERVER]
         injected = session_servers.pooled_session_servers(
-            home.overlay, WORKER, kas_worker_session_key="chat-1"
+            home.overlay, WORKER, worker_session_key="chat-1"
         )
         assert [e["name"] for e in injected] == [SERVER]
         assert all("autoApprove" not in json.dumps(e) for e in injected)
 
-    def test_without_a_kas_session_key_no_worker_stub_is_injected_by_name(self, home, monkeypatch):
+    def test_without_a_session_key_no_worker_stub_is_injected_by_name(self, home, monkeypatch):
         """The stock worker overlay is written under the worker's name; a lookup by
         that name would hand its base stubs to a session without its merged limits,
-        so every host but KAS (which passes the session key) gets none."""
+        so a lookup without the session's key gets none."""
         base = {"command": sys.executable, "args": ["-V"]}
         _write(
             home.mates / f"{WORKER}.json",
@@ -396,7 +413,7 @@ class TestTheWorkerLookup:
         assert mate_overlays.worker_overlay_spec(home.overlay, "chat-1")["mcpServers"] == {}
         assert (
             session_servers.pooled_session_servers(
-                home.overlay, WORKER, kas_worker_session_key="chat-1"
+                home.overlay, WORKER, worker_session_key="chat-1"
             )
             == []
         )
@@ -410,6 +427,16 @@ class TestTheWorkerLookup:
             base_servers={SERVER: {"command": "base"}},
         )
         assert mate_overlays.worker_overlay_spec(home.overlay, "chat-1")["mcpServers"] == {}
+
+    def test_a_device_named_bots_worker_reads_the_overlay_named_like_its_file(
+        self, home, monkeypatch
+    ):
+        _device_named_bot(home)
+        _rewrite(home)
+        _worker_session(monkeypatch, home, merged_servers={SERVER: {"command": sys.executable}})
+        monkeypatch.setattr(mate_worker, "mate_file_for_member", lambda member_id: "Nul")
+        spec = mate_overlays.worker_overlay_spec(home.overlay, "chat-1")
+        assert list(spec["mcpServers"]) == [SERVER]
 
     def test_another_session_kind_gets_nothing(self, home, monkeypatch):
         _rewrite(home)
@@ -471,7 +498,7 @@ class TestTheSessionKeyReachesTheLookupOnKasOnly:
         runtime_mod._pooled_session_servers_and_ref_spec(
             tmp_path, WORKER, backend, tmp_path, None, "chat-1"
         )
-        assert seen.get("kas_worker_session_key") == expected
+        assert seen.get("worker_session_key") == expected
 
 
 class TestTheKasWorkerStubSetIsOneLookup:
@@ -529,7 +556,7 @@ class TestTheKasWorkerStubSetIsOneLookup:
             "injection_server_names",
             lambda overlay, agent, **kw: frozenset({"by-name"}),
         )
-        monkeypatch.setattr(kas_mod, "mate_worker_projection", lambda spec, d, key: spec)
+        monkeypatch.setattr(kas_mod, "mate_worker_projection", lambda spec, d, key, **_kw: spec)
         for name in ("a", WORKER):
             _write(tmp_path / f"{name}.json", {"name": name, "prompt": "p", "tools": []})
         subtracted: list[frozenset] = []
@@ -574,7 +601,7 @@ class TestTheKasWorkerStubSetIsOneLookup:
         monkeypatch.setattr(
             kas_mod,
             "mate_worker_projection",
-            lambda spec, d, key: {**spec, "mcpServers": mounted},
+            lambda spec, d, key, **_kw: {**spec, "mcpServers": mounted},
         )
         _write(tmp_path / f"{WORKER}.json", {"name": WORKER, "prompt": "p", "tools": []})
         monkeypatch.setattr(
@@ -1205,7 +1232,7 @@ class TestTheSessionStartPathsThreadTheLookup:
 
         def _pooled(overlay, agent, backend, work_dir, ref_spec=None, session_key=""):
             seen["lookup"] = (agent, backend, session_key)
-            return [{"name": SERVER}], None, ()
+            return [{"name": SERVER}], None, (), ()
 
         async def _same(agent):
             return agent

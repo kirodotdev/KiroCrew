@@ -15,6 +15,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.messaging import (
+        _PERSISTED_TRUNCATION_REPORTED,
         _SPAWN_STATUS_MAX_GREP_LEN,
         _SPAWN_STATUS_MAX_LINES,
         INVALID_WAIT_CODE,
@@ -62,6 +63,30 @@ def _failover_fields(info: object) -> dict[str, object]:
     if not isinstance(moved_from, str) or not isinstance(ran_on, str):
         return {}
     return {"failover_from": moved_from, "backend": backend_to_stored(ran_on)}
+
+
+def _answer_finished(info: object) -> bool:
+    """True when the run finished its whole answer, a stop that landed then included.
+
+    The completion event's own test (``_finished_answer`` in
+    ``slack/gateway_runtime/subagent_report.py``), so ``spawn_status`` and
+    ``spawn_sub_agents`` tell a stopped run's parent the answer is whole, as it does.
+    """
+    return (
+        getattr(info, "_answer_finished", False) is True
+        and bool(getattr(info, "result", ""))
+        and not getattr(info, "partial", False)
+    )
+
+
+def _worktree_field(path: object, base: object) -> dict[str, object]:
+    """``{"worktree": {"path", "base"}}`` for an isolated run (``spawn_run`` ``isolate``), else ``{}``.
+
+    Redacted like the task text: with the sandbox off, the run can write the record.
+    """
+    if not isinstance(path, str) or not path or not isinstance(base, str):
+        return {}
+    return {"worktree": {"path": _redact(path[:4096]), "base": _redact(base[:64])}}
 
 
 def _redact(text: str) -> str:
@@ -154,11 +179,16 @@ async def api_spawn_status(request: web.Request) -> web.Response:
         try:
             disk_state = read_state(agent_id)
             if disk_state:
+                from kiro_crew.subagent import SubagentInfo
+                from kiro_crew.subagent_persistence import read_run_worktree_record
+
+                record = await asyncio.to_thread(read_run_worktree_record, agent_id)
                 disk_data: dict[str, object] = {
                     "id": agent_id,
                     "task": _redact(disk_state.get("task", "")),
                     "done": True,
                     "started": disk_state.get("started"),
+                    **_worktree_field(*(record or ("", ""))),
                 }
                 tombstone = await asyncio.to_thread(read_tombstone, agent_id) or {}
                 # Legacy persisted records do not carry terminal usage. Keep
@@ -212,7 +242,15 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                     return web.json_response(disk_data)
                 disk_data["outcome"] = outcome
                 disk_data["stopped"] = stopped
+                stale_note = SubagentInfo.stale_turn_end_note_from_state(disk_state)
+                if stale_note:
+                    disk_data["stale_turn_end"] = stale_note
                 disk_data["error"] = _redact(error) if error else ""
+                # The run a restart's resume carries this work on under.
+                from kiro_crew.subagent_persistence import resumed_as_of
+
+                if resumed_as := resumed_as_of(tombstone):
+                    disk_data["resumed_as"] = resumed_as
                 shown_dir = await asyncio.to_thread(agent_dir_for_display, agent_id)
                 disk_data["result_path"] = str(shown_dir / "result.txt")
                 return web.json_response(disk_data)
@@ -240,9 +278,12 @@ async def api_spawn_status(request: web.Request) -> web.Response:
     # Present only when ``agent.acp_failover`` moved the run, so the default
     # payload is unchanged: the backend asked for, and the one that ran.
     data.update(_failover_fields(info))
+    worktree = getattr(info, "worktree", None)
+    data.update(_worktree_field(getattr(worktree, "path", None), getattr(worktree, "base", None)))
     if info.done:
         data["outcome"] = info.outcome
         data["stopped"] = info.user_stopped
+        data["answer_finished"] = _answer_finished(info)
         data["elapsed"] = info.elapsed
         data["credits"] = info.credits
         # ``spawn_sub_agents`` flags a completed run that made no tool call,
@@ -260,6 +301,20 @@ async def api_spawn_status(request: web.Request) -> web.Response:
             unverified = getattr(info, "served_model_unverified", None)
             if isinstance(unverified, bool):
                 data["served_model_unverified"] = unverified
+            # ``model <served> (asked for <requested>)`` when the backend served
+            # a different model than the pin. The requested id comes from the
+            # caller, so it is redacted here, at the response.
+            downgrade = getattr(info, "served_model_downgrade", "")
+            if isinstance(downgrade, str) and downgrade:
+                data["served_model_downgrade"] = _redact(downgrade)
+        stale = getattr(info, "stale_turn_end_note", "")
+        if isinstance(stale, str) and stale:
+            data["stale_turn_end"] = stale
+        # A run whose session had none of Crew's tools, on any outcome: the note the
+        # completion event carries (``SubagentInfo.crew_tools_withheld_note``).
+        withheld = getattr(info, "crew_tools_withheld_note", "")
+        if isinstance(withheld, str) and withheld:
+            data["crew_tools_withheld"] = withheld
         # Read full result from disk (info.result is truncated to 3000 chars)
         result = info.result
         if info.result_path and not is_sensitive_path(info.result_path):
@@ -288,6 +343,11 @@ async def api_spawn_status(request: web.Request) -> web.Response:
         data["result"] = view
         if view_meta:
             data["result_meta"] = view_meta
+        # Present only once the run has thought, so a run that never does
+        # answers as before; outside the result view, so a paged read has it.
+        thinking = _redact(getattr(info, "streaming_thinking", ""))
+        if thinking:
+            data["thinking"] = thinking
         # Same predicate, same present-only-while-true convention as
         # api_spawn_list. This endpoint is the one a blocking `kirocrew spawn
         # run` polls every 2s (cli_commands_gateway_api.py), so leaving it out would keep the
@@ -385,6 +445,11 @@ def _awaiting_spawn_approval(info: object) -> bool:
 
 async def api_spawn_list(request: web.Request) -> web.Response:
     """GET /api/spawn — list all subagents."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "spawn.list")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     if not state.subagents:
         return web.json_response({"agents": []})
@@ -440,6 +505,7 @@ async def api_spawn_list(request: web.Request) -> web.Response:
             entry["result"] = _redact(info.result)
             entry["error"] = _redact(info.error) if info.error else ""
             entry["stopped"] = info.user_stopped
+            entry["answer_finished"] = _answer_finished(info)
             entry["outcome"] = info.outcome
         else:
             entry["turns"] = info.turns
@@ -600,6 +666,10 @@ async def api_spawn_list(request: web.Request) -> web.Response:
         # show what was blocked and never what was released.
         _audit_allow(auditee, "api_spawn_list")
         error = str(record["error"])
+        # The run a restart's resume carries this work on under, as the single-card
+        # read sends it (``api_spawn_status``).
+        resumed_as = record.get("resumed_as")
+        resumed = {"resumed_as": resumed_as} if isinstance(resumed_as, str) else {}
         agents.append(
             {
                 "id": agent_id,
@@ -614,6 +684,7 @@ async def api_spawn_list(request: web.Request) -> web.Response:
                 # stays a stop here rather than being flattened into a failure.
                 "stopped": bool(record.get("stopped")),
                 "outcome": record["outcome"],
+                **resumed,
             }
         )
     payload: dict[str, object] = {"agents": agents}
@@ -627,16 +698,26 @@ async def api_spawn_list(request: web.Request) -> web.Response:
         # bridge logs the transition once.
         payload["queued_truncated"] = True
     if persisted.overflow or persisted.overflow_is_lower_bound:
-        # Said out loud once per listing, to the operator rather than the client:
+        # Said out loud once per change to the operator rather than the client:
         # a listing of 50 of 51 eligible runs otherwise reads exactly like a
         # listing of all 50 there were. The WARNING carries the count, and it is
         # the whole report: a truncation refuses nobody, so it is not a permission
         # decision and does not belong in the SEL deny stream beside the ownership
         # refusals an operator has to be able to see there. No client reads a
-        # count it cannot act on, so it stays out of the payload too.
+        # count it cannot act on, so it stays out of the payload too. A repeat of
+        # a reported state drops to DEBUG. Only a non-internal listing is
+        # remembered, because an internal caller's listing is scoped to its own
+        # session, so a shared memory would let two sessions end each other's
+        # report; an internal caller warns on every truncated listing.
         # A saturated scan window reports even at a count of zero, because that
         # is the case where the count itself cannot see what was left out.
-        logger.warning(
+        newly = True
+        if not internal:
+            previous = _PERSISTED_TRUNCATION_REPORTED.get(auditee)
+            newly = previous is None or (persisted.overflow_is_lower_bound and not previous)
+            _PERSISTED_TRUNCATION_REPORTED[auditee] = persisted.overflow_is_lower_bound
+        report = logger.warning if newly else logger.debug
+        report(
             "persisted spawn listing truncated: %s%d eligible run(s) past the %d cap%s",
             "at least " if persisted.overflow_is_lower_bound else "",
             persisted.overflow,
@@ -647,4 +728,6 @@ async def api_spawn_list(request: web.Request) -> web.Response:
                 else ""
             ),
         )
+    elif not internal and _PERSISTED_TRUNCATION_REPORTED.pop(auditee, None) is not None:
+        logger.info("persisted spawn listing complete again")
     return web.json_response(payload)

@@ -1,7 +1,7 @@
 ---
 name: browser-auth
-description: Browse a site that needs a logged-in session. The agent never types a password; the user takes over the live browser view in the chat, signs in, and hands it back. Use when a page is behind a login wall, a CAPTCHA or a two-factor prompt.
-triggers: login required, behind a login wall, authenticated browsing, session expired, sign in to browse, take over to sign in, captcha, two-factor, 2fa code
+description: Browse a site that needs a logged-in session. The agent never types a password; the user signs in on Kiro's own sheet on the live card, which can save the login, or takes over the live view for what the sheet cannot do. Use when a page is behind a login wall, a CAPTCHA or a two-factor prompt.
+triggers: login required, behind a login wall, authenticated browsing, captcha, two-factor, 2fa code
 ---
 
 # Browser Auth: browsing what needs a login
@@ -9,9 +9,17 @@ triggers: login required, behind a login wall, authenticated browsing, session e
 The `browser` MCP tool drives one browser the gateway owns. On a desktop that
 is the user's **own Chrome** (or Edge), so the sites they are already signed
 in to are already signed in for you. Where it is Kiro's own headless Chromium
-(a server, a remote gateway, or the user's choice in Settings), a login happens
-ONCE, by the user, through takeover, and its cookies stay in Kiro's browser
-profile for later turns.
+(a server, a remote gateway, or the user's choice in Settings), the user signs
+in through the live card's sheet or a takeover. A site that keeps its sign-in in
+cookies stays signed in, in Kiro's browser profile, for later turns; one that
+keeps it in the tab itself does not (see "A sign-in that lives in one tab").
+
+An edition that signs sites in by itself tries that first when a page sends
+Kiro's Chromium to its company sign-in page. When it signs, the page opens
+again. When it cannot, nothing is blocked: the browser goes on to the sign-in
+page with the session the edition seeds. Read the result's `sign_in` block
+(`outcome`, `reason`, `note`) and pass its note to the user before you ask
+them to take over for that sign-in.
 
 Either way the rule is the same: **you never type a password.** `type`
 refuses a password field with `password_field`, the live view masks password
@@ -29,10 +37,25 @@ before a click that cannot be undone. You get only an outcome (`filled`,
 the args and the roles each kind takes. A passkey prompt or an interactive
 CAPTCHA is takeover-only.
 
+A sign-in page is any of these, and each one can start with `credentials` and
+NO `targets`:
+
+- a username or email box with a Next or Continue button and no password field
+  (the password comes on the next screen);
+- a password field marked `[not usable yet]`, or no ref for the fields at all;
+- a username box and a password box on one screen (here `targets` with their
+  refs also works).
+
+Prefer the sheet over a takeover. The sheet offers to save the login in the
+Secrets store, so the next sign-in on that site is one click on the card. A
+takeover saves nothing, and the user types the password again every time the
+site signs them out.
+
 ## Take over to sign in
 
-When `ask` does not fit, or the page needs a passkey, a hardware key or an
-interactive CAPTCHA:
+Only when `ask` does not fit (it was refused, declined or timed out, or the
+step is not one of its kinds), or the page needs a passkey, a hardware key or
+an interactive CAPTCHA:
 
 1. Say so in one line: what the page wants and that you are waiting for them.
    Example: "This page needs your sign-in. Click the live view to take over,
@@ -87,6 +110,22 @@ host means it is dead. One request, no screenshot. Reach for a same-tab
 in the background, an expired session makes those requests fail and the UI
 re-render. Run the probe above and `console` before re-picking refs.
 
+## A sign-in that lives in one tab
+
+Some sites keep the sign-in in the tab's own storage (`sessionStorage`), not in
+a cookie. Such a site copies it into a new tab only while a signed-in tab of the
+same site is still open. When the last one closes, the sign-in is gone: the
+next page says the user was logged out, even though Kiro's browser profile and
+its cookies are intact. A chat's tabs close when the chat is closed or
+archived, and every tab closes when the browser or the gateway restarts.
+
+- Keep the work in the tab the user signed in on. Open other pages of that site
+  from it, or in a new tab while it stays open; do not close it mid-task.
+- Finish a task on such a site in the chat where the sign-in happened.
+- A "you have been logged out" page right after a new chat, a restart or a
+  closed tab is this, not a broken site. Ask `credentials` again; with the
+  login saved it is one click for the user. Say why in one line.
+
 **Checkpoint a long flow.** In a form or wizard of more than a few steps,
 record which page you are on and what you entered as you go, so a session
 that dies at step 30 resumes rather than restarts.
@@ -98,8 +137,9 @@ broken command, so the fix is always the user signing in again, never a retry.
 
 1. `snapshot` to distinguish a login page from a permissions error: a 403 page
    and a sign-in redirect need different answers.
-2. Ask the user to take over and sign in (above). On their own Chrome that
-   renews the session everywhere; on Kiro's Chromium it stays in Kiro's profile.
+2. Ask `credentials` on the live card (above); ask the user to take over only
+   when that does not fit. On their own Chrome that renews the session
+   everywhere; on Kiro's Chromium a cookie session stays in Kiro's profile.
 3. Say plainly that the session expired and what you need from them. Do not
    loop on retries, and do not present a screenshot of a login page as the
    requested page.

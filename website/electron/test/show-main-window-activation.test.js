@@ -141,7 +141,7 @@ describe("a focused showMainWindow is reached only from user gestures", () => {
       if (count) sites[path.relative(ELECTRON_DIR, file).split(path.sep).join("/")] = count;
     }
     assert.deepEqual(sites, {
-      "ipc-registrar.js": 1,
+      "close-hide-notice.js": 1,
       "main.js": 3,
       "relay-crew-handoff.js": 1,
       "window-lifecycle.js": 1,
@@ -172,11 +172,13 @@ describe("a focused showMainWindow is reached only from user gestures", () => {
       /const showFromTray = \(\) => \{\s*showMainWindow\(\{ focus: true \}\);\s*\};/,
       "the tray's Show item and icon click",
     );
+    const closeHideNotice = read("close-hide-notice.js");
     assert.match(
-      read("ipc-registrar.js"),
-      /notification\.on\("click", \(\) => \{[^}]*?windows\.showMainWindow\(\{ focus: true \}\);\s*\}\);/,
-      "clicking the update notification",
+      closeHideNotice,
+      /function openCloseActionSetting\(\) \{\s*if \(!showMainWindow\(\{ focus: true \}\)/,
+      "clicking the close-to-background notice",
     );
+    assert.match(closeHideNotice, /onClick: openCloseActionSetting,/);
     // A relay Crew picked in another dashboard window: raised in that click's
     // own IPC call, before any await.
     assert.match(

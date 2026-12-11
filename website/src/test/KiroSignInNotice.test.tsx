@@ -9,6 +9,7 @@ import KiroSignInNoticeFallback from '../components/KiroSignInNoticeFallback'
 import ErrorBoundary from '../components/ErrorBoundary'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
 import { api, type KasLoginStatus } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { __resetGatewayConnectedForTests, setGatewayConnected } from '../utils/errorReport'
 
 const navigate = vi.fn()
@@ -25,6 +26,7 @@ vi.mock('../api/client', async importOriginal => {
       ...mod.api,
       kasLoginStatus: vi.fn(),
       kirocrewConfig: vi.fn(),
+      viewerOwnerOk: vi.fn(async () => true),
     },
   }
 })
@@ -96,6 +98,7 @@ beforeEach(() => {
   navigate.mockReset()
   kasLoginStatus.mockReset()
   kirocrewConfig.mockReset()
+  vi.mocked(api.viewerOwnerOk).mockReset()
 })
 
 // Unmount first so no query timer fires on the fake clock, then restore real
@@ -106,6 +109,21 @@ afterEach(() => {
 })
 
 describe('KiroSignInNotice', () => {
+  it("tells a Shared Crew teammate that signing the Crew in again is the owner's, with no Sign in", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    backend('kas')
+    kasLoginStatus.mockResolvedValue(EXPIRED)
+    renderWithProviders(<KiroSignInNotice />)
+    const el = await findNotice()
+    expect(await within(el).findByTestId('kas-login-owner-only')).toHaveTextContent(
+      "Only the Crew's owner can sign this Crew in to Kiro or out of it.",
+    )
+    // The owner read has landed: the line asks for the owner, not a sign-in.
+    expect(el).toHaveTextContent("Ask the Crew's owner to sign this Crew in again.")
+    expect(el).not.toHaveTextContent(EXPIRED_BODY)
+    expect(within(el).queryByTestId('kiro-sign-in-notice-open')).not.toBeInTheDocument()
+  })
+
   it('shows an expired sign-in with nothing to renew it at the same weight as a refusal', async () => {
     backend('kas')
     kasLoginStatus.mockResolvedValue(EXPIRED)
@@ -206,6 +224,23 @@ describe('KiroSignInNotice', () => {
     expect(failure()).not.toBeInTheDocument()
   })
 
+  it("asks a Shared Crew teammate to ask the owner when the status read fails, keeping the notice", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    backend('kas')
+    kasLoginStatus.mockRejectedValue(new Error('token_store_failed: the sign-in store could not be read'))
+    renderWithProviders(<KiroSignInNotice />)
+    const el = await findFailure()
+    expect(await within(el).findByTestId('kas-login-owner-only')).toHaveTextContent(
+      "Only the Crew's owner can sign this Crew in to Kiro or out of it.",
+    )
+    // The owner read has landed: the notice stays, and its line asks for the owner.
+    expect(el).toHaveTextContent(/^We could not check sign-in status/)
+    expect(el).toHaveTextContent("Ask the Crew's owner to sign this Crew in again.")
+    expect(el).not.toHaveTextContent('Sign in again if your Kiro sign-in stopped working')
+    expect(within(el).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
+    expect(within(el).queryByTestId('kiro-sign-in-notice-open')).not.toBeInTheDocument()
+  })
+
   it('leaves a status read that failed while the gateway was down to the offline state (#32966)', async () => {
     backend('kas')
     kasLoginStatus.mockRejectedValue(new Error('Failed to fetch'))
@@ -219,6 +254,22 @@ describe('KiroSignInNotice', () => {
     } finally {
       __resetGatewayConnectedForTests()
     }
+  })
+
+  it('shows nothing to a caller the status read refuses as not the owner, and does not ask again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    backend('kas')
+    const message = 'Only the dashboard owner can manage Kiro sign-in.'
+    kasLoginStatus.mockRejectedValue(new ApiError(403, message, JSON.stringify({ error: message, code: 'owner_only' })))
+    const { queryClient } = renderWithProviders(<KiroSignInNotice />)
+    // Settled as a refusal, not still in flight: absence below is the answer.
+    await waitFor(() => expect(queryClient.getQueryState(['kas-login'])?.status).toBe('error'), chain())
+    await settle()
+    expect(failure()).not.toBeInTheDocument()
+    expect(notice()).not.toBeInTheDocument()
+    // The same caller gets the same refusal: the poll does not ask again.
+    await vi.advanceTimersByTimeAsync(KIRO_SIGN_IN_NOTICE_POLL_MS * 2)
+    expect(kasLoginStatus).toHaveBeenCalledTimes(1)
   })
 
   it('says a backend-setting read that failed before any good read could not be read, with no sign-in claim', async () => {

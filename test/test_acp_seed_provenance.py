@@ -22,6 +22,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401
 from acp_seed_provenance_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import (
@@ -37,7 +38,9 @@ from acp_seed_provenance_helpers import (
     _the_owning_process_died,
     _write_durable_holder,
 )
+from windows_sim import builtin_open_sharing_violation, read_sharing_violation
 
+from kiro_crew import atomic_write
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import seed_provenance as sp
@@ -603,6 +606,31 @@ class TestProvenanceRecord:
         monkeypatch.setattr(sp, "_RECORDS", {})
         sp._load()  # must not raise
         assert sp.recorded(tmp_path / "settings.local.json", _OWNER) is None
+
+    def test_a_sidecar_that_cannot_be_read_is_not_written_over(self, tmp_path, monkeypatch):
+        held = tmp_path / "other" / "settings.local.json"
+        held.parent.mkdir()
+        held.write_text("foreign-bytes", encoding="utf-8")
+        foreign = _pin_holder_identities(monkeypatch, foreign_live=True)
+        _write_durable_holder(
+            held, "foreign-bytes", kind=sp._HOLDER_OWNERS, owner="foreign-owner", identity=foreign
+        )
+        before = sp._sidecar_path().read_bytes()
+        monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+        path = tmp_path / "settings.local.json"
+        # Held open by another program for longer than the read retry waits.
+        name = sp._sidecar_path().name
+        with (
+            read_sharing_violation(match=name, times=10_000),
+            builtin_open_sharing_violation(match=name, times=10_000),
+        ):
+            assert sp.record(path, "our-bytes", _OWNER) is False
+        assert sp._sidecar_path().read_bytes() == before
+        # Once the hold ends, the record lands beside the other process's lease.
+        assert sp.record(path, "our-bytes", _OWNER) is True
+        seeds = sp._read_disk_seeds()
+        assert set(seeds) == {os.fspath(held), os.fspath(path)}
+        assert set(seeds[os.fspath(held)]["holders"][sp._HOLDER_OWNERS]) == {"foreign-owner"}
 
     def test_a_malformed_entry_is_skipped_not_trusted(self, tmp_path, monkeypatch):
         path = tmp_path / "settings.local.json"

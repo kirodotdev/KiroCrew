@@ -95,6 +95,37 @@ the normal budget.  A desktop budget (below ``stall_after``) defers
 nothing: the desktop app's own liveness probe ends a silent gateway about
 a minute in regardless.
 
+**A paused process is not a wedge.**  When the whole host stops running user
+processes (heavy memory reclaim, a frozen VM, ``SIGSTOP``) the monotonic clock
+keeps running, so every armed alarm expires during the pause and the kernel
+delivers it on resume before any thread can look.  So on a managed budget
+(``exit_after`` at or above ``stall_after``, the line the paging deferral uses)
+the daemon thread makes the normal stall exit when the budget runs out, moved
+later by every poll gap of its own longer than one poll interval, which is time
+it could not run either. It rechecks the beat and pause-adjusted budget before
+exiting and never replaces the backstop with a short alarm. Each beat arms
+the kernel alarm one budget later than that, capped at the paging grace, as a
+backstop for a daemon thread that never runs again.  A host pause shorter than
+the backstop leaves the gateway running; a loop thread holding the GIL in a
+long C call starves the daemon thread too, so it ends at the backstop.  A
+desktop budget keeps the exact alarm: a later backstop would let the desktop
+app's liveness kill land before the stack dump.
+
+**A host-wide memory stall is a pause too, whatever the budget.**  A swapless
+host running out of memory stops running user processes for a minute or more
+before the kernel's OOM killer acts, and an alarm armed before that fires the
+moment the host resumes, ending a gateway the host had stopped, not one that
+wedged (rfc-host-memory-guard.md §2.3).  So on Linux every poll reads
+the host's memory PSI (``/proc/pressure/memory`` ``full avg10``);
+while it reads at or over :data:`HOST_STALL_PSI_FULL_AVG10`, each beat and that
+poll arm the kernel alarm :data:`HOST_STALL_GRACE_MAX_SECS` past the budget, and the
+daemon thread makes the budget's exit itself, net of the time it could not run,
+as on a managed budget.  A loop that wedges while the daemon thread runs still
+exits on the budget; one that holds the GIL in a C call meanwhile exits at the
+backstop.  Off for a gateway the desktop app hosts (``KIROCREW_DESKTOP_GATEWAY``):
+its liveness probe ends a silent gateway about a minute in regardless, so a later
+alarm there only loses the stack dump.
+
 **A wedged default executor is a stall too.**  Every ``asyncio.to_thread``
 call waits in the loop's default executor, so when its workers are all
 blocked no turn runs while the loop keeps beating.  The heartbeat beats only
@@ -138,6 +169,7 @@ from kiro_crew.platform_compat import (
     proc_pageins_for_pid,
     process_alarm_available,
 )
+from kiro_crew.platform_compat_metrics import linux_memory_psi_full_avg10
 
 logger = logging.getLogger("kiro_crew.dashboard.loop_watchdog")
 
@@ -158,6 +190,22 @@ PAGING_GRACE_MAX_SECS: float = 600.0
 #: other thread in the process is paging".  A shorter cap bounds how long a
 #: genuinely wedged loop can be kept alive by an unrelated thread's paging.
 PAGING_GRACE_MAX_SECS_MACOS: float = 120.0
+
+#: Memory PSI ``full avg10`` at or above which the host reads as stalling on memory
+#: (the same bar the memory guard's ``psi`` trigger uses).
+HOST_STALL_PSI_FULL_AVG10: float = 10.0
+
+#: How far past the exit budget the kernel alarm is armed while the host stalls
+#: on memory. The daemon thread still exits on the budget when it can run, so only
+#: a loop holding the GIL through a host stall waits this long.
+HOST_STALL_GRACE_MAX_SECS: float = 300.0
+
+
+def host_memory_stalled() -> bool:
+    """Whether the host's memory PSI ``full avg10`` reads a stall; False with no reading."""
+    reading = linux_memory_psi_full_avg10()
+    return reading is not None and reading >= HOST_STALL_PSI_FULL_AVG10
+
 
 #: Longest a no-op may wait in the loop's default executor before the heartbeat
 #: stops beating (:meth:`LoopStallWatchdog.default_executor_live`).  Every
@@ -359,6 +407,20 @@ def _default_arm_later(timeout: float, file: "typing.IO[str] | typing.Any | None
     _armed_mechanism = mechanism
 
 
+def _default_exit_now(file: "typing.IO[str] | typing.Any | None" = None) -> None:
+    """Fire the armed mechanism without replacing its backstop deadline.
+
+    Raising SIGALRM runs the registered faulthandler dump and default signal
+    exit, on this thread. The fallback uses the same all-thread dump target
+    and status 1 as faulthandler's timer. No armed mechanism means no exit.
+    """
+    if _armed_mechanism == "alarm":
+        signal.raise_signal(signal.SIGALRM)
+    elif _armed_mechanism == "faulthandler":
+        faulthandler.dump_traceback(file=file or sys.stderr, all_threads=True)
+        os._exit(1)
+
+
 def _default_cancel_later() -> None:
     """Cancel the pending dump-then-exit on the mechanism the last arm latched.
 
@@ -415,8 +477,10 @@ class LoopStallWatchdog:
 
     When ``exit_after`` is below ``stall_after`` (the desktop default), the
     alarm exits before the soft threshold.  When it is above ``stall_after``
-    (the managed-service default), the soft dump records the transient stall
-    and the alarm exits only if recovery never arrives.
+    (the managed-service default), the soft dump records the transient stall,
+    the daemon thread dumps and exits on the first poll after ``exit_after`` of
+    silence it could see has passed, and each beat arms the alarm one budget
+    later as a backstop (:meth:`_decide_exit`).
 
     Args:
         stall_after: Seconds of heartbeat silence before the soft daemon-thread
@@ -444,6 +508,8 @@ class LoopStallWatchdog:
             :func:`_default_arm_later`.
         cancel_later: Cancels the armed dump-then-exit, injectable for tests.
             Defaults to :func:`_default_cancel_later`.
+        exit_now: Performs the managed stall's dump-then-exit on this thread,
+            injectable for tests. Defaults to :func:`_default_exit_now`.
         dump_file: The crash-dump file (any object with ``fileno()``) the
             alarm and the soft-only dump write into.
         enrich_after: Seconds of heartbeat silence before the daemon thread
@@ -500,7 +566,10 @@ class LoopStallWatchdog:
         loop_major_faults: Callable[[int | None], int | None] = read_thread_major_faults,
         paging_grace_max: float | None = None,
         log: logging.Logger | None = None,
+        exit_now: Callable[[], None] | None = None,
         wall: Callable[[], float] = time.time,
+        host_stalled: Callable[[], bool] | None = None,
+        desktop_hosted: bool = False,
     ) -> None:
         self._stall_after = stall_after
         self._exit_after = exit_after
@@ -511,6 +580,7 @@ class LoopStallWatchdog:
         self._dump = dump
         self._arm_later = arm_later or (lambda t: _default_arm_later(t, dump_file))
         self._cancel_later = cancel_later or _default_cancel_later
+        self._exit_now = exit_now or (lambda: _default_exit_now(dump_file))
         self._enrich_after = enrich_after
         self._enrich = enrich or collect_stall_enrichment
         self._enriched = False
@@ -554,6 +624,33 @@ class LoopStallWatchdog:
             if self._paging_grace_max == PAGING_GRACE_MAX_SECS_MACOS
             else _PAGING_MESSAGE_LINUX
         )
+        # On a managed budget the daemon thread makes the stall exit and the
+        # kernel alarm is a backstop this much later (see the module docstring).
+        self._decides_exit = exit_after is not None and exit_after >= stall_after
+        self._backstop_slack = (
+            min(exit_after, self._paging_grace_max)
+            if self._decides_exit and exit_after is not None
+            else 0.0
+        )
+        # The host-stall hold (see the module docstring): the reader, whether it is
+        # allowed (an exit budget, not desktop-hosted), whether the last poll read a
+        # stall, and the beat generation whose silence the daemon thread then owns
+        # the exit of.
+        self._host_stalled = host_stalled
+        self._host_hold_on = (
+            host_stalled is not None and exit_after is not None and not desktop_hosted
+        )
+        self._host_stalling = False
+        self._held_generation: int | None = None
+        # Per silence (beat generation), on the daemon thread only: the seconds
+        # it could not run, the silence net of those at which it exits, and
+        # whether it has started that exit.
+        self._paused_generation: int | None = None
+        self._paused = 0.0
+        self._exit_due = exit_after or 0.0
+        self._exit_started = False
+        self._pause_logged = False
+        self._last_check_mono: float | None = None
         # Counts beats, so a paging deferral can tell that the loop beat after
         # it sampled and must leave the beat's fresh deadline alone.
         self._beat_generation = 0
@@ -561,8 +658,7 @@ class LoopStallWatchdog:
         # generation whose silence has already logged its paging deferral.
         self._fault_baseline: tuple[int, int] | None = None
         self._paging_logged_generation: int | None = None
-        # Serialises the cancel-then-arm pair between the loop thread's beat
-        # and the daemon thread's paging deferral.
+        # Serialises alarm changes and the final exit decision with beat/stop.
         self._alarm_lock = threading.Lock()
         # Where the dump file ended before the loop thread's stack was written
         # into it, so a recovery can truncate it back. None when not written.
@@ -601,14 +697,21 @@ class LoopStallWatchdog:
         beats — i.e. a real wedge, not a transient lag.  It also records the
         calling thread as the loop thread the stall enrichment locates.
         """
-        beat_at = self._now()
-        self._last_gap = beat_at - self._last_beat
-        self._last_beat = beat_at
-        self._loop_thread_id = threading.get_ident()
-        self._loop_native_thread_id = threading.get_native_id()
-        self._beat_generation += 1
+        with self._alarm_lock:
+            beat_at = self._now()
+            self._last_gap = beat_at - self._last_beat
+            self._last_beat = beat_at
+            self._loop_thread_id = threading.get_ident()
+            self._loop_native_thread_id = threading.get_native_id()
+            self._beat_generation += 1
         if self._later_active and self._exit_after is not None:
-            self._rearm_alarm(self._exit_after)
+            if self._host_stalling:
+                # Armed under the lock in ``_rearm_alarm``; the generation this beat
+                # opened is the silence the daemon thread owns the exit of.
+                self._held_generation = self._beat_generation
+                self._rearm_alarm(self._exit_after + HOST_STALL_GRACE_MAX_SECS)
+            else:
+                self._rearm_alarm(self._exit_after + self._backstop_slack)
 
     def default_executor_live(self, loop: asyncio.AbstractEventLoop) -> bool:
         """Probe *loop*'s default executor; ``False`` once a probe has waited too long.
@@ -756,9 +859,13 @@ class LoopStallWatchdog:
         mono = self._now()
         self._note_resume(mono)
         self._record_alarm_due(mono)
+        generation = self._beat_generation
         silence = mono - self._last_beat
+        self._note_own_pause(mono, silence, generation)
         self._note_sustained_lag()
         self._defer_exit_while_paging(silence)
+        self._hold_while_host_stalls(silence, generation)
+        self._decide_exit(silence, generation)
         if silence >= self._enrich_after and not self._enriched:
             self._enriched = True
             try:
@@ -959,8 +1066,14 @@ class LoopStallWatchdog:
         remaining_budget = exit_after + self._paging_grace_max - silence
         if remaining_budget <= 0:
             return
-        if not self._rearm_alarm(min(exit_after, remaining_budget), unless_beat_since=generation):
+        deferral = min(exit_after, remaining_budget)
+        backstop = min(deferral + self._backstop_slack, remaining_budget)
+        if not self._rearm_alarm(backstop, unless_beat_since=generation):
             return
+        # The daemon thread's own exit moves with the deferral; the backstop
+        # it just armed stays one budget behind, inside the grace cap.
+        self._exit_due = silence - self._paused + deferral
+        self._exit_started = False
         if self._paging_logged_generation != generation:
             self._paging_logged_generation = generation
             self._log.warning(
@@ -969,6 +1082,113 @@ class LoopStallWatchdog:
                 major_faults - baseline[1],
                 exit_after + self._paging_grace_max,
             )
+
+    def _hold_while_host_stalls(self, silence: float, generation: int) -> None:
+        """Move the kernel alarm past the budget while the host stalls on memory.
+
+        Evidence: the host's memory PSI (:func:`host_memory_stalled`). While it
+        holds, every beat arms the alarm
+        :data:`HOST_STALL_GRACE_MAX_SECS` past the budget (:meth:`beat`), and this
+        poll re-arms it now for the silence under way, so an alarm armed before a
+        stall cannot fire into its resume. The daemon thread then owns that
+        silence's exit (:meth:`_decide_exit`), at the budget net of its own pauses.
+        """
+        reader = self._host_stalled
+        if (
+            reader is None
+            or not self._host_hold_on
+            or not self._later_active
+            or self._exit_after is None
+        ):
+            return
+        try:
+            stalled = bool(reader())
+        except Exception:  # noqa: BLE001 - a reading must never stop the watchdog
+            stalled = False
+        was, self._host_stalling = self._host_stalling, stalled
+        if not stalled:
+            if was:
+                self._log.info("host memory stall over; the stall alarm is back on its budget")
+            return
+        # Re-asserted on every stalled poll: a paging deferral in this same poll may
+        # have armed the alarm earlier than the hold's deadline.
+        remaining = self._exit_after + HOST_STALL_GRACE_MAX_SECS - silence
+        due = self._alarm_due_at
+        if remaining > 0 and (due is None or due < self._now() + remaining - 0.5):
+            if not self._rearm_alarm(remaining, unless_beat_since=generation):
+                return
+        # Under the lock, and only for the silence still under way: a beat since this
+        # poll sampled owns a newer generation, which a stale poll must not replace.
+        with self._alarm_lock:
+            if generation == self._beat_generation:
+                self._held_generation = generation
+        if not was:
+            self._log.warning(
+                "host is stalling on memory (PSI full avg10 >= %.0f): the stall exit "
+                "stays at %.0fs of silence the watchdog could see, and the "
+                "kernel alarm moves to %.0fs so a host pause cannot fire it",
+                HOST_STALL_PSI_FULL_AVG10,
+                self._exit_after,
+                self._exit_after + HOST_STALL_GRACE_MAX_SECS,
+            )
+
+    def _note_own_pause(self, mono: float, silence: float, generation: int) -> None:
+        """Add this poll's own lateness to the time this thread could not run.
+
+        The poll should come one ``poll_interval`` after the previous one; any
+        more is time the daemon thread was not running either, so the whole
+        process was paused, not the loop wedged.  Counted only within the
+        current silence, and reset by a beat.  Logged once per silence.
+        """
+        prev, self._last_check_mono = self._last_check_mono, mono
+        if self._paused_generation != generation:
+            self._paused_generation = generation
+            self._paused = 0.0
+            self._exit_due = self._exit_after or 0.0
+            self._exit_started = False
+            self._pause_logged = False
+        if prev is None:
+            return
+        late = mono - prev - self._poll_interval
+        if late <= 0:
+            return
+        self._paused = min(silence, self._paused + late)
+        if self._decides_exit and not self._pause_logged and late >= SUSPEND_SKEW_MIN_SECS:
+            self._pause_logged = True
+            self._log.warning(
+                "this process did not run for about %.0fs (the stall watchdog's own thread "
+                "was stopped too, not only the event loop): the host paused it, so that "
+                "time does not count toward the %.0fs stall exit",
+                late,
+                self._exit_after,
+            )
+
+    def _decide_exit(self, silence: float, generation: int) -> None:
+        """Exit on this thread only after the pause-adjusted budget is spent.
+
+        Never shorten the backstop: a pause before the next poll must still
+        leave time to account for it. Serialize the final clock and generation
+        check with beat/stop so a recovered loop cannot lose to a stale poll.
+        """
+        owns = self._decides_exit or self._held_generation == generation
+        if not owns or not self._later_active or self._exit_started:
+            return
+        if silence - self._paused < self._exit_due:
+            return
+        # The fatal dump marks this watchdog as Current thread, so preserve
+        # the loop's identity even when exit precedes the enrichment capture.
+        if self._loop_stack_offset is None:
+            self._write_loop_stack(silence)
+        with self._alarm_lock:
+            if not self._later_active or generation != self._beat_generation:
+                return
+            mono = self._now()
+            silence = mono - self._last_beat
+            self._note_own_pause(mono, silence, generation)
+            if silence - self._paused < self._exit_due:
+                return
+            self._exit_started = True
+            self._exit_now()
 
     def claim_lag_enrichment(self, lag: float) -> bool:
         """Return ``True`` at most once per episode of heartbeat lag.
@@ -1072,12 +1292,13 @@ class LoopStallWatchdog:
         self._loop_native_thread_id = threading.get_native_id()
         self._last_poll_mono = None
         self._last_poll_suspend = None
+        self._last_check_mono = self._last_beat
         # Prime the authoritative dump-then-exit before the first beat.
         if self._exit_after is not None:
             try:
                 self._cancel_later()
-                self._arm_later(self._exit_after)
-                self._alarm_due_at = self._now() + self._exit_after
+                self._arm_later(self._exit_after + self._backstop_slack)
+                self._alarm_due_at = self._now() + self._exit_after + self._backstop_slack
                 self._later_active = True
             except Exception:  # pragma: no cover - degrade to soft dump only
                 self._log.exception("loop watchdog failed to arm the stall alarm")

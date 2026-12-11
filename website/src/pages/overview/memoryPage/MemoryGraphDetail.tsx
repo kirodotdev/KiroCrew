@@ -1,0 +1,127 @@
+/**
+ * One memory opened from the Graph tab, over the graph: the same detail view
+ * the Memories tab shows (MemoryRecordDetail: a side panel on a wide screen, a
+ * sheet on a phone), with the same edit, forget and history actions. The graph
+ * stays mounted behind it, so closing returns to the same zoom and place.
+ */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { X } from 'lucide-react'
+import { api } from '../../../api/client'
+import { IconButton } from '../../../components/ui'
+import ErrorNotice from '../../../components/ErrorNotice'
+import { fmtNumber } from '../../../i18n/format'
+import type { MemoryRecordRef } from '../../../types/memoryEditing'
+import { MEMORY_QUERY_PREFIXES, memoryQueryRetry, storeDisplayName, useMemoryStores } from '../MemoryStoreCard'
+import { errorText } from '../memoryRecordParts'
+import { useMemoryRecordEdit, type MemoryEditSelection } from '../useMemoryRecordEdit'
+import { MemoryRecordDetail } from './MemoryRecordDetail'
+import { MORE_BELOW_MASK } from '../../../components/ModelEffortDropdown'
+import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
+
+/** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
+export const PANEL_PX = 360
+
+export function MemoryGraphDetail({ store, record, nodeRef, topic, related, focusOnOpen, phone, top, onClose, onEdited, onForgotten, onEditing }: {
+  store: string
+  /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
+  record: MemoryRecordRef; nodeRef: string
+  /** Its topic on the graph and how many memories that holds: a touch screen has no hover line to say it. */
+  topic?: string | null
+  /** The memories it has a line to on the graph, shown under its fields. */
+  related?: ReactNode
+  /** Opened from another card's list: this card takes the focus once it shows, so the keyboard keeps its place. */
+  focusOnOpen?: boolean
+  phone: boolean
+  /** A wide screen's panel top, in px from the graph area's, when notices stand above it; else 12. */
+  top?: number
+  onClose: () => void
+  /** An edit applied: the graph reads that one memory's row again. */
+  onEdited?: () => void
+  /** The forget applied: the graph takes the memory off the canvas before any read. */
+  onForgotten?: () => void
+  /** Its edit box opened or closed: while open, the graph keeps this detail mounted. */
+  onEditing?: (open: boolean) => void
+}) {
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  // '' is the page's own Global memory; a listed store reads under its user-facing name.
+  const summary = useMemoryStores().data?.stores.find(s => s.name === (store || 'default'))
+  const storeName = summary ? storeDisplayName(summary) : store || t('memoryPage.global_memory')
+  // Under the Memories tab's own key prefix, so an edit anywhere refreshes it.
+  const read = useQuery({
+    queryKey: ['memory-records', store, 'graph-detail', nodeRef],
+    queryFn: () => api.memoryRecords(store, { q: '', kind: 'all', filters: { ref: [nodeRef] } }, 0, 1),
+    retry: memoryQueryRetry,
+    // Every open reads again, cached or not: an answer from an earlier open is not shown.
+    refetchOnMount: 'always',
+  })
+  // The exact record, read for this open: a cached answer from an earlier open
+  // shows nothing until the read made now confirms it is still there.
+  const checked = read.isFetchedAfterMount ? read.data : undefined
+  const row = checked?.entries.find(r => r.kind === record.kind && r.id === record.id) ?? null
+  const [feedback, setFeedback] = useState('')
+  // The Memories list's reads, not the graph's: a forget already took the dot
+  // off the canvas, and an edit moves nothing the graph draws.
+  const refresh = () => {
+    void client.invalidateQueries({ queryKey: ['memory-records', store] })
+    void client.invalidateQueries({ queryKey: ['member-memory', store] })
+    void client.invalidateQueries({ queryKey: ['memory-record-history', store] })
+    for (const prefix of MEMORY_QUERY_PREFIXES) void client.invalidateQueries({ queryKey: prefix })
+  }
+  // The one memory open here is the whole selection an edit acts on.
+  const selection: MemoryEditSelection = {
+    count: row ? 1 : 0,
+    current: () => ({ items: row?.revision ? [{ kind: row.kind, id: row.id, revision: row.revision }] : [] }),
+    onMatchedCount: () => {}, onItemsRefreshed: () => {}, clear: () => {},
+  }
+  const edit = useMemoryRecordEdit({
+    store, refresh, selection,
+    onApplied: (changed, operation) => {
+      if (operation === 'forget' && changed > 0) onForgotten?.()
+      else if (changed > 0) onEdited?.()
+      setFeedback(t('memoryEditing.applied', { count: fmtNumber(changed) })); refresh()
+    },
+  })
+  const editing = !!edit.dialog
+  const panel = useRef<HTMLDivElement | null>(null)
+  // The wide panel can be taller than the graph box: its cut bottom edge fades while more of it sits below.
+  const [attachScroll, edges, , attachScrollContent] = useScrollEdgesY<HTMLDivElement>()
+  const attachPanel = useCallback((el: HTMLDivElement | null) => { panel.current = el; attachScroll(el) }, [attachScroll])
+  // A phone's sheet is a Modal, which takes the focus itself.
+  const shown = !!row, focused = useRef(false)
+  useEffect(() => { if (focusOnOpen && shown && !focused.current) { focused.current = true; panel.current?.focus() } }, [focusOnOpen, shown])
+  useEffect(() => { onEditing?.(editing) }, [editing, onEditing])
+  // Gone from the store (forgotten here or elsewhere): nothing is left to show,
+  // unless its edit box is open with what the person typed: that stays until they
+  // close it, and saving meets the gone memory's own error.
+  const gone = !!checked && !row && !read.error
+  // The graph drew it from a stored picture: it leaves the canvas too. Once per open:
+  // the parent hands new callbacks on each render, and a second run would drop it again.
+  const leftGone = useRef(false)
+  useEffect(() => {
+    if (!gone || editing || leftGone.current) return
+    leftGone.current = true
+    onForgotten?.(); onClose()
+  }, [gone, editing, onClose, onForgotten])
+  const closeButton = <IconButton aria-label={t('components.modal.close')} className="flex h-8 w-8 shrink-0 items-center justify-center" onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
+  let content
+  if (row) {
+    content = <MemoryRecordDetail store={store} row={row} phone={phone} topic={topic} related={related} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
+      onEdit={() => edit.begin({ type: 'set', row })} onForget={() => edit.begin({ type: 'forget', row })}
+      onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
+      onProposal={(proposal, operation) => edit.takeProposal(row, proposal, operation)} />
+  }
+  const readError = !!read.error && <div className="flex items-start gap-2 rounded-2xl border border-border bg-card p-4">
+    <div className="min-w-0 flex-1"><ErrorNotice askAgent title={t('memoryPage.read_failed', { store: storeName })} message={errorText(read.error)} /></div>
+    {closeButton}
+  </div>
+  const notice = feedback && <div role="status" className="mb-2 flex items-center gap-2 rounded-lg bg-ok-subtle px-3 py-2 text-[13px] text-ok-text">{feedback}<IconButton aria-label={t('components.errorNotice.dismiss')} className="ml-auto flex h-8 w-8 items-center justify-center" onClick={() => setFeedback('')}><X className="lucide-inline" aria-hidden="true" /></IconButton></div>
+  return <>
+    {/* A phone's detail is its own sheet (MemoryRecordDetail opens a Modal); a wide
+        screen's sits over the graph's right edge, scrolling on its own. */}
+    {phone ? <>{notice && <div className="absolute inset-x-3 top-3 z-10">{notice}</div>}{readError}{content}</> : (content || readError || notice) && <div ref={attachPanel} tabIndex={-1} data-testid="memory-graph-detail" className={`absolute bottom-3 right-3 top-3 z-10 overflow-y-auto overscroll-contain outline-none ${edges.bottom ? MORE_BELOW_MASK : ''}`} style={{ width: PANEL_PX, maxWidth: 'calc(100% - 24px)', ...(top != null ? { top } : {}) }}><div ref={attachScrollContent}>{notice}{readError}{content}</div></div>}
+    {edit.dialog}
+  </>
+}

@@ -13,6 +13,7 @@ const {
   DEFAULT_FEED_BASE,
   SUPPORTED_PLATFORMS,
   resolveMacDistArch,
+  resolveMacFeedArch,
   manualDownloadUrl,
   DOWNLOAD_BASE,
 } = require("../auto-update");
@@ -121,11 +122,11 @@ test("an explicit insider preference still selects insider on promoted bytes", a
 // Single-arch macOS builds follow their OWN feed directory. electron-updater
 // names the channel file from the platform alone on darwin (latest-mac.yml,
 // no arch suffix), so feed/<channel>/<arch>/ -- the directory
-// sign-and-notarize.yml's mac_variant legs write -- is the only seam, and the
-// universal build (no stamp) must keep reading the channel root untouched.
+// sign-and-notarize.yml's mac_variant legs write -- is the only seam. The
+// channel root is read only when the arch cannot be resolved.
 // ---------------------------------------------------------------------------
 
-test("a universal mac build (no stamp) reads the channel root, as before", async () => {
+test("a mac install whose arch cannot be resolved reads the channel root", async () => {
   const { deps, calls } = makeDeps({ appVersion: "1.0.0" });
   deps.macDistArch = "";
   const u = initAutoUpdate(deps);
@@ -166,7 +167,64 @@ test("an x64-only mac build reads feed/<channel>/x64/ whatever the host arch say
   assert.strictEqual(u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-x64.dmg`);
 });
 
-test("manualDownloadUrl: the mac DMG follows the BUILD arch, not the host arch", () => {
+// An unstamped (universal) build follows the machine it runs on (#38151):
+// arm64 on Apple Silicon, also when the universal app runs as its x86_64
+// slice under Rosetta, x64 on Intel, and the universal feed when the arch
+// cannot be named. These tests leave macDistArch to its default, which reads
+// the repo's own unstamped package.json.
+function initUnstamped({ osPlatform = "darwin", osArch, translated } = {}) {
+  const { deps, calls } = makeDeps({ osPlatform, appVersion: "1.0.0" });
+  delete deps.macDistArch;
+  deps.osArch = osArch;
+  if (translated !== undefined) deps.app.runningUnderARM64Translation = translated;
+  const u = initAutoUpdate(deps);
+  return { u, calls };
+}
+
+for (const [name, input, dir, dmg] of [
+  ["on Apple Silicon", { osArch: "arm64", translated: false }, "stable/arm64/", "KiroCrew-arm64.dmg"],
+  ["under Rosetta on Apple Silicon", { osArch: "x64", translated: true }, "stable/arm64/", "KiroCrew-arm64.dmg"],
+  ["on Intel", { osArch: "x64", translated: false }, "stable/x64/", "KiroCrew-x64.dmg"],
+  ["on Intel with no translation property", { osArch: "x64" }, "stable/x64/", "KiroCrew-x64.dmg"],
+  ["on an arch it cannot name", { osArch: "ia32", translated: false }, "stable/", "KiroCrew.dmg"],
+]) {
+  test(`an unstamped mac build ${name} reads feed/${dir} and is offered ${dmg}`, async () => {
+    const { u, calls } = initUnstamped(input);
+    await u.check();
+    assert.ok(calls.setFeedURL.length >= 1);
+    assert.ok(
+      calls.setFeedURL.every((o) => o.url === `https://cdn.example.dev/feed/${dir}`),
+      `expected feed/${dir}, got: ${calls.setFeedURL.map((o) => o.url)}`,
+    );
+    assert.strictEqual(u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/${dmg}`);
+  });
+}
+
+test("resolveMacFeedArch: a stamp always wins over the host", () => {
+  const stamped = (arch) => () => ({ desktopDistArch: arch });
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: stamped("x64") }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: true, readPackageJson: stamped("x64") }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: false, readPackageJson: stamped("arm64") }), "arm64");
+  const unstamped = () => ({});
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: unstamped }), "arm64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: true, readPackageJson: unstamped }), "arm64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "x64", translated: false, readPackageJson: unstamped }), "x64");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "ia32", translated: false, readPackageJson: unstamped }), "");
+  assert.strictEqual(resolveMacFeedArch({ osArch: "arm64", translated: false, readPackageJson: () => { throw new Error("boom"); } }), "arm64");
+});
+
+test("the host arch never reaches a Linux or Windows install", async () => {
+  const linux = initUnstamped({ osPlatform: "linux", osArch: "arm64", translated: true });
+  await linux.u.check();
+  assert.ok(linux.calls.setFeedURL.every((o) => o.url === "https://cdn.example.dev/feed/stable/"));
+  assert.strictEqual(linux.u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-aarch64.AppImage`);
+  const win = initUnstamped({ osPlatform: "win32", osArch: "x64", translated: true });
+  await win.u.check();
+  assert.ok(win.calls.setFeedURL.every((o) => o.url === "https://cdn.example.dev/feed/stable/"));
+  assert.strictEqual(win.u.getInfo().downloadUrl, `${DOWNLOAD_BASE}/desktop/stable/latest/KiroCrew-Setup.exe`);
+});
+
+test("manualDownloadUrl: the mac DMG follows macDistArch, not osArch", () => {
   assert.strictEqual(
     manualDownloadUrl("nightly", "darwin", "arm64", "", ""),
     `${DOWNLOAD_BASE}/desktop/nightly/latest/KiroCrew.dmg`,
@@ -337,6 +395,15 @@ test("isNewerVersion ranks a fourth build-number part when the first three tie",
   assert.strictEqual(isNewerVersion("0.12.0.4", "0.12.0-rc.5"), true);
   assert.strictEqual(isNewerVersion("0.12.0-rc.5", "0.12.0.3"), false);
   assert.strictEqual(isNewerVersion("0.12.0-rc.6", "0.12.0-rc.5"), true);
+});
+
+test("isNewerVersion reads an edition shell's 0.13.0-11 stamp as the build 0.13.0.11", () => {
+  assert.strictEqual(isNewerVersion("0.13.0.11", "0.13.0-11"), false, "the same build is not newer");
+  assert.strictEqual(isNewerVersion("0.13.0-11", "0.13.0.11"), false);
+  assert.strictEqual(isNewerVersion("0.13.0.12", "0.13.0-11"), true);
+  assert.strictEqual(isNewerVersion("v0.13.0-12", "0.13.0-11"), true, "a leading v is the same build");
+  assert.strictEqual(isNewerVersion("0.13.0-11", "0.13.0.10"), true);
+  assert.strictEqual(isNewerVersion("0.13.0", "0.13.0-11"), false, "the bare release is not newer than its build");
 });
 
 test("isNewerVersion: unrankable input is null (fail-open, never a false 'not newer')", () => {
@@ -1009,6 +1076,7 @@ const AUTO_UPDATE_EXPORTS = [
   "manualDownloadUrl",
   "resolveLinuxInstall",
   "resolveMacDistArch",
+  "resolveMacFeedArch",
   "readExternallyManaged",
   "runStartupApply",
   "canRewriteMarker",
@@ -1017,7 +1085,7 @@ const AUTO_UPDATE_EXPORTS = [
   "SUPPORTED_PLATFORMS",
 ];
 
-test("the facade exports exactly its eighteen names, in order", () => {
+test("the facade exports exactly its nineteen names, in order", () => {
   assert.deepStrictEqual(Object.keys(require("../auto-update")), AUTO_UPDATE_EXPORTS);
 });
 
@@ -1028,8 +1096,8 @@ test("the update runtime loads without Electron and without load-time effects", 
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
     "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
-    "install-splash.js", "managed-exec.js", "managed-lane.js", "policy-channel.js", "policy-source.js", "startup-apply.js",
-    "state-reporter.js", "update-arm.js",
+    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
+    "policy-source.js", "startup-apply.js", "state-reporter.js", "update-arm.js",
   ]);
   // Who composes whom: the facade composes the two lanes and the reporter; the
   // feed lane composes its own freshness gate, which the facade never sees; the
@@ -1039,6 +1107,8 @@ test("the update runtime loads without Electron and without load-time effects", 
     "managed-lane.js": { file: updateFiles[0], path: "./runtime/update/managed-lane" },
     "state-reporter.js": { file: updateFiles[0], path: "./runtime/update/state-reporter" },
     "freshness-gate.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./freshness-gate" },
+    // The feed lane composes the Linux signed-manifest check.
+    "linux-manifest.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./linux-manifest" },
     // The managed lane composes its executor, its arm record and the apply it
     // shares with the start-time path; the facade composes the start-time apply;
     // the IPC registrar composes the gateway client.
@@ -1047,6 +1117,8 @@ test("the update runtime loads without Electron and without load-time effects", 
     "armed-apply.js": { file: nodePath.join(runtimeDir, "managed-lane.js"), path: "./armed-apply" },
     "startup-apply.js": { file: updateFiles[0], path: "./runtime/update/startup-apply" },
     "gateway-arm.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/gateway-arm" },
+    // The IPC registrar builds the overnight update over the lane it made.
+    "overnight.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/overnight" },
     // main.js builds the start-time gateway probe and the install window; the
     // start-time apply reads the policy file through the policy source.
     "gateway-probe.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/gateway-probe" },
@@ -1130,7 +1202,7 @@ test("every lane hands back the handle shape its callers read", () => {
     { keys: stub, disabled: "externally-managed" });
   assert.deepStrictEqual(keys({ isPackaged: false }), { keys: stub, disabled: "dev" });
   assert.deepStrictEqual(keys({ osPlatform: "freebsd" }), { keys: stub, disabled: "platform" });
-  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady"]);
+  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "flags"]);
 
   const restoreTimers = (() => {
     const originalSetTimeout = global.setTimeout;
@@ -1145,7 +1217,7 @@ test("every lane hands back the handle shape its callers read", () => {
   try {
     assert.deepStrictEqual(
       keys({ externallyManaged: { managedBy: "m", updateCommand: "apply", checkCommand: "check" } }),
-      { keys: ["check", "download", "install", "relaunch", "getInfo"], disabled: undefined },
+      { keys: ["check", "download", "install", "relaunch", "pendingVersion", "getInfo"], disabled: undefined },
     );
   } finally {
     restoreTimers();

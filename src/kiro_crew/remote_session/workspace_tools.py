@@ -279,10 +279,10 @@ def _run_grouped(
 ) -> "subprocess.CompletedProcess[bytes]":
     """Run ``argv`` in its own session, under coreutils ``timeout`` when present.
 
-    Like ``run_command``, the guest calls no kill primitive: ``timeout`` signals
-    the read's whole process group on expiry and when it is itself terminated,
-    which is how an unwind or a stdout cutoff stops it. Without ``timeout`` only
-    the leader is signalled. An expiry raises ``TimeoutExpired``. A stdout limit
+    Unlike ``run_command``, this read never signals a group itself: ``timeout``
+    signals the read's whole process group on expiry and when it is itself
+    terminated, which is how an unwind or a stdout cutoff stops it. Without
+    ``timeout`` only the leader is signalled. An expiry raises ``TimeoutExpired``. A stdout limit
     keeps only that prefix and stops the read when reached; this intentional
     cutoff reports success. Stderr keeps a bounded tail. On Windows the read
     runs unwrapped: a ``timeout`` there may be System32's unrelated wait
@@ -375,8 +375,10 @@ def _under_timeout(argv: List[str], timeout: float) -> Tuple[List[str], float]:
     """``argv`` under coreutils ``timeout`` when present, and how long to wait for it.
 
     ``timeout`` signals the command's whole process group itself, on expiry and
-    when it is terminated, then KILLs after the grace; the guest calls no kill
-    primitive. The wait covers its expiry and grace.
+    when it is terminated, then KILLs after the grace. When ``run_command``
+    unwinds a command (a retirement on any host, or an expiry without
+    ``timeout``), it signals the group itself (``_stop_group``). The wait covers
+    its expiry and grace.
     """
     timer = shutil.which("timeout")
     if not timer:
@@ -390,12 +392,60 @@ def _stop_read(proc: Any) -> None:
         proc.terminate()
 
 
-def _unwind(proc: Any) -> None:
-    """Stop and reap a still-running command; without ``timeout``, the leader only.
+def _signal_group(proc: Any, sig: int) -> bool:
+    """Send ``sig`` to the command's process group; False when no member is left.
 
-    On Windows the whole tree is ended instead: there is no group signal, and
+    The command was started with ``start_new_session=True``, so ``proc.pid`` is
+    also the group id. This guest file ships without ``platform_compat_kill``, so
+    it signals the group itself; ``test_kill_chokepoint_ratchet`` counts the site.
+    ``sig`` 0 only asks whether a member is left. A group already gone is not an
+    error. If the group signal is refused (macOS answers EPERM for a group whose
+    only member is an unreaped zombie), the leader is signalled instead and no
+    member is reported left.
+    """
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        with contextlib.suppress(OSError):
+            proc.send_signal(sig)
+        return False
+    return True
+
+
+def _stop_group(proc: Any) -> None:
+    """TERM the command's group, then KILL whatever of it is left after the grace.
+
+    The KILL does not depend on the leader: a member that ignores TERM outlives a
+    shell that exits on it. The leader is reaped before the group is polled, so a
+    zombie leader is not counted as a member, and the group id stays taken while
+    any member is left.
+    """
+    _signal_group(proc, signal.SIGTERM)
+    deadline = time.monotonic() + 2 * _KILL_GRACE_SECS
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=2 * _KILL_GRACE_SECS)
+    while proc.returncode is not None and time.monotonic() < deadline:
+        if not _signal_group(proc, 0):
+            return
+        time.sleep(_GROUP_POLL_SECS)
+    _signal_group(proc, signal.SIGKILL)
+    proc.wait(timeout=10)
+
+
+def _unwind(proc: Any, *, group: bool = False) -> None:
+    """Stop and reap a still-running command.
+
+    ``group=True`` (``run_command``) stops the command's whole process group on
+    every POSIX host, under ``timeout`` or not (``_stop_group``). Otherwise only
+    the leader is signalled, which under ``timeout`` reaches the group. On
+    Windows the whole tree is ended instead: there is no group signal, and
     git.exe is a launcher, so stopping the leader would orphan the real git.
     """
+    if group and sys.platform != "win32":
+        _stop_group(proc)
+        return
     if sys.platform == "win32":
         _stop_tree(proc)
     else:
@@ -534,6 +584,16 @@ def glob_matches(rel: str, pattern: str) -> bool:
         return _glob_regex(pattern).match(rel) is not None
     except re.error:
         return False
+
+
+def _glob_max_depth(pattern: str) -> Optional[int]:
+    """The deepest folder level, below the search root, that can hold a match for ``pattern``,
+    or ``None`` when any level can: a pattern with no ``/`` matches the file name anywhere and
+    ``**`` spans segments. Otherwise each ``/`` is one level, and each ``[`` may open a class
+    that matches one more ``/``."""
+    if "/" not in pattern or "**" in pattern:
+        return None
+    return pattern.count("/") + pattern.count("[")
 
 
 class Workspace:
@@ -725,16 +785,21 @@ class Workspace:
             lines.append(f"[{len(entries) - MAX_LIST_ENTRIES} more entries not shown]")
         return "\n".join(lines) or "(empty)"
 
-    def _walk(self, base: str):
+    def _walk(self, base: str, max_depth: Optional[int] = None):
+        """Yield the files below ``base``, entering at most ``max_depth`` levels of folders."""
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            if max_depth is not None:
+                rel = os.path.relpath(dirpath, base)
+                if (0 if rel == os.curdir else rel.count(os.sep) + 1) >= max_depth:
+                    dirnames.clear()
             for name in sorted(filenames):
                 yield os.path.join(dirpath, name)
 
     def glob(self, pattern: str, path: str) -> str:
         base = self.resolve(path)
         found = []
-        for full in self._walk(base):
+        for full in self._walk(base, _glob_max_depth(pattern)):
             rel = os.path.relpath(full, base).replace(os.sep, "/")
             if glob_matches(rel, pattern):
                 found.append(self.rel(full))
@@ -806,7 +871,7 @@ class Workspace:
             code = None
         finally:
             if proc.returncode is None:
-                _unwind(proc)
+                _unwind(proc, group=True)
             # A detached job holding the pipe keeps only the daemon reader waiting.
             reader.join(_READER_GRACE_SECS)
         output, omitted = tail.snapshot()
@@ -821,6 +886,8 @@ class Workspace:
 
 #: Seconds a timed-out command gets to exit on SIGTERM before SIGKILL.
 _KILL_GRACE_SECS = 5
+#: How often a stopped command's group is checked for members left in the grace.
+_GROUP_POLL_SECS = 0.05
 #: How long a finished command's remaining output may take to arrive.
 _READER_GRACE_SECS = 2.0
 

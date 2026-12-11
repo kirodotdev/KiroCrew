@@ -19,6 +19,13 @@ Each channel can have a different activation mode:
 
 Set per-channel: `!channel always` / `!channel mention` / `!channel observe` / `!channel review` / `!channel off`
 
+A channel's entry can also decide whether its replies post the model's thinking. Once
+the channel has an entry (any `!channel` mode above creates one),
+`kirocrew config set slack.channels.<id>.show_thinking true` (or `false`) wins over
+`slack.show_thinking` in that channel; a channel without the key follows
+`slack.show_thinking`. For a channel with no entry yet the command stops with
+`Unknown key` and changes nothing. It applies from the next message, with no restart.
+
 ## Owner Commands
 
 Only the owner (set via `KIROCREW_OWNER_ID`) can use these:
@@ -26,26 +33,34 @@ Only the owner (set via `KIROCREW_OWNER_ID`) can use these:
 | Command | Description |
 |---------|-------------|
 | `!yolo` / `!yolo on/off/renew` | Show, toggle, or renew auto-approve for all tool calls |
+| `!trust` / `!trust off` / `!trust status` | Put this thread's session on Trust (it stops asking), take it off, or show it. A shared user's covers their own messages only. See "Trust one thread" below |
 | `!agent <name>` | Switch to a different agent globally |
 | `!agent off` | Switch back to default kirocrew agent |
 | `!ta <name>` | Set agent for this thread only |
 | `!ta off` | Remove thread agent override |
 | `!ta` | Show the current thread agent |
 | `/agent <name>` | Same as `!ta <name>` (type a space first if Slack offers it as a slash command) |
-| `!channel` | Show current channel activation mode |
+| `!channel` | One line: who answers this channel now, and its activation mode |
 | `!channel always/mention/observe/review/off` | Set channel activation mode |
-| `!channel agent <name/off>` | Set per-channel agent override |
+| `!channel agent <name/off>` | Set per-channel agent override; a Crew Bot's name runs the whole channel as that Bot, one session per thread. For a Bot the owner's reply adds how to have the Bot's own chat answer instead (`!channel agent off`, then `!channel bot <name>`). A shared user may use it with a Crew Bot's name or `off` (see "Sharing Slack access") |
+| `!channel bot <name/off>` | Owner only. One Bot answers every thread in this channel in its own chat, so all of it shows on the Bots page; each reply goes to the thread it answers. The Bot's chat must be open. While it or a helper it started is working for one thread, a message in another thread is asked to wait. Anything the Bot says with no channel message behind it (typed on the dashboard, a check-in, a late helper report) posts to the last thread it answered. A thread that joined another Bot's chat with `!bot <name>` before keeps that chat, and `!bot off` there still leaves it. A `!temporary` or `!incognito` thread keeps its own private session and stays out of the Bot's chat (the same holds with a Channel Conductor). In the thread the Bot is answering right now those two are refused: start a new thread for them |
+| `!channel conductor on/off` | Owner only. One Conductor chat answers every thread in this channel and sends work to workers, like a Conductor thread; each reply goes to the thread it answers, and only the owner's messages reach it. Needs Conductor threads on (and, in a public channel, the public-channel opt-in). `off` ends it; its chat stays on the dashboard |
 | `!project <path>` / `!project off` | Set or clear the project whose `.kiro` agents `!ta` can find in this thread (does not change the working directory); bare `!project` shows it |
 | `!voice on/off` | Speak this thread's answers as well as typing them |
+| `!voice global on/off` | On: voice replies in every thread. Off: only in threads that ran `!voice on` (or set a voice, engine, speed or pitch), plus replies to voice memos if you set `voice_reply.auto_reply_to_voice` to `true`. Saved, so a restart keeps it; bare `!voice global` toggles it |
 | `!link-to-dashboard` | Import this thread's history into a dashboard session and link it |
 | `!restart` | Same as `/kirocrew restart` |
 
-`!allowlist` and `/kirocrew @user` are not accepted while access is owner-only, and
-`slack.allowed_users` in config has no effect.
+`slack.allowed_users` in config has no effect. To let another person use the bot,
+see "Access control" below.
 
-The `!` commands still work. `!yolo`, `!voice`, `!agent`, `!ta`, `!dashboard` and
-`!restart` are deprecated in favour of their `/kirocrew` slash commands below, and
-each use posts a short note naming the slash form.
+The `!` commands still work. `!yolo`, `!agent`, `!dashboard` and `!restart` are
+deprecated in favour of their `/kirocrew` slash commands below, and each use posts a
+short note naming the slash form. `!ta`, `!stop`, `!link-to-dashboard` and `!voice`
+are not: they act on the thread they are typed in, which a slash command cannot name,
+and `!voice global on/off` works when the `/kirocrew` command is turned off. `!channel`
+is not either: `/kirocrew channels` sets a channel's activation and agent, but not
+its Bot, its Conductor or the bare `!channel` status line.
 
 ## Commands for All Allowed Users
 
@@ -55,6 +70,8 @@ each use posts a short note naming the slash form.
 | `!dashboard 2h` | Dashboard link with custom duration (max 20h) |
 | `!title <text>` | Set this thread's title (up to 80 characters) |
 | `!stop` | Force-halt the current agent turn in this thread. Bypasses the per-session semaphore and cancels the active task. See "Emergency Stop" below |
+| `!steer <msg>` | While a reply is running, fold `<msg>` into it now. See "Messages sent while a reply runs" below |
+| `!queue <msg>` | While a reply is running, answer `<msg>` after it finishes |
 
 ## Keyword Commands
 
@@ -73,7 +90,7 @@ Available to all allowed users (no `!` prefix needed):
 | `task run <path>` | Run an autonomous task from a spec file (`project run` is an alias; a bare `run <path>` is not a command) |
 | `task run status` | Check task runner status |
 | `task run cancel` | Cancel the running task |
-| `sessions` | List recent dashboard sessions with resume buttons, newest by your last message; `slack.sessions_limit` rows (default 10, at most 17) |
+| `sessions` | In a DM with the bot: list recent dashboard sessions with resume buttons, newest by your last message; `slack.sessions_limit` rows (default 10, at most 17). Anywhere else the bot answers "Type `sessions` in a DM with me." and posts no list |
 | `!compact` | Manually trigger context compaction |
 | `!incognito <msg>` | Send message in incognito mode (reads memory, blocks writes) |
 | `!temporary <msg>` | Send message in temporary mode (blocks both reads and writes) |
@@ -84,10 +101,12 @@ Available to all allowed users (no `!` prefix needed):
 |---------|-------------|
 | `/kirocrew dashboard` | Same as `!dashboard` |
 | `/kirocrew agent` | Switch the active agent |
+| `/kirocrew bot` | List Crew Bots, each by the key you type and the name the dashboard's Bots page shows (the first Bot reads `` `mate` (Bot) `` until you rename it); either one names it. The reserved `default` agent is not in the list. Slack runs no slash command in a thread, so send `!bot <name>` as a thread's first message to run that thread as a Bot |
+| `/kirocrew conductor <goal>` | The owner, or a shared user (`slack.shared_access`). Post the goal as a new message here and make its thread a Conductor thread: one way, only the owner's and shared users' messages reach it, workers show as status. In an existing thread, send `!conductor [goal]` instead. Off until Conductor threads are turned on. With the `canvases:write` scope granted, a channel's Conductor threads also keep their work in progress in one canvas, **Conductor work board**, a tab of the channel that each thread's board links |
 | `/kirocrew voice` | Configure TTS voice settings |
 | `/kirocrew yolo` | Toggle auto-approve for all tool calls |
 | `/kirocrew config` | Edit the tracked-channel list (owner only); its user half is inert |
-| `/kirocrew users` | Always refuses — multi-user access is disabled |
+| `/kirocrew users` | One line that says where the owner adds people: the dashboard's sharing page (see "Access control") |
 | `/kirocrew channels` | Manage tracked channels |
 | `/kirocrew sessions` | List recent sessions, ranked like `sessions` and capped by `slack.sessions_limit` (default 10, at most 17) |
 | `/kirocrew status` | Show runtime stats |
@@ -104,10 +123,46 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
    `kirocrew gateway --approval interactive`, then restart the gateway): posts
    Approve / Trust session / Reject buttons
 3. In interactive mode, a prompt nobody clicks is auto-rejected after
-   `agent.tool_approval_timeout_secs` (default 600 seconds). The other five
-   channels that prompt at all wait five minutes, and four channels do not
-   prompt. See [Channel capabilities](channel-capabilities.md).
+   `agent.tool_approval_timeout_secs` (default 600 seconds). Discord reads the
+   same setting; the other four channels that prompt at all wait five minutes,
+   and four channels do not prompt. See [Channel capabilities](channel-capabilities.md).
 4. In interactive mode, "Trust session" approves all remaining tools for that session
+
+### Trust one thread
+
+`!trust` puts the thread you type it in on Trust before any tool asks. Its tools
+then run without a prompt; the deny list, sensitive paths and your organization's
+policy still refuse what they refuse. The owner and shared users may use it, in DMs
+and channel threads. `!trust off` turns it off, and `status` in place of `off` shows it.
+
+The grant covers that one thread's session and lasts until `!trust off` or a gateway
+restart. In a channel thread it covers the turns of everyone on the allowlist, not
+only yours. A shared user's turn in a trusted thread still asks. Sent while the thread
+is working, `!trust` and `!trust off` wait for that turn to end; `!stop` ends it now.
+Helper agents the thread starts still ask.
+
+A shared user may type it too, with a narrower result. It covers only the messages
+that person sends there: the owner's messages and other shared users' messages still
+ask, and helper agents still ask. `off` and `status` act on their own grant only. It
+needs something running, so send a message first. It lasts as long as that running
+session does: it ends when the thread moves to another agent or Bot, when the session
+is reset, restarted or closed after a long idle, when the owner turns it off in the
+thread, when the person leaves shared access, and on a gateway restart. A compaction
+or a cleared conversation that keeps the session leaves it on, as it leaves the
+owner's on. It never outlasts the owner's own grant in the same thread. In a DM
+that runs as one conversation it covers the whole DM.
+
+If the thread's dashboard tab is on Trust (from the card's "Trust session" button),
+`!trust off` leaves that tab's Trust alone and says so. Its tools and helper agents
+may still run without asking. Set that tab to Normal in its approval picker.
+
+A Slack Code channel has its own setting: use `/kirocrew approval trust` there. A
+Conductor thread has its own too: set it from the conductor's chat in the dashboard.
+With Trust on, a shared user's turn in a Conductor thread asks for no approval.
+A thread linked to a dashboard chat follows that
+chat: set Trust in the chat's approval picker. The same holds in every thread of a
+channel that a Channel Bot or Channel Conductor answers: the command turns nothing
+on there, and its `off` and `status` forms still work.
 
 Approval buttons appear in both Slack and the dashboard. Approving in either
 place resolves both.
@@ -134,15 +189,64 @@ escalated to a hard stop, and "Nothing running." when no turn was active.
 Authorization: owner and allowed users. Unauthorized callers get
 "⛔ Not authorized." and an audit log entry under `slack.stop_command`.
 
+## Messages sent while a reply runs
+
+A message you send while the agent is still replying is folded into that reply
+(a steer) by default, and gets a ↪ (`:arrow_right_hook:`) reaction. This holds
+in thread replies, DMs and threads linked to a dashboard chat. Put `!queue` in
+front of the message to have it answered after the reply finishes instead; it
+gets an ⏳ reaction. `!steer <msg>` forces a steer. Set `messaging.queue_mode`
+to `queue` to make queueing the default, as on Discord and Telegram. When the
+session is idle, both prefixes are dropped and the message just starts a turn.
+A steered message is saved in the conversation's history, after the message the
+reply answers and before the reply.
+
+A message that cannot be steered is queued: it carries files
+or a voice memo, it comes from a shared user or a trusted bot, the running reply
+answers a shared user's message (they approve its tool prompts, so it takes
+nobody else's words), the reply runs on the native handler
+(`messaging.use_transport: false`), the backend has no
+steer, a `!stop` is still settling, the channel is in `review` mode, an earlier
+message is already queued, or the reply ended just as the message arrived. In a
+single-session DM, a message in another thread, or at the root while a thread's
+reply runs, is queued so it is answered where you sent it. A
+`!` command, a message with `!temporary` or `!incognito`, a keyword
+command (`status`, `sessions`, `spawn`, `cron`) and a message a hook answers are
+queued too, so they run as commands after the reply instead of reaching the
+agent as text. If a failed steer into the thread's own session may already have
+reached the backend, it is not sent again, and no ↪ reaction claims confirmed
+delivery. A lone `!queue` or `!steer` with no message is answered with a hint and
+runs nothing. In a linked dashboard thread, the hand-off queues a steer that
+does not land, and a message sent while a shared user's reply runs there is
+queued. If the chat's reply ended during the hand-off, the message starts its
+own turn. If the slot can no longer take it during the hand-off or its
+queue is full, a refusal is posted in the thread and the message is not queued.
+
 ## Streaming
 
 Responses stream in real-time via progressive Slack message edits. A cursor
 (▍) shows during streaming. Tool calls appear inline by name.
 
+When you send a message the bot picks up in the thread while a turn is still
+running its steps, the next step continues in a new message below yours, so the
+latest thing in the thread is what the agent is doing now. A step that was
+running is closed above with "continues below". Once the reply itself is being
+written it stays in one message, above yours.
+
 With `slack.reactions_enabled` on, where Slack shows the bot's native thread status
 ("is working on your request") your message gets no reaction; elsewhere it gets 👀
 while it is answered, removed when the reply lands (the reply is the done signal).
 A failed turn gets 😱.
+
+After each reply a small "Finished in 23s · ctx 8%" line shows how long the turn
+took and how full the context is. Set `slack.show_timing_footer` to `false` to hide
+it from the next reply on; choice buttons and the Link to Dashboard button still post.
+
+In a DM, each top-level message starts a new chat, answered in a thread under it.
+The first answer of that thread ends with "Reply in this thread to continue. A new
+message starts a new chat.", also with the timing line hidden. With
+`slack.dm_single_session` on the whole DM is one chat and the line is not shown.
+The line needs `messaging.use_transport` (on by default).
 
 ## File attachments
 
@@ -167,6 +271,14 @@ there, each top-level DM message still starts its own thread session.
 
 Off by default, because turning it on routes your next DM to a different session
 than the previous one. Existing threads keep working either way.
+
+A button on the bot's Home tab whose `action_id` starts with `options_choice_`
+followed by a name rather than a bare number and does not contain `_done_`, and
+whose `value` starts with `action::`, starts a new thread in your DM with the
+bot, with the button's label as its first message. Such a turn does not join the
+DM's one session when `slack.dm_single_session` is on, and `!stop` or Slack's Stop
+button in its thread still stops it. A Home tab button is never marked as clicked,
+so each click starts another thread.
 
 ## Auto-connect new dashboard sessions
 
@@ -234,16 +346,19 @@ one is for Slack only and takes effect at once.
 ## OPTIONS Buttons
 
 When Kiro Crew presents choices, each one is a button: one click sends that
-choice back to the conversation. To send several at once, open the card's ⋯ menu
-and pick **Choose several…**, then tick them in the dialog and press Send. Once a
+choice back to the conversation, as an answer and never as a command. In a
+thread linked to a dashboard session the choice reaches the agent word for word:
+an `@prompt`, `$skill` or quick-prompt name in it is not expanded. To send several at once, tap **Choose several…**
+at the end of the card, then tick them in the dialog and press Send. Once a
 card is answered its buttons give way to a line saying who chose what and when;
 a later click on it only gets a private "Already answered".
 
 ## Access control
 
 By default Kiro Crew on Slack answers the bot owner (`KIROCREW_OWNER_ID`) and nobody
-else. `!allowlist`, `/kirocrew @user`, `slack.allowed_users` and
-`slack.open_channels` stay inert, and stale allowlist entries are pruned at startup.
+else. Anyone else who writes to it is told, in a message only they see, who the owner
+is and where the owner adds people. `slack.allowed_users` and `slack.open_channels`
+stay inert, and stale allowlist entries are pruned at startup.
 
 ### Sharing Slack access
 
@@ -259,29 +374,71 @@ own cron, task and spawn tools also still run as the owner in their turns, even
 though the `run` and cron keywords are refused to them, and a schedule they set
 up that way keeps running as the owner after they are removed: to stop one, open
 **Schedule** in the dashboard and delete it. Only add people you trust. The page
-shows this warning, and turning the switch on needs an explicit confirm. The page
-doesn't turn it on while anyone on the list isn't confirmed by Slack: remove them,
-or fix what their row says, first.
+shows this warning, and turning the switch on needs an explicit confirm. With
+`verify_with_slack` on, the page doesn't turn it on while anyone on the list isn't
+confirmed by Slack: remove them, or fix what their row says, first.
 
-- **Who counts.** Each Slack member ID on the list is checked with Slack
-  (`users.info`) before it is used: same workspace as the bot (`auth.test`), a
-  person rather than a bot or app, not deactivated, and not the owner. The page
-  refuses an ID that fails, and shows each person's name next to their ID. An ID
-  added with `kirocrew config` gets the same check from the gateway before its
-  first message counts. A confirmation is re-checked every 10 minutes, and a
-  refusal after a minute: an ID that stays on the list gets access as soon as
-  Slack confirms it, so remove an ID to keep that person out.
+- **Who counts.** By default (`slack.shared_access.verify_with_slack` is
+  `false`) every well-formed member ID on the list counts, except the owner's own.
+  A config that already shared access before the key existed (`enabled: true`, no
+  `verify_with_slack`) has `true` written on its first load, so an upgrade keeps
+  Slack's check; to go list-only, set the key to `false`. Turning sharing on in the
+  dashboard stores `false`.
+  Slack is not asked, so the bot needs no `users:read` scope, and a bot, a
+  deactivated account or someone in another workspace (Slack Connect included) on
+  the list can act as the owner too: keep the list right yourself. The page marks
+  each such row "On your list" and shows no name.
+- **Checking with Slack.** Set `slack.shared_access.verify_with_slack` to `true`
+  to have each ID checked with Slack (`users.info`, which needs `users:read`)
+  before it is used: same workspace as the bot (`auth.test`), a person rather than
+  a bot or app, not deactivated, and not the owner. The page then refuses an ID
+  that fails, and shows each person's name next to their ID. A confirmation is
+  re-checked every 10 minutes, and a refusal after a minute: an ID that stays on
+  the list gets access as soon as Slack confirms it, so remove an ID to keep that
+  person out. A failed check logs Slack's error code (for example `missing_scope`).
+- **Adding people.** You can add a person by their email instead of their ID: the
+  page looks it up with `users.lookupByEmail` (bot scope `users:read.email`, in the
+  shipped manifest; an older install needs a reinstall) and keeps the member ID,
+  and the audit log records the ID, never the email. Pasting a Slack profile link
+  (`https://<workspace>.slack.com/team/U…`) works too. Nobody can be added until
+  the Owner Slack member ID is saved, and an ID that becomes the owner's is shown
+  as the owner's own row and left out of the switch's confirm. An ID added with
+  `kirocrew config` gets the same check from the gateway before its first message
+  counts.
 - **What they can do.** Talk to the bot in DMs, mentions and threads, `!stop`,
-  `!title`, `!compact`, answer question cards, answer the tool-approval
-  prompts their own turns post, and send or edit the review-mode draft of their
-  own turn.
-- **What stays the owner's.** The access list and the switch; Trust, YOLO and
-  approval-mode changes (a shared user's Trust click is refused); approving a
-  prompt someone else's turn posted; `!dashboard` and other dashboard links; every
-  other `!` command, including `!channel` and agent overrides, and the
+  `!title`, `!compact`, `!bot`, `!trust` (their own messages only),
+  `!conductor` and `/kirocrew conductor`, write in any Conductor thread, whoever
+  started it (a goal they give cannot be a `/` command; they may `!stop` one they
+  started, which stops whatever it is running, the owner's turn and its workers
+  included; Trust and worker cards there stay the owner's; their turns in it
+  follow the approval setting you gave that thread), answer
+  question cards, answer the tool-approval
+  prompts their own turns post (Approve, Reject, and **Trust session** where
+  the card offers it; the audit log names who clicked), and send or edit the review-mode draft of their own
+  turn. That button covers only their own messages in that thread, exactly as
+  the `!trust` command above does for them: your messages, other people's and
+  helper agents still ask, and the same things end it. In a thread that runs a
+  dashboard chat or a schedule's session the press lets that one call through, and
+  the card says so. On a card a linked dashboard chat posts, the press still does
+  for that chat what your click does. They can also put a channel on a Crew Bot with `!channel agent <Bot>` and take
+  it off with `!channel agent off`, when the channel has no agent or a shared user set
+  the one it has. After that, every new thread in that channel runs as that Bot for
+  everyone, you included: its template, workspace and memory, and the tools that
+  template runs without a prompt. Approvals do not change. They cannot change an
+  agent you set, pick a kiro agent that is not a Bot, or do this in a DM with the
+  bot, in a code channel, or in a channel you gave a Channel Bot or Channel
+  Conductor. Your `!channel bot <name>` or `!channel conductor on` replaces an
+  agent a shared user set. They cannot set a Bot while a dashboard chat is
+  linked to a thread in the channel, its tab open or closed; `off` still works there. On an agent other than Kiro CLI, KAS or Claude Code, and for a
+  call a background sub-agent makes, the approval prompt goes to the owner.
+- **What stays the owner's.** The access list and the switch; YOLO and
+  approval-mode changes; answering (Trust included) a prompt someone else's turn
+  posted, or one that is no longer waiting; `!dashboard` and other dashboard links; every
+  other `!` command, including the rest of `!channel` (activation, and any agent
+  you set for a channel) and the other agent overrides, and the
   `!temporary` / `!incognito` modifiers; a message that starts with `/` (the
-  agent's own commands such as `/agent`, `/model` or `/tools`); the `/kirocrew`
-  slash command; the Home tab and the `sessions` list; the `spawn`, `status`, cron and `run`
+  agent's own commands such as `/agent`, `/model` or `/tools`); the other `/kirocrew`
+  slash commands; the Home tab and the `sessions` list; the `spawn`, `status`, cron and `run`
   keywords (the agent's own schedule tools are not narrowed, see below); Slack
   settings and the manifest; and code channels (a shared
   user's messages and card answers in one are refused, quietly in a bound channel
@@ -290,9 +447,16 @@ or fix what their row says, first.
   that."
 - **Changes apply to the next event.** Removing someone, or turning the switch
   off, stops their next message, including one already waiting in the Slack
-  queue (one already queued on a linked dashboard chat still runs). A
-  `kirocrew config` edit applies once the gateway reads it, within a couple of
-  seconds. If another `slack.*` setting in `config.json` is broken the gateway
+  queue (one already queued on a linked dashboard chat still runs). No restart
+  is needed. Edit the list with `kirocrew config set` or `kirocrew config edit`,
+  and the gateway applies it within a couple of seconds. On Linux, a hand edit of
+  `config.json` (any other editor) is held for review and is **not** in effect
+  until you apply it. When the edit changes Slack settings, the gateway logs a
+  warning and the bell shows a note listing the changed keys. Run
+  `kirocrew config pending` to review every change; it prints the
+  `kirocrew config pending apply config.json <signature>` command that applies
+  them. A restart does not apply a held edit.
+  If another `slack.*` setting in `config.json` is broken the gateway
   cannot apply the change, and the settings page says so instead of reporting it
   done.
 - **Audit.** Every admission and refusal is written to the security event log
@@ -316,6 +480,12 @@ example, heartbeat reports) and for the startup probe that checks whether each
 tracked channel is readable. It does not grant inbound access or enable member
 allowlisting: Slack remains owner-only, and member-join events do not prompt for
 new users.
+
+Only the owner changes the list, from either of two places, and both apply
+without a restart: **Settings → Messaging Channels → Slack → Tracked channels**
+in the dashboard (then Save), or `/kirocrew channels` in Slack, which also sets
+each channel's activation mode and agent. A refused post, reaction, pin or
+history read on an untracked channel names both routes.
 
 ### Channel Activation Modes
 
@@ -345,7 +515,8 @@ The steps below are the manual path.
 2. **Add a bot user** with these Bot Token Scopes:
    `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
    `commands`, `files:read`, `files:write`, `groups:history`, `groups:read`,
-   `im:history`, `im:read`, `im:write`, `reactions:write`, and `users:read`.
+   `im:history`, `im:read`, `im:write`, `reactions:write`, `users:read`, and
+   `users:read.email`.
 3. **Add User Token Scopes** if the same app supplies a user token to a
    separately configured Slack MCP/search integration: `channels:history`,
    `channels:read`, `groups:history`, `groups:read`, `im:history`, `im:read`,
@@ -384,6 +555,38 @@ things about it are worth knowing before you use it:
 Secrets are written to `.env` in the config directory with owner-only permissions, never
 to `config.json`.
 
+### Always use conductor mode
+
+**Always use conductor mode** (`slack.conductor_mode`, under **Behavior**, off until you
+turn it on, hidden on the LTS edition) makes Conductor the default for new work from Slack:
+
+- **A new thread starts as a Conductor thread.** The first message that would have started
+  a normal chat becomes the thread's goal, as if you had sent `!conductor <that message>`
+  there, and each thread gets its own Conductor chat. This happens only where `!conductor`
+  works for the sender: Conductor threads are on (`slack.thread_conductor`), the sender is
+  the owner or a shared user Slack confirms, and the place admits one (your DM with the
+  app, a private channel, or a public channel with
+  `slack.thread_conductor_public_channels`). Anywhere else the thread starts as a normal
+  chat, with no notice.
+- **A new code channel starts in conductor mode**, on `agent.crew_mode_agent`, over the
+  code-channel default agent and the folder's agent (see "Defaults for new code channels").
+
+A thread that already has a chat keeps it. So does a thread on its own agent (`!ta`,
+`!bot`), a `!temporary` or `!incognito` thread, a DM that runs as one session
+(`slack.dm_single_session`), a channel with its own agent, Bot or Conductor (`!channel
+agent`, `!channel bot`, `!channel conductor on`), and a channel in review mode. A first
+message that carries a file other than a picture starts a normal chat too, because a
+Conductor thread's chat keeps only the pictures a message carries. A `!`
+command as a thread's first message still runs as a command. `!conductor` in a thread
+still turns that thread into a Conductor thread by hand.
+
+An install that turned on the earlier code-channel switch
+(`slack.code_channel_defaults.conductor_mode`) keeps conductor mode for new code channels
+until you choose here, and no thread opens as a Conductor thread. The switch is drawn on,
+and the line under it says only new code channels follow it so far. **Cover new Slack
+threads too**, then Save, covers both. Turning the switch off, then Save, stops it for
+code channels in one step.
+
 ## Slack Code: agent sessions, code channels and Slack tools
 
 Three switches in the Slack channel view's **Slack Code** section, each off by default and
@@ -400,10 +603,16 @@ exactly as with the switch off, and the page says why under the switch.
   steps warn you there.
 - **Code channels** (`slack.code_channels`) lets the agent open a Slack code channel for
   coding work: one channel per task, with a context bar, a diff tab and channel commands.
+  Kiro Crew opens one when a request in Slack takes several steps, or when someone asks
+  for one ("put that in a code channel"); anything unclear is answered where it was
+  asked. Asking again in the same thread opens a channel that starts with that thread; a
+  new top-level message starts without it. Slack can't open a code channel from a Slack
+  Connect conversation.
   When the channel's agent starts helper agents for pieces of the work (**Let code
   channels start helper agents**), the channel also gets a pinned **work board**, kept
-  up to date in place: one line of counts ("2 working · 1 waiting on you · 1 of 4 done"),
-  then one task per helper agent with Slack's own status mark, what it is doing right
+  up to date in place: one line of counts ("1 needs you · 2 working · 1 of 4 done"),
+  then one task per helper agent, the ones that need you first, each titled with its
+  state ("Needs you", "Working", "Idle") beside Slack's own status mark, what it is doing right
   now (the command it is running or the file it is editing, with secrets and your
   paths taken out), how long it has been at it, and its PR with its CI checks. The
   channel's Code tab shows the channel's own changes, then each helper agent's
@@ -431,9 +640,17 @@ exactly as with the switch off, and the page says why under the switch.
   A button answers only the people who may use Kiro Crew; anyone else is told so
   privately. Comments people leave on the **Plan** tab reach the channel's agent as
   feedback from the person who wrote them.
-  The channel's newest open pull requests (its own and its workers', at most two) each
-  get Slack's own pull request tab, named **PR #N**; a PR that merges or closes loses
-  its tab. A conductor channel also gets a **Workers** tab: each worker with what it
+  The channel's newest open pull requests (its own and its workers', up to Slack's
+  limit of 10) each get Slack's own pull request tab, named **PR #N**; a PR that
+  merges or closes loses its tab. Slack loads a pull request tab only for a pull
+  request on github.com, and only once the Slack Code GitHub App is installed on the
+  GitHub organization and approved in Slack; until then the tab is there but empty,
+  and the **Code** tab still shows the diff. The channel's status in Slack's sidebar
+  sums up all of these pull requests: blocked when an open one has failing checks (or
+  the channel's own has a review asking for changes or a merge conflict), else open
+  when one is ready for review, draft when every open one is a draft, merged when none
+  is open and one merged, closed when all were closed.
+  A conductor channel also gets a **Workers** tab: each worker with what it
   is doing right now, its pull request and tests, **Open in dashboard** and, while it
   works, **Stop** (after you confirm, it stops that helper agent's current turn and the
   agents it started; the conductor and the other workers keep going, and nothing keeps
@@ -444,9 +661,12 @@ exactly as with the switch off, and the page says why under the switch.
   The board links the Workers and Code tabs and each pull request to its tab, and the
   wrap-up links the Code and pull request tabs. The context bar's links still open
   GitHub: Slack's context bar cannot link a tab. When the channel already has Slack's
-  maximum of five tabs, the agent's tab it updated least recently makes room for a new
-  one, then (only for the Plan, Code or Workers tab) the oldest pull request tab; the
-  Plan, Code and Workers tabs and tabs others added are never removed. The channel's
+  maximum number of tabs, the agent's tab it updated least recently makes room for a
+  new one; the Plan, Code and Workers tabs and tabs others added are never removed.
+  Slack counts pull request tabs on their own, so one never makes room for another
+  kind of tab. When Slack says the channel's pull request tabs are full (another
+  app's count too), a tab of ours for an older pull request that is no longer seen
+  open makes room for a newer one; otherwise the newer one waits. The channel's
   pull request is also its linked resource in Slack, and the work board is its live
   summary until the wrap-up replaces it. If Slack stops accepting the channel's updates
   (it is no longer a code channel, or Kiro Crew is no longer its agent), the dashboard
@@ -500,7 +720,8 @@ them; anything empty falls through:
   the folder list creates a sidebar folder (name, optional project directory and default
   agent) and selects it;
 - agent: the default agent here, then the folder's default agent, then the agent Slack
-  already uses. **Always use conductor mode** (`conductor_mode`, every build but LTS)
+  already uses. **Always use conductor mode** (`slack.conductor_mode`, under **Behavior**,
+  every build but LTS; see "Always use conductor mode" above)
   instead runs every new code channel in conductor mode on `agent.crew_mode_agent`, over both.
   The list offers every agent a chat can run, the shipped ones included,
   except background-only ones (`kirocrew-lite`, `kirocrew-guest`, `kirocrew-heartbeat`);
@@ -525,7 +746,7 @@ can name, create or archive a channel.
 |---|---|
 | `code_channel_rename` | Renames the channel and its session (1-200 characters). |
 | `code_channel_set_status` | Sets the session status: `processing`, `active` or `suspended`. `suspended` means the agent asked the people in the channel something and waits for the answer; it stays after the turn ends, and the next turn clears it. |
-| `code_channel_set_view` | Adds or updates a view tab: a self-contained `html` page (up to 1 MB, nothing external loads) or a display-only `block_kit` surface (up to 50 blocks, no buttons or inputs). The same `view_key` updates the same tab; a channel holds up to five tabs. |
+| `code_channel_set_view` | Adds or updates a view tab: a self-contained `html` page (up to 1 MB, nothing external loads; ask for a preview of a page or site and the agent sends it here as one), a display-only `block_kit` surface (up to 50 blocks, no buttons or inputs), or `diff`, which opens the channel's Code tab now (the channel's own changes and its helper agents' commits): ask to see the diff, or pick a "Show me the diff" option, and the agent opens it there instead of pasting it, or sends it as an html view when the Code tab has nothing to show. The same `view_key` updates the same tab; Slack limits how many tabs a channel holds. |
 | `code_channel_publish_plan_canvas` | Creates or replaces the channel's plan canvas from markdown and shows it as the **Plan** tab. Members can comment on it. |
 | `code_channel_read_plan_canvas` | Reads the plan canvas back: its current markdown and the open comments on it. Use it after a restart or when the plan is no longer in the agent's context. |
 | `code_channel_set_context_bar` | Sets the agent's own items on the context bar, after the repo, branch, PR and CI items Kiro Crew keeps there (five items in all; the keys `repo`, `folder`, `branch`, `pr` and `ci` are taken). Each item has a key, a label, an optional icon and an optional `https` link. An empty list clears them. |

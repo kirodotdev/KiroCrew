@@ -406,10 +406,16 @@ class TestNoLaneGrantsALiveDescriptionRead:
         """
         workflow = _workflow(name)
         # The shallow checkout's merge-base step picks the base: the merge
-        # ref's first parent, else the merge-base of base.sha and the checkout.
+        # ref's first parent, else the merge-base of base.sha and the checkout
+        # (ux-review's through `base_tip`, base.sha when the checkout is not a
+        # merge commit).
         assert "git rev-parse -q --verify HEAD^2" in workflow, name
         assert 'patch_base="$(git rev-parse HEAD^1)"' in workflow, name
-        assert 'merge_base "$BASE_SHA" "$' in workflow, name
+        fallback = {
+            "design-review.yml": 'patch_base="$(merge_base "$BASE_SHA" "$(git rev-parse HEAD)")"',
+            "ux-review.yml": 'base="$(base_tip "$BASE_SHA")"',
+        }[name]
+        assert fallback in workflow, name
         assert "BASE: ${{ steps.merge_base.outputs.patch_base }}" in workflow, name
         assert 'git diff --no-color "$BASE..HEAD"' in workflow, name
         assert 'git diff --no-color "$BASE_SHA' not in workflow, name

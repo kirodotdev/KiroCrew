@@ -6,9 +6,10 @@ import { sendTurn, SEND_ABORT_MS, type SendReceipt } from '../../chat-core/trans
 import { sendFailureCopy, deliveryUnconfirmedCopy } from '../../chat-core/transport/receiptCopy'
 import { sideTurnWire } from './sideTurnWire'
 import { useAppSelector, useAppDispatch, useAppStore } from '../../store'
-import { beginSideQueueEdit, finishSideQueueEdit, forgetSideSteerSubmittedText, noteSideQueueCancelWaiting, readSideSteerSubmittedText, recordSideSteerSubmittedText, setSideQueueEditDraft, sideClose, sideOptimisticAccepted, sideOptimisticAppend, sideOptimisticRollback, restoreSideConversation, awaitSideRestore, sseSideQueue, sideReleaseConsumed, sideSendStatus, queueEditBroadcastAt, stageToMainComposer, takeSideQueueDroppedByClose, takeSideQueueDroppedByResyncThenClose, takeSideSteerDroppedByClose, transcriptTsMs, type SideStandingNotice } from '../../store/chatSlice'
+import { beginSideQueueEdit, finishSideQueueEdit, forgetSideSteerSubmittedText, noteSideQueueCancelWaiting, readSideSteerSubmittedText, recordSideSteerSubmittedText, setSideQueueEditDraft, sideClose, sideOptimisticAccepted, sideOptimisticAppend, sideOptimisticRollback, restoreSideConversation, resyncWaitingSideConversations, awaitSideRestore, sseSideQueue, sideReleaseConsumed, sideSendStatus, queueEditBroadcastAt, stageToMainComposer, takeSideQueueDroppedByClose, takeSideQueueDroppedByResyncThenClose, takeSideSteerDroppedByClose, transcriptTsMs, type SideStandingNotice } from '../../store/chatSlice'
 import QueueStack from '../../components/QueueStack'
 import ChatMessageList from '../../app-sdk/ChatMessageList'
+import { renderAssistantBubble, type MessageRenderer } from '../../app-sdk/messageRenderers'
 import FollowUpBar from '../../components/FollowUpBar'
 import { deriveFollowUpOptions } from '../../app-sdk/protocol'
 import { useComposerDraft, draftByteSize } from '../../app-sdk/useComposerDraft'
@@ -20,6 +21,10 @@ import InfoTip from '../../components/InfoTip'
 import { SlotProvider } from '../../providers/SlotContext'
 import { useConnected } from '../../hooks/useConnected'
 import { consumeSideChatSeed, readSideChatDraft, restoreSideChatDraft, writeSideChatDraft, writeSideChatFiles, writeSideChatPastes, useSideChatDraft } from '../../chat-core/composer/sideChatDrafts'
+import { useSelectionQuoteAsk } from '../../chat-core/composer/selectionActions'
+import FlyingQuote from '../../components/FlyingQuote'
+import { focusComposerElement } from './composerFocus'
+import { isTouchDevice } from '../../utils/isTouchDevice'
 import { useSideChatUploads } from './useSideChatUploads'
 import type { PasteBlock } from '../../utils/pasteTokens'
 import { buildOutgoingTurn, isEmptyTurn } from '../../chat-core/composer/outgoingTurn'
@@ -30,6 +35,8 @@ import type { ChatMessage } from '../../types'
 import { searchableText } from '../../utils/searchableText'
 
 import { i18nT } from '../../i18n/t'
+import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
+import { useUserRowSpeaker } from './shared-crew/MessageByline'
 import { fmtNumber } from '../../i18n/format'
 const MAX_QUESTION_BYTES = 32_768
 // Max auto-grow height (px) for the side-question input before it scrolls.
@@ -211,17 +218,57 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
     () => messages.map((m, i) => {
       const streaming = i === lastIdx && isStreamingLast
       const role = m.role === 'user' ? 'user' : m.is_error ? 'error' : streaming ? 'streaming' : 'assistant'
-      // A finished answer's blocked-link records ride in `meta`, where the shared
-      // bubble reads a main chat row's, so a flagged link there draws as its chip.
-      const meta = role === 'assistant' && m.link_blocks !== undefined ? { meta: { link_blocks: m.link_blocks } } : {}
-      return { role, content: m.content, cls: `msg msg-${role}`, ts: m.ts, ...meta }
+      // A finished answer's records ride in `meta`, where the shared bubble reads
+      // a main chat row's, so a flagged link draws as its chip and a removed
+      // credential as its lock tag.
+      const records = role === 'assistant' && (m.link_blocks !== undefined || m.redactions !== undefined)
+        ? { meta: { link_blocks: m.link_blocks, redactions: m.redactions } }
+        : {}
+      return { role, content: m.content, cls: `msg msg-${role}`, ts: m.ts, ...records }
     }),
     [messages, lastIdx, isStreamingLast]
   )
 
+  /** The side routes always serve this gateway's own slot, so a reply draws its
+   *  lock tags and its Blocked link card's Allow on the chat page's local-slot
+   *  rule. A streaming row passes no `messageTs`: its `ts` moves with each delta
+   *  and would re-version its local image URLs. */
+  const renderers = useMemo<readonly MessageRenderer[]>(() => [{
+    id: 'assistant',
+    roles: ['assistant', 'streaming'],
+    render: (m, ctx) => {
+      const bubble = renderAssistantBubble(m, ctx, undefined, {
+        redactionSlot: slot,
+        messageTs: m.role === 'streaming' ? undefined : m.ts,
+        quoteHint: i18nT('components.selectionToolbar.quote_hint_side'),
+      })
+      return bubble === null ? null : ctx.wrapper(bubble)
+    },
+  }], [slot])
+
+  // A Blocked link card's Allow or Undo on this slot changes how the gateway
+  // serves its answers, so read them again.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      if ((e as CustomEvent).detail?.slot === slot) void dispatch(resyncWaitingSideConversations(slot))
+    }
+    window.addEventListener('mc:redaction-hosts-changed', handler)
+    return () => window.removeEventListener('mc:redaction-hosts-changed', handler)
+  }, [dispatch, slot])
+
   // Stage exactly what the transcript renders: hidden widget bodies and protocol
   // markers stay out of the composer, trailing whitespace is removed, and leading
   // indentation remains intact for whitespace-sensitive Markdown.
+  // The transcript's one live region, the same decision the main chat makes:
+  // a side answer is spoken once when it lands, and the side question when it
+  // is sent. The shared scroller is not a live region, so without this a side
+  // answer would arrive in silence. Only the reader and the agent write a side
+  // conversation, so its first rows are its baseline.
+  const sideApprovals = useMemo(() => pendingApprovalsOf(transcript), [transcript])
+  const sideUserSpeaker = useUserRowSpeaker(transcript[transcript.length - 1]?.meta ?? undefined, slot, transcript[transcript.length - 1]?.content)
+  const { announcement, announceSent } = useTranscriptAnnouncement(
+    announcementTail(transcript), isBusy, undefined, `side:${slot}`, sideApprovals, transcript.length, sideUserSpeaker, transcript.length > 0,
+  )
   const renderedLastAnswer = transcript[lastIdx]?.role === 'assistant'
     ? searchableText(transcript[lastIdx])
     : ''
@@ -282,8 +329,8 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
   // key, so a side upload holds only the side Send. Finished paths are staged
   // on the slot's side draft beside the text (`stagedFiles`).
   const {
-    uploadError, setUploadError, uploadHint, setUploadHint, sendHeld, uploadCount, uploadMutation,
-    cancelUpload, uploadFiles, dropTargetProps, uploadKey,
+    uploadError, setUploadError, uploadHint, setUploadHint, sendHeld, uploadMutation,
+    uploadFiles, dropTargetProps, uploadKey,
   } = useSideChatUploads(slot)
   const onDraftChange = useCallback((next: string) => { writeSideChatDraft(slot, next); setLengthHint(null) }, [slot])
   // The collapsed paste blocks behind the `[ Paste #N · M lines ]` tokens in
@@ -327,8 +374,9 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
    *
    *  This is the ONLY way an async callback may write a draft. Every writer
    *  of the draft, and why each lands on the right slot:
-   *  - typing / follow-up chips / `send`'s clear → `setDraft` → the slot the
-   *    panel shows at that moment, which is the slot the user is acting on;
+   *  - typing / follow-up chips / a selection Quote / `send`'s clear →
+   *    `setDraft` → the slot the panel shows at that moment, which is the slot
+   *    the user is acting on;
    *  - the Select-to-Ask seed → `seedSideChatDraft(slot, …)` writes the store
    *    entry of the slot that was asked about, mounted panel or not;
    *  - a cancelled queue card's release → read from `slotSide[slot]` for the
@@ -366,6 +414,20 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
    *  composer through it (`[data-composer-input]`, textarea or Lexical div) instead of a
    *  dedicated ref prop on ChatInput. */
   const composerWrapRef = useRef<HTMLDivElement | null>(null)
+
+  // Quote on selected side-reply text: the main chat's seam
+  // (chat-core/composer/selectionActions) bound to THIS composer, so the quote
+  // lands here, unsent, with the same blockquote and flight. No Ask: it would
+  // seed the panel the reader is already in.
+  const revealSideComposer = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = composerWrapRef.current?.querySelector<HTMLElement>('[data-composer-input]')
+      if (!el) return
+      if (isTouchDevice()) el.scrollIntoView?.({ block: 'nearest' })
+      else focusComposerElement(el)
+    })
+  }, [])
+  const { onQuote, quoteFlight, endQuoteFlight } = useSelectionQuoteAsk({ setInput: setDraft, revealComposer: revealSideComposer })
 
   // Drain any text a cancel released, from EITHER convergence path. Merged, not
   // replaced: the released text has no other home once the server let it go, and
@@ -934,7 +996,8 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
     // queued one is a card, so the server frame places both.
     const steer = isBusy && steerRequested
     sendMutation.mutate({ q, steer, optimistic: !isBusy, slot, override: override != null, ...(blocks.length || files.length ? { display: typed, pastes: blocks, files } : {}) })
-  }, [draft, pasteBlocks, stagedFiles, slot, sendMutation, isBusy, exceedsByteLimit])
+    announceSent(q)
+  }, [draft, pasteBlocks, stagedFiles, slot, sendMutation, isBusy, exceedsByteLimit, announceSent])
 
   const displayError = sendStatus?.error ?? localError
 
@@ -1006,13 +1069,16 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
       <ChatMessageList
         messages={transcript}
         running={isBusy}
+        renderers={renderers}
         // The host's own openers, so a path or artifact named in a side reply
         // opens where the main transcript opens it: a tab of this panel.
         onFileOpen={onFileOpen}
         onFolderOpen={onFolderOpen}
         onArtifactOpen={onArtifactOpen}
+        onQuote={onQuote}
         transcript={{
           sessionId: `side:${slot}`,
+          announcement,
           scrollerStyle: { paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8 },
           aboveRows: messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-muted gap-2 py-8">
@@ -1117,6 +1183,8 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
           />
         </div>
       )}
+      {/* Quote transit: the selection flies into this composer (the main chat's flight). */}
+      {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={composerWrapRef} onComplete={endQuoteFlight} />}
       {/* The REAL native composer, scoped to this session's slot. The wrapper
           carries the Select-to-Ask mount signal (an attribute, not the
           aria-label: the label is translated, so a selector built from its
@@ -1159,8 +1227,6 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
             promptStash={false}
             connected={connected}
             onUploadFiles={uploadFiles}
-            onCancelUpload={uploadCount > 0 ? cancelUpload : undefined}
-            uploadCount={uploadCount}
             uploadSlot={uploadKey}
             pendingFiles={stagedFiles}
             onRemoveFile={path => { writeSideChatFiles(slot, stagedFiles.filter(f => f !== path)) }}

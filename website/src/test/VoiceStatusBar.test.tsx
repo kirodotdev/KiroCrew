@@ -1,11 +1,97 @@
-import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import VoiceStatusBar from '../components/VoiceStatusBar'
 
 describe('VoiceStatusBar', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('renders nothing when idle and error-free', () => {
     const { container } = render(<VoiceStatusBar recording={false} level={0} />)
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it('does not mount or expose the silent drain until its visual delay ends', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    try {
+      render(
+        <VoiceStatusBar
+          recording={false}
+          level={0}
+          draining
+          onCancelDrain={vi.fn()}
+          onSelectDevice={vi.fn()}
+        />,
+      )
+      expect(screen.queryByTestId('voice-status-draining')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Discard dictation' })).toBeNull()
+      act(() => { vi.advanceTimersByTime(799) })
+      expect(screen.queryByTestId('voice-status-draining')).toBeNull()
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(screen.getByTestId('voice-status-draining')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Discard dictation' })).toBeVisible()
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows the drain immediately without motion when reduced motion is requested', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    try {
+      render(
+        <VoiceStatusBar
+          recording={false}
+          level={0}
+          draining
+          onCancelDrain={vi.fn()}
+          onSelectDevice={vi.fn()}
+        />,
+      )
+      expect(screen.getByTestId('voice-status-draining')).toBeVisible()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('says transcription is under way once the dictation has produced words, and shows the wait moving', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    try {
+      const props = { recording: false, level: 0, draining: true, onCancelDrain: vi.fn(), onSelectDevice: vi.fn() }
+      const { rerender } = render(<VoiceStatusBar {...props} />)
+      const strip = () => screen.getByTestId('voice-status-draining')
+      const clock = () => within(strip()).getByRole('timer').textContent
+      expect(strip()).toHaveTextContent('Getting ready to transcribe your dictation.')
+      expect(clock()).toBe('0:00')
+      act(() => { vi.advanceTimersByTime(12_000) })
+      expect(clock()).toBe('0:12')
+
+      // The stage changes in place: the same clock keeps counting.
+      rerender(<VoiceStatusBar {...props} transcribing />)
+      expect(strip()).toHaveTextContent('Transcribing your dictation.')
+      expect(strip()).not.toHaveTextContent('Getting ready')
+      expect(clock()).toBe('0:12')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('keeps explaining the model load after capture ends', () => {
@@ -80,8 +166,8 @@ describe('VoiceStatusBar', () => {
   it('shows how long the recording has run, only while recording', () => {
     const { rerender } = render(<VoiceStatusBar recording level={0.2} />)
     expect(screen.getByTestId('voice-recording-elapsed').textContent).toBe('0:00')
-    // Capture is over: the strip that explains the wait has no clock, since
-    // nothing is being recorded any more.
+    // Capture is over: the model-load strip names its own stage and keeps no
+    // recording clock, since nothing is being recorded any more.
     rerender(<VoiceStatusBar recording={false} level={0} download={{ done: 0, total: 0, stage: 'preparing' }} />)
     expect(screen.queryByTestId('voice-recording-elapsed')).toBeNull()
   })

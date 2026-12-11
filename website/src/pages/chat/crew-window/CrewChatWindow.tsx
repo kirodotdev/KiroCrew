@@ -32,6 +32,11 @@ import ChatInput from '../../../components/ChatInput'
 import { Composer, type ComposerHandle, type ComposerVoiceOptions } from '../../../chat-core/composer/Composer'
 import { busySteerFlag } from '../../../components/chat-input/busySend'
 import ChatMessageList from '../../../app-sdk/ChatMessageList'
+import StatusNotice from '../../../components/StatusNotice'
+import { useChatFileDrop } from '../../../components/ChatDropOverlay'
+import { useQuoteJump } from '../useQuoteJump'
+import { findTranscriptRow } from '../usePinnedPrompt'
+import type { DisplayItem } from '../types'
 import ChatFooter from '../ChatFooter'
 import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from '../../../components/QueueStack'
 import { hydrateQueuedBubbles, normalizeQueueEntries } from '../../../store/chatSlice'
@@ -46,22 +51,34 @@ import { coverSiblings } from '../../../utils/coverSiblings'
 import { createCrewWindowRenderers, crewWindowSlot } from './crewWindowRenderers'
 import { authRequiredIsNewest } from '../transcriptRenderers'
 import { useChatSetting } from '../../../hooks/useChatSetting'
+import JumpRevealContext from '../../../hooks/JumpRevealContext'
 import { useCrewWindowModelPicker, type PeerModelFields } from './crewWindowModelPicker'
 import { useCrewWindowAgentMode, type PeerAgentModeFields } from './crewWindowAgentMode'
 import { mergeRecoveredDraft } from '../../../utils/chatDrafts'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import { isRetractedSteerRow } from '../../../utils/invisibleText'
 import { isHiddenReplyAt } from '../../../app-sdk/turnPolicyBlock'
-import { isSystemNoticeRow } from '../CompactionCard'
+import { isSystemNoticeRow } from '../../../lib/systemNotice'
+import { injectOpensTurn } from '../RecoveryCard'
+import { useStopPress } from '../../../chat-core/stop/useStopPress'
+import { sendEmbedStop } from '../../../app-sdk/embedStopTransport'
+import { apiErrorCode } from '../../../api/apiError'
 import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
+import { revealComposerIn } from '../composerFocus'
 import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { clearDictated, isDictated, markDictated, noteComposerEdit, takeDictated, wantsDictationNote, withDictationNote } from '../../../chat-core/composer/dictationProvenance'
+import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement, type AnnouncementTail } from '../../../hooks/useTranscriptAnnouncement'
+import { useUserRowSpeaker } from '../shared-crew/MessageByline'
+import { TranscriptLiveRegion } from '../TranscriptLiveRegion'
 
-interface PeerApproval { origin?: string; request_id?: string; request_mid?: string }
+interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string }
 interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
+  /** Shared Crew: the running turn still waits in fair admission and has not started. */
+  admission_queued?: boolean
   key?: string; title?: string; running?: boolean; interrupted?: boolean; agent?: string; pending_approval_info?: PeerApproval | null
   // The peer's own turn state, drawn by the composer as it draws a local one.
   stopping?: boolean; stop_state?: ChatSlot['stop_state']; stop_declined?: boolean; compacting?: boolean; project?: string
+  turn?: number; turn_gen?: string
 }
 /** The slot detail, with the peer's own context meter reading. */
 interface PeerDetail { title?: string; running?: boolean; messages?: ChatMessage[]; queue?: unknown[]; context_pct?: number; context_used_tokens?: number; context_window_tokens?: number }
@@ -73,6 +90,9 @@ const CAPS_RETRY_MS = 5000
 /** How far above the bottom a reader can be and still count as at the bottom. */
 const FOLLOW_BOTTOM_SLACK_PX = 48
 const NO_MESSAGES: ChatMessage[] = []
+/** The tail a loaded empty transcript gives the announcement hook, so an
+ *  approval that lands with a session's first row is still spoken. */
+const LOADED_EMPTY_TAIL: AnnouncementTail = { ts: 'crew-window:loaded-empty' }
 const NO_INSTANCES: never[] = []
 
 /** The proxy's codes for a request that never reached the crew's chat:
@@ -161,16 +181,32 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       }, REFETCH_THROTTLE_MS)
     }
     const es = new EventSource(crewPeerUrl(instanceId, 'api/stream'))
-    es.onopen = () => setFeedLost(false)
+    // A feed that opens after a loss (any error, even one before its first open, or this
+    // effect re-run by the Retry button) missed frames nobody replays, so it reads the
+    // peer's slot and page again. A first open with no loss reads nothing extra.
+    let lost = feedGen > 0
+    es.onopen = () => {
+      setFeedLost(false)
+      if (lost) {
+        refreshDashboardReads(queryClient, slotKeyQ)
+        refreshDashboardReads(queryClient, detailKeyQ)
+      }
+    }
     // The proxy answers a down tunnel with JSON, which EventSource refuses
     // for good (CLOSED); a transient drop it retries by itself.
-    es.onerror = () => { if (es.readyState === EventSource.CLOSED) setFeedLost(true) }
+    es.onerror = () => {
+      lost = true
+      if (es.readyState === EventSource.CLOSED) setFeedLost(true)
+    }
     es.addEventListener('slots', (e: MessageEvent) => {
       try {
         const rows = JSON.parse(e.data) as PeerSlot[]
         const row = Array.isArray(rows) ? rows.find(s => s.key === key) : undefined
         if (row) {
           queryClient.setQueryData(slotKeyQ, row)
+          // A slot read in flight (a reopen's catch-up) began before this frame and
+          // would land over it, so the helper owes one more read after that one.
+          if (queryClient.isFetching({ queryKey: slotKeyQ, exact: true }) > 0) refreshDashboardReads(queryClient, slotKeyQ)
           refetch()
         }
       } catch { /* a malformed frame changes nothing */ }
@@ -196,7 +232,15 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const [rewindTs, setRewindTs] = useState<string | null>(null)
   // Quote, as in the local chat: a staged whole message rides the next send
   // as its block plus `meta.quote`. Text only, so it works on the peer.
-  const messageQuote = useMessageQuote({ slot: crewWindowSlot(instanceId, key) })
+  const rootRef = useRef<HTMLDivElement>(null)
+  const revealCrewComposer = useCallback(() => revealComposerIn(rootRef.current), [])
+  const messageQuote = useMessageQuote({ slot: crewWindowSlot(instanceId, key), revealComposer: revealCrewComposer })
+  // A file dropped anywhere on the window, composer included, cannot attach:
+  // an upload would land on this machine, not the crew's. Say so, as the
+  // composer does for a pasted file, instead of swallowing the drop.
+  const [dropRefused, setDropRefused] = useState(false)
+  const refuseDroppedFiles = useCallback(() => setDropRefused(true), [])
+  const { dropTargetProps: fileDrop } = useChatFileDrop(refuseDroppedFiles, { cancelOnEscape: false })
   // The two editors' voice keys, as the Composer below names them, so the
   // dictation record (`dictationProvenance`) follows the box it was spoken into.
   const draftVoiceKey = crewWindowSlot(instanceId, key)
@@ -228,6 +272,15 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const scrollerRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const { dockH, dockGutter, dockRef } = useComposerDockMetrics(scrollerRef)
+  // The strip the dock covers: the scroller's bottom padding and scroll
+  // padding, so a `scrollIntoView` centres a row in what stays visible.
+  const dockInset = dockH + DOCK_CLEARANCE_PX
+  // A sent quote card lands its row in this window's own transcript. The list
+  // is not virtualized: reporting its display items turns on the
+  // `data-display-index` rows the landing finds, never a copy forged in
+  // message content (findTranscriptRow).
+  const displayItemsRef = useRef<readonly DisplayItem[]>([])
+  const onDisplayItems = useCallback((items: DisplayItem[]) => { displayItemsRef.current = items }, [])
   const settle = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: slotKeyQ })
     void queryClient.invalidateQueries({ queryKey: detailKeyQ })
@@ -292,6 +345,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     else setDraft('')
     setRewindTs(null)
     action.mutate({ ...req, message, rewindTs, typed, quote, bare, dictated })
+    speakSent(message)
   }
   // Dictation runs on THIS machine (mic + STT); only the text goes to the
   // peer, through the same send as a typed message. An auto-submit (endpoint
@@ -308,9 +362,38 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // When the crew cannot be reached, its last-known running state is stale:
   // stop the animation so the transcript does not contradict the notice.
   const displayRunning = running && !(action.error && isUnreachable(action.error))
+  // Stop runs the chat pane's and the embed's press protocol: the first press
+  // is the soft stop, held as an optimistic `soft_pending`, so a double-click
+  // inside the arming window stays one press. The peer hard-kills on any
+  // second press and drops its queue. The press goes through the embed's
+  // transport (same peer route, same reply mapping) over this window's action,
+  // so a failed press still lands in `action.error` and draws the notices.
+  const { mutateAsync: runAction } = action
+  // Whether the last stop got a reply: only then is its refusal this window's
+  // own notice to draw. A failed request already shows the action's notice.
+  const [stopReplied, setStopReplied] = useState(false)
+  const sendStop = useCallback((force: boolean) => sendEmbedStop({
+    // The transport names the route from the root; the peer proxy takes it relative.
+    post: <T,>(path: string, body?: unknown) => (runAction({ path: path.replace(/^\//, ''), body: body as object }) as Promise<T>)
+      .then((reply) => { setStopReplied(true); return reply }, (err: unknown) => {
+        setStopReplied(false)
+        // The proxy's "the crew did not answer" may come after the press reached
+        // the crew and armed its cancel: a press with no answer, so `lost`.
+        if (err instanceof ApiError && apiErrorCode(err) === 'proxy_peer_unreachable') throw new Error(err.message)
+        throw err
+      }),
+  }, key, force), [runAction, key])
+  // Scoped to the peer's turn, as the pane scopes it: a slot frame can miss
+  // the end of a stopped turn when the queue drain starts the next one.
+  const peerTurn = slotQ.data?.turn
+  const turnKey = typeof peerTurn === 'number' ? `${slotQ.data?.turn_gen ?? ''}:${peerTurn}` : undefined
+  const { stopState, stopDeclined, onStop, stopError, stopErrorDetail, dismissStopError } = useStopPress({
+    slotKey: crewWindowSlot(instanceId, key), busy: running, serverStopState: slotQ.data?.stop_state, sendStop,
+    turnScoped: true, turnKey, serverStopDeclined: !!slotQ.data?.stop_declined,
+  })
   autoSubmitRef.current = () => {
     const live = running && !rewindTs
-    send(!!busySteerFlag({ slotKey: crewWindowSlot(instanceId, key), busy: live, turnRunning: live, stopState: slotQ.data?.stop_state, jevAutoConsented: false }))
+    send(!!busySteerFlag({ slotKey: crewWindowSlot(instanceId, key), busy: live, turnRunning: live, stopState, jevAutoConsented: false }))
   }
   // Resume, as locally: only on a turn the peer itself calls interrupted,
   // and not while a refused rewind is held (Send retries that first).
@@ -333,6 +416,50 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     const mid = typeof m.meta?.mid === 'string' ? m.meta.mid : ''
     return { ...m, meta: { ...m.meta, approval_id: JSON.stringify([aid, mid]) } }
   }), [detailQ.data?.messages])
+  // Whether the pending row is a security-rule override card: the row offers
+  // only Reject, and the hint says where the command can be allowed.
+  const overrideCard = !!nativeApproval && messages.some(m => m.role === 'permission' && !!m.meta?.deny_override_rule
+    && m.meta?.approval_id === JSON.stringify([nativeApproval.request_id, nativeApproval.request_mid]))
+  // Text for the window's one live region, the same decision the local chat
+  // makes: a reply is spoken once when it settles, an approval once when it
+  // is raised, and the user's own message when it is sent. The turn state is
+  // the detail's own, read with these rows: the slot frame that ends a turn
+  // lands before the re-read that carries its reply, and the previous row
+  // would be spoken as the reply in between.
+  const tail = messages[messages.length - 1]
+  // A coordinator approval (a sub-agent's) writes no transcript row, so it
+  // joins the rows' approvals from the slot record, keyed on that record
+  // because its id can recur. The transcript is loaded once the rows and that
+  // record have both answered, so what the window opens on, an approval
+  // already pending included, is recorded without speaking.
+  const transcriptLoaded = !slotQ.isPending && detailQ.data !== undefined
+  const coordinatorId = approval?.origin === 'coordinator' && approval.request_id ? `coordinator:${approval.request_id}:${approval.request_instance ?? ''}` : ''
+  const coordinatorLabel = approval?.tool_purpose || approval?.tool || ''
+  const windowApprovals = useMemo(() => {
+    const rows = pendingApprovalsOf(messages)
+    return coordinatorId ? [...rows, { id: coordinatorId, label: coordinatorLabel }] : rows
+  }, [messages, coordinatorId, coordinatorLabel])
+  const tailUserSpeaker = useUserRowSpeaker(tail?.meta ?? undefined, undefined, tail?.content)
+  const { announcement, announceSent } = useTranscriptAnnouncement(
+    transcriptLoaded ? (announcementTail(messages) ?? LOADED_EMPTY_TAIL) : undefined, tail?.role === 'streaming' || (detailQ.data?.running ?? running), undefined, draftVoiceKey, windowApprovals, messages.length, tailUserSpeaker, transcriptLoaded,
+  )
+  // Before both first reads answer the hook holds no rows, so a send then
+  // would take the reply on screen for a new one: it is spoken once they have.
+  const readsOut = slotQ.isPending || detailQ.isPending
+  const readsOutRef = useRef(readsOut)
+  readsOutRef.current = readsOut
+  const heldSentRef = useRef<string | null>(null)
+  const speakSent = useCallback((message: string) => {
+    if (readsOutRef.current) heldSentRef.current = message
+    else announceSent(message)
+  }, [announceSent])
+  useEffect(() => {
+    const held = heldSentRef.current
+    if (readsOut || held === null) return
+    heldSentRef.current = null
+    announceSent(held)
+  }, [readsOut, announceSent])
+  useEffect(() => () => { heldSentRef.current = null }, [draftVoiceKey])
   // A sign-in error keeps Resume; the composer's hint names the sign-in first.
   // Memoised: the window re-renders per keystroke.
   const resumeAfterSignIn = useMemo(() => authRequiredIsNewest(messages), [messages])
@@ -367,6 +494,24 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     ro.observe(content)
     return () => ro.disconnect()
   }, [])
+  // A jump that lands above the bottom stops following; one that ends there
+  // keeps it. No `claimScroll`: a turn's own row scroll supersedes this one.
+  const quoteJump = useQuoteJump({
+    messages,
+    getDisplayItems: () => displayItemsRef.current,
+    land: (index) => {
+      const sc = scrollerRef.current
+      const row = sc ? findTranscriptRow(sc, index) : null
+      if (!sc || !row) return
+      const rowRect = row.getBoundingClientRect()
+      // Centred above the dock, where the scroll padding makes the scroll land.
+      const centred = sc.scrollTop + rowRect.top - sc.getBoundingClientRect().top - (sc.clientHeight - dockInset - rowRect.height) / 2
+      const bottom = sc.scrollHeight - sc.clientHeight
+      if (bottom - Math.min(Math.max(centred, 0), bottom) > FOLLOW_BOTTOM_SLACK_PX) followBottom.current = false
+      row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    },
+    scrollerEl: () => scrollerRef.current,
+  })
   const approve = useCallback((approvalId: string, decision: string) => {
     let row: unknown
     try { row = JSON.parse(approvalId) } catch { row = null }
@@ -378,11 +523,12 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       action: decision, request_id: id, request_mid: mid, origin: 'native',
     }).finally(settle)
   }, [nativeApproval, instanceId, slotPath, settle, name])
-  // The newest turn row the transcript draws as a bubble: a system notice
-  // (compaction, reload) and a say-nothing reply (`isHiddenReplyAt`) are not one.
+  // The newest turn row: an opener the regenerate scan stops at (a user row, a
+  // turn-opening inject) or a reply drawn as a bubble, which a system notice and
+  // a say-nothing reply (`isHiddenReplyAt`) are not. A press re-runs that turn.
   const lastTurnIdx = messages.findLastIndex((m, i) =>
     !isRetractedSteerRow(m) && (
-      m.role === 'user' ||
+      m.role === 'user' || injectOpensTurn(m) ||
       (m.role === 'assistant' && !isSystemNoticeRow(m) && !isHiddenReplyAt(m, messages, i))
     ),
   )
@@ -443,16 +589,16 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       setRewindTs(null)
       setRewindText('')
       mutate({ path: slotPath + '/rewind', body: { ts, content: message }, message, rewindTs: ts })
+      speakSent(message)
       return true
     },
     regenerateRow,
     onRegenerate: () => mutate({ path: slotPath + '/regenerate' }),
-  }), [instanceId, key, name, running, actionPending, connected, slotPath, mutate, regenerateRow, recoverIntoDraft])
+  }), [instanceId, key, name, running, actionPending, connected, slotPath, mutate, regenerateRow, recoverIntoDraft, speakSent])
   const picker = useCrewWindowModelPicker({
     instanceId, slotKey: crewWindowSlot(instanceId, key), slotPath, slot: slotQ.data, caps: capsQ.data, enabled: versionOk, onWritten: settle,
   })
   const agentMode = useCrewWindowAgentMode({ instanceId, slotKey: key, slotPath, name, slot: slotQ.data, caps: capsQ.data, enabled: versionOk, onWritten: settle })
-  const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const root = rootRef.current
     const cover = root?.closest('[data-crew-cover]')
@@ -480,7 +626,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const shownNoticeLines = noticeLines.filter(([shown]) => shown).map(([, line]) => line)
 
   return (
-    <div ref={rootRef} tabIndex={-1} className="flex flex-col h-full min-h-0 outline-none" data-testid="crew-chat-window">
+    <div ref={rootRef} tabIndex={-1} className="flex flex-col h-full min-h-0 outline-none" data-testid="crew-chat-window" {...fileDrop}>
       <div className="flex items-center gap-2 px-4 py-2 border-b border-border">
         <Server size={14} className="text-info shrink-0" aria-hidden="true" />
         <span className="truncate font-semibold min-w-0">{title}</span>
@@ -508,7 +654,11 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         </div>
       )}
       <div className="relative flex-1 min-h-0">
-      <div ref={scrollerRef} onScroll={noteScroll} className="absolute inset-0 overflow-y-auto pt-3" aria-live="polite" style={{ paddingBottom: dockH + DOCK_CLEARANCE_PX }}>
+      {/* The transcript's only live region, outside the scroller: a live
+          scroller re-reads a reply on every flush that re-renders it, and the
+          offscreen speaker headings with it. */}
+      <TranscriptLiveRegion announcement={announcement} />
+      <div ref={scrollerRef} onScroll={noteScroll} className="absolute inset-0 overflow-y-auto pt-3" style={{ paddingBottom: dockInset, scrollPaddingBottom: dockInset }}>
       <div ref={contentRef} className="flex flex-col gap-1">
         <div className="px-4 flex flex-col gap-3">
           {/* No hand-off: the composer below may hold an unsent draft. */}
@@ -524,16 +674,18 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           )}
           {!loadError && !detailQ.isPending && messages.length === 0 && <div className="text-muted">{i18nT('pages.chat.crewWindow.empty')}</div>}
         </div>
-        {/* Every code fence here is the peer's: copy only, never Edit or Run
-            in THIS machine's terminal. */}
+        {/* Every code fence here is the peer's: copy only, never Run in THIS
+            machine's terminal. */}
         <ReadOnlyCodeCtx.Provider value={true}>
-          <ChatMessageList messages={messages} running={displayRunning} renderers={renderers} onApprove={approve} onQuoteMessage={messageQuote.quoteMessage} collapseAllSteps={collapseAllSteps} />
+        <JumpRevealContext.Provider value={quoteJump.reveal}>
+          <ChatMessageList messages={messages} running={displayRunning} renderers={renderers} onApprove={approve} onQuoteMessage={messageQuote.quoteMessage} collapseAllSteps={collapseAllSteps} onJumpToQuote={quoteJump.onJumpToQuote} onJumpToQuotedText={quoteJump.quoteJumpFor} onDisplayItems={onDisplayItems} />
+        </JumpRevealContext.Provider>
         </ReadOnlyCodeCtx.Provider>
         {/* The footer reads the peer's turn phase from `state` and its stop
             from `stopState`, the same two fields the local chat passes. */}
-        <ChatFooter running={displayRunning && !approval?.request_id} stopping={!!slotQ.data?.stopping} state={slotQ.data?.compacting ? 'compacting' : ''} stopState={slotQ.data?.stop_state} lastRole={messages[messages.length - 1]?.role ?? ''} />
+        <ChatFooter admissionQueued={!!slotQ.data?.admission_queued} running={displayRunning && !approval?.request_id} stopping={!!slotQ.data?.stopping} state={slotQ.data?.compacting ? 'compacting' : ''} stopState={stopState} lastRole={messages[messages.length - 1]?.role ?? ''} />
         <div className="px-4 flex flex-col gap-3">
-          {nativeApproval && <div className="text-muted mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="crew-window-approval-hint">{i18nT('pages.chat.crewWindow.approval_hint')}</div>}
+          {nativeApproval && <div className="text-muted mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="crew-window-approval-hint">{overrideCard ? i18nT('pages.chat.crewWindow.override_hint', { name }) : i18nT('pages.chat.crewWindow.approval_hint')}</div>}
           {approval?.request_id && !nativeApproval && (
             <div className="text-muted" data-testid="crew-window-approval-elsewhere">{i18nT('pages.chat.crewWindow.approval_elsewhere', { name })}</div>
           )}
@@ -591,6 +743,17 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
               footer={<Btn onClick={() => selectInstance(instanceId)}>{i18nT('pages.chat.crewWindow.open_crew_dashboard', { name })}</Btn>}
             />
           )}
+          {/* No hand-off: the composer below may hold an unsent draft. A
+              stop the crew answered with `ok: false` (no HTTP failure, so no
+              `action.error`) says here that nothing was stopped. */}
+          {stopError && stopReplied && (
+            <ErrorNotice
+              testId="crew-window-stop-error"
+              title={stopErrorDetail ? stopError : undefined}
+              message={stopErrorDetail || stopError}
+              onDismiss={dismissStopError}
+            />
+          )}
           {/* No hand-off: the composer below may hold an unsent draft. */}
           {!!picker.error && (
             <ErrorNotice
@@ -599,6 +762,17 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
               onDismiss={picker.clearError}
               footer={<Btn onClick={() => selectInstance(instanceId)}>{i18nT('pages.chat.crewWindow.open_crew_dashboard', { name })}</Btn>}
             />
+          )}
+          {/* Opaque under the warn tint: the column floats over the transcript. */}
+          {quoteJump.notice && (
+            <div className="rounded-lg bg-bg-elevated">
+              <StatusNotice testId="crew-window-quote-unavailable" message={quoteJump.notice} onDismiss={quoteJump.dismissNotice} />
+            </div>
+          )}
+          {dropRefused && (
+            <div className="rounded-lg bg-bg-elevated">
+              <StatusNotice testId="crew-window-drop-refused" message={i18nT('pages.chat.crewWindow.drop_files_refused')} onDismiss={() => setDropRefused(false)} />
+            </div>
           )}
           {/* No hand-off: same draft. The peer refused an agent or approval-mode change. */}
           {!!agentMode.error && <ErrorNotice title={i18nT('pages.chat.crewWindow.action_failed', { name })} message={agentMode.error} onDismiss={agentMode.clearError} />}
@@ -646,7 +820,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             value={rewindTs ? rewindText : draft}
             onChange={rewindTs ? editRewind : editDraft}
             onSend={() => send()}
-            onStop={() => action.mutate({ path: slotPath + '/stop' })}
+            onStop={onStop}
             isRunning={running}
             // Mid-turn the composer offers steer or queue, as locally.
             canSteer={running}
@@ -656,8 +830,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             // draft would stay stashed and invite a duplicate send.
             promptStash={false}
             isQueued={!!slotQ.data?.stopping}
-            stopState={slotQ.data?.stop_state}
-            stopDeclined={!!slotQ.data?.stop_declined}
+            stopState={stopState}
+            stopDeclined={stopDeclined}
             compacting={!!slotQ.data?.compacting}
             continuable={continuable}
             continueIsRecovery
@@ -684,6 +858,11 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             {...agentMode.chipProps}
             pendingQuote={rewindTs ? null : messageQuote.pendingQuote}
             onRemoveQuote={messageQuote.clearQuote}
+            // The composer stops a drop's bubbling, so it is handed the
+            // window's file-drop handlers, as the local chat pane does.
+            onDrop={fileDrop.onDrop}
+            onDragOver={fileDrop.onDragOver}
+            onDragLeave={fileDrop.onDragLeave}
           />
         </Composer>
         </SlotProvider>

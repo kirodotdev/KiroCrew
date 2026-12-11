@@ -25,6 +25,8 @@ import re
 import shlex
 from typing import NamedTuple
 
+from kiro_crew import platform_compat
+
 _READ_ONLY_BASH_PREFIXES: tuple[str, ...] = (
     "ls",
     "cat",
@@ -132,6 +134,30 @@ _UNSAFE_SHELL_RE = re.compile(r">|`|\$\(|<\(|(?<!&)&(?!&)|\$\[")
 # keeps inside a word.
 _DEVNULL_REDIR_RE = re.compile(
     r"(?:(?:[0-9]*>>?|&>)[ \t]*/dev/null|[0-9]*>&[0-9]+)(?=$|[ \t\n;&|()<>])"
+)
+
+# The Windows arm of this check, in line with the other command-text checks
+# (`trust_patterns.split_command_segments`, `exfil_bash`, `s3_direction`): a line
+# holding a `(`, or a `{` that does not follow a lone `$`, is not judged on
+# Windows and asks. Matched anywhere in the line. Of the discard redirects above,
+# only the stream merge (`N>&M`) is stripped there, and the Windows read verbs
+# below are recognised there too.
+_WINDOWS_UNJUDGED_RE = re.compile(r"\(|(?<!\$)\{|\$\$\{")
+_WINDOWS_MERGE_REDIR_RE = re.compile(r"[0-9]*>&[0-9]+(?=$|[ \t\n;&|()<>])")
+
+# Windows read verbs, recognised only by the Windows arm. The PowerShell names are
+# the cmdlets `type` and `dir` stand for there, and each is in the measured inert
+# set `name_grant_tables._WINDOWS_INERT_BUILTINS`: no parameter runs a program or
+# changes how a later name resolves. `findstr` is one native program under every
+# Windows shell and only reads (`/f:` and `/g:` read a list). Kept off, as that set
+# keeps them off: `where` (Where-Object takes a script block) and `more` (a pager).
+_WINDOWS_READ_ONLY_PREFIXES: tuple[str, ...] = (
+    "dir",
+    "type",
+    "findstr",
+    "get-content",
+    "get-childitem",
+    "select-string",
 )
 
 # ── Side effects reached through an allowlisted read-only verb ──
@@ -1087,6 +1113,10 @@ def _glob_reaches(head: str, word: str) -> bool:
     """
     folded = head.lower()
     lowered = word.lower()
+    # A `[` with no `]` after it is a literal no `[`-free word can match; `fnmatch` takes
+    # quadratic time to see that. The ssh floor's `_glob_matches` is the same check.
+    if "[" not in lowered and "[" in folded[folded.rfind("]") + 1 :]:
+        return False
     if fnmatch.fnmatchcase(lowered, folded):
         return True
     if not word.startswith("--") or len(word) <= 3:
@@ -1464,7 +1494,7 @@ def _runs_through_expansion(scrubbed: str) -> bool:
     return False
 
 
-def _classify_bash(cmd: str) -> str:
+def _classify_bash(cmd: str, *, windows_arm: bool = True) -> str:
     """Single source of truth for read-only bash classification.
 
     Returns "" when the command is read-only, otherwise a human-readable
@@ -1472,12 +1502,18 @@ def _classify_bash(cmd: str) -> str:
     :func:`unsafe_bash_reason` both delegate here so the two can never
     diverge — the invariant "reason is non-empty iff not read-only" holds
     by construction rather than by parallel maintenance. Deny-by-default.
+    ``windows_arm=False`` skips the Windows-only steps on every platform
+    (:func:`looks_read_only_off_windows`).
     """
     if not cmd.strip():
         return "empty command"
+    on_windows = windows_arm and platform_compat.IS_WINDOWS
+    if on_windows and _WINDOWS_UNJUDGED_RE.search(cmd):
+        return "not judged read-only on Windows"
     # Strip discard-only redirects (output sinks / stderr-merge) before the
     # unsafe-shell check; they are read-only but contain '>' / '&'.
-    scrubbed = _DEVNULL_REDIR_RE.sub(" ", cmd)
+    discards = _WINDOWS_MERGE_REDIR_RE if on_windows else _DEVNULL_REDIR_RE
+    scrubbed = discards.sub(" ", cmd)
     expansion_at = scrubbed.find("${")
     if _UNSAFE_SHELL_RE.search(scrubbed) or (expansion_at >= 0 and "=" in scrubbed[expansion_at:]):
         return (
@@ -1486,6 +1522,9 @@ def _classify_bash(cmd: str) -> str:
         )
     if _runs_through_expansion(scrubbed):
         return "unsafe shell pattern (an expansion whose result is re-evaluated)"
+    prefixes = _READ_ONLY_BASH_PREFIXES
+    if on_windows:
+        prefixes += _WINDOWS_READ_ONLY_PREFIXES
     parts = re.split(r"\s*(?:&&|\|\||;|\n)\s*", cmd.strip())
     for part in parts:
         if not part.strip():
@@ -1499,7 +1538,7 @@ def _classify_bash(cmd: str) -> str:
         # `file -c` only prints one).
         head = pipe_parts[0].strip()
         first = head.lower()
-        if not any(first == p or first.startswith(p + " ") for p in _READ_ONLY_BASH_PREFIXES):
+        if not any(first == p or first.startswith(p + " ") for p in prefixes):
             base = first.split()[0] if first.split() else first
             return f"command '{base}' is not on the read-only allowlist"
         # Clearing the allowlist only settles which program runs. The rest of
@@ -1545,6 +1584,17 @@ def _classify_bash(cmd: str) -> str:
 def is_read_only_bash(cmd: str) -> bool:
     """Check if a bash command is read-only. Deny-by-default."""
     return _classify_bash(cmd) == ""
+
+
+def looks_read_only_off_windows(cmd: str) -> bool:
+    """:func:`is_read_only_bash`'s verdict without its Windows arm, on every platform.
+
+    Only for a caller that REFUSES on a read-only verdict. The Windows arm makes
+    the verdict stricter for the lines it does not judge and adds the Windows read
+    verbs, so a refusing caller reading it would refuse a different set of lines on
+    Windows; such a caller keeps the other-platform verdict instead.
+    """
+    return _classify_bash(cmd, windows_arm=False) == ""
 
 
 def unsafe_bash_reason(cmd: str) -> str:
@@ -1648,9 +1698,10 @@ def _runs_git_at_a_command_position(words: list[str]) -> bool:
 
 
 def writes_through_redirect(cmd: str) -> bool:
-    """Whether ``cmd`` writes through a redirect: :func:`_classify_bash`'s rule alone.
+    """Whether ``cmd`` writes through a redirect, the same on every platform.
 
-    The ``_DEVNULL_REDIR_RE`` discards are not writes; every other ``>`` is, quoted
+    :func:`_classify_bash`'s redirect rule without its Windows arm: the
+    ``_DEVNULL_REDIR_RE`` discards are not writes; every other ``>`` is, quoted
     or not, since telling a quoted ``>`` apart needs bash's full quoting rules.
     """
     return ">" in _DEVNULL_REDIR_RE.sub(" ", cmd)

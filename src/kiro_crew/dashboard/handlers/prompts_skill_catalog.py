@@ -333,13 +333,21 @@ async def api_skills(request: web.Request) -> web.Response:
                 provider_type=served_provider_label(served),
             )
             if action == "read":
+                from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
+                from kiro_crew.skills_body_reads import kas_read_capacity
+
+                read_capacity = (
+                    kas_read_capacity(key, capacity)
+                    if is_kas_provider_label(served_provider_label(served))
+                    else capacity
+                )
                 outcome = skills.read_scoped_skill_page(
                     key,
                     only=only,
                     project_dir=project_dir,
                     offset=offset if paging else None,
                     limit=page_limit,
-                    capacity=capacity,
+                    capacity=read_capacity,
                 )
                 if isinstance(outcome, SkillReadRefusal):
                     return {"matches": [], "next_offset": None, "refusal": outcome._asdict()}
@@ -598,8 +606,10 @@ async def api_skills_trust_revoke(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     session_key = _read_session_key(request)
-    target = request.query.get("path", "").strip()
-    if not target:
+    # Kept as sent: a folder name can end in a space, and a trimmed path would
+    # revoke its sibling's grant instead.
+    target = request.query.get("path", "")
+    if not target.strip():
         project_dir = active_project_dir(state, session_key)
         if project_dir is None:
             return web.json_response(

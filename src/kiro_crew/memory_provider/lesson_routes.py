@@ -140,10 +140,13 @@ async def create(
         repo_scope=repo_scope,
         written_by=written_by,
     )
-    from kiro_crew.memory_provider.migration import redact_model_written
+    from kiro_crew.memory_provider.migration import published_lesson_reason, redact_model_written
 
     # An agent's lesson is the model's words: a secret it repeats never leaves for a provider.
     item = redact_model_written(item)
+    too_long = published_lesson_reason(item)
+    if too_long is not None:
+        return _refused(too_long)
     try:
         # One key per call: a provider replays an applied key, so a key reused after a
         # learn_remove would answer the re-add with the old insert and store nothing.
@@ -290,13 +293,14 @@ async def delete(
         removed = 0
         kept: set[tuple[Any, ...]] = set()
         for item in items:
-            if _matches(item, rule, repo_scope, exact, scoped):
-                copy = _copy_identity(item)
-                if keep_one and copy not in kept:
-                    kept.add(copy)
-                    continue
-                result = await route.provider.delete(scope, item.id)
-                removed += result.outcome == "deleted"
+            if not _matches(item, rule, repo_scope, exact, scoped):
+                continue
+            copy = _copy_identity(item)
+            if keep_one and copy not in kept:
+                kept.add(copy)
+                continue
+            result = await route.provider.delete(scope, item.id)
+            removed += result.outcome == "deleted"
     except ProviderError as exc:
         logger.warning("memory provider learn_remove failed: %s", exc.code)
         return _respond({"ok": False, "reason": UNAVAILABLE})

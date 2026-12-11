@@ -23,12 +23,13 @@ if TYPE_CHECKING:
         _PROJECT_TREE_SCANDIR_TAKES_FD,
         _PROJECT_TREE_SKIP_DIRS,
         DashboardState,
+        _git_repo_touches,
         _match_known_project_for,
         _redact_project_path,
         _run_git_bounded,
         _sel,
         _slot_project_snapshot,
-        is_sensitive_path,
+        is_sensitive_canonical_path,
         is_sensitive_resolved_path,
         path_contains_sensitive,
         pinned_fs,
@@ -600,7 +601,7 @@ async def api_project_tree(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required", "code": "path_required"}, status=400)
     project = await asyncio.to_thread(_match_known_project_for, _slot_project_snapshot(state), raw)
@@ -617,7 +618,7 @@ async def api_project_tree(request: web.Request) -> web.Response:
         )
 
     base = await asyncio.to_thread(lambda: os.path.realpath(os.path.expanduser(project)))
-    if await asyncio.to_thread(is_sensitive_path, base):
+    if await asyncio.to_thread(is_sensitive_canonical_path, base):
         _sel().log_api_access(
             caller=caller,
             operation="project_tree",
@@ -731,7 +732,7 @@ def _project_tree_subdir(base: str, raw: str) -> tuple[str, str, tuple[int, int]
         inside = os.path.commonpath([real, base]) == base and real != base
     except ValueError:
         inside = False
-    if not inside or is_sensitive_path(real):
+    if not inside or is_sensitive_canonical_path(real):
         return refused
     if not os.path.isdir(real):
         return (base, "", None, "dir_not_found")
@@ -784,20 +785,21 @@ def _project_tree_rebase(result: dict, base: str, prefix: str) -> dict:
     return result
 
 
-def _project_tree_has_gitmodules(base: str, probe_out: str) -> bool:
+def _project_tree_has_gitmodules(base: str) -> bool:
     """Whether the repository holding *base* can have a submodule at all.
 
     A submodule is a gitlink, and a gitlink is named in ``.gitmodules`` at the
-    top of the repository. *probe_out* is the ``git rev-parse --git-dir
-    --show-cdup`` output: its second line is the way up from *base* to that top
-    (empty at the top itself, and in a bare repository). Looking for the file
-    costs one ``lstat``; the index read that finds the gitlinks costs a
-    sandboxed git run, which a repository without submodules never needs.
+    top of the repository, which the dashboard's one in-process discovery walk
+    (``find_git_root``) finds without a git run. The index read that finds the
+    gitlinks costs a sandboxed git run, which a repository without submodules
+    never needs; asking git for the top (``rev-parse --show-cdup``) would cost
+    that same run on every listing. An exhausted walk still needs the gitlink read.
     """
-    lines = probe_out.split("\n")
-    cdup = lines[1].strip() if len(lines) > 1 else ""
-    top = os.path.normpath(os.path.join(base, cdup)) if cdup else base
-    return os.path.lexists(os.path.join(top, ".gitmodules"))
+    try:
+        root = _git_repo_touches.find_git_root(base)
+    except _git_repo_touches.RootWalkLimitReached:
+        return True
+    return root is not None and os.path.lexists(os.path.join(root, ".gitmodules"))
 
 
 def _project_tree_nested_repos(
@@ -1060,26 +1062,16 @@ def _project_tree_listing(
     git_safe = not subdir or (
         _PROJECT_TREE_SCANDIR_TAKES_FD and pinned_fs.supports_pinned_walk() and not in_nested
     )
-    # `--show-cdup` also tells where the repository's top is, so the gitlink
-    # read below can be skipped for a repository that has no `.gitmodules`.
-    probe_rc, probe_out, _ = (
-        _run_git_bounded(
-            ["git", "rev-parse", "--git-dir", "--show-cdup"],
-            cwd=base,
-            env=os.environ.copy(),
-            timeout=5,
-        )
-        if git_safe
-        else (1, "", "")
-    )
-    if probe_rc == 0:
+    # No `rev-parse` probe first: outside a repository `ls-files` itself fails
+    # and the walk below lists the folder, as it did when the probe failed. Each
+    # git run costs a sandbox start, paid on every folder a user opens.
+    if git_safe:
         ls_rc, ls_out, _ = _run_git_bounded(
             # `core.fsmonitor=` disables the filesystem-monitor hook: it names a
             # command git would SPAWN, and it is repository-writable, so an agent
             # that can write `.git/config` could otherwise have a tree listing
             # execute it. Empty rather than `false` to match the sibling git
-            # invocations in the file API. The `rev-parse` probe above needs no
-            # such guard — it reads no index and walks no working tree.
+            # invocations in the file API.
             [
                 "git",
                 "-c",
@@ -1116,7 +1108,7 @@ def _project_tree_listing(
             # that has a `.gitmodules`: each git run costs a sandbox start, and
             # a repository without submodules has no gitlink to find.
             listed, nested = _project_tree_nested_repos(
-                base, subdir, listed, _project_tree_has_gitmodules(base, probe_out)
+                base, subdir, listed, _project_tree_has_gitmodules(base)
             )
             lazy: set[str] = set()
             # One level only where a folder's own listing comes from git too:

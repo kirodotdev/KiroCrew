@@ -1,11 +1,15 @@
 /**
  * Prompt stash: park the composer draft and bring it back later.
  *
- * Cmd/Ctrl+S in the composer moves the current draft (its text plus the
- * collapsed paste blocks its `[ Paste #N ]` tokens point at) onto a small
- * per-session stack and clears the composer. The same chord on an EMPTY
- * composer brings the most recent entry back. Each draft has its own
- * localStorage key so same-session tabs never overwrite a shared array.
+ * Cmd/Ctrl+S in the composer moves the current draft (its text, the collapsed
+ * paste blocks its `[ Paste #N ]` tokens point at, and the paths of its staged
+ * files and images) onto a small per-session stack and clears the composer.
+ * Only a file's path is kept, not its bytes, so a file deleted or moved before
+ * the restore cannot come back: the restore asks the gateway about the paths
+ * in one stat-only request and leaves out each one it reports missing. The
+ * same chord on an EMPTY composer brings the most recent entry back. Each
+ * draft has its own localStorage key so same-session tabs never overwrite a
+ * shared array.
  *
  * Scope is per chat session, not global: a draft is written for one
  * conversation, and restoring it into another would send it to the wrong agent.
@@ -35,6 +39,7 @@ import type { PasteBlock } from './pasteTokens'
 import { sanitizePasteBlocks } from './chatPasteDrafts'
 import { safeRemoveItem, safeSetItem } from './safeStorage'
 import { eventKeyToken } from '../lib/shortcutRegistry'
+import { registerDraftKeyPrefix } from '../lib/paneDraftMirror'
 
 /** Prefix of the per-entry keys for one chat slot. The trailing separator keeps
  *  `chat-1` from matching `chat-10`. The slot is URI-encoded because slot keys
@@ -44,6 +49,9 @@ import { eventKeyToken } from '../lib/shortcutRegistry'
  *  `encodeURIComponent` escapes `:`, so no encoded slot is a prefix of another. */
 export const PROMPT_STASH_KEY = 'mc-prompt-stash'
 export const promptStashKey = (slot: string): string => `${PROMPT_STASH_KEY}:${encodeURIComponent(slot)}:`
+// A parked prompt is an unsent draft: a relayed pane mirrors every entry to its
+// host, so an eviction, a Reconnect or a reload does not lose it.
+registerDraftKeyPrefix('local', `${PROMPT_STASH_KEY}:`)
 /** Most drafts one session can hold. Small on purpose: this is a place to park
  *  a prompt for a moment, not a notes store. */
 export const PROMPT_STASH_MAX = 10
@@ -59,6 +67,9 @@ export interface PromptStashEntry {
   id: string
   text: string
   blocks: PasteBlock[]
+  /** Paths of the staged files and images. Absent when there were none, so a
+   *  text-only entry is stored exactly as one without this field. */
+  files?: string[]
   /** Stash time, used only to restore in insertion order. */
   t: number
 }
@@ -95,22 +106,22 @@ export interface StashChordEvent {
  *  dashboard. Shift+Cmd+S is left alone so it keeps its "save as" meaning, and a
  *  keystroke that is part of an IME composition is never claimed.
  *
- *  The key is matched POSITIONALLY through the shortcut registry's
- *  `eventKeyToken` (`e.code` first, `e.key` only without a code), the same way
- *  the registry's own `stash-prompt` entry resolves. On a Cyrillic or Greek
- *  layout Ctrl+physical-S carries `key: 'ы'` but `code: 'KeyS'`; comparing the
- *  glyph would leave the chord dead there and let the browser's save dialog
- *  through. */
+ *  The key is read through the shortcut registry's `eventKeyToken`, the same
+ *  way the registry's own `stash-prompt` entry resolves: the S the layout types
+ *  (on Dvorak the key at QWERTY's semicolon), and the physical S key only where
+ *  no Latin letter is typed. On a Cyrillic or Greek layout Ctrl+physical-S
+ *  carries `key: 'ы'` but `code: 'KeyS'`; comparing the glyph alone would leave
+ *  the chord dead there and let the browser's save dialog through. */
 export function isStashChord(e: StashChordEvent): boolean {
   if (e.isComposing) return false
   if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return false
   return eventKeyToken({ code: e.code ?? '', key: e.key }) === 's'
 }
 
-/** A draft that is only whitespace, with no paste blocks, has nothing worth
- *  keeping. */
-export function isDraftEmpty(text: string, blocks: readonly PasteBlock[]): boolean {
-  return blocks.length === 0 && text.trim() === ''
+/** A draft that is only whitespace, with no paste blocks and no staged
+ *  files, has nothing worth keeping. */
+export function isDraftEmpty(text: string, blocks: readonly PasteBlock[], files: readonly string[] = []): boolean {
+  return blocks.length === 0 && files.length === 0 && text.trim() === ''
 }
 
 export type StashPlan = 'stash' | 'full' | 'restore' | 'none'
@@ -127,15 +138,23 @@ let idCounter = 0
 /** Unique across tabs even when two stash actions share the same millisecond:
  *  time, a per-tab counter and random bits. Not `crypto.randomUUID`, which is
  *  missing on a dashboard served over plain http from a LAN address. */
-export function makeStashEntry(text: string, blocks: readonly PasteBlock[], now = Date.now()): PromptStashEntry {
+export function makeStashEntry(
+  text: string, blocks: readonly PasteBlock[], now = Date.now(), files: readonly string[] = [],
+): PromptStashEntry {
   idCounter += 1
   const rand = Math.random().toString(36).slice(2, 10)
   return {
     id: `stash-${now.toString(36)}-${idCounter.toString(36).padStart(8, '0')}-${rand}`,
     text,
     blocks: blocks.map(b => ({ ...b })),
+    ...(files.length > 0 ? { files: [...files] } : {}),
     t: now,
   }
+}
+
+/** The entry's staged file paths; none for an entry without files. */
+export function stashEntryFiles(entry: PromptStashEntry): string[] {
+  return entry.files ?? []
 }
 
 function sanitizeEntry(v: unknown, id: string): PromptStashEntry | null {
@@ -143,12 +162,14 @@ function sanitizeEntry(v: unknown, id: string): PromptStashEntry | null {
   const e = v as Record<string, unknown>
   if (typeof e.text !== 'string' || typeof e.t !== 'number' || !Number.isFinite(e.t)) return null
   const blocks = e.blocks === undefined ? [] : sanitizePasteBlocks(e.blocks) ?? []
-  if (isDraftEmpty(e.text, blocks)) return null
-  return { id, text: e.text, blocks, t: e.t }
+  const files = Array.isArray(e.files) ? e.files.filter((f): f is string => typeof f === 'string' && f !== '') : []
+  if (isDraftEmpty(e.text, blocks, files)) return null
+  return { id, text: e.text, blocks, ...(files.length > 0 ? { files } : {}), t: e.t }
 }
 
 function storedEntry(entry: PromptStashEntry): Omit<PromptStashEntry, 'id'> {
-  return { text: entry.text, blocks: entry.blocks, t: entry.t }
+  const files = stashEntryFiles(entry)
+  return { text: entry.text, blocks: entry.blocks, ...(files.length > 0 ? { files } : {}), t: entry.t }
 }
 
 function entryKey(slot: string, id: string): string {

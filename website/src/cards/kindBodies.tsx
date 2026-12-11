@@ -4,7 +4,9 @@
  * add only what a kind needs on top — a schedule's time zone and
  * real next run (or, for a one-shot, the one time it runs), a note that only one crewmate changes.
  */
-import { useId } from 'react'
+import { useId, useRef } from 'react'
+import { Link } from 'react-router-dom'
+import { Trans } from 'react-i18next'
 import { Checkbox } from '../components/ui'
 import { i18nT } from '../i18n/t'
 import { fmtDateTime, fmtUnit } from '../i18n/format'
@@ -127,6 +129,164 @@ export function GoalHeartbeatOption({ card, disabled, preview }: KindBodyProps) 
           </span>
         </span>
       </label>
+    </div>
+  )
+}
+
+/** The `field` of an `mcp.server` card's sharing offer row (`SHARE_OFFER_FIELD`). */
+export const MCP_SHARE_OFFER_FIELD = 'share_offer'
+
+/** An `mcp.server` card's sharing offer, when the gateway made one. */
+export function mcpShareOffer(card: Pick<Card, 'kind' | 'changes'>): CardChange | null {
+  if (card.kind !== 'mcp.server') return null
+  return card.changes.find(c => c.field === MCP_SHARE_OFFER_FIELD) ?? null
+}
+
+/** One checkbox row of an option block: the shared Checkbox inside a 44px tap target. */
+function OptionBox({ id, label, checked, disabled, testId, onChange, after }: {
+  id: string; label: string; checked: boolean; disabled: boolean; testId: string
+  onChange: (checked: boolean) => void; after?: React.ReactNode
+}) {
+  return (
+    <div className="flex min-h-11 items-center gap-2 text-[13px] leading-5 text-text">
+      <Checkbox id={id} aria-label={label} data-testid={testId} checked={checked} disabled={disabled}
+        onChange={e => onChange(e.target.checked)} />
+      <label htmlFor={id} className="cursor-pointer">{label}</label>
+      {after}
+    </div>
+  )
+}
+
+/**
+ * An `mcp.server` card's options, each a re-preview with its param flipped, so the
+ * plan the gateway runs is the one the boxes show:
+ *
+ * - **Share this server with other chats and Bots**, with a Learn more link to the
+ *   MCP page's Sharing view. The gateway offers it (the offer row) only for a server
+ *   that is safe to share: one that does not use the chat's folder. It starts
+ *   ticked on an add card: sharing is an optimization people would not find
+ *   otherwise. Checked, Apply also turns
+ *   sharing on for this Kiro Crew when it is off.
+ * - **Restart open chats to use it** (`use_now`), checked by default. A remove
+ *   card says **Restart open chats to stop using it**.
+ */
+export function McpServerOptions({ card, disabled, preview }: KindBodyProps) {
+  const id = useId()
+  const editable = card.status === 'pending' || card.status === 'failed'
+  const off = disabled || !editable || !preview
+  const offer = mcpShareOffer(card)
+  const set = (patch: Record<string, unknown>) => { void preview?.({ ...card.params, ...patch }) }
+  return (
+    <div className="mt-2" data-testid="change-card-mcp-options">
+      {offer && (
+        <OptionBox id={`${id}-share`} testId="change-card-mcp-share-box"
+          label={i18nT('components.changeCards.mcp_server_share')}
+          checked={offer.after === true} disabled={off} onChange={checked => set({ share: checked })}
+          after={
+            <Link to="/mcp?view=sharing" className="text-[13px] text-accent hover:underline" data-testid="change-card-mcp-share-learn-more">
+              {i18nT('components.changeCards.mcp_server_learn_more')}
+            </Link>
+          } />
+      )}
+      <OptionBox id={`${id}-use-now`} testId="change-card-mcp-use-now-box"
+        label={card.params.action === 'remove'
+          ? i18nT('components.changeCards.mcp_server_use_now_remove')
+          : i18nT('components.changeCards.mcp_server_use_now')}
+        checked={card.params.use_now !== false} disabled={off} onChange={checked => set({ use_now: checked })} />
+    </div>
+  )
+}
+
+/** One row of the hook card's scope list: 28px tall (`py-1` on a 20px line), so the
+ *  rows read as one group and each stays over the 24px touch-target floor; the
+ *  whole row is a label, so a finger hits it anywhere across the card. */
+function ScopeRow({ id, label, checked, disabled, testId, onChange }: {
+  id: string; label: string; checked: boolean; disabled: boolean; testId: string
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <li>
+      <label htmlFor={id} className={`flex items-start gap-2 py-1 text-[13px] leading-5 [overflow-wrap:anywhere] ${disabled ? 'cursor-default text-muted' : 'cursor-pointer text-text'}`}>
+        <span className="flex h-5 shrink-0 items-center">
+          <Checkbox id={id} aria-label={label} data-testid={testId} checked={checked} disabled={disabled}
+            onChange={e => onChange(e.target.checked)} />
+        </span>
+        <span className="min-w-0">{label}</span>
+      </label>
+    </li>
+  )
+}
+
+/** The `field` of a `hook.create` card's scope offer row (`SCOPE_OFFER_FIELD`). */
+export const HOOK_SCOPE_OFFER_FIELD = 'hook_scope_offer'
+
+interface HookScopeOffer { bot: string; bot_name: string; folder: string; after: { bot: string; folder: string } }
+
+function hookScopeOffer(card: Pick<Card, 'kind' | 'changes'>): HookScopeOffer | null {
+  if (card.kind !== 'hook.create') return null
+  const row = card.changes.find(c => c.field === HOOK_SCOPE_OFFER_FIELD) as unknown as HookScopeOffer | undefined
+  return row && typeof row.after === 'object' && row.after ? row : null
+}
+
+/**
+ * A `hook.create` card's scope: one box per place the gateway offered (this bot and
+ * its tasks, this chat's folder) and one for every chat. Each tick re-previews the
+ * card with `scope_bot` / `scope_folder`, so Create stores the scope the boxes show.
+ * Every chat is ticked exactly when neither offered place is.
+ */
+/** The hook card's warning, with the Hooks page one press away: that is where the
+ *  hook is turned off later, so the card names it as a link, not as a path. */
+export function HookRiskNote() {
+  return (
+    <Trans
+      i18nKey="components.changeCards.risk_hook"
+      values={{ runs_before: i18nT('components.changeCards.field_hook_matcher') }}
+      components={{ hooks: <Link to="/hooks" className="text-accent underline" data-testid="change-card-hooks-link" /> }}
+    />
+  )
+}
+
+export function HookScopeOptions({ card, disabled, preview }: KindBodyProps) {
+  const id = useId()
+  const before = useRef<{ bot: string; folder: string } | null>(null)
+  const offer = hookScopeOffer(card)
+  if (!offer) return null
+  const editable = card.status === 'pending' || card.status === 'failed'
+  const off = disabled || !editable || !preview
+  const { bot, folder } = offer.after
+  const all = !bot && !folder
+  // The places ticked before All chats, so unticking it brings them back. While All
+  // chats is ticked the places are shown unticked and locked: the card shows what
+  // Create stores, and that is every chat.
+  if (!all) before.current = { bot, folder }
+  else before.current ??= { bot: offer.bot, folder: offer.bot ? '' : offer.folder }
+  const restore = before.current
+  const set = (patch: { scope_bot?: string; scope_folder?: string }) => {
+    void preview?.({ ...card.params, scope_bot: bot, scope_folder: folder, ...patch })
+  }
+  return (
+    <div className="mt-2" data-testid="change-card-hook-scope">
+      <div className="text-[12px] leading-5 text-muted">{i18nT('components.changeCards.hook_scope_label')}</div>
+      <ul className="m-0 list-none p-0">
+        {offer.bot && (
+          <ScopeRow id={`${id}-bot`} testId="change-card-hook-scope-bot"
+            label={i18nT('components.changeCards.hook_scope_bot', { name: offer.bot_name })}
+            checked={bot === offer.bot} disabled={off || all}
+            onChange={checked => set({ scope_bot: checked ? offer.bot : '' })} />
+        )}
+        {offer.folder && (
+          <ScopeRow id={`${id}-folder`} testId="change-card-hook-scope-folder"
+            label={i18nT('components.changeCards.hook_scope_folder', { folder: offer.folder })}
+            checked={folder === offer.folder} disabled={off || all}
+            onChange={checked => set({ scope_folder: checked ? offer.folder : '' })} />
+        )}
+        <ScopeRow id={`${id}-all`} testId="change-card-hook-scope-all"
+          label={i18nT('components.changeCards.hook_scope_all')}
+          checked={all} disabled={off}
+          onChange={checked => checked
+            ? set({ scope_bot: '', scope_folder: '' })
+            : set({ scope_bot: restore.bot, scope_folder: restore.folder })} />
+      </ul>
     </div>
   )
 }

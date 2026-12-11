@@ -113,14 +113,33 @@ describe('useVirtualChat: entry into a collapsed (display:none pane) scroller', 
     })
   }
 
+  /** The pane is shown again, as Electron did it: the document comes back
+   *  shorter, the scroller lands at its end, and that scroll fires BEFORE the
+   *  ResizeObserver reports the box. */
+  function revealClamped(el: HTMLElement, state: Geom, scrollHeight: number) {
+    act(() => {
+      state.clientHeight = 400
+      state.scrollHeight = scrollHeight
+      state.scrollTop = scrollHeight - 400
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { fire?.([{ target: el }]) })
+  }
+
   function mountVisible(sessionId: string, n: number) {
     const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: n * 100, clientHeight: 400 })
     const ref: RefObject<HTMLDivElement | null> = { current: el }
+    // `restoreGate` of every render, so a gate raised and dropped within one act still shows.
+    const gates: boolean[] = []
     const view = renderHook(
-      (props: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(props),
+      (props: UseVirtualChatOptions<Item>) => {
+        const chat = useVirtualChat<Item>(props)
+        gates.push(chat.restoreGate)
+        return chat
+      },
       { initialProps: { items: mkItems(n), sessionId, getKey, externalScrollerRef: ref } },
     )
-    return { el, state, view }
+    return { el, state, view, gates, ref }
   }
 
   it('keeps the saved reading position when a pending save fires after the pane is hidden', () => {
@@ -144,6 +163,146 @@ describe('useVirtualChat: entry into a collapsed (display:none pane) scroller', 
     expect(loadScrollAnchor('sess-pane-keep')).not.toBeNull()
   })
 
+  it('returns a reader scrolled up to their row when the pane is hidden and shown again', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    // The reader's row is saved (jsdom has no rects to capture one from).
+    seedHeights('sess-pane-back', 50, 100)
+    saveScrollAnchor('sess-pane-back', { key: 'm20', top: -30 })
+    const { el, state, view, gates } = mountVisible('sess-pane-back', 50)
+    expect(state.scrollTop).toBe(2030)
+    collapse(el, state)
+    const shownAt = gates.length
+    revealClamped(el, state, 3000)
+    // The rows are already mounted: no skeleton over them while the row lands.
+    expect(gates.slice(shownAt)).not.toContain(true)
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(gates.slice(shownAt)).not.toContain(true)
+    expect(view.result.current.restoreGate).toBe(false)
+    expect(state.scrollTop).toBe(2030)
+    expect(view.result.current.getFollow()).toBe(false)
+  })
+
+  it('returns a reader to the row they jumped to when the pane is hidden and shown again', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    // Row A is the one the reader scrolled to by hand earlier, so it is stored.
+    seedHeights('sess-pane-jump', 50, 100)
+    saveScrollAnchor('sess-pane-jump', { key: 'm20', top: -30 })
+    const { el, state, view, gates } = mountVisible('sess-pane-jump', 50)
+    expect(state.scrollTop).toBe(2030)
+    // Mounted rows with rects from the live scrollTop, so a settle can read
+    // which row is on screen (jsdom lays nothing out).
+    for (let i = 8; i <= 24; i++) {
+      const node = document.createElement('div')
+      Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => 100 })
+      node.getBoundingClientRect = () =>
+        ({ top: i * 100 - state.scrollTop, bottom: i * 100 - state.scrollTop + 100, height: 100 } as DOMRect)
+      act(() => { view.result.current.measureRef(i)(node) })
+    }
+    // A jump to row B (a search hit, a jump-to-turn control): a scroller write
+    // with no wheel, touch, key or scrollbar input before it.
+    act(() => {
+      el.scrollTop = 1000
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(ANCHOR_SAVE_DEBOUNCE_MS + 1) })
+    // The intent gate did not persist B: the stored row is still A.
+    expect(loadScrollAnchor('sess-pane-jump')).toEqual({ key: 'm20', top: -30 })
+    collapse(el, state)
+    const writes: number[] = []
+    const setTop = Object.getOwnPropertyDescriptor(el, 'scrollTop')!.set!
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => state.scrollTop,
+      set: (v: number) => { writes.push(v); setTop(v) },
+    })
+    const shownAt = gates.length
+    revealClamped(el, state, 3000)
+    act(() => { vi.advanceTimersByTime(1000) })
+    // Back on B, not on the stored A.
+    expect(state.scrollTop).toBe(1000)
+    expect(writes).not.toContain(2030)
+    expect(gates.slice(shownAt)).not.toContain(true)
+    expect(view.result.current.restoreGate).toBe(false)
+    expect(view.result.current.getFollow()).toBe(false)
+  })
+
+  it('returns a reader to their row when their offset still fits the shorter reshown document', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    seedHeights('sess-pane-fits', 50, 100)
+    saveScrollAnchor('sess-pane-fits', { key: 'm20', top: -30 })
+    const { el, state, view, gates } = mountVisible('sess-pane-fits', 50)
+    expect(state.scrollTop).toBe(2030)
+    collapse(el, state)
+    // Log the hook's writes from here on: in Electron the surviving offset shows
+    // another row (rows above re-laid out from estimates), so only a write puts
+    // the reader back, even when it lands on the same number.
+    const writes: number[] = []
+    const setTop = Object.getOwnPropertyDescriptor(el, 'scrollTop')!.set!
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => state.scrollTop,
+      set: (v: number) => { writes.push(v); setTop(v) },
+    })
+    const shownAt = gates.length
+    // Shown again shorter, but the old offset fits, so nothing clamps it to the end.
+    act(() => {
+      state.clientHeight = 400
+      state.scrollHeight = 4000
+      state.scrollTop = 2030
+      el.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { fire?.([{ target: el }]) })
+    act(() => { vi.advanceTimersByTime(1000) })
+    // The restore re-placed the reader at their row's offset against the reshown heights.
+    expect(writes).toContain(2030)
+    expect(state.scrollTop).toBe(2030)
+    expect(gates.slice(shownAt)).not.toContain(true)
+    expect(view.result.current.restoreGate).toBe(false)
+    expect(view.result.current.getFollow()).toBe(false)
+  })
+
+  it('keeps a reader at the newest message when the pane is hidden and shown again', () => {
+    seedHeights('sess-pane-tail', 50, 100)
+    const { el, state, view } = mountVisible('sess-pane-tail', 50)
+    expect(state.scrollTop).toBe(4600)
+    // A stale row stored for the session: only follow keeps it unused.
+    saveScrollAnchor('sess-pane-tail', { key: 'm20', top: -30 })
+    collapse(el, state)
+    revealClamped(el, state, 5000)
+    expect(state.scrollTop).toBe(4600)
+    expect(view.result.current.getFollow()).toBe(true)
+  })
+
+  it('keeps the skeleton up when the pane is hidden and shown while an entry restore waits for its row', () => {
+    // The hold reads performance.now(): fake it with the timers so
+    // RESTORE_HYDRATE_WAIT_MS cannot run out between the steps below.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    seedHeights('sess-pane-hold', 50, 100)
+    // The saved row comes with a later hydration chunk: only the first 20 rows
+    // are on hand, so the entry restore holds the position.
+    saveScrollAnchor('sess-pane-hold', { key: 'm40', top: -30 })
+    const { el, state, view, gates, ref } = mountVisible('sess-pane-hold', 20)
+    expect(view.result.current.restoreGate).toBe(true)
+    collapse(el, state)
+    const shownAt = gates.length
+    revealClamped(el, state, 2000)
+    act(() => { vi.advanceTimersByTime(500) })
+    // The entry still owns the position: the partly loaded, unplaced
+    // transcript stays behind the skeleton while its row is missing.
+    expect(gates.length).toBeGreaterThan(shownAt)
+    expect(gates.slice(shownAt)).not.toContain(false)
+    // The rest of the transcript arrives, with the saved row in it.
+    act(() => {
+      state.scrollHeight = 5000
+      view.rerender({ items: mkItems(50), sessionId: 'sess-pane-hold', getKey, externalScrollerRef: ref })
+    })
+    act(() => { vi.advanceTimersByTime(1000) })
+    // Row 40 starts at 4000px; it sat 30px above the viewport top.
+    expect(state.scrollTop).toBe(4030)
+    expect(view.result.current.restoreGate).toBe(false)
+    expect(view.result.current.getFollow()).toBe(false)
+  })
+
   it('lands a session with no saved position at the newest message', () => {
     const { el, state, view } = mountCollapsed('sess-pane-fresh', 50)
     expect(state.scrollTop).toBe(0)
@@ -161,6 +320,148 @@ describe('useVirtualChat: entry into a collapsed (display:none pane) scroller', 
     reveal(el, state, 5000)
     expect(state.scrollTop).toBe(4600)
     expect(view.result.current.getFollow()).toBe(true)
+  })
+
+  it('restores the saved reading position when the scroller mounts after a switch made without one', () => {
+    // Split View: another session with a saved position becomes the active one
+    // while the chat's own scroller is not mounted, then the scroller mounts.
+    seedHeights('sess-split-saved', 50, 100)
+    saveScrollAnchor('sess-split-saved', { key: 'm20', top: -30 })
+    const first = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    const ref: RefObject<HTMLDivElement | null> = { current: first.el }
+    const view = renderHook(
+      (props: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(props),
+      { initialProps: { items: mkItems(50), sessionId: 'sess-split-first', getKey, externalScrollerRef: ref } },
+    )
+    act(() => {
+      ref.current = null
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-first', getKey, externalScrollerRef: ref })
+    })
+    act(() => {
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-saved', getKey, externalScrollerRef: ref })
+    })
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    act(() => {
+      ref.current = el
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-saved', getKey, externalScrollerRef: ref })
+    })
+    // Row 20 starts at 2000px; it sat 30px above the viewport top.
+    expect(state.scrollTop).toBe(2030)
+    expect(view.result.current.getFollow()).toBe(false)
+  })
+
+  it('lands at the newest message when the scroller mounts after a switch made without one', () => {
+    // Split View: the chat's own scroller is not mounted while another
+    // session becomes the active one, then comes back when Split View closes.
+    const first = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    const ref: RefObject<HTMLDivElement | null> = { current: first.el }
+    const view = renderHook(
+      (props: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(props),
+      { initialProps: { items: mkItems(50), sessionId: 'sess-split-a', getKey, externalScrollerRef: ref } },
+    )
+    expect(first.state.scrollTop).toBe(4600)
+    act(() => {
+      ref.current = null
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-a', getKey, externalScrollerRef: ref })
+    })
+    act(() => {
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-b', getKey, externalScrollerRef: ref })
+    })
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 5000, clientHeight: 400 })
+    act(() => {
+      ref.current = el
+      view.rerender({ items: mkItems(50), sessionId: 'sess-split-b', getKey, externalScrollerRef: ref })
+    })
+    expect(state.scrollTop).toBe(4600)
+    expect(view.result.current.getFollow()).toBe(true)
+  })
+
+  /** The chat's own scroller goes away (Split View opens, or a cleared chat
+   *  shows the welcome screen) and a new one mounts later for the same
+   *  session, at its top. `close` takes the rows the chat goes through while
+   *  no scroller is mounted; the new scroller shows the last of them. */
+  function unmountScroller(sessionId: string, items: Item[]) {
+    const first = makeScroller({ scrollTop: 0, scrollHeight: items.length * 100, clientHeight: 400 })
+    const ref: RefObject<HTMLDivElement | null> = { current: first.el }
+    const props = (list: Item[]) => ({ items: list, sessionId, getKey, externalScrollerRef: ref })
+    const view = renderHook(
+      (p: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(p),
+      { initialProps: props(items) },
+    )
+    const before = first.state.scrollTop
+    act(() => {
+      ref.current = null
+      view.rerender(props(items))
+    })
+    const close = (...lists: Item[][]) => {
+      for (const list of lists) act(() => { view.rerender(props(list)) })
+      const shown = lists.length ? lists[lists.length - 1] : items
+      const next = makeScroller({ scrollTop: 0, scrollHeight: shown.length * 100, clientHeight: 400 })
+      act(() => {
+        ref.current = next.el
+        view.rerender(props(shown))
+      })
+      return next.state
+    }
+    return { before, view, close }
+  }
+
+  it('lands at the newest message when Split View closes back onto the same chat', () => {
+    const split = unmountScroller('sess-split-same', mkItems(50))
+    expect(split.before).toBe(4600)
+    // A row stored for the session while the reader followed: only follow keeps it unused.
+    saveScrollAnchor('sess-split-same', { key: 'm20', top: -30 })
+    const after = split.close()
+    expect(after.scrollTop).toBe(4600)
+    expect(split.view.result.current.getFollow()).toBe(true)
+  })
+
+  it('lands at the newest message when the chat grew while Split View was open', () => {
+    const split = unmountScroller('sess-split-grow', mkItems(50))
+    const after = split.close(mkItems(60))
+    expect(after.scrollTop).toBe(5600)
+    const rows = split.view.result.current.virtualItems
+    expect(rows[rows.length - 1].index).toBe(59)
+  })
+
+  it('returns a reader to their saved row when Split View closes back onto the same chat', () => {
+    seedHeights('sess-split-read', 50, 100)
+    saveScrollAnchor('sess-split-read', { key: 'm20', top: -30 })
+    const split = unmountScroller('sess-split-read', mkItems(50))
+    // Row 20 starts at 2000px; it sat 30px above the viewport top.
+    expect(split.before).toBe(2030)
+    const after = split.close()
+    expect(after.scrollTop).toBe(2030)
+    expect(split.view.result.current.getFollow()).toBe(false)
+    expect(split.view.result.current.restoreGate).toBe(false)
+  })
+
+  it('lands at the newest message when a cleared chat mounts its scroller again', () => {
+    // The reader's saved row is from before the clear: no row answers to it now.
+    seedHeights('sess-cleared', 50, 100)
+    saveScrollAnchor('sess-cleared', { key: 'm20', top: -30 })
+    const chat = unmountScroller('sess-cleared', mkItems(50))
+    expect(chat.before).toBe(2030)
+    const fresh: Item[] = Array.from({ length: 6 }, (_, i) => ({ id: `n${i}` }))
+    const after = chat.close([], fresh)
+    expect(after.scrollTop).toBe(200)
+    expect(chat.view.result.current.restoreGate).toBe(false)
+    expect(chat.view.result.current.getFollow()).toBe(true)
+  })
+
+  it('lifts the skeleton when a session with a saved position opens empty and without a scroller', () => {
+    // The welcome screen mounts no scroller. With no rows there is nothing to
+    // wait for, so the saved position's hold still runs out.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    saveScrollAnchor('sess-welcome', { key: 'm20', top: -30 })
+    const ref: RefObject<HTMLDivElement | null> = { current: null }
+    const view = renderHook(
+      (props: UseVirtualChatOptions<Item>) => useVirtualChat<Item>(props),
+      { initialProps: { items: [] as Item[], sessionId: 'sess-welcome', getKey, externalScrollerRef: ref } },
+    )
+    expect(view.result.current.restoreGate).toBe(true)
+    act(() => { vi.advanceTimersByTime(2000) })
+    expect(view.result.current.restoreGate).toBe(false)
   })
 
   it('restores the saved reading position', () => {

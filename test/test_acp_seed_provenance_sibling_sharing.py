@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401
 from acp_seed_provenance_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import (

@@ -87,7 +87,7 @@ from kiro_crew.sandbox import (
     sandboxed_spawn_argv,
 )
 from kiro_crew.security import (
-    is_sensitive_path,
+    is_sensitive_canonical_path,
     redact_and_truncate,
 )
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -115,6 +115,16 @@ def _read_listed_theme(path: Path, slug: str) -> Any:
         return None
     except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return None
+
+
+def _created_key(theme: dict[str, Any]) -> str:
+    """Sort key for the list: ``created_at`` when it is a non-empty string, else last.
+
+    The value is read as written from a file a person can edit, so a number, a
+    ``null``, a list or an object must sort like a missing stamp, not raise.
+    """
+    created = theme.get("created_at")
+    return created if isinstance(created, str) and created else "9999"
 
 
 def _list_themes_sync() -> list[dict[str, Any]]:
@@ -161,8 +171,19 @@ def _list_themes_sync() -> list[dict[str, Any]]:
                 }
             )
     # Sort by created_at (oldest first), falling back to name
-    result.sort(key=lambda t: t.get("created_at") or "9999")
+    result.sort(key=_created_key)
     return result
+
+
+async def _theme_write_refusal(request: web.Request, operation: str) -> web.Response | None:
+    """The owner gate for a theme write: the owner or a teammate, never another session.
+
+    Reads and asset serving stay open, since every dashboard renders a theme.
+    Imported in the body: ``_shared`` reaches back into sibling handler modules.
+    """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    return await require_owner_for_dashboard_caller(request, operation)
 
 
 async def api_themes(request: web.Request) -> web.Response:
@@ -175,6 +196,9 @@ async def api_themes(request: web.Request) -> web.Response:
 
 async def api_themes_create(request: web.Request) -> web.Response:
     """POST /api/themes — create a new custom theme."""
+    denied = await _theme_write_refusal(request, "themes.create")
+    if denied is not None:
+        return denied
     try:
         body = await request.json()
     except Exception:
@@ -265,7 +289,7 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
         # connection this screen exists to prevent. Windows-only on purpose:
         # the harm here is that the PROBE is the attack, which is a UNC
         # property. On POSIX, stat-ing through a symlink is harmless and the
-        # real guard is `is_sensitive_path` on the RESOLVED path below -- so
+        # real guard is the sensitive-path gate on the RESOLVED path below -- so
         # gating this keeps macOS installs from `/tmp` and `/var` (symlinks to
         # `/private/*`) working, which an unconditional walk would refuse.
         # The shared screen rewrites a local linked prefix to its vetted target
@@ -289,8 +313,9 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     # path expression", agents.py). Block credential / trust-root locations at
     # the source so a theme install can never read them — defense-in-depth on
     # top of the downstream allowlist, which already drops non-theme files.
-    # Same guard used for the other user-path surfaces in this module.
-    if is_sensitive_path(str(resolved)):
+    # The canonical gate, as this runs on the discovery pool on a path it just
+    # resolved: a resolver stall cooldown cannot refuse a healthy folder.
+    if is_sensitive_canonical_path(str(resolved)):
         return None, "local path is not an allowed location"
     return resolved, None
 
@@ -400,7 +425,7 @@ def _copy_installed_theme(src: Path, dst: Path) -> None:
                 raise ValueError(
                     f"theme exceeds the maximum install size ({budget} bytes) at: {rel}"
                 )
-            data = safe_read_file_bytes_nolink(spath, within_root=src_root)
+            data = safe_read_file_bytes_nolink(spath, within_root=src_root, canonical_gate=True)
             if data is None:
                 raise ValueError(f"refusing to install unreadable/unsafe file: {rel}")
             # Post-read bound: the file may have been swapped for a bigger
@@ -868,6 +893,9 @@ async def api_themes_install(request: web.Request) -> web.Response:
     Fetch/move -> validate (data + structure) -> register as
     ``_themes_dir()/<slug>/``.
     """
+    denied = await _theme_write_refusal(request, "themes.install")
+    if denied is not None:
+        return denied
     refused = _theme_install_admission()
     if refused is not None:
         return refused
@@ -921,6 +949,9 @@ async def api_themes_install_zip(request: web.Request) -> web.Response:
     temporary directory and installed through the same stage -> validate ->
     promote pipeline as a local folder.
     """
+    denied = await _theme_write_refusal(request, "themes.install_zip")
+    if denied is not None:
+        return denied
     refused = _theme_install_admission()
     if refused is not None:
         return refused
@@ -951,6 +982,10 @@ async def api_themes_install_zip(request: web.Request) -> web.Response:
 
 async def api_theme_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/themes/{slug} — get, update, or delete a custom theme."""
+    if request.method not in ("GET", "HEAD"):
+        denied = await _theme_write_refusal(request, f"themes.{request.method.lower()}")
+        if denied is not None:
+            return denied
     slug = request.match_info["slug"]
     # Sanitize slug to prevent path traversal
     safe_slug = re.sub(r"[^a-z0-9\-]", "", slug)

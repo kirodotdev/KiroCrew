@@ -22,6 +22,7 @@ import { i18nT } from '../i18n/t'
 import { GUIDE_TERMINAL_STATUSES, type Guide, type GuideStatus } from '../api/guide'
 import { useGuide } from './GuideContext'
 import { resolveGuideActions } from './guideActions'
+import { useGuideTitleVars } from './useGuideTitleVars'
 import { useCardCorners } from '../cards/cardCorners'
 import GuideMateNote from './GuideMateNote'
 
@@ -148,6 +149,7 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
   const live = (slotKey && ctx?.guides.find(g => g.guide_id === guideId && g.slot_key === slotKey)) || null
   const offered = live?.status === 'offered' ? live : null
   const resolved = useMemo(() => (offered ? resolveGuideActions(offered.actions) : null), [offered])
+  const titleVars = useGuideTitleVars(resolved?.ok ? resolved.actions[offered?.action_index ?? 0] ?? resolved.actions[0] : null)
   // A refused guide is the floating layer's to explain; the chat offers only
   // a guide the page can finish.
   const showOffer = !!offered && !!resolved?.ok
@@ -250,12 +252,12 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
                 <Compass size={16} className="shrink-0" aria-hidden="true" />
                 <span className="min-w-0 break-words">{i18nT('components.guideLayer.region_label')}</span>
               </div>
-              {action && <h3 id={headingId} className="m-0 mt-1 text-[14px] font-semibold leading-5 text-text break-words">{i18nT(action.titleKey, action.titleVars)}</h3>}
+              {action && <h3 id={headingId} className="m-0 mt-1 text-[14px] font-semibold leading-5 text-text break-words">{i18nT(action.titleKey, titleVars)}</h3>}
               <GuideMateNote className="mt-1.5" text={offered!.intro} testId="guide-offer-intro" slotKey={slotKey} />
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-2">
               <Btn
-                className="min-h-11 border-transparent hover:border-transparent text-muted hover:text-text"
+                className="min-h-11"
                 onClick={() => { acted.current = true; ctx.cancel(offered!) }}
                 disabled={ctx.busy}
                 data-testid="guide-dismiss"

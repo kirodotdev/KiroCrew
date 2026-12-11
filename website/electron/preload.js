@@ -74,6 +74,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ...(REMOTE_GATEWAY ? {} : {
     clearPaneHttpCache: (origin) =>
       ipcRenderer.invoke("pane:clear-http-cache", String(origin || "")),
+    // Memory and CPU of the remote Crews loaded in this window (Settings -> Remote Crew).
+    remoteCrewUsage: (origins) =>
+      ipcRenderer.invoke("remote-crew:usage", Array.isArray(origins) ? origins.map(String) : []),
   }),
   // Copy the image drawn at a main-frame point (CSS pixels) to the OS clipboard.
   copyImageAt: (x, y) => ipcRenderer.invoke("image:copy-at", Number(x), Number(y)),
@@ -177,6 +180,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("focus-mode:toggle", handler);
     return () => ipcRenderer.removeListener("focus-mode:toggle", handler);
   },
+  // The OS refused to open a link in the browser (external-scheme.js,
+  // openExternalSafely). Only an http(s) address reaches the page.
+  onExternalOpenFailed: (cb) => {
+    const handler = (_e, url) => {
+      if (typeof url === "string" && /^https?:\/\//i.test(url)) cb(url);
+    };
+    ipcRenderer.on("external-open-failed", handler);
+    return () => ipcRenderer.removeListener("external-open-failed", handler);
+  },
   // The OS session locked (macOS and Windows; see session-lock.js). The page
   // stops a dictation that is still recording.
   onSessionLocked: (cb) => {
@@ -209,9 +221,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // Second argument: whether the macOS menu bar can slide over the window.
   // Only an explicit `menuBarOverlap: false` from main turns it off, so a
   // missing or malformed payload keeps the renderer's menu-bar band.
+  // Third argument: true only when a page's video raised this fullscreen.
   onFullScreenChanged: (callback) => {
     const handler = (_event, isFullScreen, info) =>
-      callback(!!isFullScreen, !(info && info.menuBarOverlap === false));
+      callback(
+        !!isFullScreen,
+        !(info && info.menuBarOverlap === false),
+        !!(info && info.pageRaised === true),
+      );
     ipcRenderer.on("fullscreen-changed", handler);
     return () => ipcRenderer.removeListener("fullscreen-changed", handler);
   },
@@ -266,6 +283,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // shortcuts UI advertises what really works. Resolves
   // { accelerator, default } — accelerator is "" when nothing is bound.
   getGlobalHotkey: () => ipcRenderer.invoke("global-hotkey:get"),
+  // Store and bind a summon hotkey recorded in Settings ("" turns it off);
+  // resolves the same shape as getGlobalHotkey, read after the bind. Withheld
+  // from a window on a remote gateway, where the config file is the way to
+  // change it: the hotkey is grabbed on this machine, not on that host.
+  ...(REMOTE_GATEWAY ? {} : {
+    setGlobalHotkey: (accelerator) =>
+      ipcRenderer.invoke("global-hotkey:set", String(accelerator)),
+  }),
 });
 
 // Local-gateway switch for the Settings > Developer toggle. The choice lives in
@@ -299,6 +324,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("gatewayRestartAPI", {
   restart: () => ipcRenderer.invoke("gateway:restart"),
 });
 
+// Signs the dashboard back in before the session banner shows, for the gateway
+// this app runs. One call, no argument: the main process mints a token and
+// exchanges it in this window's own session (sign-in-again.js), and resolves
+// only { tokenAccepted, ownerOk }. The token never reaches the page. Absent in
+// plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
+  signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
+});
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the
@@ -320,8 +354,9 @@ contextBridge.exposeInMainWorld("remoteCrewPaneAPI", {
 // a main-process crash reaches us as "it closed by itself" with the evidence
 // still unread on the reporter's disk. This bridge is what closes that loop.
 //
-// `get` resolves { newCount } and NOTHING else: no paths, no filenames, no
-// exception codes, not even a timestamp. `reveal` takes no argument — main.js knows
+// `get` resolves the count of new crashes and the newest one's time
+// ({ newCount, lastCrashAt }); no path, file name, module name, exception code
+// or logs directory crosses. `reveal` takes no argument — main.js knows
 // where the log is from the scan it performed, so this cannot be turned into a
 // request to open an arbitrary file. Absent in plain browsers and in the PWA,
 // where there is no local disk to reveal; the banner hides itself.
@@ -384,9 +419,13 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("fileOpenAPI", {
 // The pane calls show a Crew in this window instead, below the local top bar:
 // they carry the endpoint ID, the pane's rect with this page's viewport size,
 // or whether a local overlay covers the pane or another tab is in front of it.
-// `onPaneEvent(cb)` hears a pane's switch chord, whether its theme is dark, or
-// its close, as `{ type, endpointId, index, dark }` and nothing more, and
-// returns its unsubscribe. An
+// `openPane` and `prewarmPane` also carry `ownHeader`, true only from a
+// dashboard that keeps to its tab strip above a pane whose page drew its own
+// header: the Crew's page is asked to draw one for such a dashboard alone.
+// `onPaneEvent(cb)` hears a pane's switch chord, whether its theme is dark,
+// whether its page drew its own header, or its close, as
+// `{ type, endpointId, index, dark, header }` and nothing more, and returns its
+// unsubscribe. `header` is true only for a `header` event that said so. An
 // `openPane` from another dashboard window is handed to the main window's
 // dashboard, which hears it through `onOpenRequest(cb)` (the endpoint ID only)
 // while it is subscribed; one subscriber at a time, the newest.
@@ -395,8 +434,8 @@ let openRequestSeq = 0;
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
   open: (endpointId) => ipcRenderer.invoke("relay-crew:open", String(endpointId || "")),
   closeAll: () => ipcRenderer.invoke("relay-crew:close-all"),
-  openPane: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:open-pane", String(endpointId || ""), rect, viewport),
-  prewarmPane: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:prewarm-pane", String(endpointId || ""), rect, viewport),
+  openPane: (endpointId, rect, viewport, ownHeader) => ipcRenderer.invoke("relay-crew:open-pane", String(endpointId || ""), rect, viewport, ownHeader === true),
+  prewarmPane: (endpointId, rect, viewport, ownHeader) => ipcRenderer.invoke("relay-crew:prewarm-pane", String(endpointId || ""), rect, viewport, ownHeader === true),
   setPaneBounds: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:pane-bounds", String(endpointId || ""), rect, viewport),
   setPaneOverlay: (endpointId, active) => ipcRenderer.invoke("relay-crew:pane-overlay", String(endpointId || ""), !!active),
   setPaneInactive: (endpointId, inactive) => ipcRenderer.invoke("relay-crew:pane-inactive", String(endpointId || ""), !!inactive),
@@ -409,6 +448,7 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
       endpointId: String(m?.endpointId || ""),
       index: Number.isInteger(m?.index) ? m.index : -1,
       dark: typeof m?.dark === "boolean" ? m.dark : null,
+      header: m?.type === "header" && m?.header === true,
     });
     ipcRenderer.on("relay-crew:pane-event", handler);
     return () => ipcRenderer.removeListener("relay-crew:pane-event", handler);
@@ -443,11 +483,20 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("folderPickAPI", {
   pick: () => ipcRenderer.invoke("dashboard:pick-folder"),
 });
 
+// Connect with WakaTime from the desktop: `openInBrowser()` asks the main
+// process to open this dashboard's WakaTime panel in the system browser, where
+// the sign-in can finish. It passes nothing; resolves true when the OS took the
+// hand-off, false when it failed, and rejects when the shell refuses the window.
+if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("wakatimeConnectAPI", {
+  openInBrowser: () => ipcRenderer.invoke("wakatime:open-in-browser"),
+});
+
 // External terminal bridge for the Files tab's "Open in external terminal" row
 // and its Settings picker. `detect` resolves { apps: [{id, label}], capable },
 // the allowlisted terminal apps installed on this machine; for a window whose
-// gateway is not this machine's it resolves { apps: [], capable: false }, so the
-// row and the picker stay hidden there. `open` hands the main process the
+// gateway is not this machine's, and on Windows (no allowlisted app), it
+// resolves { apps: [], capable: false }, so the row and the picker stay hidden
+// there. `open` hands the main process the
 // opaque grant the gateway answered POST /api/terminal/external with, and
 // resolves { ok, app?, error? }; the main process redeems the grant at the
 // gateway and starts nothing without it, so no app name, path or argument
@@ -458,7 +507,7 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("externalTerminalAPI", {
   open: (grant) => ipcRenderer.invoke("external-terminal:open", String(grant || "")),
 });
 
-// Native zoom bridge for the Settings > Display "Zoom Level" stepper.
+// Native zoom bridge for the Settings > Display > Appearance "Zoom Level" stepper.
 // Chromium's per-origin zoom (the thing Cmd/Ctrl +/- changes) is not
 // reachable from page JS, so the renderer round-trips through main.js.
 // All three calls resolve with the applied zoom factor. Absent in plain
@@ -540,8 +589,8 @@ contextBridge.exposeInMainWorld("updateAPI", {
   // Channel switcher (Settings > About): "" follows the build stamp,
   // "insider"|"stable" opts the production app onto that lane.
   setChannel: (channel) => ipcRenderer.invoke("update:set-channel", channel),
-  // Auto-download opt-out (Settings > About). ON by default: a discovered
-  // update downloads in the background and installs on the next quit.
+  // Tell the app the gateway's overnight_update switch changed (Settings >
+  // About writes it on the gateway); the app re-reads it from there.
   setAutoDownload: (enabled) => ipcRenderer.invoke("update:set-auto-download", enabled),
   // Notify the main process that a security policy provider now governs (or no
   // longer governs) this install's updates. Called from useUpdateSubscription

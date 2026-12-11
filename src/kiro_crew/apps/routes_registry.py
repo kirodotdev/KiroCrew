@@ -1,8 +1,9 @@
-"""The app registry: browsing and refreshing it, installing from it, and its configured sources.
+"""The app registry: browsing, searching and refreshing it, installing from it, and its sources.
 
-``handle_registry``, ``handle_registry_refresh``, ``handle_registry_install`` and
-``handle_registry_install_stream``, and the registry list in ``config.json``
-(``handle_registries``, ``handle_registries_refresh``, ``_write_registries_config``).
+``handle_registry``, ``handle_app_store_search``, ``handle_registry_refresh``,
+``handle_registry_install`` and ``handle_registry_install_stream``, and the registry list
+in ``config.json`` (``handle_registries``, ``handle_registries_refresh``,
+``_write_registries_config``).
 
 Part of the ``kiro_crew.apps.routes`` family: callers and tests reach every name here
 as ``kiro_crew.apps.routes.<name>``, and a patch there reaches this module too
@@ -21,12 +22,15 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps import official_catalog
-from kiro_crew.apps.manager import app_lifecycle_lock, get_app
+from kiro_crew.apps import official_catalog, permissions_waiting_note
+from kiro_crew.apps.manager import app_lifecycle_lock, get_app, list_apps
+from kiro_crew.apps.manifest_agent_tools import MAX_AGENT_TOOLS_PER_APP
 from kiro_crew.apps.official_category_order import forget_cache as forget_category_order_cache
 from kiro_crew.apps.official_category_order import load_category_order
 from kiro_crew.apps.official_editorial import forget_cache as forget_editorial_cache
 from kiro_crew.apps.official_editorial import load_sections
+from kiro_crew.apps.official_usage_scores import forget_cache as forget_usage_scores_cache
+from kiro_crew.apps.official_usage_scores import load_usage_scores
 from kiro_crew.apps.registry import (
     _REGISTRY_TRUST_TIERS,
     _TRUST_INDEX,
@@ -50,6 +54,8 @@ from kiro_crew.apps.routes_install import _resync_app_crons_after_update
 from kiro_crew.apps.routes_lifecycle import (
     _announce_app_ui_changed,
     _app_may_run_after_install,
+    _get_app_or_refuse,
+    _record_damaged_error,
     _register_app_off_loop,
     _reinstall_from_registry,
     _rerun_on_enable_after_update,
@@ -67,6 +73,7 @@ from kiro_crew.config.loader import (
     config_path,
     update_config_locked,
 )
+from kiro_crew.platform import redact_via_context
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.apps.routes")
@@ -134,6 +141,10 @@ async def handle_registry(request: web.Request) -> web.Response:
     # other: without it, the store's refresh cannot tell the user that the list
     # they now see is the offline one, nor why most apps left it.
     catalog_unavailable = not apps
+    # Told apart from a failed read: an operator who holds the store off the
+    # network (`official_catalog.SKIP_FETCH_ENV`) chose the offline listing, so
+    # the store does not report it as a failed update check.
+    catalog_fetch_skipped = catalog_unavailable and official_catalog.store_fetch_skipped()
     if apps:
         await _announce_app_updates(request, apps)
     else:
@@ -148,15 +159,17 @@ async def handle_registry(request: web.Request) -> web.Response:
         logger.warning("ignoring the registries' fetch status", exc_info=True)
         registry_status = []
     # Published rail order and layout ride along on the response the store already
-    # makes, rather than endpoints the page would have to wait on separately. They
-    # are two documents with two caches, loaded CONCURRENTLY: each cold-cache load
-    # does network I/O, and paying two fetch timeouts in series would delay the
-    # whole store response. Both are presentation, so a failure degrades to the
+    # makes, rather than endpoints the page would have to wait on separately; so
+    # do the usage scores. They are separate documents with separate caches, loaded
+    # CONCURRENTLY: each cold-cache load does network I/O, and paying the fetch
+    # timeouts in series would delay the whole store response. All are
+    # presentation, so a failure degrades to the
     # client's own defaults per document and must never 500 the store -- the same
     # contract the catalog annotation keeps.
-    order_result, sections_result = await asyncio.gather(
+    order_result, sections_result, scores_result = await asyncio.gather(
         asyncio.to_thread(load_category_order),
         asyncio.to_thread(load_sections),
+        asyncio.to_thread(load_usage_scores),
         return_exceptions=True,
     )
     if isinstance(order_result, BaseException):
@@ -169,15 +182,148 @@ async def handle_registry(request: web.Request) -> web.Response:
         sections: list = []
     else:
         sections = sections_result
+    if isinstance(scores_result, BaseException):
+        logger.warning("ignoring the published usage scores", exc_info=scores_result)
+        usage_scores: dict = {}
+    else:
+        usage_scores = scores_result
     return web.json_response(
         {
             "apps": apps,
             "catalogUnavailable": catalog_unavailable,
+            "catalogFetchSkipped": catalog_fetch_skipped,
             "registryStatus": registry_status,
             "serverPlatform": get_server_platform(),
             "categoryOrder": category_order,
             "editorialSections": sections,
+            "usageScores": usage_scores,
         }
+    )
+
+
+#: How many apps one store search answers with when the caller names no limit, and
+#: at most.
+_STORE_SEARCH_DEFAULT = 10
+_STORE_SEARCH_MAX = 50
+#: The row fields a store search answers with: enough to judge a match and see
+#: whether the app is already installed.
+_STORE_SEARCH_FIELDS = ("name", "displayName", "description", "useCases", "installed")
+#: The longest text one answered field carries, and the most use cases per app.
+#: Publishers' copy has no length limit, and one padded row must not crowd out the
+#: rest of the answer (``skill_discover`` cuts its descriptions the same way).
+_STORE_SEARCH_TEXT_MAX = 240
+_STORE_SEARCH_USE_CASES_MAX = 5
+
+
+def _store_search_words(text: str) -> list[str]:
+    """*text* casefolded and split at every character that is not a letter or digit."""
+    return "".join(ch if ch.isalnum() else " " for ch in text.casefold()).split()
+
+
+def _store_row_words(row: dict[str, Any]) -> list[str]:
+    """The words a query word is matched against: name, display copy, tags, use cases."""
+    parts: list[Any] = [row.get("name"), row.get("displayName"), row.get("description")]
+    for key in ("tags", "useCases"):
+        if isinstance(row.get(key), list):
+            parts.extend(row[key])
+    return _store_search_words(" ".join(p for p in parts if isinstance(p, str)))
+
+
+def _clip_store_value(value: Any) -> Any:
+    """*value* as an answer carries it: a flag as is, text redacted, then cut at
+    :data:`_STORE_SEARCH_TEXT_MAX`, a list as at most :data:`_STORE_SEARCH_USE_CASES_MAX`
+    such texts, and anything else as ``None`` (left out)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        value = redact_via_context(value)
+        if len(value) > _STORE_SEARCH_TEXT_MAX:
+            return value[:_STORE_SEARCH_TEXT_MAX].rstrip() + "..."
+        return value
+    if isinstance(value, list):
+        texts = [v for v in value if isinstance(v, str)][:_STORE_SEARCH_USE_CASES_MAX]
+        return [_clip_store_value(v) for v in texts]
+    return None
+
+
+def search_store_rows(
+    rows: list[dict[str, Any]], query: str, limit: int
+) -> tuple[list[dict[str, Any]], int]:
+    """The first *limit* rows matching a word of *query*, and how many rows matched.
+
+    A query word matches the start of a row word, so "slide" finds "slides" and "ask"
+    does not find "tasks". A row matching more distinct words ranks first, ties by
+    name. Each match keeps only :data:`_STORE_SEARCH_FIELDS`, cut by
+    :func:`_clip_store_value`.
+    """
+    words = set(_store_search_words(query))
+    ranked: list[tuple[int, str, dict[str, Any]]] = []
+    for row in rows:
+        row_words = _store_row_words(row)
+        hits = sum(any(w.startswith(word) for w in row_words) for word in words)
+        if hits:
+            ranked.append((-hits, str(row.get("name", "")), row))
+    ranked.sort(key=lambda entry: entry[:2])
+    matches = []
+    for _, _, row in ranked[:limit]:
+        clipped = {key: _clip_store_value(row.get(key)) for key in _STORE_SEARCH_FIELDS}
+        matches.append({key: value for key, value in clipped.items() if value is not None})
+    return matches, len(ranked)
+
+
+def _hidden_builtin_names() -> set[str]:
+    """The installed built-ins whose manifest says ``hidden``: this build conceals them."""
+    return {
+        app["name"]
+        for app in list_apps()
+        if app.get("origin") == "builtin" and (app.get("manifest") or {}).get("hidden")
+    }
+
+
+def _discover_shows(row: dict[str, Any], hidden_builtins: set[str]) -> bool:
+    """Whether the Discover shelf shows *row* (``browseApps`` in
+    ``website/src/pages/apps/useAppsData.ts``): never an app named after a hidden
+    built-in, nor a built-in row with nothing installed under its name."""
+    if row.get("name") in hidden_builtins:
+        return False
+    source = row.get("source")
+    return bool(row.get("installed")) or not (
+        isinstance(source, dict) and source.get("type") == "builtin"
+    )
+
+
+async def handle_app_store_search(request: web.Request) -> web.Response:
+    """GET /api/app-store/search?q=<words>[&limit=<n>] — the store's apps that match.
+
+    The read leg of the ``app_store_search`` agent tool, a strict internal path its
+    ``kirocrew-core`` server calls with the internal secret. It searches the listing
+    ``handle_registry`` serves the store (the published catalog, or the seed when
+    the catalog is unavailable), minus the rows the Discover shelf leaves out
+    (:func:`_discover_shows`), and announces no app update, since no person is
+    looking at the store. Under ``/api/app-store/`` for the reason
+    ``handle_registry_refresh`` is: no app name can claim the path. The answer puts
+    ``total`` and ``catalogUnavailable`` before ``apps``.
+    """
+    query = request.query.get("q", "").strip()
+    if not query:
+        return web.json_response({"error": "q is required", "code": "query_required"}, status=400)
+    try:
+        limit = int(request.query.get("limit", _STORE_SEARCH_DEFAULT))
+    except ValueError:
+        return web.json_response(
+            {"error": "limit must be an integer", "code": "invalid_limit"}, status=400
+        )
+    apps = await list_catalog_apps()
+    catalog_unavailable = not apps
+    if catalog_unavailable:
+        apps = await list_registry()
+    hidden = await asyncio.to_thread(_hidden_builtin_names)
+    shown = [row for row in apps if _discover_shows(row, hidden)]
+    matches, total = await asyncio.to_thread(
+        search_store_rows, shown, query, max(1, min(_STORE_SEARCH_MAX, limit))
+    )
+    return web.json_response(
+        {"total": total, "catalogUnavailable": catalog_unavailable, "apps": matches}
     )
 
 
@@ -219,12 +365,13 @@ async def handle_registry_refresh(request: web.Request) -> web.Response:
         denied = await require_owner_dashboard_request(request, "app_store.refresh")
         if denied is not None:
             return denied
-    # Off the event loop like every other disk touch on these routes; three
-    # unlinks gathered because none depends on another.
+    # Off the event loop like every other disk touch on these routes; the
+    # unlinks are gathered because none depends on another.
     await asyncio.gather(
         asyncio.to_thread(official_catalog.forget_cache),
         asyncio.to_thread(forget_category_order_cache),
         asyncio.to_thread(forget_editorial_cache),
+        asyncio.to_thread(forget_usage_scores_cache),
     )
     return web.json_response({"ok": True})
 
@@ -244,6 +391,26 @@ async def _reach_open_chats(request: web.Request, name: str) -> None:
         await _reach_sessions(request)
     except Exception:  # noqa: BLE001 - the install has committed
         logger.warning("Open chats did not get %s's MCP change", name, exc_info=True)
+
+
+async def _reach_bot_chats(request: web.Request) -> None:
+    """End an install or update as ``handle_update_app`` does, so a Bot chat whose
+    app tools it moves catches up (``bot_chat_app_tools``)."""
+    from kiro_crew import bot_chat_app_tools
+
+    await bot_chat_app_tools.after_app_change(request.app.get("state"))
+
+
+def agent_tools_consent(body: dict[str, Any]) -> list[str]:
+    """The ``agentToolsConsent`` entries a request names: the tools its trust card listed.
+
+    Anything that is not a list of strings names none. The install keeps only the
+    entries the manifest declares (``install_app``), so this caps the list only.
+    """
+    raw = body.get("agentToolsConsent")
+    if not isinstance(raw, list):
+        return []
+    return [e for e in raw if isinstance(e, str) and e][:MAX_AGENT_TOOLS_PER_APP]
 
 
 async def handle_registry_install(request: web.Request) -> web.Response:
@@ -282,12 +449,15 @@ async def handle_registry_install(request: web.Request) -> web.Response:
         # Read before the install writes the app: an app already installed makes
         # this install an update, which takes the app down to replace its files and
         # whose rewritten crons must reach the scheduler.
-        prior = await asyncio.to_thread(get_app, name)
+        prior = await _get_app_or_refuse(name)
         was_installed = prior is not None
+        before = await permissions_waiting_note.snapshot(name)
         if was_installed:
             result = await _reinstall_from_registry(name, name)
         else:
-            result = await install_from_registry(name)
+            result = await install_from_registry(
+                name, agent_tools_consent=agent_tools_consent(body)
+            )
 
         # Redact install log and error before returning to client — build output
         # may contain internal hostnames, package URLs, or credential fragments.
@@ -330,7 +500,10 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 # update: carry its rewritten crons into the running scheduler
                 # (see handle_update_app). A fresh install is disabled, and
                 # enabling it registers the crons.
-                await _resync_app_crons_after_update(request, result["name"])
+                state = request.app.get("state")
+                await _resync_app_crons_after_update(
+                    getattr(state, "crons", None) if state else None, result["name"], "dashboard"
+                )
             # Spawn the backend now so apps with a server are reachable immediately —
             # without this the backend only starts on the next gateway reboot (via
             # start_enabled_app_backends), leaving the app's UI with "no reachable
@@ -349,6 +522,11 @@ async def handle_registry_install(request: web.Request) -> web.Response:
     # MCP change (app-kit-platform §1).
     if was_installed and (reg.mcp_servers or _held_mcp_servers(prior)):
         await _reach_open_chats(request, name)
+    await _reach_bot_chats(request)
+    if was_installed:
+        await permissions_waiting_note.publish(
+            request.app.get("state"), result["name"], before=before
+        )
     sel().log_api_access(
         caller="dashboard", operation="app_registry_install", outcome="completed", resources=name
     )
@@ -466,17 +644,29 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     # install, resource registration, backend start — runs under one per-app
     # lock (install_from_registry is lock-free internally).
     reach_open_chats = False
+    app_updated = False
+    was_update = False
+    before: dict[str, list[str]] | None = None
 
     async def _locked_install() -> dict[str, Any]:
-        nonlocal reach_open_chats
+        nonlocal reach_open_chats, app_updated, was_update, before
         async with app_lifecycle_lock(name):
-            # Read before the install, as in handle_registry_install.
-            prior = await asyncio.to_thread(get_app, name)
+            # Read before the install, as in handle_registry_install. Local: the
+            # error would otherwise become a name the routes facade serves.
+            from kiro_crew.apps.manager import InstalledRecordShapeError
+
+            try:
+                prior = await asyncio.to_thread(get_app, name)
+            except InstalledRecordShapeError as exc:
+                return {"ok": False, "name": name, **_record_damaged_error(name, exc)}
             was_installed = prior is not None
+            before = await permissions_waiting_note.snapshot(name)
             if was_installed:
                 r = await _reinstall_from_registry(name, name, log_lines=streaming_log)
             else:
-                r = await install_from_registry(name, log_lines=streaming_log)
+                r = await install_from_registry(
+                    name, log_lines=streaming_log, agent_tools_consent=agent_tools_consent(body)
+                )
             if r.get("ok") and not r.get("needsClientInstall"):
                 may_run = await _app_may_run_after_install(r["name"])
                 if not may_run:
@@ -488,7 +678,12 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     reg = await _register_app_off_loop(r["name"])
                     if was_installed:
                         # An update, as in handle_registry_install.
-                        await _resync_app_crons_after_update(request, r["name"])
+                        state = request.app.get("state")
+                        await _resync_app_crons_after_update(
+                            getattr(state, "crons", None) if state else None,
+                            r["name"],
+                            "dashboard",
+                        )
                     # Spawn the backend immediately (see handle_registry_install) so
                     # the app is reachable without a gateway reboot. No-op for
                     # backend-less apps.
@@ -502,6 +697,8 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                 reach_open_chats = was_installed and bool(
                     reg.mcp_servers or _held_mcp_servers(prior)
                 )
+                app_updated = True
+                was_update = was_installed
             return r
 
     install_task = asyncio.create_task(_locked_install())
@@ -555,6 +752,12 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     # handle_registry_install.
     if reach_open_chats:
         await _reach_open_chats(request, name)
+    if app_updated:
+        await _reach_bot_chats(request)
+    if was_update:
+        await permissions_waiting_note.publish(
+            request.app.get("state"), result["name"], before=before
+        )
     sel().log_api_access(
         caller="dashboard",
         operation="app_registry_install_stream",

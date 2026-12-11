@@ -85,6 +85,8 @@ def viewer(monkeypatch):
     state.profile_arns = []
     state.list_profile_arns = []
     state.crew_domains = []
+    state.off_domain = 0
+    state.listed = (CREW,)
 
     state.refs = []
 
@@ -97,7 +99,7 @@ def viewer(monkeypatch):
         state.calls.append(("list", bearer))
         state.token_types.append(("list", token_type))
         state.list_profile_arns.append(profile_arn)
-        return (CREW,)
+        return cps.CrewList(state.listed, state.off_domain)
 
     async def _mint(url, bearer, endpoint_id, *, token_type="", profile_arn=""):
         state.calls.append(("mint", endpoint_id))
@@ -216,12 +218,67 @@ async def test_crews_lists_for_the_owner_with_no_token(viewer, caplog) -> None:
     assert BEARER not in text and BEARER not in caplog.text
 
 
+#: A second machine on the same account, under the same name as ``CREW``.
+SECOND_MACHINE = dataclasses.replace(CREW, endpoint_id=OTHER)
+
+
+@pytest.mark.parametrize(
+    ("tunnel", "listed", "shown"),
+    [
+        pytest.param(
+            SimpleNamespace(own_endpoint_id=lambda: EP),
+            (CREW, SECOND_MACHINE),
+            [OTHER],
+            id="own-personal-crew-left-out-second-machine-stays",
+        ),
+        pytest.param(
+            SimpleNamespace(own_endpoint_id=lambda: OTHER),
+            (CREW,),
+            [EP],
+            id="read-on-another-machine-it-stays",
+        ),
+        pytest.param(
+            SimpleNamespace(own_endpoint_id=lambda: ""),
+            (CREW,),
+            [EP],
+            id="not-hosting-or-no-lease-answer-yet",
+        ),
+        pytest.param(
+            SimpleNamespace(own_endpoint_id=lambda: EP),
+            (TEAM_CREW, SECOND_MACHINE),
+            [EP, OTHER],
+            id="shared-crew-own-row-stays",
+        ),
+        pytest.param(
+            SimpleNamespace(),
+            (CREW,),
+            [EP],
+            id="edition-tunnel-names-no-endpoint",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_crews_leaves_out_the_personal_crew_this_gateway_hosts(
+    viewer, monkeypatch, tunnel, listed, shown
+) -> None:
+    monkeypatch.setattr(
+        "kiro_crew.platform.context.current_context", lambda: SimpleNamespace(tunnel=tunnel)
+    )
+    viewer.listed = listed
+    viewer.off_domain = 2
+    async with _client() as client:
+        body = await (await client.get("/api/relay-viewer/crews")).json()
+    assert [c["endpointId"] for c in body["crews"]] == shown
+    # What the dev relay domain left out is still counted.
+    assert body["offDomain"] == 2
+
+
 @pytest.mark.asyncio
 async def test_crews_gives_last_seen_in_whole_epoch_seconds(viewer, monkeypatch) -> None:
     seen = dataclasses.replace(CREW, presence="NOT_CONNECTED", last_seen_at=1762470000.75)
 
     async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
-        return (seen, dataclasses.replace(CREW, endpoint_id=OTHER))
+        return cps.CrewList((seen, dataclasses.replace(CREW, endpoint_id=OTHER)))
 
     monkeypatch.setattr(cps, "list_crew_endpoints", _list)
     async with _client() as client:
@@ -284,6 +341,42 @@ async def test_a_crews_refusal_with_no_request_id_leaves_the_field_out(viewer, m
         resp = await client.get("/api/relay-viewer/crews")
         body = await resp.json()
     assert body == {"error": "refused", "code": cps.SERVICE_ERROR}
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_crews_answer_logs_at_info_only_when_it_changes(
+    viewer, monkeypatch, caplog
+) -> None:
+    # The Remote Crews pane polls this route; an unchanged answer must not add an
+    # INFO line per poll, but every change (a new count, a refusal) still does.
+    answers: list[Any] = []
+
+    async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
+        answer = answers.pop(0)
+        if isinstance(answer, str):
+            raise cps.CpsRefused(answer, "refused", status=503)
+        return cps.CrewList(answer, 0)
+
+    monkeypatch.setattr(cps, "list_crew_endpoints", _list)
+    answers.extend([(), (), (TEAM_CREW,), cps.SIGNED_OUT, cps.SIGNED_OUT, (), ()])
+    caplog.set_level(logging.DEBUG, logger=rv.__name__)
+    async with _client() as client:
+        for _ in range(7):
+            await (await client.get("/api/relay-viewer/crews")).read()
+    lines = [
+        (r.levelname, r.getMessage())
+        for r in caplog.records
+        if r.getMessage().startswith("relay viewer: crews ->")
+    ]
+    assert lines == [
+        ("INFO", "relay viewer: crews -> 0 listed"),
+        ("DEBUG", "relay viewer: crews -> 0 listed"),
+        ("INFO", "relay viewer: crews -> 1 listed"),
+        ("INFO", f"relay viewer: crews -> {cps.SIGNED_OUT}"),
+        ("DEBUG", f"relay viewer: crews -> {cps.SIGNED_OUT}"),
+        ("INFO", "relay viewer: crews -> 0 listed"),
+        ("DEBUG", "relay viewer: crews -> 0 listed"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -484,7 +577,7 @@ def _refusing_list(viewer, monkeypatch, refusals):
             status = refusals.pop(0)
             code = cps.SIGNED_OUT if status == 401 else cps.ACCESS_DENIED
             raise cps.CpsRefused(code, "refused", status=status)
-        return (CREW,)
+        return cps.CrewList((CREW,))
 
     monkeypatch.setattr(rv, "_bearer", _bearer)
     monkeypatch.setattr(cps, "list_crew_endpoints", _list)
@@ -910,7 +1003,7 @@ async def test_a_crew_is_kept_only_under_the_set_domain_or_at_its_own_name(
     async def _list(url, bearer, *, crew_domain="", token_type="", profile_arn=""):
         viewer.calls.append(("list", bearer))
         crew = cps._crew_endpoint(raw, crew_domain)
-        return () if crew is None else (crew,)
+        return cps.CrewList(() if crew is None else (crew,))
 
     monkeypatch.setattr(cps, "list_crew_endpoints", _list)
     async with _client() as client:
@@ -954,7 +1047,7 @@ async def test_a_team_crew_is_minted_with_no_profile_even_when_signed_in_with_on
     viewer, monkeypatch
 ) -> None:
     async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
-        return (TEAM_CREW,)
+        return cps.CrewList((TEAM_CREW,))
 
     monkeypatch.setattr(cps, "list_crew_endpoints", _list)
     viewer.profile_arn = PROFILE
@@ -1107,7 +1200,7 @@ async def test_crews_names_the_account_when_both_reads_match(viewer) -> None:
 async def test_crews_leaves_the_account_out_when_the_sign_in_changes(viewer, monkeypatch) -> None:
     async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
         viewer.fingerprint = FP_B  # a sign-in landed during the list call
-        return (CREW,)
+        return cps.CrewList((CREW,))
 
     monkeypatch.setattr(cps, "list_crew_endpoints", _list)
     resp, body = await _crews()
@@ -1248,3 +1341,14 @@ async def test_a_workload_host_reads_no_person_sign_in(monkeypatch) -> None:
         await rv._bearer("")
     assert refused.value.code == cps.SIGNED_OUT
     assert await rv._sign_in_marker("") is None
+
+
+@pytest.mark.asyncio
+async def test_the_list_says_how_many_crews_the_relay_domain_alone_left_out(viewer) -> None:
+    """Row 65: the dashboard is told, so it names the setting instead of showing none."""
+    async with _client() as client:
+        assert "offDomain" not in await (await client.get("/api/relay-viewer/crews")).json()
+        viewer.off_domain = 3
+        body = await (await client.get("/api/relay-viewer/crews")).json()
+    assert body["offDomain"] == 3
+    assert [c["endpointId"] for c in body["crews"]] == [EP]

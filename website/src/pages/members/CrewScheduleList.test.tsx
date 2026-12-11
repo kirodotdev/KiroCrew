@@ -89,11 +89,99 @@ describe('CrewScheduleList rows', () => {
     const notice = screen.getByTestId('crew-schedule-run-error')
     expect(screen.getAllByTestId('crew-schedule-run-error')).toHaveLength(1)
     expect(notice).toHaveAttribute('role', 'alert')
-    expect(notice).toHaveTextContent("A schedule's last run failed.")
+    // Names the first failed job (list order) and counts the rest.
+    expect(notice).toHaveTextContent('“bad” and 1 other schedule failed on their last run.')
     expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
     expect(notice.closest('button')).toBeNull()
     const list = rows()[0].closest('ul')!
     expect(list.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('marks a job whose cron matches no calendar date as never running, off the row field', () => {
+    setup([
+      // The gateway's `never_runs`: the expression saves but has no next run.
+      job({ id: 'feb31', name: 'Feb 31 job', schedule: 'At 12:00 AM, on day 31 of the month, only in February', never_runs: true, next_run_ts: null }),
+      job({ id: 'daily', name: 'daily', never_runs: false, next_run_ts: NOW + 600 }),
+      // An older gateway sends no field, which reads as a job that runs.
+      job({ id: 'old', name: 'old gateway', next_run_ts: NOW + 900 }),
+    ])
+    const row = rowByName('Feb 31 job')
+    expect(row).toHaveAttribute('data-state', 'never-runs')
+    const pill = within(row).getByTestId('crew-schedule-state')
+    expect(pill).toHaveTextContent('Never runs')
+    expect(pill).toHaveAttribute('title', expect.stringMatching(/matches no calendar date/))
+    expect(row).not.toHaveTextContent('Next run')
+    // The reason sits in the row text too, where the next run would read.
+    expect(within(row).getByTestId('crew-schedule-never-runs-note')).toHaveTextContent('No date matches · edit the schedule')
+    expect(screen.getAllByTestId('crew-schedule-never-runs-note')).toHaveLength(1)
+    // Up next skips it: a job with no next run is not the next thing to happen.
+    expect(screen.getByTestId('crew-schedule-next')).toHaveTextContent('daily')
+    for (const name of ['daily', 'old gateway']) {
+      expect(rowByName(name)).toHaveAttribute('data-state', 'on')
+      expect(within(rowByName(name)).getByTestId('crew-schedule-state')).toHaveTextContent(/^Active$/)
+    }
+  })
+
+  it('keeps a paused job paused even when its cron matches no date', () => {
+    setup([job({ id: 'p', name: 'paused feb31', enabled: false, never_runs: true, next_run_ts: null })])
+    expect(rowByName('paused feb31')).toHaveAttribute('data-state', 'paused')
+    expect(within(rowByName('paused feb31')).getByTestId('crew-schedule-state')).toHaveTextContent(/^Paused$/)
+  })
+
+  it('names a single failed job and opens its run log from the notice', () => {
+    const { onOpenJob } = setup([
+      job({ id: 'ok', name: 'ok', last_run_ts: NOW - 3600, last_status: 'ok' }),
+      job({ id: 'bad', name: 'nightly digest', last_run_ts: NOW - 3600, last_status: 'error' }),
+    ])
+    const notice = screen.getByTestId('crew-schedule-run-error')
+    expect(notice).toHaveTextContent('“nightly digest” failed on its last run.')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Open run log' }))
+    expect(onOpenJob).toHaveBeenCalledWith('bad', 'logs')
+  })
+
+  it('raises no notice for a job the user paused, but keeps its row mark', () => {
+    setup([
+      job({ id: 'p', name: 'paused by me', enabled: false, user_paused: true, last_run_ts: NOW - 86400, last_status: 'error', consecutive_failures: 1 }),
+    ])
+    expect(rowByName('paused by me')).toHaveTextContent('failed')
+    expect(within(rowByName('paused by me')).getByTestId('crew-schedule-state')).toHaveTextContent(/^Paused$/)
+    expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
+  })
+
+  it('says why an auto-paused job stopped and names it first, with the log and the hand-off', () => {
+    const { onOpenJob } = setup([
+      job({ id: 'a', name: 'board sync', enabled: false, user_paused: false, last_run_ts: NOW - 86400, last_status: 'error', consecutive_failures: 5 }),
+      job({ id: 'b', name: 'active one', enabled: true, next_run_ts: NOW + 60, last_run_ts: NOW - 60, last_status: 'error' }),
+    ])
+    const row = rowByName('board sync')
+    expect(row).toHaveAttribute('data-state', 'auto-paused')
+    expect(within(row).getByTestId('crew-schedule-state')).toHaveTextContent('Paused after 5 failures')
+    // The stopped job is named first, even though it sorts last in the list.
+    const notice = screen.getByTestId('crew-schedule-run-error')
+    expect(notice).toHaveTextContent('“board sync” and 1 other schedule failed on their last run.')
+    // Two controls: the run log (whose dialog carries Resume) and the hand-off.
+    expect(within(notice).getAllByRole('button').map((b) => b.textContent)).toEqual(['Open run log', 'Ask the agent'])
+    fireEvent.click(within(notice).getByRole('button', { name: 'Open run log' }))
+    expect(onOpenJob).toHaveBeenCalledWith('a', 'logs')
+  })
+
+  it('keeps a fired one-shot that failed in the notice', () => {
+    setup([
+      job({ id: 'o', name: 'one shot', enabled: false, user_paused: true, parked_after_run: true, last_run_ts: NOW - 60, last_status: 'error', consecutive_failures: 1 }),
+    ])
+    expect(screen.getByTestId('crew-schedule-run-error')).toHaveTextContent('“one shot” failed on its last run.')
+  })
+
+  it('raises no notice when a later run succeeded', () => {
+    // `last_status` is the latest run's; an older failure is gone once one passes.
+    setup([job({ id: 'r', name: 'recovered', last_run_ts: NOW - 60, last_status: 'ok', consecutive_failures: 0 })])
+    expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
+  })
+
+  it('does not report a run the user cancelled as failed', () => {
+    setup([job({ id: 'c', name: 'cancelled one', last_run_ts: NOW - 60, last_status: 'error', last_error: 'Cancelled by user after 4s' })])
+    expect(rowByName('cancelled one')).not.toHaveTextContent('failed')
+    expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
   })
 
   it('shows the next run only for an enabled schedule with a future time', () => {
@@ -141,6 +229,29 @@ describe('CrewScheduleList rows', () => {
     setup([job({ id: 'p', name: 'paused', enabled: false, next_run_ts: NOW + 60 })])
     expect(screen.queryByTestId('crew-schedule-next')).toBeNull()
   })
+
+  it('reads a schedule a paused Bot skips as Paused, while one that runs several agents still runs', () => {
+    render(<CrewScheduleList botPaused nowTs={NOW} loading={false} onOpenAll={vi.fn()} onOpenJob={vi.fn()} onCreate={vi.fn()} jobs={[
+      job({ id: 'own', name: 'own', member_id: 'ada', next_run_ts: NOW + 600 }),
+      job({ id: 'seq', name: 'seq', agent_sequence: ['ada', 'bo'], next_run_ts: NOW + 7200 }),
+    ]} />)
+    expect(rowByName('own')).toHaveAttribute('data-state', 'paused')
+    expect(within(rowByName('own')).getByTestId('crew-schedule-state')).toHaveTextContent('Paused')
+    expect(rowByName('own')).not.toHaveTextContent(/Next in/)
+    expect(within(rowByName('seq')).getByTestId('crew-schedule-state')).toHaveTextContent('Active')
+    expect(screen.getByTestId('crew-schedule-next')).toHaveTextContent('seq')
+    expect(screen.getByTestId('crew-schedule-next')).not.toHaveTextContent('own')
+  })
+
+  it('keeps a member-bound schedule that runs several agents running while its Bot is paused', () => {
+    render(<CrewScheduleList botPaused nowTs={NOW} loading={false} onOpenAll={vi.fn()} onOpenJob={vi.fn()} onCreate={vi.fn()} jobs={[
+      job({ id: 'bound', name: 'bound', member_id: 'ada', agent_sequence: ['ada', 'bo'], next_run_ts: NOW + 600 }),
+    ]} />)
+    expect(rowByName('bound')).toHaveAttribute('data-state', 'on')
+    expect(within(rowByName('bound')).getByTestId('crew-schedule-state')).toHaveTextContent('Active')
+    expect(rowByName('bound')).toHaveTextContent(/Next in/)
+    expect(screen.getByTestId('crew-schedule-next')).toHaveTextContent('bound')
+  })
 })
 
 describe('CrewScheduleList states and doors', () => {
@@ -162,14 +273,6 @@ describe('CrewScheduleList states and doors', () => {
     render(<CrewScheduleList jobs={[]} loading={false} nowTs={NOW} onOpenAll={vi.fn()} onOpenJob={vi.fn()} onCreate={vi.fn()} selfWaking />)
     expect(screen.getByTestId('crew-schedule-empty')).toHaveTextContent('No schedules yet.')
     expect(screen.getByTestId('crew-schedule-empty')).not.toHaveTextContent(/Nothing wakes/)
-  })
-
-  it('points to the Goals tab, not "nothing wakes", while a goal check-in is on', () => {
-    // A check-in wakes the mate but is listed only on its Goals tab.
-    render(<CrewScheduleList jobs={[]} loading={false} nowTs={NOW} onOpenAll={vi.fn()} onOpenJob={vi.fn()} onCreate={vi.fn()} checkInsOn />)
-    const empty = screen.getByTestId('crew-schedule-empty')
-    expect(empty).toHaveTextContent('Goals tab')
-    expect(empty).not.toHaveTextContent(/Nothing wakes/)
   })
 
   it('says in words that nothing wakes the mate, with the create door still offered', () => {

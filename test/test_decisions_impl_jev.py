@@ -17,6 +17,7 @@ import json
 import logging
 import sys
 
+import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
@@ -170,9 +171,7 @@ async def _run_oracle(recorder: _Recorder, questions, *, timeout_ms=5000, model=
         await server.close()
 
 
-# ---------------------------------------------------------------------------
 # The request that goes over the wire
-# ---------------------------------------------------------------------------
 
 
 class TestRequestShape:
@@ -301,9 +300,7 @@ class TestRequestShape:
             _to_wire("hi", "jev-latest", [object()])  # type: ignore[list-item]
 
 
-# ---------------------------------------------------------------------------
 # 200: parsing each answer type back into the question's own units
-# ---------------------------------------------------------------------------
 
 
 class TestSuccessfulParse:
@@ -354,9 +351,7 @@ class TestSuccessfulParse:
         assert asyncio.run(_run(rec, [URGENT]))["is_urgent"].p == pytest.approx(0.3)
 
 
-# ---------------------------------------------------------------------------
 # Response metadata: model, usage and request id, read off a successful call
-# ---------------------------------------------------------------------------
 
 
 class TestResponseMetadata:
@@ -467,9 +462,7 @@ class TestResponseMetadata:
         assert len(oracle.last_response_meta["provider_model"]) == _META_STR_MAX
 
 
-# ---------------------------------------------------------------------------
 # Failures: each raises, so the gate can convert it into None + a logged reason
-# ---------------------------------------------------------------------------
 
 
 class TestLocalModelServer:
@@ -658,9 +651,7 @@ class TestFailures:
             asyncio.run(_run(rec, []))
 
 
-# ---------------------------------------------------------------------------
 # api_key resolution
-# ---------------------------------------------------------------------------
 
 
 class TestResponseBound:
@@ -803,9 +794,7 @@ class TestResolveApiKey:
         assert resolve_api_key("secret://ANY") == ""
 
 
-# ---------------------------------------------------------------------------
 # Defaults
-# ---------------------------------------------------------------------------
 
 
 class TestProviderDefaults:
@@ -836,9 +825,7 @@ class TestProviderDefaults:
         assert set(wire["questions"]) == {CHOICE.id, URGENT.id}
 
 
-# ---------------------------------------------------------------------------
 # Noul and Score: the provider's other two question types
-# ---------------------------------------------------------------------------
 
 IS_URGENT = Noul(
     id="is_urgent",
@@ -968,9 +955,7 @@ class TestNoulAndScoreParse:
             asyncio.run(_run(rec, [IS_URGENT, FRUSTRATION, CHOICE]))
 
 
-# ---------------------------------------------------------------------------
 # Cloudflare Workers AI envelope (Clef)
-# ---------------------------------------------------------------------------
 
 
 def _cf_envelope(answers, *, success=True, model="clef-flash"):
@@ -1123,9 +1108,7 @@ class TestCloudflareEnvelope:
         assert _to_wire("hi", model, [URGENT])["model"] == model
 
 
-# ---------------------------------------------------------------------------
 # Connection reuse: one persistent client per loop, shared by every oracle
-# ---------------------------------------------------------------------------
 
 
 class _PeerRecorder(_Recorder):
@@ -1376,9 +1359,7 @@ class TestConnectionReuse:
         ]
 
 
-# ---------------------------------------------------------------------------
 # The persistent client: HTTP/2 where offered, and an early, empty warm-up
-# ---------------------------------------------------------------------------
 
 
 class _HeadRecorder(_Recorder):
@@ -1437,3 +1418,91 @@ class TestPersistentClient:
                 return await serving.oracle().ask("hi", [URGENT])
 
         assert asyncio.run(scenario())["is_urgent"].p == pytest.approx(0.8)
+
+
+# A host whose only way out is a forward proxy
+
+
+class _TargetRecorder(_Recorder):
+    """A :class:`_Recorder` that notes each request's target as it came over the wire."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.targets: list[str] = []
+
+    async def handle(self, request: web.Request) -> web.Response:
+        # A request a forward proxy carries names the whole URL; one sent straight
+        # to the server names only the path.
+        self.targets.append(request.raw_path)
+        return await super().handle(request)
+
+
+class TestForwardProxy:
+    @pytest.mark.parametrize(
+        ("host", "proxy", "proxied"),
+        [
+            ("decisions.invalid", "http://{recorder}", True),
+            # A bare host:port is an HTTP proxy, as httpx reads one from the environment.
+            ("decisions.invalid", "{recorder}", True),
+            ("localhost", "http://proxy.invalid:3128", False),
+            ("127.0.0.1", "http://proxy.invalid:3128", False),
+        ],
+        ids=["proxied", "proxied-host-port", "loopback-name", "loopback-address"],
+    )
+    def test_a_decision_goes_through_the_configured_proxy(self, monkeypatch, host, proxy, proxied):
+        async def scenario(timeout_ms=5000):
+            rec = _TargetRecorder(body=_ok_body({"is_urgent": _yes()}))
+            server = TestServer(rec.app(), host="127.0.0.1")
+            await server.start_server()
+            try:
+                # The recorder is the proxy of a proxied decision, whose provider name
+                # never resolves; dialing the unreachable proxy would fail the others.
+                monkeypatch.setenv("HTTPS_PROXY", proxy.format(recorder=f"127.0.0.1:{server.port}"))
+                port = "" if proxied else f":{server.port}"
+                endpoint = f"http://{host}{port}/v1/systemone"
+                provider = DecisionProviderConfig(
+                    endpoint=endpoint, api_key=VAULT_REF, model="jev-latest", timeout_ms=timeout_ms
+                )
+                try:
+                    answers = await JevOracle(provider).ask("hi", [URGENT])
+                except httpx.HTTPError as exc:
+                    # Sent somewhere other than the recorder; the target check says so.
+                    answers = {"error": repr(exc)}
+                return answers, rec.targets
+            finally:
+                await close_sessions()
+                await server.close()
+
+        answers, targets = asyncio.run(scenario())
+        expected = f"http://{host}/v1/systemone" if proxied else "/v1/systemone"
+        assert targets == [expected], answers
+        assert answers["is_urgent"].value == "yes"
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        ["http://localhost.:8080/v1/systemone", "http://127.0.0.1.:8080/v1/systemone"],
+        ids=["localhost-root-dot", "loopback-address-root-dot"],
+    )
+    def test_a_loopback_host_with_the_root_dot_is_never_proxied(self, monkeypatch, endpoint):
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+        assert asyncio.run(impl_jev._proxy_for(endpoint)) is None
+
+    @pytest.mark.parametrize("variable", ["HTTPS_PROXY", "ALL_PROXY"])
+    def test_a_schemeless_proxy_with_userinfo_is_an_http_proxy(self, monkeypatch, variable):
+        # httpx is not aiohttp: it reads ``user:pw@host:port`` as an HTTP proxy, as on main.
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+            monkeypatch.delenv(name.lower(), raising=False)
+        monkeypatch.setenv(variable, "kc:pw@proxy.invalid:3128")
+        assert (
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+            == "http://kc:pw@proxy.invalid:3128"
+        )
+
+    def test_an_unsupported_proxy_refuses_a_direct_connection(self, monkeypatch):
+        # httpx needs its socks extra for SOCKS and cannot speak FTP either.
+        monkeypatch.setenv("HTTPS_PROXY", "socks5://user:secret@proxy.invalid:1080")
+        with pytest.raises(impl_jev.ProviderProtocolError) as caught:
+            asyncio.run(impl_jev._proxy_for("https://decisions.invalid/v1/systemone"))
+        assert "socks5://proxy.invalid:1080" in str(caught.value)
+        assert "user:secret" not in str(caught.value)

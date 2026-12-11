@@ -1,10 +1,15 @@
 """Shared explicit proxy selection, independent of host proxy settings."""
 
+import sys
 from unittest.mock import MagicMock
 
 import pytest
 
 from kiro_crew import http_proxy
+from kiro_crew.discord import client as discord_client
+from kiro_crew.webex import client as webex_client
+from kiro_crew.wecom import client as wecom_client
+from kiro_crew.weixin import client as weixin_client
 
 _HTTPS_PROXY = "http://https-proxy.example:3128"
 _HTTP_PROXY = "http://http-proxy.example:3128"
@@ -22,7 +27,8 @@ _HTTP_PROXY = "http://http-proxy.example:3128"
 )
 @pytest.mark.parametrize("scheme", ["https", "http"])
 def test_proxy_priority(monkeypatch, proxies, expected, scheme):
-    monkeypatch.setattr(http_proxy.urllib.request, "getproxies", lambda: proxies)
+    monkeypatch.setattr(http_proxy.urllib.request, "getproxies_environment", lambda: proxies)
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {})
     bypass = MagicMock(return_value=False)
     monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", bypass)
 
@@ -67,13 +73,146 @@ def test_environment_bypass(monkeypatch, no_proxy, expected):
     assert http_proxy.resolve_proxy("https://updates.example/feed") == expected
 
 
+def _env_proxy(monkeypatch, no_proxy):
+    for name in ("http_proxy", "https_proxy", "no_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    monkeypatch.setenv("NO_PROXY", no_proxy)
+
+
+@pytest.mark.parametrize(
+    ("no_proxy", "url", "expected"),
+    [
+        ("discord.com", "https://discord.com/api/v10/x", None),
+        (".discord.gg", "wss://gateway.discord.gg/?v=10", None),
+        ("*", "https://webexapis.com/v1/people/me", None),
+        ("webexapis.com:443", "https://webexapis.com/v1/x", None),
+        ("webexapis.com:8443", "https://webexapis.com/v1/x", _HTTPS_PROXY),
+        ("example.org:80", "ws://example.org/ws", None),
+        ("other.example", "https://discord.com/api", _HTTPS_PROXY),
+        ("discord.com", "not a url", _HTTPS_PROXY),
+        ("discord.com", "https://discord.com:bad/", _HTTPS_PROXY),
+    ],
+)
+def test_proxy_for_url_honours_no_proxy(monkeypatch, no_proxy, url, expected):
+    _env_proxy(monkeypatch, no_proxy)
+
+    assert http_proxy.proxy_for_url(_HTTPS_PROXY, url) == expected
+
+
+def test_proxy_for_url_without_proxy_is_direct(monkeypatch):
+    _env_proxy(monkeypatch, "")
+
+    assert http_proxy.proxy_for_url(None, "https://discord.com/api") is None
+    assert http_proxy.proxy_for_url(_HTTPS_PROXY, "https://discord.com/api") == _HTTPS_PROXY
+
+
 def test_proxy_settings_are_read_per_call(monkeypatch):
     proxies = MagicMock(side_effect=[{"https": _HTTPS_PROXY}, {"http": _HTTP_PROXY}])
     bypass = MagicMock(side_effect=[False, False, True])
-    monkeypatch.setattr(http_proxy.urllib.request, "getproxies", proxies)
+    monkeypatch.setattr(http_proxy.urllib.request, "getproxies_environment", proxies)
     monkeypatch.setattr(http_proxy.urllib.request, "proxy_bypass", bypass)
 
     assert http_proxy.resolve_proxy("https://updates.example/feed") == _HTTPS_PROXY
     assert http_proxy.resolve_proxy("https://updates.example/feed") is None
     assert proxies.call_count == 2
     assert bypass.call_count == 3
+
+
+def _clear_proxy_env(monkeypatch):
+    for name in http_proxy._PROXY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("var", http_proxy._PROXY_ENV_VARS)
+def test_env_or_system_proxy_prefers_the_environment(monkeypatch, var):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv(var, _HTTP_PROXY)
+    system = MagicMock(return_value={"https": _HTTPS_PROXY})
+    monkeypatch.setattr(http_proxy, "_system_proxies", system)
+
+    assert http_proxy.env_or_system_proxy() == _HTTP_PROXY
+    system.assert_not_called()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows environment names are case-insensitive, so both spellings are one variable",
+)
+@pytest.mark.parametrize(
+    "client_module", [discord_client, webex_client, wecom_client, weixin_client]
+)
+def test_channel_startup_keeps_uppercase_before_lowercase(monkeypatch, client_module):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", _HTTPS_PROXY)
+    monkeypatch.setenv("https_proxy", _HTTP_PROXY)
+    monkeypatch.setattr(
+        http_proxy, "_system_proxies", MagicMock(side_effect=AssertionError("OS read"))
+    )
+
+    assert client_module._resolve_proxy() == _HTTPS_PROXY
+
+
+@pytest.mark.parametrize(
+    ("proxies", "expected"),
+    [
+        ({"https": _HTTPS_PROXY, "http": _HTTP_PROXY}, _HTTPS_PROXY),
+        ({"http": _HTTP_PROXY}, _HTTP_PROXY),
+        ({"https": "", "ftp": _HTTP_PROXY}, None),
+        ({}, None),
+    ],
+)
+def test_env_or_system_proxy_falls_back_to_os_settings(monkeypatch, proxies, expected):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "")
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: proxies)
+
+    assert http_proxy.env_or_system_proxy() == expected
+
+
+@pytest.mark.parametrize("reader", ["getproxies_registry", "getproxies_macosx_sysconf"])
+def test_a_lone_no_proxy_does_not_hide_the_os_proxy(monkeypatch, reader):
+    # ``getproxies()`` would return the environment's {"no": ...} and stop there.
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("NO_PROXY", "internal.example")
+    for name in ("getproxies_registry", "getproxies_macosx_sysconf"):
+        monkeypatch.delattr(http_proxy.urllib.request, name, raising=False)
+    monkeypatch.setattr(
+        http_proxy.urllib.request, reader, lambda: {"https": _HTTPS_PROXY}, raising=False
+    )
+
+    assert http_proxy.env_or_system_proxy() == _HTTPS_PROXY
+
+
+def test_no_os_proxy_reader_means_no_os_proxy(monkeypatch):
+    for name in ("getproxies_registry", "getproxies_macosx_sysconf"):
+        monkeypatch.delattr(http_proxy.urllib.request, name, raising=False)
+
+    assert http_proxy._system_proxies() == {}
+
+
+@pytest.mark.parametrize("client_module", [discord_client, wecom_client, webex_client])
+def test_channel_clients_take_the_os_proxy(monkeypatch, client_module):
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setattr(http_proxy, "_system_proxies", lambda: {"https": _HTTPS_PROXY})
+
+    assert client_module._resolve_proxy() == _HTTPS_PROXY
+
+
+def _make_client(kind, proxy):
+    if kind == "discord":
+        return discord_client.DiscordClient(token="t", proxy=proxy)
+    if kind == "webex":
+        return webex_client.WebexClient(token="t", proxy=proxy)
+    return wecom_client.WeComClient(bot_id="b", secret="s", ws_url="ws://127.0.0.1:1", proxy=proxy)
+
+
+@pytest.mark.parametrize("kind", ["discord", "webex", "wecom"])
+def test_resolved_direct_proxy_skips_a_second_os_read(monkeypatch, kind):
+    _clear_proxy_env(monkeypatch)
+    system = MagicMock(return_value={"https": _HTTPS_PROXY})
+    monkeypatch.setattr(http_proxy, "_system_proxies", system)
+
+    assert _make_client(kind, "")._proxy is None
+    system.assert_not_called()
+    assert _make_client(kind, None)._proxy == _HTTPS_PROXY

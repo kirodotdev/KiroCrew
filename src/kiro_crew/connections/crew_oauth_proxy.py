@@ -557,6 +557,7 @@ async def handle(request: Any) -> Any:
     from kiro_crew import platform_compat
     from kiro_crew.connections import crew_oauth
     from kiro_crew.dashboard.origin import request_is_unix_socket
+    from kiro_crew.http_proxy import resolve_proxy
     from kiro_crew.mcp_gateway.socketsec import get_peer_pid
 
     unix = request_is_unix_socket(request)
@@ -653,6 +654,14 @@ async def handle(request: Any) -> Any:
             headers[name] = request.headers[name]
 
     timeout = aiohttp.ClientTimeout(total=None, sock_read=_VENDOR_TIMEOUT_SECS)
+    try:
+        proxy = await asyncio.to_thread(resolve_proxy, bridge.mcp_url)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        return _refuse(
+            502,
+            f"the provider could not be reached ({type(exc).__name__})",
+            "provider_unreachable",
+        )
     async with aiohttp.ClientSession(timeout=timeout) as session:
         upstream = None
         for force in (False, True):
@@ -674,6 +683,7 @@ async def handle(request: Any) -> Any:
                     data=body or None,
                     headers={**headers, "Authorization": f"Bearer {token}"},
                     allow_redirects=False,
+                    proxy=proxy,
                 )
             except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
                 return _refuse(

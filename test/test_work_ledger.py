@@ -54,9 +54,10 @@ def test_worker_statuses_are_exactly_four_and_separate_blocked_from_question():
     assert set(worker_statuses(False)) == {"progress", "done", "blocked", "question"}
 
 
-def test_event_kinds_are_exactly_ten():
+def test_event_kinds_are_exactly_eleven():
     # ``retire`` and ``destroy`` are the hub's own remote-dispatch writes (wave 8);
-    # ``ask`` is the conductor's record of what an item needs from the person.
+    # ``ask`` is the conductor's record of what an item needs from the person;
+    # ``release`` is the history delete unbinding a deleted worker's local item.
     assert wl.EVENT_KINDS == {
         "ask",
         "create",
@@ -68,6 +69,7 @@ def test_event_kinds_are_exactly_ten():
         "steer",
         "retire",
         "destroy",
+        "release",
     }
 
 
@@ -842,6 +844,12 @@ def test_the_concreteness_rules_are_exactly_accept_evals_error_only_guards():
         {"kind": "edition_check", "check": "name", "ref": "-ID-1"},
         {"kind": "edition_check", "check": "name", "ref": "ID-1\n"},
         {"kind": "edition_check", "check": "name", "ref": 7},
+        {"kind": "git_commit", "repo": "rel/repo", "branch": "feat/x", "base": "a" * 40},
+        {"kind": "git_commit", "branch": "feat/x", "base": "a" * 40},
+        {"kind": "git_commit", "repo": "/r", "branch": "a..b", "base": "a" * 40},
+        {"kind": "git_commit", "repo": "/r", "branch": "-x", "base": "a" * 40},
+        {"kind": "git_commit", "repo": "/r", "branch": "feat/x", "base": "TBD"},
+        {"kind": "git_commit", "repo": "/r", "branch": "feat/x"},
     ]
     batch = {"items": [{"id": f"it_{n:08d}", "accept": spec} for n, spec in enumerate(specs)]}
     proc = subprocess.run(

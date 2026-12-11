@@ -14,10 +14,12 @@ import { createChatForView, showCreatedChat } from '../../lib/createdChatView'
 import { useAskingNavigate, useIsCurrentUrl, useMayLeaveForNavigation, useNavigationStakeNow } from '../NavigationLeaveGuard'
 import { crewModeAgent, crewModeEnabled, gatewayRunsCrewMode } from '../../lib/crewMode'
 import { ApiError } from '../../api/apiError'
+import { readAfterRenewal } from '../../api/readAfterRenewal'
 import { appPathname } from '../../lib/basePath'
 import { isChatPath } from '../../hooks/notificationBanner'
 import { i18nT } from '../../i18n/t'
 import { BADGE_TIERS, DIRECT_SEND_ROWS, FEATURE_COPY, GETTING_STARTED_IDS, QUICK_ROWS, type BadgeKind } from './copy'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 export const MILESTONES_QUERY_KEY = ['milestones'] as const
 
@@ -26,6 +28,7 @@ let routeMissing = false
 
 /** Test seam: forget a 404 seen by an earlier test. */
 export function __resetMilestonesRouteMissing(): void { routeMissing = false }
+registerModuleStateReset(__resetMilestonesRouteMissing)
 
 /** The active slot's key, read at call time, for the server's restricted-session guard. */
 function currentSessionKey(): string | undefined {
@@ -45,8 +48,9 @@ export function useMilestones({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery<Milestones>({
     queryKey: [...MILESTONES_QUERY_KEY, sessionKey ?? ''],
     // `enabled` is read at render, so a read already queued by the time the
-    // first 404 lands could still go out; the function itself refuses too.
-    queryFn: () => (routeMissing ? Promise.reject(new ApiError(404, 'milestones route missing')) : api.milestones(sessionKey)).catch((e: unknown) => {
+    // first 404 lands could still go out; the function itself refuses too. A
+    // read refused at a lapsed sign-in is read once more after the renewal.
+    queryFn: () => (routeMissing ? Promise.reject(new ApiError(404, 'milestones route missing')) : readAfterRenewal(() => api.milestones(sessionKey))).catch((e: unknown) => {
       if (e instanceof ApiError && e.status === 404) routeMissing = true
       throw e
     }),
@@ -248,6 +252,9 @@ function setPanel(next: PanelState) {
   panelState = next
   listeners.forEach(l => l())
 }
+// Before each test: the panel closed, as at load.
+registerModuleStateReset(() => setPanel({ open: false, focusId: null }))
+
 export function openMilestonesPanel(focusId: string | null = null): void {
   if (!panelState.open) postMilestoneEvent('', 'panel_opened')
   setPanel({ open: true, focusId })
@@ -320,6 +327,7 @@ function setFailedArrival(next: FailedArrival | null) {
 
 /** Test seam: forget an arrival armed, or failed, in an earlier test. */
 export function __resetPendingArrival(): void { failedArrival = null; setPendingArrival(null) }
+registerModuleStateReset(__resetPendingArrival)
 
 function postArrival(queryClient: QueryClient, id: string, sessionKey: string | undefined): Promise<void> {
   return api.milestoneEvent(id, 'starter_arrived', sessionKey, 'panel')
@@ -440,7 +448,7 @@ export function useRunStarter() {
     // the user opened meanwhile wins (`shown` is false). A fill-in prompt is
     // staged as the keyed prefill before the chat opens, so it lands once, on
     // the commit that opens it, and never over text typed while it loads.
-    const view = await createChatForView(dispatch, store.getState, { defaultFolder: true, ...agent, ...(send ? {} : { prefill: prompt }) })
+    const view = await createChatForView(dispatch, store.getState, { defaultFolder: true, startModeDefault: true, ...agent, ...(send ? {} : { prefill: prompt }) })
     if (!view.shown) return
     // A yes to the first ask covers this navigate; with nothing at stake then,
     // the live guard is asked now (a draft can start during the create).

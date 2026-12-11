@@ -38,9 +38,16 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL } from '../api/apiError'
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const CONFIG = '/data/kirocrew/config.json'
+const unreadableAt = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable', path: CONFIG, line: 4, column: 3, reason: 'Expecting property name enclosed in double quotes',
+}))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
 
 describe('KiroPrerequisiteGate agent choice', () => {
@@ -125,6 +132,8 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(codeBlock('sudo apt install unzip')).toBeInTheDocument()
     expect(within(notice).getByText('Fedora or RHEL')).toBeInTheDocument()
     expect(codeBlock('sudo dnf install unzip')).toBeInTheDocument()
+    // A user without sudo is told who can run those commands for them.
+    expect(notice).toHaveTextContent(/If you cannot use sudo on this machine, ask its administrator to install unzip/)
     // Read before the command it unblocks.
     const curl = codeBlock(CURL)
     expect(curl).toBeInTheDocument()
@@ -277,6 +286,77 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
     // The usage reading named the old harness's login (#36156): dropped with the switch.
     expect(queryClient.getQueryData(['kiro-usage'])).toBeUndefined()
+  })
+
+  // The gate is drawn before the app, and a new tab opens the gate again, so its
+  // notices say the way forward without an in-app link (as DashboardBootstrap
+  // mounts it: outside InAppLinksProvider).
+  it.each([
+    ['config_unreadable', unreadable, "Failed to save. config.json can't be read."],
+    ['config_unreadable (at a position)', unreadableAt, `Failed to save. ${CONFIG} has a JSON error at line 4, column 3 (Expecting property name enclosed in double quotes). Fix it, then try again.`],
+    // No control on the gate opens the app without the save, so the line names no place.
+    ['file_pending_review', pendingReview, 'Failed to save. This settings file was changed outside Kiro Crew.'],
+  ] as const)('a %s refusal of Use <agent> says why, with no link the gate would cover', async (_code, refusal, sentence) => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+    })
+    vi.mocked(api.patchConfig).mockRejectedValue(refusal())
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      { outsideApp: true },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    const notice = await screen.findByTestId('other-agent-switch-error')
+    expect(notice).toHaveTextContent(sentence)
+    expect(notice).not.toHaveTextContent('Could not save the agent choice')
+    expect(notice).not.toHaveTextContent('Settings → Security')
+    expect(within(notice).queryByRole('link', { name: /Open the note in Notifications|Review the change/ })).toBeNull()
+    expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
+    // The Use button stays the retry.
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
+    // The person can close the notice; the Use button still retries.
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss|close/i }))
+    await waitFor(() => expect(screen.queryByTestId('other-agent-switch-error')).toBeNull())
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
+  })
+
+  // The agent row sits low in the panel's scroll region (1440x900: the notice
+  // landed below the fold after the press), so the notice is brought whole into
+  // view, with clear space below it past the region's fade.
+  it('brings a failed switch\u2019s notice into view with space below it', async () => {
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    try {
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+      vi.mocked(api.acpBackends).mockResolvedValue({
+        backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+      })
+      vi.mocked(api.patchConfig).mockRejectedValue(unreadableAt())
+      renderWithProviders(
+        <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+        { outsideApp: true },
+      )
+      fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+      const notice = await screen.findByTestId('other-agent-switch-error')
+      await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true))
+      const wrapper = scrolled.find(el => el.contains(notice))
+      expect(wrapper).toHaveClass('scroll-mb-12')
+      // The margin reaches the region only if no box between them is a scroll
+      // container: one that is cuts the margin to its own edge, and the notice
+      // then stops inside the fade.
+      const region = screen.getByTestId('gate-scroll-region')
+      expect(region.contains(wrapper!)).toBe(true)
+      for (let box = wrapper!.parentElement; box && box !== region; box = box.parentElement) {
+        expect(box.className).not.toMatch(/\boverflow-(?:[xy]-)?(?:hidden|auto|scroll)\b/)
+      }
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 
   it('keeps a failed switch in the row of the agent it was attempted for, naming the save as what failed', async () => {
@@ -749,6 +829,8 @@ describe('KiroPrerequisiteGate agent choice', () => {
     )).toBeInTheDocument()
     expect(within(detail).getByText(/Run this on the gateway host for a full prerequisite report/)).toBeInTheDocument()
     expect(within(detail).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew doctor')
+    // No AppArmor remedy token: no administrator line is invented.
+    expect(within(detail).queryByTestId('sandbox-blocked-admin-fix')).not.toBeInTheDocument()
     // Not a dead end: the row keeps its own Check again, so the one enabled
     // act is not copying a command. The verdict it re-takes lives on the
     // prerequisite status, so that is re-read alongside the harness probe.
@@ -765,6 +847,26 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(detail).not.toHaveTextContent('ready to use')
     fireEvent.click(useAgent)
     expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it('names the administrator-only fix for a sandbox-blocked agent on an AppArmor userns host', async () => {
+    // Ubuntu 24.04: AppArmor refuses unprivileged user namespaces, and the one
+    // fix is `kirocrew service install`, which needs sudo.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      sandbox_backend_available: false,
+      sandbox_remedy: 'apparmor_userns',
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'codex', policy_id: 'codex' }), probe()],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }, GATE_READS_LAND))
+    fireEvent.click(await screen.findByRole('radio', { name: 'OpenAI Codex' }, GATE_READS_LAND))
+    const fix = within(screen.getByTestId('other-agent-detail')).getByTestId('sandbox-blocked-admin-fix')
+    expect(fix).toHaveTextContent(/it must run from the gateway's own account/)
+    expect(fix).toHaveTextContent(/ask an administrator of this machine to give this account sudo rights/)
+    expect(within(fix).getByRole('button', { name: 'Copy command' })).toHaveTextContent('kirocrew service install')
   })
 
   it('names the sandbox SETTING, not the host, when the host sandbox works but is turned off', async () => {
@@ -830,6 +932,31 @@ describe('KiroPrerequisiteGate agent choice', () => {
     const selectedRow = screen.getByRole('radio', { name: 'OpenAI Codex' }).closest('label')
     expect(within(selectedRow!).getByText("Host can't sandbox")).toBeInTheDocument()
     expect(within(selectedRow!).queryByText('Sandbox turned off')).not.toBeInTheDocument()
+  })
+
+  it('says an agent native Windows cannot run does not run there, and names the way forward', async () => {
+    // The probe row's `platform` cause: no host check or wait can change the
+    // answer, so neither "right now" nor `kirocrew doctor` is offered.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      platform: 'Windows',
+      sandbox_backend_available: false,
+      unsandboxed_exec_permitted: true,
+      sandbox_blocked_backends: ['goose'],
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'goose', policy_id: 'goose', sandbox_refusal: 'platform' })],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'goose' }))
+    expect(screen.getByRole('button', { name: /Use goose/ })).toBeDisabled()
+    const detail = screen.getByTestId('other-agent-detail')
+    expect(within(detail).getByText(
+      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, so goose does not run here. Choose an agent here that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
+    )).toBeInTheDocument()
+    expect(detail).not.toHaveTextContent('right now')
+    expect(detail).not.toHaveTextContent('kirocrew doctor')
   })
 
   it('lets a non-enforced agent start on a backend-less host that permits unsandboxed exec', async () => {
@@ -1097,6 +1224,28 @@ describe('KiroPrerequisiteGate agent choice', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use Kiro CLI instead' }))
     await waitFor(() => expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kiro'))
   })
+
+  // The card never reads which agent is configured, so its first line names
+  // no default: the "Use other coding agents" notice is the one place that
+  // names the configured agent (docs/decisions/2026-11-14-the-kiro-cli-setup-card-does-not-name-a-default-agent.md).
+  it.each(['kas', 'kiro', 'claude'] as const)(
+    'says only that Kiro CLI is not installed, naming no default agent, with %s configured',
+    async (backend) => {
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: false }))
+      vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: backend } })
+      vi.mocked(api.acpBackends).mockResolvedValue({
+        backends: backend === 'claude' ? [probe({ installed: 'missing', install_command: 'npm install -g x' })] : [],
+      })
+      const { queryClient } = renderSettled()
+      await settle(queryClient)
+
+      const card = (await screen.findByRole('heading', { name: 'Get Kiro CLI' })).closest('div.card-glow')
+      expect(card).not.toBeNull()
+      expect((card as HTMLElement).querySelector('p')).toHaveTextContent(/^Kiro CLI isn't installed on this host yet\.$/)
+      expect(screen.queryAllByText(/default agent/i)).toHaveLength(0)
+      expect(document.body).not.toHaveTextContent(/default agent/i)
+    },
+  )
 
   it.each([false, true])('surfaces a config read failure without bypassing the Kiro checks (installed: %s)', async (installed) => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed }))

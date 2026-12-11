@@ -27,8 +27,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, NamedTuple, Protocol
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, released_sessions, sandbox_launch_mark
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.claude_transcripts import (
     delete_claude_session_files,
     is_claude_provider_label,
@@ -63,12 +64,14 @@ from kiro_crew.subagent_persistence_layout import (
     _CLEANUP_IDENTITY_LOCK,
     _LIVE_CLEANUP_HINTS,
     _LIVE_CLEANUP_IDENTITIES,
+    _RUN_WORKTREE_FILE,
     SUBAGENT_CONVERSATION_PREFIX,
     _agent_dir,
     _CleanupIdentitySweepReader,
     _delete_cleanup_identities_file,
     _live_cleanup_identities,
     _merge_cleanup_identity_records,
+    _parse_run_worktree_file,
     _read_cleanup_identities_file,
     _subagents_dir,
     agent_dir_for_display,
@@ -76,9 +79,11 @@ from kiro_crew.subagent_persistence_layout import (
     logger,
     publish_live_cleanup_hint,
     publish_live_cleanup_identity,
+    read_run_worktree_record,
     remember_live_cleanup_identity,
     subagent_id_from_conversation_key,
     trusted_cleanup_identity_record,
+    write_run_worktree_record,
 )
 from kiro_crew.subagent_persistence_state import (
     RetentionPromotionResult,
@@ -228,12 +233,18 @@ def _record_app(state: dict) -> str:
     return ""
 
 
-def classify_persisted_ending(agent_dir: Path) -> tuple[str, str, bool]:
+def classify_persisted_ending(
+    agent_dir: Path,
+    tombstone_read: tuple[dict | None, bool] | None = None,
+) -> tuple[str, str, bool]:
     """How a run on disk ended, as ``(outcome, error, stopped)``.
 
     The ONE classification site, shared by the panel list and the single-card
     read, so one folder cannot read "completed" in a list and "Orphaned:
     delivered" when opened. Takes the resolved folder so callers resolve it once.
+    A caller that already read the tombstone passes that ``_read_tombstone_at``
+    pair as *tombstone_read*, so the file is opened once and every field the
+    caller uses comes from the same version of it.
 
     The tombstone's ``outcome`` wins over its ``cause``: a user stop is
     ``stopped`` there, while ``cause`` alone would report it as a failure.
@@ -244,7 +255,9 @@ def classify_persisted_ending(agent_dir: Path) -> tuple[str, str, bool]:
     ``completed`` would show a green card for a run the restart killed. A
     tombstone PRESENT but unreadable is reported as an unknown cause.
     """
-    tombstone, present = _read_tombstone_at(agent_dir / "tombstone.json")
+    if tombstone_read is None:
+        tombstone_read = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone, present = tombstone_read
     if tombstone is None:
         if present:
             return "failed", "Orphaned (unknown cause)", False
@@ -288,13 +301,32 @@ def _result_written_at(agent_dir: Path) -> float:
 
     Only the run writes ``result.txt`` (as output streams, and once more at its
     ending before ``result_complete``); delivery and retention only read or
-    remove it, so its mtime is when the run stopped producing. A run with no
-    output has no file, and the caller falls back to the tombstone.
+    remove it, so its mtime is when the run stopped producing. That is the run's
+    ending only for a completed run: the other endings leave a file under the cap
+    as it streamed. A run with no output has no file, and the caller falls back
+    to the tombstone.
     """
     try:
         return _finite_time((agent_dir / "result.txt").stat().st_mtime)
     except OSError:
         return 0.0
+
+
+def resumed_as_of(tombstone: dict | None) -> str:
+    """The run id a restart's resume continues this run under, or ``""``.
+
+    ``resume_and_settle`` writes ``recovery_action: "resumed"`` and ``resumed_as``
+    on the old run's tombstone. Only an id-shaped value is returned, so a read that
+    echoes it never carries a path or free text.
+    """
+    resumed_as = (tombstone or {}).get("resumed_as")
+    if (
+        (tombstone or {}).get("recovery_action") == "resumed"
+        and isinstance(resumed_as, str)
+        and resumed_as.isalnum()
+    ):
+        return resumed_as
+    return ""
 
 
 def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict | None:
@@ -319,18 +351,31 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         # it compare unequal while still reading as a value.
         return None
     started = _finite_time(state.get("started"))
-    tombstone, _present = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone_read = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone = tombstone_read[0]
     ended = _finite_time((tombstone or {}).get("died")) or _finite_time(state.get("updated_at"))
-    # The end of the RUN, not of its bookkeeping. On the queued and digest-held
-    # paths the first tombstone is the delivery acknowledgement, so its ``died``
-    # includes the wait for the parent. The earlier of it and the result file's
-    # mtime is the one the run wrote. Only the duration uses it: the age cutoff
-    # stays on the latest timestamp, so a just-delivered run stays in the panel.
-    written = _result_written_at(agent_dir)
-    ran_until = min(ended, written) if (ended and written) else (ended or written)
+    # The runtime the run recorded on its tombstone (an ending of a run that
+    # started writes it, and later writes carry it), the value ``spawn_status``
+    # reports. A tombstone that records none (a refusal, a queued stop, a restart
+    # with no ending to carry) falls back to a derived span: the end of the
+    # RUN, not of its bookkeeping. On the queued and digest-held paths the first
+    # tombstone is the delivery acknowledgement, so its ``died`` includes the wait
+    # for the parent, and the earlier of it and the result file's mtime is taken.
+    # That mtime is the ending only for a completed run, which rewrites the file;
+    # any other ending leaves it at the last streamed chunk. Only the duration
+    # uses these: the age cutoff stays on the latest timestamp, so a
+    # just-delivered run stays in the panel.
+    elapsed = 0.0
+    if (tombstone or {}).get("started") == state.get("started"):
+        # A tombstone left by an earlier claim of the row is another run's.
+        elapsed = _finite_time((tombstone or {}).get("elapsed"))
+    if not elapsed:
+        written = _result_written_at(agent_dir)
+        ran_until = min(ended, written) if (ended and written) else (ended or written)
+        elapsed = ran_until - started if ran_until > started else 0.0
     if max(started, ended) < cutoff:
         return None
-    outcome, error, stopped = classify_persisted_ending(agent_dir)
+    outcome, error, stopped = classify_persisted_ending(agent_dir, tombstone_read)
     if not outcome:
         # No ending is recorded yet, so this run has no outcome to show. A card
         # now could only carry an invented one; the folder is picked up on a
@@ -343,11 +388,15 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         "app": app,
         "parent_session": parent_session,
         "started": started,
-        "elapsed": ran_until - started if ran_until > started else 0.0,
+        "elapsed": elapsed,
         "outcome": outcome,
         "error": _redact_then_clamp(error, _PANEL_ERROR_CAP),
         "stopped": stopped,
     }
+    # The run a restart's resume carries this work on under, as the single-card
+    # read reports it, so a listing does not show resumed work as a failure.
+    if resumed_as := resumed_as_of(tombstone):
+        record["resumed_as"] = resumed_as
     if include_result:
         record["result"] = _panel_result_text(agent_dir)
     return record
@@ -595,6 +644,10 @@ _UNRECLAIMABLE_MEMO: dict[str, tuple[tuple[object, ...], float]] = {}
 #: Not-yet-due runs: agent id -> (tombstone identity, death time, delivered).
 _NOT_DUE_MEMO: dict[str, tuple[tuple[int, int, int], int | float, bool]] = {}
 
+#: Runs whose folder a prune kept because their scratch binding's parent could not
+#: be recorded; each is warned about once.
+_BACKFILL_HELD: set[str] = set()
+
 
 def _file_identity(path: str) -> tuple[int, int, int] | None:
     """Inode, size and modification time of *path*, or None when absent.
@@ -637,9 +690,34 @@ def _provider_cleanup_has_route(provider: str) -> bool:
     """
     return (
         provider == PROVIDER_LABEL_DEFAULT
+        or provider == ACP_BACKEND_KAS
         or is_claude_provider_label(provider)
         or is_codex_provider_label(provider)
     )
+
+
+def _schedule_kas_session_delete(session_id: str) -> bool:
+    """Hand a KAS session's record to the engine's own delete. Blocking.
+
+    The record belongs to the KAS engine, under a folder Crew does not record, so
+    it is queued in ``released_sessions`` for the next cleanup tick, which sends
+    ``_kiro/session/delete`` while KAS is the chat backend. True once the entry is
+    written; False when it cannot be (a bad id, a write error, or a sandboxed
+    process, where ``released-sessions/`` is masked), so the run is kept and
+    tried again.
+    """
+    if sandbox_launch_mark.launched_in_sandbox():
+        return False
+    try:
+        released_sessions.schedule(session_id, backend=ACP_BACKEND_KAS, delay_secs=0.0)
+    except (OSError, ValueError):
+        logger.warning(
+            "_cleanup_session_files_sync: could not schedule the delete of KAS session %s",
+            session_id,
+            exc_info=True,
+        )
+        return False
+    return True
 
 
 def _identity_cleanup_has_route(provider: str, codex_home: str = "") -> bool:
@@ -917,6 +995,43 @@ def prune_stale_tombstones(
                             # fault, and is tried again on every sweep.
                             _UNRECLAIMABLE_MEMO[d.name] = (evidence, retry_until)
                         continue
+                    # An isolated run's worktree goes when its retention does,
+                    # read from the run folder's record before the folder is
+                    # deleted below; a kept or failed one never holds the prune back.
+                    from kiro_crew.subagent_worktree import remove_recorded_worktree
+
+                    remove_recorded_worktree(
+                        d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
+                    )
+                    # The record is the last place a scratch binding's spawn parent
+                    # is read from; carry it into the parent row before it goes.
+                    parent = state.get("parent_session") if isinstance(state, dict) else None
+                    if isinstance(parent, str) and parent:
+                        from kiro_crew import agent_scratch_trees
+
+                        # A continuation binds its scratch under its record's key.
+                        bound_key = str(conversation_key or "")
+                        if subagent_id_from_conversation_key(bound_key) is None:
+                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
+                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
+                            if within_retry_window:
+                                # The record is the only place the binding's parent is
+                                # read from: keep the folder until a sweep records it,
+                                # for at most the retry window.
+                                if d.name not in _BACKFILL_HELD:
+                                    _BACKFILL_HELD.add(d.name)
+                                    logger.warning(
+                                        "prune: kept subagent %s's run folder: its scratch "
+                                        "binding's parent could not be recorded",
+                                        d.name,
+                                    )
+                                continue
+                            logger.warning(
+                                "prune: removing subagent %s's run folder past its retry "
+                                "window; its scratch binding keeps no recorded parent",
+                                d.name,
+                            )
+                    _BACKFILL_HELD.discard(d.name)
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():
                         with _CLEANUP_IDENTITY_LOCK:
@@ -954,9 +1069,10 @@ def _cleanup_session_files_sync(
     retry instead of making the leaked transcript permanently unreachable.
 
     The kiro-cli backend's replay log, Claude Code's own store (spelled from the
-    recorded *cwd*, ``agent_sdk.claude_transcripts``) and Codex's rollout under
-    the recorded *codex_home* (``agent_sdk.codex_transcripts``) are the
-    transcripts this function can reach. A Codex record without *codex_home*
+    recorded *cwd*, ``agent_sdk.claude_transcripts``), Codex's rollout under
+    the recorded *codex_home* (``agent_sdk.codex_transcripts``) and a KAS
+    session record (:func:`_schedule_kas_session_delete`) are the transcripts
+    this function can reach. A Codex record without *codex_home*
     cannot say which store its child wrote, so its cleanup is not done. Any
     other *provider* is logged and its files are left in place, since reporting
     success without deleting anything hides the leak.
@@ -1006,6 +1122,8 @@ def _cleanup_session_files_sync(
                         exc_info=True,
                     )
             return succeeded
+        if provider == ACP_BACKEND_KAS:
+            return _schedule_kas_session_delete(session_id)
         if is_claude_provider_label(provider):
             return delete_claude_session_files(session_id, cwd)
         if is_codex_provider_label(provider):
@@ -1062,6 +1180,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.subagent_persistence_layout import (  # noqa: F401
         _CLEANUP_IDENTITIES_FILE,
         _CLEANUP_IDENTITIES_TRUST_DIR,
+        _RUN_WORKTREE_BASE_RE,
         _SUBAGENTS_DIR,
         _agent_dir_under,
         _atomic_write,
@@ -1095,6 +1214,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OWED_TOMBSTONE_MAX_BYTES,
         _OWED_TOMBSTONES_MAX,
         _SLOW_LOG_MAX_BYTES,
+        _UNREADABLE_PRIOR_LOGGED,
         _check_result_available,
         _create_exclusive,
         _owe_tombstone,

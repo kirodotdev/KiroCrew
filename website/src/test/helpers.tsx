@@ -12,6 +12,7 @@ import instancesReducer from '../store/instancesSlice'
 import type { RootState } from '../store'
 import { ThemeProvider } from '../hooks/useTheme'
 import { TAB_ID_ATTR } from '../hooks/useRevealActiveTab'
+import { InAppLinksProvider } from '../components/InAppLinks'
 
 /** Create a fresh Redux store, optionally with preloaded state. */
 export function createTestStore(preloadedState?: Partial<RootState>) {
@@ -60,6 +61,12 @@ interface WrapperOptions extends Omit<RenderOptions, 'wrapper'> {
    * on an entry being considered fresh.
    */
   queryDefaults?: Record<string, unknown>
+  /**
+   * Render as a screen drawn before the app (the prerequisite gate, Harness
+   * setup), which is outside `InAppLinksProvider`: no in-app recovery links.
+   * Default false, since most components live inside the app.
+   */
+  outsideApp?: boolean
 }
 
 /** Render with Redux Provider + MemoryRouter + ThemeProvider. */
@@ -69,6 +76,7 @@ export function renderWithProviders(
     store = createTestStore(),
     route = '/',
     queryDefaults,
+    outsideApp = false,
     ...renderOptions
   }: WrapperOptions = {},
 ) {
@@ -80,7 +88,9 @@ export function renderWithProviders(
       <QueryClientProvider client={queryClient}>
         <Provider store={store}>
           <ThemeProvider>
-            <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
+            <MemoryRouter initialEntries={[route]}>
+              {outsideApp ? children : <InAppLinksProvider>{children}</InAppLinksProvider>}
+            </MemoryRouter>
           </ThemeProvider>
         </Provider>
       </QueryClientProvider>
@@ -150,9 +160,10 @@ export function expectWheelToScrollRow(row: HTMLElement): void {
   expect(fits.defaultPrevented).toBe(false)
 }
 
-export function openAllTabsMenu(): HTMLElement[] {
+/** Open the menu that lists every tab; `triggerTestId` names a strip whose list sits in another menu. */
+export function openAllTabsMenu(triggerTestId = 'all-tabs-trigger'): HTMLElement[] {
   // Radix opens a dropdown on a primary-button pointerdown.
-  act(() => { fireEvent.pointerDown(screen.getByTestId('all-tabs-trigger'), { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+  act(() => { fireEvent.pointerDown(screen.getByTestId(triggerTestId), { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
   return screen.getAllByRole('menuitemradio')
 }
 
@@ -172,4 +183,18 @@ export function stubTabRow(scroller: HTMLElement): { left: () => number; tabRect
     return id !== undefined && scroller.contains(this) ? tabRect(id) : real.call(this)
   })
   return { left: () => left, tabRect }
+}
+
+/**
+ * Opens one of the session menu's second-level menus (Title, Mute, Copy, Export
+ * and import) by its trigger's test id. A real Radix sub-trigger opens on
+ * ArrowRight, which the test DOM can drive where a pointer hover cannot; the
+ * integration suite's Radix mocks open one on click instead, so a closed
+ * trigger after the key press gets a click.
+ */
+export async function openSessionSubmenu(testId: string): Promise<void> {
+  const trigger = await screen.findByTestId(testId)
+  fireEvent.keyDown(trigger, { key: 'ArrowRight' })
+  const row = trigger.closest('[aria-expanded]') ?? trigger
+  if (row.getAttribute('aria-expanded') === 'false') fireEvent.click(trigger)
 }

@@ -19,7 +19,6 @@ Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_sessions``,
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,13 +33,16 @@ from kiro_crew.task_reporter import (
     load_checkpoint,
     save_progress,
 )
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_inputs import (
     _UNATTENDED_SOURCES,
     _decompose_yaml_with_audit,
     _read_spec_prefix,
     _read_spec_text,
     _resolve_workspace_dir,
+    start_folder,
 )
+from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.taskrunner_parts.run_steps import _MonotonicAge
 from kiro_crew.workflow_memory import capture_admission_execution
@@ -48,9 +50,8 @@ from kiro_crew.workflow_memory import capture_admission_execution
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
 
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
+#: ``run.error`` of a run whose spec decomposed into no tasks.
+_NO_PLAN = "Failed to decompose spec into tasks"
 
 
 def _observe_background_completion(task: asyncio.Task[None]) -> None:
@@ -63,6 +64,8 @@ def _observe_background_completion(task: asyncio.Task[None]) -> None:
 
 
 _MAX_CONCURRENT_TASKS = 3  # max simultaneous task runs
+#: Finished runs other than cron runs that a start keeps; it prunes the older ones.
+_FINISHED_RUNS_KEPT = 10
 
 
 def _admission_closed(self: TaskRunner) -> bool:
@@ -145,7 +148,9 @@ async def run(
         raise ValueError("Spec file is empty")
     if not task_id:
         task_id = f"{spec_path.stem}_{int(time.time())}"
-    self._refresh_from_config()
+    sized = await self._live_config_with_cap()
+    if sized is not None:
+        self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
@@ -159,6 +164,8 @@ async def run(
         status="running",
         source=source,
         agent=existing.agent if existing else "",
+        include_memory=existing.include_memory if existing else True,
+        memory_default=existing.memory_default if existing else False,
         workflow_run_id=existing.workflow_run_id if existing else "",
         workflow_id=existing.workflow_id if existing else "",
         workflow_slug=existing.workflow_slug if existing else "",
@@ -166,6 +173,7 @@ async def run(
         derived_from_workflow_id=existing.derived_from_workflow_id if existing else "",
         derived_from_revision=existing.derived_from_revision if existing else 0,
         execution_context=existing.execution_context if existing else self._capture_execution(),
+        origin_project=existing.origin_project if existing else None,
     )
     # The global timeout counts from here; the watchdog and the executor
     # both read this one age of it, so they cannot disagree after a step.
@@ -206,14 +214,16 @@ async def run(
                     "YAML spec %s is not in workflow format; falling back to LLM decomposition",
                     spec_path.name,
                 )
-                run.tasks = await self._decompose(
-                    spec_content, run.work_dir, task_id, agent=run.agent
+                run.tasks = await decompose_recording_refusal(
+                    self, run, _NO_PLAN, spec_content, run.work_dir, task_id, agent=run.agent
                 )
         else:
-            run.tasks = await self._decompose(spec_content, run.work_dir, task_id, agent=run.agent)
+            run.tasks = await decompose_recording_refusal(
+                self, run, _NO_PLAN, spec_content, run.work_dir, task_id, agent=run.agent
+            )
         if not run.tasks:
             run.status = "failed"
-            run.error = "Failed to decompose spec into tasks"
+            run.error = _NO_PLAN
             await self._notify("Error: Task failed", run.error, run=run)
             return run
         await self._workflow_set_plan(run)
@@ -351,6 +361,8 @@ async def start_background(
     execution_context: ExecutionContext | None = None,
     input_content: str | None = None,
     task_id: str = "",
+    include_memory: bool = True,
+    memory_default: bool = False,
 ) -> str:
     """Plan and execute *spec_path* in the background; returns the task id.
 
@@ -362,8 +374,11 @@ async def start_background(
 
     *task_id*, from :func:`mint_task_id`, is the id a caller recorded before
     the start (fair admission links it first); one already in use is refused.
+
+    *include_memory* (default on) gives every step the memory group; off, steps
+    get lessons and project context only. *memory_default* marks a run the
+    model's ``task_run`` started without naming it: agent.subagent_memory decides.
     """
-    requested_id = task_id  # the pruning loops below rebind ``task_id``
     execution = await capture_admission_execution(
         self._ctx,
         session_key,
@@ -375,7 +390,8 @@ async def start_background(
     self._require_workflow_ready()
     # Validate the per-run workspace override before entering the admission
     # lock so a bad/sensitive path fails without blocking other starts.
-    _resolve_workspace_dir(workspace_dir)
+    picked = _resolve_workspace_dir(workspace_dir)
+    origin_project = await start_folder(session_key, picked)
     try:
         from kiro_crew.hooks import validate_file_path
 
@@ -410,28 +426,26 @@ async def start_background(
             )
 
         completed = [
-            task_id
-            for task_id, run in self._runs.items()
+            done_id
+            for done_id, run in self._runs.items()
             if run.status in ("completed", "failed", "cancelled")
         ]
-        # Always purge completed cron runs; keep last 10 others.
-        cron_done = [task_id for task_id in completed if self._runs[task_id].source == "cron"]
-        for task_id in cron_done:
-            self._runs.pop(task_id, None)
-            self._stall_cancelled_ids.discard(task_id)
-            self._run_session_keys.pop(task_id, None)
-        other_done = [task_id for task_id in completed if task_id in self._runs]
-        for task_id in other_done[:-10]:
-            self._runs.pop(task_id, None)
-            self._stall_cancelled_ids.discard(task_id)
-            self._run_session_keys.pop(task_id, None)
+        # Finished cron runs are always purged.
+        cron_done = [done_id for done_id in completed if self._runs[done_id].source == "cron"]
+        for done_id in cron_done:
+            self._runs.pop(done_id, None)
+            self._stall_cancelled_ids.discard(done_id)
+            self._run_session_keys.pop(done_id, None)
+        other_done = [done_id for done_id in completed if done_id in self._runs]
+        for done_id in other_done[:-_FINISHED_RUNS_KEPT]:
+            self._runs.pop(done_id, None)
+            self._stall_cancelled_ids.discard(done_id)
+            self._run_session_keys.pop(done_id, None)
 
-        if not requested_id:
+        if not task_id:
             task_id = mint_task_id(self, spec_path)
-        elif _task_id_taken(self, requested_id):
-            raise ValueError(f"task id {requested_id} is already in use")
-        else:
-            task_id = requested_id
+        elif _task_id_taken(self, task_id):
+            raise ValueError(f"task id {task_id} is already in use")
         self._start_ids_in_flight.add(task_id)
 
         try:
@@ -445,13 +459,15 @@ async def start_background(
                 source=source,
                 auto_approve=bool(auto_approve),
                 agent=agent,
+                include_memory=include_memory is True,
+                memory_default=memory_default is True,
                 execution_context=execution,
+                origin_project=origin_project,
             )
+            self._register_run_origin(task_id, session_key)
             await self._bind_run_execution(
                 self._runs[task_id], f"{_SESSION_PREFIX}:{task_id}:runtime"
             )
-            if session_key:
-                self._run_session_keys[task_id] = session_key
             await self._workflow_begin(self._runs[task_id])
             persist_task = asyncio.create_task(self._apersist_runs())
             try:
@@ -482,6 +498,9 @@ async def start_background(
                         placeholder.status = "failed"
                         placeholder.error = str(exc)
                         await self._apersist_runs()
+                        # run() raised before its lifecycle ``try``, so no finally ended
+                        # the workflow run registered above; end it as the run ended.
+                        await self._workflow_finalize(placeholder)
                 finally:
                     self._tasks.pop(task_id, None)
 

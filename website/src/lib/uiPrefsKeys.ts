@@ -66,6 +66,9 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-crews-view',
   'mc-crew-switcher-pinned',
   'mc-crew-switcher-stable-order',
+  // Each remote crew's icon (components/crewIcons.tsx). It is assigned on first
+  // sight, so a cold profile without the backup would draw every crew a new one.
+  'mc-crew-switcher-icons',
   'mc-filter-folders-shelved',
   'mc-flat-hidden-folders',
   'mc-input-height',
@@ -85,6 +88,7 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-session-colors-intensity',
   'mc-session-colors-mode',
   'mc-session-default-color',
+  'mc-session-header-band',
   // Diff and file viewer toggles.
   'mc-diff-plain',
   'mc-diff-split',
@@ -97,6 +101,10 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-artifacts-pinned-only',
   'mc-artifacts-session-docs-collapsed',
   'mc-artifact-folders-expanded',
+  // The memory page's filter rail, hidden on a wide screen ('1'; absent is shown)
+  // (pages/overview/memoryPage/MemoryList.tsx). Written only by its hide and show
+  // clicks, through savePrefExplicitly. It gates nothing.
+  'kirocrew:memory-filters-collapsed',
   // Misc opt-ins and acknowledgements the user should not have to repeat.
   //
   // NOT here: 'mc-yolo-ack'. Its mere PRESENCE makes ApprovalModePicker skip the
@@ -106,6 +114,7 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   // the user's next fresh origin. The rule this key is an instance of: a value
   // that GATES a safety confirmation must not be restorable from a file the agent
   // can write, however convenient re-acknowledging is.
+  // The machine owner's ack is also kept on the gateway's owner-only record (/api/chat/yolo-ack).
   'mc-agent-scene',
   'mc-kb-graph-physics',
   // Notification sound settings (enabled/volume/per-category presets, a timed mute) --
@@ -116,19 +125,25 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'kirocrew:comment-hint-dismissed',
   // The tip that names the image gesture, closed (components/useCommentHint.ts).
   'kirocrew:comment-hint-image-dismissed',
-  // The composer's list-indent keyboard hint, dismissed (components/ChatInput.tsx).
-  // Written only by the Dismiss click, through savePrefExplicitly.
-  'kirocrew:list-indent-hint-dismissed',
   // The "hooks have no effect in this session" notice, dismissed
   // (pages/chat/SpecHooksNotice.tsx). Written only by its Dismiss click,
   // through savePrefExplicitly. It hides a notice and gates nothing.
   'kirocrew:spec-hooks-run-nowhere-notice-dismissed',
+  // The folders whose "hook files in .kiro/hooks do not run" notice was
+  // dismissed, as a JSON array of marks (pages/chat/SpecHooksNotice.tsx).
+  // Written only by its Dismiss click, through savePrefExplicitly. It hides a
+  // notice and gates nothing.
+  'kirocrew:project-hook-files-notice-dismissed',
   // "Don't show this notice again" on the confirm before conductor mode turns on
   // mid-chat (pages/chat/page/crewModeMidChatConfirm.tsx). Written only on that
   // dialog's Confirm, through savePrefExplicitly. Unlike 'mc-yolo-ack' it gates no
   // permission: it skips a reminder before a switch the person starts themselves,
   // and the switch grants the agent nothing.
   'kirocrew:conductor-mode-midchat-confirm-dismissed',
+  // The memory page's saved topics, a JSON array of search texts
+  // (pages/overview/memoryPage/memoryTopics.ts). Written only by the user's Save
+  // and remove clicks, through savePrefExplicitly. It gates nothing.
+  'kirocrew:memory-topics',
   // Settings > Shortcuts, and the push-to-talk key on Settings > Voice. Each
   // key is written only by an explicit user action, on its settings page or in
   // the shortcuts reference modal. No hook writes a default on mount. The

@@ -159,7 +159,7 @@ def _load_skill(folder: str, skill_file: str, root_real: str) -> Skill:
         meta = _load_yaml(block)
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
         # The constructors raise a bare ValueError for a malformed scalar such as
-        # an impossible timestamp, and deep nesting exhausts the parser's stack.
+        # an impossible timestamp; the loader refuses deep nesting as a YAMLError.
         raise _SkillError("SKILL.md frontmatter is not valid YAML") from exc
     if not isinstance(meta, dict):
         raise _SkillError("SKILL.md frontmatter is not a mapping")

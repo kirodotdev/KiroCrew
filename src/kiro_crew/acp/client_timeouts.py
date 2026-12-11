@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from kiro_crew import constants
 from kiro_crew.recovery.ladder import L3_ACP_RUNTIME as _L3_ACP_RUNTIME
 from kiro_crew.recovery.ladder import LADDER as _LADDER
 from kiro_crew.turn_limit import current_turn_limit_secs
@@ -50,6 +51,11 @@ _INIT_TIMEOUT = 240.0  # 4 min — MCP servers can be slow to initialize
 # and ``initialize`` keeps at least the reserve after a slow admission.
 _SCOPE_ADMISSION_RESERVE = 30.0
 _SCOPE_ADMISSION_TIMEOUT = _INIT_TIMEOUT - _SCOPE_ADMISSION_RESERVE
+# How long an ``AcpProcessDied`` during ``initialize`` whose child is not reaped yet
+# (a write that met the closed pipe) waits for the reap before reading it as a death
+# during the start (the runtime's failed-start reap wait,
+# ``AcpRuntime._FAILED_START_REAP_WAIT``).
+_INIT_EXIT_REAP_SECS = 1.0
 # set_mode/set_model: fire-and-forget.  kiro-cli accepts these commands
 # but usually never sends a JSON-RPC response — MCP servers load
 # asynchronously.  Any late responses land in _buffer and are harmlessly
@@ -63,7 +69,7 @@ _DRAIN_DURATION = 1.0  # hard cap on draining MCP server init notifications
 # active server. Must stay strictly below _DRAIN_DURATION, otherwise the hard cap
 # fires first and the idle path becomes dead code.
 _DRAIN_IDLE_EXIT = 0.5
-_DEFAULT_PROMPT_TIMEOUT = 14400.0  # 4 hours — mirrors constants.CHAT_TURN_TIMEOUT
+_DEFAULT_PROMPT_TIMEOUT = constants.CHAT_TURN_TIMEOUT
 # Slack the transport leaves ABOVE the configured turn ceiling. The dashboard's
 # own deadline (turn_dispatch._bounded_turn) must always fire first so the user
 # sees the "turn hit the N-hour limit" card; a transport cut at the same instant

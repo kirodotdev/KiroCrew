@@ -1,8 +1,10 @@
 // A Bot's own chat has no session menu, so its channel link needs a control
 // of its own on the Bot thread header (#34978): the session menu's channel
 // rows, under a chip that shows while the Bot's slot has a link or a channel
-// it can connect to (how an Unlink is undone).
+// it can connect to (how an Unlink is undone), and the header's Search button
+// in its place while there is neither.
 import { act, screen, fireEvent, waitFor } from '@testing-library/react'
+import { useQuery } from '@tanstack/react-query'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
 import BotLinkedChannels from './BotLinkedChannels'
 import { sseSlots } from '../../store/dashboardSlice'
@@ -54,6 +56,7 @@ vi.mock('../../components/ui/dropdown-menu', async importOriginal => {
       return <div role="menu">{children}</div>
     },
     DropdownMenuItem: Item,
+    DropdownMenuSeparator: () => <hr data-testid="menu-separator" />,
   }
 })
 
@@ -74,6 +77,13 @@ function storeWith(links: SessionLink[]) {
   return store
 }
 
+/** Renders once the shared channel-target read has answered: an observer on
+ *  the same query is notified in the same batch as the component's. */
+function TargetsAnswered() {
+  const { data } = useQuery({ queryKey: ['channel-targets'], queryFn: () => [], enabled: false })
+  return data ? <i data-testid="zzq-targets-answered" /> : null
+}
+
 const row = (k: string, vars?: Record<string, unknown>) => i18nT(`components.linkedSurfacesSection.${k}`, vars)
 
 describe('BotLinkedChannels', () => {
@@ -83,11 +93,31 @@ describe('BotLinkedChannels', () => {
     unlinkMirror.mockResolvedValue({ ok: true, was_linked: true } as never)
   })
 
-  it('renders nothing while the Bot chat has no link', () => {
-    const { container } = renderWithProviders(<BotLinkedChannels slotKey={BOT_SLOT} inBar={false} />, {
-      store: storeWith([]),
-    })
-    expect(container.firstChild).toBeNull()
+  it('with no link and nothing to connect to, the header keeps Search before and after the read answers, on desktop and phone', async () => {
+    // The read is answered by hand, and a probe on the same query shows when
+    // the answer reached the components, so "after" is a signal, not a wait.
+    let answer: (targets: never) => void = () => {}
+    channelTargets.mockReturnValue(new Promise(resolve => { answer = resolve }) as never)
+    renderWithProviders(
+      <>
+        <div data-testid="zzq-desk"><BotLinkedChannels slotKey={BOT_SLOT} inBar={false} onOpenSearch={vi.fn()} searchFallback={<span data-testid="search-fallback" />} /></div>
+        <div data-testid="zzq-bar"><BotLinkedChannels slotKey={BOT_SLOT} inBar onOpenSearch={vi.fn()} searchFallback={<span data-testid="search-fallback" />} /></div>
+        <TargetsAnswered />
+      </>,
+      { store: storeWith([]) },
+    )
+    expect(screen.getAllByTestId('search-fallback')).toHaveLength(2)
+    await waitFor(() => expect(channelTargets).toHaveBeenCalled())
+    act(() => { answer([] as never) })
+    await screen.findByTestId('zzq-targets-answered')
+    // Both copies, and nothing else: no chip and no other button.
+    for (const id of ['zzq-desk', 'zzq-bar']) {
+      const cell = screen.getByTestId(id)
+      expect(cell.children).toHaveLength(1)
+      expect(cell.firstElementChild).toHaveAttribute('data-testid', 'search-fallback')
+    }
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByTestId('member-linked-channels')).toBeNull()
   })
 
   it('an unlinked Bot chat with a channel to connect to keeps the chip, and its menu offers the connect', async () => {
@@ -108,6 +138,34 @@ describe('BotLinkedChannels', () => {
     // The chip and its rows share one query: showing the rows must not hide
     // the chip again and refetch in a loop.
     expect(channelTargets.mock.calls.length).toBeLessThan(5)
+  })
+
+  it('with a link, the chip keeps its label and Search is the first row of its menu', () => {
+    const onOpenSearch = vi.fn()
+    renderWithProviders(
+      <BotLinkedChannels slotKey={BOT_SLOT} inBar={false} onOpenSearch={onOpenSearch} searchFallback={<span data-testid="search-fallback" />} />,
+      { store: storeWith([slackLink()]) },
+    )
+    // The header's two peers: this chip (its label still names the link) and
+    // the panel opener, so Search is not a third button.
+    expect(screen.getByRole('button', { name: i18nT('pages.membersPage.linked_to', { label: 'Slack' }) })).toBeInTheDocument()
+    expect(screen.queryByTestId('search-fallback')).toBeNull()
+    const menu = screen.getByRole('menu')
+    const first = menu.firstElementChild as HTMLElement
+    expect(first).toHaveTextContent('Search')
+    expect(first).toHaveTextContent('Ctrl+F')
+    expect(first.nextElementSibling).toBe(screen.getByTestId('menu-separator'))
+    fireEvent.click(first)
+    expect(onOpenSearch).toHaveBeenCalledTimes(1)
+  })
+
+  it('with no chip, the header gets the Search button in its place', () => {
+    renderWithProviders(
+      <BotLinkedChannels slotKey={BOT_SLOT} inBar={false} onOpenSearch={vi.fn()} searchFallback={<span data-testid="search-fallback" />} />,
+      { store: storeWith([]) },
+    )
+    expect(screen.getByTestId('search-fallback')).toBeInTheDocument()
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('a paused link reads as paused with the menu closed', () => {

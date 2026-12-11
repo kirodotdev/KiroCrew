@@ -21,14 +21,6 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "StreamRedactor on the live edit stream plus a full pass on the final posted " "message.",
     ),
     (
-        "Ops Mission Control Slack board",
-        "apps/builtins/ops_mission_control/backend/slack_out.py",
-        "Incident titles, resources, and diagnoses mirrored to an ops channel. A "
-        "separate egress boundary from the Slack messages sink: this text originates in a "
-        "third-party provider's alarm payload (not a model turn) and lands in a "
-        "channel whose audience is usually wider than the dashboard's.",
-    ),
-    (
         "Slack code-channel posts",
         "slack/code_channels/wrapup.py",
         "The bound agent's wrap-up summary, views, plan canvas and context-bar labels "
@@ -310,23 +302,6 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Output from an app's own onDisable script, scrubbed by the dual-pass "
         "redact() helper before it becomes a warning on the disable and "
         "trust-revocation responses.",
-    ),
-    (
-        "App activity log",
-        "apps/builtins/mochi/activity_log.py",
-        "Agent-authored activity entries are redacted before persistence, for the "
-        "same reason as the session JSONL: the file is served back over the app's "
-        "activity route AND read into a later prompt, so an unredacted credential "
-        "would be written to disk and then replayed. Redaction sits at the single "
-        "write point rather than at each caller.",
-    ),
-    (
-        "App plan endpoint",
-        "apps/builtins/mochi/backend/routes.py",
-        "The agent-authored plan queue (update_plan) is served to the dashboard "
-        "over the app's /plan route; a credential or webhook URL an LLM wrote into "
-        "a narrative/task field is recursively redacted here before json_response, "
-        "the same output-boundary reason as the app activity log.",
     ),
     (
         "Shared options-overflow sink",
@@ -701,81 +676,6 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "before an approved candidate is promoted to the live skills dir.",
     ),
     (
-        "Ops provider evidence",
-        "apps/builtins/ops_mission_control/backend/registry.py",
-        "Third-party ops payloads (CloudWatch log lines, Datadog monitor context, "
-        "and any companion-contributed EvidenceSource) are redacted at the single "
-        "gather_evidence choke before they reach a model prompt, a transcript, or "
-        "Slack — centrally, so an adapter author cannot leak a credential by "
-        "forgetting to redact. Routed through redact_via_context, so a loaded "
-        "companion's own credential patterns apply and a host that fails to compose "
-        "one fails closed rather than silently falling back to public patterns.",
-    ),
-    (
-        "Ops shared-ledger push",
-        "apps/builtins/ops_mission_control/backend/ledger_sync.py",
-        "The LAST gate before this app's one published artifact leaves the machine. "
-        "`ledger.jsonl` is committed and pushed to the team's git remote, so a "
-        "credential sitting in a legacy row — written by an older build, or by any "
-        "path other than the redacting POST /ledger route — would be fetched by every "
-        "teammate and require a history rewrite to recall. The pre-push scan takes the "
-        "UNION of `security.iter_credential_matches` and this app's own "
-        "`secrets.redact_tokens`, because neither is a superset: the core patterns "
-        "carry AKIA/ASIA and miss a prefixed Datadog application key, while "
-        "redact_tokens knows the provider shapes and misses an AWS access key id. A "
-        "flagged line REFUSES the push rather than redacting it in place — the ledger "
-        "is the operator's own knowledge and silently rewriting it would destroy the "
-        "lesson — and the refusal reports line NUMBERS only, never the matched text, "
-        "since it is logged to SEL and the console.",
-    ),
-    (
-        "Ops investigation brief",
-        "apps/builtins/ops_mission_control/backend/dispatch.py",
-        "The signal's own provider-controlled metadata — title, resource and provider "
-        "URL — is redacted before it is rendered into the investigation brief, which "
-        "goes into the agent's context and from there into the transcript and any "
-        "session artifact. A signed webhook is accepted from anything able to POST "
-        "JSON and a console link can carry a token in its query string, so this "
-        "metadata is exactly as untrusted as the evidence bodies gather_evidence "
-        "already covers, so it is redacted the same way. Routed through redact_via_context for the same companion-seam "
-        "reason. Fields this app assigns (source, severity, fired_at, fingerprint, "
-        "operating_mode) are deliberately not redacted: masking one could only "
-        "corrupt a value the agent needs to reason about.",
-    ),
-    (
-        "Ops knowledge ledger",
-        "apps/builtins/ops_mission_control/backend/routes.py",
-        "The learned pattern/fix pair is redacted on the WRITE path (POST /ledger), "
-        "before the content-addressed id is computed. This is the app's only artifact "
-        "that leaves the machine: ledger_sync commits ledger.jsonl to a shared git "
-        "remote, and a 'fix' field is the likeliest place for a pasted credential "
-        "because a command line is what a fix looks like. Write-path rather than "
-        "sync-path because the entry is on local disk and in the vector index long "
-        "before any sync runs, and an operator who enables sync later would otherwise "
-        "retroactively publish everything written before it. ledger_sync.push() adds a "
-        "second, independent refusal for entries that predate this redactor.",
-    ),
-    (
-        "Ops Mission Control desktop notifications",
-        "apps/builtins/ops_mission_control/backend/notify_out.py",
-        "Incident titles and provider failure reasons pushed onto the local "
-        "notification bus. A separate egress from the Slack board even though the "
-        "source text is the same third-party provider payload: this one lands in the "
-        "OS notification centre and in the persisted notification JSONL. Runs the "
-        "credential scanners (inside URLs too) plus the app's own provider-token "
-        "pass, matching the postmortem writer — core redaction alone leaves a "
-        "provider api_key inside a URL intact.",
-    ),
-    (
-        "Ops Mission Control incident postmortem",
-        "apps/builtins/ops_mission_control/backend/store.py",
-        "The per-incident Markdown artifact written when an incident closes "
-        "(incidents/<id>.md). A distinct boundary from the two above because the "
-        "file is a SHAREABLE local artifact — it exists so an operator can hand a "
-        "colleague, or a ticket, the investigation record — so its provider titles "
-        "and model-authored diagnosis are redacted at the write, not at a read.",
-    ),
-    (
         "Diagnostics support bundle",
         "diagnostics.py",
         "The redacted zip built by `kirocrew doctor --bundle` and Settings › About › "
@@ -828,21 +728,6 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "`pii: True` marker is a separate Aperture disclosure flag, not a "
         "substitute for redaction. `rating` (a fixed frontend enum) is not run "
         "through this pass.",
-    ),
-    (
-        "Auto Triage Pipeline dashboard strings",
-        "apps/builtins/issue_radar/backend/pipeline_fold.py",
-        "Every string this read-only fold hands to its routes -- issue titles, "
-        "assignee and author logins, labels, event names, slot keys -- funnels "
-        "through one `_printable` helper before serialization, and the routes render "
-        "it in the dashboard. The titles and labels are NOT our text: they come from "
-        "the forge, where any user can open an issue and write anything in the "
-        "title, so this is a dashboard-bound sink for attacker-controlled text. "
-        "`_printable` runs the shared credential chain (inside URLs too) FIRST, "
-        "then neutralizes control and bidirectional-override characters, and "
-        "truncates LAST -- redaction has to precede truncation, because cutting "
-        "first can split a credential so only its tail is left to match and the head "
-        "survives into the output.",
     ),
     (
         "AWS Control error responses",

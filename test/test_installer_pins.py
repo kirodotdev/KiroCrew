@@ -3,9 +3,11 @@
 ``install.sh``, ``setup.sh`` and ``minimal_install.sh`` put the optional
 claude-agent-acp backend on PATH with a global npm install. That install runs
 the package's code as the user, so it takes the exact version recorded in
-``packaging/acp-adapters/package.json`` (which Dependabot bumps after a 7-day
-cooldown) and skips the install when the pin cannot be read, instead of
-falling back to an unpinned name.
+``packaging/acp-adapters/package.json`` (which the claude upgrade pull request
+moves) and skips the install when the pin cannot be read, instead of
+falling back to an unpinned name. That pin must stay inside Crew's tested range
+for the adapter (``CLAUDE_ACP_TESTED_RANGE``), or every new claude chat on a
+default install would warn that its adapter is untested.
 
 Static checks read the shipped scripts; the behavioural checks source the real
 ``scripts/lib/acp-adapter-pin.sh`` rather than a copy, so they cannot drift.
@@ -23,6 +25,11 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.acp.client_claude_session import CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION
+from kiro_crew.acp.client_turn_control import untested_version_issue
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_installer_pins")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ACP_PIN_JSON = REPO_ROOT / "packaging" / "acp-adapters" / "package.json"
@@ -58,6 +65,10 @@ def test_pinned_acp_version_is_exact_and_above_the_settings_floor() -> None:
     version = _pinned_version()
     assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"pin must be an exact x.y.z, got {version!r}"
     assert tuple(int(p) for p in version.split(".")) >= CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION
+
+
+def test_pinned_acp_version_is_inside_the_tested_range() -> None:
+    assert untested_version_issue(ACP_BACKEND_CLAUDE, _pinned_version()) == ""
 
 
 def test_dependabot_refreshes_the_acp_pin_with_a_cooldown() -> None:

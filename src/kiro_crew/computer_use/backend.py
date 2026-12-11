@@ -15,10 +15,10 @@ Two structural guarantees:
   ``platform_compat.IS_MACOS`` / ``IS_WINDOWS`` / ``IS_LINUX`` rather than
   reading ``sys.platform`` itself.
 * **No exception crosses the seam.** Every method returns a
-  :class:`DriverResult`; drivers convert their own failures into
-  ``ok=False``. A ``ComputerUseError`` escaping into the MCP stdio loop's worker
-  thread would take the tool call down, and an unhandled ctypes fault would take
-  the sidecar with it.
+  :class:`DriverResult`. The native drivers wrap each verb in
+  :func:`run_guarded`, the one place a failure becomes ``ok=False``. A
+  ``ComputerUseError`` escaping into the MCP stdio loop's worker thread would take
+  the tool call down, and an unhandled ctypes fault would take the sidecar with it.
 
 Nothing in this module imports ctypes, and the native drivers are imported
 lazily inside :func:`select_default_backend` — so importing this package on a
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import abc
 import logging
+import sys
 import threading
 import time
 from typing import Callable
@@ -36,6 +37,9 @@ from typing import Callable
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import index
 from kiro_crew.computer_use.types import (
+    DRIVER_AUTO,
+    DRIVER_NATIVE,
+    DRIVER_UPSTREAM,
     ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_AMBIGUOUS,
     ERR_LAUNCH_FAILED,
@@ -57,11 +61,13 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
     LaunchIdentity,
     NoSuchLaunchTarget,
+    PartialPointerGesture,
     PermissionProbe,
     Snapshot,
     SnapshotRequest,
@@ -78,8 +84,12 @@ logger = logging.getLogger(__name__)
 #: a partial install, not a missing implementation.
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
 LINUX_REASON = (
-    "the Linux AT-SPI driver is not implemented yet; computer use is macOS-only "
-    "in this release (Wayland has no unprivileged window capture)"
+    "Kiro Crew has no native Linux driver; set the computer-use driver to auto or "
+    "upstream to use the open-source driver"
+)
+MACOS_UPSTREAM_REASON = (
+    "the open-source driver is not offered on macOS yet; set the computer-use "
+    "driver to auto or native to use the built-in macOS driver"
 )
 UNKNOWN_PLATFORM_REASON = "this operating system has no computer-use driver"
 DRIVER_IMPORT_REASON = "the native computer-use driver could not be loaded ({detail})"
@@ -102,6 +112,15 @@ class ComputerUseBackend(abc.ABC):
       method), which the model must have NAMED explicitly — ``auto`` never resolves
       to it. A driver MUST NOT warp the cursor for any other method, and MUST NOT
       silently upgrade a refused app-scoped click into a pointer-moving one.
+    * **Report a focus take or a pointer move, never phrase it.** Set
+      ``DriverResult.took_focus`` when a keyboard verb moved the operator's own
+      keyboard focus, on a refusal that came after the focus write too (``None``
+      when the focus write landed but whether it moved the operator's focus cannot
+      be read, a refusal that follows it included). Set
+      ``DriverResult.moved_pointer`` on a refused pointer gesture whose delivered
+      part still moved the real pointer. The service adds the one sentence for each,
+      and for a pointer-moving request that succeeded, so a driver's ``text`` says
+      neither.
     * **Set ``ElementRec.secure`` from BOTH ``AXRole`` and ``AXSubrole``** (or
       the platform equivalent). A password box reports an innocuous role with a
       secure *subrole* and a readable value; a role-only check misses every one.
@@ -112,6 +131,11 @@ class ComputerUseBackend(abc.ABC):
       clock, so the TTL cannot be defeated by a clock adjustment.
     * **Be thread-safe.** The MCP loop dispatches on a worker thread while the
       main thread reads stdin.
+    * **Look an index up at the budget it was numbered at.** Every verb that takes
+      an :class:`ElementRec` also takes ``budget``, the :class:`SnapshotRequest` the
+      cached snapshot was walked at. A driver whose numbering depends on the budget
+      must re-walk at it, or index N can name a node the model was never shown.
+      ``None`` means the caller has no cached budget and the driver picks its own.
     """
 
     @property
@@ -170,7 +194,11 @@ class ComputerUseBackend(abc.ABC):
           those would make this "run an arbitrary program with attacker-chosen
           input" rather than "open an application" — and because computer use is
           deliberately not governance-gated, that program would also bypass the
-          ``BUILTIN_DENIED_RULES`` floor every ``bash`` call passes.
+          ``BUILTIN_DENIED_RULES`` floor every ``bash`` call passes. The service
+          refuses a path, a flag or a URL (:func:`floors.check_launch_query`) before
+          calling this, so an implementation never sees one. Any other text still
+          resolves only through its catalog and is never run as a command line: an
+          installed app's name may hold shell syntax such as ``&``.
         * **Verify what the catalog returned.** A catalog can be agent-writable (on
           Windows, ``HKCU``'s ``App Paths`` and the per-user Start Menu both are), so
           the implementation must bound the RESOLVED executable rather than trusting
@@ -201,6 +229,8 @@ class ComputerUseBackend(abc.ABC):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         """Click *rec* (accessibility press) or *req*'s point (mouse event).
 
@@ -225,28 +255,78 @@ class ComputerUseBackend(abc.ABC):
         """
 
     @abc.abstractmethod
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Type *text* into *rec*, or into the focused element when *rec* is None."""
 
     @abc.abstractmethod
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Send one key spec (``"cmd+shift+a"``) to *app*."""
 
     @abc.abstractmethod
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Set *rec*'s value directly (no keystrokes)."""
 
     @abc.abstractmethod
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Scroll *rec* by *pages* in *direction*."""
 
     @abc.abstractmethod
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Perform a named accessibility action on *rec*."""
 
     @abc.abstractmethod
     def close(self) -> None:
         """Release resources. Safe to call repeatedly."""
+
+    #: True when the driver itself refuses a point another window owns, with an
+    #: occlusion-aware OS hit test (the native macOS and Windows drivers). Every
+    #: other backend is held by the service to :meth:`window_bounds`, and refused
+    #: when it reports none: the default is the fail-closed one.
+    confines_points_natively: bool = False
+
+    def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
+        """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
+
+        Read by ``floors.check_point_in_window`` for a backend that does not confine
+        points natively. ``None`` means "unknown", which refuses the gesture.
+        """
+        return None
 
 
 class UnsupportedBackend(ComputerUseBackend):
@@ -311,25 +391,63 @@ class UnsupportedBackend(ComputerUseBackend):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         return self._refuse()
 
     def drag(self, app: AppRef, req: DragRequest) -> DriverResult:
         return self._refuse()
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
     def close(self) -> None:
@@ -384,6 +502,7 @@ def run_launch(
     permit: "Callable[[LaunchIdentity], str | None] | None" = None,
     identity: "Callable[[str, str], LaunchIdentity] | None" = None,
     refuse_launched: "Callable[[AppRef], str | None] | None" = None,
+    find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -401,9 +520,9 @@ def run_launch(
 
     *resolve* raises :class:`NoSuchLaunchTarget` or :class:`AmbiguousLaunchTarget`; both
     are caught here so the refusal prose is composed in exactly one place. Every other
-    exception propagates to the driver's own ``_guarded`` seam, which is what keeps the
-    "no exception crosses the seam" contract a driver-level guarantee rather than
-    something this function has to re-implement.
+    exception propagates to the guard the calling driver wraps its ``launch_app`` in
+    (:func:`run_guarded` for the native drivers), so this function never has to
+    re-implement the "no exception crosses the seam" contract.
 
     *identity* names the resolved target for *permit*, given the resolved
     ``(target, display_name)``. A platform supplies it to add the identifiers the OS
@@ -461,13 +580,20 @@ def run_launch(
     # from the one that got launched. So the check moves to where the resolved identity is
     # known, and is applied to ALL of its spellings, which is also the last point before
     # ``spawn``. A detached spawn cannot be undone, so this must precede it.
+    who = identity(target, name) if identity is not None else LaunchIdentity(display=name)
     if permit is not None:
-        who = identity(target, name) if identity is not None else LaunchIdentity(display=name)
         refusal = permit(who)
         if refusal:
             return DriverResult(ok=False, text=refusal)
 
-    existing = find(name)
+    # *find_launched* matches a window on the RESOLVED identity the policy just
+    # cleared (``who.key``: the executable, bundle id or desktop program), so a
+    # window of another app that shares the display name is never taken for it.
+    # Without it (the native drivers) the display-name lookup is kept.
+    def lookup() -> "AppRef | None":
+        return find_launched(who) if find_launched is not None else find(name)
+
+    existing = lookup()
     if existing is not None:
         # Refused rather than re-launched: a second copy of an editor is a second
         # unsaved document, and the model's actual goal — a window to drive — is
@@ -487,7 +613,7 @@ def run_launch(
         )
 
     appeared, waited = await_launched_window(
-        lambda: find(name), timeout=window_timeout, interval=window_poll_interval
+        lookup, timeout=window_timeout, interval=window_poll_interval
     )
     if appeared is None:
         # A SUCCESS with a caveat, not a failure. The process did start; reporting
@@ -529,6 +655,38 @@ def run_launch(
     )
 
 
+def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
+    """Run *run*, converting every failure into ``DriverResult(ok=False, ...)``.
+
+    The one exception-to-refusal seam every native driver wraps each verb in, so the
+    "never raise" contract has one owner and the refusal wording cannot drift between
+    platforms. The gateway dispatches driver calls on a pooled worker thread, and an
+    exception escaping into it takes the tool call down rather than returning a
+    result the model can reason about.
+
+    A ``ComputerUseError`` message is written for a model, so it passes through
+    verbatim, WITHOUT the ``Error: `` prefix (the dispatch layer adds that exactly
+    once). A :class:`PartialPointerGesture` also carries whether its delivered part
+    moved the real pointer, which becomes ``moved_pointer`` so the service can say
+    so. Anything else is logged with a traceback and reported generically by *label*
+    and exception type only: an unexpected exception's ``str`` can carry internal
+    paths, and a model does not benefit from a stack-shaped message.
+
+    Stateless, so it is safe on any number of worker threads at once. A ctypes
+    fault (a segfault or an access violation) is NOT catchable here. The
+    ``argtypes`` discipline of the FFI modules exists to prevent that; this function
+    handles the failures that are representable.
+    """
+    try:
+        return run()
+    except ComputerUseError as exc:
+        moved = isinstance(exc, PartialPointerGesture) and exc.pointer_moved
+        return DriverResult(ok=False, text=str(exc), moved_pointer=moved)
+    except Exception as exc:
+        logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
+        return DriverResult(ok=False, text=f"{label} failed unexpectedly ({type(exc).__name__})")
+
+
 def unsupported_snapshot(app: AppRef) -> Snapshot:
     """An empty snapshot for *app* — the shape an unsupported platform reports.
 
@@ -542,6 +700,9 @@ def unsupported_snapshot(app: AppRef) -> Snapshot:
 # ── Registry: one process-wide backend, swappable at runtime ──
 
 _shared_backend: ComputerUseBackend | None = None
+#: The ``driver`` choice ``_shared_backend`` was selected for; ``None`` when a registered
+#: factory built it.
+_shared_backend_choice: str | None = None  # process-cache-ok: set and cleared with the backend
 _shared_backend_lock = threading.Lock()
 _backend_factory: "Callable[[], ComputerUseBackend] | None" = None
 
@@ -568,44 +729,105 @@ def get_shared_backend() -> ComputerUseBackend:
 
     One instance per process: a driver holds cached framework handles and an
     event source, and building a second would double both for no benefit.
+
+    A backend selected for this platform follows the keystone's ``driver``: one
+    built for an earlier choice is dropped as :func:`reset_shared_backend` drops it
+    and the current choice's is built, so a hand edit applies without a restart.
     """
-    global _shared_backend
+    global _shared_backend, _shared_backend_choice
+    # ``None`` while a factory is registered or the keystone cannot be read: either
+    # way the backend already built is kept.
+    choice = _driver_choice() if _backend_factory is None else None
+    with _shared_backend_lock:
+        stale = choice is not None and _shared_backend_choice not in (None, choice)
+        dropped = _drop_locked() if stale else None
+    if stale:
+        _release(dropped)
     with _shared_backend_lock:
         if _shared_backend is None:
-            _shared_backend = (_backend_factory or select_default_backend)()
+            if _backend_factory is not None:
+                _shared_backend = _backend_factory()
+            else:
+                built_for = choice or DRIVER_AUTO
+                _shared_backend = select_default_backend(built_for)
+                _shared_backend_choice = built_for
         return _shared_backend
 
 
 def reset_shared_backend() -> None:
-    """Drop the singleton AND the snapshot cache.
+    """Drop the singleton AND the snapshot cache, and stop the driver child it ran.
 
     Dropping the cache is not housekeeping — it is required for correctness.
     Element indices are only meaningful against the walk that produced them, so
     a new backend inheriting the previous one's snapshots could resolve an index
     to a completely different element.
     """
-    global _shared_backend
     with _shared_backend_lock:
-        if _shared_backend is not None:
-            try:
-                _shared_backend.close()
-            except Exception:
-                # A driver that fails to release its handles must not prevent the
-                # swap: leaving the old instance installed would be worse than
-                # leaking whatever it held.
-                logger.debug("computer-use backend close() failed", exc_info=True)
-        _shared_backend = None
+        dropped = _drop_locked()
+    _release(dropped)
+
+
+def _drop_locked() -> "ComputerUseBackend | None":
+    """Close and forget the singleton; the caller holds ``_shared_backend_lock``."""
+    global _shared_backend, _shared_backend_choice
+    dropped, _shared_backend, _shared_backend_choice = _shared_backend, None, None
+    if dropped is not None:
+        try:
+            dropped.close()
+        except Exception:
+            # A driver that fails to release its handles must not prevent the
+            # swap: leaving the old instance installed would be worse than
+            # leaking whatever it held.
+            logger.debug("computer-use backend close() failed", exc_info=True)
+    return dropped
+
+
+def _release(dropped: "ComputerUseBackend | None") -> None:
+    """Forget the snapshots and, for the open-source driver, stop its shared child."""
     index.reset_shared_index()
+    upstream = sys.modules.get("kiro_crew.computer_use.driver_runtime.backend")
+    if upstream is not None and isinstance(dropped, upstream.CuaBackend):
+        from kiro_crew.computer_use.driver_runtime import supervisor
+
+        supervisor.stop_shared()
 
 
 #: Platform ids with a real driver. Kept beside :func:`select_default_backend`, whose
 #: branches are what make it true, so adding a driver is one edit rather than two that
 #: can disagree. ``test_computer_use_backend.py`` pins the two together.
-_SUPPORTED_PLATFORM_IDS: frozenset[str] = frozenset({PLATFORM_MACOS, PLATFORM_WINDOWS})
+_SUPPORTED_PLATFORM_IDS: frozenset[str] = frozenset(
+    {PLATFORM_MACOS, PLATFORM_WINDOWS, PLATFORM_LINUX}
+)
 
 
-def select_default_backend() -> ComputerUseBackend:
+def _driver_choice() -> "str | None":
+    """The owner's ``driver`` choice from the keystone; ``None`` when it is unusable."""
+    try:
+        from kiro_crew.computer_use import enable_state
+
+        state, problem = enable_state.load_state_for_report()
+        return None if problem else enable_state.driver_choice(state)
+    except Exception:
+        logger.debug("computer-use driver choice unreadable", exc_info=True)
+        return None
+
+
+def _upstream_backend(platform_id: str) -> ComputerUseBackend:
+    try:
+        # Deferred + circular: the upstream backend subclasses ComputerUseBackend.
+        from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
+
+        return CuaBackend()
+    except Exception as exc:
+        logger.warning("upstream computer-use driver unavailable: %s", exc)
+        return UnsupportedBackend(platform_id, DRIVER_IMPORT_REASON.format(detail=exc))
+
+
+def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
     """Build the backend for THIS platform. The only platform branch in the package.
+
+    *choice* is the keystone's ``driver``, read here when omitted; an unusable
+    keystone reads as ``auto``.
 
     Branches on ``platform_compat.IS_MACOS`` / ``IS_WINDOWS`` / ``IS_LINUX``
     (never a raw ``sys.platform`` read), which is also what lets a test flip a
@@ -623,7 +845,10 @@ def select_default_backend() -> ComputerUseBackend:
     propagating: a partial install or a framework that will not load should
     disable one capability, not crash the process that asked about it.
     """
+    choice = choice or _driver_choice() or DRIVER_AUTO
     if platform_compat.IS_MACOS:
+        if choice == DRIVER_UPSTREAM:
+            return UnsupportedBackend(PLATFORM_MACOS, MACOS_UPSTREAM_REASON)
         try:
             # Deferred + circular: macos_driver subclasses ComputerUseBackend.
             from kiro_crew.computer_use.macos_driver import MacOSBackend
@@ -633,6 +858,8 @@ def select_default_backend() -> ComputerUseBackend:
             logger.warning("macOS computer-use driver unavailable: %s", exc)
             return UnsupportedBackend(PLATFORM_MACOS, DRIVER_IMPORT_REASON.format(detail=exc))
     if platform_compat.IS_WINDOWS:
+        if choice == DRIVER_UPSTREAM:
+            return _upstream_backend(PLATFORM_WINDOWS)
         try:
             # Deferred + circular: windows_driver subclasses ComputerUseBackend.
             from kiro_crew.computer_use.windows_driver import WindowsBackend
@@ -645,6 +872,8 @@ def select_default_backend() -> ComputerUseBackend:
             logger.warning("Windows computer-use driver unavailable: %s", exc)
             return UnsupportedBackend(PLATFORM_WINDOWS, WINDOWS_REASON)
     if platform_compat.IS_LINUX:
+        if choice != DRIVER_NATIVE:
+            return _upstream_backend(PLATFORM_LINUX)
         # Deferred + circular: linux_driver subclasses UnsupportedBackend.
         from kiro_crew.computer_use.linux_driver import LinuxBackend
 

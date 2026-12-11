@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.kas_model_catalog import session_lists_auto
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.dashboard.chat_utils import (
     _REFUSAL_FALLBACK_RESUME_MSG,
@@ -23,9 +24,12 @@ from kiro_crew.llm_helpers import (
     pick_epoch_host,
     provider_active_model,
     provider_advertised_ids,
+    provider_model_pin_refused,
     provider_raw_model,
     resolve_substitute_set_model,
+    swap_landed_before_cancel,
 )
+from kiro_crew.platform import redact_log_via_context
 from kiro_crew.security import redact
 
 if TYPE_CHECKING:
@@ -81,9 +85,16 @@ def _slot_backend_allocation_kwargs(slot: "_ChatSlot") -> dict[str, str]:
     ``get_or_create`` so the one selection gate starts the session on it and the
     warm pool is bypassed, as for ``spawn_run(backend=...)``. Empty for every other
     slot, so their allocation call is unchanged.
-    """
-    from kiro_crew.agent_sdk.backends import backend_from_stored
 
+    A local grant's session is asked for on KAS by name
+    (``crew_api_grant_engine``): the one engine it may run on, and never a pooled
+    child, whose agents were sent before any session key was bound.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, backend_from_stored
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of
+
+    if grant_of(slot):
+        return {"backend_override": ACP_BACKEND_KAS}
     backend = backend_from_stored(getattr(slot, "backend", "") or None)
     return {"backend_override": backend} if isinstance(backend, str) else {}
 
@@ -91,10 +102,11 @@ def _slot_backend_allocation_kwargs(slot: "_ChatSlot") -> dict[str, str]:
 def _live_session_off_slot_backend(state: Any, slot: "_ChatSlot") -> bool:
     """Whether *slot* was created on a harness and its live session runs another.
 
-    A hard Stop's respawn starts the key with no identity, so on the default
-    harness; the turn then resets it onto the pick. Compared with what the
-    selection gate resolves the pick to, so a pick governance has since degraded
-    does not reset on every turn. A live provider naming no backend is left alone.
+    A live session that runs another harness than the pick takes the slot
+    reset onto the pick: an idle one before the claim, a busy one at its next
+    idle point. Compared with what the selection gate resolves the pick to, so
+    a pick governance has since degraded does not reset on every turn. A live
+    provider naming no backend is left alone.
     """
     from kiro_crew.agent_sdk.backends import resolve_selected_backend
     from kiro_crew.agent_sdk.capabilities import SessionCapabilities
@@ -113,6 +125,44 @@ def _live_session_off_slot_backend(state: Any, slot: "_ChatSlot") -> bool:
         slot.key,
         picked,
         caps.backend,
+    )
+    return True
+
+
+def _live_session_off_slot_agent(state: Any, slot: "_ChatSlot", agent: str | None) -> bool:
+    """Whether *slot*'s live session runs another agent than the one this turn resolved.
+
+    The agent twin of :func:`_live_session_off_slot_backend`, so a chat runs on
+    the agent it is set to. *agent* is what the turn hands ``get_or_create``
+    (``kiro_agent or slot.agent``). A turn that resolved no agent, a live
+    provider naming none, and a crew member's session are left alone: for the
+    last, ``prepare_runtime`` picks the template, so its provider names the
+    template, not the member the conversation records.
+    """
+    from kiro_crew.dashboard.handlers.usage import read_effective_agent
+
+    if not agent:
+        return False
+    key = effective_session_key(slot)
+    provider = state.sessions.get_provider(key)
+    if provider is None:
+        return False
+    live = read_effective_agent(provider)
+    if not live:
+        return False
+    try:
+        kind, _ = state.sessions.get_agent_selection(key)
+    except ValueError:
+        return False
+    if kind == "member":
+        return False
+    if live == agent:
+        return False
+    logger.info(
+        "Slot %s resolved agent %r but its live session runs %r; resetting it",
+        slot.key,
+        agent,
+        live,
     )
     return True
 
@@ -237,36 +287,54 @@ async def _fallback_swap_for_turn(slot: Any, client: Any) -> str | None:
             pos=max(0, int(slot._fallback_candidate_idx or 0)),
             primary=slot._fallback_primary_model or "",
         )
-        candidate = await advance_fallback_candidate(
-            client, fb_state, surface="dashboard", log_suffix=f", slot={slot.key}"
-        )
+        try:
+            candidate = await advance_fallback_candidate(
+                client, fb_state, surface="dashboard", log_suffix=f", slot={slot.key}"
+            )
+        except asyncio.CancelledError:
+            # The walk records a swap that landed before the cancel in
+            # ``fb_state.active``; the slot keeps it so the next turn restores.
+            if fb_state.active:
+                _record_sticky_fallback(slot, client, fb_state.primary, fb_state.active)
+                slot._fallback_walked.append(fb_state.active)
+            raise
         slot._fallback_candidate_idx = fb_state.pos
         if candidate is None:
             return None
-        # The swap moved the LIVE session onto `candidate`; the chip must
-        # follow it, or an inheriting slot keeps naming the primary.
-        _sync_served_model(slot, client)
-        if not slot._fallback_primary_model:
-            slot._fallback_primary_model = fb_state.primary
-            # Snapshot slot.model and the explicit-pick generation at activation.
-            # The generation is what tells a LATER genuine user pick (drop sticky
-            # state, never override) apart from the automatic provider backfill
-            # writing the served fallback into an unpinned slot (heal and
-            # restore); the slot-model snapshot is what the heal restores.
-            slot._fallback_slot_model = slot.model or ""
-            slot._fallback_pick_gen = slot._model_pick_gen
-            # The shared CLIENT pick epoch, same as the model-access path: the
-            # restore probe compares it so an alias's explicit pick on the shared
-            # wire session is honored. It MUST be snapshotted here too, or the
-            # probe's epoch term reads a default 0 against a client epoch a prior
-            # pick already bumped, making every throttle restore falsely stale and
-            # stranding the session on the fallback.
-            slot._fallback_client_pick_epoch = getattr(
-                pick_epoch_host(client), "_explicit_pick_epoch", 0
-            )
-        slot._active_fallback_model = candidate
+        _record_sticky_fallback(slot, client, fb_state.primary, candidate)
         slot._fallback_walked.append(candidate)
         return candidate
+
+
+def _record_sticky_fallback(slot: Any, client: Any, primary: str, candidate: str) -> None:
+    """Record that the slot's live session now runs *candidate* in place of *primary*.
+
+    The sticky record the start-of-turn restore probe reads
+    (:func:`_probe_fallback_restore_for_slot`), written by the throttle walk and
+    the model-access swap alike. An existing record keeps its primary: only the
+    first swap knows the model to go back to.
+    """
+    # The swap moved the LIVE session onto `candidate`; the chip must
+    # follow it, or an inheriting slot keeps naming the primary.
+    _sync_served_model(slot, client)
+    if not slot._fallback_primary_model:
+        slot._fallback_primary_model = primary
+        # Snapshot slot.model and the explicit-pick generation at activation.
+        # The generation is what tells a LATER genuine user pick (drop sticky
+        # state, never override) apart from the automatic provider backfill
+        # writing the served fallback into an unpinned slot (heal and
+        # restore); the slot-model snapshot is what the heal restores.
+        slot._fallback_slot_model = slot.model or ""
+        slot._fallback_pick_gen = slot._model_pick_gen
+        # The shared CLIENT pick epoch: the restore probe compares it so an
+        # alias's explicit pick on the shared wire session is honored. Without
+        # it the probe's epoch term reads a default 0 against a client epoch a
+        # prior pick already bumped, making every restore falsely stale and
+        # stranding the session on the fallback.
+        slot._fallback_client_pick_epoch = getattr(
+            pick_epoch_host(client), "_explicit_pick_epoch", 0
+        )
+    slot._active_fallback_model = candidate
 
 
 async def _probe_fallback_restore_for_slot(slot: Any, client: Any) -> None:
@@ -517,6 +585,12 @@ async def _refusal_fallback_swap(
         _raw_before = provider_raw_model(client)
         try:
             await set_model_fn(candidate)
+        except asyncio.CancelledError:
+            # A cancel after the swap landed leaves the session on the candidate,
+            # so the record still has to exist for the next turn's restore.
+            if swap_landed_before_cancel(client, _raw_before):
+                _record_refusal_swap(slot, client, primary, candidate, _skey)
+            raise
         except Exception:
             logger.warning(
                 "refusal fallback: set_model(%r) failed; surfacing the refusal",
@@ -541,45 +615,50 @@ async def _refusal_fallback_swap(
                 _raw_after,
             )
             return None
-        # Preserve an existing record across CHAINED swaps: when the prior
-        # turn's restore failed (or silently no-oped) the record still names
-        # the TRUE primary, and the "primary" read above is actually the
-        # stale fallback the session is stranded on. Overwriting would lose
-        # the user's real model permanently (restore would return to fallback
-        # A, never to P). First swap: field is empty, records normally.
-        _prior_primary = getattr(slot, "_refusal_fallback_primary", "")
-        # Same hazard through the THROTTLE walk: while a throttle fallback is
-        # actively serving, the wire model is the throttle candidate, not the
-        # user's model — the walk's own record names the true primary. The
-        # replay turn's throttle probe clears the walk's sticky state via its
-        # moved-off branch (the refusal swap moved the wire model), so a
-        # record naming the throttle candidate would be the only restore
-        # target left, pinning the session to a model the user never chose.
-        _throttle_primary = (
-            getattr(slot, "_fallback_primary_model", "")
-            if getattr(slot, "_active_fallback_model", "")
-            else ""
-        )
-        slot._refusal_fallback_primary = _prior_primary or _throttle_primary or primary
-        slot._refusal_fallback_candidate = candidate
-        # The binding this swap ran under. The restore locks on THIS key and
-        # the drain purges the replay when the live binding differs from it.
-        slot._refusal_fallback_session_key = _skey
-        # Snapshot the pick generation: an explicit pick landing between now
-        # and the restore moves it, and the restore then drops its record
-        # instead of overwriting the user's choice (throttle-path rule).
-        slot._refusal_pick_gen = getattr(slot, "_model_pick_gen", 0)
-        # And the CLIENT-scoped pick epoch: the slot generation is invisible
-        # to a pick made through a session alias (a channel-born slot and its
-        # dashboard twin share one wire session), but every alias holds this
-        # same client object, so the live-switch path stamps it there. Both
-        # ends resolve the host through pick_epoch_host — the pick handler
-        # and this runner can hold different LAYERS of the same session.
-        slot._refusal_client_pick_epoch = getattr(
-            pick_epoch_host(client), "_explicit_pick_epoch", 0
-        )
-        _sync_served_model(slot, client)
+        _record_refusal_swap(slot, client, primary, candidate, _skey)
         return primary
+
+
+def _record_refusal_swap(
+    slot: Any, client: Any, primary: str, candidate: str, session_key: str
+) -> None:
+    """Record the refusal swap the next genuine turn's :func:`_restore_refusal_fallback` undoes."""
+    # Preserve an existing record across CHAINED swaps: when the prior
+    # turn's restore failed (or silently no-oped) the record still names
+    # the TRUE primary, and the *primary* the swap read is actually the
+    # stale fallback the session is stranded on. Overwriting would lose
+    # the user's real model permanently (restore would return to fallback
+    # A, never to P). First swap: field is empty, records normally.
+    _prior_primary = getattr(slot, "_refusal_fallback_primary", "")
+    # Same hazard through the THROTTLE walk: while a throttle fallback is
+    # actively serving, the wire model is the throttle candidate, not the
+    # user's model — the walk's own record names the true primary. The
+    # replay turn's throttle probe clears the walk's sticky state via its
+    # moved-off branch (the refusal swap moved the wire model), so a
+    # record naming the throttle candidate would be the only restore
+    # target left, pinning the session to a model the user never chose.
+    _throttle_primary = (
+        getattr(slot, "_fallback_primary_model", "")
+        if getattr(slot, "_active_fallback_model", "")
+        else ""
+    )
+    slot._refusal_fallback_primary = _prior_primary or _throttle_primary or primary
+    slot._refusal_fallback_candidate = candidate
+    # The binding this swap ran under. The restore locks on THIS key and
+    # the drain purges the replay when the live binding differs from it.
+    slot._refusal_fallback_session_key = session_key
+    # Snapshot the pick generation: an explicit pick landing between now
+    # and the restore moves it, and the restore then drops its record
+    # instead of overwriting the user's choice (throttle-path rule).
+    slot._refusal_pick_gen = getattr(slot, "_model_pick_gen", 0)
+    # And the CLIENT-scoped pick epoch: the slot generation is invisible
+    # to a pick made through a session alias (a channel-born slot and its
+    # dashboard twin share one wire session), but every alias holds this
+    # same client object, so the live-switch path stamps it there. Both
+    # ends resolve the host through pick_epoch_host — the pick handler
+    # and this runner can hold different LAYERS of the same session.
+    slot._refusal_client_pick_epoch = getattr(pick_epoch_host(client), "_explicit_pick_epoch", 0)
+    _sync_served_model(slot, client)
 
 
 async def _restore_refusal_fallback(slot: Any, client: Any) -> None:
@@ -743,6 +822,62 @@ async def _restore_refusal_fallback(slot: Any, client: Any) -> None:
         )
 
 
+async def _reassert_explicit_auto(slot: _ChatSlot, client: Any) -> None:
+    """Put a fresh or reloaded KAS session a person set to Auto back on ``auto``.
+
+    The start path sends nothing for ``auto`` (``acp_effective_model`` reads it as
+    "nothing pinned"), so a reloaded session comes back on the model it ran before
+    the pick, and a KAS start inherits kiro-cli's ``chat.defaultModel``. ``""`` is
+    a chat that never picked, which keeps both. Sent only where a live Auto pick
+    would be (``_wire_model_id``). A pick made since the session last ran a turn
+    (``_model_pick_gen`` past ``_turn_pick_gen``) is judged where a live pick is,
+    in the handle's ``set_model``. An older value, which the session has run
+    under, moves it only when the ids that judge it are known and list ``auto``
+    (``session_lists_auto``): unjudged, a reopened chat on an account served no
+    ``auto`` would fail every later turn. A refusal (``model_pin_refused``) or a
+    switch that sent nothing leaves the session on its model. Best effort, as a
+    failed switch leaves the turn on the model it has.
+    """
+    # circular import: chat_handlers imports chat_turn, and binds slot_model's names.
+    from kiro_crew.dashboard.chat_handlers import _wire_model_id
+
+    if not capabilities_of(client).model_auto_switches_in_place:
+        return
+    running = provider_raw_model(client.client)
+    if not running or running == "auto" or _wire_model_id(client, "auto") != "auto":
+        return
+    picked = getattr(slot, "_model_pick_gen", 0) != getattr(slot, "_turn_pick_gen", 0)
+    if not picked and not session_lists_auto(client.client):
+        logger.info(
+            "Slot %s is set to auto from before its session last ran and no known model "
+            "list judges it; the session stays on %s",
+            slot.key,
+            running,
+        )
+        return
+    try:
+        await client.set_model("auto")
+    except Exception as exc:
+        logger.warning(
+            "Slot %s is set to auto but its session runs %s; switching it failed: %s",
+            slot.key,
+            running,
+            redact_log_via_context(str(exc)),
+        )
+        return
+    if provider_model_pin_refused(client):
+        logger.info(
+            "Slot %s is set to auto but its session's account lists no auto; it stays on %s",
+            slot.key,
+            running,
+        )
+        return
+    if provider_raw_model(client.client) == running:
+        logger.info("Slot %s is set to auto; its session stays on %s", slot.key, running)
+        return
+    logger.info("Slot %s is set to auto; moved its session off %s", slot.key, running)
+
+
 async def _settle_session_model(
     slot: _ChatSlot,
     client: Any,
@@ -812,6 +947,16 @@ async def _settle_session_model(
         # that, and the frontend fails open on it.
         verdict = _pinned_model_verdict(client, slot.model, provider_name)
         slot.record_model_withheld(verdict)
+    if (
+        slot.model == "auto"
+        and (is_new or resumed)
+        and not slot._active_fallback_model
+        and not slot._refusal_fallback_primary
+    ):
+        await _reassert_explicit_auto(slot, client)
+    # Every turn passes here, so a generation past this stamp is a pick made since
+    # the session last ran a turn (``_reassert_explicit_auto``).
+    slot._turn_pick_gen = getattr(slot, "_model_pick_gen", 0)
     if is_new or resumed:
         # Record what this fresh/reloaded session actually RUNS on, pinned or
         # not: the inheriting slot (no pick, so `slot.model` stays empty on
@@ -1292,6 +1437,13 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
             try:
                 _raw_before = provider_raw_model(client)
                 await _set_model_fn(_access_fb_candidate)
+            except asyncio.CancelledError:
+                # A cancel after the swap landed ends the turn with the session
+                # on the substitute: keep the record the next turn restores from.
+                if swap_landed_before_cancel(client, _raw_before):
+                    slot._model_access_fallback_used = True
+                    _record_sticky_fallback(slot, client, _rejected_id, _access_fb_candidate)
+                raise
             except Exception:
                 # The swap RPC itself failed. Same rule as the no-seam
                 # corner: surface the ORIGINAL entitlement error through
@@ -1347,7 +1499,6 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                     )
                 else:
                     slot._model_access_fallback_used = True
-                    _sync_served_model(slot, client)
                     _swap_ok = True
                 if _swap_ok:
                     # Register the SAME sticky fallback record the throttle
@@ -1375,23 +1526,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                     # LATER genuine user pick (which bumps it) is told apart
                     # from the automatic backfill and clears the sticky state
                     # instead of being overridden by a restore.
-                    if not slot._fallback_primary_model:
-                        slot._fallback_primary_model = _rejected_id
-                        slot._fallback_slot_model = slot.model or ""
-                        slot._fallback_pick_gen = slot._model_pick_gen
-                        # And the shared CLIENT pick epoch: the slot-local
-                        # generation is invisible to a pick made through a
-                        # session alias (a channel-born slot and its
-                        # dashboard twin share one wire session and one
-                        # client), so an alias re-picking the substitute
-                        # would be undone by this slot's restore unless the
-                        # probe also compares the shared epoch. Stamped here,
-                        # compared in _probe_fallback_restore_for_slot_locked — mirroring
-                        # _refusal_client_pick_epoch on the refusal path.
-                        slot._fallback_client_pick_epoch = getattr(
-                            pick_epoch_host(client), "_explicit_pick_epoch", 0
-                        )
-                    slot._active_fallback_model = _access_fb_candidate
+                    _record_sticky_fallback(slot, client, _rejected_id, _access_fb_candidate)
                     # Persisted notice card (never silent: the account, not the
                     # user, forced the model change, so it must be said out
                     # loud and survive a reload the way the throttle notice
@@ -1448,6 +1583,9 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                         # is: no recovery record, so nothing cancels it
                         # before it runs (it runs on the swapped model).
                         _requeue_owed_completion(turn)
+                        # The queued replay runs on the substitute: the restore
+                        # probe skips the next prompt turn (``_turn_dispatch_gates``).
+                        slot._model_access_swap_unserved = True
                     elif (
                         not _should_suppress_requeue(slot)
                         and not _stop_pressed(turn)
@@ -1505,3 +1643,4 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                             stop_gen=_ma_stop_gen,
                             session_stop_gen=_ma_session_stop_gen,
                         )
+                        slot._model_access_swap_unserved = True

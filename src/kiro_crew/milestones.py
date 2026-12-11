@@ -7,8 +7,10 @@ This module owns three things:
   manifest and never model output, because a starter task is text the dashboard
   may send to a model on the user's behalf;
 * the local STATE FILE (``milestones.json`` in :func:`config_dir`): ids, counts,
-  timestamps, source labels and recommendation sources (tip / explore / video)
-  only -- never chat content, file names, links or messaging channel names;
+  timestamps, source labels and recommendation sources (tip / explore / video),
+  plus the feature-day record :mod:`kiro_crew.feature_days` keeps (closed feature
+  ids and local dates) -- never chat content, file names, links or messaging
+  channel names;
 * the COUNTING HELPERS the hook sites call (:func:`record`,
   :func:`record_user_turn`, :func:`record_when`).
 
@@ -43,9 +45,11 @@ from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, Literal
 
+from kiro_crew import feature_days
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.metrics.events import emit_counter
+from kiro_crew.metrics.feature_usage import record_onboarding_step
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 from kiro_crew.user_json import loads_user_json
 
@@ -75,6 +79,10 @@ M_MARK_ALL_DONE = "kirocrew.milestone.mark_all_done"
 M_PANEL_OPENED = "kirocrew.milestone.panel_opened"
 M_NOTICE_SHOWN = "kirocrew.milestone.notice_shown"
 M_FEATURES_COMPLETED = "kirocrew.milestone.features_completed"
+
+#: The event for the first message a person sends on this install. Not a metric
+#: name: :func:`_emit` hands it to ``record_onboarding_step`` as first run's last step.
+_FIRST_MESSAGE = "first_message"
 
 # ── Recommendation attribution ──
 #
@@ -353,6 +361,7 @@ def _empty() -> dict[str, Any]:
         "backfilled": False,
         "starter_clicked": {},
         "recommended": {},
+        **feature_days.empty_state(),
     }
 
 
@@ -370,6 +379,7 @@ def load(*, strict: bool = False) -> dict[str, Any]:
     Writers use ``strict`` to reject unreadable files and non-object roots;
     only a missing file may start a new state.
     """
+    feature_days.take_home_snapshot()
     st = _empty()
     try:
         raw = loads_user_json(_path().read_text(encoding="utf-8"))
@@ -426,6 +436,7 @@ def load(*, strict: bool = False) -> dict[str, Any]:
             channels = {c: _num(row.get(c)) for c in RECOMMENDATION_CHANNELS if _num(row.get(c))}
             if channels:
                 st["recommended"][key] = channels
+    feature_days.load_state(st, raw)
     return st
 
 
@@ -449,6 +460,8 @@ def _file_lock() -> Iterator[None]:
     ``file_lock`` covers POSIX and Windows and fails closed (raises) rather
     than entering the read-modify-write unserialized.
     """
+    # Before this process creates the lock file, which marks a home as used.
+    feature_days.take_home_snapshot()
     lock_path = _path().with_name(_FILE + ".lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open_lock_file(lock_path) as fd, file_lock(fd):
@@ -589,6 +602,13 @@ def _op_count(milestone_id: str) -> Op:
         _mark_reached(st, row, "event", now, events)
         if not was_complete and _features_complete(st):
             _features_completed_event(st, events)
+        # The counter is this install's own record of its first message, so a
+        # restart never counts it again.
+        # shortcut: an install that has sent no message since messages were first
+        # counted reads as new on its next one; tell them apart in the backfill
+        # if such installs show up in the count.
+        if milestone_id == "turns-sent" and st["counters"][milestone_id]["count"] == 1:
+            events.append((_FIRST_MESSAGE, {}))
 
     return apply
 
@@ -669,6 +689,12 @@ def closed_attrs(attrs: dict[str, Any]) -> dict[str, str | int | bool | float]:
 def _emit(name: str, attrs: dict[str, Any]) -> None:
     """Emit one milestone counter with closed attributes. Never raises."""
     try:
+        if name == _FIRST_MESSAGE:
+            record_onboarding_step("first_message", "done")
+            return
+        if name == feature_days.FEATURE_USED:
+            feature_days.emit_point(attrs)
+            return
         emit_counter(name, closed_attrs(attrs))
     except Exception:
         logger.debug("milestone metric %s failed", name, exc_info=True)
@@ -704,8 +730,21 @@ def _policy_permits() -> bool:
 def _drop_pending() -> None:
     global _flush_scheduled
     with _pending_lock:
+        dropped = list(_pending)
         _pending.clear()
         _flush_scheduled = False
+    _release(dropped)
+
+
+def _release(ops: list[Op]) -> None:
+    """Tell each op that carries an ``on_lost`` hook that it was not saved."""
+    for op in ops:
+        on_lost = getattr(op, "on_lost", None)
+        if on_lost is not None:
+            try:
+                on_lost()
+            except Exception:
+                logger.debug("milestone op release failed", exc_info=True)
 
 
 def _flush() -> None:
@@ -745,15 +784,20 @@ def _flush() -> None:
             if backfill is not None:
                 ops.insert(0, backfill)
             events: list[tuple[str, dict[str, Any]]] = []
-            with _file_lock():
-                st = load(strict=True)
-                now = time.time()
-                for op in ops:
-                    try:
-                        op(st, now, events)
-                    except Exception:
-                        logger.warning("milestone op failed; skipped", exc_info=True)
-                _save(st)
+            try:
+                with _file_lock():
+                    st = load(strict=True)
+                    now = time.time()
+                    for op in ops:
+                        try:
+                            op(st, now, events)
+                        except Exception:
+                            logger.warning("milestone op failed; skipped", exc_info=True)
+                            _release([op])
+                    _save(st)
+            except Exception:
+                _release(ops)
+                raise
         for name, attrs in events:
             _emit(name, attrs)
     except Exception:
@@ -802,9 +846,24 @@ def apply_now(op: Op) -> None:
 # ── Hook-site helpers (never raise) ──
 
 
+#: The feature-day value each counted milestone also records (``feature_days``).
+_FEATURE_OF_MILESTONE: dict[str, str] = {
+    "widgets": "artifact_create",
+    "scheduled-task": "schedule_create",
+    "parallel-chats": "parallel_chats",
+    "pr-watch": "monitor_loop",
+    "mate": "bot_chat",
+    "crew-mode": "crew_mode",
+}
+
+
 def record(milestone_id: str) -> None:
     """Count one event for *milestone_id*. Call only after the action succeeded."""
     _submit(_op_count(milestone_id))
+    # A non-string id is not a dict key; this helper never raises.
+    feature = _FEATURE_OF_MILESTONE.get(milestone_id) if type(milestone_id) is str else None
+    if feature is not None:
+        feature_days.record_feature(feature)
 
 
 def record_recommended(channel: str, feature_key: object) -> None:
@@ -838,6 +897,7 @@ def record_active_day() -> None:
 def record_user_turn(*, mate_thread: bool, crew_mode: bool) -> None:
     """Count one user-sent turn: messages, the streak, and the Mate / Crew Mode rows."""
     record("turns-sent")
+    feature_days.record_feature("chat")
     record_active_day()
     if mate_thread:
         record("mate")
@@ -870,18 +930,23 @@ def _count_chat_transcripts() -> int:
         TRANSCRIPT_HEADER_MAX_BYTES,
         memory_mode_from_header_line,
     )
-    from kiro_crew.history_files import ARCHIVE_DIR_NAME, ARCHIVE_SEGMENT_DELIMITER
+    from kiro_crew.history_files import ARCHIVE_DIR_NAME, archive_segment_stem
 
     base = config_dir() / "sessions"
     stems: set[str] = set()
     for directory in (base, base / ARCHIVE_DIR_NAME):
+        in_archive = directory != base
         try:
             with os.scandir(directory) as it:
                 for entry in it:
                     name = entry.name
                     if not name.startswith("dashboard_chat-") or not name.endswith(".jsonl"):
                         continue
-                    stem = name[: -len(".jsonl")].split(ARCHIVE_SEGMENT_DELIMITER)[0]
+                    # A live file's whole name is its stem; a segment's stem is
+                    # everything before its LAST delimiter, since a stem may hold one.
+                    stem = name[: -len(".jsonl")]
+                    if in_archive:
+                        stem = archive_segment_stem(name) or stem
                     if stem in stems:
                         continue
                     try:

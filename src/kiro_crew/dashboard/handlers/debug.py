@@ -697,7 +697,7 @@ def _head_commit_time() -> float | None:
         from kiro_crew.code_fingerprint import _PACKAGE_ROOT
 
         done = subprocess.run(
-            ["git", "log", "-1", "--format=%ct"],
+            ["git", "log", "-1", "--no-show-signature", "--format=%ct"],
             cwd=str(_PACKAGE_ROOT),
             capture_output=True,
             text=True,
@@ -781,13 +781,19 @@ def _daemon_block() -> dict[str, Any]:
 
     mine = code_fingerprint()
     try:
-        from kiro_crew.mcp_gateway.daemon_control import describe_daemon
+        from kiro_crew.mcp_gateway.daemon_control import (
+            PROBE_ABSENT,
+            describe_daemon_detailed,
+        )
 
-        info = describe_daemon()
+        probe = describe_daemon_detailed()
     except Exception:
         return {"running": None, "matches_this_install": None}
+    info = probe.info
     if info is None:
-        return {"running": False, "matches_this_install": None}
+        # Only a measured absence is "not running"; any other failed probe is unmeasured.
+        running = False if probe.outcome == PROBE_ABSENT else None
+        return {"running": running, "matches_this_install": None}
     theirs = getattr(info, "fingerprint", "") or ""
     return {
         "running": True,
@@ -807,9 +813,9 @@ async def api_debug_gateway(request: web.Request) -> web.Response:
     ``_daemon_block`` probes a unix socket, and ``code_fingerprint`` walks the
     package tree on its first call. Assembling that on the loop would stall the
     gateway for the length of a git invocation on every call — a debug tool that
-    causes the symptom it exists to measure. ``describe_daemon`` additionally
+    causes the symptom it exists to measure. ``describe_daemon_detailed`` additionally
     REFUSES to run inside a running loop (it would need the async probe), so on the
-    loop it returns nothing and the answer would silently claim no daemon.
+    loop the daemon could never be described.
     """
     denied = await _authorize_debug_read(request, "gateway", "debug.gateway")
     if denied is not None:
@@ -902,7 +908,12 @@ def _parse_window(since: str) -> float | None:
         return None
     units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
     if value[-1] in units and value[:-1].replace(".", "", 1).isdigit():
-        return time.time() - float(value[:-1]) * units[value[-1]]
+        try:
+            return time.time() - float(value[:-1]) * units[value[-1]]
+        except ValueError:
+            # ``str.isdigit`` also passes "²" and "①", which ``float`` refuses:
+            # read the value as no window, like any other unreadable one.
+            pass
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except ValueError:
@@ -997,10 +1008,7 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
         "truncated": truncated,
         "scanned_bytes": scanned,
         # The live path-gate counters (probes, cache hits, budget timeouts) are
-        # DEFERRED: security/paths.py is being changed concurrently by the TTL and
-        # positive-cache work, so an accessor added now would count the wrong thing.
-        # A follow-up PR adds path_gate_stats() once that lands, the recorder
-        # registers it as a source, and this block becomes real. Stated in the
+        # not reported yet. Stated in the
         # answer rather than omitted, so a caller is not left wondering whether the
         # gateway simply had nothing to report.
         "live": {"available": False, "reason": "path-gate counters land in a follow-up change"},

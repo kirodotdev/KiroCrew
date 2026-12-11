@@ -8,12 +8,15 @@ a mode that does not exist and ran in a per-session scratch directory. The cron
 path collapses the name the same way (``cron_fire._resolve_cron_agent``).
 
 The context builder takes the record's TEMPLATE on both call sites, linked
-dashboard sessions included (``channel_crew.context_template``).
+dashboard sessions included (``channel_crew.context_template``), and a linked
+session's cold start runs that template as the record's member, passed no cwd,
+when that chat runs the record (``channel_crew.chat_runs_bot``).
 """
 
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -186,13 +189,73 @@ class TestTransportHonorsChannelCrew:
         assert kw["crew_agent"] == "web-frontend"
         assert kw["cwd"] == str(tree)
 
-    def test_dashboard_linked_session_keeps_its_own_project(self, monkeypatch, crew_cfg):
-        # A thread a dashboard session owns runs under that session's key; its
-        # slot's project is its cwd, so the channel workspace must not replace it.
+    def test_dashboard_linked_session_runs_the_record_with_no_cwd(self, monkeypatch, crew_cfg):
+        # A thread a dashboard session owns runs under that session's key and is
+        # passed no cwd: that chat's folder is the dashboard's to set. A cold
+        # start there runs the record's template as its member, as the dashboard
+        # starts that chat, never a mode named after the record.
         monkeypatch.setattr(transport_dispatch, "is_slack_born", lambda key: False)
         kw = _run_transport(monkeypatch, agent_override="web-frontend")
-        assert kw["agent"] == "web-frontend"
+        assert kw["agent"] == "kirocrew"
+        assert kw["crew_agent"] == "web-frontend"
         assert "cwd" not in kw
+
+    def test_dashboard_linked_chat_that_picked_another_agent_keeps_it(self, monkeypatch, crew_cfg):
+        # A chat that picked a template named like a Crew Bot runs that template.
+        asked: list = []
+        monkeypatch.setattr(transport_dispatch, "is_slack_born", lambda key: False)
+        monkeypatch.setattr(
+            transport_dispatch, "chat_runs_bot", lambda key, bot, log: bool(asked.append(bot))
+        )
+        kw = _run_transport(monkeypatch, agent_override="web-frontend")
+        assert asked == ["web-frontend"]
+        assert kw["agent"] == "web-frontend"
+        assert "crew_agent" not in kw
+        assert "cwd" not in kw
+
+
+class TestChatRunsBot:
+    """Whether a dashboard chat runs a Crew Bot, read as the chat's binder reads its pick."""
+
+    @pytest.mark.parametrize(
+        ("record", "header", "runs"),
+        [
+            (None, {"agent": "web-frontend", "agent_kind": "member"}, True),
+            (None, {"agent": "web-frontend"}, True),
+            (None, {"agent": "web-frontend", "agent_kind": "template"}, False),
+            (SimpleNamespace(selection_kind="member", selection_name="web-frontend"), {}, True),
+            (SimpleNamespace(selection_kind="member", selection_name="other-bot"), {}, False),
+            (SimpleNamespace(selection_kind="template", selection_name="web-frontend"), {}, False),
+        ],
+    )
+    def test_the_recorded_pick_decides(self, monkeypatch, record, header, runs):
+        from kiro_crew import execution_context
+
+        if record is not None:
+            record.member_id = None
+        monkeypatch.setattr(execution_context, "read_session_execution", lambda key: record)
+        log = MagicMock()
+        log.get_metadata.return_value = header
+        assert channel_crew.chat_runs_bot("dashboard:c1", "web-frontend", log) is runs
+
+    def test_a_member_pick_is_read_by_its_id(self, monkeypatch, crew_cfg):
+        # The record's label may be stale; its durable id names the Bot today.
+        from kiro_crew import execution_context
+
+        cfg, _tree = crew_cfg
+        cfg.agents["web-frontend"].member_id = "m-web"
+        record = SimpleNamespace(selection_kind="member", selection_name="old", member_id="m-web")
+        monkeypatch.setattr(execution_context, "read_session_execution", lambda key: record)
+        assert channel_crew.chat_runs_bot("dashboard:c1", "web-frontend", None) is True
+
+    def test_an_unreadable_pick_is_not_read_as_a_bot(self, monkeypatch):
+        from kiro_crew import execution_context
+
+        def _raise(key):
+            raise ValueError("malformed")
+
+        monkeypatch.setattr(execution_context, "read_session_execution", _raise)
+        assert channel_crew.chat_runs_bot("dashboard:c1", "web-frontend", None) is False
 
 
 class TestTransportContextTemplate:
@@ -339,12 +402,31 @@ class TestNativeTurnHonorsChannelCrew:
 
     @pytest.mark.asyncio
     async def test_dashboard_linked_session_gives_the_builder_the_template(self, crew_cfg):
-        # A linked session is not Slack-born, so the session keeps its own
-        # allocation, but its context is still built for the record's template.
+        # A linked session is not Slack-born, so it is passed no cwd; it starts on
+        # the record's template as its member, and its context is built for that
+        # template.
         with patch("kiro_crew.slack.handler.is_slack_born", lambda key: False):
             kw, ctx = await self._run("web-frontend")
-        assert kw["agent"] == "web-frontend"
+        assert kw["agent"] == "kirocrew"
+        assert kw["crew_agent"] == "web-frontend"
+        assert "cwd" not in kw
         assert ctx.build_message.call_args.kwargs.get("agent") == "kirocrew"
+
+    @pytest.mark.asyncio
+    async def test_dashboard_linked_chat_that_picked_another_agent_keeps_it(self, crew_cfg):
+        asked: list = []
+        with (
+            patch("kiro_crew.slack.handler.is_slack_born", lambda key: False),
+            patch(
+                "kiro_crew.slack.handler.chat_runs_bot",
+                lambda key, bot, log: bool(asked.append(bot)),
+            ),
+        ):
+            kw, _ctx = await self._run("web-frontend")
+        assert asked == ["web-frontend"]
+        assert kw["agent"] == "web-frontend"
+        assert "crew_agent" not in kw
+        assert "cwd" not in kw
 
     @pytest.mark.asyncio
     async def test_binding_restored_from_the_transcript_still_runs_the_record(self, crew_cfg):
@@ -358,6 +440,17 @@ class TestNativeTurnHonorsChannelCrew:
         kw, _ctx = await self._run("web-frontend", thread_agent="kirocrew-research")
         assert kw["agent"] == "kirocrew-research"
         assert "cwd" not in kw
+
+    @pytest.mark.asyncio
+    async def test_thread_bot_runs_the_record_with_or_without_a_channel_pin(self, crew_cfg):
+        # ``!bot web-frontend`` stores the record's name as the thread's agent.
+        _cfg, tree = crew_cfg
+        for channel_agent in (None, "siads-etl-test"):
+            kw, ctx = await self._run(channel_agent, thread_agent="web-frontend")
+            assert kw["agent"] == "kirocrew"
+            assert kw["crew_agent"] == "web-frontend"
+            assert kw["cwd"] == str(tree)
+            assert ctx.build_message.call_args.kwargs.get("agent") == "kirocrew"
 
     @pytest.mark.asyncio
     async def test_plain_mode_channel_is_unchanged(self, crew_cfg):

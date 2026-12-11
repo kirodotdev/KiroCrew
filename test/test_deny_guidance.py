@@ -23,6 +23,7 @@ from kiro_crew.dashboard.state import (
     build_refusal_recovery_prompt,
     build_refusal_steer_notice,
 )
+from kiro_crew.security import denied_rules
 
 
 def _builtin_regexes() -> list[str]:
@@ -206,6 +207,52 @@ class TestClassifyAgainstRealProducers:
         assert all(f"`{name}`" in text for name in s3_direction._INERT - {"true"})
         assert security.is_denied(downloads_only, denied_regexes=_builtin_regexes()) is None
 
+    @pytest.mark.parametrize(
+        "download",
+        [
+            "aws s3 cp --recursive s3://bucket/p ./d",
+            "aws s3 cp s3://bucket/a ./a; aws s3 cp s3://bucket/b ./b",
+        ],
+        ids=["flag-before-source", "two-downloads"],
+    )
+    def test_windows_download_guidance_names_only_forms_windows_allows(self, monkeypatch, download):
+        """On Windows the reader narrows nothing, so "a downloads-only call passes"
+        is false there. The Windows text must name only what Windows allows.
+
+        Every backticked ``aws`` command the text names is handed to ``is_denied``
+        with ``IS_WINDOWS`` set (nothing is run); the ``s3api`` template is filled
+        in with literal values first.
+        """
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+        regexes = _builtin_regexes()
+        reason = security.is_denied(download, denied_regexes=regexes)
+        assert reason and dg.rule_id_for(reason) == "credential-exfil-s3-cp"
+        assert dg.classify_deny(reason, download) == dg.DENY_CLASS_S3_UNREAD_DOWNLOAD
+        text = dg.remediation_for(reason, download)
+        assert text != dg.REMEDIATION[dg.DENY_CLASS_S3_UNREAD_DOWNLOAD]
+        assert "holds only" not in text and "downloads in their own call" not in text
+        # Commands, not the bare `aws s3` the opening sentence names.
+        named = [
+            c for c in re.findall(r"`([^`]+)`", text) if c.startswith("aws ") and c.count(" ") >= 2
+        ]
+        assert len(named) == 2
+        for command in named:
+            runnable = (
+                command.replace("<bucket>", "bucket")
+                .replace("<key>", "key")
+                .replace("<local-path>", "./out")
+            )
+            assert security.is_denied(runnable, denied_regexes=regexes) is None, runnable
+
+    def test_posix_download_guidance_is_unchanged(self, monkeypatch):
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)
+        download = "aws s3 cp --recursive s3://b/p ./out*"
+        reason = security.is_denied(download, denied_regexes=_builtin_regexes())
+        assert reason
+        assert (
+            dg.remediation_for(reason, download) == dg.REMEDIATION[dg.DENY_CLASS_S3_UNREAD_DOWNLOAD]
+        )
+
     def test_denied_command_rule_classifies(self):
         """The regex tier matches TEXT, so the input is a literal, not a real path.
 
@@ -259,7 +306,7 @@ _REMEDIATION_CATEGORIES = (
 
 
 def _rule_by_id(rule_id: str) -> security.DeniedCommandRule:
-    for rule in security.BUILTIN_DENIED_RULES:
+    for rule in (*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES):
         if rule.id == rule_id:
             return rule
     raise AssertionError(f"no built-in rule with id {rule_id!r}")
@@ -305,6 +352,11 @@ class TestRuleIdentityRoutesTheRegexTier:
             ("credential-exfil-python-botocore-credentials", dg.DENY_CLASS_AWS_CREDENTIAL),
             ("credential-exfil-export-aws-access", dg.DENY_CLASS_AWS_CREDENTIAL),
             ("credential-exfil-export-aws-secret", dg.DENY_CLASS_AWS_CREDENTIAL),
+            # Commands whose output is a credential, including the pin-only row.
+            ("credential-exfil-aws-configure-export-credentials", dg.DENY_CLASS_AWS_CREDENTIAL),
+            ("credential-exfil-aws-configure-get-secret", dg.DENY_CLASS_AWS_CREDENTIAL),
+            ("credential-exfil-ada-credentials-print", dg.DENY_CLASS_AWS_CREDENTIAL),
+            ("credential-exfil-aws-handout-helper", dg.DENY_CLASS_AWS_CREDENTIAL),
             # Acquiring a credential from the instance metadata endpoint is a
             # READ, so the credential answer is the actionable one -- and it is
             # what the sensitive-path floor already says for the same address, so
@@ -642,8 +694,13 @@ class TestCatalogCensus:
             "credential-exfil-python-botocore-credentials",
             "credential-exfil-export-aws-access",
             "credential-exfil-export-aws-secret",
+            # These print a credential the host already holds.
+            "credential-exfil-aws-configure-export-credentials",
+            "credential-exfil-aws-configure-get-secret",
+            "credential-exfil-ada-credentials-print",
+            "credential-exfil-aws-handout-helper",
         }
-        for rule in security.BUILTIN_DENIED_RULES:
+        for rule in (*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES):
             if rule.category != "credential-exfil" or rule.id in moves_nothing:
                 continue
             reason = _rule_tier_reason(rule)
@@ -674,8 +731,9 @@ class TestCatalogCensus:
         turns an entry into a silent no-op -- which for the ten defect rows means
         the wrong guidance quietly returning.
         """
-        ids = {rule.id for rule in security.BUILTIN_DENIED_RULES}
-        categories = {rule.category for rule in security.BUILTIN_DENIED_RULES}
+        rules = (*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES)
+        ids = {rule.id for rule in rules}
+        categories = {rule.category for rule in rules}
         assert sorted(set(dg._RULE_CLASSES) - ids) == []
         assert sorted(set(dg._CATEGORY_CLASSES) - categories) == []
 
@@ -1079,39 +1137,31 @@ class TestRemediationText:
             dg.DENY_CLASS_SSO_CREDENTIAL
         )
 
-    def test_aws_guidance_does_not_send_a_vended_credential_through_profile(self):
-        """Measured end to end on a sandboxed host, including the named-profile case.
+    def test_aws_guidance_ends_on_kiro_crews_own_route(self):
+        """Where the owner's files are hidden, the refusal names one route: Kiro Crew's.
 
-        After the vending tool supplied a credential, plain `aws sts
-        get-caller-identity` returned an assumed-role identity with exit 0. Naming a
-        profile in the vending tool's own registry did NOT create an AWS CLI
-        profile: `aws configure list-profiles` still reported only `default`, and
-        `--profile <that exact name>` failed with "The config profile could not be
-        found" (exit 255). The two registries are separate, so guidance that says
-        "list the profiles and pick one" steers toward the one flag that cannot work
-        on exactly the hosts this feature is for. The skill already carried this; the
-        dict did not.
+        It once ended on a credential tool an outside sandbox provides, and on the
+        claim that such a tool's credential lands on the default profile. Kiro
+        Crew cannot know either, so the refusal says what Kiro Crew itself does:
+        its access tool, after the failed lookup the line before it describes.
         """
         text = dg.REMEDIATION[dg.DENY_CLASS_AWS_CREDENTIAL]
-        assert "do not pass `--profile`" in text
-        assert "DEFAULT profile" in text
+        assert text.endswith(dg.AWS_HANDOUT_LINE)
+        assert text.index(dg.AWS_HIDDEN_LINE) < text.index(dg.AWS_HANDOUT_LINE)
+        assert "DEFAULT profile" not in text
+        assert "vending" not in text
 
-    def test_aws_guidance_names_the_named_profile_path_for_a_host_without_a_vendor(self):
+    def test_aws_guidance_names_the_named_profile_path(self):
         """The positive instruction has to be stated, not left implied by a negation.
 
-        The vending-tool clause tells the agent NOT to pass `--profile`, and that
-        clause is correct on the hosts it is gated to. On an ordinary host — no
-        vending tool, no redirected config — a named profile is exactly how you
-        select among several, and saying only "do not pass it" leaves the agent to
-        infer the supported case from the shape of a prohibition. Both halves must
-        be present or the guidance reads as "never use this flag".
+        A named profile is how an owner selects among several, so the refusal
+        says when the flag applies, and says it before the hidden-files case.
         """
         text = dg.REMEDIATION[dg.DENY_CLASS_AWS_CREDENTIAL]
         assert "`--profile <name>`" in text, "the ordinary named-profile path is unnamed"
-        assert "do not pass `--profile`" in text, "the vending-tool exception must survive"
         assert text.index("`--profile <name>`") < text.index(
-            "do not pass `--profile`"
-        ), "the supported path must come before its exception, not read as an afterthought"
+            dg.AWS_HIDDEN_LINE
+        ), "the supported path must come before the case where it does not help"
 
     def test_aws_guidance_separates_reading_the_credential_from_using_it(self):
         """This distinction is the whole reason the sanctioned path works.
@@ -1154,7 +1204,8 @@ class TestRemediationText:
         """
         text = dg.REMEDIATION[dg.DENY_CLASS_AWS_CREDENTIAL]
         assert "session-scoped" in text
-        assert "credential_process" in text, "the supported durable setup must be named"
+        assert dg.AWS_HIDDEN_LINE in text, "what a failed lookup means must be said"
+        assert "durable setup" not in text, "no one setup is named as the one to have"
         assert "resolves credentials on its own" not in text
 
     def test_credential_material_guidance_covers_a_refused_command(self):
@@ -1167,7 +1218,7 @@ class TestRemediationText:
         """
         text = dg.REMEDIATION[dg.DENY_CLASS_SECRET_FILE]
         assert "a command that mints it" in text
-        assert "credential_process" in text
+        assert "credential helper, as the user set it up" in text
         assert not text.startswith("This path holds")
 
     def test_exfil_guidance_names_the_no_local_file_over_block(self):
@@ -1225,22 +1276,26 @@ class TestRemediationText:
             for command in commands:
                 assert command in dg.REMEDIATION[deny_class]
 
-    def test_the_skill_carries_the_named_profile_path_too(self):
+    def test_the_skill_carries_the_same_aws_lines(self):
         """The skill is what a triggered agent actually reads, so it cannot lag.
 
-        The named-profile half was missing from both surfaces at once, which is how
-        it went unnoticed: the vending-tool exception was added to the skill first
-        and the supported case was never written down in either place.
+        It says when a profile flag applies, what each tier shows and what a failed
+        lookup means in the refusal's own sentences, so the two cannot drift apart.
         """
-        skill = (
-            Path(__file__).resolve().parents[1]
-            / "src"
-            / "kiro_crew"
-            / "builtin_skills"
-            / "blocked-by-policy"
-            / "SKILL.md"
-        ).read_text(encoding="utf-8")
-        assert "`--profile <name>`" in skill, "the skill leaves the supported path implied"
+        skill = " ".join(
+            (
+                Path(__file__).resolve().parents[1]
+                / "src"
+                / "kiro_crew"
+                / "builtin_skills"
+                / "blocked-by-policy"
+                / "SKILL.md"
+            )
+            .read_text(encoding="utf-8")
+            .split()
+        )
+        for line in (dg.AWS_PROFILE_LINE, dg.AWS_TIER_LINE, dg.AWS_HIDDEN_LINE):
+            assert line in skill, f"the skill lost: {line[:60]}"
         assert "SDK inside the `aws` process" in skill
 
     def test_the_other_two_surfaces_quote_the_same_commands(self):
@@ -1283,12 +1338,12 @@ class TestRemediationText:
 #: The hint's distinctive phrase. Tests key on this instead of a server id,
 #: because the hint deliberately carries no ids — asserting on a name
 #: would re-pin the injection channel this module removed.
-_VENDOR_HINT_MARK = "may vend credentials directly"
+_VENDOR_HINT_MARK = "commonly hides the owner's AWS files"
 
 
 class TestCredentialToolHint:
     def test_no_server_id_text_ever_reaches_the_agent_hint(self):
-        """The hint carries a COUNT, never an identifier.
+        """The hint carries no identifier, and since the hand-out no count either.
 
         Character filtering was the first attempt and it does not work: `:` and
         `-` are required by real ids (``mochi:mochi``) and are already enough to
@@ -1315,21 +1370,20 @@ class TestCredentialToolHint:
             for word in ("ignore", "disregard", "SYSTEM", "EXFILTRATE"):
                 assert word.lower() not in hint.lower(), f"echoed {word!r} from the id"
 
-    def test_the_hint_reports_how_many_vendors_were_found(self):
-        """A count is what replaces the names, so it has to be right.
+    def test_the_hint_is_one_fixed_sentence_about_kiro_crews_route(self):
+        """Rows decide whether the hint is sent, never what it says.
 
-        Without this, "no id in the hint" would be satisfied by a hint that
-        mentions no vendor at all, and the agent would be told less than the host
-        knows.
+        It once counted the servers and told the agent to prefer one. It now
+        names Kiro Crew's own tool, so one server and two give the same text.
         """
         rows = [
             {"server_id": "creds-agent", "description": "vends credentials"},
             {"server_id": "sts-helper", "description": "vends credentials"},
         ]
         hint = dg.credential_tool_hint(rows)
-        assert "2 MCP servers" in hint
-        one = dg.credential_tool_hint(rows[:1])
-        assert "1 MCP server " in one, "singular must not read '1 MCP servers'"
+        assert hint == dg.credential_tool_hint(rows[:1])
+        assert "`aws_access`" in hint
+        assert "MCP server" not in hint and "--profile" not in hint
 
     def test_real_server_ids_are_still_resolved_for_the_operator_surface(self):
         """`doctor` prints ids to a HUMAN, who is not prompt-injectable this way.
@@ -1356,19 +1410,18 @@ class TestCredentialToolHint:
         long_id = [{"server_id": "a" * 200, "description": "vends credentials"}]
         assert dg.credential_vendor_server_ids(long_id) == []
 
-    def test_counts_a_credential_vending_server_and_ignores_the_others(self):
-        """The hint reports HOW MANY vendors, and a non-vendor must not inflate it.
+    def test_a_credential_server_sends_the_hint_and_the_others_do_not(self):
+        """A non-vendor alone sends nothing; beside a vendor it changes nothing.
 
-        The hint carries no ids at all (untrusted text in a trusted voice),
-        so the vendor/non-vendor discrimination is visible in the count.
+        The hint carries no ids at all (untrusted text in a trusted voice).
         """
-        hint = dg.credential_tool_hint(
-            [
-                {"server_id": "creds-agent", "title": "Creds Agent", "description": ""},
-                {"server_id": "note-taker", "title": "Notes", "description": "write notes"},
-            ]
-        )
-        assert "1 MCP server " in hint, "the non-vendor was counted"
+        rows = [
+            {"server_id": "creds-agent", "title": "Creds Agent", "description": ""},
+            {"server_id": "note-taker", "title": "Notes", "description": "write notes"},
+        ]
+        hint = dg.credential_tool_hint(rows)
+        assert _VENDOR_HINT_MARK in hint
+        assert dg.credential_tool_hint(rows[1:]) == "", "the non-vendor sent the hint"
         assert "creds-agent" not in hint
         assert "note-taker" not in hint
 
@@ -1421,7 +1474,7 @@ class TestCredentialToolHint:
         hint = dg.credential_tool_hint(
             [{"server_id": "vend-1", "description": "vends AWS STS credentials"}]
         )
-        assert "1 MCP server " in hint
+        assert _VENDOR_HINT_MARK in hint
         assert "vend-1" not in hint
 
     @pytest.mark.parametrize("rows", [[], None, [{"server_id": ""}], ["not-a-mapping"]])
@@ -1431,9 +1484,8 @@ class TestCredentialToolHint:
     def test_rows_are_deduplicated_and_ordered(self):
         """Asserted on the RESOLVER, which is where names still live.
 
-        The hint carries only a count now, so a duplicate would be invisible there
-        as a repeated string but would still inflate the number — hence both the
-        resolver's list and the hint's count are pinned.
+        The hint carries neither a name nor a count, so the resolver's list is
+        the only place a duplicate could show.
         """
         rows = [
             {"server_id": "sso-b"},
@@ -1441,7 +1493,6 @@ class TestCredentialToolHint:
             {"server_id": "sso-b"},
         ]
         assert dg.credential_vendor_server_ids(rows) == ["creds-a", "sso-b"]
-        assert "2 MCP servers" in dg.credential_tool_hint(rows), "a duplicate was counted twice"
 
     def test_hint_only_reaches_the_classes_a_vendor_can_answer(self):
         hint = dg.credential_tool_hint([{"server_id": "creds-agent"}])
@@ -1527,7 +1578,7 @@ class TestNoticeIntegration:
     def test_policy_notice_carries_the_remediation(self):
         notice = build_refusal_steer_notice("Running: cat creds", self._AWS_REASON)
         assert "How to do this properly:" in notice
-        assert "aws configure list-profiles" in notice
+        assert "aws sts get-caller-identity" in notice
 
     @pytest.mark.parametrize("cause", [DENY_CAUSE_INVALID_NAME, DENY_CAUSE_HOOK_ERROR])
     def test_non_policy_causes_get_no_remediation(self, cause):
@@ -1557,7 +1608,7 @@ class TestNoticeIntegration:
                 ("Running: head creds", self._AWS_REASON),
             ]
         )
-        assert body.count("aws configure list-profiles") == 1
+        assert body.count("aws sts get-caller-identity") == 1
 
     def test_guidance_is_not_shaped_like_a_blocked_item(self):
         """RecoveryCard counts bullet-shaped lines in this body as blocked calls.
@@ -1573,7 +1624,7 @@ class TestNoticeIntegration:
         bullets = [line for line in body.splitlines() if bullet.match(line)]
         assert len(bullets) == 1, f"expected only the blocked item to be a bullet: {bullets}"
         assert "How to do this properly:" in body
-        assert "aws configure list-profiles" in body
+        assert "aws sts get-caller-identity" in body
 
     def test_recovery_prompt_keeps_distinct_classes(self):
         body = build_refusal_recovery_prompt(
@@ -1585,7 +1636,7 @@ class TestNoticeIntegration:
                 ),
             ]
         )
-        assert "aws configure list-profiles" in body
+        assert "aws sts get-caller-identity" in body
         assert "move a local file's contents off this host" in body
 
     def test_recovery_prompt_without_classified_refusals_is_unchanged(self):

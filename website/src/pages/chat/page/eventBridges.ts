@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import { type QueryClient, useQueries } from '@tanstack/react-query'
 
-import type { useDeleteTerminalSession } from '../../../components/CliPanel'
+import type { useDeleteTerminalSession } from '../../../components/terminalSessions'
 import { normalizeUrl, setSessionPreviewPending } from '../../../components/WebPreviewPanel'
 import type { ComposeSendOutcome, ComposeSendResult } from '../../../components/chat/GrillCard'
 import { addTab as addDockTerminal } from '../../../hooks/useBottomTerminal'
@@ -16,7 +16,7 @@ import type { ChatMessage } from '../../../types'
 import { mergeIntoDraft } from '../../../utils/chatDrafts'
 import { detectPreviewUrl, previewFeedDecision } from '../../../utils/detectPreviewUrl'
 import { RUN_IN_TERMINAL_READY_DEADLINE_MS } from '../../../utils/fenceShell'
-import { fetchFileRead, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause } from '../../../utils/fileReadQuery'
+import { fetchFileRead, fileReadFailureMessage, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause } from '../../../utils/fileReadQuery'
 import { safeSetItem } from '../../../utils/safeStorage'
 import { onTerminalReady, sendRawToTerminalSession } from '../../../utils/terminalRegistry'
 import { errMessage } from '../../../utils/thunkError'
@@ -40,8 +40,8 @@ interface ChatEventBridgesOptions {
   terminalCfgUnsettledRef: MutableRefObject<boolean>
   terminalCfgReadFailedRef: MutableRefObject<boolean>
   inputRef: MutableRefObject<string>
-  /** A reply card's send (the `[GRILL:]` discussion card): stages `text` for `slot`, or sends it (`pending`, then `onOutcome`); null when this page does not serve `slot`. Stable. */
-  composeSend: (text: string, slot: string, onOutcome: (o: ComposeSendOutcome, reason?: string) => void, files?: readonly string[]) => ComposeSendResult | null
+  /** A reply card's send (the `[GRILL:]` discussion card): stages `text` for `slot`, or sends it (`pending`, then `onOutcome`); null when this page does not serve `slot`. `queue`: never steer. Stable. */
+  composeSend: (text: string, slot: string, onOutcome: (o: ComposeSendOutcome, reason?: string) => void, files?: readonly string[], queue?: boolean) => ComposeSendResult | null
 }
 
 /**
@@ -156,7 +156,6 @@ export function useChatEventBridges({
         window.dispatchEvent(new CustomEvent('mc:prefill-terminal-result', { detail: { reqId, ok } }))
       if (typeof command !== 'string' || !command || /[\r\n]/.test(command)) { emit(false); return }
       const sessionId = addDockTerminal(currentProjectRef.current ?? undefined)
-      if (!sessionId) { emit(false); return }
       let settled = false
       const unsub = onTerminalReady(sessionId, () => {
         settled = true
@@ -184,10 +183,10 @@ export function useChatEventBridges({
   // no result, the card stays open.
   useEffect(() => {
     const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { text?: unknown; slot?: unknown; result?: unknown; onOutcome?: unknown; files?: unknown } | undefined
+      const detail = (e as CustomEvent).detail as { text?: unknown; slot?: unknown; result?: unknown; onOutcome?: unknown; files?: unknown; queue?: unknown } | undefined
       if (!detail || detail.result || typeof detail.text !== 'string' || !detail.text || typeof detail.slot !== 'string' || typeof detail.onOutcome !== 'function') return
       const files = Array.isArray(detail.files) ? detail.files.filter((f): f is string => typeof f === 'string' && !!f) : []
-      detail.result = composeSend(detail.text, detail.slot, detail.onOutcome as (o: ComposeSendOutcome, reason?: string) => void, files)
+      detail.result = composeSend(detail.text, detail.slot, detail.onOutcome as (o: ComposeSendOutcome, reason?: string) => void, files, detail.queue === true)
     }
     window.addEventListener('mc:compose-send', handler)
     return () => window.removeEventListener('mc:compose-send', handler)
@@ -268,10 +267,9 @@ export function useColdFileTabHydration({ tabsCtl, showActionError }: {
         // Writing the error sentence into the tab made it look like the file's
         // own text — and a clean, saveable one at that.
         reportedColdReadsRef.current.add(t.id)
-        const reason = r.isError
-          ? (errMessage(r.error) || i18nT('pages.chatPage.unknown_error'))
-          : i18nT('pages.chatPage.http_status', { status: r.data!.status })
-        showActionError(i18nT('pages.chatPage.could_not_read_file_reason', { path: t.path!, reason }))
+        showActionError(r.isError
+          ? i18nT('pages.chatPage.could_not_read_file_reason', { path: t.path!, reason: errMessage(r.error) || i18nT('pages.chatPage.unknown_error') })
+          : fileReadFailureMessage(t.path!, r.data!))
       }
     })
   }, [coldFileResults, coldFileTabs, tabsCtl, showActionError])

@@ -13,7 +13,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from overload_fakes import wait_taskq_open
+from overload_fakes import backoff, wait_taskq_open
 from subagent_turn_resilience_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _close_subagent_managers,
     _complete_event,
@@ -828,6 +828,49 @@ async def test_throttle_fallback_chain_exhausted_propagates():
 
 
 @pytest.mark.asyncio
+async def test_per_user_rate_limit_does_not_walk_the_fallback_chain():
+    """Kiro's per-user rate limit is shared by every model: once the same-model
+    budget is spent the run fails on its own error, with no swap and no line
+    saying the model was throttled."""
+    calls: list[str] = []
+
+    def stream_factory(msg: str, *a, **kw):
+        calls.append(msg)
+
+        async def _gen():
+            err = AcpError("You're sending requests faster than your rate limit allows.")
+            err.transient = True
+            err.throttle = True
+            err.user_rate_limit = True
+            raise err
+            yield  # noqa: unreachable — async generator marker
+
+        return _gen()
+
+    sessions = _mock_sessions(stream_factory)
+    provider = sessions._provider
+    provider.available_models = MagicMock(return_value=[{"modelId": "fb-1"}])
+    provider.served_model = "primary-model"
+    provider._model = "primary-model"
+    provider.set_model = AsyncMock()
+
+    mgr = _manager(sessions)
+    # The in-turn ladder, where the zero-activity walk runs.
+    mgr.dependency_coordinator_async = AsyncMock(return_value=None)
+    with (
+        patch("kiro_crew.subagent.transient_retry_delay", return_value=0.0),
+        patch("kiro_crew.subagent.configured_fallback_chain", return_value=("fb-1",)),
+    ):
+        info = await _spawn_and_wait(mgr)
+
+    assert info.done is True
+    assert "rate limit" in info.error
+    assert "throttled" not in info.error
+    assert len(calls) == 1 + TRANSIENT_RETRIES
+    provider.set_model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_throttle_fallback_ladder_routes_through_shared_budget_body():
     """DRIFT PIN: the ladder must consult
     FallbackState.should_retry_active for the per-candidate budget. Forcing
@@ -914,8 +957,18 @@ async def test_throttle_fallback_story_survives_a_verbose_error():
     assert info.error.endswith("[primary-model throttled; fallbacks fb-1 also unavailable]")
 
 
-def _post_activity_failure(error: Exception, chain: tuple[str, ...]):
-    """A run that streams on the primary, then fails with *error* on every primary prompt."""
+def _post_activity_failure(
+    error: Exception,
+    chain: tuple[str, ...],
+    *,
+    continue_streams: bool = False,
+    fallback_fails: bool = False,
+):
+    """A run that streams on the primary, then fails with *error* on every primary prompt.
+
+    Only the first prompt streams before it fails, unless *continue_streams*. With
+    *fallback_fails* every fallback prompt fails the same way before any event.
+    """
     calls: list[tuple[str, str]] = []
     holder: dict[str, object] = {}
 
@@ -924,8 +977,10 @@ def _post_activity_failure(error: Exception, chain: tuple[str, ...]):
 
         async def _gen():
             if holder["provider"]._model == "primary-model":
-                if len(calls) == 1:
+                if len(calls) == 1 or continue_streams:
                     yield _text_event("partial ")
+                raise error
+            if fallback_fails:
                 raise error
             yield _text_event("finished")
             yield _complete_event()
@@ -1021,15 +1076,22 @@ async def test_post_activity_fallback_to_auto_records_no_model():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "throttle, chain",
-    [(True, ()), (False, ("fb-1",))],
-    ids=["throttle-without-a-chain", "plain-5xx-with-a-chain"],
+    "throttle, chain, continue_streams, coordinated",
+    [(True, (), True, True), (True, (), False, False), (False, ("fb-1",), False, True)],
+    ids=["throttle-without-a-chain", "refused-throttle-in-turn", "plain-5xx-with-a-chain"],
 )
-async def test_post_activity_failure_after_the_continue_still_raises(throttle, chain):
-    """No chain, or an error another model would not fix: one continue, then the error."""
+async def test_post_activity_failure_after_the_continue_still_raises(
+    throttle, chain, continue_streams, coordinated
+):
+    """No chain, or an error another model would not fix: one continue, then the error.
+    With a coordinator, the throttle's continue streams first; one refused before any
+    event is ``test_subagent_refused_continue_rewait.py``'s. Without one, a refused
+    continue ends the run too."""
     mgr, provider, calls, (p1, p2) = _post_activity_failure(
-        _throttle_error(throttle=throttle), chain
+        _throttle_error(throttle=throttle), chain, continue_streams=continue_streams
     )
+    if not coordinated:
+        mgr.dependency_coordinator_async = AsyncMock(return_value=None)
     with p1, p2:
         info = await _spawn_and_wait(mgr)
 
@@ -1037,6 +1099,26 @@ async def test_post_activity_failure_after_the_continue_still_raises(throttle, c
     assert info.error
     provider.set_model.assert_not_awaited()
     assert [m for _, m in calls] == ["built_message", _TRANSIENT_CONTINUE_MSG]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_continue_on_a_spent_fallback_chain_still_raises():
+    """The run moved to a fallback, so a continue refused there before any event is
+    not sent again: the spent chain ends the run."""
+    mgr, provider, calls, (p1, p2) = _post_activity_failure(
+        _throttle_error(throttle=True), ("fb-1",), fallback_fails=True
+    )
+    with p1, p2:
+        info = await _spawn_and_wait(mgr)
+
+    assert info.done is True
+    assert info.error
+    provider.set_model.assert_awaited_once_with("fb-1")
+    assert calls == [
+        ("primary-model", "built_message"),
+        ("primary-model", _TRANSIENT_CONTINUE_MSG),
+        ("fb-1", _TRANSIENT_CONTINUE_MSG),
+    ]
 
 
 @pytest.mark.asyncio
@@ -1117,17 +1199,22 @@ async def _spawn_with_queue(mgr: SubagentManager, **spawn_kw) -> SubagentInfo:
 
 
 @pytest.mark.asyncio
-async def test_throttle_on_a_run_with_no_task_row_retries_in_turn():
-    """A run whose memory mode keeps no durable row cannot wait on the dependency
-    coordinator (its wait has nowhere to be recorded), so the throttle takes the
-    in-turn ladder instead of failing the run. The throttle answered the prompt
-    before any text or tool call, so the same prompt is sent again."""
+async def test_throttle_on_a_run_with_no_task_row_waits_on_the_coordinator():
+    """A run whose memory mode keeps no durable row survives the throttle the way a
+    persistent run does: the coordinator holds it on the scope's schedule in memory
+    (no row records the wait) and wakes it through admission. The throttle answered
+    the prompt before any text or tool call, so the same prompt is sent again."""
     calls, factory = _throttle_first_prompt()
     mgr, parks = await _queued_manager(factory)
+    coordinator = await mgr.dependency_coordinator_async()
+    # A millisecond backoff: the wait is the coordinator's own, so nothing here
+    # waits on the default 2 s schedule.
+    coordinator._backoff = backoff(0.01, 0.02)
 
     info = await _spawn_with_queue(mgr, _memory_mode="temporary")
 
-    assert len(parks) == 1, "the coordinator was not consulted"
+    assert parks == [True], parks
+    assert mgr._admission.taskq_store().get(info.id) is None, "premise: no row"
     assert info.error == "", info.error
     assert "finished after the throttle" in info.result
     assert calls == ["built_message", "built_message"]

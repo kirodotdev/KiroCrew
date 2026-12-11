@@ -72,7 +72,11 @@ class TestTheSessionWarning:
             )
         assert found == ["remote ('x-api-key')"]
         assert omitted == 0
-        records = [r for r in caplog.records if r.levelno == logging.WARNING]
+        records = [
+            r
+            for r in caplog.records
+            if r.name == mcp_ref_guard.__name__ and r.levelno == logging.WARNING
+        ]
         assert len(records) == 1
         text = records[0].getMessage()
         assert "remote" in text and "x-api-key" in text
@@ -111,7 +115,7 @@ class TestTheSessionWarning:
             assert warn_remote_header_secret_refs(
                 spec, [], backend=ACP_BACKEND_KIRO, agent="k"
             ) == ([], 0)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
 
     @pytest.mark.parametrize("spec", [None, [], {"mcpServers": []}, {"mcpServers": {"r": "x"}}])
     def test_a_malformed_spec_yields_nothing(self, spec):
@@ -141,7 +145,8 @@ class TestTheSessionWarning:
             )
         assert len(found) + omitted == 40
         assert omitted > 0
-        assert f"(+{omitted} more servers)" in caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == mcp_ref_guard.__name__]
+        assert f"(+{omitted} more servers)" in record.getMessage()
 
 
 class TestTheReport:

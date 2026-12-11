@@ -113,14 +113,27 @@ GATEWAY_NOTICE_CHANNEL_MESSAGE_NOT_RUN = "channel_message_not_run"
 GATEWAY_NOTICE_CREW_NAME_UNDISPATCHABLE = "crew_name_undispatchable"
 GATEWAY_NOTICE_CODE_CHANNEL_WORKTREE_NOT_READY = "code_channel_worktree_not_ready"
 GATEWAY_NOTICE_REMOTE_CREW_READ_ONLY = "remote_crew_read_only"
+GATEWAY_NOTICE_CRON_RUN_READ_ONLY = "cron_run_read_only"
 GATEWAY_NOTICE_ARCHIVE_FAILED_TURN_CANCELLED = "archive_failed_turn_cancelled"
 # A chat that keeps its record's agent after its Bot was set to another one
 # (``member_rebind_notice``). ``notice_args``: ``bot``, ``agent`` (what a new
 # chat with the Bot runs) and ``recorded`` (what this chat keeps running).
 GATEWAY_NOTICE_MEMBER_REBIND_KEPT_AGENT = "member_rebind_kept_agent"
+# A chat running a Bot on another harness than the Bot's own chat
+# (``member_harness_notice``). ``notice_args``: ``bot``, ``bot_harness`` (where
+# the Bot's own chat runs) and ``chat_harness`` (where this chat stays).
+GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
 # A new KAS chat whose agent, the user's own file, lists no tools
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"
+# MCP servers that wait for a client secret or the organization sign-in
+# (``chat_turn/mcp_auth_blocked_notice``), one server or several. ``notice_args``:
+# ``servers`` (a JSON list of the names shown), ``more`` (how many more) and, on
+# the organization rows, ``idp`` (the identity provider's display name, or "").
+GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SINGLE = "mcp_client_secret_needed_single"
+GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SEVERAL = "mcp_client_secret_needed_several"
+GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SINGLE = "mcp_organization_sign_in_needed_single"
+GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_in_needed_several"
 
 # Rows whose text is COMPOSED outside the dashboard: the token localizes only
 # the fixed frame, and the variable part the gateway interpolated (a reason, a
@@ -132,6 +145,15 @@ GATEWAY_NOTICE_SEND_DISCARDED = "send_discarded"
 GATEWAY_NOTICE_EAGER_SPAWN_STOPPED = "eager_spawn_stopped"
 GATEWAY_NOTICE_TURN_FAILED_BEFORE_START = "turn_failed_before_start"
 GATEWAY_NOTICE_LOCAL_COMMAND_FAILED_BEFORE_START = "local_command_failed_before_start"
+# The ACP handle's auto-rejected sub-agent permission notice (``native_cards``).
+GATEWAY_NOTICE_PERMISSION_AUTO_REJECTED_STRANDED = "permission_auto_rejected_stranded"
+GATEWAY_NOTICE_PERMISSION_AUTO_REJECTED_NO_SECURITY_CONTEXT = (
+    "permission_auto_rejected_no_security_context"
+)
+
+# A turn the backend ended at its per-turn request cap (``chat_turn/turn_ending``).
+# Fixed text; no args.
+GATEWAY_NOTICE_TURN_STEP_LIMIT = "turn_step_limit"
 
 # Terminal turn-limit and never-started cards (``turn_dispatch``). Their numbers
 # (the limit, the wait) ride in ``notice_args``.
@@ -159,10 +181,25 @@ GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
 # ``notice_args["binary"]``.
 GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 
+# An agent start refused because an update removed the folder this gateway runs
+# from (``AcpInstallRemoved``). Its English is
+# ``install_removed.install_removed_message``; ``notice_args["restart"]`` is 1
+# when a restart from this process can run (the card then offers its restart
+# button), 0 when only quitting and opening Kiro Crew again is left.
+GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
+
 # A session start whose managed MCP servers missed the KAS readiness deadline
 # (``mcp_readiness_timeout``). Fixed text; no args. The row's English stays the
 # timeout's own message, for the log and the channel mirrors.
 GATEWAY_NOTICE_TOOLS_NOT_READY = "tools_not_ready"
+
+# A harness's credentials refused by the model provider, and cloud credentials
+# still unloadable after the agent was restarted to reload them. Composed cards:
+# the copy is localized, and the provider's own text (Claude Code's sentence,
+# ``AcpError.harness_failure_text``) rides verbatim in ``notice_args["detail"]``.
+# The row's English stays the gateway's, for the log and the channel mirrors.
+GATEWAY_NOTICE_CREDENTIALS_REFUSED = "credentials_refused"
+GATEWAY_NOTICE_CREDENTIALS_RELOAD_FAILED = "credentials_reload_failed"
 
 # The permission mode a harness's session moved to mid-session
 # (``harness_notice_rows``). ``notice_args["mode"]`` is the name the session
@@ -182,6 +219,10 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # category Claude Code named (``rate_limit``), empty when it named none, and
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
+
+# A turn whose stream sent no event for the first minute after the prompt went
+# out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
+GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
 
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"

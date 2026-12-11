@@ -132,6 +132,7 @@ jobs:
       pr: ${{ steps.pr.outputs.pr }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
       base_sha: ${{ steps.pr.outputs.base_sha }}
+      base_ref: ${{ steps.pr.outputs.base_ref }}
       in_scope: ${{ steps.scope.outputs.in_scope }}
       verdict: ${{ steps.verdict.outputs.verdict }}
       override: ${{ steps.human_override.outputs.active }}
@@ -175,6 +176,55 @@ jobs:
             security.ubuntu.com:443
             claude.ai:443
             downloads.claude.ai:443
+
+      # Measurement only: counts this job's GitHub API calls by kind so the
+      # shared GITHUB_TOKEN quota can be attributed per workflow. Every later
+      # `gh` resolves to a shim that appends one line to a counter file and
+      # then `exec`s the real gh with the same arguments, so arguments,
+      # stdin, stdout, stderr and exit code are the real gh's own. A counter
+      # that cannot be installed or written is skipped; it never fails the job.
+      # It sits second because the egress allowlist must be the first step.
+      # Pinned identical in every job by test_gh_call_counter.py.
+      - name: Count GitHub API calls (measurement only)
+        continue-on-error: true
+        run: |
+          real="$(command -v gh || true)"
+          dir="$RUNNER_TEMP/gh-call-count"
+          if [ -z "$real" ] || [ "$real" = "$dir/gh" ]; then exit 0; fi
+          mkdir -p "$dir" && : > "$dir/calls" || exit 0
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'REAL_GH=%q\n' "$real"
+            printf 'COUNT_FILE=%q\n' "$dir/calls"
+            cat <<'SHIM'
+          # Kinds follow gh 2.103 at github.com/cli/cli: `api` is one REST
+          # request (`--paginate` one per page, so it is also tallied apart),
+          # `api graphql` one GraphQL request, `pr comment` a GraphQL lookup
+          # plus a GraphQL addComment, `pr view` and `label list` GraphQL,
+          # `label create` REST. `api rate_limit` costs no quota. Anything
+          # else is `other`, counted but unclassified.
+          {
+            kind=other n=1
+            case "${1-} ${2-}" in
+              "api rate_limit" | "api /rate_limit") kind=free ;;
+              api\ *)
+                kind=rest
+                for arg in "${@:2}"; do
+                  case "$arg" in
+                    graphql) kind=graphql ;;
+                    --paginate) printf 'paginate 1\n' >> "$COUNT_FILE" ;;
+                  esac
+                done
+                ;;
+              "pr comment") kind=graphql n=2 ;;
+              "pr view" | "label list") kind=graphql ;;
+              "label create") kind=rest ;;
+            esac
+            printf '%s %s\n' "$kind" "$n" >> "$COUNT_FILE"
+          } 2> /dev/null
+          exec "$REAL_GH" "$@"
+          SHIM
+          } > "$dir/gh" && chmod 755 "$dir/gh" && echo "$dir" >> "$GITHUB_PATH" || true
 
       # STEP TIMEOUTS, here and on the four steps after it. Each of these steps
       # takes seconds (checkout about two minutes), yet a run can hang in one of
@@ -331,6 +381,11 @@ jobs:
           # Values reach jq through --arg, never spliced into the program: a git
           # branch name may legally contain a double quote, which would break the
           # program (or inject into it).
+          # Every open PR is read, never a `head=<owner>:<ref>` page. That filter
+          # matches the head label, but the match below decides on the head
+          # repository, branch and SHA, so a filtered page can leave out an exact
+          # match whose label names another owner and end the step on a different
+          # answer than the full list gives.
           if ! pr="$(gh_read gh api "repos/$REPO/pulls?state=open&per_page=100" --paginate \
             | jq -rs --arg sha "$head_sha" --arg repo "$WR_HEAD_REPO" --arg ref "$WR_HEAD_REF" '
                 first(.[][]
@@ -347,11 +402,14 @@ jobs:
             exit 1
           fi
 
-          # Authoritative base SHA straight from the PR (NOT from the artifact).
-          if ! base_sha="$(gh_read gh api "repos/$REPO/pulls/$pr" --jq '.base.sha')"; then
+          # Authoritative base SHA straight from the PR (NOT from the artifact), and
+          # the base branch `adjudicate` finds the head's fork point on. A branch
+          # name holds no space, so one read carries both.
+          if ! base="$(gh_read gh api "repos/$REPO/pulls/$pr" --jq '"\(.base.sha) \(.base.ref)"')"; then
             echo "::error::could not read base.sha for PR #$pr - the query itself failed on all 6 attempts; see the errors above"
             exit 1
           fi
+          read -r base_sha base_ref <<< "$base"
           if [ -z "$base_sha" ] || [ "$base_sha" = "null" ]; then
             echo "::error::PR #$pr reported an empty base.sha; failing closed"
             exit 1
@@ -360,6 +418,7 @@ jobs:
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$base_ref" >> "$GITHUB_OUTPUT"
           echo "Resolved PR #$pr  base=$base_sha  head=$head_sha"
 
       # The writer's accepted `/ai-review override` record for THIS lane at THIS
@@ -898,6 +957,24 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
 
+      # Counts only, never arguments or responses. `basis=gh-invocations`:
+      # a `--paginate` call is one `rest` however many pages it read, and
+      # calls made by actions (claude-code-action's octokit) are not seen.
+      - name: Report GitHub API call counts
+        if: always()
+        continue-on-error: true
+        run: |
+          f="$RUNNER_TEMP/gh-call-count/calls"
+          wf="${GITHUB_WORKFLOW_REF%@*}"
+          wf="${wf##*/}"
+          if [ ! -f "$f" ]; then
+            echo "rest-calls: workflow=$wf job=$GITHUB_JOB counter=absent"
+            exit 0
+          fi
+          awk -v wf="$wf" -v job="$GITHUB_JOB" '{ c[$1] += $2 } END {
+            printf "rest-calls: workflow=%s job=%s rest=%d graphql=%d paginated=%d other=%d basis=gh-invocations\n",
+              wf, job, c["rest"], c["graphql"], c["paginate"], c["other"] }' "$f" || true
+
   # ==========================================================================
   # JOB 2 — validate. RUNS THIS REPOSITORY'S PROGRAMS, HOLDS NO CREDENTIAL.
   # ==========================================================================
@@ -1431,12 +1508,15 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ needs.generate.outputs.base_sha }}
+          BASE_REF: ${{ needs.generate.outputs.base_ref }}
           HEAD_SHA: ${{ needs.generate.outputs.head_sha }}
         run: |
           set -uo pipefail
+          # The head's fork point, not base.sha (docs/ci/denial-differential.md#how-it-answers).
+          fork_point="$(git merge-base "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null)" || fork_point="$BASE_SHA"
           rc=0
           python scripts/deny_diff.py \
-            --base "$BASE_SHA" \
+            --base "$fork_point" \
             --head "$HEAD_SHA" \
             --corpus scope-corpus/normalized.json \
             --platform auto \
@@ -1575,6 +1655,55 @@ jobs:
             api.github.com:443
             objects.githubusercontent.com:443
             codeload.github.com:443
+
+      # Measurement only: counts this job's GitHub API calls by kind so the
+      # shared GITHUB_TOKEN quota can be attributed per workflow. Every later
+      # `gh` resolves to a shim that appends one line to a counter file and
+      # then `exec`s the real gh with the same arguments, so arguments,
+      # stdin, stdout, stderr and exit code are the real gh's own. A counter
+      # that cannot be installed or written is skipped; it never fails the job.
+      # It sits second because the egress allowlist must be the first step.
+      # Pinned identical in every job by test_gh_call_counter.py.
+      - name: Count GitHub API calls (measurement only)
+        continue-on-error: true
+        run: |
+          real="$(command -v gh || true)"
+          dir="$RUNNER_TEMP/gh-call-count"
+          if [ -z "$real" ] || [ "$real" = "$dir/gh" ]; then exit 0; fi
+          mkdir -p "$dir" && : > "$dir/calls" || exit 0
+          {
+            echo '#!/usr/bin/env bash'
+            printf 'REAL_GH=%q\n' "$real"
+            printf 'COUNT_FILE=%q\n' "$dir/calls"
+            cat <<'SHIM'
+          # Kinds follow gh 2.103 at github.com/cli/cli: `api` is one REST
+          # request (`--paginate` one per page, so it is also tallied apart),
+          # `api graphql` one GraphQL request, `pr comment` a GraphQL lookup
+          # plus a GraphQL addComment, `pr view` and `label list` GraphQL,
+          # `label create` REST. `api rate_limit` costs no quota. Anything
+          # else is `other`, counted but unclassified.
+          {
+            kind=other n=1
+            case "${1-} ${2-}" in
+              "api rate_limit" | "api /rate_limit") kind=free ;;
+              api\ *)
+                kind=rest
+                for arg in "${@:2}"; do
+                  case "$arg" in
+                    graphql) kind=graphql ;;
+                    --paginate) printf 'paginate 1\n' >> "$COUNT_FILE" ;;
+                  esac
+                done
+                ;;
+              "pr comment") kind=graphql n=2 ;;
+              "pr view" | "label list") kind=graphql ;;
+              "label create") kind=rest ;;
+            esac
+            printf '%s %s\n' "$kind" "$n" >> "$COUNT_FILE"
+          } 2> /dev/null
+          exec "$REAL_GH" "$@"
+          SHIM
+          } > "$dir/gh" && chmod 755 "$dir/gh" && echo "$dir" >> "$GITHUB_PATH" || true
 
       # DEFAULT branch: the trusted harness only. No PR ref is fetched here, so
       # there is no fork tree on this runner to execute even by accident.
@@ -2970,3 +3099,21 @@ jobs:
             exit 1
           fi
           echo "Security Scope Review: ${CONCLUSION:-} — ${TITLE:-}"
+
+      # Counts only, never arguments or responses. `basis=gh-invocations`:
+      # a `--paginate` call is one `rest` however many pages it read, and
+      # calls made by actions (claude-code-action's octokit) are not seen.
+      - name: Report GitHub API call counts
+        if: always()
+        continue-on-error: true
+        run: |
+          f="$RUNNER_TEMP/gh-call-count/calls"
+          wf="${GITHUB_WORKFLOW_REF%@*}"
+          wf="${wf##*/}"
+          if [ ! -f "$f" ]; then
+            echo "rest-calls: workflow=$wf job=$GITHUB_JOB counter=absent"
+            exit 0
+          fi
+          awk -v wf="$wf" -v job="$GITHUB_JOB" '{ c[$1] += $2 } END {
+            printf "rest-calls: workflow=%s job=%s rest=%d graphql=%d paginated=%d other=%d basis=gh-invocations\n",
+              wf, job, c["rest"], c["graphql"], c["paginate"], c["other"] }' "$f" || true

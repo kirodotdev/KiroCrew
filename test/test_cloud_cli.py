@@ -181,25 +181,21 @@ class TestDispatch:
 
 
 class TestResolve:
-    def test_resolve_prefers_args(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "profile, region, want",
+        [
+            pytest.param("cliprof", "eu-west-1", ("cliprof", "eu-west-1"), id="prefers_args"),
+            pytest.param("", "", ("saved", "us-west-2"), id="falls_back_to_config"),
+        ],
+    )
+    def test_resolve(self, monkeypatch, profile, region, want):
         monkeypatch.setattr(
             CloudConfig,
             "load",
             classmethod(lambda cls, *a: CloudConfig(profile="saved", region="us-west-2")),
         )
-        p, r = cli_cloud._resolve(_args(profile="cliprof", region="eu-west-1"))
-        assert p == "cliprof"
-        assert r == "eu-west-1"
-
-    def test_resolve_falls_back_to_config(self, monkeypatch):
-        monkeypatch.setattr(
-            CloudConfig,
-            "load",
-            classmethod(lambda cls, *a: CloudConfig(profile="saved", region="us-west-2")),
-        )
-        p, r = cli_cloud._resolve(_args(profile="", region=""))
-        assert p == "saved"
-        assert r == "us-west-2"
+        p, r = cli_cloud._resolve(_args(profile=profile, region=region))
+        assert (p, r) == want
 
     def test_resolve_tag_uses_last(self, monkeypatch):
         monkeypatch.setattr(
@@ -641,7 +637,12 @@ class TestCloudLogin:
             lambda *a, **k: LoginPrompt(url="https://x/device?user_code=Z", code="Z"),
         )
         monkeypatch.setattr(cli_cloud.login_mod, "resume_login_daemon", lambda *a, **k: None)
-        monkeypatch.setattr(cli_cloud.login_mod, "wait_until_logged_in", lambda *a, **k: False)
+
+        def never(*_a, on_wait, **_k):
+            on_wait(120.0)  # the countdown callback is passed and runs
+            return False
+
+        monkeypatch.setattr(cli_cloud.login_mod, "wait_until_logged_in", never)
         rc = cli_cloud._cloud_login(_args(profile="", region="", tag="kc-1", no_browser=True))
         assert rc == 1
         assert "not detected yet" in capsys.readouterr().out
@@ -1028,12 +1029,14 @@ class TestIamBoundary:
         assert fake.policies[drifted_arn] == permissive
         assert "create-policy" not in fake.verbs()
         out = capsys.readouterr().out
-        assert f"'{drifted}' does NOT match" in out
+        assert f"policy named '{drifted}' already exists" in out
         # The other two are still verified and reported.
         assert out.count(" ready: arn:aws:iam::") == 2
         # A refusal must not be followed by advice to drop the create grant.
         assert "now that all three boundaries exist" not in out
         assert "Keep the iam:CreatePolicy action" in out
+        # The statement is named together with the policy that holds it.
+        assert "IamInstanceBoundaryCreateOnce statement in the applied launcher policy" in out
 
     def test_a_denied_create_names_the_admin_step_and_the_rest_still_run(self, fake_iam, capsys):
         from kiro_crew.cloud import iam

@@ -130,7 +130,7 @@ class TestFileRead:
         f = tmp_path / "notes.txt"
         f.write_text("hello there", encoding="utf-8")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.content_type == "text/plain"
             assert await resp.text() == "hello there"
@@ -149,7 +149,7 @@ class TestFileRead:
             for name, expected in cases.items():
                 f = tmp_path / name
                 f.write_text("x", encoding="utf-8")
-                resp = await client.get(f"/api/file-read?path={f}")
+                resp = await client.get("/api/file-read", params={"path": str(f)})
                 assert resp.status == 200, name
                 assert resp.content_type == expected, name
 
@@ -158,7 +158,7 @@ class TestFileRead:
         f = tmp_path / "big.txt"
         f.write_text("a" * 512_001, encoding="utf-8")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-Truncated"] == "true"
             assert len(await resp.text()) == 512_000
@@ -177,7 +177,7 @@ class TestFileRead:
         padding = "a" * (files_mod._FILE_READ_CAP - 11) + " "
         f.write_bytes((padding + secret + "\nkeep\n").encode("utf-8"))
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             body = await resp.text()
         assert resp.status == 200
         assert resp.headers["X-Truncated"] == "true"
@@ -210,7 +210,7 @@ class TestFileRead:
         f = tmp_path / "shrink.txt"
         f.write_bytes((head + filler + secret + "\nkeep\n").encode("utf-8"))
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             body = await resp.text()
         assert resp.status == 200
         assert resp.headers["X-Truncated"] == "true"
@@ -242,7 +242,7 @@ class TestFileRead:
         f = tmp_path / "long_jwt.txt"
         f.write_bytes(("a" * (cap - before_cap) + " " + jwt + "\nkeep\n").encode("utf-8"))
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             body = await resp.text()
         assert resp.status == 200
         assert resp.headers["X-Truncated"] == "true"
@@ -275,7 +275,7 @@ class TestFileRead:
         f = tmp_path / "longer_jwt.txt"
         f.write_bytes(raw.encode("utf-8"))
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             body = await resp.text()
         assert resp.status == 200
         assert resp.headers["X-Truncated"] == "true"
@@ -300,7 +300,7 @@ class TestFileRead:
         # Bytes, not text mode: Windows would write every "\n" as "\r\n".
         f.write_bytes(raw.encode("utf-8"))
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             body = await resp.text()
         assert resp.status == 200
         assert resp.headers["X-Truncated"] == "true"
@@ -326,7 +326,7 @@ class TestFileRead:
         f = tmp_path / "eyj.txt"
         f.write_bytes(("a\n" + "eyJ" * 173_333 + "!").encode("utf-8"))
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             body = await resp.text()
         assert resp.status == 200
         assert resp.headers["X-Truncated"] == "true"
@@ -341,7 +341,7 @@ class TestFileRead:
         f = tmp_path / "blob.txt"
         f.write_bytes(("A" * 600_000).encode("utf-8"))
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             body = await resp.text()
         assert resp.status == 200
         assert resp.headers["X-Truncated"] == "true"
@@ -352,7 +352,7 @@ class TestFileRead:
         f = tmp_path / "small.txt"
         f.write_text("short", encoding="utf-8")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert "X-Truncated" not in resp.headers
 
     @pytest.mark.asyncio
@@ -360,7 +360,7 @@ class TestFileRead:
         f = tmp_path / "probe.md"
         f.write_text("# hi", encoding="utf-8")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.head(f"/api/file-read?path={f}")
+            resp = await client.head("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-Path-Kind"] == "file"
 
@@ -369,7 +369,7 @@ class TestFileRead:
         d = tmp_path / "adir"
         d.mkdir()
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={d}")
+            resp = await client.get("/api/file-read", params={"path": str(d)})
             assert resp.status == 404
             assert resp.headers["X-Path-Kind"] == "dir"
             assert (await resp.json())["error"] == "is a directory"
@@ -377,7 +377,7 @@ class TestFileRead:
     @pytest.mark.asyncio
     async def test_missing_path_is_404_labelled_missing(self, tmp_path, mock_sel):
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={tmp_path}/nope.txt")
+            resp = await client.get("/api/file-read", params={"path": f"{tmp_path}/nope.txt"})
             assert resp.status == 404
             assert resp.headers["X-Path-Kind"] == "missing"
             assert (await resp.json())["error"] == "not found"
@@ -403,7 +403,7 @@ class TestFileRead:
         # file-raw class below uses, for the same reason.
         with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=None):
             async with TestClient(TestServer(self._client_app())) as client:
-                resp = await client.get(f"/api/file-read?path={f}")
+                resp = await client.get("/api/file-read", params={"path": str(f)})
                 assert resp.status == 400
                 assert (await resp.json())["error"] == "invalid or forbidden path"
 
@@ -443,7 +443,7 @@ class TestFileRead:
         secret = github_classic(seed=23)
         f.write_text(f"GITHUB_TOKEN={secret}\n", encoding="utf-8", newline="\n")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-read?path={f}")
+            resp = await client.get("/api/file-read", params={"path": str(f)})
             assert resp.status == 200
             assert secret not in await resp.text()
 
@@ -453,7 +453,7 @@ class TestFileRead:
         f.write_text("x", encoding="utf-8")
         with patch.object(files_mod, "redact", side_effect=RuntimeError("nope")):
             async with TestClient(TestServer(self._client_app())) as client:
-                resp = await client.get(f"/api/file-read?path={f}")
+                resp = await client.get("/api/file-read", params={"path": str(f)})
                 assert resp.status == 500
                 assert (await resp.json())["error"] == "failed to read file"
         assert any(
@@ -638,7 +638,7 @@ class TestFileRaw:
             for name, (payload, expected) in cases.items():
                 f = tmp_path / name
                 f.write_bytes(payload)
-                resp = await client.get(f"/api/file-raw?path={f}")
+                resp = await client.get("/api/file-raw", params={"path": str(f)})
                 assert resp.status == 200, name
                 assert resp.headers["Content-Type"] == expected, name
                 assert resp.headers["X-Content-Type-Options"] == "nosniff"
@@ -649,7 +649,7 @@ class TestFileRaw:
         f = tmp_path / "icon.svg"
         f.write_bytes(b"\xef\xbb\xbf  <svg xmlns='http://www.w3.org/2000/svg'/>")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "image/svg+xml"
             assert resp.headers["Content-Security-Policy"] == (
@@ -661,7 +661,7 @@ class TestFileRaw:
         f = tmp_path / "declared.svg"
         f.write_bytes(b"<?xml version='1.0'?>\n<svg width='1' height='1'></svg>")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "image/svg+xml"
 
@@ -670,7 +670,7 @@ class TestFileRaw:
         f = tmp_path / "plain.png"  # lying extension; content decides
         f.write_bytes(b"just some text, not an image at all")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 403
             assert "not a recognized format" in (await resp.json())["error"]
 
@@ -681,7 +681,7 @@ class TestFileRaw:
         f = tmp_path / "sound.webp"
         f.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 8)
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 403
             assert "not a recognized format" in (await resp.json())["error"]
 
@@ -693,7 +693,7 @@ class TestFileRaw:
         f = tmp_path / "trunc.png"
         f.write_bytes(b"\x89PNGxxxx" + b"\x00" * 8)
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -709,14 +709,14 @@ class TestFileRaw:
         f.write_bytes(b"\x89PNG\r\n\x1a\n")
         with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
             async with TestClient(TestServer(self._client_app())) as client:
-                resp = await client.get(f"/api/file-raw?path={f}")
+                resp = await client.get("/api/file-raw", params={"path": str(f)})
                 assert resp.status == 403
                 assert (await resp.json())["error"] == "sensitive path blocked"
 
     @pytest.mark.asyncio
     async def test_missing_path_is_404(self, tmp_path, mock_sel):
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={tmp_path}/gone.png")
+            resp = await client.get("/api/file-raw", params={"path": f"{tmp_path}/gone.png"})
             assert resp.status == 404
 
     @pytest.mark.asyncio
@@ -725,7 +725,7 @@ class TestFileRaw:
         f.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
         monkeypatch.setattr(files_mod, "_MAX_UPLOAD_BYTES", 8)
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 413
             assert (await resp.json())["error"] == "file too large"
 
@@ -741,7 +741,7 @@ class TestFileRaw:
             "kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(link)
         ):
             async with TestClient(TestServer(self._client_app())) as client:
-                resp = await client.get(f"/api/file-raw?path={link}")
+                resp = await client.get("/api/file-raw", params={"path": str(link)})
                 assert resp.status == 403
                 assert (await resp.json())["error"] == "symlinks not allowed"
 
@@ -767,14 +767,14 @@ class TestFileWatch:
         f.write_text("x", encoding="utf-8")
         with patch.object(files_mod, "_validate_dashboard_path", return_value=None):
             async with TestClient(TestServer(self._client_app())) as client:
-                resp = await client.get(f"/api/file-watch?path={f}")
+                resp = await client.get("/api/file-watch", params={"path": str(f)})
                 assert resp.status == 400
                 assert (await resp.json())["error"] == "invalid or forbidden path"
 
     @pytest.mark.asyncio
     async def test_missing_path_is_404(self, tmp_path, mock_sel):
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-watch?path={tmp_path}/absent.txt")
+            resp = await client.get("/api/file-watch", params={"path": f"{tmp_path}/absent.txt"})
             assert resp.status == 404
 
     @pytest.mark.asyncio
@@ -782,7 +782,7 @@ class TestFileWatch:
         f = tmp_path / "live.md"
         f.write_text("first revision\n", encoding="utf-8", newline="\n")
         async with TestClient(TestServer(self._client_app())) as client:
-            resp = await client.get(f"/api/file-watch?path={f}")
+            resp = await client.get("/api/file-watch", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"].startswith("text/event-stream")
             assert resp.headers["Cache-Control"] == "no-cache"
@@ -816,7 +816,7 @@ class TestFileWatch:
             patch.object(os.path, "realpath", fake_realpath),
         ):
             async with TestClient(TestServer(self._client_app())) as client:
-                resp = await client.get(f"/api/file-watch?path={f}")
+                resp = await client.get("/api/file-watch", params={"path": str(f)})
                 assert resp.status == 200
                 body = await finished(resp.content.read(), "the stream ending after the swap")
                 # Stream ends without ever emitting the file's contents.
@@ -1695,6 +1695,7 @@ class TestDashboardConfigPut:
             "restore_sessions",
             "merge_queued_messages",
             "tail_fork_enabled",
+            "fork_inherits_pin",
             "folder_suggestions_enabled",
             "folder_suggestions_auto_apply",
             "project_tags_enabled",
@@ -1705,6 +1706,7 @@ class TestDashboardConfigPut:
             "mcp_app_panel",
             "side_panel_always_open",
             "side_panel_pin_summary",
+            "show_bot_sessions_in_list",
             "new_chat_crew_mode",
             "auto_open_conductor_board",
         ]
@@ -1725,6 +1727,7 @@ class TestDashboardConfigPut:
             "mcp_app_panel": "invalid_mcp_app_panel",
             "side_panel_always_open": "invalid_side_panel_always_open",
             "side_panel_pin_summary": "invalid_side_panel_pin_summary",
+            "show_bot_sessions_in_list": "invalid_show_bot_sessions_in_list",
             "new_chat_crew_mode": "invalid_new_chat_crew_mode",
             "auto_open_conductor_board": "invalid_auto_open_conductor_board",
         }
@@ -1732,6 +1735,18 @@ class TestDashboardConfigPut:
             for field, code in coded.items():
                 resp = await client.put("/api/dashboard/config", json={field: 1})
                 assert (await resp.json())["code"] == code, field
+
+    @pytest.mark.asyncio
+    async def test_default_approval_mode_takes_normal_or_reads_only(self, config_client_app):
+        async with TestClient(TestServer(config_client_app)) as client:
+            for bad in ("trust", "yolo", "", 1, None):
+                resp = await client.put(
+                    "/api/dashboard/config", json={"default_approval_mode": bad}
+                )
+                assert resp.status == 400, bad
+                assert (await resp.json())["code"] == "invalid_default_approval_mode", bad
+            got = await (await client.get("/api/dashboard/config")).json()
+            assert got["default_approval_mode"] == "normal"
 
     @pytest.mark.asyncio
     async def test_restore_window_minutes_is_clamped(self, config_client_app):
@@ -1800,12 +1815,14 @@ class TestDashboardConfigPut:
             "restore_window_minutes": 30,
             "merge_queued_messages": True,
             "default_memory_mode": "temporary",
+            "default_approval_mode": "trust_reads",
             "widget_density": "less",
             "verbosity": "answer_only",
             "quick_send": True,
             "session_grid": True,
             "mcp_app_panel": True,
             "tail_fork_enabled": True,
+            "fork_inherits_pin": False,
             "link_previews": True,
             "folder_suggestions_enabled": True,
             "folder_suggestions_auto_apply": True,
@@ -1813,6 +1830,7 @@ class TestDashboardConfigPut:
             "topic_tags_enabled": True,
             "side_panel_always_open": True,
             "side_panel_pin_summary": True,
+            "show_bot_sessions_in_list": True,
             "new_chat_crew_mode": True,
             "auto_open_conductor_board": False,
         }

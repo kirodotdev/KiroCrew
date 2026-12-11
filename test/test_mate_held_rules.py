@@ -10,6 +10,7 @@ covers is approved as before (each case has that control).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -24,7 +25,7 @@ from kiro_crew.cron_service.fields import auto_job_approver
 from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
 
-pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+pytestmark = pytest.mark.usefixtures("healthy_host_memory", "ample_host_free_memory")
 
 BASE = {
     "name": "kirocrew-mate-worker",
@@ -37,6 +38,9 @@ _FILE = {"name": "zxc", "mcpServers": {}, "tools": [], "allowedTools": []}
 #: A ``toolsSettings`` key outside what the worker carries.
 _ODD = {"toolsSettings": {"execute_bash": {"fallbackAction": "deny"}}}
 _DENY = {"permissions": {"rules": [{"capability": "web_fetch", "effect": "deny"}]}}
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 
 
 @pytest.fixture
@@ -116,7 +120,7 @@ class _Provider:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         return True
 
     async def approve_tool(self, request_id) -> None:
@@ -259,11 +263,12 @@ def test_a_bot_moved_now_is_not_told_earlier_work_ran_without_its_limits():
 
 
 def test_an_unreadable_ledger_holds_every_call_of_the_bots_it_still_names(ledger, monkeypatch):
-    """A damaged ``migrated.json`` cannot say which limits a Bot has, so every call of
-    a Bot it still names is held; a Bot its text does not name runs as before."""
+    """A damaged ``migrated.json``, complete but not JSON, cannot say which limits a Bot
+    has, so every call of a Bot it still names is held; a Bot its text does not name
+    runs as before."""
     from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 
-    ledger.write_text('{"held_rules": {"zxc": {"member_id": "zxc", "rul', encoding="utf-8")
+    ledger.write_text('{"held_rules": {"zxc": {"member_id": "zxc", "rul\n}', encoding="utf-8")
     cfg = KiroCrewConfig()
     cfg.agents = {
         "zxc": KiroCrewAgentConfig(member_id="zxc", kiro_agent="zxc"),
@@ -277,11 +282,68 @@ def test_an_unreadable_ledger_holds_every_call_of_the_bots_it_still_names(ledger
     assert mate_held_rules.held_for(_event("read"), agent="kirocrew") == []
 
     # An entry recorded with no member id is matched by its Bot's name.
-    ledger.write_text('{"held_rules": {"kirocrew": {"member_id": "", "rul', encoding="utf-8")
+    ledger.write_text('{"held_rules": {"kirocrew": {"member_id": "", "rul\n}', encoding="utf-8")
     assert mate_held_rules.held_for(_event("read"), agent="kirocrew") == [
         mate_held_rules.UNREADABLE
     ]
     assert mate_held_rules.held_for(_event("read"), agent="zxc") == []
+
+
+def test_a_ledger_save_keeps_the_inode_a_sandbox_sealed(ledger):
+    """A running Linux sandbox bind-mounts ``migrated.json`` read-only, and a rename
+    over it would detach that seal there, so a gateway save rewrites it in place."""
+    _hold(ledger, "shell")
+    inode = ledger.stat().st_ino
+
+    mate_held_rules.record_held("abc", "", [{"text": "deny shell", "capability": "shell"}])
+
+    assert ledger.stat().st_ino == inode
+    assert mate_held_rules.held_for(_event("execute"), agent="abc") == ["deny shell"]
+
+
+def test_a_read_racing_a_ledger_save_is_read_again_under_its_lock(ledger, monkeypatch):
+    """A save rewrites ``migrated.json`` in place under the ledger lock, so a read
+    racing it sees the record cut off; read again under that lock, a Bot the cut-off
+    text does not name keeps its limits."""
+    import contextlib
+
+    from kiro_crew import mate_ledger_lock
+
+    _hold(ledger, "shell")
+    whole = ledger.read_text(encoding="utf-8")
+    ledger.write_text('{"migrated": ["a', encoding="utf-8")  # the save, mid-write
+    real_lock = mate_ledger_lock.ledger_lock
+
+    @contextlib.contextmanager
+    def save_finishes_first():
+        with real_lock():
+            ledger.write_text(whole, encoding="utf-8")
+            yield
+
+    monkeypatch.setattr(mate_ledger_lock, "ledger_lock", save_finishes_first)
+
+    assert mate_held_rules.held_for(_event("execute"), agent="zxc") == [
+        "its permissions rule to deny shell"
+    ]
+
+
+@pytest.mark.parametrize(
+    "record",
+    ["", '{\n  "held_rules": {\n    "zxc": {\n      "member_id": "zxc"'],
+    ids=["empty", "cut-off"],
+)
+def test_a_cut_off_ledger_holds_every_call_of_every_bot(ledger, monkeypatch, record):
+    """A save rewrites ``migrated.json`` in place, so one cut short leaves the record
+    empty or cut off before the closing brace every save ends with. The Bots its
+    entries after the cut held are not in its text, so every Bot is held."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+    ledger.write_text(record, encoding="utf-8")
+    cfg = KiroCrewConfig()
+    cfg.agents = {"abc": KiroCrewAgentConfig(member_id="abc", kiro_agent="abc")}
+    monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(lambda: cfg))
+
+    assert mate_held_rules.held_for(_event("read"), agent="abc") == [mate_held_rules.UNREADABLE]
 
 
 def test_a_call_that_cannot_be_matched_against_read_rules_is_held(ledger, monkeypatch):
@@ -347,6 +409,8 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
             memory_mode="persistent",
             _session_key="k",
             _session_mcp_cache=[{"name": "gh"}, {"name": "dot.probe"}],
+            _agent=None,
+            _work_dir=None,
         )
         # The ledger is read off the loop before the envelope is built.
         asyncio.run(_prepare_claude_held_asks(client))
@@ -358,9 +422,9 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
 
     held = options("m1")
-    assert held["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
+    assert held["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
-    assert "settings" not in options("other")
+    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
 
     rules[0]["capability"] = mate_held_rules.ANY
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
@@ -374,8 +438,13 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     monkeypatch.setattr(members, "is_crewmate_worker_session", lambda key: False)
     rules[0]["capability"] = "fs_read"
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
-    assert options("m1")["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
-    assert "settings" not in options("other")
+    assert options("m1")["settings"]["permissions"]["ask"] == [
+        *_SCHEDULER_ASKS,
+        "Read",
+        "Grep",
+        "Glob",
+    ]
+    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
     # A read limit leaves the helper the user's own MCP servers.
     assert "strictMcpConfig" not in options("m1")
 
@@ -481,6 +550,31 @@ def test_a_bot_off_kas_whose_old_agent_only_granted_tools_gets_no_hold():
     assert [h["capability"] for h in held] == ["fs_write"]
 
 
+def test_a_bot_whose_old_agent_only_granted_aws_services_gets_no_hold():
+    """``use_aws.allowedServices`` only lists services kiro-cli runs unasked: a grant,
+    left out of the move as every grant is, and not counted as a restriction."""
+    from kiro_crew.mate_config_migration import _restrictions, carried_policy
+
+    aws = {"use_aws": {"allowedServices": ["s3"], "autoAllowReadonly": True}}
+    source = {**_FILE, "toolsSettings": aws}
+
+    assert "toolsSettings" not in carried_policy(BASE, source)
+    assert _restrictions(source) == set()
+    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert held == []
+
+
+def test_an_aws_entry_that_also_denies_services_is_still_held():
+    from kiro_crew.mate_config_migration import carried_policy
+
+    entry = {"allowedServices": ["s3"], "deniedServices": ["iam"]}
+    source = {**_FILE, "toolsSettings": {"use_aws": entry}}
+
+    assert carried_policy(BASE, source)["toolsSettings"] == {"use_aws": entry}
+    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert len(held) == 1
+
+
 def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     """``denyByDefault`` with ``allowedCommands`` is one rule: the commands are what
     it still allows, so dropping them would refuse calls the old agent ran."""
@@ -497,6 +591,7 @@ def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     [
         {"agentSpawn": [{"command": "x"}], "userPromptSubmit": [{"command": "y"}]},
         [{"event": "stop", "command": "x"}, {"event": "postToolUse", "command": "y"}],
+        [{"trigger": "SubagentStop", "action": {"type": "command", "command": "x"}}],
     ],
 )
 def test_a_held_hook_that_sees_no_call_before_it_runs_holds_no_call(ledger, hooks):
@@ -659,6 +754,76 @@ def test_undoing_a_hold_clears_only_the_identity_it_was_recorded_for(ledger):
     assert "zxc" not in json.loads(ledger.read_text())["held_rules"]
 
 
+_SHELL = [{"text": "deny shell", "capability": "shell"}]
+
+
+def test_a_release_clears_only_the_bots_own_entry_and_its_hold_ends(ledger):
+    other = {"member_id": "abc", "rules": _SHELL}
+    ledger.write_text(
+        json.dumps({"held_rules": {"zxc": {"member_id": "zxc", "rules": _SHELL}, "abc": other}})
+    )
+    spec = {"allowedTools": ["execute_bash"], "tools": ["execute_bash"]}
+    assert mate_held_rules.strip_held_approvals(dict(spec), "zxc", "zxc")["allowedTools"] == []
+
+    assert mate_held_rules.held_rules_of("zxc", "zxc") == _SHELL
+    assert mate_held_rules.release_held("zxc", "zxc", _SHELL) is True
+
+    assert json.loads(ledger.read_text())["held_rules"] == {"abc": other}
+    assert mate_held_rules.strip_held_approvals(dict(spec), "zxc", "zxc") == spec
+    assert mate_held_rules.held_rules_of("zxc", "zxc") == []
+
+
+def test_a_release_of_a_list_that_changed_writes_nothing(ledger):
+    entry = {"member_id": "zxc", "rules": [*_SHELL, {"text": "t", "capability": "fs_read"}]}
+    ledger.write_text(json.dumps({"held_rules": {"zxc": entry}}))
+    before = ledger.read_bytes()
+
+    assert mate_held_rules.release_held("zxc", "zxc", _SHELL) is False
+    assert mate_held_rules.release_held("zxc", "other", entry["rules"]) is False
+    assert mate_held_rules.release_held("zxc", "zxc", []) is False
+    assert ledger.read_bytes() == before
+
+
+def test_an_entry_recorded_with_no_member_id_is_listed_and_released(ledger):
+    _hold(ledger, "shell")
+    rules = mate_held_rules.held_rules_of("zxc", "zxc")
+    assert mate_held_rules.held_for(_event("execute"), agent="zxc")
+
+    assert rules == json.loads(ledger.read_text())["held_rules"]["zxc"]["rules"]
+    assert mate_held_rules.release_held("zxc", "zxc", rules) is True
+    assert mate_held_rules.held_for(_event("execute"), agent="zxc") == []
+
+
+def test_a_release_removes_only_the_asks_its_hold_wrote(ledger, monkeypatch):
+    """The hold's asks outrank an allow, so a Bot that kept them would still ask."""
+    shell_ask = {"capability": "shell", "effect": "ask"}
+    write_ask = {"capability": "fs_write", "effect": "ask"}
+    read_ask = {"capability": "fs_read", "effect": "ask"}
+    deny = {"capability": "shell", "effect": "deny", "match": ["rm *"]}
+    rules = [{"text": "deny shell", "capability": "shell"}, {"text": "t", "capability": "fs_write"}]
+    held = {"zxc": {"member_id": "zxc", "rules": rules}}
+    ledger.write_text(json.dumps({"threads": {"zxc": {"from": "old"}}, "held_rules": held}))
+    monkeypatch.setattr(
+        "kiro_crew.mate_mount_repair._old_agent",
+        lambda source: {"permissions": {"rules": [write_ask]}},
+    )
+    bot = ledger.parent / "agents" / "zxc.json"
+    bot.write_text(json.dumps({"permissions": {"rules": [shell_ask, write_ask, deny, read_ask]}}))
+
+    assert mate_held_rules.release_held("zxc", "zxc", rules) is True
+
+    assert json.loads(bot.read_text())["permissions"]["rules"] == [write_ask, deny, read_ask]
+    assert "zxc" not in json.loads(ledger.read_text())["held_rules"]
+
+
+def test_held_rules_of_an_unreadable_record_is_none(ledger):
+    ledger.write_text('{"held_rules": {"zxc"', encoding="utf-8")
+
+    assert mate_held_rules.held_rules_of("zxc", "zxc") is None
+    with pytest.raises(Exception, match="unreadable"):
+        mate_held_rules.release_held("zxc", "zxc", _SHELL)
+
+
 def test_a_repair_records_no_hold_for_a_bot_file_another_gateway_keeps(ledger):
     """The other gateway's Bot of the same name keeps the hold it has."""
     from kiro_crew import mate_restriction_carry
@@ -768,7 +933,14 @@ def test_clearing_one_bots_hold_does_not_erase_a_write_made_meanwhile(ledger, ot
 
 
 @pytest.mark.parametrize(
-    "write", [_hold_b, _check_b, _move_b, lambda: mate_held_rules.drop_held("a", "")]
+    "write",
+    [
+        _hold_b,
+        _check_b,
+        _move_b,
+        lambda: mate_held_rules.drop_held("a", ""),
+        lambda: mate_held_rules.release_held("a", "", _SHELL),
+    ],
 )
 def test_every_ledger_write_holds_the_file_lock_another_gateway_takes(ledger, monkeypatch, write):
     """Two gateways with their own data homes can share one Kiro home and its ledger,
@@ -868,6 +1040,21 @@ def test_a_kiro_cli_helper_of_a_bot_with_held_limits_is_refused_and_nothing_else
             start("plain", "subagent:abc")
 
 
+@pytest.mark.parametrize(
+    "grant",
+    [{"allowedServices": ["s3"]}, {"autoAllowReadonly": True}],
+    ids=["services", "readonly"],
+)
+def test_a_helpers_aws_grant_pre_approves_a_held_aws_limit(grant):
+    """Kiro CLI runs the services ``use_aws.allowedServices`` lists with no permission
+    request, as it runs read-only AWS calls under ``autoAllowReadonly``, so a helper
+    whose own spec sets either pre-approves what a held AWS limit covers, and nothing else."""
+    spec = {"name": "helper", "toolsSettings": {"use_aws": grant}}
+
+    assert mate_held_rules._pre_approves_held(spec, {mate_held_rules._tool_capability("use_aws")})
+    assert not mate_held_rules._pre_approves_held(spec, {"web_fetch"})
+
+
 def test_an_unreadable_workspace_helper_spec_is_not_replaced_by_the_users(
     ledger, monkeypatch, tmp_path
 ):
@@ -918,24 +1105,28 @@ def test_the_kiro_cli_helper_check_reads_disk_off_the_event_loop(monkeypatch):
     assert seen == [False]
 
 
-def _web_event() -> LLMEvent:
+def _web_event(tool_id: str = "web_fetch") -> LLMEvent:
     return LLMEvent(
         kind=EVENT_PERMISSION_REQUEST,
         title="Fetching https://example.com",
         request_id="r1",
         tool_kind="fetch",
-        harness_tool_id="web_fetch",
+        harness_tool_id=tool_id,
         kas_builtin_ids=True,
         kas_managed_ask=True,
     )
 
 
-async def _resolve_web(approver=None) -> list[str]:
+#: A web id and a non-web one: KAS's org-ask marker holds both (``web_ask_rule``).
+_ASKED_TOOL_IDS = ["web_fetch", "disclose_context"]
+
+
+async def _resolve_web(approver=None, tool_id: str = "web_fetch") -> list[str]:
     provider = _Provider()
     with patch("kiro_crew.permission_floor.refusal_for", return_value=None):
         await _resolve_permission(
             provider,
-            _web_event(),
+            _web_event(tool_id),
             ToolApprovalPolicy.AUTO_APPROVE,
             None,
             on_tool_approval=approver,
@@ -961,21 +1152,28 @@ def web_ask_edition(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edition", ["lts", "oss"])
-async def test_a_surface_with_no_approver_refuses_an_org_web_ask(ledger, web_ask_edition, edition):
+@pytest.mark.parametrize("tool_id", _ASKED_TOOL_IDS)
+async def test_a_surface_with_no_approver_refuses_an_org_web_ask(
+    ledger, web_ask_edition, edition, tool_id
+):
     """``web_ask_rule``: an ``AUTO_APPROVE`` turn with nobody to ask refuses KAS's ask
-    on an organisation's web rule in LTS, and approves it in ``oss`` as before."""
+    on an organisation's rule in LTS, and approves it in ``oss`` as before."""
     web_ask_edition(edition)
-    assert await _resolve_web() == (["reject"] if edition == "lts" else ["approve"])
+    calls = await _resolve_web(tool_id=tool_id)
+    assert calls == (["reject"] if edition == "lts" else ["approve"])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("edition", ["lts", "oss"])
-async def test_an_auto_cron_asks_a_person_for_an_org_web_ask(ledger, web_ask_edition, edition):
+@pytest.mark.parametrize("tool_id", _ASKED_TOOL_IDS)
+async def test_an_auto_cron_asks_a_person_for_an_org_web_ask(
+    ledger, web_ask_edition, edition, tool_id
+):
     """``web_ask_rule``: an ``auto`` cron job's approver does not answer KAS's ask on an
-    organisation's web rule in LTS; its interactive fallback is asked instead."""
+    organisation's rule in LTS; its interactive fallback is asked instead."""
     web_ask_edition(edition)
     card = AsyncMock(return_value=False)
-    calls = await _resolve_web(auto_job_approver(card))
+    calls = await _resolve_web(auto_job_approver(card), tool_id=tool_id)
     if edition == "lts":
         assert calls == ["reject"]
         card.assert_awaited_once()
@@ -1049,3 +1247,304 @@ def test_a_record_read_error_leaves_the_child_spec_as_the_gate_reads_it(ledger, 
     spec = {"allowedTools": ["fs_read"]}
     assert mate_held_rules.held_child_spec(spec, "k") is spec
     assert mate_held_rules.held_for(_event("read"), session_key="k") == []
+
+
+# --- Crew's own spawn admission under a held ``subagent`` limit ---------------------
+
+_PARENT = "dashboard:chat-bot-worker"
+
+
+def _hold_for_member(ledger: Path, capability: str) -> None:
+    rules = [{"text": f"its {capability} limit", "capability": capability}]
+    ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
+
+
+@pytest.fixture
+def bot_parent(ledger, monkeypatch) -> Path:
+    """``_PARENT`` is a session of Bot ``zxc`` (member ``m1``), vouched by this process."""
+    from types import SimpleNamespace
+
+    from kiro_crew import execution_context
+
+    monkeypatch.setattr(
+        execution_context,
+        "read_vouched_session_execution",
+        lambda key: SimpleNamespace(member_id="m1") if key == _PARENT else None,
+    )
+    return ledger
+
+
+class _AskedPerson:
+    """An approval callback a person answers with *answer* once ``gate`` is set;
+    ``held`` records whether each prompt was marked held for its approver."""
+
+    def __init__(self, answer: bool = False) -> None:
+        self.gate = asyncio.Event()
+        self.answer = answer
+        self.request_ids: list[str] = []
+        self.held: list[bool] = []
+
+    async def __call__(self, request_id: str, _desc: str, _parent: str = "") -> bool:
+        self.request_ids.append(request_id)
+        self.held.append(mate_held_rules.call_is_held())
+        await self.gate.wait()
+        return self.answer
+
+
+def _spawn_manager(rung: str, approval, agent: str = "", **kw):  # type: ignore[no-untyped-def]
+    """A manager whose one auto-approve *rung* is on and whose parent session runs
+    *agent*; ``_run`` records each start."""
+    from kiro_crew.subagent import SubagentManager
+
+    sessions = MagicMock()
+    sessions.get_pid = MagicMock(return_value=None)
+    sessions.get_agent = MagicMock(return_value=agent)
+    sessions.get_agent_selection = MagicMock(return_value=("template", ""))
+    sessions.get_approval_policy = MagicMock(return_value="auto" if rung == "trust" else "ask")
+    ctx = MagicMock()
+    ctx.build_message = MagicMock(return_value=("built_message", None))
+    ctx.hooks.auto_approve_subagent_spawn = rung == "hook"
+    mgr = SubagentManager(
+        sessions=sessions,
+        ctx_builder=ctx,
+        on_spawn_approval=approval,
+        is_yolo=lambda: rung == "yolo",
+        **kw,
+    )
+    mgr._run = MagicMock(side_effect=lambda info: _a_run())  # type: ignore[method-assign]
+    return mgr
+
+
+async def _a_run() -> None:
+    """The started run: recorded by ``_run``'s call, nothing to do."""
+
+
+_RUNGS = ["yolo", "auto", "trust", "hook"]
+
+
+async def _spawn_on(mgr, rung: str, entry: str):  # type: ignore[no-untyped-def]
+    kwargs = {"parent_session_key": _PARENT}
+    if rung == "auto":
+        kwargs["approval_mode"] = "auto"
+    if entry in ("async", "durable"):
+        await mgr.wait_taskq_ready()
+    if entry == "async":
+        # The in-memory path: no task store.
+        mgr._taskq = None
+    if entry == "durable":
+        # The task store's path: the row is written, claimed and registered.
+        assert mgr._admission.taskq_store() is not None
+    if entry in ("async", "durable"):
+        return await mgr.spawn_async("Return only the result of 1+1", **kwargs)
+    return mgr.spawn("Return only the result of 1+1", **kwargs)
+
+
+@pytest.mark.usefixtures("close_subagent_managers")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["sync", "async", "durable"])
+@pytest.mark.parametrize("rung", _RUNGS)
+async def test_a_held_subagent_limit_sends_every_auto_rung_spawn_to_a_person(
+    bot_parent, rung, entry
+):
+    """YOLO, a spawn's ``approval_mode="auto"``, the parent's Trust and the hook grant
+    each start a sub-agent on their own; under the Bot's held ``subagent`` limit the
+    spawn goes to the approval callback instead, and nothing starts."""
+    from kiro_crew.testing.wait import async_wait_until
+
+    _hold_for_member(bot_parent, "subagent")
+    asked = _AskedPerson()
+    mgr = _spawn_manager(rung, asked)
+
+    info = await _spawn_on(mgr, rung, entry)
+
+    assert info is not None and not info.done
+    assert mgr._run.call_count == 0
+    await async_wait_until(lambda: asked.request_ids, describe=lambda: asked.request_ids)
+    assert asked.request_ids == [f"spawn:{info.id}"]
+    assert asked.held == [True]
+    assert mgr._run.call_count == 0
+
+
+@pytest.mark.usefixtures("close_subagent_managers")
+@pytest.mark.asyncio
+async def test_a_spawn_with_no_held_limit_still_reaches_its_prompt_unmarked(bot_parent):
+    """Control: with no auto-approve rung on, a Bot holding only a ``shell`` limit
+    still gets its approval prompt, not marked held, and nothing starts before it."""
+    from kiro_crew.testing.wait import async_wait_until
+
+    _hold_for_member(bot_parent, "shell")
+    asked = _AskedPerson()
+    mgr = _spawn_manager("none", asked)
+
+    info = await _spawn_on(mgr, "none", "sync")
+
+    assert info is not None and not info.done
+    await async_wait_until(lambda: asked.request_ids, describe=lambda: (info.done, info.error))
+    assert asked.request_ids == [f"spawn:{info.id}"]
+    assert asked.held == [False]
+    assert mgr._run.call_count == 0
+
+
+@pytest.mark.usefixtures("close_subagent_managers")
+@pytest.mark.asyncio
+async def test_a_held_spawn_a_person_approves_starts_a_run_that_is_not_held(bot_parent):
+    """Only the prompt is marked held: its approver sees the mark, the run it starts
+    (whose own calls go to the tool gates) does not."""
+    from kiro_crew.testing.wait import async_wait_until
+
+    _hold_for_member(bot_parent, "subagent")
+    asked = _AskedPerson(answer=True)
+    mgr = _spawn_manager("yolo", asked)
+    in_run: list[bool] = []
+    mgr._run = MagicMock(  # type: ignore[method-assign]
+        side_effect=lambda info: in_run.append(mate_held_rules.call_is_held()) or _a_run()
+    )
+
+    info = await _spawn_on(mgr, "yolo", "sync")
+    await async_wait_until(lambda: asked.request_ids, describe=lambda: asked.request_ids)
+    asked.gate.set()
+    await async_wait_until(lambda: in_run, describe=lambda: (info.done, info.error))
+
+    assert asked.held == [True]
+    assert in_run == [False]
+
+
+@pytest.mark.usefixtures("close_subagent_managers")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["sync", "async"])
+@pytest.mark.parametrize("rung", _RUNGS)
+async def test_a_parent_without_a_held_subagent_limit_still_starts_on_its_rung(
+    bot_parent, rung, entry
+):
+    """Control: a Bot holding only a ``shell`` limit starts the sub-agent on the auto
+    rung as before, with nobody asked."""
+    _hold_for_member(bot_parent, "shell")
+    asked = _AskedPerson()
+    mgr = _spawn_manager(rung, asked)
+
+    info = await _spawn_on(mgr, rung, entry)
+
+    assert info is not None and not info.done
+    assert mgr._run.call_count == 1
+    assert asked.request_ids == []
+
+
+@pytest.mark.usefixtures("close_subagent_managers")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rung", _RUNGS)
+async def test_a_held_spawn_with_no_approval_callback_is_rejected_not_started(bot_parent, rung):
+    """With no approval mechanism the held spawn takes the existing rejection."""
+    _hold_for_member(bot_parent, "subagent")
+    mgr = _spawn_manager(rung, None)
+
+    info = await _spawn_on(mgr, rung, "sync")
+
+    assert info is not None and info.done
+    assert info.error == "spawn rejected: no approval mechanism configured"
+    assert mgr._run.call_count == 0
+
+
+@pytest.mark.usefixtures("close_subagent_managers")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["async", "durable"])
+async def test_the_event_loop_spawn_reads_the_held_limits_off_the_loop(
+    bot_parent, monkeypatch, entry
+):
+    """``spawn_async`` hands the gate its off-loop read; the gate reads nothing on the loop."""
+    import threading
+
+    _hold_for_member(bot_parent, "subagent")
+    real = mate_held_rules.held_spawn_limits
+    on_loop: list[bool] = []
+
+    def recorded(session_key: str, agent: str = "") -> list[str]:
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return real(session_key, agent)
+
+    monkeypatch.setattr(mate_held_rules, "held_spawn_limits", recorded)
+    mgr = _spawn_manager("auto", _AskedPerson())
+
+    info = await _spawn_on(mgr, "auto", entry)
+
+    assert info is not None
+    assert mgr._run.call_count == 0
+    assert on_loop and not any(on_loop), on_loop
+
+
+@pytest.mark.usefixtures("close_subagent_managers")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["sync", "async"])
+@pytest.mark.parametrize("agent, held", [("zxc", True), ("other", False)])
+async def test_a_session_that_names_its_bot_only_by_agent_asks_at_spawn(
+    ledger, monkeypatch, entry, agent, held
+):
+    """A channel's session records no Bot; its live agent names Bot ``zxc``, as at the
+    tool gates, so its YOLO spawn asks too. Control: an agent naming no held Bot starts."""
+    from kiro_crew.testing.wait import async_wait_until
+
+    _hold_for_member(ledger, "subagent")
+    monkeypatch.setattr(mate_held_rules, "_member_of", lambda a: "m1" if a == "zxc" else "")
+    asked = _AskedPerson()
+    mgr = _spawn_manager("yolo", asked, agent=agent)
+
+    info = await _spawn_on(mgr, "yolo", entry)
+
+    assert info is not None and not info.done
+    if held:
+        await async_wait_until(lambda: asked.request_ids, describe=lambda: asked.request_ids)
+        assert asked.request_ids == [f"spawn:{info.id}"]
+        assert asked.held == [True]
+    assert mgr._run.call_count == (0 if held else 1)
+
+
+@pytest.mark.usefixtures("close_subagent_managers")
+@pytest.mark.asyncio
+async def test_a_queued_spawn_drained_after_its_session_left_is_still_held(ledger, monkeypatch):
+    """A spawn queued behind the cap keeps the agent its parent ran at accept time, on
+    its durable row too, so its drain after a channel session left the session map
+    still finds Bot ``zxc`` and asks."""
+    from kiro_crew.testing.wait import async_wait_until
+
+    _hold_for_member(ledger, "subagent")
+    monkeypatch.setattr(mate_held_rules, "_member_of", lambda a: "m1" if a == "zxc" else "")
+    live = {_PARENT: "zxc"}
+    asked = _AskedPerson()
+    mgr = _spawn_manager("yolo", asked, max_concurrent=1)
+    mgr._sessions.get_agent = MagicMock(side_effect=lambda key: live.get(key, ""))
+    await mgr.wait_taskq_ready()
+    mgr._spawn_stagger_secs = 0.0
+    assert mgr.spawn("occupy", parent_session_key="dashboard:other") is not None
+    queued = mgr.spawn("waiting", parent_session_key=_PARENT)
+    assert queued is not None and queued.queued and not queued.done
+    params = mgr._queue[0]
+    record = mgr._admission.taskq_build_record(
+        "x",
+        params,
+        parent_session_key=_PARENT,
+        memory_store="",
+        app="",
+        model=None,
+        allowed_tools=None,
+        approval_mode=None,
+    )
+    assert params["_parent_live_agent"] == record.params["_parent_live_agent"] == "zxc"
+
+    live.clear()
+    mgr._max_concurrent = 3
+    await mgr._drain_queue_async()
+
+    await async_wait_until(lambda: asked.request_ids, describe=lambda: (queued.done, queued.error))
+    assert asked.request_ids == [f"spawn:{queued.id}"]
+    assert asked.held == [True]
+    assert mgr._run.call_count == 1  # the occupying spawn only
+
+
+def test_only_a_held_subagent_limit_is_a_held_spawn(bot_parent):
+    """The spawn gate's read answers the ``subagent`` texts alone; a limit of unknown
+    capability already asks at the tool gate, so it is not asked about twice."""
+    _hold_for_member(bot_parent, "subagent")
+    assert mate_held_rules.held_spawn_limits(_PARENT) == ["its subagent limit"]
+    assert mate_held_rules.held_spawn_limits("dashboard:another") == []
+    for capability in ("shell", mate_held_rules.ANY):
+        _hold_for_member(bot_parent, capability)
+        assert mate_held_rules.held_spawn_limits(_PARENT) == []

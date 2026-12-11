@@ -20,6 +20,7 @@ from __future__ import annotations
 import email.message
 import io
 import json
+import os
 import urllib.error
 from types import SimpleNamespace
 from typing import Any
@@ -119,7 +120,7 @@ class TestHttpErrorBody:
     @pytest.mark.parametrize(
         ("code", "expected"),
         [
-            ("caller_record_missing", "cron or subagent record no longer exists"),
+            ("caller_record_missing", "cron, subagent or workflow run record no longer exists"),
             ("unix_peer_unverified", "could not verify this Unix-socket caller"),
             ("peer_session_mismatch", "bound to a different session"),
         ],
@@ -352,6 +353,44 @@ class TestFormatAnchor:
         assert "chars 0:400" in out
         assert out.count("a" * 100) == 1
         assert out.count("b" * 100) == 1
+
+    def test_offsets_and_context_are_shown_together(self):
+        out = _format_anchor(
+            {"quote": "hi", "start_offset": 3, "end_offset": 5, "prefix": "say ", "suffix": " now"}
+        )
+        assert out == ' [on: "hi", chars 3:5, before "say ", after " now"]'
+
+    def test_non_string_or_empty_context_is_left_out(self):
+        assert _format_anchor({"quote": "hi", "prefix": 3, "suffix": ""}) == ' [on: "hi"]'
+
+    def test_prefix_only_is_shown_as_before(self):
+        assert _format_anchor({"quote": "hi", "prefix": "say "}) == ' [on: "hi", before "say "]'
+
+    def test_context_is_json_quoted_and_trimmed_to_the_quote_side(self):
+        prefix = "x" * 50 + 'end of "row"\nThe '
+        suffix = " is linked" + "y" * 50
+        out = _format_anchor({"quote": "hi", "prefix": prefix, "suffix": suffix})
+        shown_before = prefix[-mcp_core._ANCHOR_CONTEXT_SHOWN :]
+        shown_after = suffix[: mcp_core._ANCHOR_CONTEXT_SHOWN]
+        expected = (
+            f' [on: "hi", before {json.dumps(shown_before)}, after {json.dumps(shown_after)}]'
+        )
+        assert out == expected
+        assert "\\n" in out  # a newline in the context stays on one output line
+
+    def test_repeated_quote_comments_read_differently(self):
+        first = _format_anchor({"quote": "alpha page", "prefix": "| ", "suffix": " | team-a"})
+        second = _format_anchor({"quote": "alpha page", "prefix": "The ", "suffix": " is linked"})
+        assert first != second
+        assert '"The "' in second and '" is linked"' in second
+
+    def test_long_quote_keeps_truncation_and_adds_context(self):
+        quote = "a" * 200 + "b" * 200
+        out = _format_anchor(
+            {"quote": quote, "start_offset": 0, "end_offset": 400, "prefix": "p", "suffix": "s"}
+        )
+        assert "TRUNCATED: 200 chars omitted, chars 0:400]" in out
+        assert out.endswith('"' + "b" * 100 + '", before "p", after "s"]')
 
 
 # ── select_crew ───────────────────────────────────────────────────────────
@@ -1350,6 +1389,44 @@ class TestFileSend:
         """
         monkeypatch.setenv("KIROCREW_WORKSPACE", str(tmp_path / "ws"))
         monkeypatch.setattr(mcp_core, "_classify_slack_identity", lambda: ("dashboard", None))
+
+    def test_the_slack_leg_names_where_the_outbox_copy_came_from(self, tmp_path, monkeypatch):
+        # The Slack endpoint receives the outbox copy; a code channel admits it only
+        # when the ORIGINAL file is in the session's work dir, so the tool sends that
+        # path, absolute, on the Slack leg. The channel leg does not need it.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "shots").mkdir()
+        (tmp_path / "shots" / "page.txt").write_text("preview")
+        with patch.object(mcp_core, "_post", return_value={"ok": True}) as m:
+            _call_tool("file_send", {"path": "shots/page.txt"})
+        slack = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/slack/upload-file"]
+        assert [b["source_path"] for b in slack] == [str(tmp_path / "shots" / "page.txt")]
+        assert slack[0]["file_path"] == str(mcp_core.outbox_dir() / "page.txt")
+        channel = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/channel/upload-file"]
+        assert all("source_path" not in b for b in channel)
+
+    def test_a_dotdot_path_is_named_as_written_not_collapsed(self, tmp_path, monkeypatch):
+        # The endpoint resolves ``..`` the way the read did (after any link). A
+        # lexical collapse here would name a different file whenever a component
+        # before the ``..`` is a link, so the source keeps the spelling.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "page.txt").write_text("preview")
+        with patch.object(mcp_core, "_post", return_value={"ok": True}) as m:
+            _call_tool("file_send", {"path": os.path.join("sub", "..", "page.txt")})
+        slack = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/slack/upload-file"]
+        assert [b["source_path"] for b in slack] == [str(tmp_path / "sub" / ".." / "page.txt")]
+
+    def test_a_home_relative_path_names_the_file_it_read(self, tmp_path, monkeypatch):
+        # The read expands ``~``; the named source must be that same file.
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what Windows expands ``~`` from
+        (tmp_path / "proj").mkdir()
+        (tmp_path / "proj" / "page.txt").write_text("preview")
+        with patch.object(mcp_core, "_post", return_value={"ok": True}) as m:
+            _call_tool("file_send", {"path": "~/proj/page.txt"})
+        slack = [c[0][1] for c in m.call_args_list if c[0][0] == "/api/slack/upload-file"]
+        assert [b["source_path"] for b in slack] == [str(tmp_path / "proj" / "page.txt")]
 
     def test_text_file_is_copied_to_the_outbox_and_notified(self, tmp_path):
         src = tmp_path / "report.txt"

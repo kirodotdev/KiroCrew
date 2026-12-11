@@ -45,6 +45,7 @@ import { editableEventTarget } from '../../utils/editableTarget'
 import { useRovingTabs } from '../../components/Tablist'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { openModalDialog } from '../../guide/openModalDialog'
+import { useEscapeLayerAfterHandlers } from '../../hooks/useEscapeLayerAfterHandlers'
 const KnowledgeGraph = lazy(() => import('./KnowledgeGraph'))
 
 const TABS = ['list', 'graph', 'sources', 'settings'] as const
@@ -200,11 +201,15 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     },
     onError: async (_err, _vars, ctx) => {
       ctx?.prev.forEach(([key, data]) => queryClient.setQueryData(key, data))
+      // Some deletes may have gone through; the rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       await refetchAfterPartialFailure()
     },
     onSuccess: (_data, { ids }) => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // The Sources rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       onActed(ids)
     },
   })
@@ -240,9 +245,10 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     {selectedIds.size > 0 && (
     <div className="flex items-center gap-2 px-3 py-2 bg-accent/5 border border-accent/20 rounded-lg mb-3">
       <span className="text-[13px] text-text-strong font-medium">{i18nT('pages.knowledge.index.selected_count', { count: selectedIds.size })}</span>
-      <Btn disabled={pending} onClick={() => bulkArchiveMutation.mutate({ status: 'archived', ids: Array.from(selectedIds) })}>{i18nT('pages.knowledge.index.archive')}</Btn>
-      <Btn disabled={pending} onClick={() => { void handleBulkDelete() }}>{i18nT('pages.knowledge.index.delete')}</Btn>
-      <Btn onClick={copySelected}><Copy size={12} /> {copied ? i18nT('pages.knowledge.index.copied') : i18nT('pages.knowledge.index.copy_content')}</Btn>
+      {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+      <Btn className="border-border-strong bg-bg-elevated" disabled={pending} onClick={() => bulkArchiveMutation.mutate({ status: 'archived', ids: Array.from(selectedIds) })}>{i18nT('pages.knowledge.index.archive')}</Btn>
+      <Btn className="border-border-strong bg-bg-elevated" disabled={pending} onClick={() => { void handleBulkDelete() }}>{i18nT('pages.knowledge.index.delete')}</Btn>
+      <Btn className="border-border-strong bg-bg-elevated" onClick={copySelected}><Copy size={12} /> {copied ? i18nT('pages.knowledge.index.copied') : i18nT('pages.knowledge.index.copy_content')}</Btn>
       <button onClick={onDone} className="ml-auto text-[12px] text-muted hover:text-text bg-transparent border-none cursor-pointer">{i18nT('pages.knowledge.index.clear')}</button>
     </div>
     )}
@@ -323,6 +329,13 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     },
     enabled: !sourceFirst,
   })
+  // The page being read can empty under the pager (a delete, an archive). The
+  // pager hides at one page, so step back to the last page that still has
+  // items rather than strand an empty list, as a source row does (SourceGroup).
+  useEffect(() => {
+    if (sourceFirst || !itemsData || page <= 1 || itemsData.items.length > 0) return
+    setPage(Math.max(1, Math.ceil(itemsData.total / limit)))
+  }, [sourceFirst, itemsData, page, limit])
 
   // Per-source counts under the active filters. This is what makes every source
   // visible at once: the rows come from these counts, not from whichever items
@@ -495,29 +508,12 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
       const target = e.target as HTMLElement
       // Composed-path aware: the caret may sit in a shadow-root editor whose
       // events are retargeted to a plain host element by the time they arrive.
-      const editable = editableEventTarget(e)
-      if (editable) {
-        if (e.key === 'Escape') {
-          editable.blur()
-          e.preventDefault()
-        }
-        return
-      }
+      if (editableEventTarget(e)) return
 
       if (e.key === '/') {
         e.preventDefault()
         const input = searchRef.current?.querySelector('input')
         input?.focus()
-      } else if (e.key === 'Escape') {
-        // The help dialog owns Escape while it is open, and it is the shared
-        // Modal that closes it now (bubble-phase window listener, registered
-        // when the dialog opened). This branch only has to keep the PRECEDENCE
-        // the chain below documents: one Escape must not both dismiss the help
-        // and clear the page's selection underneath it. Any other open modal
-        // (such as a delete confirmation) owns Escape the same way.
-        if (showHelp || openModalDialog()) return
-        if (selectedId) { setSelectedId(null); e.preventDefault() }
-        else if (selectedItems.size > 0) { setSelectedItems(new Set()); e.preventDefault() }
       } else if (e.key === 'ArrowRight' && !e.altKey && !e.ctrlKey) {
         // Arrow paging drives the flat search pager only; in source-first mode
         // each group owns its own pager and `page` is unread. A focused tab
@@ -538,7 +534,24 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [selectedId, page, total, limit, tab, selectedItems.size, showHelp, sourceFirst, visibleItems, pressedPrev, pressedNext])
+  }, [selectedId, page, total, limit, tab, sourceFirst, visibleItems, pressedPrev, pressedNext])
+
+  // Escape answers through the Escape stack (#25202), after the key handlers
+  // on the press's way, and only when none of them claimed it: it leaves a
+  // focused field, else closes the open item, else clears the selection. The
+  // help dialog owns Escape while it is open (the shared Modal closes it), and
+  // so does any other open modal (such as a delete confirmation): one Escape
+  // must not both dismiss it and clear the page underneath. With nothing to
+  // leave, close or clear, the press goes on to the layers under the page.
+  useEscapeLayerAfterHandlers(true, e => {
+    if (showHelp || openModalDialog()) return 'yield'
+    return editableEventTarget(e) || selectedId || selectedItems.size > 0 ? 'act' : 'pass'
+  }, e => {
+    const editable = editableEventTarget(e)
+    if (editable) editable.blur()
+    else if (selectedId) setSelectedId(null)
+    else setSelectedItems(new Set())
+  })
 
   useEffect(() => {
     setSelectedItems(new Set())
@@ -717,7 +730,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         <div role="tablist" aria-label={i18nT('pages.knowledge.index.knowledge_library')} className="flex gap-1">
           {TABS.map((t, i) => {
             const { ref, ...roving } = rovingTab(i)
-            const tabClass = `flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border-b-2 transition-all bg-transparent cursor-pointer shrink-0 whitespace-nowrap ${tab === t ? 'border-accent text-text font-semibold' : 'border-transparent text-muted hover:text-text'}`
+            const tabClass = `flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border-b-2 transition-all bg-transparent cursor-pointer shrink-0 focus-visible:outline-offset-[-2px] focus-visible:rounded-md whitespace-nowrap ${tab === t ? 'border-accent text-text font-semibold' : 'border-transparent text-muted hover:text-text'}`
             return t === 'sources' ? (
               // Its own render site, so find_ui can read the registered tab's label key.
               <button key={t} type="button" role="tab" id={tabId(t)}
@@ -855,7 +868,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
               <div ref={entitySectionRef} className="border border-accent/30 rounded-lg p-4 bg-accent/5">
                 <div className="flex items-center gap-2 mb-2">
                   <span className="text-sm font-medium text-text-strong">{i18nT('pages.knowledge.index.items_mentioning')} <Badge variant="aim">{selectedEntity}</Badge></span>
-                  <Btn aria-label={i18nT('pages.knowledge.index.clear_entity_selection')} onClick={() => { setSelectedEntity(null) }}><X size={12} /></Btn>
+                  <Btn className="border-border-strong bg-bg-elevated" aria-label={i18nT('pages.knowledge.index.clear_entity_selection')} onClick={() => { setSelectedEntity(null) }}><X size={12} /></Btn>
                 </div>
                 {/* Above any list from an earlier read, so a failed refresh is not passed off as current. */}
                 <ErrorNotice

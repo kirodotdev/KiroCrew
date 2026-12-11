@@ -734,7 +734,7 @@ describe("window lifecycle tray-close wiring", () => {
 
   it("routes the non-quit close through hideToTray, not a bare hide", () => {
     // The close handler's hide branch, up to its `return`. The quit-on-close
-    // branch (closeAction "quit") is pinned in window-lifecycle.test.js.
+    // branch (closeAction "quit") is pinned in window-lifecycle-tray.test.js.
     const branch = WINDOW_LIFECYCLE_JS.match(
       /mainWindow\.on\("close"[\s\S]*?hide: \(\) => \{([\s\S]*?)\n      \},/,
     );
@@ -836,26 +836,21 @@ describe("window lifecycle tray-close wiring", () => {
     assert.match(helper[1], /showMainWindow\(\{ focus: true \}\)/);
     assert.match(
       WINDOW_LIFECYCLE_JS,
-      /\{ label: `Show \$\{app\.name\}`, click: showFromTray \}/,
+      /onShow: showFromTray,/,
     );
     assert.match(WINDOW_LIFECYCLE_JS, /tray\.on\("click", showFromTray\)/);
   });
 
   // The remaining user-intent shows of a possibly-deferred window: relaunching
   // the app (second-instance), the tray "New Connection Window…" item, opening
-  // settings, and clicking the update notification. Each must disarm before it
-  // shows, or the window it surfaces vanishes when the deferral settles.
+  // settings. Each must disarm before it shows, or the window it surfaces
+  // vanishes when the deferral settles.
   it("cancels the pending hide on every other user-intent show path", () => {
     const composedUserIntents = [
       [
         "second-instance",
         MAIN_JS,
         /app\.on\("second-instance"[\s\S]*?windows\?\.showMainWindow\(\{ focus: true \}\)/,
-      ],
-      [
-        "update-notification click",
-        IPC_REGISTRAR_JS,
-        /notification\.on\("click"[\s\S]*?windows\.showMainWindow\(\{ focus: true \}\)/,
       ],
     ];
     for (const [name, source, route] of composedUserIntents) {

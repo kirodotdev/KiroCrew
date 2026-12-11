@@ -110,7 +110,9 @@ export function writeChatLaunch(launch: ChatLaunchOptions): void {
  * `/chat?sid=<slotKey>` is the dashboard's session deep link — the System page's
  * session rows, Telemetry's conversation links and the app SDK all build it — and
  * `?slot=` is the legacy spelling ChatPage still reads. A `/chat/<slug>` prefix is
- * decorative (ChatPage writes it from the session title), so it is accepted too.
+ * accepted too: ChatPage writes it from the session title, and only a mount on a
+ * sid-less address reads it (`pages/chat/chatPathSegment.ts`); this and in-app
+ * navigation ignore it.
  *
  * Used to tell a session deep link apart from an ordinary route, because the two
  * cannot be honoured the same way: `navigate()` alone only selects a session while
@@ -148,6 +150,22 @@ export function isAppDetailPath(path: string): boolean {
   }
   const prefix = '/apps/detail/'
   return url.pathname.startsWith(prefix) && url.pathname.length > prefix.length
+}
+
+/**
+ * Does a dashboard path name the Bots page (`/members`, with or without `?member=`)?
+ *
+ * The desktop app's `kirocrew://members` link resolves to this route. Its Bots
+ * are the local Crew's, so like an app detail link it brings the local Crew forward.
+ */
+export function isMembersPath(path: string): boolean {
+  let url: URL
+  try {
+    url = new URL(path, 'http://dashboard.invalid')
+  } catch {
+    return false
+  }
+  return url.pathname === '/members'
 }
 
 /**

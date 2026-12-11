@@ -15,7 +15,6 @@ import ErrorNotice from '../ErrorNotice'
 import MarkdownRenderer from '../MarkdownRenderer'
 import MessageErrorBoundary from '../MessageErrorBoundary'
 import StatusNotice from '../StatusNotice'
-import { disintegrate } from '../../lib/disintegrate'
 import type { Notification } from '../../types'
 import {
   parseTs, dateGroup, KIND_META, DEFAULT_META, fmtTime, stripMd, notePriority, noteText, safeInternalUrl,
@@ -23,7 +22,7 @@ import {
 } from './notifMeta'
 import NotificationPermissionHint from './NotificationPermissionHint'
 import NotificationCard, { CARD_RADIUS, type NotificationCardAction } from './NotificationCard'
-import { CrewmateNoteFace, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
+import { CrewmateNoteFace, CrewmateNoteLabel, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
 import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationClearButton'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 
@@ -34,6 +33,20 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 /** localStorage key for app channels the user has already decided on (keep or
  *  mute) via the first-notification prompt. System channels never prompt. */
 export const SEEN_CHANNELS_STORAGE_KEY = 'mc:notif:seenChannels'
+
+/** The dismiss dust effect and its animation library load with the first
+ *  dismissal; a chunk that will not load dismisses the row without the effect.
+ *  The `.then` stays chained on `import()`: Vite's build runs it inside its
+ *  preload wrapper, so the failure never reaches `vite:preloadError` and
+ *  main.tsx's stale-chunk reload does not fire over a dismiss. That holds while
+ *  the chunk has no preload dependencies (its deps list is empty in the build).
+ *  shortcut: the first dismissal waits for the chunk's fetch, and Chromium keeps
+ *  a failed module fetch for the page's life, so after a failure the effect stays
+ *  off until reload; prefetch it on the close button's hover if that wait shows. */
+const disintegrate = async (row: HTMLElement | null): Promise<void> => {
+  const effect = await import('../../lib/disintegrate').then(m => m, () => undefined)
+  await effect?.disintegrate(row)
+}
 
 const withChannel = (set: ReadonlySet<string>, channel: string): ReadonlySet<string> =>
   set.has(channel) ? set : new Set(set).add(channel)
@@ -786,15 +799,14 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // Show less and the stack's clear on the right. The head card
                 // stays the same element, so expanding never swaps it out.
                 const expandedHead = !!(stackKey && stackCount && stackCount > 1 && stackExpanded)
-                const stackLabel = expandedHead ? stackLabelOf(n) : ''
-                const stackHeader = expandedHead && stackKey ? (
+                const namedStackHeader = (label: string) => stackKey ? (
                   <motion.div
                     initial={reduceMotion ? false : { opacity: 0, y: -4 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ duration: 0.18 }}
                     className={`flex items-center gap-1.5 px-1.5 ${mac ? 'mb-2 mt-0.5' : 'mb-1.5'}`}
                   >
-                    <div className={`flex-1 min-w-0 truncate font-semibold text-text-strong ${mac ? 'text-[13px] drop-shadow-xs' : 'text-[12px]'}`}>{stackLabel}</div>
+                    <div className={`flex-1 min-w-0 truncate font-semibold text-text-strong ${mac ? 'text-[13px] drop-shadow-xs' : 'text-[12px]'}`}>{label}</div>
                     <button
                       type="button"
                       aria-expanded
@@ -806,7 +818,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                         Armed, it names its scope so it never reads as the
                         inbox-wide "Clear all". */}
                     <NotificationClearButton
-                      aria-label={i18nT('components.notifications.notificationFeed.clear_group', { group: stackLabel })}
+                      aria-label={i18nT('components.notifications.notificationFeed.clear_group', { group: label })}
                       icon="none"
                       confirmText={i18nT('components.notifications.notificationFeed.clear_this_group')}
                       alwaysVisible
@@ -814,6 +826,12 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     >{i18nT('components.notifications.notificationFeed.clear')}</NotificationClearButton>
                   </motion.div>
                 ) : null
+                // A crewmate's stack is named as its face is, by the roster's
+                // display label, so a renamed Bot's header matches its cards.
+                const stackLabel = expandedHead ? stackLabelOf(n) : ''
+                const stackHeader = !expandedHead ? null
+                  : member ? <CrewmateNoteLabel member={member} fallback={stackLabel}>{namedStackHeader}</CrewmateNoteLabel>
+                  : namedStackHeader(stackLabel)
                 // Every row's ⓧ, a collapsed deck's head included, dismisses only
                 // that one note; clearing a whole stack is the expanded header's
                 // two-press Clear, so one ⓧ press never deletes more than it shows.
@@ -887,7 +905,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                       >
                         {member ? <CrewmateNoteFace member={member} size={18} fallback={kindIcon} /> : kindIcon}
                         <div className="flex-1 min-w-0">
-                          {member && <CrewmateNoteName member={member} className="block text-[11px] text-muted truncate leading-tight" />}
+                          {member && <CrewmateNoteName member={member} title={title} className="block text-[11px] text-muted truncate leading-tight" />}
                           <div className={`text-[13px] font-semibold truncate leading-tight ${silenced ? 'text-muted font-normal' : 'text-text-strong'}`}>{title}</div>
                           {approvalBody ?? (
                             <div className="text-[12px] text-muted mt-0.5 truncate">{stripMd(bodyText).slice(0, 80)}</div>

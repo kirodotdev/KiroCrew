@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,
+    _QUIET_END_REFUSED_CONTINUE_MSG,
     EMPTY_RUNG_CONTINUE,
     EMPTY_RUNG_GIVE_UP,
     EMPTY_RUNG_REPLAY,
@@ -57,6 +58,7 @@ if TYPE_CHECKING:
         REDACTED_CREDENTIAL_TAG,
         STOP_REASON_CANCELLED,
         STOP_REASON_END_TURN,
+        STOP_REASON_MAX_TURN_REQUESTS,
         STOP_REASON_REFUSAL,
         SYNTHETIC_RECOVERY_KIND,
         DashboardState,
@@ -308,6 +310,19 @@ def _cleared_segment_text(slot: _ChatSlot) -> str:
     """
     _reset_segment_copy(slot)
     return ""
+
+
+def _reset_segment_text(turn: _ChatTurn) -> None:
+    """Empty the turn's streamed text mid-segment and end its deferred cut.
+
+    ``turn._deferred_cut_text`` records the segment a tool call or approval
+    prompt deferred its cut over, and a compaction terminal keeps the pending
+    text only when it starts with that record. The record describes the text
+    this empties, so it ends with it: a record that outlived its text would
+    make the next terminal drop the answer streamed after it.
+    """
+    turn.assistant_text = _cleared_segment_text(turn.slot)
+    turn._deferred_cut_text = ""
 
 
 def _hold_segment_tail(slot: _ChatSlot, text: str, tail: str) -> str | None:
@@ -792,7 +807,10 @@ def _flush_segment(
     # stop_events from prior turns stay in place.
     def _is_stop_event(m: dict) -> bool:
         cls_val = m.get("cls", "")
-        if not cls_val or not isinstance(cls_val, str):
+        # Every chunk and tool row of the segment reaches this check, and its
+        # cls cannot parse to a stop event without the literal discriminator
+        # (the prefilter ``is_stop_event_row`` uses), so skip the parse.
+        if not isinstance(cls_val, str) or "stop_event" not in cls_val:
             return False
         try:
             parsed = json.loads(cls_val)
@@ -894,6 +912,9 @@ def _flush_segment(
     # attaches them only once the replace write commits.
     if slot._pending_variants and owned_regenerate_target(slot) is None:
         newest: dict = {"content": redacted, "ts": last_msg.get("ts", "")}
+        # Its row's id, as ``variant_from_row`` keeps it for every other version.
+        if mid := row_mid(last_msg):
+            newest["mid"] = mid
         if redactions:
             newest["redactions"] = redactions
         pending_list = _adopt_pending_variants(slot, newest)
@@ -1349,6 +1370,9 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         turn._recovering_compaction = _recovering_compaction
     elif (
         _stop_reason != STOP_REASON_CANCELLED
+        # A turn cut at the request cap gets its own card in
+        # _turn_ending_chain; an automatic continue would spend another cap.
+        and _stop_reason != STOP_REASON_MAX_TURN_REQUESTS
         and not turn._produced_visible_output
         and not turn._terminal_directive_applied
         and not _refusal_reasons
@@ -1495,7 +1519,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                         ),
                     },
                 )
-                _empty_continue_msg = _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                _empty_continue_msg = (
+                    _QUIET_END_REFUSED_CONTINUE_MSG
+                    if turn._terminal_directive_refused
+                    else _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                )
             else:
                 slot.append(
                     "notice",

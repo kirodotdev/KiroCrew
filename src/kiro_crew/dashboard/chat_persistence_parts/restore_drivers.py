@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         _apply_restored_open_slot,
         _build_kiro_model_map,
         _ChatSlot,
+        _commit_tab_id_backfills,
         _deletion_during_read,
         _has_validated_effort_marker,
         _load_restore_cfg,
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
         _window_tail,
         crew_bound_on_disk,
         effective_session_key,
+        first_row_time,
         foreground_slot_keys,
         live_loop_slot_keys,
         logger,
@@ -118,10 +120,25 @@ _TAIL_CLS_BOUND = 1024
 #: ``kind`` and ``notice`` (``is_system_notice``), a dispatching inject's
 #: ``injectKind`` (``_is_turn_inject``), and the applied quiet end's trusted tool
 #: identity and flag (``is_quiet_end_row``), without which a turn that ended
-#: through ``nothing_to_do`` reads as interrupted until the window loads. Each is
-#: kept only as a short scalar; every other key (tool payloads, variants,
-#: records) is left out of the tail.
-_TAIL_META_KEYS = ("kind", "injectKind", "notice", "tool_name", "mcp_server", "ends_turn")
+#: through ``nothing_to_do`` reads as interrupted until the window loads, and a
+#: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
+#: row an earlier release wrote with no ``kind``, and a note chip's
+#: ``optionAction`` (``is_option_note_row``), without which the ask the chip
+#: answered reads as waiting on the person. Each is kept only as a short scalar;
+#: a posted note's ``noteSession`` stamp (``is_posted_note_row``) is kept as
+#: ``True``, since the summary reads it as a flag and a session key can run past
+#: the bound. Every other key (tool payloads, variants, records) is left out of
+#: the tail.
+_TAIL_META_KEYS = (
+    "kind",
+    "injectKind",
+    "notice",
+    "tool_name",
+    "mcp_server",
+    "ends_turn",
+    "approval_mode",
+    "optionAction",
+)
 _TAIL_SCALAR_BOUND = 128
 
 
@@ -172,6 +189,8 @@ def _display_tail(rows: list[dict]) -> list[dict]:
                 for key in _TAIL_META_KEYS
                 if (value := _short_scalar(meta.get(key))) is not None
             }
+            if meta.get("noteSession"):
+                kept["noteSession"] = True
             if kept:
                 row["meta"] = kept
         shown.append(row)
@@ -416,8 +435,8 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     preserve_remote_only = _transcripts_may_be_remote_only()
     # Built once and shared across every tab — it is identical per slot.
     kiro_model_map = _build_kiro_model_map()
-    # main's restore budget plan, kept: past the budget only a pinned or crew-bound
-    # tab is still built. The rest stay in history, out of the reopen seed.
+    # Past the budget only a pinned or crew-bound tab is still built. The rest
+    # stay in history, out of the reopen seed.
     keys, looped = _open_slot_restore_plan(state.conversation_log, keys)
     skipped = 0
     # Which key the loop is on, so an abort can name the ones it never read. A
@@ -776,6 +795,13 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
                     )
+                    first_row_at = (
+                        await asyncio.to_thread(
+                            first_row_time, conv_log, slot_transcript_key(key), meta
+                        )
+                        if meta and not meta.get("created_at")
+                        else ""
+                    )
                     restored += _apply_restored_open_slot(
                         state,
                         key,
@@ -786,6 +812,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         member_identity=member_identity,
                         agent=agent,
                         effort_marker=effort_marker,
+                        first_row_at=first_row_at,
                         unrestored=unrestored,
                         # Opts into the post-hop re-checks (close tombstone +
                         # deletion): this driver's read ran in a worker thread, so
@@ -839,29 +866,8 @@ async def restore_open_slots_async(state: DashboardState) -> int:
             # Copied here, on the loop: the report runs in a worker thread.
             deferred=frozenset(state.deferred_member_slot_keys),
         )
-        # Commit the tab-id backfills (each an os.replace) BEFORE returning: on
-        # Windows a caller's on-loop read of a file still mid-replace raises
-        # PermissionError. Awaited one at a time off the loop.
-        #
-        # ``update_metadata_if(require_existing=True)``, not ``update_metadata``:
-        # a ``DELETE /api/sessions/{key}`` during the restore must not be undone
-        # by recreating a metadata-only transcript that reopens as an empty tab.
-        # Best-effort: the slot already holds this metadata, so failures are logged.
-        for _bk_key, _bk_fields in pending_backfills:
-            try:
-                await asyncio.to_thread(
-                    conv_log.update_metadata_if,
-                    _bk_key,
-                    _bk_fields,
-                    lambda _meta: True,
-                    require_existing=True,
-                )
-            except Exception:  # noqa: BLE001 - best-effort metadata backfill
-                logger.warning(
-                    "restore_open_slots: tab-id backfill failed for %s",
-                    _bk_key,
-                    exc_info=True,
-                )
+        # Committed BEFORE returning; see _commit_tab_id_backfills.
+        await _commit_tab_id_backfills(conv_log, pending_backfills, driver="restore_open_slots")
     finally:
         # Always clear, even if a rehydrate raises — a stuck flag would silently
         # disable open-tab persistence for the rest of the process's life.
@@ -1020,6 +1026,11 @@ async def restore_recent_sessions_async(
             )
             if meta is None or (messages is None and tail is None):
                 continue
+            first_row_at = (
+                await asyncio.to_thread(first_row_time, conv_log, key, meta)
+                if not meta.get("created_at")
+                else ""
+            )
             # POST-HOP REVALIDATION: the off-loop read left the pre-hop answers
             # seconds stale, so ask both again on the loop before mutating:
             #
@@ -1067,6 +1078,7 @@ async def restore_recent_sessions_async(
                     member_identity=_member_id,
                     agent=agent,
                     effort_marker=effort_marker,
+                    first_row_at=first_row_at,
                     pending_backfills=pending_backfills,
                     lazy_tail=tail,
                 )
@@ -1083,29 +1095,10 @@ async def restore_recent_sessions_async(
                 await _recover_mcp_app_claims_async(_recovered_slot)
             await asyncio.sleep(0)
         _sync_dashboard_slots(state)
-        # Commit the tab-id backfills (each an os.replace) BEFORE returning: on
-        # Windows a caller's on-loop read of a file still mid-replace raises
-        # PermissionError. Awaited one at a time off the loop.
-        #
-        # ``update_metadata_if(require_existing=True)``, not ``update_metadata``:
-        # a ``DELETE /api/sessions/{key}`` during the restore must not be undone
-        # by recreating a metadata-only transcript that reopens as an empty tab.
-        # Best-effort: the slot already holds this metadata, so failures are logged.
-        for _bk_key, _bk_fields in pending_backfills:
-            try:
-                await asyncio.to_thread(
-                    conv_log.update_metadata_if,
-                    _bk_key,
-                    _bk_fields,
-                    lambda _meta: True,
-                    require_existing=True,
-                )
-            except Exception:  # noqa: BLE001 - best-effort metadata backfill
-                logger.warning(
-                    "restore_recent_sessions: tab-id backfill failed for %s",
-                    _bk_key,
-                    exc_info=True,
-                )
+        # Committed BEFORE returning; see _commit_tab_id_backfills.
+        await _commit_tab_id_backfills(
+            conv_log, pending_backfills, driver="restore_recent_sessions"
+        )
     finally:
         state.restoring_open_slots = False
     return restored

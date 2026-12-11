@@ -237,7 +237,7 @@ def _pending_reviews_payload() -> list[dict]:
         {
             "id": 4242,
             "state": "PENDING",
-            "body": "[code-review-sage] draft",
+            "body": "[review-bot] draft",
             "commit_id": _HEAD_SHA,
         },
     ]
@@ -313,7 +313,7 @@ async def test_pending_review_returns_the_single_pending_draft(monkeypatch) -> N
     assert len(digest) == 64, "digest should be a sha256 hex string"
     assert result == {
         "reviewId": "4242",
-        "body": "[code-review-sage] draft",
+        "body": "[review-bot] draft",
         # The inline comments come back too: `contentDigest` binds them, so returning
         # only the body would have the digest certify text the reader never saw.
         "comments": [],
@@ -454,7 +454,7 @@ async def test_submit_review_posts_the_event_for_the_pending_review(monkeypatch)
     monkeypatch.setattr(source, "_invalidate_pull_request_cache", invalidate)
     calls = _stub_run_json(monkeypatch, _pending_reviews_payload())
     result = await source.submit_pull_request_review(
-        _SUBMIT_PR_URL, "4242", "approve", _digest("[code-review-sage] draft")
+        _SUBMIT_PR_URL, "4242", "approve", _digest("[review-bot] draft")
     )
     assert result == {"submitted": True, "event": "APPROVE"}
     # The cache is dropped BEFORE the mutation, so a cancelled request can never

@@ -3,7 +3,7 @@
  *  sorted and dormant rows and the hidden-folder reveal, and the folder-scoped
  *  create-failure notice. Built once per shell render (`createFolderBlocks`). */
 import { Fragment } from 'react'
-import { X, Eye, EyeOff, FolderPlus, FolderX, MessageSquare, MessageSquarePlus, Plus, Pencil, Pin, PinOff, Link2, MoreVertical, Settings } from 'lucide-react'
+import { X, Eye, EyeOff, FolderPlus, FolderX, XCircle, MessageSquare, MessageSquarePlus, Plus, Pencil, Pin, PinOff, Link2, MoreVertical, Settings, TextSearch } from 'lucide-react'
 import { FolderBody } from '../../components/FolderBody'
 import { FolderRail } from '../../components/FolderRail'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -16,6 +16,7 @@ import { computeFirstPinnedDescendant, folderOffersHide } from '../../utils/fold
 import { highlightText } from '../../utils/highlightText'
 import { Input } from '../../components/ui'
 import FolderMoveSubmenu from '../../components/FolderMoveSubmenu'
+import FolderRecentlyClosedSubmenu from '../../components/FolderRecentlyClosedSubmenu'
 import { ChannelBrandIcon, hasChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { DndDroppable } from '../../components/dnd'
 import { collectFolderSubtreeIds, countWithSubfolders, folderNameText } from '../../utils/folderTree'
@@ -40,16 +41,16 @@ import { offlineMenuRow, offlineProps } from '../../utils/offline'
 /** The folder block renderers for one shell render. */
 export function createFolderBlocks(shell: SidebarScope & LaneRows) {
   const { activeDrag, armHold, boardLaneActive, connected, createChatInFolder, deleteFolderWithConfirm,
-    disarmHold, dispatch, editName, editScope, editingId, filterHiddenFolders, folderCompare,
+    disarmHold, dispatch, editName, editScope, editingId, filterHiddenFolders, folderCompare, folderModeCompare,
     folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef, folderNameMatchIds,
     folderReorderable, folderSortMode, folderSubtrees, folders, foldersHoldingSessions, foldersWithActiveSubtree, heldLane,
-    hiddenByContainer, hideEmptyFolderBody, hideEmptyFolders, ime, instantCloseId, isActiveRow, isFolderFilteredOut,
+    hiddenByContainer, hideEmptyFolderBody, hideEmptyFolders, ime, instantCloseId, isFolderFilteredOut, keepCrewWorkerShown,
     isFolderHidden, listNarrowed, moveFolderTo, onMenuCloseAutoFocus, onOpenSlotInNewTab, onSelectSlot,
     pinned, pinnedFolderAncestors, pinnedFolderSubtree, renameCommit, renderSessionRow, renderStaleSection, revealFlash, revealedContainers,
-    searchRanked, setEditName, setEditScope, setEditingId, setFolderCleanupRoot, setFolderCreateError, setFolderModal, setFolderOfflineNotice, sidebarRows,
+    searchRanked, setEditName, setEditScope, setEditingId, setFolderCleanupRoot, setFolderCloseAllRoot, setFolderCreateError, setFolderModal, setFolderOfflineNotice, sidebarRows,
     slotFilter, slotFolders, splitStale, staleExpanded, startsAutomaticSection, suppressMenuRestore, kindSections,
     toggleCollapse, toggleFolderFilter, toggleReveal, unreadSet, updateFolderMutation,
-    conductorExpanded, subagentApprovalCounts } = shell
+    conductorExpanded, subagentApprovalCounts, searchScope } = shell
   /** The signals a folded crew's line reads: the same ones each worker's own row
    *  renders from, so the line and the rows it stands for agree. */
   /** Whether the person's menu on *folder* is its Delete-only menu: an empty
@@ -99,10 +100,11 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     return sidebarRows.folderTree.rowsIn(folderId).find(r => r.key === key) ?? null
   }
 
-  // The pinned folder each folder above a pin names in its locked Hide item.
+  // The pinned folder each folder above a pin names in its locked Hide item, in
+  // the mode's order (not the unread-first one), as the filter menu names it.
   const pinnedDescendantOf = pinnedFolderAncestors.size === 0
     ? new Map<string, ChatFolder>()
-    : computeFirstPinnedDescendant(folders, folderCompare)
+    : computeFirstPinnedDescendant(folders, folderModeCompare)
 
   const toggleListFolderCollapse = (folder: ChatFolder, from: HTMLElement) => {
     if (folder.collapsed) disarmHold()
@@ -339,6 +341,11 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
          *  and the choice. */}
         <Separator />
         {privateChatRows}
+        {/* Sessions closed from this folder, read when the submenu opens. */}
+        <FolderRecentlyClosedSubmenu variant={variant} folderId={folder.id} testId={tid('recently-closed')} />
+        <Item data-testid={tid('search-in')} onClick={() => { suppressMenuRestore(); searchScope.scopeTo(folder.id) }}>
+          <TextSearch size={13} /> {i18nT('pages.chatSidebar.search_in_folder')}
+        </Item>
         <Separator />
         {/* Re-parent: move this folder under another folder or back to the
          *  top level. Self + descendants are excluded (cycle guard). */}
@@ -398,6 +405,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
           <Item data-testid={tid('hide')} {...offlineMenuRow(connected, i18nT('utils.offline.hide_folders'), i18nT('pages.chatSidebar.hide_when_empty'), () => { updateFolderMutation.mutate({ id: folder.id, body: { hidden: true } }) })}><EyeOff size={13} /> {i18nT('pages.chatSidebar.hide_when_empty')}</Item>
         )}
         <Separator />
+        <Item className="text-danger focus:text-danger" data-testid={tid('close-all-sessions')} {...offlineMenuRow(connected, i18nT('utils.offline.close_sessions'), i18nT('pages.chatSidebar.close_all_sessions'), () => { setFolderCloseAllRoot(folder) })}><XCircle size={13} /> {i18nT('pages.chatSidebar.close_all_sessions')}</Item>
         <Item className="text-danger focus:text-danger" data-testid={tid('delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.delete_folder'), () => { deleteFolderWithConfirm(folder) })}><X size={13} /> {i18nT('pages.chatSidebar.delete_folder')}</Item>
         <Item className="text-danger focus:text-danger" data-testid={tid('close-and-delete')} {...offlineMenuRow(connected, i18nT('utils.offline.delete_folders'), i18nT('pages.chatSidebar.close_sessions_and_delete_menu'), () => { setFolderCleanupRoot(folder) })}><FolderX size={13} /> {i18nT('pages.chatSidebar.close_sessions_and_delete_menu')}</Item>
         {/* Last, so its mount on disconnect shifts no row under the pointer. */}
@@ -931,7 +939,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
      */
     const crewFold = foldCodeChannelCrews(allChildSlots, freshAll, staleAll, {
       narrowed: listNarrowed || slotFilter.trim() !== '', alsoShown: folderConductorSlot, expanded: conductorExpanded, signals: crewSignals,
-      keepShown: w => isActiveRow(w) || pinned.has(w.key),
+      keepShown: keepCrewWorkerShown,
     })
     const freshChildSlotsRaw = crewFold.fresh
     const staleChildSlots = crewFold.stale
@@ -946,7 +954,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
       const { rows: workers, container: crewContainer } = heldLane(open, scopeName, `${container}:crew:${id}`)
       return (
         <CodeChannelCrewWorkers key={`code-channel-crew-${id}`} conductorId={id}>
-          {workers.map((w, i) => renderSessionRow(w, depth + 2, i < workers.length - 1 && !isActiveRow(w) && !isActiveRow(workers[i + 1]), scopeName, scopeName, crewContainer))}
+          {workers.map((w, i) => renderSessionRow(w, depth + 2, workers[i + 1] ?? null, scopeName, scopeName, crewContainer))}
         </CodeChannelCrewWorkers>
       )
     }
@@ -989,15 +997,13 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     const folderConductorNode = folderConductorSlot && (
       <div key={`folder-conductor-${folder.id}`} data-folder-conductor={folder.id} className="relative">
         <span aria-hidden="true" className="absolute left-0 inset-y-1 w-0.5 rounded-full bg-accent" />
-        {renderSessionRow(folderConductorSlot, depth + 1, false, treeChildScope, treeChildScope, treeChildContainer, undefined, true, crewViewOf(folderConductorSlot))}
+        {renderSessionRow(folderConductorSlot, depth + 1, null, treeChildScope, treeChildScope, treeChildContainer, undefined, true, crewViewOf(folderConductorSlot))}
         {crewWorkerNodes(folderConductorSlot, treeChildScope, treeChildContainer)}
       </div>
     )
     freshChildSlots.forEach((s, i) => {
-      const isActive = isActiveRow(s)
-      const nextIsActive = isActiveRow(freshChildSlots[i + 1])
-      const showDivider = i < freshChildSlots.length - 1 && !isActive && !nextIsActive
-        && !startsAutomaticSection(freshChildSlots, i + 1) && !childHeaders[i + 1]
+      const dividerNext = i < freshChildSlots.length - 1
+        && !startsAutomaticSection(freshChildSlots, i + 1) && !childHeaders[i + 1] ? freshChildSlots[i + 1] : null
       if (startsAutomaticSection(freshChildSlots, i)) {
         // Keyed by the row it precedes, as the Fragment lanes key theirs. A
         // frame with two pinned-to-unpinned boundaries then gives each divider
@@ -1007,7 +1013,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
       const kindHeader = childHeaders[i]
       if (kindHeader) childNodes.push(<KindSectionHeader key={`kind-section-${kindHeader}-${folder.id}`} kind={kindHeader} />)
       const crew = crewViewOf(s)
-      childNodes.push(renderSessionRow(s, depth + 1, showDivider && !crew?.expanded, treeChildScope, treeChildScope, treeChildContainer, undefined, undefined, crew))
+      childNodes.push(renderSessionRow(s, depth + 1, crew?.expanded ? null : dividerNext, treeChildScope, treeChildScope, treeChildContainer, undefined, undefined, crew))
       const workerNodes = crew ? crewWorkerNodes(s, treeChildScope, treeChildContainer) : null
       if (workerNodes) childNodes.push(workerNodes)
     })

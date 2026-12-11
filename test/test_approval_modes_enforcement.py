@@ -302,7 +302,8 @@ class TestTheVerdictIsResolvedAtCeilingInstall:
 
         assert so.yolo_policy_permits() is False
         # The trust modes are read from the installed ceiling's rule alone (no
-        # governance read), so they follow that rule: `trust` denied, `trust_reads` not.
+        # governance read), so they follow that rule: `trust` denied, `trust_reads` not,
+        # and approve-for-me (the oss edition) allowed, as the deny rule leaves it out.
         assert so.cached_disabled_approval_modes() == ["trust", "yolo"], (
             "reporting nothing-denied on a resolve error would unhide a mode the "
             "gate is refusing"

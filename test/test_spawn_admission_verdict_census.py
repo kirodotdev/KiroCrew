@@ -19,7 +19,7 @@ kernel memory-pressure hold, a full cap, a paused cap, the stagger -- always
 queues; only the policy gates (memory identity, cwd, governance, the parent
 spec's allowlist) and a store that cannot hold the row refuse. The one capacity
 terminal is the pressure hold's bound: a start it kept past
-``_PRESSURE_HOLD_MAX_WAIT_SECS`` is ended "never started", after its caller was
+``agent.subagent_queue_max_wait_secs`` is ended "never started", after its caller was
 told it was queued, never as the answer to its submission.
 """
 
@@ -58,6 +58,8 @@ _POLICY_REFUSALS = frozenset(
     {
         "rejected_empty_task",
         "rejected_invalid_cwd",
+        # spawn_run's isolate without a cwd, or with a value but "worktree".
+        "rejected_invalid_isolate",
         "rejected_depth_cap",  # the child would sit past _MAX_SPAWN_DEPTH
         "denied",  # governance, and the parent spec's availableAgents
         "rejected",  # the spawn-approval prompt said no, or had no surface

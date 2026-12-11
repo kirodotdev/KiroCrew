@@ -13,6 +13,7 @@ import FolderMoveSubmenu from '../components/FolderMoveSubmenu'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '../components/ui/context-menu'
 import type { ChatFolder } from '../types'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const { device } = vi.hoisted(() => ({ device: { touch: true } }))
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => device.touch }))
@@ -93,7 +94,7 @@ describe('FolderMoveSubmenu inline on touch', () => {
     expect(onPick).toHaveBeenCalledWith('n4')
   })
 
-  it('sessions-list context menu: the same inline body has no capped inner box', () => {
+  it('sessions-list context menu: the same inline body has no capped inner box', async () => {
     const onPick = vi.fn()
     renderWithProviders(
       <ContextMenu>
@@ -111,5 +112,6 @@ describe('FolderMoveSubmenu inline on touch', () => {
     expectNoInnerScrollBox(last)
     fireEvent.click(last)
     expect(onPick).toHaveBeenCalledWith('f13')
+    await waitForMenuFocusRestore()
   })
 })

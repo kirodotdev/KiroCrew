@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import beacon
+from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -31,13 +32,13 @@ from kiro_crew.config.loader import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
+    _deep_merge,
     drop_extra_section_keys,
-    drop_retired_section_keys,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
 from kiro_crew.config.superseded_defaults import (
-    ack_explicit_write,
+    ack_explicit_write_tree,
     acked_superseded,
     adopt_coerced_keys,
     adopted_superseded,
@@ -158,18 +159,6 @@ def _refuse_missing_workspace_dirs(data: dict, current: dict) -> dict:
     return data
 
 
-def _ack_explicit_config_write(key: str, value: object) -> None:
-    """Ack only submitted keys, including children of a whole-section write.
-
-    Called under the destination config lock, before publication. Let an ack
-    refusal abort the write rather than save a choice the next load would adopt.
-    """
-    ack_explicit_write(key, value)
-    if isinstance(value, dict):
-        for child, child_value in value.items():
-            _ack_explicit_config_write(f"{key}.{child}", child_value)
-
-
 def _ack_edited_values(prefix: str, old: object, new: object) -> None:
     """Ack each value of *new* that differs from *old*, as ``config set`` acks what it writes.
 
@@ -181,9 +170,9 @@ def _ack_edited_values(prefix: str, old: object, new: object) -> None:
             if child in old:
                 _ack_edited_values(key, old[child], child_value)
             else:
-                _ack_explicit_config_write(key, child_value)
+                ack_explicit_write_tree(key, child_value)
     elif not strict_json_equal(old, new):
-        _ack_explicit_config_write(prefix, new)
+        ack_explicit_write_tree(prefix, new)
 
 
 def _warn_if_bot_name_altered(key: str, parsed: object) -> None:
@@ -312,6 +301,27 @@ def _config_cmd(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def _show_policy_registry_mode(d: dict, key: str | None) -> None:
+    """Make *d* show ``agent.mcp_registry_mode`` on where the security policy turns it on.
+
+    Only what ``config get`` prints changes: the stored value is left as it is, so
+    taking the field out of the policy gives the machine its own value back. When the
+    printed value includes the key, stderr says where it comes from.
+    """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    agent = d.get("agent")
+    if not isinstance(agent, dict) or not registry_mode_set_by_policy():
+        return
+    agent["mcp_registry_mode"] = True
+    if not key or key in ("agent", "agent.mcp_registry_mode"):
+        print(
+            "ℹ️  agent.mcp_registry_mode is true: your administrator's security policy "
+            "sets it (mcp_registry_mode), and this machine's own value cannot turn it off.",
+            file=sys.stderr,
+        )
+
+
 def _run_config_cmd(args: argparse.Namespace) -> None:
     action = getattr(args, "config_action", None)
     if action == "get":
@@ -319,6 +329,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         cfg = KiroCrewConfig.load()
         d = cfg.to_dict()
         key = getattr(args, "key", None)
+        _show_policy_registry_mode(d, key)
         sel().log_api_access(
             caller="cli",
             operation="config_get",
@@ -416,7 +427,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                             _refuse_missing_workspace_dirs(one, base)
                             local_warnings.append(str(e))
                 for key, value in data.items():
-                    _ack_explicit_config_write(key, value)
+                    ack_explicit_write_tree(key, value)
                 return data
 
             # ``--local`` writes the overlay (config.local.json), whose values win
@@ -583,9 +594,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # Both destinations take the key check, BEFORE the split: the
             # overlay outranks config.json, so a key nothing reads written there
             # looks like a pinned setting and silently does nothing
-            # (kirodotdev/KiroCrew#9909: `config set --local memory.enabled false`).
+            # (e.g. `config set --local memory.enabled false`).
             _refuse_unknown_key(key, parsed, overlay=use_local)
-            model_error = _extraction_model_error(key, parsed)
+            model_error = _extraction_model_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:
                 print(f"❌ {key}: {model_error}", file=sys.stderr)
                 sys.exit(1)
@@ -602,13 +613,15 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 # lock hold: the mutate callback receives {} and writes the
                 # single key from scratch. No second critical section needed.
                 dropped: list[str] = []
+                local_before: list[object] = []
 
                 def _mutate_local_overlay(_existing: dict) -> dict:
                     # Read under the same lock as the write, so the keys named
                     # are the ones this write really removed.
                     dropped[:] = _overlay_keys_dropped(_dict_get(_existing, key), parsed, key)
+                    local_before[:] = [_dict_get(_existing, key)]
                     _dict_set_create(_existing, key, parsed)
-                    _ack_explicit_config_write(key, parsed)
+                    ack_explicit_write_tree(key, parsed)
                     return _existing
 
                 try:
@@ -634,6 +647,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)} (saved to config.local.json)")
+                _print_restart_hint(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))
                 if dropped:
                     _print_dropped_overlay_keys(key, dropped)
                 _warn_if_bot_name_altered(key, parsed)
@@ -641,6 +655,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 _warn_unapproved_share_names(key, parsed)
                 _warn_if_not_finite(key, parsed)
             else:
+                base_before: list[object] = []
 
                 def _mutate_base(existing: dict) -> dict:
                     # Apply the set on the freshly-locked raw data.
@@ -649,10 +664,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     # their intermediate keys created.
                     # *existing* is config.json as stored, which holds no overlay
                     # values to keep out, so every other key is left as it is.
+                    base_before[:] = [_dict_get(existing, key)]
                     _dict_set_create(existing, key, parsed)
-                    _ack_explicit_config_write(key, parsed)
-                    # This raw write bypasses save(), which is what drops retired keys.
-                    drop_retired_section_keys(existing)
+                    ack_explicit_write_tree(key, parsed)
                     return existing
 
                 try:
@@ -679,6 +693,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 shadowed = _overlay_shadowing_keys(_written_leaf_paths(key, parsed))
                 if shadowed:
                     _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
+                _print_restart_hint(key, base_before[0], parsed, base=True)
                 bot_name = ("agent", "bot_name")
                 if not any(bot_name[: len(s)] == s for s in shadowed):
                     # A shadowed name never loads, so its sanitized spelling
@@ -719,7 +734,7 @@ def _run_editor(editor: str, path: Path) -> int:
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
     """
-    with subprocess.Popen([editor, str(path)]) as proc:
+    with subprocess.Popen([editor, str(path)], env=dict(os.environ)) as proc:
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             return proc.wait()
@@ -880,6 +895,18 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     if wanted:
         known = {e.dotted_key for e in drifted} | {c.dotted_key for c, _ in coerced}
         unknown = [k for k in wanted if k not in known]
+        # ``--adopt`` is not held, so its own boot load may already have adopted a
+        # named auto-adopt row: that key is done, not unknown.
+        # Done means the ledger names it AND config.json does not store it: a key
+        # that still holds a value is drift (adopted below) or not drift (refused).
+        adopted_now = adopted_superseded() if getattr(args, "adopt", False) else {}
+        done = [k for k in unknown if k in adopted_now and stored_value_or_none(raw, k) is None]
+        for key in done:
+            print(f"✅ {adoption_summary(key, adopted_now[key])}")
+        unknown = [k for k in unknown if k not in done]
+        wanted = [k for k in wanted if k not in done]
+        if not wanted and not unknown:
+            return
         if unknown:
             print(
                 "❌ Not holding a superseded default or a coerced value: " + ", ".join(unknown),
@@ -1185,6 +1212,74 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
         )
 
 
+def _print_restart_hint(
+    key: str,
+    before: object,
+    after: object,
+    base: bool = False,
+) -> None:
+    """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
+
+    The config watcher reloads such a key but no applier adopts it, so each leaf the
+    write set or dropped whose value moved and that the overlay does not shadow (a
+    shadowed one never loads) is checked on its own, as ``config defaults --adopt``
+    does per key. A leaf dropped from the overlay counts too: the base value it
+    uncovers may differ. *base* marks a ``config.json`` write, whose leaves the
+    overlay may shadow; each leaf, set or dropped, is checked against it on its own.
+    """
+    # Imported here: the schema builds the full registry at import time, which
+    # the other config actions never need.
+    from kiro_crew.config.schema import requires_restart
+
+    depth = len(key.split("."))
+    keys: list[str] = []
+    # Both sides: replacing an object can drop a leaf the write never names.
+    leaves = _written_leaf_paths(key, after)
+    if before is not _MISSING:
+        leaves += [leaf for leaf in _written_leaf_paths(key, before) if leaf not in leaves]
+    for leaf in leaves:
+        if base and _overlay_shadowing_keys([leaf]):
+            continue
+        if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
+            continue
+        dotted = _addressable_key(leaf)
+        if requires_restart(dotted) and dotted not in keys:
+            keys.append(dotted)
+    if keys:
+        print(
+            "Restart the gateway for a running instance to pick up: "
+            + ", ".join(keys)
+            + " (kirocrew restart)"
+        )
+
+
+def _loaded_at(key: str, overlay_value: object) -> object:
+    """The value that loads at *key* when the overlay holds *overlay_value* there.
+
+    Merged over ``config.json`` as the loader merges, so a ``--local`` write that
+    leaves the loaded value as it was asks for no restart.
+    """
+    try:
+        raw = json.loads(read_endorsed_config_text(config_path()))
+    except (OSError, ValueError):
+        raw = {}
+    base_value = _dict_get(raw, key) if isinstance(raw, dict) else _MISSING
+    if overlay_value is _MISSING:
+        return base_value
+    if isinstance(base_value, dict) and isinstance(overlay_value, dict):
+        return _deep_merge(base_value, overlay_value)
+    return overlay_value
+
+
+def _leaf_at(value: object, parts: tuple[str, ...]) -> object:
+    """The value at segment path *parts* under *value*, or ``_MISSING``."""
+    for part in parts:
+        if not isinstance(value, dict) or part not in value:
+            return _MISSING
+        value = value[part]
+    return value
+
+
 def _dict_get(d: dict, key: str) -> object:
     """Get a value from a nested dict using dot-separated key."""
     parts = key.split(".")
@@ -1408,6 +1503,12 @@ def _declared_enum_value(key: str, value: object) -> object:
     entry = _declared_entry(key)
     if entry is None or not entry.enum_values:
         return value
+    if key == "memory.inject_lessons_per_turn" and isinstance(value, bool):
+        # Was a boolean before it had a shadow mode: `true` / `false` still
+        # write its mode, as a stored bool reads.
+        from kiro_crew.config.memory_sections import inject_lessons_per_turn_mode_from
+
+        return inject_lessons_per_turn_mode_from(value)
     if value in entry.enum_values:
         return value
     if key == "stt.provider" and isinstance(value, str):

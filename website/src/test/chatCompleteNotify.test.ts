@@ -344,9 +344,10 @@ describe('useWebSocket chat_done native toast', () => {
     window.addEventListener(MC_NOTIFICATION_EVENT, onSound)
     try {
       act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: 'slot-input', ...frame } }) })
-      // No question card preceded this frame, so the completion chime is the
-      // one sound — and the toast may carry the OS sound too (not silent).
-      expect(kinds).toEqual(['turn'])
+      // No question card preceded this frame, so the completion's sound is the
+      // one sound, the approval sound because the turn waits on the user — and
+      // the toast may carry the OS sound too (not silent).
+      expect(kinds).toEqual(['approval'])
       expect(CONSTRUCTED).toHaveLength(1)
       expect(CONSTRUCTED[0].title).toBe('Roll out the migration')
       expect(CONSTRUCTED[0].options?.body).toBe('Waiting for your input')
@@ -371,6 +372,21 @@ describe('useWebSocket chat_done native toast', () => {
     expect(CONSTRUCTED).toHaveLength(1)
     expect(CONSTRUCTED[0].options?.body).toBe('Response ready')
     expect(CONSTRUCTED[0].options?.silent).toBe(false)
+  })
+
+  it('still toasts outside the sound hours, without the OS sound', () => {
+    saveChatCompleteNotify(true)
+    // Sound hours on with no day allowed, so every moment is outside them.
+    localStorage.setItem('mc-notification-sound', JSON.stringify({ schedule: { on: true, days: Array(7).fill(null) } }))
+    onTestFinished(() => { localStorage.removeItem('mc-notification-sound') })
+    const ws = mountOpened()
+    seedSlot('slot-done', 'Refactor the planner')
+
+    act(() => { ws.simulateMessage({ type: 'chat_done', data: { slot: 'slot-done' } }) })
+
+    expect(CONSTRUCTED).toHaveLength(1)
+    expect(CONSTRUCTED[0].options?.body).toBe('Response ready')
+    expect(CONSTRUCTED[0].options?.silent).toBe(true)
   })
 
   it('does not toast while the user has not opted in', () => {

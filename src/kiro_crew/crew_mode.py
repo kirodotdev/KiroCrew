@@ -41,7 +41,9 @@ ask it the same question.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import contextlib
+import contextvars
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any, Final
 
 from kiro_crew.agent_files import (
@@ -101,6 +103,11 @@ DISPATCHER_FIELD: Final[str] = "crew_dispatched_by"
 #: (``docs/request-for-change/rfc-crewmate-workers-under-the-crewmate.md``).
 MATE_ROOT_FIELD: Final[str] = "mate_root"
 MATE_DISPATCHER_FIELD: Final[str] = "mate_dispatched_by"
+#: On a mate thread's own row only: whether the sessions it dispatched stay in the
+#: person's lists (:func:`mate_lists_sessions`). True keeps them listed; False
+#: leaves them out, for the Bot's Sessions tab alone. Read by
+#: :func:`list_view` and the dashboard's ``crewModeView``.
+MATE_LISTED_FIELD: Final[str] = "bot_sessions_listed"
 #: The slot ``mode`` of a mate thread: ``members.DM_SLOT_MODE``, spelled here because
 #: this module is a leaf (``test_crew_mode_mate_stamps`` pins the two equal).
 MATE_SLOT_MODE: Final[str] = "member"
@@ -131,6 +138,22 @@ def _live_cfg() -> Any:
         return live.snapshot()
     except Exception:
         return None
+
+
+def mate_lists_sessions(agent: Any) -> bool:
+    """Whether Bot *agent*'s sessions stay in the person's lists, by the live config.
+
+    On for every Bot while ``dashboard.show_bot_sessions_in_list`` is on; otherwise
+    the Bot's own ``show_sessions_in_list``, which the loader reads as off when the
+    Bot's config leaves it unset. Off when no live config or Bot record is read, or
+    the value is not a real bool. No I/O.
+    """
+    cfg = _live_cfg()
+    if getattr(getattr(cfg, "dashboard", None), "show_bot_sessions_in_list", False) is True:
+        return True
+    agents = getattr(cfg, "agents", None)
+    record = agents.get(agent) if isinstance(agents, Mapping) and isinstance(agent, str) else None
+    return getattr(record, "show_sessions_in_list", False) is True
 
 
 def _agent_of(cfg: Any) -> str:
@@ -282,6 +305,67 @@ def persisted_parents() -> dict[str, str]:
     }
 
 
+class LineageView:
+    """One reading of the crew log's persisted lineage, for one ownership decision.
+
+    Every hop of a walk, and every owner a caller places in one decision, reads its
+    edge from this one snapshot (``SessionTreeProjection.edge_snapshot``), so no walk
+    combines an edge from one generation with an edge from the next.
+    :meth:`current` says whether the projection has moved since: a caller commits a
+    decision only while it has not. With the crew log off or unseeded every edge
+    reads ``("", False)``, and the view is always current.
+    """
+
+    def __init__(self) -> None:
+        self._tree: Any = None
+        self._snap: Any = None
+        try:
+            from kiro_crew.crew_log import emit as crew_log_emit
+
+            if not crew_log_emit.enabled():
+                return
+            from kiro_crew.crew_log.session_tree_projection import projection
+
+            tree = projection()
+            if not tree.seeded_for_current_store:
+                return
+            self._snap = tree.edge_snapshot()
+            self._tree = tree
+        except Exception:
+            self._tree = self._snap = None
+
+    def edge(self, slot: str) -> tuple[str, bool]:
+        """*slot*'s persisted creator and whether that exact edge is verified."""
+        if self._snap is None:
+            return "", False
+        return self._snap.edge(slot)
+
+    def current(self) -> bool:
+        """Whether the lineage this view read is still the projection's. Never raises."""
+        if self._tree is None:
+            return True
+        try:
+            return bool(self._tree.snapshot_is_current(self._snap))
+        except Exception:
+            return False
+
+
+_LINEAGE_VIEW: contextvars.ContextVar[LineageView | None] = contextvars.ContextVar(
+    "crew_mode_lineage_view", default=None
+)
+
+
+@contextlib.contextmanager
+def one_lineage_reading() -> Iterator[LineageView]:
+    """Place every walk inside the block against one fresh :class:`LineageView`."""
+    view = LineageView()
+    token = _LINEAGE_VIEW.set(view)
+    try:
+        yield view
+    finally:
+        _LINEAGE_VIEW.reset(token)
+
+
 def persisted_tree_slots() -> frozenset[str] | None:
     """Every slot the crew log's session tree holds a node for, or ``None`` when unread.
 
@@ -359,6 +443,16 @@ def _creator_of(
     saved: str = "",
     untracked: bool = False,
 ) -> str:
+    """See :func:`_creator_and_source`; the creator only."""
+    return _creator_and_source(row, settled, saved, untracked)[0]
+
+
+def _creator_and_source(
+    row: Mapping[str, Any],
+    settled: bool = False,
+    saved: str = "",
+    untracked: bool = False,
+) -> tuple[str, bool]:
     """The slot key that holds *row* now, or ``""``.
 
     The crew log's ``parent`` edge first: it is the current lineage, which an
@@ -368,18 +462,21 @@ def _creator_of(
     session tree holds no node for it at all (*untracked*): then *saved*, the
     ``created_by`` its metadata line names, stands in. Otherwise ``created_by``
     (the birth stamp), then *saved*, stand in for a missing edge.
+
+    The second value is whether the creator is corroborated: False only when it
+    came from *saved*, the metadata line's own claim, which nothing checked.
     """
     parent = row.get("parent")
     if isinstance(parent, Mapping):
         cited = parent.get("slot") or parent.get("key")
         if isinstance(cited, str) and cited:
-            return cited
+            return cited, True
     if settled and "parent" in row and not row.get("lineage_pending"):
-        return saved if untracked else ""
+        return (saved, False) if untracked and saved else ("", True)
     created_by = row.get("created_by")
     if isinstance(created_by, str) and created_by:
-        return created_by
-    return saved
+        return created_by, True
+    return saved, not saved
 
 
 def _live_ancestor_of(row: Mapping[str, Any]) -> str:
@@ -489,6 +586,9 @@ def stamp_rows(
         row.pop(DISPATCHER_FIELD, None)
         row.pop(MATE_ROOT_FIELD, None)
         row.pop(MATE_DISPATCHER_FIELD, None)
+        row.pop(MATE_LISTED_FIELD, None)
+        if key in mate_roots:
+            row[MATE_LISTED_FIELD] = mate_lists_sessions(row.get("agent"))
         if key in roots or key in mate_roots:
             continue
         seen = {key}
@@ -569,6 +669,16 @@ def slot_is_crew_mode_root(slot: Any) -> bool:
     return _row_is_root(row) and not _live_creator_of(row)
 
 
+def slot_is_mate_thread(slot: Any) -> bool:
+    """Whether live slot *slot* is a Bot's own thread, by its slot ``mode`` alone.
+
+    The rule :func:`_row_is_mate_root` applies to a row (app and remote rows left
+    out), read off the slot itself: unlike :func:`known_mate_roots` it needs no
+    slot-frame walk, so it holds from the first read after a restart.
+    """
+    return _row_is_mate_root(_live_row(slot))
+
+
 def in_crew_tree(row: Mapping[str, Any] | None) -> bool:
     """Whether a stamped row is a Crew Mode root or one of its workers."""
     return bool(row) and bool(row.get(ROOT_FIELD) or row.get(WORKER_FIELD))  # type: ignore[union-attr]
@@ -589,8 +699,10 @@ def list_view(rows: list[dict[str, Any]], view: str, *, agent: bool) -> list[dic
     A session a Crew Mode root dispatched is that root's to show (its side panel's
     worker list), so a PERSON's list leaves it out unless *view* is ``all``. A
     session a live mate thread dispatched (:data:`MATE_ROOT_FIELD`) is the mate's
-    Sessions tab's to show and is left out the same way; the mate thread itself
-    stays, and a session whose mate thread is not in *rows* (closed) stays too. An *agent*'s read keeps every row
+    Sessions tab's to show and is left out the same way, unless its Bot's sessions
+    are listed (:data:`MATE_LISTED_FIELD` on the mate thread's row,
+    :func:`mate_lists_sessions`); the mate thread itself stays, and a session whose mate
+    thread is not in *rows* (closed) stays too. An *agent*'s read keeps every row
     by default: its folder, status and lineage tools resolve their own and their
     children's rows from this list.
 
@@ -600,7 +712,11 @@ def list_view(rows: list[dict[str, Any]], view: str, *, agent: bool) -> list[dic
     """
     if view == VIEW_ALL or agent:
         return rows
-    hiding = {r["key"] for r in rows if r.get("mode") == MATE_SLOT_MODE and r.get("key")}
+    hiding = {
+        r["key"]
+        for r in rows
+        if r.get("mode") == MATE_SLOT_MODE and r.get("key") and r.get(MATE_LISTED_FIELD) is not True
+    }
     return [r for r in rows if not r.get(WORKER_FIELD) and r.get(MATE_ROOT_FIELD) not in hiding]
 
 
@@ -657,13 +773,13 @@ def live_stamp_rows(
     return {str(row["key"]): row for row in rows}
 
 
-def share_tree_root(
+def share_tree_placement(
     slots: Mapping[str, Any],
     slot_key: str,
     parents: Mapping[str, Any] | None = None,
     *,
     settled: bool = False,
-) -> str:
+) -> tuple[str, bool]:
     """The top of live slot *slot_key*'s creator chain: its session tree's root.
 
     Read by chat runtime sharing (``acp.chat_runtime_sharing.share_tree_root_of``)
@@ -674,6 +790,11 @@ def share_tree_root(
     mode: a Bot thread, a conductor and a plain chat all root their own tree. A
     slot with no creator is its own root, and the walk stops on a repeat, so a
     cycle in forged records cannot loop. No I/O.
+
+    The second value is whether the placement is verified: every hop came from
+    the crew log, the frame or a birth stamp rather than a metadata line's own
+    claim, and the root is a live slot. A placeholder creator (the unverified
+    sentinel, a ``cron:`` job) is never a live slot, so it is never verified.
     """
     rows: dict[str, dict[str, Any]] = {}
     for slot in list(slots.values()):
@@ -686,7 +807,7 @@ def share_tree_root(
     settled = settled and parents is not None
     tree: list[frozenset[str] | None] = []
 
-    def creator_of(key: str, row: Mapping[str, Any]) -> str:
+    def creator_of(key: str, row: Mapping[str, Any]) -> tuple[str, bool]:
         saved = row.get("saved_created_by") or ""
         if not isinstance(saved, str) or saved == key:
             saved = ""
@@ -696,19 +817,30 @@ def share_tree_root(
                 tree.append(persisted_tree_slots())
             known = tree[0]
             untracked = known is not None and key not in known and f"dashboard:{key}" not in known
-        return _creator_of(row, settled, saved, untracked)
+        creator, corroborated = _creator_and_source(row, settled, saved, untracked)
+        parent = row.get("parent")
+        cited = (parent.get("slot") or parent.get("key")) if isinstance(parent, Mapping) else ""
+        if creator and creator == cited:
+            # A frame edge must be the projection's current, verified edge.
+            edge, edge_verified = persisted(key)
+            corroborated = corroborated and edge == creator and edge_verified
+        return creator, corroborated
 
-    lineage: list[Mapping[str, str]] = []
+    lineage = _LINEAGE_VIEW.get() or LineageView()
 
-    def persisted(key: str) -> str:
-        if not lineage:
-            lineage.append(persisted_parents())
-        return lineage[0].get(key, "") or ""
+    def persisted(key: str) -> tuple[str, bool]:
+        return lineage.edge(key)
 
     root = slot_key
     seen = {slot_key}
     current: Mapping[str, Any] | None = rows.get(slot_key)
-    creator = creator_of(slot_key, current) if current is not None else persisted(slot_key)
+    verified = True
+    if current is not None:
+        creator, corroborated = creator_of(slot_key, current)
+        verified = corroborated
+    else:
+        creator, edge_verified = persisted(slot_key)
+        verified = not creator or edge_verified
     while creator and creator not in seen:
         root = creator
         seen.add(creator)
@@ -716,11 +848,26 @@ def share_tree_root(
         if above is None:
             live_ancestor = _live_ancestor_of(current) if current is not None else ""
             current = None
-            creator = live_ancestor or persisted(creator)
+            if live_ancestor:
+                # ``parent.key`` picks the live ancestor; only the persisted edges
+                # from the closed creator up to it can certify the jump.
+                hop, walked = creator, set(seen)
+                while hop != live_ancestor:
+                    hop, edge_verified = persisted(hop)
+                    verified = verified and edge_verified
+                    if not hop or hop in walked:
+                        verified = False
+                        break
+                    walked.add(hop)
+                creator = live_ancestor
+            else:
+                creator, edge_verified = persisted(creator)
+                verified = verified and (not creator or edge_verified)
             continue
         current = above
-        creator = creator_of(creator, above)
-    return root
+        creator, corroborated = creator_of(creator, above)
+        verified = verified and corroborated
+    return root, verified and root in rows
 
 
 def mate_workers_of(rows: Iterable[Mapping[str, Any]], root_key: str) -> list[Mapping[str, Any]]:

@@ -54,18 +54,19 @@ import json
 import logging
 import os
 import re
-import shlex
 import stat
 import threading
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from kiro_crew.platform.tools_settings_aliases import canonical_tools_settings
 from kiro_crew.validation import is_registered_agent_name
 
 logger = logging.getLogger(__name__)
+
+_WINDOWS = os.name == "nt"
 
 #: Suffix of the derived spec's name and filename stem. Two dashes, the same
 #: separator apps use for ``<app>--<agent>`` (``apps/bridges._namespace``), so a
@@ -177,8 +178,12 @@ def readonly_base_name(name: str) -> str | None:
     return match.group("base") if match else None
 
 
-def unavailable_mode_explanation(agent: str) -> tuple[str, str]:
+def unavailable_mode_explanation(agent: str, *, kiro_cli_engine: bool = False) -> tuple[str, str]:
     """``(cause, remedy)`` for kiro-cli not advertising *agent* as a mode.
+
+    *kiro_cli_engine* says the refusing session runs on the Kiro CLI harness, the
+    one launch that drives kiro-cli's v2 engine: only there can the present-file
+    answer name the v3 agent format (:func:`_ordinary_mode_explanation`).
 
     Completes the "Agent mode ... is not available" refusal the ACP layer raises,
     which puts the cause before its "Refusing to run the backend default mode"
@@ -203,7 +208,7 @@ def unavailable_mode_explanation(agent: str) -> tuple[str, str]:
     """
     base = readonly_base_name(agent)
     if base is None or not _is_published_readonly_spec(agent):
-        return _ordinary_mode_explanation(agent)
+        return _ordinary_mode_explanation(agent, kiro_cli_engine=kiro_cli_engine)
     return (
         f"{agent!r} is the read-only spec Kiro Crew derives from {base!r} for side "
         "replies: a side turn writes it, `kirocrew setup` does not, and kiro-cli lists "
@@ -218,13 +223,24 @@ def unavailable_mode_explanation(agent: str) -> tuple[str, str]:
 #: whole agent is dropped, while Python's ``json`` (last key wins) reads it fine.
 _ALIASED_SPEC_KEYS = (("includeMcpJson", "useLegacyMcpJson"),)
 
+#: Fields of the agent format kiro-cli's v3 engine reads, and the two of the older
+#: format. A file with a key among the first (an empty value counts, as it does to
+#: kiro-cli) and none of the second is one
+#: kiro-cli may list as "(v3 format)"; the check only decides when the refusal
+#: points at that listing, never states kiro-cli's rule as the cause.
+_V3_FORMAT_FIELDS = ("permissions", "excludedTools", "includePowers")
+_V2_FORMAT_FIELDS = ("allowedTools", "toolsSettings")
 
-def _shell_quoted(path: Path) -> str:
-    """*path* as one shell argument: POSIX single quotes, or Windows double quotes."""
-    text = str(path)
-    if os.name == "nt":
-        return f'"{text}"' if any(c.isspace() for c in text) else text
-    return shlex.quote(text)
+
+def kas_offered() -> bool:
+    """Whether a spawn naming backend ``kas`` would be admitted here now. Wording only."""
+    from kiro_crew.kiro_on_kas_notice import kas_backend_offered
+
+    try:
+        return kas_backend_offered()
+    except Exception:  # noqa: BLE001 -- wording only; the refusal is raised regardless
+        logger.debug("could not tell whether backend kas is offered", exc_info=True)
+        return False
 
 
 def _home_relative(path: Path) -> str:
@@ -235,22 +251,28 @@ def _home_relative(path: Path) -> str:
         return str(path)
 
 
-def _ordinary_mode_explanation(agent: str) -> tuple[str, str]:
+def _ordinary_mode_explanation(agent: str, *, kiro_cli_engine: bool = False) -> tuple[str, str]:
     """``(cause, remedy)`` for an agent that is not a published read-only spec.
 
     A missing ``~/.kiro/agents/<agent>.json`` keeps the "likely missing" answer,
     except when *agent* is the configured ``agent.default_agent`` and not a spec
-    setup writes: :func:`missing_default_agent_explanation` names the setting.
-    A file that IS present was found but not listed, which means kiro-cli refused
+    setup writes: :func:`missing_default_agent_explanation` names the setting,
+    and except for a Bot's agent: :func:`bot_agent_explanation` names the
+    dashboard. A file that IS present was found but not listed, which means kiro-cli refused
     it or started before it was written, so the answer says that and points at
     ``kiro-cli agent validate``, the one check that reports kiro-cli's own parse
     error. A file that sets a key and its alias together names both
-    keys, since that is a parse failure Python's ``json`` cannot see.
+    keys, since that is a parse failure Python's ``json`` cannot see. On the Kiro
+    CLI harness (*kiro_cli_engine*), a file shaped like the v3 agent format
+    (:data:`_V3_FORMAT_FIELDS`, none of :data:`_V2_FORMAT_FIELDS`) is pointed at
+    kiro-cli's own ``agent list``, which marks such a file, and at backend ``kas``,
+    which serves it; ``validate`` passes such a file, so it is not the remedy there.
     """
     from kiro_crew.agent import kiro_agents_dir_path
     from kiro_crew.agent_discovery import _read_agent_spec
+    from kiro_crew.shell_quoting import shell_quoted
 
-    display = f"~/.kiro/agents/{agent}.json"
+    display = f"{_home_relative(kiro_agents_dir_path())}/{agent}.json"
     missing = (
         f"its {display} is likely missing.",
         "Run `kirocrew setup --agent-only` to materialize the agent config.",
@@ -271,12 +293,12 @@ def _ordinary_mode_explanation(agent: str) -> tuple[str, str]:
         logger.debug("could not read %s to word a mode refusal", target, exc_info=True)
         return missing
     if not present:
-        return missing_default_agent_explanation(agent) or missing
+        return bot_agent_explanation(agent) or missing_default_agent_explanation(agent) or missing
     # Name the file that was probed: ``KIRO_HOME`` can move kiro-cli's agents
     # directory away from ``~/.kiro/agents``, and the command has to validate the
     # file kiro-cli dropped, not a copy at the default path.
     display = _home_relative(target)
-    validate = f"`kiro-cli agent validate --path {_shell_quoted(target)}`"
+    validate = f"`kiro-cli agent validate --path {shell_quoted(target)}`"
     if isinstance(data, dict):
         for key, alias in _ALIASED_SPEC_KEYS:
             if key in data and alias in data:
@@ -287,11 +309,58 @@ def _ordinary_mode_explanation(agent: str) -> tuple[str, str]:
                     f"Remove {alias!r} and keep {key!r}, then start a new session. "
                     f"{validate} shows kiro-cli's own verdict.",
                 )
+        if (
+            kiro_cli_engine
+            and any(k in data for k in _V3_FORMAT_FIELDS)
+            and not any(k in data for k in _V2_FORMAT_FIELDS)
+        ):
+            return (
+                f"its {display} is present, but kiro-cli did not list it. If `kiro-cli "
+                "agent list` marks it (v3 format), it is an agent for kiro-cli's v3 "
+                "engine, and Kiro Crew's Kiro CLI backend runs kiro-cli's v2 engine.",
+                (
+                    "Spawn it with backend 'kas', which runs kiro-cli's v3 engine."
+                    if kas_offered()
+                    else "No backend offered on this host runs kiro-cli's v3 engine."
+                ),
+            )
     return (
         f"its {display} is present, but kiro-cli did not list it: kiro-cli's own "
         "parser rejected the file, or kiro-cli started before the file was written.",
         f"Run {validate} to see kiro-cli's parse error. If it passes, start a new "
         "session so a fresh kiro-cli lists the agent.",
+    )
+
+
+def bot_agent_explanation(agent: str) -> tuple[str, str] | None:
+    """``(cause, remedy)`` when *agent* is a Bot's agent, kept outside the agents folder.
+
+    A Bot chats on the mate conductor and works through the mate worker, and a
+    Bot may own its file; all three live in ``mates/agents/``
+    (:func:`kiro_crew.config.paths.mate_agents_dir`), which kiro-cli does not
+    list and ``kirocrew setup --agent-only`` does not write, so the setup remedy
+    cannot fix one. The dashboard runs a Bot's chat, so the remedy points there.
+
+    ``None`` for any other name, and on any probe failure. Blocking I/O (two
+    stats): run it off the event loop. Never raises, since it only words a refusal.
+    """
+    # Deferred for import weight: mcp-core loads this module before it lists its
+    # tools, and test_mcp_listing_import_budget caps what that path imports.
+    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.config.paths import mate_agents_dir
+    from kiro_crew.mate_worker import _mate_file_on_disk
+
+    try:
+        if not (is_mate_service_agent(agent) or _mate_file_on_disk(agent)):
+            return None
+        folder = _home_relative(mate_agents_dir())
+    except Exception:  # noqa: BLE001 -- wording only; the refusal is raised regardless
+        logger.debug("could not check whether %r is a Bot's agent", agent, exc_info=True)
+        return None
+    return (
+        f"{agent!r} is a Bot's agent, which Kiro Crew keeps in {folder}/, not in the "
+        "agents folder kiro-cli lists, and `kirocrew setup --agent-only` does not write it.",
+        "Chat with the Bot from the dashboard's Bots page.",
     )
 
 
@@ -445,8 +514,8 @@ def derive_readonly_spec(
     * ``hooks`` → removed — kiro-cli lifecycle hooks (``agentSpawn``,
       ``userPromptSubmit``, ``preToolUse``, ``postToolUse``, ``stop``) are shell
       commands the backend runs with no permission request, several of them fed
-      model-controlled input, and the read-only surface executes nothing but
-      proven reads. The host's SEL audit already records every side-turn tool
+      model-controlled input, and the read-only surface runs no tool call but a
+      proven read. The host's SEL audit already records every side-turn tool
       decision, so the shipped bash audit hook is not needed here. Kiro Crew's
       own ``hooks.auto_approve_tools`` grant list goes with it.
 
@@ -750,6 +819,7 @@ class _ReapCandidate:
     base: str
     source: str | None
     seen: os.stat_result
+    data: dict[str, Any]
 
 
 def reap_orphaned_readonly_specs(in_use: Collection[str] = ()) -> list[str]:
@@ -759,7 +829,12 @@ def reap_orphaned_readonly_specs(in_use: Collection[str] = ()) -> list[str]:
     every side turn and nothing else removes one, while kiro-cli lists every
     file in the registry as a selectable agent: a deleted base agent or a
     removed checkout would otherwise leave a stale read-only agent behind for
-    good. A file is removed only when ALL of these hold:
+    good. (A file whose base is live but whose server paths died, which is what
+    an update that moved the install leaves behind, is ``kirocrew doctor``'s to
+    remove through :func:`remove_stale_readonly_spec`: judging it means
+    stat-ing paths the spec text names, which the gateway never does unprompted
+    on a shared, user-writable registry.) A file is removed only when ALL of
+    these hold:
 
     * it is a regular ``.json`` file directly in the registry. ``lstat``
       decides, so a symlink, a directory or any other inode is never a
@@ -830,11 +905,51 @@ def reap_orphaned_readonly_specs(in_use: Collection[str] = ()) -> list[str]:
         # ``%r``: the registry is shared with other tools, so a file name is untrusted.
         logger.info("Side panel: removed read-only agent spec %r (%s)", file_name, reason)
     if removed:
-        from kiro_crew.agent_discovery import clear_list_agents_cache
-
-        clear_list_agents_cache()
-        _refresh_materialized_snapshot()
+        _forget_listed_agents()
     return removed
+
+
+#: What :func:`remove_stale_readonly_spec` did with the file it was handed.
+RemovalOutcome = Literal["removed", "kept", "refused"]
+
+
+def remove_stale_readonly_spec(path: Path) -> RemovalOutcome:
+    """Remove the derived spec at *path* if it is provably this module's and stale.
+
+    The path-bound removal ``kirocrew doctor`` runs for a derived spec whose
+    server paths died (doctor scans a directory of its own choosing, so it
+    cannot go through :func:`reap_orphaned_readonly_specs`, which resolves the
+    live registry itself and judges only the base). Under
+    :data:`_SPEC_FILE_LOCK` the file is read again and must pass the owner-shape
+    check (a regular ``.json`` file, the owner marker, a declared name equal to
+    its stem and derived from the base the marker names) AND
+    :func:`_stale_reason` on that fresh content; it is then unlinked only if it
+    is still the inode that was judged. So a file without the marker is never
+    touched (``refused``), and a file a side turn rewrote healthy meanwhile, or
+    whose dead paths are its base's own, is left alone (``kept``). The lock is
+    this process's; against the gateway publishing from another process the
+    inode check is the guard, the same one the reaper relies on. Never raises
+    on a missing, foreign or changed file.
+    """
+    with _SPEC_FILE_LOCK:
+        candidate = _owned_candidate(path.parent, path.name)
+        if candidate is None:
+            return "refused"
+        if _stale_reason(candidate, path.parent) is None:
+            return "kept"
+        if not _unlink_if_unchanged(candidate):
+            return "refused"
+    logger.info("Removed stale read-only agent spec %r", path.name)
+    _forget_listed_agents()
+    return "removed"
+
+
+def _forget_listed_agents() -> None:
+    """Drop the agent listings a removal made stale."""
+    from kiro_crew.agent_discovery import clear_list_agents_cache
+
+    clear_list_agents_cache()
+    _refresh_materialized_snapshot()
 
 
 def _owned_candidate(agents_dir: Path, file_name: str) -> _ReapCandidate | None:
@@ -871,7 +986,84 @@ def _owned_candidate(agents_dir: Path, file_name: str) -> _ReapCandidate | None:
             return None
     if not is_registered_agent_name(base) or readonly_agent_name(base, source) != name:
         return None
-    return _ReapCandidate(path=path, name=name, base=base, source=source, seen=seen)
+    return _ReapCandidate(path=path, name=name, base=base, source=source, seen=seen, data=data)
+
+
+def _stale_reason(candidate: _ReapCandidate, agents_dir: Path) -> str | None:
+    """Why *candidate* should go, or ``None`` while it may still serve a turn.
+
+    An orphan (its base does not resolve) first; otherwise a spec whose
+    ``mcpServers`` point at paths that do not exist AND that its current base
+    does not name, which is what an update that moved the install leaves behind
+    once the base is rebuilt. A dead path the base itself carries (the user's
+    MCP file sets it, say) is not staleness: the next side turn would derive the
+    same path back, so the file mirrors its base and the base's own report owns
+    the finding. The base is compared by text
+    (:func:`kiro_crew.doctor_deadpath.server_path_rows`): none of its paths is
+    probed. A base that cannot be read keeps the file. The copy's paths are
+    judged from the content that was read, which :func:`_unlink_if_unchanged`
+    pins to the inode on disk.
+
+    The spec text is untrusted and a UNC path names a host, so on Windows a
+    copy holding a UNC spelling outside the shares ``hooks.unc_probe_allowed``
+    admits is kept without any path being probed: ``os.path.exists`` on one
+    opens an SMB connection to that host. A project variant's base is read only
+    through the checkout and agents directory :func:`_screened_checkout`
+    admits, the same two screens the orphan check applies.
+    """
+    reason = _orphan_reason(candidate, agents_dir)
+    if reason is not None:
+        return reason
+    if any(_unc_refused(value) for value in _server_strings(candidate.data)):
+        return None
+    from kiro_crew.doctor_deadpath import server_path_rows, spec_dead_paths
+
+    dead = spec_dead_paths(candidate.data, candidate.path.name)
+    if not dead:
+        return None
+    source = candidate.source
+    if source is not None:
+        # The orphan check above kept a checkout, or an agents directory, it
+        # could not screen; reading the base would follow the same spelling.
+        screened = _screened_checkout(source)
+        if screened is None:
+            return None
+        source = screened[0]
+    try:
+        base, _source = _read_base_spec(candidate.base, source)
+    except ReadOnlySpecError:
+        return None
+    # Raw values at the copy's dead locations against the base's raw values:
+    # a ``DeadPath.path`` under a credential-shaped env key is redacted for
+    # display and would match any value the base holds under that key.
+    dead_at = {(dp.server, dp.where) for dp in dead}
+    copy_rows = {row for row in server_path_rows(candidate.data) if row[:2] in dead_at}
+    if copy_rows <= server_path_rows(base):
+        return None
+    return "server paths no longer exist"
+
+
+def _server_strings(data: dict[str, Any]) -> Iterator[str]:
+    """Every string under ``mcpServers`` a dead-path walk could probe: command, args, env values."""
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return
+    for entry in servers.values():
+        if not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("command"), str):
+            yield entry["command"]
+        if isinstance(entry.get("args"), list):
+            yield from (arg for arg in entry["args"] if isinstance(arg, str))
+        if isinstance(entry.get("env"), dict):
+            yield from (val for val in entry["env"].values() if isinstance(val, str))
+
+
+def _unc_refused(spelling: str) -> bool:
+    """The Windows UNC trusted-root gate, as the hardened spec readers apply it to a path."""
+    from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
+
+    return _WINDOWS and is_unc_shape(spelling) and not unc_probe_allowed(spelling)
 
 
 def _orphan_reason(candidate: _ReapCandidate, agents_dir: Path) -> str | None:
@@ -909,6 +1101,36 @@ def _user_base_resolves(base: str, agents_dir: Path) -> bool:
         return True
 
 
+def _screened_checkout(source: str) -> tuple[str, Path] | None:
+    """Recorded checkout *source* and its ``.kiro/agents``, canonical, or ``None`` when nothing may follow them.
+
+    The recorded checkout is text read from a file in a shared directory.
+    Publication records only an absolute resolved path, so a relative one is
+    not ours. The checkout and then its agents directory each pass
+    ``hooks.validate_file_path`` before anything follows them: it refuses an
+    untrusted UNC spelling and reads a Windows link's own target before the
+    link is traversed, because on Windows following either is an SMB
+    connection to the host it names. Only the canonical paths it returns are
+    probed or read; a refusal of either, or a project scope
+    ``_project_scope_denied`` refuses, keeps the file.
+    """
+    from kiro_crew import hooks
+    from kiro_crew.agent_discovery import _project_scope_denied
+    from kiro_crew.config.paths import project_agents_dir
+
+    if not os.path.isabs(source):
+        return None
+    checkout = hooks.validate_file_path(source)
+    if checkout is None:
+        return None
+    if _project_scope_denied(checkout, operation="side_readonly_reap", source="unknown"):
+        return None
+    agents = hooks.validate_file_path(str(project_agents_dir(checkout)))
+    if agents is None:
+        return None
+    return checkout, Path(agents)
+
+
 def _project_orphan_reason(base: str, source: str) -> str | None:
     """Why checkout *source* does not declare *base*, or ``None`` while it may.
 
@@ -918,26 +1140,13 @@ def _project_orphan_reason(base: str, source: str) -> str | None:
     spec-named entry that is not a regular file (a link, a junction) counts
     without being followed. Every failure other than "not there" keeps the file.
     """
-    from kiro_crew import hooks
-    from kiro_crew.agent_discovery import _project_scope_denied, project_agent_name
+    from kiro_crew.agent_discovery import project_agent_name
     from kiro_crew.agent_spec_format import is_agent_spec_name, spec_stem
-    from kiro_crew.config.paths import project_agents_dir
 
-    # The recorded checkout is text read from a file in a shared directory.
-    # Publication records only an absolute resolved path, so a relative one is
-    # not ours. The checkout and then its agents directory each pass
-    # ``hooks.validate_file_path`` before anything follows them: it refuses an
-    # untrusted UNC spelling and reads a Windows link's own target before the
-    # link is traversed, because on Windows following either is an SMB
-    # connection to the host it names. Only the canonical paths it returns are
-    # probed; a refusal keeps the file.
-    if not os.path.isabs(source):
+    screened = _screened_checkout(source)
+    if screened is None:
         return None
-    checkout = hooks.validate_file_path(source)
-    if checkout is None:
-        return None
-    if _project_scope_denied(checkout, operation="side_readonly_reap", source="unknown"):
-        return None
+    checkout, agents = screened
     try:
         info = os.stat(checkout)
     except (FileNotFoundError, NotADirectoryError):
@@ -946,10 +1155,6 @@ def _project_orphan_reason(base: str, source: str) -> str | None:
         return None
     if not stat.S_ISDIR(info.st_mode):
         return "project removed"
-    screened = hooks.validate_file_path(str(project_agents_dir(checkout)))
-    if screened is None:
-        return None
-    agents = Path(screened)
     try:
         with os.scandir(agents) as it:
             entries = [(entry.name, entry.is_file(follow_symlinks=False)) for entry in it]

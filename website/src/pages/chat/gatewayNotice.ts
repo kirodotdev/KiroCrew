@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../../types'
 
+import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
 import type { NoticeTone } from './NoticeCard'
@@ -109,15 +110,22 @@ const NOTICE_FAMILIES = {
   agent_switch_blocked_channel: { role: 'notice', card: 'notice', tone: 'info' },
   channel_message_not_run: { role: 'notice', card: 'notice', tone: 'info' },
   member_rebind_kept_agent: { role: 'notice', card: 'notice', tone: 'info' },
+  member_harness_elsewhere: { role: 'notice', card: 'notice', tone: 'info' },
   agent_no_tools: { role: 'notice', card: 'notice', tone: 'info' },
+  mcp_client_secret_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_client_secret_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_organization_sign_in_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_organization_sign_in_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_mode_changed: { role: 'notice', card: 'notice', tone: 'info' },
   harness_task_completed: { role: 'notice', card: 'notice', tone: 'info' },
   harness_task_failed: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_task_stopped: { role: 'notice', card: 'notice', tone: 'info' },
   harness_api_retry: { role: 'notice', card: 'notice', tone: 'warn' },
+  first_event_wait: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
   code_channel_worktree_not_ready: { role: 'error', card: 'error' },
   remote_crew_read_only: { role: 'error', card: 'error' },
+  cron_run_read_only: { role: 'error', card: 'error' },
   archive_failed_turn_cancelled: { role: 'error', card: 'error' },
   queued_message_dropped: { role: 'notice', card: 'notice', tone: 'warn' },
   send_dropped: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -125,6 +133,9 @@ const NOTICE_FAMILIES = {
   eager_spawn_stopped: { role: 'error', card: 'error' },
   turn_failed_before_start: { role: 'error', card: 'error' },
   local_command_failed_before_start: { role: 'error', card: 'error' },
+  permission_auto_rejected_stranded: { role: 'notice', card: 'notice', tone: 'blocked' },
+  permission_auto_rejected_no_security_context: { role: 'notice', card: 'notice', tone: 'blocked' },
+  turn_step_limit: { role: 'error', card: 'error' },
   turn_timeout: { role: 'error', card: 'error' },
   turn_timeout_native_pending: { role: 'error', card: 'error' },
   background_turn_abandoned: { role: 'error', card: 'error' },
@@ -134,7 +145,10 @@ const NOTICE_FAMILIES = {
   capability_tool_limits_unsupported: { role: 'error', card: 'error' },
   kas_signed_out: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
+  install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
+  credentials_refused: { role: 'error', card: 'error' },
+  credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
 } as const satisfies Record<string, Family>
 
@@ -208,15 +222,22 @@ const COPY_KEY = {
   agent_switch_blocked_channel: 'pages.chat.gatewayNotice.agent_switch_blocked_channel',
   channel_message_not_run: 'pages.chat.gatewayNotice.channel_message_not_run',
   member_rebind_kept_agent: 'pages.chat.gatewayNotice.member_rebind_kept_agent',
+  member_harness_elsewhere: 'pages.chat.gatewayNotice.member_harness_elsewhere',
   agent_no_tools: 'pages.chat.gatewayNotice.agent_no_tools',
+  mcp_client_secret_needed_single: 'pages.chat.gatewayNotice.mcp_client_secret_needed_single',
+  mcp_client_secret_needed_several: 'pages.chat.gatewayNotice.mcp_client_secret_needed_several',
+  mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single',
+  mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several',
   harness_mode_changed: 'pages.chat.gatewayNotice.harness_mode_changed',
   harness_task_completed: 'pages.chat.gatewayNotice.harness_task_completed',
   harness_task_failed: 'pages.chat.gatewayNotice.harness_task_failed',
   harness_task_stopped: 'pages.chat.gatewayNotice.harness_task_stopped',
   harness_api_retry: 'pages.chat.gatewayNotice.harness_api_retry',
+  first_event_wait: 'pages.chat.gatewayNotice.first_event_wait',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
   code_channel_worktree_not_ready: 'pages.chat.gatewayNotice.code_channel_worktree_not_ready',
   remote_crew_read_only: 'pages.chat.gatewayNotice.remote_crew_read_only',
+  cron_run_read_only: 'pages.chat.gatewayNotice.cron_run_read_only',
   archive_failed_turn_cancelled: 'pages.chat.gatewayNotice.archive_failed_turn_cancelled',
   queued_message_dropped: 'pages.chat.gatewayNotice.queued_message_dropped',
   send_dropped: 'pages.chat.gatewayNotice.send_dropped',
@@ -224,6 +245,9 @@ const COPY_KEY = {
   eager_spawn_stopped: 'pages.chat.gatewayNotice.eager_spawn_stopped',
   turn_failed_before_start: 'pages.chat.gatewayNotice.turn_failed_before_start',
   local_command_failed_before_start: 'pages.chat.gatewayNotice.local_command_failed_before_start',
+  permission_auto_rejected_stranded: 'pages.chat.gatewayNotice.permission_auto_rejected_stranded',
+  permission_auto_rejected_no_security_context: 'pages.chat.gatewayNotice.permission_auto_rejected_no_security_context',
+  turn_step_limit: 'pages.chat.gatewayNotice.turn_step_limit',
   turn_timeout: 'pages.chat.gatewayNotice.turn_timeout',
   turn_timeout_native_pending: 'pages.chat.gatewayNotice.turn_timeout_native_pending',
   background_turn_abandoned: 'pages.chat.gatewayNotice.background_turn_abandoned',
@@ -233,7 +257,10 @@ const COPY_KEY = {
   capability_tool_limits_unsupported: 'pages.chat.gatewayNotice.capability_tool_limits_unsupported',
   kas_signed_out: 'pages.chat.gatewayNotice.kas_signed_out',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
+  install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
+  credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
+  credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
 } as const satisfies Record<GatewayNoticeToken, string>
 
@@ -260,8 +287,8 @@ const INTERRUPTED_KEY = 'pages.chat.transientNotice.interrupted'
 
 /**
  * Settled copy for a pending token whose cause is not the connection: a
- * throttle is the provider's answer, so its card never reads "Connection
- * restored" or "Connection interrupted".
+ * throttle is an answer, not a dropped connection, so its card never reads
+ * "Connection restored" or "Connection interrupted".
  */
 const SETTLED_KEY = {
   transient_throttle_retrying: {
@@ -459,6 +486,10 @@ const LEGACY: readonly Legacy[] = [
   },
   { re: /^⟳ The agent could not load its cloud credentials — restarting it to load them again…$/u, token: 'credentials_reloading' },
   {
+    re: /^The agent still could not load its cloud credentials after a restart\. Fix them first\. The provider said: (?<detail>.+) Then send your message again\.$/u,
+    token: 'credentials_reload_failed',
+  },
+  {
     re: /^⟳ Preserved model reasoning no longer matches this conversation — rebuilding the model session from this chat and retrying once…$/u,
     token: 'reasoning_mismatch_rebuilding',
   },
@@ -568,6 +599,10 @@ const LEGACY: readonly Legacy[] = [
     token: 'remote_crew_read_only',
   },
   {
+    re: /^This cron run's transcript can be read here but not replied to\. Start a new chat to follow up on it\.$/u,
+    token: 'cron_run_read_only',
+  },
+  {
     re: /^⚠\uFE0F? Archiving this tab failed after its running turn was cancelled\. The tab was kept, but that turn did not finish -- re-send to continue\.$/u,
     token: 'archive_failed_turn_cancelled',
   },
@@ -598,6 +633,18 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^⚠\uFE0F? `(?<command>.+?)` failed\. The gateway log has the details\.$/u,
     token: 'local_command_failed_before_start',
+  },
+  {
+    re: /^permission auto-rejected \(stranded between turns\): (?<tool>[\s\S]*)$/u,
+    token: 'permission_auto_rejected_stranded',
+  },
+  {
+    re: /^permission auto-rejected \(missing security context\): (?<tool>[\s\S]*)$/u,
+    token: 'permission_auto_rejected_no_security_context',
+  },
+  {
+    re: /^\u26A0\uFE0F? This turn hit the agent's step limit \(the most model requests one turn can make\), so it stopped before it finished\. Send a message to continue from where it stopped — completed steps will not re-run\.$/u,
+    token: 'turn_step_limit',
   },
   {
     re: /^⏱\uFE0F? This turn hit the (?<limit>.+?) limit and was stopped\. Work already written to disk is still there — nothing was rolled back\. Send a message to continue from where it stopped\.(?<hint>.*)$/u,
@@ -732,6 +779,17 @@ function resumeTextOf({ token, args, hiccupResume }: Shape): string | undefined 
   return i18nT(RESUME_KEY[token as keyof typeof RESUME_KEY], copyVars(args))
 }
 
+/** `install_removed` when no restart can run from this gateway. */
+const INSTALL_REMOVED_QUIT_KEY = 'pages.chat.gatewayNotice.install_removed_quit'
+
+/** True when *m* is an `install_removed` start refusal whose gateway said a
+ *  restart from it can run (`notice_args.restart === 1`): only then does the
+ *  card offer its restart button. */
+export function installRemovedCanRestart(m: ChatMessage): boolean {
+  const shape = shapeOf(m)
+  return shape?.token === 'install_removed' && shape.args.restart === 1
+}
+
 function copyOf({ token, args }: Shape): string {
   const vars = composedCardVars(token, args, copyVars(args))
   if (token in COUNTED_KEY && vars.n !== undefined && vars.max !== undefined) {
@@ -747,7 +805,42 @@ function copyOf({ token, args }: Shape): string {
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  // No restart can run from this gateway (`restart: 0`): the one step left is
+  // to quit and open the app again. A row from before the flag has none and
+  // keeps the restart sentence.
+  if (token === 'install_removed' && args.restart === 0) return i18nT(INSTALL_REMOVED_QUIT_KEY, vars)
+  if (token in MCP_AUTH_BLOCKED_IDP_KEY) return mcpAuthBlockedCopy(token as keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args)
   return i18nT(COPY_KEY[token], vars)
+}
+
+/** The organization rows' copy when the row names its identity provider. The
+ *  client-secret rows have no identity provider, so they map to their own key. */
+const MCP_AUTH_BLOCKED_IDP_KEY = {
+  mcp_client_secret_needed_single: null,
+  mcp_client_secret_needed_several: null,
+  mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single_idp',
+  mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several_idp',
+} as const satisfies Partial<Record<GatewayNoticeToken, string | null>>
+
+/**
+ * The copy of an MCP server row that waits for a client secret or the
+ * organization sign-in (`chat_turn/mcp_auth_blocked_notice.py`). `servers` is a
+ * JSON list of the names shown, joined in the reader's language with the count
+ * `more` leaves out; `idp` picks the wording that names the identity provider.
+ */
+function mcpAuthBlockedCopy(token: keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args: Args): string {
+  let servers: string[] = []
+  try {
+    const parsed: unknown = typeof args.servers === 'string' ? JSON.parse(args.servers) : []
+    if (Array.isArray(parsed)) servers = parsed.filter((s): s is string => typeof s === 'string' && s !== '')
+  } catch {
+    servers = []
+  }
+  const more = typeof args.more === 'number' && args.more > 0 ? args.more : 0
+  const names = fmtList([...servers, more ? i18nT('pages.chatPage.mcp_sign_in_needed_more', { count: more }) : ''])
+  const idp = typeof args.idp === 'string' ? args.idp : ''
+  const withIdp = MCP_AUTH_BLOCKED_IDP_KEY[token]
+  return i18nT(idp && withIdp ? withIdp : COPY_KEY[token], { names, idp })
 }
 
 /**
@@ -842,6 +935,20 @@ function outcomeAfter(messages: readonly ChatMessage[], index: number): Outcome 
  */
 export function isKasSignedOut(m: ChatMessage): boolean {
   return shapeOf(m)?.token === 'kas_signed_out'
+}
+
+/**
+ * What makes two red notice rows the SAME failure, so a run of them draws as
+ * one card (`errorRuns.ts`): the token and the values its copy reads. `null`
+ * for any other row, and for one whose `kind` or `code` gives it a card of its
+ * own (a sign-in, a usage limit, a turn limit), whose actions belong to it.
+ */
+export function errorNoticeRunKey(m: ChatMessage): string | null {
+  const meta = m.meta as { kind?: unknown; code?: unknown } | undefined
+  if (m.role !== 'error' || m.kind || meta?.kind || meta?.code) return null
+  const shape = shapeOf(m)
+  if (!shape || NOTICE_FAMILIES[shape.token].card !== 'error') return null
+  return `${shape.token} ${JSON.stringify(shape.args)}`
 }
 
 /**

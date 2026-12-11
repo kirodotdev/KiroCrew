@@ -26,7 +26,7 @@ from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVER
 from kiro_crew.context_management import COMPLETION_KEEP_DEFAULT_CHARS
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DEFERRED_STEP_WORKERS, DeferredTool
-from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why
+from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.subagent_read_collected import post_mark_collected
 from kiro_crew.validation import (
@@ -235,6 +235,9 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     posts one member, so a large batch never holds the shared worker for its
     cumulative submission time (see ``mcp_shared.DeferredTool``).
     """
+    raw = mcp_core.current_call_raw_args() or (args if isinstance(args, dict) else {})
+    # Same rule as spawn_run: an unset include_memory follows agent.subagent_memory.
+    memory_default = not isinstance(raw.get("include_memory"), bool)
     args = validate_tool_args(args, SPAWN_SUB_AGENTS_SCHEMA)
     agents_input = args.get("agents")
     if not agents_input or not isinstance(agents_input, list):
@@ -247,6 +250,9 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         for k in ("include_memory", "include_lessons", "include_project")
         if args.get(k, True) is False
     }
+    if memory_default:
+        # Rides with the context flags into every member's body (``api_spawn``).
+        sa_groups["memory_default"] = True
     parent_session = mcp_core._resolve_session_key()
 
     def _redact_sa(text: str) -> str:
@@ -698,6 +704,12 @@ class _SubAgentsStep(DeferredTool):
                     "status": "completed",
                     "text": result_text,
                 }
+                if sa_st.get("stopped") is True:
+                    # A stop leaves ``error`` unset, so it lands here. This call marks the
+                    # child collected, so the completion event that says it was stopped is
+                    # not injected either: the record has to say it.
+                    record["status"] = "stopped"
+                    record["note"] = stopped_run_note(sa_st)
                 # Exactly True: a status read that does not say (a run recovered
                 # from disk, a stopped or failed run) attaches nothing.
                 if sa_st.get("made_no_tool_calls") is True:
@@ -706,6 +718,15 @@ class _SubAgentsStep(DeferredTool):
                     record["leaked_tool_call"] = f"This agent {LEAKED_TOOL_CALL_NOTE}"
                 if sa_st.get("served_model_unverified") is True:
                     record["served_model_unverified"] = f"This agent {UNVERIFIED_MODEL_NOTE}"
+                stale = sa_st.get("stale_turn_end")
+                if isinstance(stale, str) and stale:
+                    record["stale_turn_end"] = f"This agent {stale}"
+                downgrade = sa_st.get("served_model_downgrade")
+                if isinstance(downgrade, str) and downgrade:
+                    record["served_model_downgrade"] = f"This agent ran on {downgrade}."
+                withheld = sa_st.get("crew_tools_withheld")
+                if isinstance(withheld, str) and withheld:
+                    record["crew_tools_withheld"] = f"This agent {withheld}"
                 _block_of[aid] = len(sa_results)
                 sa_results.append(json.dumps(record))
         if _unsettled:

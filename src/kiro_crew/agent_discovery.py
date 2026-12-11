@@ -69,17 +69,32 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _AGENTS_DIR_RACY_MAX_DIGEST_BYTES,
         _AGENTS_DIR_RACY_MAX_DIGESTS,
         _AGENTS_DIR_RACY_WINDOW_NS,
+        _AGENTS_DIR_UNHASHABLE_LOGGED,
         _DIGEST_CHUNK_BYTES,
         _NO_DIGEST,
+        _P,
         _PIN_EVERY_ENTRY_ON_BYTES,
+        _R,
+        _RECENT_REVISION_WINDOW_S,
+        _RECENT_REVISIONS,
+        _RECENT_REVISIONS_LOCK,
+        _REVISION_SCOPE,
         AGENTS_DIR_MEMO_ENABLED,
         AgentsDirMemo,
         AgentsDirRevision,
         T,
+        _listed_metadata,
+        _recent_revision_clock,
         _revision_pin,
         _SpecStatRevision,
+        _Walk,
         _young_entry_digest,
         agents_dir_revision,
+        agents_dir_revision_scope,
+        fresh_agents_dir_revision,
+        in_agents_dir_revision_scope,
+        recent_agents_dir_revision,
+        shared_agents_dir_revision,
     )
     from kiro_crew.agent_discovery_parts.project_agents import (  # noqa: F401
         _declared_project_agent_name,
@@ -95,16 +110,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         warm_project_agent_names,
     )
     from kiro_crew.agent_discovery_parts.skill_scope import (  # noqa: F401
+        _COMPANION_SKILLS,
         MATE_CONDUCTOR_INHERITS_USER_SKILLS,
         WHOLE_CATALOG_TEMPLATES,
         SkillScopeResolutionError,
         agent_skill_globs,
         can_inherit_skills,
+        child_skill_globs,
         inherited_skill_globs,
         mate_conductor_scope,
         served_provider_label,
         session_skill_globs,
         skill_search_refusal,
+        with_companion_skills,
     )
     from kiro_crew.agent_discovery_parts.spec_fields import (  # noqa: F401
         _DEFER_MODEL,
@@ -122,6 +140,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         is_internal_agent_spec,
         skill_resource_uris,
         skill_uri_for_path,
+        spec_is_toolless,
         spec_model,
         spec_str,
         spec_welcome_message,
@@ -154,6 +173,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         apple_double_sidecar,
         declared_spec_claim,
         declared_spec_entry,
+        held_spec_refusal,
         iter_declared_specs,
         plain_markdown_document,
         read_agent_spec_strict,
@@ -187,9 +207,20 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     import stat  # noqa: F401
     import threading  # noqa: F401
     import time  # noqa: F401
+    from contextlib import contextmanager  # noqa: F401
+    from contextvars import ContextVar  # noqa: F401
     from dataclasses import asdict, dataclass, field  # noqa: F401
     from pathlib import Path  # noqa: F401
-    from typing import Any, Callable, Generic, Iterator, Mapping, Sequence, TypeVar  # noqa: F401
+    from typing import (  # noqa: F401
+        Any,
+        Callable,
+        Generic,
+        Iterator,
+        Mapping,
+        ParamSpec,
+        Sequence,
+        TypeVar,
+    )
 
     from kiro_crew.agent_files import (  # noqa: F401
         KIROCREW_DEFAULT_AGENT_NAMES,

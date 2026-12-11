@@ -8,14 +8,15 @@ import { fmtNumber } from '../../../i18n/format'
 import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
-import { crewApprovalDecidableHere, crewRootOf } from '../../../lib/crewMode'
-import { readyQueueDepth } from '../sessionLane'
+import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
+import { readyQueueDepth, turnRunning } from '../sessionLane'
 import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
 
 export type RunState = 'running' | 'idle' | 'done' | 'blocked' | 'waiting' | 'needs_input' | 'stopped'
 export const APPROVAL_MODE_KEYS: Record<ApprovalModeKey, string> = {
   normal: 'components.approvalModePicker.normal_label', trust_reads: 'components.approvalModePicker.reads_label',
   trust: 'components.approvalModePicker.trust_label', yolo: 'components.approvalModePicker.yolo_label',
+  approve_for_me: 'components.approvalModePicker.approve_for_me_label',
 }
 /** The chat header's own mode rule, so the two never disagree: a live
  * app-armed scoped grant auto-approves too, and reads as trust. */
@@ -83,6 +84,9 @@ export interface AttentionItem {
   crewCount?: number
   /** Follow-up options withheld from this card because sending them bare would run them. */
   sessionOnlyOptions?: number
+  /** On a Bot thread's own item (All Dashboards): a session of this Bot, which the
+   *  page leaves out, waits on the person and is reached from the Bot's chat. */
+  mateChat?: boolean
 }
 /** The command an approval asks about, as the transcript would title it. Empty
  * when the inventory carried no tool input to title. */
@@ -101,11 +105,17 @@ export interface WorkItem {
   summary?: string
   worker_session_key?: string
 }
+/** Every sub-agent field the model reads, `isAwaitingSpawnApproval` included.
+ * `useCommandCenter` keeps its selected maps while none of these move, so the
+ * source type below is a `Pick` over this list: a read of any other field is a
+ * type error, not a card that stops updating. */
+export const COMMAND_CENTER_AGENT_FIELDS = ['id', 'task', 'status', 'stalled', 'lastTool', 'error', 'approval_id', 'approvalGone'] as const
+export type CommandCenterAgent = Pick<SubagentActivity, typeof COMMAND_CENTER_AGENT_FIELDS[number]>
 export interface CommandCenterSources {
   approvalMode?: string
   root: string | null
   slots: ChatSlot[]
-  subagents: Record<string, Record<string, SubagentActivity>>
+  subagents: Record<string, Record<string, CommandCenterAgent>>
   workflows: { run_id: string; name?: string; session_key?: string; status?: string; error?: string | null; last_log?: string; ended_at?: string | null }[]
   questions: PendingQuestion[]
   approvals: PendingApproval[]
@@ -114,6 +124,9 @@ export interface CommandCenterSources {
    *  on a tool approval, counted over the FULL slot set before workers are left
    *  out (edge review R3 Z2). The conductor then reads as needing input. */
   crewWaiting?: Record<string, number>
+  /** Fleet scope: the live Bot threads with a session waiting on the person
+   *  (`mateWaitingThreads`). The Bot thread then reads as needing input. */
+  mateWaiting?: Readonly<Record<string, boolean>>
 }
 
 /** Whether a session that `key` opened is mid-turn right now: a Crew Mode
@@ -121,7 +134,7 @@ export interface CommandCenterSources {
  *  dispatched workers are running is still moving, so its own idle reply's
  *  `[OPTIONS:]` line is not a pause that waits on the person. */
 export function openedSessionRunning(slots: readonly ChatSlot[], key: string): boolean {
-  return slots.some(s => s.key !== key && !!s.running && (s.created_by === key || crewRootOf(s) === key))
+  return slots.some(s => s.key !== key && turnRunning(s) && (s.created_by === key || crewRootOf(s) === key))
 }
 
 /** `{root: n}` for each Crew Mode root with n workers whose tool approval waits. */
@@ -130,6 +143,20 @@ export function crewWaitingApprovals(slots: readonly ChatSlot[]): Record<string,
   for (const s of slots) {
     const root = crewRootOf(s)
     if (root && s.pending_approval) out[root] = (out[root] ?? 0) + 1
+  }
+  return out
+}
+
+/** `{bot thread: true}` for each live Bot thread with a session waiting on a tool
+ *  approval or a question. The person's lists leave that session out
+ *  (`crewModeView`), so the Bot's row carries the wait; read over the FULL slot set. */
+export function mateWaitingThreads(slots: readonly ChatSlot[]): Readonly<Record<string, boolean>> {
+  const live = liveMateThreads(slots)
+  // No prototype: a slot key such as `constructor` must not read as waiting.
+  const out: Record<string, boolean> = Object.create(null)
+  for (const s of slots) {
+    const mate = mateRootOf(s)
+    if (live.has(mate) && (s.pending_approval || s.needs_input)) out[mate] = true
   }
   return out
 }
@@ -319,11 +346,15 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
     const count = crewWaiting[s.key] ?? 0
     if (count > 0) addAttention({ id: `crew-approval:${s.key}`, slot: s.key, kind: 'approval', crewCard: s.key, crewCount: count })
   }
+  const mateWaiting = source.mateWaiting || {}
+  for (const s of slots) {
+    if (mateWaiting[s.key]) addAttention({ id: `mate-waiting:${s.key}`, slot: s.key, kind: 'open_session', mateChat: true })
+  }
   // A turn can be idle while delegated work is active, or while a queued
   // message waits to run; those slot flags keep the session running.
   const nodes: RunNode[] = slots.map((s, index) => ({
     id: `session:${s.key}`, kind: 'session', ref: s.key, slot: s.key, title: s.title && !isUntitledSession(s) ? s.title : '', ordinal: index + 1,
-    state: s.needs_input || s.pending_approval || (crewWaiting[s.key] ?? 0) > 0 ? 'needs_input' : s.running || s.subagents_running || readyQueueDepth(s) > 0 ? 'running' : 'idle',
+    state: s.needs_input || s.pending_approval || (crewWaiting[s.key] ?? 0) > 0 || mateWaiting[s.key] ? 'needs_input' : s.running && s.admission_queued && !s.subagents_running ? 'waiting' : s.running || s.subagents_running || readyQueueDepth(s) > 0 ? 'running' : 'idle',
     detail: s.todo?.current || undefined,
   }))
   const agentIds = new Set<string>()

@@ -1,6 +1,6 @@
 # Crew log Core
 
-Owners: `kiro_crew.crew_log` (`schema.py`, `store.py` with its owners `store_paths.py`, `store_segment_reads.py`, `store_cuts.py`, `store_segment_writes.py`, `store_tail_repair.py`, `store_results.py`, `store_units.py`, `store_removal.py`, `store_retention.py` and `store_handle.py`, `errors.py`, `lease.py`, `entry_types.py` with the field leaf `entry_types_fields.py` and the family owners `entry_types_lifecycle.py`, `entry_types_exchange.py`, `entry_types_delegated.py`, `entry_types_ledgers.py`, `entry_types_surfaces.py`)
+Owners: `kiro_crew.crew_log` (`schema.py`, `store.py` with its owners `store_paths.py`, `store_segment_reads.py`, `store_cuts.py`, `store_segment_writes.py`, `store_tail_repair.py`, `store_results.py`, `store_units.py`, `store_removal.py`, `store_retention.py` and `store_handle.py`, `retention_joins.py`, `errors.py`, `lease.py`, `entry_types.py` with the field leaf `entry_types_fields.py` and the family owners `entry_types_lifecycle.py`, `entry_types_exchange.py`, `entry_types_delegated.py`, `entry_types_ledgers.py`, `entry_types_surfaces.py`)
 
 ## 1. Purpose
 
@@ -42,7 +42,7 @@ The `crew-log` root is established EAGERLY, and that is what makes the mask non-
 
 | Owner | Holds |
 |---|---|
-| `crew_log/store_paths.py` | the data-home root of each kind and its checked form, a unit's directory and file, segment naming and ordering (`segment_paths`, `oldest_segment`, `newest_segment`), the lock beside the log, the data home resolved once per fold pass (`resolved_home_for_pass`), `_mkdir_private`, `now_ms`, and the store's one logger with `log_exception_text` |
+| `crew_log/store_paths.py` | the data-home root of each kind and its checked form, a unit's directory and file, segment naming and ordering (`segment_paths`, `oldest_segment`, `newest_segment`), the lock beside the log, the data home, the kind root's check and each unit directory's check resolved once per pass (`resolved_home_for_pass`, over `kiro_crew.resolved_pass`), `_mkdir_private`, `now_ms`, and the store's one logger with `log_exception_text` |
 | `crew_log/store_segment_reads.py` | reading one segment: the bounded tail window (`_scan_tail`, `_TAIL_WINDOW`), entry iteration, the digest of the records a walk framed that the savepoint write re-checks (`ConsumedSpan`), the header line, `read_head`, and `_anchor_exists` |
 | `crew_log/store_cuts.py` | the `.cuts` seqlock (`read_cuts`, `_open_cut`, `_close_cut`) and its durable writes |
 | `crew_log/store_segment_writes.py` | one durable append (`_append_line`, `_append_lines`), its rollback, and the one allowed truncation (`_truncate`) |
@@ -50,8 +50,13 @@ The `crew-log` root is established EAGERLY, and that is what makes the mask non-
 | `crew_log/store_results.py` | what a read returns: `Page`, `Resolution` and its `STATUS_*` outcomes, `ReadCursor`, `ResumePoint`, and the page limits |
 | `crew_log/store_units.py` | proving a unit's header, the unit listings (`unit_ids`, `unit_dirs`, `unit_dir_for`), the header reads, and the slot index (`session_units_by_slot`, `session_units_for_slot`) |
 | `crew_log/store_removal.py` | `remove_unit` and its `REMOVE_*` outcomes, trash holds, and staging a unit out of and back into the live tree |
-| `crew_log/store_retention.py` | `sweep_expired`, and the session tree's reads of a unit's log: `read_last_tree_edge` (the tail window the sweep reads), `find_last_tree_edge` (every segment) and `find_spawned_entries` (the whole log) |
+| `crew_log/store_retention.py` | `sweep_expired` and `closed_for_good`; the whole-log first-match scan `first_entry_of_types`, `uncarried_entry_types` and `holds_uncarried_entry`, the sweep guard's keep of a unit holding an entry no carry holds or a session-tree or creation record; and the session tree's reads of a unit's log: `read_last_tree_edge` (the tail window the sweep reads), `find_last_tree_edge` (every segment) and `find_spawned_entries` (the whole log) |
 | `crew_log/store_handle.py` | `CrewLog`, the handle on one unit's log |
+
+`crew_log/retention_joins.py` is not an owner of the facade: `sweep_expired` imports it on its first
+`superseded` candidate, and it reads the store through the facade. It holds `LedgerJoins`, the
+sweep's check for a `superseded` unit another slot's work ledger read still folds ("Retention:
+whole units", "A joined spelling with carries of its own").
 
 `test/test_store_crew_log_facade.py` pins the owner set and its layer order, the names the facade binds and serves, the patch reach of every name the test trees patch through the facade, and the names served from outside the family.
 
@@ -88,7 +93,7 @@ Two overlaps between the crew and session kinds are intentional and are not coll
 
 One session's own history: the ACP turn lifecycle, what was put in front of the model, what the model did, and durable work-state updates.
 
-`src` is `gateway` or `acp`, and nothing else. Those are the two writers a session's entries come from -- the gateway around each turn, the ACP runtime for the measured path -- and a list wider than that is an authorization hole rather than a convenience, because `src` is what a reader attributes an entry to. A `patrol` or a guest crew has nothing to say inside one session's turn history. Adding a name is ADDITIVE: no reader validates `src`, so the list names the emitters that exist. `session:<id>` is spelled by no kind, because no emitter writes it.
+`src` is `gateway` or `acp`, or an `app:<name>` guest confined to its own `app:<name>/` type namespace, and nothing else. The first two are the writers a session's own entries come from -- the gateway around each turn, the ACP runtime for the measured path -- and a list wider than that is an authorization hole rather than a convenience, because `src` is what a reader attributes an entry to. A `patrol` or a guest crew has nothing to say inside one session's turn history. The app guest writes only through the chat-slot crew-log seam (`apps/chat_slot_crew_log.py`, [app-kit-platform](app-kit-platform.md) §41 "Crew log"), which appends only into the session of a live chat slot the app owns that runs on its own session, always `ignorable`; this layer cannot see slot ownership, so that check is the seam's, and the namespace rule here holds the entry to the app's own types whoever calls. The session folds know every guest type (`KNOWN_TYPES`, [crew-log-projection](crew-log-projection.md) §2), so such an entry is passed by rather than skipped into a seq gap. Adding a name is ADDITIVE: no reader validates `src`, so the list names the emitters that exist. `session:<id>` is spelled by no kind, because no emitter writes it.
 
 `thread` stays unset. A session entry's grouping key is its turn, which it carries in `data.turn` (and `data.step` where a step exists) and which is known at emit time, so threading would be a second spelling of a fact the entry already states.
 
@@ -204,7 +209,7 @@ than its `TYPES`.
 | `crew_log/entry_types_lifecycle.py` | `session/`, `turn/`, `write/` |
 | `crew_log/entry_types_exchange.py` | `message/`, `request/`, `context/`, `step/`, `tool/`, `approval/`, `model/`, `compaction/`, `plan/` |
 | `crew_log/entry_types_delegated.py` | `subagent/`, `background/` |
-| `crew_log/entry_types_ledgers.py` | `ledger/`, `object/`, `radar/`, `work/` |
+| `crew_log/entry_types_ledgers.py` | `ledger/`, `object/`, `work/` |
 | `crew_log/entry_types_surfaces.py` | `panel/`, `dashboard/`, `card/`, `guide/` |
 
 A new session type is declared in the owner of its prefix; a new prefix goes to the owner
@@ -214,7 +219,7 @@ its types render.
 ### Session, turn
 | Type | `data` | Emitter |
 |---|---|---|
-| `session/opened` | header echo + `resumed`; `model_requested` when a tier resolved one; `previous {sid}` on a crew log created while its slot already had one; `parent {slot, sid?}` on a session another session made through `session_create`; `class {memory, app?, channel?, workspace?}` | yes |
+| `session/opened` | header echo + `resumed`; `model_requested` when a tier resolved one; `session_key`, the key the session's turns run under, when the opener states it; `previous {sid}` on a crew log created while its slot already had one; `parent {slot, sid?}` on a session another session made through `session_create`; `class {memory, app?, channel?, workspace?}` | yes |
 | `session/closed` | `{reason}` | yes |
 | `session/adopted` | `{parent, previous_parent?}` — the session was adopted under a new parent, replacing the `session/opened` parent edge | yes |
 | `session/released` | `{previous_parent?}` — the session was released from its parent, retracting the edge | yes |
@@ -499,7 +504,7 @@ with the first fold that actually performs it rather than shipped ahead of any c
 
 Every refusal is a `CrewLogError` carrying a stable `code`; the codes are API surface and are additive-only.
 
-**Ownership** answers whether a kind of unit has such events at all. `schema.TYPE_OWNERSHIP` maps kind to owned `type` domains -- crew: `member` `activity` `slot` `patrol` `message` `crew` `item` `memory`; member: `member` `activity` `slot` `patrol`; session: `session` `turn` `step` `tool` `approval` `model` `compaction` `plan` `ledger` `object` `message` `request` `context` `background` `subagent` `write` `radar` `work` `panel` `dashboard` `card` `guide` -- and anything else is `event_type_not_owned`. It is prefix-based, so a new action under an owned domain needs no change: `crew/dispatch` and `crew/report` are owned by the `crew` domain the registry already lists. `message` appears in the crew and session registries, which is what ownership means: a crew forwards messages and a session records its own bodies, so both kinds have such events and neither name is a collision.
+**Ownership** answers whether a kind of unit has such events at all. `schema.TYPE_OWNERSHIP` maps kind to owned `type` domains -- crew: `member` `activity` `slot` `patrol` `message` `crew` `item` `memory`; member: `member` `activity` `slot` `patrol`; session: `session` `turn` `step` `tool` `approval` `model` `compaction` `plan` `ledger` `object` `message` `request` `context` `background` `subagent` `write` `work` `panel` `dashboard` `card` `guide` -- and anything else is `event_type_not_owned`. It is prefix-based, so a new action under an owned domain needs no change: `crew/dispatch` and `crew/report` are owned by the `crew` domain the registry already lists. `message` appears in the crew and session registries, which is what ownership means: a crew forwards messages and a session records its own bodies, so both kinds have such events and neither name is a collision.
 
 **Namespacing** answers whether an emitter may write it, and it is a rule about `src`. Two halves:
 
@@ -712,7 +717,7 @@ running right now, and a rule that read the newest close would call it expired a
 conversation's log. Entries that are neither -- a turn, a tool, an in-flight closer the emitter writes
 after a teardown by design -- say nothing about the state and are skipped.
 
-Five things are skipped regardless of age, and each is a refusal rather than an oversight:
+Seven things are skipped regardless of age, and each is a refusal rather than an oversight:
 
 - **An OPEN unit** -- one whose newest lifecycle entry is a `session/opened`, or which has no
   lifecycle entry in the window at all. The deciding entry is looked for in a bounded read of the
@@ -728,8 +733,10 @@ Five things are skipped regardless of age, and each is a refusal rather than an 
   still in the trash or being restored, so the user can still get it back whole.
 - **A header whose id does not fold back to its own directory name.** The removal is aimed by id, so
   a directory carrying another unit's id would have the removal land on that other unit.
-- **A close whose reason does not END the ACP id's life.** A unit is collectable on exactly ONE reason:
-  `destroyed`, and that word asserts REVOCATION COMPLETED rather than "a destroy ran". `destroy` removes
+- **A close whose reason does not prove the unit is finished.** A unit is collectable on exactly TWO
+  reasons, each written by the gateway only once it established the fact: `destroyed` (below) and
+  `superseded` (see "A slot's units are carried, then closed `superseded`" after this list).
+  `destroyed` asserts REVOCATION COMPLETED rather than "a destroy ran". `destroy` removes
   exactly one map key, so before claiming it the teardown checks that no OTHER key still maps to that
   sid; when one does, it records `destroyed_sid_retained` instead and the log stays. Two keys on one sid
   is a state the system itself produces -- importing a transferred session twice allocates a new slot key
@@ -743,17 +750,18 @@ Five things are skipped regardless of age, and each is a refusal rather than an 
   `reset` is deliberately excluded even though it cold-starts its successor on a new id, because its own
   `clear_sid` is guarded by `if clear_conversation and session is not None` -- so a reset that keeps the
   conversation writes `session/closed {reset}` while LEAVING the old id mapped, still resumable and its
-  log still needed. `discarded` clears the sid unconditionally and would qualify on that test, but no
-  path writes that reason into a crew log today, so admitting it would be a rule about a file nothing
-  produces. Every other reason -- a shutdown, a crash, an eviction, or a spelling this build does not
-  know -- ends the gateway's SERVICE of the session without ending the id's life. An absent, empty or
-  non-string reason is read as absent, never matched.
+  log still needed. Once its successor carries it and no key maps it, the same unit gets its
+  `superseded` close, and that is what retention reads. `discarded` clears the sid unconditionally and
+  would qualify on that test, but no path writes that reason into a crew log today, so admitting it would
+  be a rule about a file nothing produces. Every other reason -- a shutdown, a crash, an eviction, a tab
+  close (`removed`), or a spelling this build does not know -- ends the gateway's SERVICE of the session
+  without ending the id's life. An absent, empty or non-string reason is read as absent, never matched.
 
   Because the deciding entry is the newest LIFECYCLE one, a `session/opened` after a `destroyed` puts the
   unit back out of reach. So planting a mapping and resuming causes the log to be KEPT, never deleted:
   every way of making the id reachable again also makes the unit uncollectable.
 
-  This reason is the WHOLE authorization for deleting a unit, and it is read from the crew log rather than
+  These reasons are the WHOLE authorization for deleting a unit, and they are read from the crew log rather than
   from anything outside it, never from `session_map.json`'s list of mapped sessions: that file is agent-WRITABLE while this tree is bind-masked, and a
   VALID empty map is not a failed read -- it reads as "nothing is revivable" and hands the trusted sweep
   a positive answer that authorizes deleting a fenced unit the writer of that file cannot touch directly.
@@ -761,6 +769,257 @@ Five things are skipped regardless of age, and each is a refusal rather than an 
   inside the fence. It also subsumes the revival race it replaced: an id whose mapping the gateway
   DELETED cannot be resumed at all, so there is no window between a revival's authorization and its
   first entry.
+- **A `superseded` unit another slot's work ledger read still folds.** Its close proves its own
+  slot moved past it, not that every reader did; see "A joined spelling with carries of its own"
+  below. This can only keep a unit.
+- **A `superseded` unit that holds an entry no carry holds** (`store_retention.uncarried_entry_types`):
+  a retired type's (`entry_types.RETIRED_SESSION_ENTRY_TYPES`, today `radar/recorded`), which
+  no writer appends now and the legacy read hands back to the app that owned it, or an app's own
+  guest entry, `app:<name>/<action>`, whichever app wrote it, recognized by the schema's guest
+  namespace (`schema.GuestAwareTypes`, `is_guest_type`) and never by a spelled prefix or an app
+  id. No fold reads either, and the app reads its entries back over every unit of its slot
+  (`apps/chat_slot_crew_log.py`), so such an entry has no other record. The emitter never closes a unit holding one; this catches one its writer, which files
+  it where it named, appended after the close. The removal's own guard (`_still_expired`, under
+  the lease) reads the tail window first, then every segment to the first such entry
+  (`store_retention.holds_uncarried_entry`), and keeps a unit it cannot read.
+- **A `superseded` unit that holds a session-tree or creation record** (`session/spawned`,
+  `session/adopted`, `session/released`, `emit_session._TREE_RECORD_TYPES`). The tree is not
+  carried, and the tree, the created-session roster and the ownership checks read the record. The
+  emitter never closes a unit of a slot holding one; this catches one its writer, which files it
+  under the unit it named, appended after the close. Read in the same pass as the uncarried
+  types: one tail-window check, then one whole-log read for the union of the two sets.
+
+**A slot's units are carried, then closed `superseded`.** A slot owns one ACP session id at a time, so a
+reset, a discarded conversation, a rewind or a restart whose resume fails moves it to a NEW unit and
+leaves the old one behind with a `reset` close or no close at all. Collecting that unit on age alone
+would lose live data, because every slot-keyed fold (`projection_catalogue.SLOT_PROJECTION_NAMES`
+and its part `worker`: the work ledger, the work board and its project
+report, a crewmate's dashboard values, refused writes, goal, waiting list, custom records and published
+panel, a Bot's workers) is a fold over every unit the slot ran under, and the `worktree` tree fold (the
+work tree block on a crewmate's dashboard) is a fold over the units of the board at its root
+(`projection_readers.tree_fold_units`). So is one session fold read over a slot that a decision rests
+on: `status`, which the gone rows of `session_status` read to tell a worker that finished and closed
+its tab (`closed`) from one lost with its process (`lost`). An older unit's open or unclean last turn
+makes that row read `lost`, and collecting the unit without a carry would turn it `closed`, the answer
+that tells a conductor to stop looking for the worker
+(`projection_catalogue.CARRIED_SESSION_FOLD_NAMES`). Those are the carried folds,
+`projection_catalogue.CARRIED_FOLD_NAMES`. A unit holding a retired type's entry, which a log an
+earlier build wrote still holds and the legacy read hands back to the app that owned it, is never
+closed `superseded`. Nor is a unit holding an app's own guest entry, which no fold reads and the
+app reads back itself over its slot's units (app-kit-platform.md §41, "Crew log"). So the
+emitter first carries the slot forward and only then marks what it replaced (crew-log-emitter.md,
+"The slot carry"). A slot whose older units hold a session-tree or creation record -- a
+`session/spawned`, a `session/adopted`, a `session/released`, or a `session/opened` that names a
+parent -- or cannot be read for that, carries nothing and closes nothing: the session tree, the
+created-session roster and the ownership checks read those units, so such a slot keeps every one of
+them as before. Nor does a slot whose store cannot be read whole while the carry decides: the carry
+reads one strict listing of the store (`store.held_listing`), so a session root that will not list,
+a crew log that holds entries whose header could not be read, a listed unit whose header, opening or log
+will not read again, a recorded-order file that will not read, or a tail that will not stat stands
+it down, and the older logs are kept; the slot's next unit carries instead. A stray file beside the
+units, a unit whose opening never landed, or a crew log whose header read and does not prove (no
+reader lists it under any slot, `omit_disproved`) stops no carry:
+
+1. When `session/opened` CREATES a unit for a slot that already has units, the emitter folds each
+   carried fold over the units its reader folds for that slot (the tree fold over the units of the
+   tree the slot roots), in the reader's own order, which must end with the new unit, and writes the
+   state of each fold that is not its empty start into the new unit as one
+   `session/carried {fold, slot, version, state}` entry. That order is never the header clock's: each
+   fold reads its owner's recorded order, which places a unit it does not name by the slot's
+   `previous_sid` succession, or that succession itself (crew-log-projection.md, "Unit selection
+   belongs to the fold"), so a carrying unit folds after every unit its carry holds in every read
+   and in a later carry, and a backward clock step between two units of the slot cannot fold one of
+   them twice. The fold reads
+   run off the writer, behind everything the predecessor still owed; the entries land in one group
+   commit, with each state continued over whatever the new unit appended in between. Every OTHER unit
+   the fold reads must not change before that commit, because the carry replaces what it gave the
+   folds: an older unit with a live turn of this process, or a child this process dispatched from it
+   whose origin pin is still held or whose closer is handed over and not landed yet
+   (`emit_runtime.child_pinned_to`, over the pin and `emit_runtime.owe_child_closer`'s count: its
+   closers land there), stands the carry down before anything is read. Any other job the writer
+   owes such a unit, the predecessor walk's next hop for one, does not. A unit whose tail moved
+   between the read and the commit (`emit_session._unit_tail`, a stat of its segments) makes the
+   fold run again, a bounded number of times, and then stand down.
+   A state too large for one entry carries nothing and closes nothing, and so does a unit the slot
+   has already moved past when its fold runs or its carry is written, or one a fold's reader does not
+   fold last: the slot's later unit carries it instead, and this carry would fold that unit first and
+   be published after it.
+2. A carried fold that meets a `session/carried` for its own fold and the slot it is folding (a tree
+   fold folds its root) REPLACES its state with the carried one (`projection_kernel.carried_state`,
+   applied by the drivers that fold a slot's units, `read_tree_projection`'s cell and
+   `fold_tree_checkpoint` among them, never a fold's `step`). The units before the new one then no
+   longer change any carried fold's answer, so a fold reads the same before and after they are removed.
+3. Then each older unit of the slot gets `session/closed {superseded, successor}`, in its own bucket,
+   unless a live turn of this process, or a child still pinned to it or whose closer is still owed
+   there, still writes it, it gained an entry after the carry read it
+   (its tail is not the one the commit checked), it holds an entry no carry holds (a retired
+   type's, or an app's own guest entry) or cannot be read for that, its header names another slot,
+   it is already
+   closed for good (`store.closed_for_good`), or `find_key_by_sid` finds a key that maps its id or the
+   map cannot be read. That map read is the one `destroy` makes: it can only WITHHOLD the close. A unit
+   held back is asked again when the slot opens its next unit.
+
+The ledger's carry is read over the join its readers make. A read under a caller's own spelling of
+the slot (a `cron:<id>` session reaching the unit its slot heads, a workflow's `workflow-<run>`
+fallback tab whose turns run under the gone originating chat's `dashboard:chat-x` key, or a Slack
+conversation's raw `slack:<ts>` key) folds the units HEADED with that spelling first and then the
+slot's (`session_ledger.crew_log_units`), so a ledger carry folded over the slot's units alone would
+replace what those units recorded the moment the slot opened a new unit, while they are still on disk.
+So the ledger is carried over `session_ledger.ledger_carry_units(slot, newest)`: the slot's units
+joined with three kinds of spelling, each spelling's units first and each spelling's units in its own `previous_sid` succession (`projection_readers.units_in_succession`), never the header clock's order, which a backward step inverts.
+
+1. The `ledger_key` of the session key the new unit's own `session/opened` records its turns run under
+   (`session_key`, read back with `store.unit_opened_session_key`). Each opener states it: the
+   dashboard's turn admission the key its turn acquired the session under (the slot's effective
+   session key, so a linked tab's linked key), the channel dispatcher the conversation's own key. A
+   ledger caller in that unit is keyed by that spelling, so this is the join a reader in the new unit
+   makes. The new unit is this build's own, so this half needs nothing an older build wrote and no
+   session-map read, and the slot's first carry after an upgrade joins the units an older build
+   headed with that spelling, however the slot is named.
+2. Every unit header that is a caller key the gateway names the slot from
+   (`session_ledger._slots_named_for`: the key's filename fold, which the channel dispatcher heads a
+   conversation with and which names a key's dashboard tab, and for a `cron:<id>` key its `cron-<id>`
+   tab), read off the headers.
+3. Every spelling in the slot's `aliases` control file, which the ledger's writer and a read with a
+   live session record when they make that join.
+
+A new unit whose `session/opened` states no session key, or whose opening cannot be read, carries
+nothing and closes nothing, because its carry cannot know the join a reader in it makes; both
+openers state one. A carry replaces what a joined read folded before it, and each later carry folds
+over the carry before it, which already replaced that state, so a record in a unit headed with
+another spelling keeps reading for a key the slot's first carry joined. A later carry that joins the
+key does not bring the record back. A slot's turns do not move to a key its first carry did not
+join: a session is keyed by its session key, so a tab's turns under a new key run in a new unit
+whose opener states that key, and the dashboard links a tab only while it has no link and never
+clears one. A tab linked when it is created states its linked key in every unit's opening, the first
+carry's unit included, and the tabs it links after they ran (a channel tab, a cron job's `cron-<id>`
+tab) are named from that key, so every carry, the first one included, joined it from the unit
+headers (2 above). The slot's carry never closes a unit headed with a joined spelling, since that
+header names another slot, and from the slot's first carry on a read under the slot's own spelling
+reads the records of the units that carry joined too. A spelling list that cannot be read carries
+nothing and closes nothing (session-work-ledger.md, "Fold control files"). A slot whose join lists
+a unit headed with neither the slot nor a raw caller key the gateway names the slot from (2 above),
+or one whose header cannot be proved, reads another conversation's units, so it carries nothing and
+closes nothing (`emit_session._joins_another_conversation`,
+`session_ledger.other_conversations_units`): see "A joined spelling with carries of its own".
+
+**A joined spelling with carries of its own.** A joined spelling can be a slot that carries and
+closes its own units. A workflow's fallback tab `workflow-<run>` reads under its chat's key, so it
+joins the `chat-x` units, and a reset of the chat while it was open carried `chat-x`'s ledger into
+its next unit and closed the one before `superseded`. Those units are another conversation's: a
+permanent delete of the chat excludes them (`session_ledger.exclude_units` under `chat-x`) and
+takes none of the tab's, so the tab carries nothing and closes nothing, and a carry of the tab never
+holds the chat's records past that delete. Three rules apply to joined spellings while the chat is
+kept: the first and third keep the chat's records reading in the tab.
+
+1. A ledger read applies the own carry of the spelling its unit list leads with, inside the
+   leading run of units headed with that spelling (`projection_slot_memo._leading_run`, on the
+   warm cell, the savepoint resume and the cold pass alike): a carry for THAT spelling's slot
+   replaces the state as the spelling's own ledger read would, since the state there holds nothing
+   but that spelling's earlier units, so the read holds the chat's records however many of the
+   chat's units are left. A carry for the reading slot applies anywhere; a carry a unit headed with
+   a later joined spelling holds for its own slot is never applied. Once the chat is deleted its
+   units are not in the read's list, which then holds none of the chat's records and all of the
+   tab's own. The ledger fold's savepoint version moved with this rule, so a savepoint folded
+   without it retires cold.
+2. A slot's own older-build raw-key spellings are carried: its FIRST unit carries the
+   ledger too when its ledger readers join units headed with a raw caller key it is named from
+   (`emit_session._fold_carry`, `projection.ledger_units_of_other_spellings`), carrying no other
+   fold and closing nothing, since the slot has no older unit. When a unit headed with such a
+   spelling may hold a carry of its own (its opening states a session key), the ledger carry is
+   folded cold by `projection.fold_joined_checkpoint`, which applies the same leading run as 1, and
+   answers `None` when a unit headed with a later joined spelling holds a carry of its own: nothing
+   is carried and nothing is closed. A permanent delete of that conversation takes the slot's
+   carrying unit with it.
+3. The sweep keeps a `superseded` unit while another slot's ledger read still folds a record of it
+   (`crew_log/retention_joins.py`, `LedgerJoins`). Such a slot is one with a unit whose line 2
+   opening states a session key whose `ledger_key` is the closed unit's slot, or whose newest
+   opening does when line 2 states none (an older build's unit this build resumed; read from the
+   newest segment's tail window, and, when the window holds no opening because the unit grew past
+   it after the resume, searched segment by segment, newest first, once per pass and only when a
+   candidate's answer depends on it, so the join is never lost to the unit's own growth), or one
+   the gateway names from the closed unit's slot when that slot is a raw caller
+   key (`session_ledger._slots_named_for`). The unit is kept when it holds a `ledger/recorded`
+   entry and some such slot holds no ledger `session/carried` for its own slot on disk; from that
+   slot's first ledger carry on, the read replaces at that carry everything the joined units folded
+   before it (they always fold first), so nothing in them reaches it. A `superseded` unit with no
+   ledger record is not kept for a join, since no ledger read can lose anything from it, and
+   neither is one the slot index does not list, which no spelling's listing names. That listing is
+   strict (`session_units_by_slot(strict=True, omit_disproved=True)`): it leaves out only a unit
+   whose header read and does not prove (not a JSON object, or an id that does not fold back to its
+   directory) and a link at the name, which no listing ever names, and a unit whose header or
+   directory did not read refuses it, since that unit may be any slot's joiner. A listing, a
+   scan, an opening (line 2) or a unit directory lookup that cannot be read keeps the unit. So
+   does a unit whose removal would
+   order the slot's remaining units differently by the readers' own rule
+   (`projection_readers.order_in_succession`,
+   over the units still on disk; `LedgerJoins._reorders_the_slot`): a chain root, say, whose
+   successor would sort after another chain's root that carried it once a backward clock step
+   stamped it later, or a link between a kept unit and its carrier, once a backward clock step
+   stamped the carrier before the kept unit. The slot's `aliases` control file is
+   outside the crew log tree and is not read: a ledger caller's spelling is the `ledger_key` of the
+   session key its request names, the one its unit's opening states.
+
+So a record written under the key a slot's new unit runs under keeps reading for a caller under that
+key after the carry and after retention. A slot that starts joining a spelling after the sweep
+collected one of that spelling's units reads that unit's records from the spelling's own carry,
+which its read applies (1 above).
+
+The sweep reads nothing outside the crew log tree: `superseded` is the newest lifecycle entry, it is
+older than the cutoff or it is not, the join check reads unit openings and entries under the same
+root, and the session map never takes part. A gateway with no session-key probe registered (a CLI
+run, a test, an embedder) carries nothing and closes nothing, so it keeps every unit the sweep kept
+before. A unit that is never followed by a later unit of its slot -- a closed tab (`removed`), an
+archived chat -- has nothing to carry it and is kept, as before.
+
+A carried session fold is replaced only by a driver folding a slot. A read of one unit names no slot,
+so the session side panel still shows that unit's own status.
+
+Five things read from those units are not carried, and are lost once the units are collected:
+
+- **A worker's legacy reports, for the operator's rebuild.** `work_ledger.rebuild_from_projection`
+  joins each worker of the board through `also_slots`, because a report made before reports were
+  written into the conductor's log exists only in the worker's own units. A worker's carry is for
+  the worker's slot, so the board's fold does not apply it, and once that worker's older units are
+  collected a rebuild no longer finds those reports and writes the items without them. Reports made
+  since are in the board's own units and are carried with the board. No read path joins a worker's
+  units; only this rebuild does.
+- **How many units past the limit a board's reads left out.** The project report and the work tree
+  read a board's newest `projection_workstreams.WORKSTREAMS_UNIT_LIMIT` units and say how many older
+  ones they left out. A carry is read over those same units, so it holds what the reads showed, but
+  once the left-out units are collected the count goes back to zero.
+- **The context panel's history.** `usage_context._usage_read` reads the `usage` session fold over
+  the slot's units in succession (`read_slot_state(slot, "usage")`), and `context_trace` and
+  `context_turn_detail` serve it: the trend of kept turns and the count of turns before them, each
+  past turn's own panel, the newest turn's breakdown and the fullest turn of the last days. `usage` is
+  not carried, so once the older units are collected the panel covers only the turns of the units
+  still on disk. The slot-wide token, credit and compaction totals the same fold holds lose those
+  turns too; no other reader folds them over a slot.
+- **The root card's tool tally.** `card_lifecycle` folds the `tools` session fold over the slot's
+  succession chain (`fold_slot_warm("tools", ...)` over `read.slot_chain`), and loses the calls a
+  collected unit of that chain recorded. The chain walk then ends at the missing unit, so `units_whole`
+  is false and the card never licenses a "never called" claim. `tools` is not carried because a carry
+  is written for the slot and a reset starts a new chain: a carried tally would bring an earlier
+  conversation's calls into the next one.
+- **A sub-agent run's records.** The Subagents panel replay
+  (`ws.crew_log_panel_units`, `ws_subagent_fold.read_fold_subagent_records`), the child lookups
+  `resolve.unit_holding_child` and `resolve.child_record`, and the task timeline
+  (`taskq/timeline.read_child_entries`) read the `subagents` session fold over every unit of the
+  slot. `subagents` is not carried, so once a unit is collected a run it dispatched has no card and
+  no timeline rows. A run this process still pins to the unit, or whose closer is still owed there,
+  stands the carry down. With the default 30 days a finished run's card is already outside the
+  panel's 24-hour window and what goes is the run's timeline; with `archive_retention_days: 0` the
+  card goes at the next sweep.
+
+**Going back to an older build.** `session/carried` is written without `ignorable`, so a build
+that does not know the type refuses to fold a unit that holds one (`unknown_entry_type`, "An unknown
+type is the reader's rule"): a reader that skipped it would fold only the units the sweep left and
+show a wrong state with no error. After a rollback, every slot one of whose units holds a carry
+(a chat, crewmate or conductor that moved to a new unit on the newer build and carried, or a slot
+whose first unit carried the ledger of a raw caller key it is named from) reads an empty work ledger (`session_ledger.read_state`
+logs the refusal and returns the empty record), and the panels that fold the slot refuse, until the
+newer build runs again. Nothing on disk is lost, and the newer
+build reads all of it again.
 
 **Being UNREADABLE is not one of them.** Segment provenance is checked on the read path: a segment
 whose header names another unit or another schema version, or whose filename declares a first sequence

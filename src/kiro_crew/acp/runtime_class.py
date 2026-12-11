@@ -10,7 +10,7 @@ and reprs name.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -31,8 +31,9 @@ from kiro_crew.acp import runtime_spawn_launch as _rt_launch
 from kiro_crew.acp import runtime_tree_kill as _rt_tree
 from kiro_crew.acp import runtime_wire as _rt_wire
 from kiro_crew.acp.client import CLIENT_NAME
+from kiro_crew.acp.frame_payload_sharing import RepeatedPayloads
 from kiro_crew.acp.harness import HarnessAdapter, harness_for
-from kiro_crew.acp.harness.kas_cloud import KasCloudSandboxHarness
+from kiro_crew.acp.kas_mcp_lazy_sign_in import LazySignInFlows
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_liveness import _DEFAULT_MAX_AGE_SECS, _DEFAULT_MAX_RSS_MB
@@ -40,6 +41,8 @@ from kiro_crew.acp.runtime_process_tree import EMPTY_WALK_RETRY_DELAY, ChildReco
 from kiro_crew.acp.runtime_start import _INIT_NOTIFICATION_BUFFER_LIMIT, StartCollector
 from kiro_crew.acp.runtime_wire import _PendingRequests
 from kiro_crew.acp.types import ACP_BACKEND_KIRO, JsonRpcMessage, backends_retired_by_host_logout
+from kiro_crew.acp.workflow_sink import WorkflowFrameSink
+from kiro_crew.acp.workflow_sink import sink_for as workflow_sink_for
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.validation import MODEL_ID_RE
 
@@ -138,6 +141,7 @@ class AcpRuntime:
     _session_work_dir = _rt_setup._session_work_dir
     _refuse_if_loader_unreachable = _rt_setup._refuse_if_loader_unreachable
     _refuse_over_ceiling_start = _rt_setup._refuse_over_ceiling_start
+    _hold_project_servers = _rt_setup._hold_project_servers
     _start_launch_name = _rt_setup._start_launch_name
     _kas_custom_agents = _rt_setup._kas_custom_agents
     _mount_member_panel = _rt_setup._mount_member_panel
@@ -171,6 +175,8 @@ class AcpRuntime:
     session_activity_at = _rt_registry.session_activity_at
     unregister_session = _rt_registry.unregister_session
     mark_turn_active = _rt_registry.mark_turn_active
+    session_prompt_unanswered = _rt_registry.session_prompt_unanswered
+    forget_routed_request = _rt_registry.forget_routed_request
     terminate_session = _rt_registry.terminate_session
     evict_session = _rt_registry.evict_session
     can_release = _rt_registry.can_release
@@ -220,6 +226,8 @@ class AcpRuntime:
     send_error = _rt_wire.send_error
     _one_at_a_time_ahead = _rt_wire._one_at_a_time_ahead
     _send_and_await = _rt_wire._send_and_await
+    set_workflow_sink = _rt_wire.set_workflow_sink
+    extension_request = _rt_wire.extension_request
     # Alive, busy, dead or due to recycle: ``kiro_crew.acp.runtime_liveness``.
     is_alive = _rt_liveness.is_alive
     stdin_reader_may_live = _rt_liveness.stdin_reader_may_live
@@ -258,6 +266,7 @@ class AcpRuntime:
     mcp_sign_in_holds = _rt_host.mcp_sign_in_holds
     begin_mcp_sign_in = _rt_host.begin_mcp_sign_in
     set_mcp_sign_in_ended_hook = _rt_host.set_mcp_sign_in_ended_hook
+    set_mcp_consent_hook = _rt_host.set_mcp_consent_hook
     _run_mcp_sign_in = _rt_host._run_mcp_sign_in
     begin_mcp_reattempt = _rt_host.begin_mcp_reattempt
     _run_mcp_reattempt = _rt_host._run_mcp_reattempt
@@ -278,6 +287,7 @@ class AcpRuntime:
     _reader_loop = _rt_reader._reader_loop
     _route_owned_child_frame = _rt_reader._route_owned_child_frame
     _notification_aliases = _rt_reader._notification_aliases
+    _follow_shared_model_picker = _rt_reader._follow_shared_model_picker
     # A remote session's workspace: ``kiro_crew.acp.runtime_remote_workspace``.
     _close_remote_workspace = _rt_remote._close_remote_workspace
     set_remote_workspace = _rt_remote.set_remote_workspace
@@ -285,8 +295,6 @@ class AcpRuntime:
     _write_remote_token = _rt_remote._write_remote_token
     _remote_session_servers = _rt_remote._remote_session_servers
     _remote_workspace_agents = _rt_remote._remote_workspace_agents
-    set_cloud_sandbox = _rt_remote.set_cloud_sandbox
-    hold_cloud_resume = _rt_remote.hold_cloud_resume
 
     #: See ``__init__``. Set on the class too, so a runtime built without
     #: ``__init__`` (a test double, a restored instance) reads as having none.
@@ -397,10 +405,22 @@ class AcpRuntime:
         # Whether THIS process is Crew's own KAS engine bundle (no kiro-cli),
         # copied from the spawn plan. The turn gates read it for a live session.
         self._kas_engine_bundle = False
+        # The KAS machine-mode settings THIS process was started under
+        # (``agent_sdk/kas_machine.py``), copied from the spawn plan; None for Crew's own
+        # sign-in. A live session's turn gate reads it.
+        self._kas_machine_auth: Any = None
         # Answers this process's ``_kiro/secret/*`` requests when its handshake
         # declared ``secretStorage`` (``agent.kas_persist_mcp_sign_in``); None
         # otherwise, and those requests then get -32601. Set at each handshake.
         self._mcp_secret_server: kas_secret_storage.SecretStorageServer | None = None
+        # Whether this process's handshake declared ``mcpApps`` (``kas_mcp_apps``),
+        # so its engine names MCP Apps and takes ``_kiro/mcp/callTool``. Set at each
+        # handshake.
+        self._mcp_apps_declared = False
+        # Per MCP OAuth client (url, client id), the digest (never the value) of the
+        # last secret this process's engine took through ``setClientSecret``
+        # (``kas_client_secret``). Reset at each handshake.
+        self._mcp_prereg_sent: dict[tuple[str, str], str] = {}
         # Set for a remote session: built-in file/shell tools give way to the workspace server.
         self._remote_workspace: Any = None
         # First answered credential callback per runtime is logged at INFO as a
@@ -422,13 +442,20 @@ class AcpRuntime:
         self._mcp_sign_in: tuple[str, str] | None = None
         # MCP re-attempts in flight on this process, as (session_id,
         # server_name): a reset without startOAuth for a server that failed
-        # for want of a credential -- see begin_mcp_reattempt.
+        # for want of a credential or lost its connection -- see
+        # begin_mcp_reattempt.
         self._mcp_reattempts: set[tuple[str, str]] = set()
         # Per session, the hook told when one of its sign-ins ends unconnected,
         # so the chat withdraws the dead link -- see set_mcp_sign_in_ended_hook.
         self._mcp_sign_in_ended_hooks: dict[str, Callable[[str], None]] = {}
+        # Per session, the hook offered its consent frame before it is queued, so
+        # a link that lands between turns reaches the chat -- see set_mcp_consent_hook.
+        self._mcp_consent_hooks: dict[str, Callable[[JsonRpcMessage], bool]] = {}
+        # Per (session, app tool call), the route that takes the elicitations an
+        # MCP App view's calls raise off the queue -- see AppChannel.ask_route.
+        self._mcp_app_ask_routes: dict[tuple[str, str], Callable[[JsonRpcMessage], None]] = {}
         if model is not None:
-            if not MODEL_ID_RE.match(model):
+            if not MODEL_ID_RE.fullmatch(model):
                 raise ValueError(
                     f"Invalid model identifier: {model!r} — must match "
                     f"^[a-zA-Z0-9][a-zA-Z0-9._-]{{0,127}}$"
@@ -499,6 +526,8 @@ class AcpRuntime:
         # frame arrives (``_fold_mcp_frame``); the session's handle holds the
         # same object.
         self._session_mcp_reports: dict[str, McpSessionReport] = {}
+        # The session each mid-session MCP sign-in's link went to (kas_mcp_lazy_sign_in).
+        self._mcp_lazy_sign_in_flows: LazySignInFlows = OrderedDict()
         # The session tree's work directory when this runtime is not the tree's
         # first process (a companion runtime spawned for a parent's subagents,
         # or the successor of a recycled ``_bg`` runtime). Re-validated at spawn
@@ -509,6 +538,8 @@ class AcpRuntime:
         # while any of them runs.
         self._shared_scratch: Path | None = Path(shared_scratch) if shared_scratch else None
         self._scratch_dir: Path | None = None
+        # A Codex spawn's private-state scratch dir, until the kill that reclaims it.
+        self._private_state_dir: Path | None = None
         # What the pre-spawn freshness check verified, for the post-handshake half of
         # the bracket. ``None`` until a spawn takes it, and ``None`` for every agent
         # that mirrors no other spec.
@@ -594,6 +625,8 @@ class AcpRuntime:
         # Maps req_id → sessionId for responses that should be routed to a session queue
         # (e.g. session/prompt response signals turn completion and must reach the session)
         self._routed_requests: dict[int, str] = {}
+        # The routed ids that are ``session/prompt`` requests (runtime_wire.send_request).
+        self._prompt_request_ids: set[int] = set()
         self._session_queues: dict[str, asyncio.Queue[JsonRpcMessage | None]] = {}
         # Whether the host's MCP connect queue is moving, across every session
         # on this process. Fed by the reader loop; read by the managed-readiness
@@ -619,6 +652,9 @@ class AcpRuntime:
         # before answering. The reader loop counts them; load_session reads the
         # count to tell a restored conversation from a freshly created record.
         self._load_replay_frames: dict[str, int] = {}
+        # The engine's re-sent catalogs, one copy shared by every queued frame
+        # (``frame_payload_sharing``).
+        self._repeated_payloads = RepeatedPayloads()
         # Session ids the engine holds a parked copy of: loaded to make the
         # start agent the stored mode, not yet confirmed freed
         # (``runtime_session_load._park_in_start_agent``).
@@ -686,6 +722,10 @@ class AcpRuntime:
         # descendant survived. Consumers use it to decide whether a work
         # directory is safe to reclaim.
         self._process_tree_confirmed_dead = False
+        # The PIDs the last kill could not show gone, re-checked by a later evict.
+        self._unreaped_pids: tuple[int, ...] = ()
+        # The Windows tree cleanup a kill left pending, retired once drained.
+        self._windows_cleanup_receipt: object | None = None
         self._death_summary: str | None = None
         # The composed summary's parts, so the post-reap amendment rebuilds the
         # line instead of editing its text -- a tail carrying this format's own
@@ -756,6 +796,9 @@ class AcpRuntime:
         # (``RuntimeOwnership.release``): set by a shared codex placement, whose
         # departed sessions leave their MCP fleet running; False everywhere else.
         self.chat_closes_on_departure = False
+        # Whether a subagent session has left this process (``AcpSessionProvider``'s
+        # subagent teardown); the subagent sharing decision reads it.
+        self.subagent_departed = False
         # The server path from kiro-cli's ``failed to canonicalize KAS server path``
         # line, latched by ``_drain_stderr`` before the first session is ready
         # (whatever ``recording_allowed`` says) and cleared by a revive.
@@ -781,6 +824,7 @@ class AcpRuntime:
         # The mask set this spawn asked for, so a trusted corroboration run can
         # exercise the same mounts rather than a weaker profile.
         self._sandbox_hidden_dirs: tuple[str, ...] = ()
+        self._spawn_sandbox_tier = ""  # set by the launch tail
         self._ssh_auth_sock_forwarded = False  # set by the launch tail
         self._child_env_names: frozenset[str] = frozenset()  # set by the launch tail
         # Unroutable-frame drop accounting: (sessionId, method) → count since
@@ -840,6 +884,10 @@ class AcpRuntime:
         self._announced_children: dict[str, str] = {}
         # Announcements refused at that cap since the map was last emptied.
         self._announced_overflow: int = 0
+        # The router that owns a harness-native workflow engine's frames
+        # (kiro_crew.acp.workflow_sink). None on a backend without one, which
+        # keeps the demux below byte-identical to a runtime that never had one.
+        self._workflow_sink: WorkflowFrameSink | None = workflow_sink_for(self, acp_backend)
         # How many ids the LAST roster named past NATIVE_CHILD_ROSTER_CAP.
         # Non-zero means an announced child may be unrecognisable here, so a
         # permission request for an unknown session is audited under
@@ -923,10 +971,6 @@ class AcpRuntime:
     @property
     def pid(self) -> int | None:
         return self._pid
-
-    @property
-    def is_cloud_sandbox(self) -> bool:
-        return isinstance(self._harness_resolved, KasCloudSandboxHarness)
 
     @property
     def _unclaimed_new_sessions(self) -> set[str]:
@@ -1054,7 +1098,13 @@ class AcpRuntime:
         declares the same capability under the same name -- letting that sweep
         ask both families one question instead of probing private attributes.
         """
-        return self._acp_backend in backends_retired_by_host_logout()
+        # A KAS machine-mode process reads a host token file, not that store, so a
+        # personal sign-out or switch does not retire it (``agent_sdk/kas_machine.py``).
+        from kiro_crew.agent_sdk.kas_machine import runs_machine_auth
+
+        return self._acp_backend in backends_retired_by_host_logout() and not runs_machine_auth(
+            self
+        )
 
     @property
     def supports_image_prompt(self) -> bool:

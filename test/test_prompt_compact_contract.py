@@ -77,6 +77,7 @@ def test_template_slots_remain_complete_and_unique(name: str) -> None:
         "SUBAGENTS_BEGIN",
         "MAX_SUBAGENTS",
         "SUBAGENTS_END",
+        "PINNED_MEMORY_BLOCK",
         "BROWSER_BEGIN",
         "BROWSER_END",
         "COMPUTER_USE_BLOCK",
@@ -94,8 +95,12 @@ def test_each_prompt_keeps_its_own_output_and_host_boundaries(name: str) -> None
     rules = _section(text, "## Rules")
     _require(
         rules,
-        r"Do NOT run `git push` to protected branches",
-        r"MUST name the branch explicitly",
+        r"Push a feature branch by naming it explicitly",
+        # A protected-branch push is asked, not refused: once the user says yes
+        # the agent runs it, so the gate's approval card can confirm it.
+        r"protected branch \(such as main or mainline\) needs the user's yes",
+        r"ask first, and once they say yes, run the exact command",
+        r"never rewrite a command to dodge the gate",
         r"Do NOT read credential files directly",
         r"Do NOT run destructive AWS operations",
         r"ALWAYS bind to (?:localhost/)?127\.0\.0\.1.*explicit bind address",
@@ -274,6 +279,21 @@ def test_agent_started_processes_end_with_the_runtime() -> None:
     assert next(f for f in CRON_ADD_SCHEMA.fields if f.name == "timeout").max_val == 3600
 
 
+def test_the_scratch_worktree_recipe_forbids_a_prune_in_a_shared_clone() -> None:
+    """A session's sandbox masks every other session's scratch, so its git reads
+    their live worktrees of a shared clone as prunable, and one
+    `git worktree prune` there deletes their metadata."""
+    _require(
+        _section(_read(), "## Rules"),
+        r"then `git -C <clone> worktree remove` it before you finish; "
+        r"remove only worktrees you created",
+        r"never run `git worktree prune` in a shared clone "
+        r"\(drop a stale entry of your own with `git worktree remove <path>`\)",
+        r"cannot see other sessions' scratch, so their live worktrees look prunable to your git",
+        r"never `git stash` there",
+    )
+
+
 def test_a_compaction_summary_cancel_is_carved_out_of_the_stop_rule() -> None:
     """A compaction's "cancelled" is not a Stop; every other cancelled turn still is.
 
@@ -292,6 +312,45 @@ def test_a_compaction_summary_cancel_is_carved_out_of_the_stop_rule() -> None:
         r"when the call's own result shows it finished",
         trust,
     ), "the carve-out must qualify the STOP rule, and only for a call that finished"
+
+
+_GUIDE_FIRST = (
+    r"HARD RULE.*where-is, how-to or settings question about Kiro Crew itself",
+    r"first call.*`?find_ui`? with the user's words, even when you already know the answer "
+    r"or could find it in Kiro Crew's code",
+    r"guide_ref.*guide_start`? in (the|that) same turn,? before you write the answer",
+    r"fallback",
+    r"`?no_match`?, retry with the control's own words, then `?search_docs`?",
+    r"read Kiro Crew's source only after both miss",
+)
+
+
+def test_the_main_prompt_sends_kiro_crew_questions_to_the_guide_first() -> None:
+    """A where-is question goes find_ui -> guide_start before any code reading.
+
+    Kept in the prompt, not only in the server's MCP instructions: KAS frames those
+    as untrusted hints, and a bot that could read the answer in code skipped them.
+    """
+    caps = _section(_read(), "## KiroCrew Capabilities")  # brand-ok: the heading in prompt.md
+    _require(caps, *_GUIDE_FIRST)
+
+
+@pytest.mark.parametrize("key", ["conductor.crew_log_section", "conductor.crew_log_section_manual"])
+def test_the_bot_prompt_sends_kiro_crew_questions_to_the_guide_first(key: str) -> None:
+    from kiro_crew import crewmate_prompts
+
+    _require(crewmate_prompts.text(key), *_GUIDE_FIRST)
+
+
+def test_the_guide_servers_instructions_route_a_guide_ref_to_guide_start() -> None:
+    from kiro_crew.mcp_instructions import GUIDE
+
+    _require(
+        GUIDE,
+        r"call these first",
+        r"code you read",
+        r"`guide_ref` goes to `guide_start` in the same turn",
+    )
 
 
 def test_the_prompt_points_monitoring_at_the_babysit_skill() -> None:
@@ -376,7 +435,8 @@ def test_computer_use_keeps_opt_in_and_cursor_password_refusals() -> None:
     # whose server goes away loses its instructions with it and gets the pointer.
     _require(
         COMPUTER,
-        r"Windows.*keyboard focus.*real cursor.*pass that on",
+        r"every platform.*real cursor.*keyboard focus.*says so.*pass that on",
+        r"Windows.*no per-process input.*keyboard focus.*real cursor",
         r'"disabled" or "not supported" refusal is final',
         r"computer_get_state.*before any action",
         r"password field is refused by its index",

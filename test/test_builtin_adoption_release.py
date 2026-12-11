@@ -65,9 +65,7 @@ def _unpin(monkeypatch, tmp_path) -> None:
     install_pins(monkeypatch, tmp_path / "none.json", [])
 
 
-# --------------------------------------------------------------------------- #
 # The predicate
-# --------------------------------------------------------------------------- #
 
 
 def test_a_builtin_owned_record_is_not_released(wheel):
@@ -142,9 +140,7 @@ def test_a_raising_predicate_keeps_the_shipped_root(wheel, monkeypatch):
     assert exec_mod.shipped_builtin_app_root(NAME) == wheel
 
 
-# --------------------------------------------------------------------------- #
 # Row 1: the BUILTIN_NAMES route loop; row 4: on_disable
-# --------------------------------------------------------------------------- #
 
 
 def _fake_package(monkeypatch):
@@ -296,9 +292,7 @@ def test_an_adopted_package_mcp_verb_is_refused(wheel, monkeypatch, capsys):
     assert "kirocrew app mcp" in capsys.readouterr().err
 
 
-# --------------------------------------------------------------------------- #
 # Row 3: every wheel-root chooser resolves through the narrowed function
-# --------------------------------------------------------------------------- #
 
 _CHOOSERS = (
     "apps/hooks_integration.py",
@@ -352,9 +346,7 @@ def test_a_builtin_owned_name_still_resolves_the_wheel(wheel):
     assert exec_mod.is_builtin_app(app_root=wheel, app_name=NAME)
 
 
-# --------------------------------------------------------------------------- #
 # Rows 13, 18, 19: orphans, fresh installs, registry installs into the record
-# --------------------------------------------------------------------------- #
 
 
 def test_a_pinned_record_whose_package_is_gone_is_never_orphaned(wheel, monkeypatch):
@@ -488,9 +480,7 @@ def test_no_refusal_for_an_adopted_or_unpinned_record(wheel, monkeypatch, tmp_pa
     assert registry._adoption_pending(NAME) is None
 
 
-# --------------------------------------------------------------------------- #
 # Row 25 and row 14 (N+k): the /api/apps adoption row
-# --------------------------------------------------------------------------- #
 
 
 def _ledger(state, reason="", commit=COMMIT):
@@ -629,9 +619,7 @@ def test_the_pin_wins_over_a_recorded_nav(wheel):
     assert manager.get_app(NAME)["adoption"]["legacyNav"] == _NAV
 
 
-# --------------------------------------------------------------------------- #
 # The config key
-# --------------------------------------------------------------------------- #
 
 
 def test_the_config_key_drops_every_malformed_marker():
@@ -673,9 +661,7 @@ def test_the_config_key_is_capped():
     assert len(coerce_adoption_markers(raw)) == MAX_MARKERS
 
 
-# --------------------------------------------------------------------------- #
 # E8 and E10 on a tree
-# --------------------------------------------------------------------------- #
 
 
 def _pin_and_manifest(tmp_path, **manifest_overrides):
@@ -720,6 +706,28 @@ def test_a_marked_manifest_declaring_default_enabled_is_still_refused(tmp_path):
     path.write_bytes(codecs.BOM_UTF8 + path.read_bytes())
     manifest = AppManifest.from_json_file(path)
     assert pinned_tree_refusal(pin, manifest, tree) == "pinned_feature_unsupported"
+
+
+@pytest.mark.parametrize(
+    ("cron", "refusal"),
+    [
+        ({"message": "go"}, "pinned_feature_unsupported"),
+        ({"message": "go", "agent": "host-agent"}, "pinned_feature_unsupported"),
+        ({"message": "go", "agent": "fixture-own"}, None),
+        ({"command": "true"}, None),
+    ],
+)
+def test_a_model_turn_cron_must_run_on_one_of_the_trees_own_agents(tmp_path, cron, refusal):
+    from kiro_crew.apps.builtin_adoption_checks import pinned_tree_refusal
+    from kiro_crew.apps.manifest import AppManifest
+
+    pin, _, tree = _pin_and_manifest(
+        tmp_path, agents=["agents/own.json"], crons=[{"name": "tick", "every": 300, **cron}]
+    )
+    (tree / "agents").mkdir()
+    (tree / "agents" / "own.json").write_text('{"name": "fixture-own"}', encoding="utf-8")
+    manifest = AppManifest.from_json_file(tree / "app.json")
+    assert pinned_tree_refusal(pin, manifest, tree) == refusal
 
 
 def test_a_name_a_core_table_keys_on_is_refused(tmp_path, monkeypatch):

@@ -33,10 +33,10 @@ The batch endpoint's response contract: a decode that heard nothing
 (`transcribe_audio` returns `""`) is `200 {"text": ""}`; a failed decode
 (`transcribe_audio` returns `None`) or an unexpected error is `500` with
 `code: "stt_transcription_failed"` (`handlers/core_stt_access.py:_CODE_STT_FAILED`). The
-meetings audio import folds both into one failure: any falsy transcript, including
-`""` and a segmented over-cap import where a segment failed or was silent, is a
-`502` with `code: "transcription_failed"`
-(`apps/builtins/meetings/backend/routes/audio_import.py`).
+Meetings app's audio import, which calls `transcribe_audio` from its own repository,
+folds both into one failure: any falsy transcript, including `""` and a segmented over-cap
+import where a segment failed or was silent, is a `502` with
+`code: "transcription_failed"`.
 
 Compressed files are decoded by a minimal audio-only FFmpeg executable
 (`scripts/build-ffmpeg.sh`, published once per bump by
@@ -135,6 +135,12 @@ New work goes to the owner of its responsibility:
 | `transcribe_aws` | the `transcribe` provider: its client-library availability, the profile credential resolver, the streaming transcription and the custom-vocabulary listing |
 | `transcribe_local` | the on-device providers: the `local` recogniser's WAV read, transcode and language, and the `apple` lane |
 
+The `local` recogniser's WAV read (`transcribe_local._pcm_from_wav`) folds a
+multichannel 16 kHz int16 file to mono in slices of `_WAV_SLICE_BYTES` (8 MiB) of
+raw int16. The frames per slice shrink as the channel count grows, so one slice's
+memory stays bounded whatever the channel count. Tests patch that constant down to
+kilobytes to cross a slice boundary without holding tens of MiB on an xdist worker.
+
 Legacy provider values and the loader behavior for persisted values are in
 [Legacy provider values](#legacy-provider-values).
 
@@ -154,8 +160,13 @@ Neither the gateway nor the user's AWS account keeps dictation audio, and
 picker, with the detail in its info tip (`pages/settings/SttRetentionNote.tsx`).
 
 - **Gateway.** The live socket never writes PCM to disk. The batch endpoint
-  streams an upload to a temp file that its `finally` unlinks on every exit path,
-  and a remuxed temp is unlinked the same way (`transcribe_aws._transcribe_aws`).
+  streams an upload to a temp file that its `finally` unlinks on every exit path.
+  The temp name takes the upload's suffix stripped to ASCII letters and digits,
+  or `.webm` when nothing is left (`messaging.attachments.safe_suffix`); on
+  Windows a colon there would name an NTFS stream that the unlink misses. A remuxed temp is unlinked the same way (`transcribe_aws._transcribe_aws`).
+  A decoder temp the OS refuses to remove (on Windows, a scanner or indexer
+  holding it) is left with a warning naming it, and the caller still gets its
+  transcript, or None after a real failure (`transcribe_ffmpeg._unlink_if_exists`).
 - **Browser.** The only audio copy is the failed batch capture
   `hooks/voiceTranscriptInbox.ts` holds in memory, until the tab unloads. A
   composer offers it for Retry or Save. A comment box offers neither: a failed
@@ -343,9 +354,11 @@ later Latin word contains a space. Durable meeting transcript storage is unchang
 Manual release and an automatic capture stop share the composer's stop protection:
 they freeze the release caret and disarm semantic submission while results drain.
 Late final corrections preserve text the user types after capture has stopped.
-Every actual capture end, including a fatal server frame, synchronously fires
-the composer's once-only capture-stop protection before deferred socket-close
-transcript delivery; explicit cancel and unmount remain discard-only and do not fire it.
+Every actual capture end, including a fatal server frame, fires the composer's
+once-only capture-stop protection before deferred socket-close transcript delivery.
+During an open IME composition, that protection waits for the composition to commit
+before it snapshots the composer and replays held words. Explicit cancel and unmount
+remain discard-only and do not fire it.
 
 Audio start-up has two failure messages, one per step. A rejected
 `audioWorklet.addModule` load of `/pcm-worklet.js` reports that dictation could
@@ -368,11 +381,30 @@ Either one releases the microphone and ends the start.
 | Streaming hook | `website/src/hooks/useStreamingStt.ts` | Opens the WS, wires the worklet, emits partial and final |
 | Voice hook | `website/src/hooks/useVoiceInput.ts` | Owns mic and device selection, and picks streaming or batch for the NEXT utterance. `stop`, `cancel` and `recording` route on the transport of the utterance in flight (`ownTransportRef ?? startupTransport`), never on the preference, so flipping the mode mid-utterance cannot send a commit or discard down the other transport. While a streaming session drains after the mode was switched off, `drainCancellable` exposes the "Discard dictation" control, which cancels the session and rolls the dictated region out of the composer (`cancelVoiceRollback.test.tsx`) |
 | Composer wiring | `website/src/chat-core/composer/useComposerVoice.ts` | The `Composer` root's Voice atom: splices the live region into the input box, holds the one-mic mutex (`setMicOwner`, `readMicOwner`, `subscribeMic`, exported so the comment boxes' mic takes the same lock) and the frozen-prefix snapshot; `ComposerDockView.tsx`, `ChatPane.tsx` and `CrewChatWindow.tsx` mount the root and supply only host options. A crew window's transcript that settles after the window closed goes to that session's crew draft (`deliverCrewWindowTranscript`, `composerHost.crewWindowTranscript.test.tsx`), and its send ends live dictation first (`CrewChatWindow.test.tsx`) |
-| Recording UI | `website/src/components/VoiceDictationPanel.tsx`, `VoiceStatusBar.tsx` | The animated panel, and the thin bar it falls back to |
+| Recording UI | `website/src/components/VoiceDictationPanel.tsx`, `VoiceStatusBar.tsx` | The animated panel, which keeps the live text visible above the hold target during touch dictation, and the thin bar it falls back to |
 | Composer dictation | `website/src/components/chat-input/voice.ts` | The composer's side of the Voice atom: the caret a transcript splices in at, the dictation-panel gate, Escape to discard, and on touch the hold-to-talk mode and the labels its controls carry |
+| Message-box hold | `website/src/hooks/usePointerHoldToTalk.ts` | Opt-in (`PttConfig.pointerHold`, off by default; its own `pointerHoldMs`): a primary-button press with no modifier held on the composer's text box past `pointerHoldMs` starts dictation through the push-to-talk session core, and letting go finishes. A quick click still places the caret, a drag before the cutoff stays a drag-select, and the capture opens only at the cutoff. Set on Settings > Voice (`SttPointerHoldSettings.tsx`) |
 | Composer voice controls | `website/src/components/chat-input/VoiceControls.tsx` | Renders that state: the hold gesture's cancel cue, the dictation panel or status bar, the hold target, and the mic |
 | Comment dictation | `website/src/components/CommentVoiceButton.tsx` | The mic in the document comment boxes: press to record, press again to stop, and the words are added to the box's draft. Props `onText(text)`, `onError(message \| null)`, `disabled`, `className`. See [Comment-box dictation](#comment-box-dictation) |
 | Settings UI | `website/src/pages/settings/SttSettings.tsx` | Enable, provider, model, language, and the streaming knobs |
+
+On desktop the ordinary composer editor stays mounted and displays both provisional
+and committed recognition text with its normal typography; the panel adds capture
+status and the waveform without creating a second transcript. While the active
+transport is streaming, the editor stays editable: typing, paste, cut and drop work
+while words arrive, and Enter sends (see [Frozen-prefix behaviour](#frozen-prefix-behaviour)). During touch hold-to-talk the hold target replaces
+that editor, so the panel renders an `aria-hidden` copy of the current composer value
+in a bounded region that follows the newest words. Scrolling that copy upward pauses
+following until it returns to the bottom. After capture, the cancellable drain notice
+stays unmounted for 0.8 seconds so ordinary short drains do not flash; a longer drain
+mounts the notice and its Discard action together. The notice names the stage from
+the dictation's own transcript: "Getting ready to transcribe" until a partial with
+words has arrived for it (during capture or after Stop), then "Transcribing". That
+latch is `useComposerVoice`'s `transcriptStarted`, set in `onPartial` and reset when
+the next capture starts, so typing in the composer never changes the stage. Beside
+it a `RecordingElapsed` clock counts up from the moment the notice appears; the
+drain has no progress figure to report, so elapsed time is what shows the wait is
+moving.
 
 ### Comment-box dictation
 
@@ -525,12 +557,22 @@ After the three gates, each provider has its own precondition and failure frame:
 - **local**: the recogniser must import (`stt.engine.probe`) and the configured
   model must be on disk. Supported desktop releases bundle the recogniser and
   fail their build if it is missing; macOS Intel is the unsupported exception.
+  On a platform with no prebuilt recogniser (the macOS Intel desktop release
+  included), the `stt_no_wheel_for_platform` sentence names another provider
+  (Transcribe) or turning voice off first, and the source build only for a pip
+  install.
   The model remains an explicit one-click download, and first dictation can join
   the same transfer. Source/PyPI installs can still add the `voice` extra without
   a gateway restart. What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
+  The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
+  `kirocrew doctor` prints as its fix, names the gateway's own interpreter
+  (`extras.pip_install_command`, `<python> -m pip install ...`), so it installs
+  where the gateway imports the recogniser. Where that command cannot run
+  (`extras.pip_install_channel_available` is false), it keeps the bare
+  `pip install ...` of `extras.install_hint`.
 - **apple**: `apple_speech.availability()` decides, and separates "this macOS
   cannot run it" from "the Swift toolchain is missing", because only the second
   has a fix. Past that, `StreamTranscribe.swift` checks the locale against the
@@ -571,6 +613,21 @@ request is a grant an automated caller can take.
 
 Moving that check later, adding a CLI verb that records a grant, or reporting the
 refusal over some other channel each break one of those three properties.
+
+### The forward proxy (`transcribe` only)
+
+The SDK's awscrt connection reads no proxy variable, so both Transcribe paths,
+the live socket and `transcribe._transcribe_aws`, call
+`transcribe._use_configured_proxy` right after building the client. It asks
+`http_proxy.resolve_proxy` (off the loop) for the streaming endpoint of the
+configured region, and opens that client's connections as a CONNECT tunnel through
+the answer: a bare `host:port` reads as `http://`, userinfo becomes Basic proxy
+auth, and an `https://` proxy also gets TLS, verified with the client's own trust.
+A host in `NO_PROXY` and no configured proxy leave the client dialing directly.
+A configured SOCKS or other unsupported scheme fails closed through the streaming
+path's existing safe error contract; it never routes the audio around that proxy.
+`.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
+pins each value and both paths.
 
 ### Custom vocabulary (`transcribe` only)
 
@@ -1199,7 +1256,8 @@ works on every provider, streaming or batch.
 A stop may carry the `StopIntent` `'finish'` (`website/src/lib/pttSession.ts`),
 and only a `'finish'` stop can send. The push-to-talk key's release, a press
 that ends a running capture (the key, the mic, or the hold bar pressed to end a
-capture started elsewhere), the hold bar's release, and a mic click are
+capture started elsewhere), the hold bar's release, the release of a
+message-box hold at the spot it was held on, and a mic click are
 `'finish'`. Keeping a draft is a stop with no intent: Shift still down at the
 key's release, pressed during a hold, or added to the press that stops a
 running capture (setting on only), and Shift-click on the mic. Shift is ignored
@@ -1207,8 +1265,9 @@ for a binding that already uses it. On the touch hold bar, sliding sideways
 past `DRAFT_THRESHOLD_PX` arms keep-as-draft and sliding up still arms cancel,
 which wins when both are crossed. Both are armed until the release and read
 from the release position. The hard cap, blur, a hidden page, `pointercancel`,
-an orphaned startup and unmount also stop with no intent, and Esc and slide-up
-cancel discard, so none of them send.
+an orphaned startup and unmount also stop with no intent, and Esc, slide-up
+cancel and a message-box hold that moves `CANCEL_MOVE_PX` or gets a
+`pointercancel` discard, so none of them send.
 
 With the setting off, a plain hold-bar release only transcribes. With
 `stt.slide_to_send` also on (off by default, so the single slide-up-to-cancel
@@ -1226,9 +1285,9 @@ stop under the setting, over a live
 capture that no send has already ended. It sends once, through the host's
 auto-submit, after capture, drain, transcription and any polish have settled.
 It keeps the draft instead when the transcript is empty or failed, when the
-composer no longer holds exactly what the dictation last wrote (the person
-typed), when the chat changed or the transcript was delivered off screen, or
-when a new capture started. Any send, including an endpoint verdict before the
+person typed in the composer at any point in the capture or its drain (an
+edit a later partial took over included), when the chat changed or the
+transcript was delivered off screen, or when a new capture started. Any send, including an endpoint verdict before the
 release, clears the pending release, and endpoint verdicts are already ignored
 after a manual stop, so the two routes cannot both send.
 
@@ -1484,7 +1543,7 @@ transcription surfaces are deliberately open to an app token):
   artifact exist. `os`/`arch` are the GATEWAY's, since a dashboard may be open
   against another machine and the agent hand-off has to name the host that needs
   fixing. `ffmpeg_missing` on `GET /api/config/stt` is kept for compatibility.
-- `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock.
+- `POST /api/stt/prepare`: starts or joins the transfer and returns its current state. Concurrent callers share one transfer behind the store's lock, and a call after a cancelled one follows the transfer that call left running instead of starting another.
 - `POST /api/stt/prewarm`: starts local-provider preparation without waiting for completion. `useVoiceInput` calls it while the user reaches for the microphone so local initialization can overlap capture.
 - `POST /api/stt/ffmpeg/download`: starts or joins the decoder fetch, 202 then
   poll, the same contract as `prepare`. Refused 409 on a bundled interpreter
@@ -1523,6 +1582,12 @@ streamer (`stream_pinned_payload`) and so the same policy.
 A file already on disk is verified against the pin too, on every model LOAD. Not once
 per session, because `WhisperEngine.ensure_loaded` settles residency before asking the store. It is not memoised against size and mtime because
 `os.utime` is available to anything that can write the file.
+A file that fails the pin is deleted and downloaded again. When the delete fails (on
+Windows, a virus scanner, the search indexer or a second Kiro Crew process holding the
+file open; elsewhere, a folder the gateway cannot write), the load is refused instead, with a `failed` status flagged `refused` that
+names the file: the download could not replace that file either, so falling through
+would start one transfer per load that cannot land. Once the file can be removed, the
+next load deletes it and downloads once.
 
 The digest is the second line of defence, not the first. Verifying and then handing a
 PATH to a native loader leaves a window in which the bytes can be swapped, and
@@ -1684,6 +1749,57 @@ and `ChatPane.tsx`) snapshots the composer's contents and the caret on the first
 snapshot, so anything the user typed before speaking survives, and the caret does
 not jump. The snapshot clears on the final, so the next utterance starts from the
 newly committed text.
+
+The composer stays editable while the mic is live. Dictation owns one span: the words
+written since the user last edited. Before each partial or final, and once at the
+release, the live value is compared with the value dictation last wrote:
+
+- While they match, each partial replaces the span, as above. The caret follows the
+  dictation only while it sits at the end of the dictated words; anywhere else it, or a
+  selection, keeps its place in the text around them.
+- When they differ, the user has edited. The live value becomes the snapshot and the
+  words dictated so far are the user's text: no later partial, final or Esc rewrites
+  them. The next words go in at the user's caret, replacing a selection, or at the end
+  when no caret is known, and start a new span. This is the same contract as system
+  dictation: speech types at the cursor.
+- The streaming transport preserves recogniser segments. Words spoken in the segment
+  being edited stop streaming until the recogniser finishes that segment. Its remainder
+  after the words already taken over is then inserted once at the live caret, replacing
+  a selection. An exact extension contributes only that extension; a revision contributes
+  the whole final and can visibly repeat words the user already kept. The next segment
+  starts a new live span at the caret.
+- Esc removes the current span only when the composer verifiably still holds it, with
+  any typing after it kept; otherwise it leaves the composer as it is.
+- A streaming capture the user has edited never sends itself: an endpoint verdict
+  (`stt.endpointing`) is ignored, and a stop under `stt.submit_on_release` keeps the
+  draft, until the next capture starts. A send the user makes (Enter) is unaffected.
+  Whether the streaming capture was edited is decided once, as the composer reports
+  each new value: from the start of the capture to its stop, any value other than the
+  one dictation last wrote (before its first write, the one the capture started on) is
+  an edit. From that moment the dictation panel's hint stops naming the mic as the send
+  and shows the hint the setting-off case shows ("Esc to cancel, Enter to send"), and
+  the mic is labelled "Stop recording". Batch capture remains editable as on main: a
+  release still sends text typed before the stop, while a composer change between the
+  stop and transcript settlement keeps the result as a draft.
+- A host that renders a frame behind its state can show the value from before dictation's
+  own last write; that is not read as an edit.
+- While an IME composition is active in the composer, partials and finished remainders
+  are held. Composition is tracked once on the composer container for both editors, and
+  its end is reported a task after the composition commits. The held partial lands first,
+  followed by any one-shot remainder. Opening a composition counts as an edit, so the
+  capture stays a draft.
+
+After the release an untouched span keeps the ordinary drain rule: it replaces only the
+region it wrote. An edited capture is never rewritten after stop; only the edited
+segment's remainder lands, once, at the live caret.
+
+The dashboard applies these rules through the pure `dictationSpan.ts` transition model.
+The model keeps the shown transcript boundary, live owned span, taken segment, pending
+insert, composition hold and disarm state together. Each transition checks that shown
+segments stay within the transcript, a taken segment names an existing visible segment,
+and an owned span never overlaps a taken segment. A completed one-shot insert cannot be
+rewritten by a later close, and every composer value the model writes, including a
+restored draft after an empty hypothesis, remains recorded as dictation's own write.
 
 ## Registered providers
 

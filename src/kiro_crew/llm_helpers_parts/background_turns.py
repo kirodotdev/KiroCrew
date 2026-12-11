@@ -16,6 +16,8 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
@@ -25,12 +27,14 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     EVENT_TOOL_CALL,
     AcpError,
 )
+from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.image_refs import strip_image_refs
 from kiro_crew.llm_helpers_parts.backend_errors import is_context_overflow_error
-from kiro_crew.llm_helpers_parts.model_fallback import first_advertised_fallback
+from kiro_crew.llm_helpers_parts.model_fallback import reactive_model_candidate
 from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 from kiro_crew.llm_helpers_parts.turn_usage import (
+    _billing_stat_holders,
     _billing_stats,
     _provider_label,
     provider_last_turn_usage,
@@ -53,6 +57,85 @@ _lite_rewrite_tasks: set[asyncio.Task[None]] = set()
 #: Session key -> the lite provider no reset has taken out since it went unvouched; the
 #: clean file does not vouch for it, and only a reset that returns forgets it.
 _lite_resets_failed: dict[str, Any] = {}
+
+
+@dataclass
+class _MemberPassRuntime:
+    """The member consolidation runtime one memory pass keeps between its model calls.
+
+    ``key`` is claimed by the pass's first member call and ``ready`` once its run
+    binding is written; ``client`` is the provider its last call ended on.
+    """
+
+    key: str = ""
+    store: str = ""
+    ready: bool = False
+    log: Any = None
+    client: Any = None
+
+
+#: The pass running on this task, set by :func:`begin_member_consolidation_pass`.
+_member_pass: ContextVar[_MemberPassRuntime | None] = ContextVar(
+    "kirocrew_member_consolidation_pass", default=None
+)
+
+
+def begin_member_consolidation_pass() -> Token[_MemberPassRuntime | None]:
+    """Let one memory pass's member calls share one runtime until the pass ends.
+
+    A pass can make up to three model calls on a member's store (the extraction,
+    then the kind labels or the lesson quotes). Outside a pass each call starts
+    its own engine process and retires it. Inside one, the first call keeps its
+    ``memory-consolidation:<store>:<id>`` key, each later call on the same store
+    starts on a fresh conversation of that runtime (``new_conversation``), and
+    :func:`end_member_consolidation_pass` retires it the way one call's end did.
+    A call that cannot reuse it (another store, a failure, a provider without
+    ``new_conversation``) takes the one-call path.
+    """
+    return _member_pass.set(_MemberPassRuntime())
+
+
+async def end_member_consolidation_pass(
+    sessions: Any, token: Token[_MemberPassRuntime | None]
+) -> None:
+    """Retire the runtime the pass *token* opened kept, if it kept one."""
+    runtime = _member_pass.get()
+    _member_pass.reset(token)
+    if runtime is not None and runtime.key:
+        await _cleanup_memory_consolidation_session(
+            sessions, runtime.key, runtime.store, runtime.log, client=runtime.client
+        )
+
+
+async def _retire_member_call(
+    sessions: Any, key: str, memory_store: str, log: Any, *, client: Any = None
+) -> None:
+    """Retire a member consolidation call's runtime now, and drop it from its pass."""
+    runtime = _member_pass.get()
+    if runtime is not None and runtime.key == key:
+        runtime.key, runtime.ready, runtime.client = "", False, None
+    await _cleanup_memory_consolidation_session(sessions, key, memory_store, log, client=client)
+
+
+async def _fresh_member_conversation(client: Any, key: str) -> bool:
+    """Empty *client*'s conversation for the pass's next call; False when it cannot.
+
+    The conversation it leaves is deleted from the backend's own store, as the
+    retirement of a one-call runtime deletes it: a persistent provider's
+    ``new_conversation`` keeps the old record.
+    """
+    new_conversation = getattr(client, "new_conversation", None)
+    if not callable(new_conversation):
+        return False
+    retired_session_id = str(getattr(client, "session_id", "") or "")
+    try:
+        await new_conversation()
+    except Exception:
+        logger.debug("new_conversation failed for %s", key, exc_info=True)
+        return False
+    if str(getattr(client, "session_id", "") or "") != retired_session_id:
+        await _delete_retired_conversation_record(client, retired_session_id, key)
+    return True
 
 
 def _raise_if_unfinished(event: object, text: str) -> None:
@@ -90,6 +173,24 @@ class BackgroundAdmissionRefused(RuntimeError):
     its own type lets a caller that must not record the failure as an ordinary
     one (the knowledge pool) tell it apart.
     """
+
+
+async def _close_cut_turn(client: Any, what: str) -> None:
+    """Close a turn the caller's timeout cut, so its bill is read before accounting.
+
+    The backend bills a prompt as it ends, and a cut turn has not ended. The
+    session handle under *client* declares ``close_abandoned_turn``: the cancel
+    and grace the next prompt would otherwise spend, billing the frames it reads.
+    Found the way the billing read finds the stats, and off the TYPE, so a mock's
+    attribute is not taken for it. A failed close only loses that turn's bill.
+    """
+    for node in _billing_stat_holders(client):
+        if callable(getattr(type(node), "close_abandoned_turn", None)):
+            try:
+                await node.close_abandoned_turn()
+            except Exception:
+                logger.debug("closing a cut background turn failed task=%s", what, exc_info=True)
+            return
 
 
 async def _refuse_while_memory_critical(what: str) -> None:
@@ -204,6 +305,7 @@ async def run_bg_oneliner(
 
     async def _drive(model_to_use: str | None) -> str:
         text = ""
+        refusal = RefusalHopText()
         output_bytes = 0
         set_model = getattr(session, "set_model", None)
         # set_model resolves the preference (often "auto") against the advertised
@@ -244,6 +346,7 @@ async def run_bg_oneliner(
         # that a text-only background model rejects, so the turn goes out
         # text-only; the scrub only swaps a readable reference for the marker.
         async for event in session.prompt(strip_image_refs(prompt), allow_image=False):
+            text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
                 if max_output_bytes is not None:
                     output_bytes += len(event.text.encode("utf-8"))
@@ -306,9 +409,8 @@ async def run_bg_oneliner(
             # neither the rejected id nor "auto", only when the raise-time
             # classifier tagged a rejected model AND named an advertised set.
             rejected = getattr(exc, "rejected_model", None)
-            advertised = getattr(exc, "advertised", None) or []
             fallback = (
-                first_advertised_fallback(advertised, rejected)
+                reactive_model_candidate(exc, rejected)
                 if rejected and not strict_model and retry_rejected_model
                 else None
             )
@@ -326,7 +428,9 @@ async def run_bg_oneliner(
         # tears down. Every one-liner caller records spend here, so none can
         # forget to. The inner finally matters: CancelledError on the persist
         # await is a BaseException, and would otherwise skip destroy() and leak
-        # the session's runtime.
+        # the session's runtime. A cancel during the close is raised once the
+        # turn is accounted for and destroyed, so it cannot skip the row.
+        close_cancelled: asyncio.CancelledError | None = None
         try:
             try:
                 # Lazy: the usage module's import chain reaches back into this
@@ -334,7 +438,19 @@ async def run_bg_oneliner(
                 # llm_helpers), and it pulls ~600 modules at boot.
                 from kiro_crew.dashboard.handlers.usage import persist_token_record_async
 
-                usage = provider_last_turn_usage(session, since=stats_before)
+                # A turn ``timeout`` cut is billed only as it ends, and destroy()
+                # would end it unread.
+                try:
+                    await _close_cut_turn(session, sel_source)
+                except asyncio.CancelledError as exc:
+                    close_cancelled = exc
+                # A handle queued on a shared permit records the stats its own turn
+                # found there: empty, that turn was cut while it waited and ran nothing.
+                since = stats_before
+                at_permit = getattr(session, "stats_at_permit", None)
+                if isinstance(at_permit, tuple):
+                    since = at_permit[0] if at_permit else _billing_stats(session)
+                usage = provider_last_turn_usage(session, since=since)
                 # The shared predicate: a claude-seam turn can bill cost or cache
                 # tokens with zero credits AND zero fresh tokens, which a gate on
                 # the kiro dimensions alone would drop.
@@ -379,6 +495,8 @@ async def run_bg_oneliner(
                     await sessions.recycle_background(context_overflowed=overflowed)
                 except Exception:
                     logger.debug("bg oneliner recycle failed source=%s", sel_source, exc_info=True)
+        if close_cancelled is not None:
+            raise close_cancelled
 
 
 def _background_crew_log_owner(sessions: Any, crew_log_session_key: str, crew_log_kind: str) -> str:
@@ -477,10 +595,31 @@ def _record_background_crew_log(
         )
 
 
+async def _delete_retired_conversation_record(client: Any, session_id: str, key: str) -> None:
+    """Delete the backend's own record of a retired helper conversation nobody continues.
+
+    The provider's ``cleanup_session`` removes that one session's native record
+    (a Codex rollout, a kiro-cli replay log) and needs no live process. An empty
+    id deletes nothing. Never raises ``Exception``.
+    """
+    cleanup = getattr(client, "cleanup_session", None)
+    if not session_id or not callable(cleanup):
+        return
+    try:
+        await cleanup(session_id)
+    except Exception:
+        logger.debug("deleting %s's retired conversation record failed", key, exc_info=True)
+
+
 async def _cleanup_memory_consolidation_session(
-    sessions: Any, key: str, memory_store: str, log: Any
+    sessions: Any, key: str, memory_store: str, log: Any, *, client: Any = None
 ) -> None:
-    """Retire one generated runtime before removing its private artifacts."""
+    """Retire one generated runtime before removing its private artifacts.
+
+    *client* is the provider the turn ran on, when one was acquired: once the
+    retirement returns, its conversation's native record is deleted too.
+    """
+    session_id = str(getattr(client, "session_id", "") or "")
     try:
         await sessions.remove(key)
     except Exception:
@@ -497,6 +636,7 @@ async def _cleanup_memory_consolidation_session(
         await asyncio.to_thread(log.delete_memory_consolidation_session, key, memory_store)
     except Exception:
         logger.debug("memory consolidation artifact cleanup failed", exc_info=True)
+    await _delete_retired_conversation_record(client, session_id, key)
 
 
 async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> None:
@@ -505,13 +645,16 @@ async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> Non
     The cheap path is ``new_conversation()``: a fresh session on the SAME running
     process and the old session's teardown, which removes that one session's
     backend record (KAS ``_kiro/session/delete``; kiro-cli terminate plus the
-    guarded unlink of ``sessions/cli/<sid>.json(+.jsonl)``) or, on claude, ends it
-    with ``session/close``. If the provider has none or it raises (a backend on
+    guarded unlink of ``sessions/cli/<sid>.json(+.jsonl)``) or, on a backend on its
+    own ``AcpClient``, ends it with the harness's teardown verb (``session/close`` on
+    claude). If the provider has none or it raises (a backend on
     its own ``AcpClient`` outside ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION`` raises
     ``NotImplementedError``), ``reset`` replaces the process,
     and the key's stateless classification means the next turn starts with no
-    history. The same two steps ``WorkerPool.reset`` uses for a reused pool
-    worker.
+    history; once that reset returns, the old conversation's native record (its id
+    read before either path ran) is deleted through ``cleanup_session``, since a
+    reset of a persistent provider only ends its process. ``WorkerPool.reset``
+    takes the same two paths for a reused pool worker.
 
     Logs at INFO which path ran, once per call. Never raises ``Exception``.
     """
@@ -519,6 +662,7 @@ async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> Non
         await sessions.end_children_for(key)
     except Exception:
         logger.debug("ending %s's children before a fresh conversation failed", key, exc_info=True)
+    retired_session_id = str(getattr(client, "session_id", "") or "")
     new_conversation = getattr(client, "new_conversation", None)
     if callable(new_conversation):
         try:
@@ -536,6 +680,7 @@ async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> Non
         )
         return
     logger.info("Background session %s: reset to a new runtime for a fresh conversation", key)
+    await _delete_retired_conversation_record(client, retired_session_id, key)
 
 
 async def repair_lite_spec(sessions: Any) -> None:
@@ -685,7 +830,8 @@ async def background_turn(
     ``fresh_conversation`` ends the turn's conversation before the permit is
     released, so the next caller on the key starts from an empty context (see
     :func:`_start_fresh_conversation`). It replaces the recycle for that key and
-    is ignored with ``memory_store``, whose key already lives for one turn. On the
+    is ignored with ``memory_store``, whose key lives for one turn, or for one pass
+    (:func:`begin_member_consolidation_pass`). On the
     shared ``BACKGROUND_KEY`` it applies only when the provider swaps conversations
     in place (``swaps_conversation_in_place``); otherwise the turn recycles.
 
@@ -713,14 +859,28 @@ async def background_turn(
         await asyncio.to_thread(require_memory_store, memory_store)
         if memory_store_version(memory_store) != 2:
             raise ValueError("Dedicated member consolidation requires private V2 memory")
-        key = f"memory-consolidation:{memory_store}:{uuid4().hex}"
-        log = ConversationLog()
-        try:
-            execution = execution_for_store(memory_store, template_id=agent or "kirocrew")
-            await asyncio.to_thread(bind_session_execution, key, execution)
-        except BaseException:
-            await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
-            raise
+        member_pass = _member_pass.get()
+        if (
+            member_pass is not None
+            and member_pass.ready
+            and member_pass.store == memory_store
+            and member_pass.key
+        ):
+            key, log = member_pass.key, member_pass.log
+        else:
+            key = f"memory-consolidation:{memory_store}:{uuid4().hex}"
+            log = ConversationLog()
+            if member_pass is not None and not member_pass.key:
+                # Claimed before the first await, so a concurrent call cannot claim it too.
+                member_pass.key, member_pass.store, member_pass.log = key, memory_store, log
+            try:
+                execution = execution_for_store(memory_store, template_id=agent or "kirocrew")
+                await asyncio.to_thread(bind_session_execution, key, execution)
+            except BaseException:
+                await _retire_member_call(sessions, key, memory_store, log)
+                raise
+            if member_pass is not None and member_pass.key == key:
+                member_pass.ready = True
     # The pre-spawn read of the background agent's spec, before ``get_or_create``
     # can start the harness on it (see :func:`_lite_spec_unconfirmed`).
     resolved_agent = agent if agent is not None else BACKGROUND_AGENT
@@ -756,7 +916,7 @@ async def background_turn(
                 task,
             )
             if memory_store:
-                await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
+                await _retire_member_call(sessions, key, memory_store, log)
             raise _lite_spec_refusal(key)
     try:
         if agent is None:
@@ -765,7 +925,7 @@ async def background_turn(
             client, _new, _resumed = await sessions.get_or_create(key, agent=agent)
     except BaseException:
         if memory_store:
-            await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
+            await _retire_member_call(sessions, key, memory_store, log)
         raise
     # Checked on every turn, not only when ``_new`` says the session is new: a
     # background runtime started by ``_ensure_background`` reports ``_new=False``,
@@ -797,7 +957,7 @@ async def background_turn(
         except Exception:
             logger.debug("background session release failed task=%s", task, exc_info=True)
         if memory_store:
-            await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
+            await _retire_member_call(sessions, key, memory_store, log, client=client)
         raise
     if unconfirmed:
         logger.warning(
@@ -822,7 +982,7 @@ async def background_turn(
             except Exception:
                 logger.debug("background session release failed task=%s", task, exc_info=True)
         if memory_store:
-            await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
+            await _retire_member_call(sessions, key, memory_store, log, client=client)
         raise _lite_spec_refusal(key)
     # The stats object as it stands BEFORE this turn. The shared session serves
     # many turns, and the runner replaces this object only once a turn actually
@@ -839,20 +999,28 @@ async def background_turn(
             yield client
     finally:
         turn_elapsed_ms = int((time.monotonic() - turn_started) * 1000)
-        # Snapshot the billing BEFORE releasing. ``last_prompt_stats`` is shared
-        # mutable state on the session: the next waiter's turn carries it over
-        # (zeroing credits) or starts accumulating its own, so a read after
-        # release attributes that waiter's spend to this task, or loses the row
-        # entirely. This read is a synchronous attribute walk, so taking it here
-        # costs nothing and keeps release ahead of every await.
-        usage = provider_last_turn_usage(client, since=stats_before)
         # Release is synchronous and runs in a ``finally``, so no cancellation can
         # leave this task holding the shared semaphore: CancelledError is a
-        # BaseException that no `except Exception` catches. The one await ahead
-        # of it, the fresh conversation, runs while the permit is still held, so
-        # no waiter can take the key between this turn and the reset.
+        # BaseException that no `except Exception` catches. The awaits ahead of
+        # it, the cut turn's close and the fresh conversation, run while the
+        # permit is still held, so no waiter can take the key between this turn
+        # and either of them.
         fresh = False
+        # A cancel during the close is deferred: it is raised once the turn is
+        # settled, so it cannot skip the accounting, recycle or member retire below.
+        close_cancelled: asyncio.CancelledError | None = None
         try:
+            # A turn the caller's timeout cut is billed only as it ends.
+            try:
+                await _close_cut_turn(client, task)
+            except asyncio.CancelledError as exc:
+                close_cancelled = exc
+            # Snapshot the billing BEFORE releasing. ``last_prompt_stats`` is
+            # shared mutable state on the session: the next waiter's turn carries
+            # it over (zeroing credits) or starts accumulating its own, so a read
+            # after release attributes that waiter's spend to this task, or loses
+            # the row entirely.
+            usage = provider_last_turn_usage(client, since=stats_before)
             # On a backend with no shared runtime, ``_bg``'s one-liners wait on
             # this very entry (``_ProviderBgSession``) and the reset fallback would
             # pop it under them, so such a ``_bg`` turn recycles instead.
@@ -914,8 +1082,17 @@ async def background_turn(
                 logger.debug("background turn accounting failed task=%s", task, exc_info=True)
         finally:
             try:
-                if memory_store:
-                    await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
+                # A member pass keeps its runtime for the pass's next call, on an
+                # empty conversation started only after this turn is accounted
+                # for. The key is the pass's own, so no other caller waits on it.
+                member_pass = _member_pass.get() if memory_store else None
+                if member_pass is not None and member_pass.ready and member_pass.key == key:
+                    # Set first: a cancelled refresh still leaves it to the pass to retire.
+                    member_pass.client = client
+                    if not await _fresh_member_conversation(client, key):
+                        await _retire_member_call(sessions, key, memory_store, log, client=client)
+                elif memory_store:
+                    await _retire_member_call(sessions, key, memory_store, log, client=client)
                 elif fresh:
                     # The fresh conversation above already emptied the context.
                     pass
@@ -927,3 +1104,5 @@ async def background_turn(
                     )
             except Exception:
                 logger.debug("background recycle failed task=%s", task, exc_info=True)
+        if close_cancelled is not None:
+            raise close_cancelled

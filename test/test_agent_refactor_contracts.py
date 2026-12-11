@@ -42,7 +42,7 @@ BASE_SURFACE: dict[str, str] = {
     "CU_MCP_SERVER": "value str a7edc1bcf90cb13f",
     "DEPRECATED_AGENT_SPECS": "value dict 3c349bf8ac509967",
     "DERIVED_KEY": "value str 0c56dd87b525dbd3",
-    "DerivedSpecSnapshot": "class DerivedSpecSnapshot fields=identity,fingerprint,spec,agent",
+    "DerivedSpecSnapshot": "class DerivedSpecSnapshot fields=identity,fingerprint,spec,agent,same_binary",
     "DerivedSpecStale": "class DerivedSpecStale",
     "FileTooLargeError": "class FileTooLargeError",
     "ForeignAgentSpec": "class ForeignAgentSpec",
@@ -59,7 +59,7 @@ BASE_SURFACE: dict[str, str] = {
     "_CC_MCP_JSON": "value host",
     "_CONDUCTOR_AGENT_FILENAME": "value str 923f5ca0627d569f",
     "_CONDUCTOR_CORE_GRANTS": "value tuple 7152a6eb169c7c40",
-    "_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 41cf09029e05ee1b",
+    "_CONDUCTOR_DASHBOARD_GRANTS": "value tuple 08d92575c62aa49c",
     "_CONDUCTOR_SYSTEM_PROMPT": "value str prompt",
     "_CREW_ONLY_HOOK_EVENTS": "value frozenset 9d900cfb866f983a",
     "_DEFAULT_KIRO_HOOKS_DIR": "value host",
@@ -71,7 +71,7 @@ BASE_SURFACE: dict[str, str] = {
     "_HEARTBEAT_SYSTEM_PROMPT": "value str prompt",
     "_HOME_DERIVING_ENV_KEYS": "value frozenset 816c277fc333b3e0",
     "_HOOK_EVENT_CANONICAL": "value dict a09f334fa63b1a4f",
-    "_HOOK_HEADER_RE": "value Pattern 905320879920c153",
+    "_HOOK_HEADER_RE": "value Pattern b53541ac7b9529ab",
     "_HOOK_HEADER_SCAN_LINES": "value int ef2d127de37b942b",
     "_HOOK_SPEC_AUDIT_TAG": "value str 872be442e26c62c8",
     "_HOOK_SUPPRESSED_CONFIRM": "value str 287cc46175706b5e",
@@ -80,7 +80,7 @@ BASE_SURFACE: dict[str, str] = {
     "_KAS_ACTION_TYPES": "value frozenset 903158b00413cba6",
     "_KAS_DOCUMENT_FIELD_LIMITS": "value tuple b80ab2c94d50d9dc",
     "_KAS_DOCUMENT_FIELD_TYPES": "value tuple 87ad0f01d8e8353c",
-    "_KAS_TRIGGER_CANONICAL": "value dict cc814336d72dc4c9",
+    "_KAS_TRIGGER_CANONICAL": "value dict 7fa279cb35d18733",
     "_KAS_TRIGGER_TO_EVENT": "value dict 16182f505da03cae",
     "_KIROCREW_BIN": "value host",
     "_KIRO_MCP_JSON": "value host",
@@ -95,7 +95,7 @@ BASE_SURFACE: dict[str, str] = {
     "_MANAGED_MCP_ENTRY_ITEM_TYPES": "value dict b743f9c4b68215c4",
     "_MANAGED_MCP_ENTRY_KEYS": "value frozenset 5b8554ac36b42722",
     "_MANAGED_MCP_ENTRY_VALUE_TYPES": "value dict adfab10cc996c8fe",
-    "_MANAGED_MCP_SERVERS": 'value dict {"gates": {"kirocrew-computer": "_computer_use_spec_gate", "kirocrew-core": null, "kirocrew-crew-log": null, "kirocrew-cron": null, "kirocrew-dashboard": null, "kirocrew-debug": null, "kirocrew-guide": null, "kirocrew-mate": null, "kirocrew-panel": null, "kirocrew-secrets": null, "kirocrew-work": null}, "opt_in": {"kirocrew-computer": false, "kirocrew-core": false, "kirocrew-crew-log": true, "kirocrew-cron": false, "kirocrew-dashboard": true, "kirocrew-debug": true, "kirocrew-guide": false, "kirocrew-mate": false, "kirocrew-panel": true, "kirocrew-secrets": true, "kirocrew-work": true}, "shape": {"kirocrew-computer": ["invocation_fn", "spec_gate"], "kirocrew-core": ["invocation_fn"], "kirocrew-crew-log": ["invocation_fn", "opt_in"], "kirocrew-cron": ["invocation_fn"], "kirocrew-dashboard": ["invocation_fn", "opt_in"], "kirocrew-debug": ["invocation_fn", "opt_in"], "kirocrew-guide": ["invocation_fn"], "kirocrew-mate": ["invocation_fn"], "kirocrew-panel": ["invocation_fn", "opt_in"], "kirocrew-secrets": ["invocation_fn", "opt_in"], "kirocrew-work": ["invocation_fn", "opt_in"]}}',
+    "_MANAGED_MCP_SERVERS": 'value dict {"gates": {"kirocrew-computer": "_computer_use_spec_gate", "kirocrew-core": null, "kirocrew-crew-log": null, "kirocrew-cron": null, "kirocrew-dashboard": null, "kirocrew-debug": null, "kirocrew-guide": null, "kirocrew-mate": null, "kirocrew-panel": null, "kirocrew-secrets": null, "kirocrew-work": null}, "opt_in": {"kirocrew-computer": false, "kirocrew-core": false, "kirocrew-crew-log": true, "kirocrew-cron": false, "kirocrew-dashboard": true, "kirocrew-debug": true, "kirocrew-guide": false, "kirocrew-mate": false, "kirocrew-panel": true, "kirocrew-secrets": true, "kirocrew-work": true}, "shape": {"kirocrew-computer": ["invocation_fn", "spec_gate", "spec_gate_setting"], "kirocrew-core": ["invocation_fn"], "kirocrew-crew-log": ["invocation_fn", "opt_in"], "kirocrew-cron": ["invocation_fn"], "kirocrew-dashboard": ["invocation_fn", "opt_in"], "kirocrew-debug": ["invocation_fn", "opt_in"], "kirocrew-guide": ["invocation_fn"], "kirocrew-mate": ["invocation_fn"], "kirocrew-panel": ["invocation_fn", "opt_in"], "kirocrew-secrets": ["invocation_fn", "opt_in"], "kirocrew-work": ["invocation_fn", "opt_in"]}}',
     "_MAX_HOOK_DESCRIPTION_LEN": "value int 40510175845988f1",
     "_MAX_HOOK_NAME_LEN": "value int 27badc983df1780b",
     "_MAX_HOOK_PAYLOAD_LEN": "value int 8b926d75599a618e",
@@ -104,7 +104,7 @@ BASE_SURFACE: dict[str, str] = {
     "_MAX_TOTAL_USER_HOOKS": "value int f5ca38f748a1d6ea",
     "_MAX_USER_HOOKS_PER_EVENT": "value int 4a44dc15364204a8",
     "_MCP_REGISTRY_TYPE": "value str 06c63899e16a32c5",
-    "_MEMBER_DASHBOARD_GRANTS": "value tuple efcd95e405400991",
+    "_MEMBER_DASHBOARD_GRANTS": "value tuple dec9045b86f9d0d2",
     # Moved for ``@kirocrew-panel/dashboard_types``, the dynamic dashboard's data-type
     # catalog. The readable pin for this tuple is
     # ``test_the_member_grants_extend_the_conductor_grants_in_order``, which spells the
@@ -185,7 +185,7 @@ BASE_SURFACE: dict[str, str] = {
     "_grant_reaches_excluded": "callable _grant_reaches_excluded(entry: 'str') -> 'list[str]'",
     "_hook_command_reaches_a_share": "callable _hook_command_reaches_a_share(command: 'str') -> 'bool'",
     "_hook_diagnostic": "callable _hook_diagnostic(value: 'object') -> 'str'",
-    "_hook_document_action": "callable _hook_document_action(action: 'object', *, index: 'int') -> 'dict | None'",
+    "_hook_document_action": "callable _hook_document_action(action: 'object', *, index: 'int', entry: 'object' = None) -> 'dict | None'",
     "_hook_document_from_document": "callable _hook_document_from_document(entry: 'object', *, index: 'int', matcher_ok: 'Callable[[object], bool]' = <function _hook_matcher_ok at 0x>) -> 'dict | None'",
     "_hook_documents_from_array_form": "callable _hook_documents_from_array_form(hooks: 'list', matcher_ok: 'Callable[[object], bool]' = <function _hook_matcher_ok at 0x>) -> 'list[dict]'",
     "_hook_matcher_ok": "callable _hook_matcher_ok(matcher: 'object') -> 'bool'",
@@ -216,7 +216,7 @@ BASE_SURFACE: dict[str, str] = {
     "_kirocrew_mcp_invocation": "callable _kirocrew_mcp_invocation(subcommand: 'str') -> 'tuple[str, list[str]]'",
     "_launcher_works": "callable _launcher_works(path: 'Path') -> 'bool'",
     "_lineage_unreadable_refusal": "callable _lineage_unreadable_refusal(agent: 'str', exc: 'BaseException') -> 'str'",
-    "_load_existing_config": "callable _load_existing_config(path: 'Path', *, gated_off: \"'frozenset[str] | None'\" = None) -> 'tuple[dict, bool]'",
+    "_load_existing_config": "callable _load_existing_config(path: 'Path', *, gated_off: \"'frozenset[str] | None'\" = None, _raw_out: \"'list[bytes | None] | None'\" = None) -> 'tuple[dict, bool]'",
     "_load_json": "callable _load_json(path: 'Path') -> 'dict[str, Any]'",
     "_managed_mcp_env": "callable _managed_mcp_env() -> 'dict[str, str]'",
     "_managed_opt_in_entry": "callable _managed_opt_in_entry(subcommand: 'str') -> 'dict[str, Any]'",
@@ -226,7 +226,7 @@ BASE_SURFACE: dict[str, str] = {
     "_mcp_server_emission_eligible": "callable _mcp_server_emission_eligible(name: 'str', spec: 'object', *, gated_off: \"'frozenset[str] | None'\" = None) -> 'bool'",
     "_mcp_spec_gate_open": "callable _mcp_spec_gate_open(name: 'str', spec: 'dict') -> 'bool'",
     "_merge_kiro_hooks": "callable _merge_kiro_hooks(hooks: 'dict', user_hooks: 'dict') -> 'dict'",
-    "_merge_source_owned": "callable _merge_source_owned(mcps: 'dict', name: 'str', spec: 'dict', *, stale: 'set[str]', replaced: 'dict[str, dict]', edition_owned: 'bool' = False) -> 'None'",
+    "_merge_source_owned": "callable _merge_source_owned(mcps: 'dict', name: 'str', spec: 'dict', *, stale: 'set[str]', replaced: 'dict[str, dict]', edition_owned: 'bool' = False, copied: 'bool' = False) -> 'None'",
     "_migrations_dir": "callable _migrations_dir() -> 'Path'",
     "_norm_mcp_spec": "callable _norm_mcp_spec(spec: 'Any') -> 'Any'",
     "_normalize_mcp_server_keys": "callable _normalize_mcp_server_keys(config: 'dict', *, reserved_keys: 'Collection[str]' = (), removed_grants: 'list[str] | None' = None) -> 'dict[str, str]'",
@@ -238,7 +238,7 @@ BASE_SURFACE: dict[str, str] = {
     "_project_shadow_of": "callable _project_shadow_of(agent: 'str', work_dir: 'str | Path | None', *, markdown_specs: 'bool' = True, dispatchable_only: 'bool' = False) -> 'Path | None'",
     "_projected_ceiling_generation": "value state",
     "_prompt_path": "callable _prompt_path() -> 'Path'",
-    "_read_agent_spec": "callable _read_agent_spec(path: 'Path', *, operation: 'str' = 'list_agents', source: 'str' = 'list_agents', fence: 'Callable[[Path], bool] | None' = None, admit_hardlinked: 'Callable[[str, bytes], bool] | None' = None) -> 'dict[str, Any] | None'",
+    "_read_agent_spec": "callable _read_agent_spec(path: 'Path', *, operation: 'str' = 'list_agents', source: 'str' = 'list_agents', fence: 'Callable[[Path], bool] | None' = None, admit_hardlinked: 'Callable[[str, bytes], bool] | None' = None, held: 'list[Path] | None' = None) -> 'dict[str, Any] | None'",
     "_read_spec_capped": "callable _read_spec_capped(path: 'Path') -> 'dict | None'",
     "_reconcile_tool_aliases_from_disk": "callable _reconcile_tool_aliases_from_disk(path: 'Path', config: 'dict') -> 'bool'",
     "_refresh_dynamic_fields": "callable _refresh_dynamic_fields(config: 'dict', *, gated_off: \"'frozenset[str] | None'\" = None, fork: 'bool' = False) -> 'None'",
@@ -250,7 +250,7 @@ BASE_SURFACE: dict[str, str] = {
     "_resolved_hook_command": "callable _resolved_hook_command(command: 'object') -> 'str | None'",
     "_sanitize_agent_hooks": "callable _sanitize_agent_hooks() -> 'None'",
     "_seed_kas_permissions": "callable _seed_kas_permissions(config: 'dict[str, Any]') -> 'None'",
-    "_sel_hook_rejected": "callable _sel_hook_rejected(event: 'str', command: 'str', reason: 'str') -> 'None'",
+    "_sel_hook_rejected": "callable _sel_hook_rejected(event: 'str', command: 'str', reason: 'str', *, field: 'str | None' = None, value: 'str' = '', name: 'str' = '') -> 'None'",
     "_set_tool_aliases": "callable _set_tool_aliases(config: 'dict', aliases: 'object') -> 'None'",
     "_shipped_defaults": "callable _shipped_defaults() -> 'Path'",
     "_shipped_prompt": "callable _shipped_prompt() -> 'Path'",
@@ -507,12 +507,12 @@ _RUNTIME_STATE = frozenset(
 )
 
 #: Values compiled per platform at import, pinned for each platform they are built on:
-#: the hook path allowlist admits ``\``, ``:`` and Unicode letters and digits on
-#: Windows only.
+#: the hook path allowlist admits ``\``, ``:``, the space and Unicode letters and digits
+#: on Windows only.
 _PER_PLATFORM: dict[str, dict[str, str]] = {
     "_SAFE_PATH_RE": {
-        "posix": "value Pattern 0d1f4584e517d253",
-        "windows": "value Pattern 87efde2f8558ca88",
+        "posix": "value Pattern 0ca88108157c29be",
+        "windows": "value Pattern 785c3c8579477707",
     },
 }
 
@@ -912,6 +912,7 @@ def test_the_member_grants_extend_the_conductor_grants_in_order() -> None:
         "@kirocrew-dashboard/session_create",
         "@kirocrew-dashboard/session_read_message",
         "@kirocrew-dashboard/session_status",
+        "@kirocrew-dashboard/worker_capabilities",
     )
     assert agent._MEMBER_DASHBOARD_GRANTS == agent._CONDUCTOR_DASHBOARD_GRANTS + (
         "@kirocrew-dashboard/session_send",

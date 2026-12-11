@@ -34,8 +34,7 @@ from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.live import ConfigChange
 from kiro_crew.config.loader_builders import _build_session_config
-from kiro_crew.dashboard import chat_utils_completion
-from kiro_crew.essential_delivery import EssentialDelivery
+from kiro_crew.essential_delivery import ESSENTIALS_SLOT, EssentialDelivery
 from kiro_crew.session import SessionManager
 from kiro_crew.session_compaction import (
     COMPACT_OUTCOME_COMPACTED,
@@ -200,7 +199,7 @@ async def _managed(cfg: KiroCrewConfig, clock: ManualClock, factory: Any, *, pro
         clock=clock.monotonic,
         schedule=sched,
     )
-    mgr.set_idle_compaction_probe(probe or (lambda _key: None))
+    mgr.set_idle_compaction_probe(probe or (lambda _key, _left: None))
     mgr.sched = sched  # type: ignore[attr-defined]
     try:
         yield mgr
@@ -712,7 +711,7 @@ class TestLiveSignals:
         ],
     )
     async def test_each_signal_blocks_the_fire(self, cfg, clock, signal, expected):
-        probe = (lambda _k: "question") if signal == "dashboard_question" else None
+        probe = (lambda _k, _left: "question") if signal == "dashboard_question" else None
         async with _managed(cfg, clock, _provider_factory(), probe=probe) as mgr:
             provider = await _turn(mgr)
             session = mgr._sessions[KEY]
@@ -744,7 +743,7 @@ class TestLiveSignals:
                 mgr.set_subagent_probe(_boom)
             elif signal == "dashboard_probe_raises":
 
-                def _boom2(_k):
+                def _boom2(_k, _left):
                     raise RuntimeError("probe down")
 
                 mgr.set_idle_compaction_probe(_boom2)
@@ -769,12 +768,28 @@ class TestLiveSignals:
                     mgr.release(KEY)
 
     @pytest.mark.asyncio
+    async def test_the_dashboard_probe_is_told_how_long_the_cache_still_lives(self, cfg, clock):
+        seen: list[tuple[str, float | None]] = []
+
+        def probe(key: str, left: float | None) -> None:
+            seen.append((key, left))
+
+        async with _managed(cfg, clock, _provider_factory(), probe=probe) as mgr:
+            await _turn(mgr)
+            mgr.sched.advance(255)
+            await _drain(mgr)
+        # kiro: a 300 s cache, fired at 255 s, so 45 s are left.
+        assert seen == [(KEY, pytest.approx(45.0))]
+
+    @pytest.mark.asyncio
     async def test_a_blocked_fire_ends_the_stretch(self, cfg, clock):
-        async with _managed(cfg, clock, _provider_factory(), probe=lambda _k: "approval") as mgr:
+        async with _managed(
+            cfg, clock, _provider_factory(), probe=lambda _k, _left: "approval"
+        ) as mgr:
             provider = await _turn(mgr)
             mgr.sched.advance(255)
             await _drain(mgr)
-            mgr.set_idle_compaction_probe(lambda _k: None)
+            mgr.set_idle_compaction_probe(lambda _k, _left: None)
             mgr.sched.advance(3600)
             await _drain(mgr)
             assert _compactions(provider) == 0
@@ -858,82 +873,6 @@ class TestThresholdAndFailure:
             "kirocrew.context.compactions",
             {"success": True, "trigger": COMPACT_TRIGGER_THRESHOLD},
         ) in counters
-
-
-# ── The dashboard probe ──
-
-
-class TestDashboardProbe:
-    def _state(self, slot: Any, approvals: dict | None = None) -> Any:
-        return SimpleNamespace(
-            get_slot=lambda name: slot if name == "slot-a" else None,
-            _pending_approvals=approvals or {},
-        )
-
-    def _slot(self, **overrides: Any) -> Any:
-        values: dict[str, Any] = {
-            "key": "slot-a",
-            "running": False,
-            "_wake_starting_task": None,
-            "queue_depth": 0,
-            "_question_pending": {},
-            "_compacting": False,
-            "_pending_synthesis": False,
-            "_subagent_deliveries_inflight": 0,
-        }
-        values.update(overrides)
-        return SimpleNamespace(**values)
-
-    @pytest.fixture(autouse=True)
-    def _routes(self, _floor_monkeypatch):
-        # Through the facade: several chat_utils owners bind this name, and the
-        # facade mirrors a patch into each of them.
-        _floor_monkeypatch.setattr(
-            "kiro_crew.dashboard.chat_utils.dashboard_slot_key",
-            lambda key: "slot-a" if key == KEY else "",
-        )
-        _floor_monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
-
-    @pytest.mark.parametrize(
-        "overrides, expected",
-        [
-            ({}, None),
-            ({"running": True}, "slot_turn"),
-            ({"queue_depth": 2}, "slot_queue"),
-            ({"_question_pending": {"q1": {}}}, "question"),
-            ({"_pending_synthesis": True}, "slot_activity"),
-        ],
-    )
-    def test_slot_signals(self, overrides, expected):
-        state = self._state(self._slot(**overrides))
-        assert chat_utils_completion.idle_compaction_blocker(state, KEY) == expected
-
-    def test_no_open_tab_is_refused(self):
-        assert chat_utils_completion.idle_compaction_blocker(self._state(None), KEY) == "no_slot"
-
-    def test_a_pending_approval_on_the_slot_blocks(self):
-        state = self._state(self._slot(), {"a1": {"slot": "slot-a"}})
-        assert chat_utils_completion.idle_compaction_blocker(state, KEY) == "approval"
-
-    def test_an_unfinished_workflow_blocks(self):
-        state = self._state(self._slot())
-        state.workflow_service = SimpleNamespace(
-            registry=SimpleNamespace(has_pending_work_for=lambda key: key == KEY)
-        )
-        assert chat_utils_completion.idle_compaction_blocker(state, KEY) == "workflow"
-
-    def test_a_workflow_for_another_session_does_not_block(self):
-        state = self._state(self._slot())
-        state.workflow_service = SimpleNamespace(
-            registry=SimpleNamespace(has_pending_work_for=lambda key: False)
-        )
-        assert chat_utils_completion.idle_compaction_blocker(state, KEY) is None
-
-    def test_an_armed_monitor_loop_blocks(self, monkeypatch):
-        service = SimpleNamespace(get_by_slot=lambda key: SimpleNamespace(active=True))
-        monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: service)
-        state = self._state(self._slot())
-        assert chat_utils_completion.idle_compaction_blocker(state, KEY) == "monitor_loop"
 
 
 # ── An idle /compact that reports no status ──
@@ -1168,8 +1107,8 @@ def _acknowledge(delivery: EssentialDelivery, incarnation: object) -> None:
     """Stage *_ENVELOPE* as the snapshot an earlier turn already acknowledged."""
     delivery.bind(_ENVELOPE, scope=("s1",), incarnation=incarnation)
     with delivery._lock:
-        assert delivery._pending is not None
-        delivery._acknowledged = (incarnation, delivery._pending.digest, delivery._epoch)
+        pending = delivery._pending[ESSENTIALS_SLOT]
+        delivery._acknowledged[ESSENTIALS_SLOT] = (incarnation, pending.digest, delivery._epoch)
 
 
 class TestUnresolvedCompactionDelivery:

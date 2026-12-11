@@ -90,7 +90,12 @@ selector (a name for `say` and SAPI, a language code for `espeak-ng`); empty
 means the OS default voice.
 
 `list_system_voices()` enumerates the engine's voices and
-`_parse_system_voices()` normalizes the three listing formats.
+`_parse_system_voices()` normalizes the three listing formats. The SAPI listing
+script sets PowerShell's output encoding to UTF-8 before it writes anything:
+Windows PowerShell 5.1 otherwise writes piped output in the console's OEM code
+page, and a voice name outside ASCII would then not select its voice again. The
+pin switches the code page of the console the child runs in, so the listing gets a
+hidden console of its own (`CREATE_NO_WINDOW`) rather than sharing the gateway's.
 `chat_voice.api_voice_system_voices()` serves them at
 `GET /api/voice/system-voices` as `{available, voices}`, cached for an hour, and
 reports `available: false` for a host with no engine without spawning a probe.
@@ -205,10 +210,13 @@ fails (no ffmpeg, a non-zero exit, a timeout), every chunk has still been sent, 
 `voice_complete` is broadcast without `audio` or `audioMime`, a WARNING is
 logged, and the HTTP response is unchanged.
 When a voice child (the stitch's ffmpeg, a built-in engine, the system voice
-probe) is cancelled or passes its timeout (30 s for the stitch), it goes to
-`platform_compat.kill_and_reap()`: the child is killed and waited for, up to
-`REAP_TIMEOUT_SECS` (10 s), in a shielded task, so a repeat cancel cannot cut
-the wait short. Only then are its temp files removed: Windows refuses to remove
+probe, the Polly `aws` call for synthesis or the voice list) is cancelled or
+passes its timeout (30 s for the stitch and Polly synthesis, 15 s for the
+voice list), it goes to `platform_compat.kill_and_reap()`: the child is killed
+and waited for, up to `REAP_TIMEOUT_SECS` (10 s), in a shielded task, so a
+repeat cancel cannot cut the wait short. On Windows the kill takes the child's
+whole tree, so the CLI an `aws.cmd` launcher runs ends with it. Only then are
+its temp files removed: Windows refuses to remove
 a file the child still holds, which would leave the stitch's list file, its
 output and the chunks in the temp folder. The cancel is raised afterwards; a
 cancel that lands on the reap after a timeout is raised too, instead of the
@@ -292,6 +300,57 @@ finishes. Cancelled work keeps its slot until the request task has unwound.
 `test/test_voice_streaming.py` covers request identity, cancellation before and
 during synthesis, and malformed requests.
 
+## Speaking speed
+
+The playback bar's speed control (`components/VoiceSpeedControl.tsx`) lives in
+the bar's second row, beside Read again (see "Playback bar, Pause and Resume").
+It is a labelled radio group ("Speed") of the presets in
+`lib/voiceSpeed.ts` (80%, 100%, 120%, 150%). Choosing one saves it with
+`PUT /api/voice/config` as the `rate` percentage, the same `voice_reply.rate`
+that Settings → Voice → Speed edits. The presets are a subset of the rates that
+dropdown lists (`VOICE_RATE_OPTIONS`, shared by both), so Settings always shows
+the rate chosen on the bar. Each option shows its rate as a locale-formatted
+percentage, and the checked one is the saved rate; a rate set in Settings that is
+not a preset leaves none checked. Tab reaches the checked option, the arrow keys,
+Home and End move focus between options without saving, and Space or Enter
+chooses, so passing over an option never writes it. The control shares the
+`['voiceConfig']` query with the Settings page, so the two always agree and the
+choice survives reloads. The options are disabled until the saved rate has
+loaded. While a save is pending they stay focusable but carry `aria-disabled`
+and `aria-busy` and ignore every choice, so the option just chosen keeps focus
+and optimistic updates cannot overlap. Choosing the checked option saves
+nothing. When Polly's neural engine is selected, the options are disabled and
+a short line explains that speed is unavailable; Polly rejects the prosody tag
+that applies a rate for its other engines. Load failures use a compact
+`ErrorNotice` row under the group and offer Retry. A save failure restores the
+previous rate and appears once in the composer dock, where it survives the
+playback bar unmounting until it is dismissed or another save starts. Every
+settlement invalidates and refetches `['voiceConfig']`, then broadcasts
+the rate the gateway actually stored. The choice also broadcasts
+`voice-config-changed` with only
+`{ rate }`; the playback owner records it for the client-speech fallback and
+ignores any such event that carries no `autoSpeak`, so a speed change never
+stops the reading. Read again replays through the same synthesis path, so the
+replayed sentences use the rate saved at that moment.
+
+The gateway applies the rate when it synthesizes, so pitch stays natural for
+every provider that accepts a speaking rate, and reads the saved value on each
+request. Polly's neural engine is the exception: it cannot accept the prosody
+tag, so the bar disables the speed options instead of claiming a change that
+would not happen. On every other path the new speed applies to sentences
+synthesized after the choice. Audio already synthesized or
+queued keeps its old speed, and a reply the built-in engine renders as one
+file (a manual Read aloud) keeps it until the next reply. The Web Speech
+fallback sets `utterance.rate` once when it starts, so it also applies from the
+next reply. Because a choice can therefore change nothing audible right away,
+a saved choice shows a one-line polite status under the group: "Applies to what
+is read next. Press Read again to hear the whole reply at this speed." Read
+again resynthesizes or respeaks the reply from its first sentence on every path,
+so it plays at the new rate. The note is empty until the first saved choice,
+clears while the next choice saves, stays empty after a failed save, and goes
+away with the bar. Its live region is always mounted but takes no space while
+empty, so the group never moves when it appears.
+
 ## Interruption
 
 `ChatPage` dispatches `voice-stop` when it sends a message and before a manual
@@ -353,16 +412,19 @@ In a Sessions chat, `VoicePlaybackBar` sits above the composer while
 `voicePlaying` or `voicePreparing` is set. It shows "Preparing audio…" or
 "Reading aloud" in two rows inside one glass pane. The first row holds the
 status and two buttons: Pause reading / Resume reading, then Stop reading. The
-second row, set off by a hairline and aligned to the end, holds Read again alone,
-so no row has more than two buttons. Stop dispatches `voice-stop`, Read again
+second row, set off by a hairline and aligned to the end, holds the Speed radio
+group (see "Speaking speed") and Read again, with the speed note and load error
+under them. A save error sits immediately after the bar in the composer dock so
+ending playback cannot hide it. A single-choice group is one control, not a row of actions, so no row
+has more than two buttons. Stop dispatches `voice-stop`, Read again
 dispatches `voice-restart` (see above). Pause dispatches `voice-pause`; the store flag
 `voicePaused` then turns the same button into Resume reading, which dispatches
 `voice-resume`, and the status text reads "Paused". The toggle is one element,
 so keyboard focus stays on it. The bar is a container: while it is narrower than
 680 px (a phone, or a narrow dock), the Pause / Resume and Stop labels hide
 visually and remain the buttons' accessible names, so the status text always has
-room, in every locale. Read again, alone on its row, keeps its label until the
-viewport is narrower than 360 px.
+room, in every locale. Read again keeps its label; where the second row is too
+narrow for it beside the Speed group, it wraps onto its own line under the group.
 
 `voicePaused` is the single source of truth. The playback owner sets it first
 and then holds every engine at its current position, so Resume continues from
@@ -397,7 +459,14 @@ the Web Speech queue, and its final `setVoicePlaying(false)` clears
 
 Configuration is stored under `voice_reply` in the Crew configuration file.
 `slack.handler.load_voice_reply_config()` (defined in `slack/handler_runtime/voice.py`)
-loads the live `_VoiceConfig`, which stays module state of `slack/handler.py`. A
+loads the live `_VoiceConfig`, which stays module state of `slack/handler.py`, at
+boot, and the live config watcher re-applies it on every change under `voice_reply`
+in config.json (`apply_voice_reply_change`, with config.local.json merged over it).
+The watcher fingerprints both files, but for a section config.json has, the live
+view keeps config.json's own value (`base_shadow`), so an edit to
+config.local.json alone applies at restart; when config.json has no
+`voice_reply` section, the overlay's section is carried as an unknown section
+(`_extra_sections`) and its edit applies live (see [config](config.md)). A
 `PUT /api/voice/config` validates the whole patch first, then persists it as a
 locked delta read-modify-write (`run_config_write` → `update_config_locked`)
 that sets only the named keys inside `voice_reply`, so voice settings owned by
@@ -436,6 +505,10 @@ and synthesis HTTP results echo that ID. Cancellation requires `slot` and
 `request_id`. The synthesis endpoint validates body types, text size, and ID
 size before provider work. Provider failures produce `voice_error` and a non-2xx
 response with a stable `code`; empty audio is a failure, not successful silence.
+Text with nothing left to say after `strip_markdown()` (a lone `[OPTIONS: …]`
+line, an emoji) reaches no provider: it gets one `voice_complete` with
+`chunks: 0` and no audio, and a 200, so the auto-speak tail of a reply that
+ends in follow-up buttons settles instead of reporting a failure.
 
 `api_voice_voices()` caches a successful Polly catalogue in process, sorts it by
 language code and name, and does not cache the empty result produced when the
@@ -569,7 +642,15 @@ surface can show:
 
 `slack.handler` accepts `!voice` thread commands (`_bang_voice`,
 `slack/handler_runtime/commands.py`) for enabling and disabling a
-thread, toggling global replies, and choosing a voice, engine, speed, or pitch.
+thread, turning global replies on or off, and choosing a voice, engine, speed, or
+pitch. `!voice global on` and `!voice global off` set `voice_reply.enabled` in
+config.json (a bare `!voice global` toggles it; any other word gets a usage reply
+and writes nothing) under the config write lock first and change the live flag only
+after the write lands; a failed read or write of the file replies with a fixed line
+that points to the gateway log, a refused value with its own text; when
+config.local.json sets that key, the overlay's value stays live and the reply says
+so. `!voice off` clears the thread's own setting and does not silence a thread while
+`voice_reply.enabled` is `true`.
 Both Slack turn paths call `_reply_by_voice()` (`slack/handler_runtime/voice.py`)
 once the answer is out: the default transport path
 (`transport_dispatch.handle_message_transport()`, `messaging.use_transport`) and

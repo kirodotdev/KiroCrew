@@ -112,6 +112,17 @@ describe('AboutPanel download states', () => {
     await waitFor(() => expect(chip.textContent).toContain('0.5.0-insider.2'))
   })
 
+  it('names a version the overnight restart did not bring in, only while it is newer than the app', async () => {
+    const first = mountWithStates({ overnightFailed: '0.2.0' })
+    const note = await screen.findByTestId('overnight-update-failed')
+    expect(note.textContent).toContain(i18nT('pages.settings.aboutPanel.overnight_update_did_not_come_in', { version: '0.2.0' }))
+    first.unmount()
+    mountWithStates({ overnightFailed: '0.1.0' })
+    // The app's own version is drawn from the same getInfo answer.
+    await screen.findAllByText(/0\.1\.2/)
+    expect(screen.queryByTestId('overnight-update-failed')).toBeNull()
+  })
+
   it('renders a determinate progress bar when percent is present', async () => {
     const { setState } = mountWithStates()
     setState({ state: 'downloading', version: '0.1.3', percent: 47, bytesPerSecond: 3.2 * 1024 * 1024 })
@@ -219,7 +230,7 @@ describe('AboutPanel download states', () => {
     expect(btn.hasAttribute('disabled')).toBe(false)
     expect(screen.queryByRole('button', { name: /restart/i })).toBeNull()
     const cardText = (await screen.findByTestId('update-card')).textContent
-    expect(cardText).toMatch(/installs when you quit/i)
+    expect(cardText).toMatch(/installs the next time you quit/i)
     expect(cardText).not.toMatch(/reopen automatically|several minutes/i)
     fireEvent.click(btn)
     await waitFor(() => expect(btn.hasAttribute('disabled')).toBe(true))

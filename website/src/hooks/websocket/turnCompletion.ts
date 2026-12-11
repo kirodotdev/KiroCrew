@@ -7,19 +7,22 @@ import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
 import { setSlotStatusDetail, refreshSlot, warmSlotCache, selectSidebarSubagentCounts, selectSidebarWorkflowActive, selectSidebarAutomationRunningKeys } from '../../store/chatSlice'
-import { dispatchMcNotification, TURN_DONE_KIND, shouldChimeOnTurnDone } from '../notificationEvent'
+import { dispatchMcNotification, APPROVAL_KIND, TURN_DONE_KIND, shouldChimeOnTurnDone } from '../notificationEvent'
 import { shouldNotifyOnChatComplete } from '../chatCompleteNotify'
 import { appsMutingSessions, isSlotMuted } from '../sessionMute'
+import { dndActive, NOTIFICATION_DND_KEY, type NotificationDnd } from '../useNotificationDnd'
+import { quietsWorkerChat } from '../quietWorkerChats'
 import { takeTurnErrored } from '../turnError'
 import { isMemberThreadSlot, takeMemberThreadSpoke } from '../unreadOnAttention'
 import { postNativeNotification } from '../../lib/nativeNotify'
+import { isSoundMuted, loadSoundSettings } from '../useNotificationSound'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { dashboardAutomationSlotKey } from '../../monitoring/automation'
 import { i18nT } from '../../i18n/t'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { attendArrival, isSlotOnScreen } from './attention'
 import { takeIdleRowRefresh } from './idleRowRefresh'
-import { crewRootOf } from '../../lib/crewMode'
+import { crewRootOf, mateRootOf } from '../../lib/crewMode'
 import { refreshPullRequestsAfterTurn, refreshSessionControlStatusesAfterTurn } from './serverState'
 import type { FrameData } from './frames'
 
@@ -98,20 +101,40 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
         // and a silenced failure stalls it unseen. The unread badge is a
         // separate axis (criterion 7), exempt only for that failure.
         const muteSuppresses = muted && !completionNeedsInput && !turnErrored
+        // The gateway's Do Not Disturb (timed or manual) quiets a routine finish
+        // the same way, on every session, with the same two exemptions. It
+        // silences the alert only; the unread badge below is history and still marks.
+        const dndSuppresses = dndActive(queryClient.getQueryData<NotificationDnd>(NOTIFICATION_DND_KEY), Date.now())
+          && !completionNeedsInput && !turnErrored
         // A Crew Mode worker's finished turn is its conductor's to read: no chime
         // and no toast for the person. Gated like the mute above: a worker that
         // paused on a question or errored has stopped, and until the conductor's
         // own routing lands nothing else would say so, so those still sound.
         const crewWorkerQuiet = !!crewRootOf(soundSlot) && !completionNeedsInput && !turnErrored
+        // A session a Bot dispatched (`mate_root`) is the Bot's to read the same
+        // way, under the same gate. Read outside the conductor mode flag, as
+        // `mateRootOf` is everywhere: a Bot's sessions are not a Crew Mode crew.
+        const mateWorkerQuiet = !!mateRootOf(soundSlot) && !completionNeedsInput && !turnErrored
+        // With "Silence chats opened by Bots and scheduled jobs"
+        // on, every chat another session opened is quiet the same way, under
+        // the same gate.
+        const workerChatQuiet = quietsWorkerChat(soundState.dashboard.slots, data.slot) && !completionNeedsInput && !turnErrored
         completionNeedsAttention = shouldChimeOnTurnDone({
           slot: data.slot,
+          automationStarted: data.automation_started,
+          errored: turnErrored,
           reconnecting: reconnectingRef.current,
           continuing,
           needsInput: completionNeedsInput,
-        }) && !muteSuppresses && !crewWorkerQuiet
+        }) && !muteSuppresses && !dndSuppresses && !crewWorkerQuiet && !mateWorkerQuiet && !workerChatQuiet
         // A live question card already requested audio. Keep its named
-        // desktop toast eligible, but do not request a second chime.
-        if (completionNeedsAttention && !questionPending) dispatchMcNotification(TURN_DONE_KIND)
+        // desktop toast eligible, but do not request a second chime. A turn
+        // that stopped for the user (a question with no card here, or a
+        // terminal error) plays the approval sound: the user has to act. Only
+        // a routine finish plays the turn sound.
+        if (completionNeedsAttention && !questionPending) {
+          dispatchMcNotification(completionNeedsInput || turnErrored ? APPROVAL_KIND : TURN_DONE_KIND)
+        }
       }
       // Native notifications can carry an OS sound too, so they share
       // the attention gate before applying the opt-in and away checks.
@@ -140,8 +163,10 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
             : i18nT('hooks.useWebSocket.response_ready')
         // Best-effort (same as approval): the helper swallows Android
         // Chrome's "Illegal constructor" and relays to the parent frame
-        // when this dashboard is an embedded instance pane.
-        postNativeNotification(doneTitle, { body: doneBody, tag: `kirocrew-chat-done:${doneSlot}`, silent: questionPending })
+        // when this dashboard is an embedded instance pane. A timed mute or
+        // the time being outside the sound hours keeps its OS sound off too.
+        const silent = questionPending || isSoundMuted(loadSoundSettings())
+        postNativeNotification(doneTitle, { body: doneBody, tag: `kirocrew-chat-done:${doneSlot}`, silent })
       }
       // Off screen: badge the session, and warm its cache so switching to
       // it renders the finished answer instantly (no on-switch fetch). In

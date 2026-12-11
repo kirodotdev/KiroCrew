@@ -9,6 +9,7 @@ backend starts. Results land in the chdir'd ``tmp_path``.
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import logging
 from pathlib import Path
@@ -35,6 +36,8 @@ class _Scripted:
         self._replies = replies
 
     cwd = ""
+    #: Declared on ``LLMProvider``: no pin refused at start, so a ``--model`` run goes on.
+    model_pin_refused = ""
 
     async def start(self) -> None:
         pass
@@ -214,6 +217,30 @@ class TestUserScenarios:
         await cc._run_eval(_args(eval_file=str(mine)))
 
         assert [s["name"] for s in _saved_json(tmp_path)["scenarios"]] == ["mine"]
+
+    @pytest.mark.asyncio
+    async def test_a_scenario_saved_with_a_utf8_byte_order_mark_loads(
+        self, tmp_path: Path, factory_calls
+    ) -> None:
+        # What Notepad's "UTF-8 with BOM" writes; JSON text is also a YAML document.
+        _, replies = factory_calls
+        replies.extend(["ok", "ok", "ok"])
+        folder = tmp_path / "evals"
+        _write(folder, "plain.json", _scenario_doc("plain"))
+        for filename, name in (("marked.json", "marked"), ("marked.yaml", "marked_yaml")):
+            text = json.dumps(_scenario_doc(name)).encode("utf-8")
+            (folder / filename).write_bytes(codecs.BOM_UTF8 + text)
+
+        # A refused file prints why and loads nothing, so the run below would only
+        # exit 1; this names the refusal as the assertion that lost.
+        loaded = cc._load_eval_scenarios(_args(eval_dir=str(folder)))
+        assert loaded is not None, "a scenario file with a byte-order mark was refused"
+        assert sorted(s.name for s in loaded) == ["marked", "marked_yaml", "plain"]
+
+        await cc._run_eval(_args(eval_dir=str(folder)))
+
+        names = [s["name"] for s in _saved_json(tmp_path)["scenarios"]]
+        assert names == ["marked", "marked_yaml", "plain"]
 
     @pytest.mark.asyncio
     async def test_a_failing_scenario_exits_1_after_saving(

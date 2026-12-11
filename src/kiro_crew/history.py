@@ -139,6 +139,8 @@ from kiro_crew.history_files import (  # noqa: F401 - facade re-exports
     _safe_key,
     _safe_mtime,
     _sessions_dir,
+    archive_segments_listed,
+    archive_segments_of,
     can_hold_tab_id_index_entry,
     transcript_lock_stems,
     transcript_stem,
@@ -270,6 +272,7 @@ from kiro_crew.preview_text import (  # noqa: F401 - facade re-export
     PREVIEW_MAX_CHARS,
     strip_markdown_preview,
 )
+from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.security import (  # noqa: F401 - facade re-export
     redact_credentials,
     redact_exfiltration_urls,
@@ -731,7 +734,12 @@ class ConversationLog:
         return self._listing_index.warm(should_stop)
 
     def list_sessions_status(self) -> tuple[list[dict], bool]:
-        return self._catalog_projection.list_sessions_status()
+        """:meth:`list_sessions_indexed` plus whether the listing is complete.
+
+        Both answer as the direct scan answers them (see
+        ``SessionListingIndex.list_sessions_status``), as current as :meth:`list_sessions_indexed`.
+        """
+        return self._listing_index.list_sessions_status()
 
     def newest_session_stems(self, max_entries: int) -> tuple[list[tuple[str, float]], bool]:
         return self._catalog_projection.newest_session_stems(max_entries)
@@ -746,8 +754,19 @@ class ConversationLog:
         *,
         keys: Container[str] | None = None,
         snippets: bool = True,
+        by_meaning: bool = True,
+        meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
     ) -> list[dict]:
-        return self._catalog_projection.search_sessions(query, limit, keys=keys, snippets=snippets)
+        return self._catalog_projection.search_sessions(
+            query,
+            limit,
+            keys=keys,
+            snippets=snippets,
+            by_meaning=by_meaning,
+            meaning_accept=meaning_accept,
+            folders=folders,
+        )
 
     def warm_search(self) -> None:
         self._catalog_projection.warm_search()
@@ -766,8 +785,10 @@ class ConversationLog:
     ) -> tuple[int, str] | None:
         return self._catalog_projection._build_folded(key, identity, gen)
 
-    def _iter_message_texts(self, key: str) -> Iterator[str]:
-        return self._catalog_projection._iter_message_texts(key)
+    def _iter_message_texts(
+        self, key: str, *, roles: AbstractSet[str] | None = None
+    ) -> Iterator[str]:
+        return self._catalog_projection._iter_message_texts(key, roles=roles)
 
     _SNIPPET_LEAD = SessionCatalogProjection._SNIPPET_LEAD
     _SNIPPET_TRAIL = SessionCatalogProjection._SNIPPET_TRAIL
@@ -802,6 +823,24 @@ class ConversationLog:
         """
         return self._read_projection.read_messages_chained_tail(key, limit)
 
+    def read_newest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over the rows newest first, decoding a long transcript only as far back as it reads.
+
+        See ``TranscriptReadProjection.read_newest_first``.
+        """
+        return self._read_projection.read_newest_first(key, consume, chained=chained)
+
+    def read_oldest_first(
+        self, key: str, consume: Callable[[Iterator[dict]], Any], *, chained: bool = False
+    ) -> Any:
+        """``consume`` over the rows oldest first, holding a long transcript one line at a time.
+
+        See ``TranscriptReadProjection.read_oldest_first``.
+        """
+        return self._read_projection.read_oldest_first(key, consume, chained=chained)
+
     def read_messages_chained_full(self, key: str) -> list[dict]:
         """Chained transcript INCLUDING each key's size-rotated archive head.
 
@@ -821,7 +860,7 @@ class ConversationLog:
         return self._read_projection.read_rotated_messages(key)
 
     def chain_mid_rotation(self, key: str) -> bool:
-        """See ``HistoryReadProjection.chain_mid_rotation``."""
+        """See ``TranscriptReadProjection.chain_mid_rotation``."""
         return self._read_projection.chain_mid_rotation(key)
 
     def read_messages_chained_page(
@@ -849,18 +888,28 @@ class ConversationLog:
         self._read_projection.note_tab_id(key, tab_id)
 
     @overload
-    def delete_session(self, key: str, *, skip_pinned: Literal[False] = ...) -> bool: ...
+    def delete_session(
+        self, key: str, *, skip_pinned: Literal[False] = ..., keep_archive: bool = ...
+    ) -> bool: ...
 
     @overload
-    def delete_session(self, key: str, *, skip_pinned: Literal[True]) -> bool | None: ...
+    def delete_session(
+        self, key: str, *, skip_pinned: Literal[True], keep_archive: bool = ...
+    ) -> bool | None: ...
 
-    def delete_session(self, key: str, *, skip_pinned: bool = False) -> bool | None:
+    def delete_session(
+        self, key: str, *, skip_pinned: bool = False, keep_archive: bool = False
+    ) -> bool | None:
         transcript = self._path(key)
         with self.delete_in_flight_window(key):
             if skip_pinned:
-                deleted = self._metadata_projection.delete_session(key, skip_pinned=True)
+                deleted = self._metadata_projection.delete_session(
+                    key, skip_pinned=True, keep_archive=keep_archive
+                )
             else:
-                deleted = self._metadata_projection.delete_session(key, skip_pinned=False)
+                deleted = self._metadata_projection.delete_session(
+                    key, skip_pinned=False, keep_archive=keep_archive
+                )
         if deleted:
             # A deleted session's restart-surviving vouch goes with it, so the
             # vouched-executions/ files track live sessions, not every one ever made.
@@ -870,6 +919,23 @@ class ConversationLog:
             # And its persisted page index, so the sidecars track live transcripts.
             self._read_projection.forget_page_index(transcript)
         return deleted
+
+    def delete_if_metadata_only(self, key: str, guard: Callable[[dict], bool]) -> bool:
+        """Delete *key*'s transcript only while it is one metadata line *guard* accepts.
+
+        For a create withdrawing the record line it wrote: a plain :meth:`delete_session`
+        could remove a conversation another writer started on the file meanwhile. Under
+        the transcript lock, a file that holds any message row, a line that cannot be
+        read, and a line *guard* refuses are all kept. True when the file was deleted.
+        Blocking; an unreadable file raises ``OSError``.
+        """
+        with self._locked(key):
+            if not self._path(key).exists() or self.has_messages(key):
+                return False
+            metadata, readable = self.get_metadata_status(key)
+            if not readable or not guard(metadata):
+                return False
+            return bool(self.delete_session(key))
 
     def delete_memory_consolidation_session(self, key: str, expected_store: str) -> bool:
         """Delete every artifact of one retired generated consolidation turn."""
@@ -890,9 +956,10 @@ class ConversationLog:
 
         removed = bool(deleted)
         archive_dir = _archive_dir(self._dir)
-        stem = _safe_key(key) + ARCHIVE_SEGMENT_DELIMITER
-        if archive_dir.exists():
-            for archived in archive_dir.glob(f"{stem}*.jsonl"):
+        # A linked archive is left alone, as ``delete_session`` leaves it: the
+        # unlink would land outside the session store.
+        if not platform_compat.is_link_or_junction(archive_dir):
+            for archived in archive_segments_listed(archive_dir, _safe_key(key)):
                 archived.unlink()
                 removed = True
         lock_path = self._lock_path(key)
@@ -1148,6 +1215,8 @@ class ConversationLog:
     _sub_offset_for_generation = staticmethod(_history_marker._sub_offset_for_generation)
     mark_consolidated = _history_marker.mark_consolidated
     advance_consolidation_sub_offset = _history_marker.advance_consolidation_sub_offset
+    prefs_position = _history_marker.prefs_position
+    mark_prefs_consolidated = _history_marker.mark_prefs_consolidated
     unconsolidated_count = _history_marker.unconsolidated_count
     consolidation_counts = _history_marker.consolidation_counts
     consolidated_offset = _history_marker.consolidated_offset

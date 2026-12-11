@@ -21,7 +21,6 @@ if TYPE_CHECKING:
         _AgentSpecUnreadable,
         _atomic_json_write,
         _conflicting_spec_for,
-        _load_json,
         _mc_config_path,
         _read_agent_spec,
         _read_spec_capped,
@@ -42,6 +41,22 @@ if TYPE_CHECKING:
     )
 
 
+def _global_agent_model() -> str:
+    """The global ``agent.model`` a spec refresh copies into the spec, or ``""``.
+
+    Read from ``config.json`` with ``config.local.json`` merged over it, as the loader
+    and ``resolve_effective_model`` read it, so a default model the overlay sets reaches
+    the spec and a base pin the overlay replaced does not. An "auto", blank or
+    non-string value reads as ``""`` (inherit), through the resolver's own
+    ``normalize_agent_model``.
+    """
+    from kiro_crew.config.loader import coerce_config_field, normalize_agent_model
+    from kiro_crew.config.loader_locations import config_local_path, read_merged_config_files
+
+    merged = read_merged_config_files(_mc_config_path(), config_local_path())
+    return normalize_agent_model(coerce_config_field(merged, "agent", dict, {}).get("model"))
+
+
 def _claim_propagated_model(config: dict, name: str) -> None:
     """Record *name*'s model as managed once a published spec carries the global.
 
@@ -51,12 +66,7 @@ def _claim_propagated_model(config: dict, name: str) -> None:
     what lets returning the global to "auto" clear it. An explicit pick
     (``False``) is never claimed, and an unreadable sidecar claims nothing.
     """
-    from kiro_crew.config.loader import coerce_config_field, normalize_agent_model
-
-    mc_cfg = _load_json(_mc_config_path()) or {}
-    global_model = normalize_agent_model(
-        coerce_config_field(mc_cfg, "agent", dict, {}).get("model")
-    )
+    global_model = _global_agent_model()
     if not global_model or config.get("model") != global_model:
         return
     try:
@@ -86,7 +96,10 @@ def _read_existing_spec(path: Path) -> bytes | None:
 
 
 def _load_existing_config(
-    path: Path, *, gated_off: "frozenset[str] | None" = None
+    path: Path,
+    *,
+    gated_off: "frozenset[str] | None" = None,
+    _raw_out: "list[bytes | None] | None" = None,
 ) -> tuple[dict, bool]:
     """Load and refresh an existing kirocrew.json.
 
@@ -99,8 +112,14 @@ def _load_existing_config(
 
     *gated_off* is the caller's spec-gate snapshot, forwarded so whichever branch
     runs reads the same decision the caller's audit will report.
+
+    *_raw_out*, when given, receives the exact bytes that were parsed (``None``
+    for no file), so a caller comparing the file later compares against this
+    read and not a second one a concurrent write could land before.
     """
     raw = _read_existing_spec(path)
+    if _raw_out is not None:
+        _raw_out.append(raw)
     try:
         config = None if raw is None else loads_user_json(raw.decode("utf-8"))
     except ValueError:
@@ -141,9 +160,8 @@ def migrate_agent_specs() -> int:
         if not _spec_path_is_safe(spec_path, agents_dir):
             continue
         # The hardened reader (size cap, AppleDouble/sensitive-symlink and
-        # non-object refusal). This site also WRITES below: a spec the reader
-        # refuses is now never rewritten at all, whereas the old read_text
-        # path read -- and then rewrote -- whatever the file or link named.
+        # non-object refusal). This site also WRITES below, and a spec the reader
+        # refuses is skipped, never rewritten.
         data = _read_agent_spec(
             spec_path,
             operation="migrate_agent_specs",
@@ -223,7 +241,7 @@ def migrate_relocated_skill_uris() -> int:
     if not moves:
         return 0
     rewritten = 0
-    # Every template-spec writer holds this lock, and the read sits INSIDE it:
+    # The dashboard's spec PATCH holds this lock too, and the read sits INSIDE it:
     # a snapshot taken before a concurrent PATCH saved would otherwise be
     # written back over that edit.
     try:
@@ -241,16 +259,6 @@ def migrate_relocated_skill_uris() -> int:
                 if data is None:
                     continue
                 name = data.get("name") or spec_path.stem
-                try:
-                    enrolled = agent_state.get_capabilities(str(name)) is not None
-                except (ValueError, OSError):
-                    enrolled = True
-                if enrolled:
-                    # An enrolled member's spec is a saved generation whose
-                    # digest its capability intent records; rewriting it in
-                    # place would make reconcile refuse new sessions. It is
-                    # left for a re-save in Capabilities.
-                    continue
                 resources = data.get("resources")
                 if not isinstance(resources, list):
                     continue
@@ -269,6 +277,19 @@ def migrate_relocated_skill_uris() -> int:
                         updated.append(new_uri)
                         present.add(new_uri)
                 if not changed:
+                    continue
+                # Asked only for a spec this pass would rewrite: each answer reads
+                # the whole capability sidecar, and a spec with nothing to move is
+                # left alone either way.
+                try:
+                    enrolled = agent_state.get_capabilities(str(name)) is not None
+                except (ValueError, OSError):
+                    enrolled = True
+                if enrolled:
+                    # An enrolled member's spec is a saved generation whose
+                    # digest its capability intent records; rewriting it in
+                    # place would make reconcile refuse new sessions. It is
+                    # left for a re-save in Capabilities.
                     continue
                 # The skill-URI migration is a managed WRITER of this spec. For the
                 # dashboard-author stem, decide ownership from the PRE-rewrite bytes and renew
@@ -322,7 +343,7 @@ def clear_model_pin(config: MutableMapping[str, object], name: str) -> None:
     The in-place half of "return this agent to the default model", shared by
     every caller that offers it, so the dashboard's Agent Templates editor and
     the CLI cannot drift on what clearing a model means (the same reason
-    :func:`agent_state.lift_and_strip_bookkeeping` is shared by four writers).
+    :func:`agent_state.lift_and_strip_bookkeeping` is one helper the spec writers share).
     The caller persists *config* itself.
 
     Deliberately the ONLY way a spec's ``model`` becomes managed after install:

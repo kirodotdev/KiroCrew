@@ -11,6 +11,8 @@ import { isModelUnavailable } from '../../lib/modelUnavailable'
 import type { InjectKind } from '../../pages/chat/RecoveryCard'
 import type { SendAttempt, SlotState } from './state'
 import { safeKey } from './wire'
+import { rowSendIds } from '../../utils/rowSendIds'
+import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isPendingCoordinatorApproval } from './coordinatorApprovals'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
@@ -19,7 +21,10 @@ import { slotRowByKey } from '../slotIndex'
  *  global active mirror when the slot IS the currently-active one. */
 const EMPTY_MESSAGES: ChatMessage[] = []
 export const selectSlotMessages = (state: RootState, slot: string): ChatMessage[] =>
-  slot === state.chat.activeSlot ? state.chat.messages : (state.chat.slotMessages[slot] ?? EMPTY_MESSAGES)
+  slot === state.chat.activeSlot
+    ? state.chat.messages
+    // Own keys only: a chat named `__proto__` or `toString` must not read a prototype member.
+    : (Object.prototype.hasOwnProperty.call(state.chat.slotMessages, slot) ? state.chat.slotMessages[slot] : undefined) ?? EMPTY_MESSAGES
 /** Whether `slot`'s newest turn was opened by a background wake, not by the
  *  user: a monitor loop's cycle row (`nudge`) or a worker's completion row
  *  (`subagent`). The first such row, a user row or a dispatching inject row
@@ -46,14 +51,15 @@ const EMPTY_SEND_ATTEMPTS: SendAttempt[] = []
 /** The prompts this tab submitted in `slot`, oldest first (see `ChatState.sendAttempts`). */
 export const selectSendAttempts = (state: RootState, slot: string | null | undefined): SendAttempt[] =>
   (slot ? state.chat.sendAttempts?.[safeKey(slot)] : undefined) ?? EMPTY_SEND_ATTEMPTS
+const rowCarriesSend = (m: ChatMessage, sendId: string): boolean => rowSendIds(m.meta).includes(sendId)
 /** Only a server-confirmed row for THIS send proves delivery, even if the POST
  *  subsequently fails. An optimistic bubble or identical text proves nothing. */
 export const selectSendConfirmed = (state: RootState, slot: string, sendId: string): boolean =>
-  selectSlotMessages(state, slot).some(m => m.role === 'user' && m.meta?.sendId === sendId && !m.meta?.optimistic)
+  selectSlotMessages(state, slot).some(m => m.role === 'user' && rowCarriesSend(m, sendId) && !m.meta?.optimistic)
 /** Queue custody is confirmed acceptance, but does not prove a turn started. */
 export const selectSendAccepted = (state: RootState, slot: string, sendId: string): boolean =>
   selectSendConfirmed(state, slot, sendId) || selectSlotMessages(state, slot).some(m =>
-    m.role === 'queued' && m.meta?.sendId === sendId && !m.meta?.optimistic)
+    m.role === 'queued' && rowCarriesSend(m, sendId) && !m.meta?.optimistic)
 export const selectSlotStreamState = (state: RootState, slot: string): SlotState =>
   slot === state.chat.activeSlot ? state.chat.slotState : (state.chat.slotRun?.[slot]?.state ?? 'idle')
 /** The turn-start count for `slot` (see `ChatState.runEpoch`): the identity a
@@ -64,6 +70,13 @@ export const selectSlotRunEpoch = (state: RootState, slot: string): number =>
  *  screen (`pendingTurnSlot`) or not (its run entry's `pendingTurn`). */
 export const selectPendingTurn = (state: RootState, slot: string): boolean =>
   state.chat.pendingTurnSlot === slot || !!state.chat.slotRun?.[safeKey(slot)]?.pendingTurn
+/** Whether the chat page's transcript for `slot`, the active chat, is its
+ *  loaded page: no switch to it is in flight and its last open did not fail.
+ *  A failed open leaves an empty pane that a retry's page fills later, and
+ *  reads loaded once a live row reaches that pane first. */
+export const selectPageLoaded = (state: RootState, slot: string): boolean =>
+  !state.chat.slotLoading && state.chat.slotSwitchTarget !== slot &&
+  (state.chat.slotOpenFailed !== slot || state.chat.messages.length > 0)
 
 const EMPTY_TOOLLOG: ToolActivity[] = []
 /** Per-slot tool log, falling back to the global active mirror. */
@@ -90,6 +103,13 @@ export const selectSlotPendingApproval = (state: RootState, slot: string | null)
   return null
 }
 
+/** Whether `slot`'s own turn is running, sub-agents aside. A composer send
+ *  while only sub-agents run still starts a turn (the gateway exempts it from
+ *  their hold), so this, not `selectComposerBusy`, says whether Stop may cancel
+ *  it. */
+export const selectSlotTurnRunning = (state: RootState, slot: string): boolean =>
+  selectSlotStreamState(state, slot) !== 'idle' || (slot === state.chat.activeSlot && state.chat.slotRunning)
+
 /**
  * Single source of truth for "is this slot's composer busy" — the signal that
  * queues the next message (busy affordance) and skips the optimistic user
@@ -104,8 +124,7 @@ export const selectSlotPendingApproval = (state: RootState, slot: string | null)
  */
 export const selectComposerBusy = (state: RootState, slot: string | null): boolean => {
   if (!slot) return state.chat.slotRunning
-  if (selectSlotStreamState(state, slot) !== 'idle') return true
-  if (slot === state.chat.activeSlot && state.chat.slotRunning) return true
+  if (selectSlotTurnRunning(state, slot)) return true
   if (selectSlotSubagentsActive(state, slot)) return true
   const dashSlot = slotRowByKey(state.dashboard.slots, slot)
   return !!dashSlot?.subagents_running
@@ -216,6 +235,8 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
   if (slotIsRemoteBound(dashSlot)) return false
   const msgs = other ? selectSlotMessages(state, other) : c.messages
   if (!msgs.length) return false
+  // As `continue_slot_turn`: a sign-in put-back at the queue head lets Resume past the whole queue.
+  const putBackHead = msgs.find(m => m.role === 'queued')?.meta?.withdrawable === true
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
     // A pending queued message means the backend is about to run the thread on
@@ -227,14 +248,14 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
     // messages and ignores queued rows (they are in CONTINUE_SCAN_SKIP
     // for that scan), so the two functions stay in sync.
     if (m.role === 'queued') {
-      // Only a restored queue entry (loaded from disk, meta.restored===true) is
+      // Only a restored entry (meta.restored), or any entry behind a put-back head, is
       // safe to skip — the runner never auto-drains restored entries on boot, so
       // Resume would not double-fire. A live entry (no restored flag, including a
       // synthetic recovery entry inserted by the first Resume press) returns false
       // here, matching the backend's case 1b refusal in continue_slot_turn.
       // selectTurnInterrupted guards the non-interrupted case: a restored entry
       // on a settled (user→assistant) slot must not expose Resume either.
-      if ((m.meta as { restored?: boolean } | undefined)?.restored && selectTurnInterrupted(state, key)) continue
+      if ((m.meta?.restored === true || putBackHead) && selectTurnInterrupted(state, key)) continue
       return false
     }
     // A heartbeat prompt delivered to an unused chat is the only request there,
@@ -305,6 +326,22 @@ export const isQuietEndRow = (m: ChatMessage): boolean => {
   // A refused call carries no flag; a present identity half that names
   // something else refuses the row too.
   return meta?.ends_turn === true && absentOr(meta.tool_name, QUIET_END_TOOL) && absentOr(meta.mcp_server, QUIET_END_SERVER)
+}
+
+/**
+ * A finished `nothing_to_do` call the gateway did NOT apply: a person opened
+ * the turn, so the applier refused the quiet end, or the applier failed. Such a
+ * row carries no `meta.ends_turn`, and its output is the applier's own result,
+ * which starts with `Error` on both paths, while an applied call's output starts
+ * with the quiet-end outcome line, ahead of the model's note. The identity is the
+ * backend's halves when present, else the `@server/tool` title, and must name
+ * both the tool and Kiro Crew's server, so a third-party tool of that name or a
+ * row with no identity keeps the ordinary look.
+ */
+export const isRefusedQuietEnd = (row: { toolName: string; mcpServer: string; title: string; endsTurn: unknown; output: string }): boolean => {
+  if (row.endsTurn === true || !/^Error\b/.test(row.output.trimStart())) return false
+  const fromTitle = mcpIdentityFromTitle(row.title)
+  return (row.toolName || fromTitle?.tool) === QUIET_END_TOOL && (row.mcpServer || fromTitle?.server) === QUIET_END_SERVER
 }
 
 /** `meta.kind` of the notice row an agent harness's advisory is shown as: text the

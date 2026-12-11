@@ -10,10 +10,12 @@
  * One list, two hosts: the Profile card's Sessions tab and the Bot page side
  * panel's Sessions tab. A row click is the host's `onOpen`; both hosts open the
  * session in the side panel's Sessions tab, where the recap is one toggle away.
+ * A host that passes `onWatch` gets a Live button on each row whose session is
+ * browsing now (the side panel's tab passes it).
  * The recap is read from records only, with no model call
  * (`GET .../crew-workers/{worker}/recap`).
  */
-import { useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
@@ -31,13 +33,14 @@ import {
   mergeCrewWorkers,
   type CrewWorkerGroup,
 } from '../../lib/crewWorkers'
-import { crewWorkersQueryKey } from '../chat/command-center/CrewWorkerList'
-import { crewWorkersGapMs, readCrewWorkers } from '../../lib/crewWorkersPoll'
+import { CrewShowOlder, crewWorkersPollMs, crewWorkersQueryKey, useCrewWorkersPush } from '../chat/command-center/CrewWorkerList'
+import { readCrewWorkers } from '../../lib/crewWorkersPoll'
+import { isBrowsingNow, useBrowserLiveCurrent } from '../../hooks/useBrowserLive'
 import { timeAgo } from '../../utils/timeAgo'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { parseSourceLinkUrl } from '../../utils/pullRequestLinks'
 
-/** How often the open tab re-reads the mate's list and an open recap. */
+/** How often an open recap is re-read. */
 export const MATE_SESSIONS_POLL_MS = 10_000
 
 /** The route is not served (an older gateway): stop asking. A 404 that names the
@@ -91,43 +94,56 @@ export interface MateSessionsListProps {
   empty: ReactNode
   /** A row click: the host opens that session. */
   onOpen: (worker: CrewWorker) => void
+  /** Offered on a row whose session is browsing now: the host shows that live view. */
+  onWatch?: (worker: CrewWorker) => void
   /** Shown above the groups (a failed reopen, say). */
   notice?: ReactNode
+  /** Shown first in every state, loading and empty included (the list's switches). */
+  header?: ReactNode
 }
 
 /** The mate's sessions: its `GET .../crew-workers` answer merged with the open
- *  slots the store carries. One query key, so every reader shares one poll. */
+ *  slots the store carries. One query key, so every reader shares one poll. The
+ *  list is re-read when the store says the mate's sessions moved, and on the Crew
+ *  panel's slow fallback timer, as the chat page's panel reads it. */
 export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot[]) {
+  useCrewWorkersPush(root, true)
   const listed = useQuery({
     queryKey: crewWorkersQueryKey(root),
     queryFn: () => readCrewWorkers(root),
     enabled: !!root,
-    refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersGapMs(root, MATE_SESSIONS_POLL_MS)),
+    refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersPollMs(root, q.state)),
   })
   const live = useMemo(() => liveMateWorkers(liveSlots, root), [liveSlots, root])
   const workers = useMemo(() => mergeCrewWorkers(listed.data?.workers, live), [listed.data?.workers, live])
   return { listed, workers }
 }
 
-export default function MateSessionsList({ root, mateName, liveSlots, slotsLoaded, empty, onOpen, notice }: MateSessionsListProps) {
+export default function MateSessionsList({ root, mateName, liveSlots, slotsLoaded, empty, onOpen, onWatch, notice, header }: MateSessionsListProps) {
   const { t } = useTranslation()
   const { listed, workers } = useMateSessionWorkers(root, liveSlots)
   const groups = useMemo(() => groupCrewWorkers(workers), [workers])
   const [finishedOpen, setFinishedOpen] = useState(false)
   const failed = listed.isError && !crewRouteNotServed(listed.error)
+  // Closed sessions the answer left out: all done, so the Done count includes them.
+  const closedOmitted = listed.data?.closed_omitted ?? 0
 
   // No root (the thread slot is still resolving) reads nothing, so it is never pending.
   if (root && workers.length === 0 && (!slotsLoaded || listed.isPending) && !failed && !crewRouteNotServed(listed.error)) {
     return (
-      <div className="space-y-2" aria-hidden data-testid="mate-sessions-loading">
-        <div className="h-12 rounded-2xl bg-bg-hover animate-pulse" />
-        <div className="h-12 rounded-2xl bg-bg-hover animate-pulse" />
-      </div>
+      <>
+        {header}
+        <div className="space-y-2" aria-hidden data-testid="mate-sessions-loading">
+          <div className="h-12 rounded-2xl bg-bg-hover animate-pulse" />
+          <div className="h-12 rounded-2xl bg-bg-hover animate-pulse" />
+        </div>
+      </>
     )
   }
   if (workers.length === 0) {
     return (
       <>
+        {header}
         {/* No hand-off: the Members page holds unsaved Profile, schedule and
             crew-editor drafts, and Ask the agent navigates away from them. */}
         {failed && <ErrorNotice variant="inline" message={t('pages.membersPage.sessions_read_failed')} />}
@@ -139,6 +155,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
     group === 'with_conductor' ? t('pages.membersPage.sessions_group_waiting_on_mate', { name: mateName }) : t(CREW_GROUP_LABEL_KEY[group])
   return (
     <div className="flex flex-col gap-3" data-testid="mate-sessions">
+      {header}
       {/* No hand-off: the Members page holds unsaved Profile, schedule and
           crew-editor drafts, and Ask the agent navigates away from them. */}
       {failed && <ErrorNotice variant="inline" message={t('pages.membersPage.sessions_read_failed')} />}
@@ -148,7 +165,7 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
         const list = (
           <ul className="list-none m-0 p-0 rounded-2xl border border-border bg-bg overflow-hidden">
             {rows.map(w => (
-              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} />
+              <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch ? () => onWatch(w) : undefined} />
             ))}
           </ul>
         )
@@ -158,9 +175,10 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
               onToggle={e => setFinishedOpen((e.currentTarget as HTMLDetailsElement).open)}>
               <summary className="flex items-center gap-1 cursor-pointer list-none text-[12px] text-muted hover:text-text py-1">
                 <ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden="true" />
-                {`${label(group)} · ${rows.length}`}
+                {`${label(group)} · ${rows.length + closedOmitted}`}
               </summary>
               <div className="mt-1">{list}</div>
+              <CrewShowOlder root={root} omitted={closedOmitted} />
             </details>
           )
         }
@@ -178,16 +196,21 @@ export default function MateSessionsList({ root, mateName, liveSlots, slotsLoade
   )
 }
 
-function MateSessionRow({ worker, onOpen }: { worker: CrewWorker; onOpen: () => void }) {
+function MateSessionRow({ worker, onOpen, onWatch }: { worker: CrewWorker; onOpen: () => void; onWatch?: () => void }) {
+  const { t } = useTranslation()
+  const titleId = useId()
+  const liveId = useId()
   const title = sessionDisplayTitle({ key: worker.key, title: worker.title })
   const ts = worker.last_activity ? Date.parse(worker.last_activity) : 0
+  // Read only where the host offers Live; the Profile card's list does not.
+  const browsing = isBrowsingNow(useBrowserLiveCurrent(onWatch ? worker.key : null))
   return (
-    <li className="border-t border-border first:border-t-0" data-testid="mate-session-row" data-group={worker.group}>
+    <li className="flex items-center border-t border-border first:border-t-0" data-testid="mate-session-row" data-group={worker.group}>
       <button type="button" onClick={onOpen}
-        className="w-full flex items-center gap-3 px-3.5 py-3 text-left hover:bg-bg-hover transition-colors cursor-pointer"
+        className="flex-1 min-w-0 flex items-center gap-3 px-3.5 py-3 text-left hover:bg-bg-hover transition-colors cursor-pointer"
         data-testid="mate-session-open">
         <span className="flex-1 min-w-0 leading-tight">
-          <span className="block text-[13px] font-semibold truncate">{title}</span>
+          <span id={titleId} className="block text-[13px] font-semibold truncate">{title}</span>
           {(worker.summary || ts > 0) && (
             <span className="block text-[11.5px] text-muted truncate">
               {[worker.summary, ts > 0 ? timeAgo(ts) : ''].filter(Boolean).join(' · ')}
@@ -196,6 +219,18 @@ function MateSessionRow({ worker, onOpen }: { worker: CrewWorker; onOpen: () => 
         </span>
         <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
       </button>
+      {/* Named "Live" and then the row's title, so the visible word comes first
+          and several Live buttons read apart. */}
+      {browsing && onWatch && (
+        <button type="button" onClick={onWatch}
+          title={t('pages.chat.browserLiveCard.expand')}
+          aria-labelledby={`${liveId} ${titleId}`}
+          className="shrink-0 mr-2.5 inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-[12px] font-semibold text-ok hover:bg-bg-hover transition-colors cursor-pointer"
+          data-testid="mate-session-watch">
+          <span aria-hidden="true" className="inline-block size-2 rounded-full bg-ok motion-safe:animate-pulse" />
+          <span id={liveId}>{t('pages.chat.browserLiveCard.live')}</span>
+        </button>
+      )}
     </li>
   )
 }

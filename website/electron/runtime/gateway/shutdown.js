@@ -4,8 +4,9 @@ const {
   stopGatewayGracefully: stopGatewayProcessGracefully,
   postShutdown,
   gatewayStillRunningError,
+  markUserStop,
 } = require("../../gateway-stop");
-const { windowsProcessCommand, windowsTaskkill } = require("../../windows-port");
+const { windowsProcessCommand, windowsTaskkill, windowsTaskkillTree } = require("../../windows-port");
 const { waitForServiceRebind, waitForProcessExit } = require("../../gateway-recovery");
 const { secretCandidates } = require("../../home-dir");
 
@@ -19,8 +20,8 @@ const ADOPTED_UPDATE_STOP_TIMEOUT_MS = 30_000;
  * quit and before an update), the pre-update stop of an adopted gateway that
  * runs from this app's own bundle, and the two tree kills -- the Windows one
  * the graceful stop uses, with timeouts tightened to fit the shutdown
- * deadline, and the wedge kill (a descendant sweep on POSIX, windowsTaskkill's
- * own defaults on Windows).
+ * deadline, and the wedge kill (a descendant sweep on POSIX, a taskkill /T of
+ * the spawned child on Windows, with no command-line identity read).
  *
  * Which occasion gets which stop is the supervisor's call. The graceful stop
  * clears the child slots once the child is gone.
@@ -60,6 +61,7 @@ function createShutdown({
   posixDescendantPids,
   psCommand,
   isTrustedWindowsGatewayCommand,
+  windowsTaskkillTreeFn = windowsTaskkillTree,
 }) {
   // The command a refused update names for stopping the adopted gateway by
   // hand. A service-managed gateway is stopped through its service (the CLI's
@@ -78,9 +80,18 @@ function createShutdown({
    * fails, the recovery hook must know it is allowed to respawn the child that
    * the updater deliberately stopped.
    */
-  async function stopGatewayGracefully({ timeoutMs = 15000 } = {}) {
+  // `userStop` is true only for a Quit the user chose: the gateway then ends the
+  // YOLO and chat trust it keeps across every other exit (an update, a restart).
+  // `restart` is true when the app relaunches right after this stop.
+  async function stopGatewayGracefully({ timeoutMs = 15000, userStop = false, restart = false } = {}) {
     const gateway = getGatewayProcess();
     if (!gateway || gateway.exitCode !== null) {
+      // The gateway this app spawned is already gone (a crash not yet relaunched,
+      // its child cleared): a Quit is still a stop the user chose, so its next boot
+      // ends the grants. An adopted or remote gateway is not this Quit's to end.
+      if (userStop && getGatewayOwnership() === "spawned") {
+        markUserStop({ kirocrewHome: path.dirname(secretCandidates()[0]), fsMod: fs, pathMod: path });
+      }
       setGatewayProcess(null);
       setSpawnedExecutablePaths([]);
       return;
@@ -94,10 +105,13 @@ function createShutdown({
       backendUrl: BACKEND_URL,
       kirocrewHome: currentHome,
       timeoutMs,
+      userStop,
+      restart,
       // 3s PowerShell + 2s WMIC + 5s taskkill fits inside the 18s hard
       // shutdown deadline. The tree sweep is awaited because taskkill can emit
       // the parent's exit while descendants are still being reaped.
       killTreeFn: killGatewayTreeOnWindowsBounded,
+      log: glog,
       // POSIX: the child may be a launcher shim that forked the gateway. These
       // let the stop find and stop that gateway once the shim is gone.
       listDescendantsFn: posixDescendantPids,
@@ -131,11 +145,14 @@ function createShutdown({
    * it but not exited, or started again by a service manager. The lane then
    * refuses the swap instead of running it.
    */
+  // `restart`: the app relaunches after the install (the overnight update, a
+  // Restart now), so the gateway records the chats it cuts for the next start.
   async function stopGatewayForUpdate({
     timeoutMs = 15000,
     adoptedTimeoutMs = ADOPTED_UPDATE_STOP_TIMEOUT_MS,
+    restart = false,
   } = {}) {
-    await stopGatewayGracefully({ timeoutMs });
+    await stopGatewayGracefully({ timeoutMs, restart });
     if (!getRunLocalGateway()) return;
     if (getGatewayOwnership() !== "reused-local" && getGatewayOwnership() !== "reused-service") return;
     if (!(await isCurrentBundleGateway())) return;
@@ -150,6 +167,7 @@ function createShutdown({
       httpMod: http,
       fsMod: fs,
       pathMod: path,
+      restart,
     });
     if (!accepted && pid && processObj.platform === "linux" && (await sameHomeGatewayPid()) === pid) {
       glog(`update: :${PORT} did not accept /api/shutdown — using the pid-pinned stop for pid ${pid}`);
@@ -206,7 +224,8 @@ function createShutdown({
   // POSIX lets the parent reap its own children; Windows requires a tree kill or
   // detached kiro-cli/MCP descendants survive with the data-home locks.
   async function killGatewayProcessTree(gateway, signal) {
-    if (!gateway || gateway.exitCode !== null) return;
+    // A child killed by a signal exits with exitCode null and signalCode set.
+    if (!gateway || gateway.exitCode !== null || gateway.signalCode) return;
     const killPid = () => {
       try { gateway.kill(signal); }
       catch (error) { glog(`${signal} failed: ${error && error.message}`); }
@@ -227,12 +246,14 @@ function createShutdown({
       killPid();
       return;
     }
+    // `gateway` is the live ChildProcess this app spawned (exitCode and
+    // signalCode checked above), and Windows does not reuse a pid while that handle is open, so the
+    // command-line identity read proves nothing here. Skipping it keeps a slow
+    // read on a busy machine from turning the tree kill into a parent-only kill.
     try {
-      await windowsTaskkill(gateway.pid, {
-        isTrustedCommand: isTrustedWindowsGatewayCommand,
-      });
+      await windowsTaskkillTreeFn(gateway.pid);
     } catch (error) {
-      glog(`tree kill refused (${error && error.message}) — falling back to a single-pid kill`);
+      glog(`tree kill failed (${error && error.message}) — falling back to a single-pid kill`);
       killPid();
     }
   }

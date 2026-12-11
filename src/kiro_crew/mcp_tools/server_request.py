@@ -1,7 +1,11 @@
-"""``request_server``: any template-based session asks the user for an MCP server it lacks.
+"""``request_server``: a session asks the user to add, change or remove an MCP server.
 
-The tool names a server and where it comes from; it never carries a launch line,
-a session or a template. The gateway resolves the calling session from its
+Agents cannot write the MCP config files, so this is how one asks. A server for
+the agent's own template names the server and where it comes from and carries no
+launch line; a server on the MCP page (``source`` ``custom``, or ``action``
+``change`` / ``remove``) carries its whole entry, which the card shows in full
+(``dashboard.handlers.request_server_page``). It never carries a session or a
+template. The gateway resolves the calling session from its
 attested key (``POST /api/cards/agent/request-server``), works out the agent
 template that session runs on, builds the server entry from a server this
 gateway already runs or the official registry's install plan, and raises a
@@ -23,6 +27,7 @@ from kiro_crew.mcp_tools.catalog.server_request import (  # noqa: F401
 )
 
 REQUEST_SERVER_PATH = "/api/cards/agent/request-server"
+REQUEST_HOOK_PATH = "/api/cards/agent/request-hook"
 
 
 def request_server(name: str, args: dict[str, Any]) -> str:
@@ -31,7 +36,17 @@ def request_server(name: str, args: dict[str, Any]) -> str:
     )
     if not session:
         return refusal
-    body = {k: args[k] for k in ("server", "source", "registry_id", "reason") if k in args}
+    keys = (
+        "action",
+        "server",
+        "source",
+        "registry_id",
+        "entry",
+        "uses_chat_folder",
+        "target",
+        "reason",
+    )
+    body = {k: args[k] for k in keys if k in args}
     result = mcp_core._post(REQUEST_SERVER_PATH, body, session_key=session)
     if not isinstance(result, dict):
         return "Error: unexpected gateway answer"
@@ -46,6 +61,32 @@ def request_server(name: str, args: dict[str, Any]) -> str:
     return json.dumps({"card": card}, ensure_ascii=False)
 
 
+def propose_hook(name: str, args: dict[str, Any]) -> str:
+    session, refusal = mcp_core.require_strict_session_key(
+        "Error: propose_hook needs an identified session"
+    )
+    if not session:
+        return refusal
+    keys = ("name", "does", "matcher", "command", "block_message", "reason")
+    body = {k: args[k] for k in keys if k in args}
+    result = mcp_core._post(REQUEST_HOOK_PATH, body, session_key=session)
+    if not isinstance(result, dict):
+        return "Error: unexpected gateway answer"
+    if result.get("error"):
+        code = result.get("code")
+        return f"Error: {result['error']}" + (f" ({code})" if code else "") + "\nNo card was shown."
+    card = {k: result[k] for k in ("id", "status", "title", "risk") if k in result}
+    return json.dumps(
+        {
+            "card": card,
+            "next": "The card is in this chat. The user picks where the hook runs and "
+            "presses Create; refer to the card once and end your turn.",
+        },
+        ensure_ascii=False,
+    )
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "request_server": request_server,
+    "propose_hook": propose_hook,
 }

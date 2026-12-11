@@ -14,10 +14,10 @@ stubbed) and the gateway dispatcher (``dispatch_tool`` against
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import inspect
 import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -477,36 +477,33 @@ def test_empty_gateway_body_is_an_error_not_a_silent_success(
 
 
 @pytest.mark.asyncio
-async def test_gateway_dispatch_runs_on_the_bounded_subprocess_pool(
+async def test_gateway_dispatch_runs_on_the_computer_use_pool(
     monkeypatch: pytest.MonkeyPatch, home: Path
 ):
-    """The gateway's dispatch leg uses ``subprocess_executor``, NOT the default pool.
+    """The gateway's dispatch leg uses computer use's own pool, not a shared one.
 
-    A hung target app parks the worker for the driver's whole timeout; on the default
-    pool a few of those starve the gateway and the loop's ``getaddrinfo``. Pinned by
-    recording the executor, since both pools return the same answer.
+    A hung target app holds its worker until it answers. On the default pool a few of
+    those starve the gateway and the loop's ``getaddrinfo``; on ``subprocess_executor``
+    they starve the gateway's teardown. Pinned by the thread the dispatch ran on, since
+    every pool returns the same answer.
     """
+    from kiro_crew.computer_use.dispatch_pool import THREAD_NAME_PREFIX
     from kiro_crew.dashboard.handlers import computer_use as cu_api
-    from kiro_crew.executors import subprocess_executor
 
-    loop = asyncio.get_running_loop()
-    seen: list[object] = []
+    seen: list[str] = []
 
-    class _RecordingLoop:
-        """Delegates to the real loop, recording each executor it is handed."""
+    def record(*_args, **_kwargs) -> str:
+        seen.append(threading.current_thread().name)
+        return "ok"
 
-        def run_in_executor(self, executor, fn, *args):
-            seen.append(executor)
-            return loop.run_in_executor(executor, fn, *args)
-
-    monkeypatch.setattr("kiro_crew.computer_use.tools.dispatch_tool", lambda *a, **k: "ok")
-    monkeypatch.setattr(cu_api.asyncio, "get_running_loop", _RecordingLoop)
+    monkeypatch.setattr("kiro_crew.computer_use.tools.dispatch_tool", record)
 
     request = _InvokeRequest({"tool": TOOL_LIST_APPS, "args": {}, "session_key": _SESSION})
     resp = await cu_api.api_computer_use_invoke(request)
 
     assert json.loads(resp.body)["text"] == "ok"
-    assert seen == [subprocess_executor()], "the dispatch must not land on the default pool"
+    assert len(seen) == 1, seen
+    assert seen[0].startswith(f"{THREAD_NAME_PREFIX}_"), "the dispatch must run on its own pool"
 
 
 class _InvokeRequest(dict):
@@ -791,8 +788,9 @@ def test_no_result_ever_carries_an_image_content_block(
 ):
     """**Text only, by construction.**
 
-    ``validation.build_tool_response`` is the transport's single exit and emits only
-    ``{"type": "text"}``, so a screenshot can only travel as a path.
+    ``validation.build_tool_response`` is the transport's single exit and adds an image
+    block only to a ``TextWithImage`` answer, which no computer-use handler returns, so a
+    screenshot can only travel as a path.
     """
     from kiro_crew.validation import build_tool_response
 

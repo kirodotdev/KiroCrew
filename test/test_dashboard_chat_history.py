@@ -378,7 +378,9 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:filed1", "user", "hello")
-        log.update_metadata("dashboard:filed1", {"channel_folder_filed": True})
+        await asyncio.to_thread(
+            log.update_metadata, "dashboard:filed1", {"channel_folder_filed": True}
+        )
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -405,8 +407,10 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:modeled1", "user", "hello")
-        log.update_metadata(
-            "dashboard:modeled1", {"model": "test-model-x", "reasoning_effort": "high"}
+        await asyncio.to_thread(
+            log.update_metadata,
+            "dashboard:modeled1",
+            {"model": "test-model-x", "reasoning_effort": "high"},
         )
 
         async with TestClient(TestServer(_make_app(state))) as client:
@@ -421,7 +425,7 @@ class TestHistorySaveOnClose:
 
         slot.append("user", "next turn")
         slot.drain()
-        _save_slot_to_history(state, slot)
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
         meta = log._read_metadata("dashboard:modeled1")
         assert meta.get("model") == "test-model-x", "save after resume erased the model"
         assert meta.get("reasoning_effort") == "high"
@@ -433,7 +437,7 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:badmodel1", "user", "hello")
-        log.update_metadata("dashboard:badmodel1", {"model": {"x": 1}})
+        await asyncio.to_thread(log.update_metadata, "dashboard:badmodel1", {"model": {"x": 1}})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -482,7 +486,11 @@ class TestHistorySaveOnClose:
         assert meta.get("mode") == "design-critique"
 
     def test_close_does_not_persist_trust(self, tmp_path, monkeypatch):
-        """Trust flags are ephemeral — not written to session metadata."""
+        """Trust flags are not written to session metadata, which the agent can write.
+
+        A kept mode lives only in the signed record under the masked ``kept-grants``
+        directory (``chat_trust_restart``).
+        """
         from kiro_crew.dashboard.chat import _save_slot_to_history
 
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -920,6 +928,56 @@ class TestResumeExpectedIdentity:
         assert unpinned_returns == []
 
 
+class TestResumeLastMetadataRead:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("line", ["transient", "corrupt"])
+    async def test_an_unreadable_last_read_refuses_unless_the_line_is_damaged(
+        self, tmp_path, monkeypatch, line
+    ):
+        """The read after the transcript runs on the loop, where its retries cannot pause.
+
+        A transient failure there (a Windows sharing violation, modelled as every
+        attempt failing) must not read as an empty line: the tab would come back
+        without the line's fields. A damaged first line no retry will read still
+        resumes, so its next save can rewrite it.
+        """
+        from kiro_crew.history import METADATA_LINE_TRANSIENT
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("dashboard:held", "user", "hello")
+        await asyncio.to_thread(log.update_metadata, "dashboard:held", {"channel_origin": True})
+        if line == "corrupt":
+            path = log._path("dashboard:held")
+            path.write_bytes(b"{damaged\n" + path.read_bytes().split(b"\n", 1)[1])
+        else:
+            real_read = log.read_messages_chained
+
+            def read_then_hold(key):
+                messages = real_read(key)
+                monkeypatch.setattr(
+                    log, "_read_metadata_state", lambda _key: ({}, METADATA_LINE_TRANSIENT)
+                )
+                return messages
+
+            monkeypatch.setattr(log, "read_messages_chained", read_then_hold)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            response = await client.post(
+                "/api/chat/slots/held/resume", json={"key": "dashboard:held"}
+            )
+            body = await response.json()
+
+        if line == "corrupt":
+            assert response.status == 200, body
+        else:
+            slot = state.get_slot("held")
+            assert slot is None, f"built from an empty line: channel_origin={slot.channel_origin}"
+            assert (response.status, body["code"]) == (409, "resume_conflict")
+            assert "held" not in state._slots_under_construction
+
+
 class TestPinnedResumeOfALiveSlotBoundToAnOlderTranscript:
     """A live slot's identity is the transcript it holds, not its construction stamp.
 
@@ -965,7 +1023,7 @@ class TestPinnedResumeOfALiveSlotBoundToAnOlderTranscript:
         workflow_slot.created_at = self.CONSTRUCTION_STAMP
         workflow_slot.append("assistant", "workflow result")
         workflow_slot.drain()
-        assert _save_slot_to_history(state, workflow_slot)
+        assert await asyncio.to_thread(_save_slot_to_history, state, workflow_slot)
         assert workflow_slot._disk_meta_created_at == transcript_created_at
         assert workflow_slot.created_at == self.CONSTRUCTION_STAMP
 
@@ -1077,7 +1135,7 @@ class TestResumeDedupe:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:orchhist", "user", "plan this")
-        log.update_metadata("dashboard:orchhist", {"mode": "orchestrator"})
+        await asyncio.to_thread(log.update_metadata, "dashboard:orchhist", {"mode": "orchestrator"})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             r = await (
@@ -1193,7 +1251,7 @@ class TestResumeDedupe:
             await client.delete("/api/chat/slots/s1")
             # Closed BEFORE the second resume begins, whatever the clock's resolution;
             # a refused resume would leave this second cycle with nothing to test.
-            close_before_resume(log, "dashboard:s1")
+            await asyncio.to_thread(close_before_resume, log, "dashboard:s1")
 
             # Resume again and close without changes
             resp = await client.post("/api/chat/slots/s1/resume", json={"key": "dashboard:s1"})
@@ -1235,7 +1293,9 @@ class TestCronTranscriptResume:
         assert slot.linked_session_key == "cron:job1"
         slot.append("user", "follow-up after resume")
         slot.drain()
-        assert _save_slot_to_history(state, slot) is True, "the resumed tab's save was refused"
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
         assert log.read_messages("cron:job1")[-1]["content"] == "follow-up after resume"
         assert log.read_messages("dashboard:cron_job1") == []
 
@@ -1259,6 +1319,40 @@ class TestCronTranscriptResume:
 
         assert list(state._slots) == ["cron-job1"]
         assert state.get_slot("cron-job1") is tab
+
+    @pytest.mark.asyncio
+    async def test_a_cron_transcript_no_tab_saved_reopens_on_its_own_transcript(
+        self, tmp_path, monkeypatch
+    ):
+        """A job's transcript whose line carries no link is bound by its file name.
+
+        A job tab that flushed its run's rows but never saved its own line leaves no
+        ``linked_session_key``; unbound, the reopened tab's saves are refused.
+        """
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        log = state.conversation_log
+        log.append("cron:0a1b2c3d", "user", "cron prompt")
+        log.append("cron:0a1b2c3d", "assistant", "cron result")
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/cron_0a1b2c3d/resume", json={"key": "cron_0a1b2c3d"}
+            )
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["key"] == "cron-0a1b2c3d"
+
+        slot = state.get_slot("cron-0a1b2c3d")
+        assert slot.linked_session_key == "cron:0a1b2c3d"
+        slot.append("user", "follow-up after resume")
+        slot.drain()
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
+        assert log.read_messages("cron:0a1b2c3d")[-1]["content"] == "follow-up after resume"
+        assert log.read_messages("dashboard:cron_0a1b2c3d") == []
 
 
 class TestTaskReviewTranscriptResume:
@@ -1293,7 +1387,9 @@ class TestTaskReviewTranscriptResume:
         assert slot.linked_session_key == "taskrunner:t1:chat:abc"
         slot.append("user", "follow-up after resume")
         slot.drain()
-        assert _save_slot_to_history(state, slot) is True, "the resumed tab's save was refused"
+        assert (
+            await asyncio.to_thread(_save_slot_to_history, state, slot) is True
+        ), "the resumed tab's save was refused"
         assert (
             log.read_messages("taskrunner:t1:chat:abc")[-1]["content"] == "follow-up after resume"
         )
@@ -1336,6 +1432,153 @@ class TestTaskReviewTranscriptResume:
         assert is_restricted_session_key(state, key)
         request = SimpleNamespace(headers={"X-Session-Key": key})
         assert _blocks_reads_session(state, request) is (mode == "temporary")
+
+
+class TestCronRunTranscriptResume:
+    """A sequence agent's or a stateless run's transcript reopens read-only.
+
+    Its metadata line names no session, so the tab would save every reply to a
+    second ``dashboard:`` file the delete witness refuses: the turn would run and
+    vanish. The reopened tab shows the transcript and refuses a reply with a
+    reason instead.
+    """
+
+    RUNS = [
+        pytest.param("cron:0a1b2c3d:writer", id="sequence-agent"),
+        pytest.param("cron:0a1b2c3d:1a2b3c4d", id="stateless-run"),
+    ]
+
+    @staticmethod
+    async def _seed(state, key: str, line: dict | None = None) -> str:
+        log = state.conversation_log
+        log.append(key, "user", "cron prompt")
+        log.append(key, "assistant", "cron result")
+        await asyncio.to_thread(log.update_metadata, key, line or {"origin": "cron"})
+        return log._path(key).stem
+
+    @staticmethod
+    def _rows(state, key: str) -> list[str]:
+        return [m["content"] for m in state.conversation_log.read_messages(key)]
+
+    @pytest.fixture
+    def ready(self, monkeypatch):
+        async def _ok(_request, **_kwargs):
+            return None
+
+        monkeypatch.setattr("kiro_crew.dashboard.chat_rewind.reject_if_kiro_unverified", _ok)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", RUNS)
+    async def test_a_reopened_run_transcript_refuses_a_reply_and_writes_nothing(
+        self, tmp_path, monkeypatch, ready, key
+    ):
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        stem = await self._seed(state, key)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/{stem}/resume", json={"key": stem})
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["key"] == stem
+            slot = state.get_slot(stem)
+            assert state.serialize_slot(slot).get("cron_run_read_only") is True
+            assert slot.cron_run_read_only is True
+            before = list(slot.messages)
+
+            resp = await client.post("/api/chat", json={"slot": stem, "message": "follow-up"})
+            assert resp.status == 409, await resp.text()
+            assert (await resp.json())["code"] == "cron_run_read_only"
+
+            resp = await client.post(
+                f"/api/chat/slots/{stem}/rewind",
+                json={"at_message_index": 0, "content": "edited"},
+            )
+            assert resp.status == 409, await resp.text()
+            assert (await resp.json())["code"] == "cron_run_read_only"
+
+        assert slot.messages == before
+        assert slot.task is None
+        assert self._rows(state, key) == ["cron prompt", "cron result"]
+        assert self._rows(state, f"dashboard:{stem}") == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", RUNS)
+    async def test_a_turn_on_the_reopened_tab_runs_nothing(self, tmp_path, monkeypatch, key):
+        from kiro_crew.dashboard.chat_runner import _run_chat
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        stem = await self._seed(state, key)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/{stem}/resume", json={"key": stem})
+            assert resp.status == 200, await resp.text()
+        slot = state.get_slot(stem)
+        assert state.serialize_slot(slot).get("cron_run_read_only") is True
+        state.broadcast_ws = MagicMock()
+
+        await _run_chat(state, slot, "run this here")
+
+        assert slot.messages[-1]["role"] == "error"
+        assert slot.messages[-1]["meta"]["notice"] == "cron_run_read_only"
+        assert any(c.args[0] == "chat_done" for c in state.broadcast_ws.call_args_list)
+        assert [m["role"] for m in slot.messages] == ["user", "assistant", "error"]
+        assert self._rows(state, key) == ["cron prompt", "cron result"]
+
+    @pytest.mark.asyncio
+    async def test_the_users_own_tab_named_like_a_run_stays_writable(self, tmp_path, monkeypatch):
+        from unittest.mock import patch
+
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        async def _turn(_state, s, _message, **_kwargs):
+            s.append("assistant", "the answer")
+            s.append("done", "", "done")
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        own = "dashboard:cron_0a1b2c3d_writer"
+        await self._seed(state, own, {"title": "mine"})
+
+        with (
+            patch("kiro_crew.dashboard.chat_handlers._run_chat", new=_turn),
+            patch("kiro_crew.dashboard.chat_handlers._maybe_auto_title", new=AsyncMock()),
+        ):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/cron_0a1b2c3d_writer/resume", json={"key": own}
+                )
+                assert resp.status == 200, await resp.text()
+                slot = state.get_slot("cron_0a1b2c3d_writer")
+                assert getattr(slot, "cron_run_read_only", False) is False
+                assert state.serialize_slot(slot).get("cron_run_read_only", False) is False
+                resp = await client.post(
+                    "/api/chat", json={"slot": "cron_0a1b2c3d_writer", "message": "follow-up"}
+                )
+                assert resp.status == 200, await resp.text()
+                await resp.text()
+
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True) is True
+        assert self._rows(state, own)[-2:] == ["follow-up", "the answer"]
+
+    @pytest.mark.asyncio
+    async def test_a_linked_job_transcript_is_not_marked(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat import _save_slot_to_history
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        line = {"origin": "cron", "linked_session_key": "cron:0b1c2d3e"}
+        stem = await self._seed(state, "cron:0b1c2d3e", line)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/{stem}/resume", json={"key": stem})
+            assert resp.status == 200, await resp.text()
+            assert (await resp.json())["key"] == "cron-0b1c2d3e"
+
+        slot = state.get_slot("cron-0b1c2d3e")
+        assert getattr(slot, "cron_run_read_only", False) is False
+        slot.append("user", "follow-up after resume")
+        slot.drain()
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot) is True
 
 
 # ── History key prefix handling ──
@@ -1415,7 +1658,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_reconciles_partial_assistant_and_tool_tail(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-interrupted",
@@ -1448,7 +1692,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_preserves_a_deliberate_stop(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-stopped",
@@ -1478,7 +1723,8 @@ class TestHistoryResumeInterruptedTurnMarker:
 
     @pytest.mark.asyncio
     async def test_resume_ignores_a_malformed_boolean_marker(self, tmp_path, monkeypatch):
-        state = self._saved_state(
+        state = await asyncio.to_thread(
+            self._saved_state,
             tmp_path,
             monkeypatch,
             "resume-malformed",
@@ -1486,8 +1732,10 @@ class TestHistoryResumeInterruptedTurnMarker:
             generation=0,
         )
         assert state.conversation_log is not None
-        state.conversation_log.update_metadata(
-            "dashboard:resume-malformed", {"turn_in_flight_generation": True}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            "dashboard:resume-malformed",
+            {"turn_in_flight_generation": True},
         )
 
         async with TestClient(TestServer(_make_app(state))) as client:

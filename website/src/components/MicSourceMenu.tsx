@@ -5,6 +5,7 @@ import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
 import { i18nT } from '../i18n/t'
 import { DEFAULT_PSEUDO_DEVICE_ID, defaultMicName, getPreferredMicId, listMicrophones, selectableMicrophones, stripDefaultPrefix } from '../hooks/mic'
 import { useAnchorRemeasure } from '../hooks/useAnchorRemeasure'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard'
 import { usePressActivation } from '../hooks/usePressActivation'
 
@@ -70,7 +71,7 @@ export default function MicSourceMenu({ deviceLabel, activeDeviceId, onSelect, r
   // role="menu" surfaces rather than re-spelled here (#6231). The rows are
   // already native <button role="menuitemradio">, so the hook's default item
   // discovery finds them (devices, then "System default") with no row markup
-  // change. Escape stays owned by the dismiss effect below: what "close" means
+  // change. Escape stays owned by this host's Escape layer below: what "close" means
   // here — reposition state, focus restore — is this host's business.
   useMenuKeyboard({ enabled: open, containerRef: menuRef })
 
@@ -82,31 +83,29 @@ export default function MicSourceMenu({ deviceLabel, activeDeviceId, onSelect, r
     return () => { alive = false }
   }, [open])
 
-  // Dismiss on outside pointer-down and on Escape. Pointer-down rather than
-  // click so the menu closes before a click on a control behind it lands. The
-  // menu is portalled out of `wrapRef`, so it needs its own containment check.
+  // Dismiss on outside pointer-down. Pointer-down rather than click so the
+  // menu closes before a click on a control behind it lands. The menu is
+  // portalled out of `wrapRef`, so it needs its own containment check.
   useEffect(() => {
     if (!open) return
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node
       if (!wrapRef.current?.contains(t) && !menuRef.current?.contains(t)) setOpen(false)
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        setOpen(false)
-        // Focus lives inside the menu at this point (see `triggerRef`), and the
-        // element holding it is about to unmount — hand it back to the trigger.
-        triggerRef.current?.focus()
-      }
-    }
     document.addEventListener('pointerdown', onDown, true)
-    document.addEventListener('keydown', onKey, true)
-    return () => {
-      document.removeEventListener('pointerdown', onDown, true)
-      document.removeEventListener('keydown', onKey, true)
-    }
+    return () => document.removeEventListener('pointerdown', onDown, true)
   }, [open])
+
+  // Dismiss on Escape through the page-wide Escape stack (#25202), so one
+  // press closes only the menu.
+  useEscapeLayer(open, e => {
+    if (e.isComposing) return 'yield'
+    setOpen(false)
+    // Focus lives inside the menu at this point (see `triggerRef`), and the
+    // element holding it is about to unmount — hand it back to the trigger.
+    triggerRef.current?.focus()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
 
   const toggle = () => {
     if (open) { setOpen(false); return }
@@ -198,11 +197,8 @@ export default function MicSourceMenu({ deviceLabel, activeDeviceId, onSelect, r
       </button>
 
       {open && rect && <OverlayPortal>{
-        // PORTALLED to the body-level overlay root on purpose: VoiceDictationPanel's root is
-        // `h-[168px] overflow-hidden` (it clips the shader), which clipped the
-        // bottom of an in-flow menu — "System default" and the footnote were
-        // simply not there. Fixed positioning off the trigger's rect is what
-        // lets the same component work inside a clipping host.
+        // PORTALLED to the body-level overlay root on purpose: VoiceDictationPanel's
+        // animated root uses `overflow-hidden`, which clips an in-flow menu.
         <div
           ref={menuRef}
           role="menu"

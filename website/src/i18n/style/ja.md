@@ -96,10 +96,12 @@ reads as "light" or "right" access far sooner than "write".
 | present (attending) | 在席 | プレゼント |
 | open (a free slot) | 空き | 開く |
 | local (on this computer) | ローカル | 地元 |
+| colour theme | カラーテーマ | 配色テーマ |
 
 `jaStyle.test.ts` checks the `write access`, `present` and `local` rows only when the
 **English** carries the cue, so a legitimate `ライト` ("light theme") is never caught.
-The `open` / free-slot row is review-only.
+The `open` / free-slot row is review-only. The `colour theme` row is checked in every
+value: `配色テーマ` has no other sense.
 
 ---
 
@@ -171,10 +173,12 @@ copy must not add fragments: one key per sentence.
 | em dash kept where the English has one | `jaStyle.test.ts` |
 | interpolated values quoted with 「」 | `jaStyle.test.ts` |
 | no ideographic space | `jaStyle.test.ts` |
+| no space after `。` | `sentenceJoin.test.ts` |
 | a space between `Kiro CLI` / `{{productName}}` and Japanese | `jaStyle.test.ts` |
 | no space inside a katakana compound | `jaStyle.test.ts` |
 | trailing long-vowel mark kept | `jaStyle.test.ts` |
 | `write access`, `present` and `local` use their context-specific terms | `jaStyle.test.ts` |
+| `colour theme` is `カラーテーマ`, never `配色テーマ` | `jaStyle.test.ts` |
 | no だ・である ending, no kanji auxiliaries | `jaStyle.test.ts` |
 | balanced brackets and quotes, incl. mixed width | `qa.test.ts` |
 | no full-width Latin or digits | `qa.test.ts` |

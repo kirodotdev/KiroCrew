@@ -26,18 +26,72 @@ and where to use this hint; it does not change the page's colours.
 A relay Crew's pane fills the desktop window under the local top bar, so the
 local dashboard around it (the top bar, the rail, anything docked, menus) takes
 that Crew's mode while it is in front, as an SSH Crew's header does by being the
-pane's own. The Windows caption buttons keep the person's own mode (#40254). The shell reads the pane page's `data-mode`
+pane's own. The Windows caption buttons follow it too: the dashboard pushes its
+painted mode (`setTitleBarOverlayTheme`), and the shell stores it on that
+window only (`_mcCaptionMode`, `runtime/window/chrome.js`), so a zoom step or a
+focus re-sync repaints the stored mode, no other window takes it, and
+`nativeTheme.themeSource` keeps the person's own. The shell reads the pane page's `data-mode`
 when the pane shows and again on each theme colour change
 (`did-change-theme-color`; the colour itself, a palette's background, is not
 read as a mode), and tells the dashboard only whether it is dark;
 `RelayCrewPaneHost` sets `hooks/themeModeOverride.ts` once the pane's page has
 drawn (before that its colour is the boot page's), and `useTheme` paints that
 mode over the person's own, and publishes it as the context's `theme`, without
-saving it. The shell only ever sees the person's own mode: the splash accent is
-not reported meanwhile, and a Scheduled preference is handed to the shell as
-the own resolved mode (`data-mode-pref`), since the shell reads `data-mode` for
-that preference. Local, or a pane closing, clears
+saving it. Only the caption push carries that mode to the shell; the native
+theme and the splash accent keep the person's own: the splash accent is not
+reported meanwhile, and a Scheduled preference is handed to the shell as the
+own resolved mode (`data-mode-pref`), since the shell reads `data-mode` for that
+preference. Local, or a pane closing, clears
 it. Only the mode follows, not the palette.
+
+## Contrast setting
+
+Settings → Display → Appearance has a **Contrast** row, a browser-local choice like
+Translucent panels. It is one more input to the palette the shell paints, beside
+the color theme and the mode, and it never rewrites the stored theme pick.
+
+- **Key and event.** The choice lives in `localStorage` under `mc-contrast`
+  (`CONTRAST_STORAGE_KEY`, `website/src/utils/contrastPreference.ts`). `normal`
+  is the default and is stored as an absent key. Setting the choice also fires
+  the same-tab `mc-contrast-changed` event (`CONTRAST_CHANGED_EVENT`) with the new
+  value in `detail`, so a store that refuses the write cannot undo the flip.
+- **Three options.** `normal` paints the chosen theme. `auto` paints the built-in
+  High Contrast theme (`highcontrast`) while the OS reports `prefers-contrast:
+  more`, and the chosen theme otherwise. `more` paints it always. Mode still
+  picks the light or dark version of High Contrast.
+- **Where the swap happens.** Only `useTheme`'s `applyTheme` writes
+  `data-theme`, and it swaps the slug at that moment. `colorTheme`, the stored
+  `mc-color-theme` and the Theme dropdown's value are untouched, so turning
+  contrast off, or the OS dropping its request, brings the pick back. While the
+  swap is in effect the Appearance page shows a notice, and the picked theme's entry
+  reads "paused for High Contrast". On the settings page the notice's button
+  opens the Contrast row through the settings link (`settingsRoute`, brought
+  into view by `useSettingHighlight`); the embedded settings page has no such
+  route, so its notice has no button.
+- **Pack overrides, code theme and experience layer.** An installed pack has
+  three more colour sources than the root palette, and none may undo the
+  setting. Its `overrides.css` can set the color tokens below the root palette:
+  while High Contrast is wanted, `useTheme` keeps the pack's scoped `<style>`
+  element out of the document (`suspendThemeOverrides`) and puts the same element
+  back when contrast is no longer wanted, so switching needs no refetch. Its
+  `assets.codeTheme` (read by `usePierreThemes`) and the paint of its Level-2
+  experience layer (overlays, top-bar strip and sounds in `ThemeExperienceLayer`)
+  follow `paintedTheme` from the theme context, which is `highcontrast` while
+  contrast is wanted and `colorTheme` otherwise. Code and diff blocks then use the
+  built-in pair and the layer draws no overlay, strip or sound. The layer still
+  resolves the pack, its saved choice and the persona consent dialog from
+  `colorTheme`, so turning Persona on stays possible while contrast is wanted.
+  Readers that edit or send the pick (the settings rows, the consent record, the
+  chat `color_theme` field) keep `colorTheme`. When the pick already is
+  `highcontrast`, nothing is paused, and the Appearance page shows no paused label or
+  notice.
+- **Cross-tab repaint.** The hook (`useContrastPreference`) follows the
+  `mc-contrast-changed` event, the `storage` event for a change made in another
+  tab of the same origin, and the OS media query. A tab that receives a `storage`
+  event only reads the new value and writes nothing back. The `storage` event
+  counts only for the real `localStorage`; the onboarding look preview, which
+  swaps in its own storage facade, keeps the value it loaded with until it
+  reloads.
 
 ## Capability Tiers
 
@@ -207,7 +261,8 @@ cannot reach the hardcoded shadow value.
    `dashboard/theme_zip.py` unpacks it into a private temporary directory and
    refuses what only an archive can express — a name that leaves the directory
    (absolute, `:` in any component, `..`, backslash, or a target that does not
-   resolve under the directory), a symlink or other non-regular entry, a file
+   resolve under the directory), a component Windows rewrites on write (a
+   trailing dot or space, or a device stem such as `nul` or `com1.txt`), a symlink or other non-regular entry, a file
    and a folder sharing one name, a path over six parts (even metadata),
    an unreadable member, a member compressed
    with anything but stored or deflate (`zipfile` decompresses a whole BZIP2 or
@@ -231,7 +286,14 @@ cannot reach the hardcoded shadow value.
    allowlist, filename allowlist, per-file/total size caps, symlink rejection,
    path-traversal rejection (`_safe_theme_slug`), CSS/HTML denylists, audio
    magic-byte sniff, and persona bounds. Validating the snapshot (not the
-   source) closes the validate/copy TOCTOU class.
+   source) closes the validate/copy TOCTOU class. Layout and manifest-schema
+   problems (a missing or non-positive `formatVersion`, a bad `level`/`name`/`emoji`/
+   `loaderIcons`/font role, a refused or level-gated folder or file, a missing
+   `variables.json`) do not stop the walk, nor does a content error (only the
+   first is kept): the error lists every one, joined with `; `; each refused part
+   carries `_theme_entry_hint`'s note on where it belongs (`sounds/` → `audio/`,
+   `branding/loader.svg` → `loader/`; none when it is already there); the allowed
+   layout ends the error once. A refused folder's contents still count.
 4. **Promote** — the validated snapshot is atomically renamed into
    `~/.kiro/crew/themes/<slug>/`. Concurrent installs of the same slug are
    serialized so staging never clobbers a live pack. **Re-install overwrites**
@@ -414,8 +476,8 @@ dashboard load into header-only round trips.
   **"Keep colors only" and changing the answer later.** On a first answer, Keep
   colors only stores every part off and revokes any grant, so nothing reaches `theme_consent_sha`,
   and no sounds, overlays, topbar or mute button run. No change to the pack clears
-  it. The parts of the active pack are changed in Settings > Display > Theme >
-  Experience (`ThemeExperienceSettings.tsx`), which lists only the parts the pack
+  it. The parts of the active pack are changed in Settings > Display > Appearance >
+  Custom & Installed Themes (`ThemeExperienceSettings.tsx`), which lists only the parts the pack
   ships. Sounds and Overlays apply when toggled. Turning Persona on stores the
   persona as wanted without a grant, which opens the consent dialog asking about
   the persona only, with its text; the grant is written when Save is pressed
@@ -462,6 +524,7 @@ dashboard load into header-only round trips.
 | Experience layer | `website/src/components/ThemeExperienceLayer.tsx` | Mounts sandboxed overlay/topbar iframes + audio; enforces the postMessage allowlist |
 | Settings UI | `website/src/pages/settings/DisplayPanel.tsx` | Mode switch (Auto / Light / Dark / Scheduled, with Scheduled's two times) + single Theme dropdown + install-from-GitHub/local folder/uploaded `.zip` + remove + "Applying…" status indicator; the Experience section listing the active Level-2 pack's parts (Sounds, Overlays, Persona), or a registered theme's Overlays alone, as toggles (`ThemeExperienceSettings.tsx`); the catalog-failure and unstyled-theme notices with Retry (see *Catalog failure* below) |
 | Utility bridge | `website/src/tailwind-theme.css` | Tailwind v4 `@theme` mapping each utility (`bg-accent`, `text-muted/40`, `rounded-md`, `shadow-sm`, `font-mono`) onto the runtime CSS variable of the same stem, plus the `dark:` variant keyed on `[data-theme="dark"]`. A pack changes what a utility renders by writing the variable; it never touches this file. |
+| Adopted-app class safelist | `website/src/tailwind-adopted-app-classes.css` | Generated by `website/scripts/gen-adopted-app-classes.mjs` from every `adoption-pins.json` row (the pinned tree's `ui/src/` and the wheel copy under `website/src/apps/<name>/`): one `@source inline` candidate per Tailwind utility an adopted former built-in's bundle uses, imported by `index.css`'s Tailwind header so the sheet keeps those utilities after the wheel copy is deleted. Append-only, regenerated when the pin table changes, and pinned by `adoptedAppClassSafelist.test.ts`. Contract: theming-contract.md, *Adopted apps' utilities*. |
 
 ### Mode preference
 
@@ -470,6 +533,20 @@ dashboard load into header-only round trips.
 `prefers-color-scheme`, `light` and `dark` are fixed, and `schedule` (Scheduled)
 is light from `theme_schedule_light` until `theme_schedule_dark` on the device's
 own clock and time zone, wrapping past midnight, 07:00 and 19:00 when unset.
+Scheduled has two methods: Fixed times (the default, the two times above) and
+Sunrise and sunset, light from local sunrise until local sunset at a typed
+latitude and longitude (decimal degrees, north and east positive), computed on
+the device with no geolocation call or online lookup; a polar day is light, a
+polar night dark. The method and the location are kept in this browser's
+`mc-theme-schedule` copy only, never in the workspace, so another browser, the
+desktop app or another dashboard address uses the two times until a location is
+typed there, and so does this one while the location is missing or out of range.
+Changing them never writes the workspace; the boot adopt merges the served times
+into this copy, so it never clears them. Each tab adopts another tab's write of
+the copy (its `storage` event) before its own next write, and does not rewrite
+an unchanged copy, so an older tab never drops a method or location saved since
+and two tabs never echo each other. While the sun decides at a valid location,
+Settings labels the two times as the fallback where no location is set.
 A manual pick replaces the schedule and keeps its times. First run's look step
 offers Auto, Light and Dark only, because Scheduled needs the two times. A
 schedule save the workspace refuses shows an inline notice under the two times;
@@ -477,7 +554,8 @@ this device keeps the new times, and leaving a time field saves them again.
 
 - **One resolver.** `website/src/utils/themeSchedule.ts` has no imports, so the
   crew companion and Mochi windows, which paint from `localStorage["mc-theme"]`,
-  resolve `schedule` the same way from the `mc-theme-schedule` copy.
+  resolve `schedule` the same way from the `mc-theme-schedule` copy, which
+  carries the method and location as well as the two times.
 - **A minute tick, not a timer to the next switch.** While Scheduled is active
   the dashboard (`useThemeSchedule.ts`) re-reads the clock every minute, so the
   switch lands within a minute of each time and of the device waking from sleep.

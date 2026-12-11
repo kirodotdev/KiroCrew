@@ -209,11 +209,15 @@ class TestCompactions:
 
         from kiro_crew.session_compaction import CompactionCoordinator
 
+        async def _aflush() -> None:
+            return None
+
         coordinator = CompactionCoordinator.__new__(CompactionCoordinator)
         stub = cast(Any, coordinator)
         stub._owner = SimpleNamespace(
             _recycling={"k": object()} if recycling else {},
             mark_needs_reinjection=lambda key: None,
+            _session_map=SimpleNamespace(aflush=_aflush),
         )
         # ``uncompactable_recycles`` is the set that tells a "nothing could compact
         # this" recycle apart from a "the compaction failed" one, which the callback
@@ -275,9 +279,10 @@ class TestCallSitesAreWired:
         "ARTIFACTS_CREATED": "artifacts_writes.py",
         "WORKFLOW_RUNS": "workflows/runner.py",
         "CONTEXT_COMPACTIONS": "session_compaction.py",
-        "MCP_RECONNECTS": "mcp_gateway/stub_link.py",
+        "MCP_RECONNECTS": "mcp_gateway/daemon/connection.py",
         "APPROVAL_DECISIONS": "hook_runtime/hook_types.py",
         "ADAPTIVE_DECISIONS": "adaptive/controller.py",
+        "SUBAGENT_DEPENDENCY_WAITS": "subagent_manager/run_yields.py",
         # Overload-resilience series (RFC §10). Sampled ones are emitted by the
         # structured health sampler; the recovery ones by the ladder; the
         # completion counter at the one funnel every terminal task write crosses.
@@ -336,6 +341,7 @@ class TestAttributeValuesAreBounded:
             "mcp_gateway/stub_link.py",
             "mcp_gateway/stub_register.py",
             "mcp_gateway/manager.py",
+            "mcp_gateway/daemon/connection.py",
             "hook_runtime/hook_types.py",
             "adaptive/controller.py",
             "dashboard/session_health.py",
@@ -347,6 +353,7 @@ class TestAttributeValuesAreBounded:
             "recovery/ladder.py",
             "webhooks.py",
             "subagent_manager/terminal.py",
+            "subagent_manager/run_yields.py",
         ],
     )
     def test_no_emit_passes_an_f_string_or_a_concatenation(self, rel):

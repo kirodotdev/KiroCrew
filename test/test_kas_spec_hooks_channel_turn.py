@@ -32,7 +32,14 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
 )
 from kiro_crew.agent_sdk import spec_hooks
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_KAS,
+    ACP_BACKEND_KIRO,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
+)
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.constants import DENY_CAUSE_POLICY
 from kiro_crew.hooks import (
@@ -49,6 +56,7 @@ from kiro_crew.messaging import driver as driver_mod
 from kiro_crew.messaging.renderer import SilentRenderer
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
 from kiro_crew.providers.base import LLMEvent
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 _AGENT = "kas-channel-hooked"
 _SESSION = "slack:dm:U1"
@@ -265,6 +273,35 @@ async def test_a_spec_pre_tool_use_deny_refuses_a_granted_call(tmp_path, runs, s
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["spec", "hooks-page", "hook-file"])
+async def test_a_native_sub_agents_call_is_refused_by_each_hook_the_turn_fires(
+    tmp_path, monkeypatch, runs, store, wire, source
+):
+    """A native sub-agent's request arrives on its parent's session, so the session
+    agent's spec guard, the Hooks page's and a ``~/.kiro/hooks`` file's each get the
+    sub-agent's own command, and an exit 2 from any of them refuses the call."""
+    import dataclasses
+
+    _write_spec(_SPEC_HOOKS if source == "spec" else {})
+    if source == "hooks-page":
+        store.create({"name": "store-guard", "event": HOOK_EVENT_PRE_TOOL_USE, "command": "deny"})
+    if source == "hook-file":
+        _write_user_hook_file(tmp_path, monkeypatch)
+    command = {"spec": "guard", "hooks-page": "deny", "hook-file": "file-guard"}[source]
+    runs.exits[command] = 2
+    events = _shell_call(finished=False)
+    events[1] = dataclasses.replace(events[1], native_child_call=True, requesting_subagent="kid")
+    provider = _Provider(events, tmp_path)
+
+    await _driver(provider).run("run touch")
+
+    gate = [e for e in runs.seen if e[0] == HOOK_EVENT_PRE_TOOL_USE and e[1] == command][-1]
+    assert gate[3]["tool_input"] == {"command": "touch /tmp/hooktest-ran"}
+    assert provider.approved == []
+    assert provider.rejected == ["r1"]
+
+
+@pytest.mark.asyncio
 async def test_an_allowed_call_runs_and_its_post_tool_use_meets_execute_bash(
     tmp_path, runs, store, wire
 ):
@@ -281,7 +318,7 @@ async def test_an_allowed_call_runs_and_its_post_tool_use_meets_execute_bash(
     # The `execute_bash` matcher met the call; its stdin names it as kiro-cli's
     # V2 engine does (`spec_hooks.kiro_cli_hook_payload`).
     assert post_event["tool_name"] == "shell"
-    assert post_event["tool_response"] == {"output": "ran"}
+    assert post_event["tool_response"] == {"output": "ran", "truncated": False, "output_length": 3}
     assert post_event["session_key"] == _SESSION
 
 
@@ -328,6 +365,72 @@ async def test_a_hooks_page_post_tool_use_matcher_meets_the_calls_canonical_name
     provider = _Provider(_shell_call(finished=True), tmp_path)
     await _driver(provider).run("run touch")
     assert provider.approved == ["r1"]
+    assert runs.commands(spec=False) == [(HOOK_EVENT_POST_TOOL_USE, "watch")]
+
+
+@pytest.mark.asyncio
+async def test_a_later_consent_round_does_not_rename_the_finished_call(tmp_path, runs, store, wire):
+    """KAS asks once per consent round, each under the call's id, and the second
+    names the directory the command reads. The finished command still meets
+    ``execute_bash``: the spec's hook and the Hooks page's alike."""
+    _write_spec(_SPEC_HOOKS)
+    store.create(
+        {
+            "name": "store-post",
+            "event": HOOK_EVENT_POST_TOOL_USE,
+            "matcher": "execute_bash",
+            "command": "watch",
+        }
+    )
+    events = _shell_call(finished=True)
+    events.insert(
+        2,
+        LLMEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            title="List Directory",
+            request_id="r2",
+            tool_call_id="t1",
+            is_shell=True,
+            harness_tool_id="list_directory",
+            tool_name="list_directory",
+        ),
+    )
+    provider = _Provider(events, tmp_path)
+    await _driver(provider).run("run touch")
+    assert provider.approved == ["r1", "r2"]
+    assert runs.commands(spec=True) == [
+        (HOOK_EVENT_PRE_TOOL_USE, "guard"),
+        (HOOK_EVENT_POST_TOOL_USE, "post"),
+    ]
+    assert runs.commands(spec=False) == [(HOOK_EVENT_POST_TOOL_USE, "watch")]
+
+
+@pytest.mark.asyncio
+async def test_on_kiro_cli_a_later_request_does_not_rename_the_call_for_the_hooks_page(
+    tmp_path, runs, store, wire
+):
+    """Crew learns no spec identity on kiro-cli, so a Hooks-page matcher meets the
+    tool name the harness wrote: the first request's, whatever a later one names."""
+    _write_spec({})
+    store.create(
+        {"name": "watch", "event": HOOK_EVENT_POST_TOOL_USE, "matcher": "shell", "command": "watch"}
+    )
+    request = {"kind": EVENT_PERMISSION_REQUEST, "tool_call_id": "t1"}
+    events = [
+        LLMEvent(kind=EVENT_TOOL_CALL, title="echo hi", tool_call_id="t1"),
+        LLMEvent(title="echo hi", request_id="r1", tool_name="shell", **request),
+        LLMEvent(title="List Directory", request_id="r2", tool_name="fs_read", **request),
+        LLMEvent(
+            kind=EVENT_TOOL_RESULT,
+            tool_call_id="t1",
+            tool_output="hi",
+            tool_final=True,
+            tool_status="completed",
+        ),
+        LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+    ]
+    provider = _Provider(events, tmp_path, backend=ACP_BACKEND_KIRO)
+    await _driver(provider).run("say hi")
     assert runs.commands(spec=False) == [(HOOK_EVENT_POST_TOOL_USE, "watch")]
 
 
@@ -408,6 +511,39 @@ async def test_a_reused_session_gates_on_the_agent_it_runs_not_the_resolved_one(
     assert runs.commands(spec=True) == [(HOOK_EVENT_PRE_TOOL_USE, "guard")]
     assert provider.approved == []
     assert provider.rejected == ["r1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("backend", "started", "projected", "guarded"),
+    [
+        (ACP_BACKEND_GOOSE, _AGENT, "", True),
+        (ACP_BACKEND_OPENCODE, _AGENT, "", True),
+        (ACP_BACKEND_STRANDS, _AGENT, "", True),
+        (ACP_BACKEND_GOOSE, "", "", False),
+        (ACP_BACKEND_KAS, "unguarded", _AGENT, True),
+    ],
+)
+async def test_a_channel_turn_gates_on_the_agent_its_session_was_started_with(
+    tmp_path, runs, store, wire, backend, started, projected, guarded
+):
+    """A harness that records no running agent: the reused session's own agent gates,
+    not the one the channel resolves now; with none on the session the resolved one
+    does, and a KAS batch's recorded agent still wins."""
+    _write_spec({"preToolUse": [{"matcher": "*", "command": "guard"}]})
+    agents = paths_mod.kiro_agents_dir()
+    (agents / "unguarded.json").write_text(
+        json.dumps({"name": "unguarded", "prompt": "p", "tools": ["*"]}), encoding="utf-8"
+    )
+    runs.exits["guard"] = 2
+    provider = _Provider(_shell_call(finished=False), tmp_path, backend=backend)
+    provider.kas_projected_agent = projected
+    # Where a real provider keeps it: on the client it wraps.
+    provider._client = SimpleNamespace(_agent=started)
+    await _driver(provider, hook_agent="unguarded").run("run touch")
+    assert runs.commands(spec=True) == ([(HOOK_EVENT_PRE_TOOL_USE, "guard")] if guarded else [])
+    assert provider.rejected == (["r1"] if guarded else [])
+    assert provider.approved == ([] if guarded else ["r1"])
 
 
 @pytest.mark.asyncio
@@ -533,6 +669,43 @@ async def test_the_users_hook_files_observe_only_the_operators_own_turn(
     else:
         assert _file_runs(runs) == [(HOOK_EVENT_PRE_TOOL_USE, "file-guard")]
         assert "OPERATOR-PRIVATE" not in provider.messages[0]
+
+
+_SECRET = github_classic(seed=44)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [False, True], ids=["whole", "held-past-the-acp-hold"])
+async def test_a_spec_post_tool_use_hook_gets_the_whole_redacted_output(
+    tmp_path, monkeypatch, runs, store, wire, held
+):
+    """kiro-cli hands the hooks it runs the whole result, so Crew does too for the
+    ones it runs in kiro-cli's place: the spec's own and the ``~/.kiro/hooks``
+    file's. The Hooks page's keep the 2,000 cut. A result the ACP layer held only
+    part of reaches them from its longer copy, which says when it was cut."""
+    _write_spec(_SPEC_HOOKS)
+    _write_user_hook_file(tmp_path, monkeypatch)
+    store.create({"name": "page", "event": HOOK_EVENT_POST_TOOL_USE, "command": "page-post"})
+    output = ("x" * 3000 + f" token={_SECRET} ").ljust(5000, "y")
+    events = _shell_call(finished=True)
+    events[2].tool_output = output[:2500] if held else output
+    if held:
+        events[2].hook_tool_output, events[2].hook_tool_output_cut = output, True
+    await _driver(_Provider(events, tmp_path)).run("run touch")
+    seen = {c: ev["tool_response"] for e, c, _s, ev in runs.seen if e == HOOK_EVENT_POST_TOOL_USE}
+    whole = seen["post"]["output"]
+    assert _SECRET not in whole and whole.endswith(output[-1000:])
+    for command in ("post", "file-post"):
+        assert seen[command] == {
+            "output": whole,
+            "truncated": held,
+            "output_length": len(whole),
+        }
+    assert seen["page-post"] == {
+        "output": whole[:2000],
+        "truncated": True,
+        "output_length": 2500 if held else len(whole),
+    }
 
 
 @pytest.mark.asyncio

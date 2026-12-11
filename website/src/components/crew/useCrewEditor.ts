@@ -42,6 +42,7 @@ import {
   soundsFrom,
   type RetiredCarry,
 } from '../../lib/crewAvatarState'
+import { avatarDraftFrom, avatarPayloadFor } from './crewAvatarDraft'
 import { crewCapabilitiesApi, crewCapabilitiesKey } from '../../api/crewCapabilities'
 import { useCrewEditorSections, type CrewPaneKey } from './crewEditorSections'
 import {
@@ -56,7 +57,9 @@ import type { CronJob } from '../../types'
 import { type KiroCrewAgent } from '../AgentSelector'
 import { modelSupportsEffort } from '../../lib/effort'
 import { type TemplateProvenance } from '../../lib/templateSource'
+import type { OpenMateSessionsState } from '../../lib/crewMode'
 import { INHERIT_MODEL } from './crewFields'
+import { memoryRoute } from '../../pages/settings/memoryRoute'
 
 export { INHERIT_MODEL }
 
@@ -80,10 +83,25 @@ interface AgentUpdatePayload {
   memory_store: string
   triggers: string
   display_name: string
-  model: string
-  reasoning_effort: string
+  description: string
+  model?: string
+  reasoning_effort?: string
   session_color: string
   avatar: CrewAvatarOverride | Record<string, unknown> | null
+}
+
+/** The model and effort an editor save sends: only the ones the person changed.
+ *  The server clears the Bot chat's own pick (`/model`) for each field the save
+ *  changes, so a rename that also sent the stored values would undo it. */
+export function changedModelFields(
+  editModel: string,
+  editEffort: string,
+  agent: Pick<KiroCrewAgent, 'model' | 'reasoning_effort'> | undefined,
+): Pick<AgentUpdatePayload, 'model' | 'reasoning_effort'> {
+  return {
+    ...(editModel !== (agent?.model || INHERIT_MODEL) ? { model: editModel } : {}),
+    ...(editEffort !== (agent?.reasoning_effort || '') ? { reasoning_effort: editEffort } : {}),
+  }
 }
 
 function errorText(e: unknown): string {
@@ -160,6 +178,8 @@ export interface CrewEditorController {
   setTriggers: (v: string) => void
   displayName: string
   setDisplayName: (v: string) => void
+  description: string
+  setDescription: (v: string) => void
   sessionColor: string
   setSessionColor: (v: string) => void
   editModel: string
@@ -281,6 +301,8 @@ export interface CrewEditorController {
    *  the embedded sub-sections that would otherwise discard the modal's unsaved
    *  panes with a raw navigate. */
   guardedNavigate: (to: string) => void
+  /** Open the bot's Profile tab after the dialog's leave guard has granted navigation. */
+  openProfilePage: (name: string) => void
   /** The editor's leave guard for an action that navigates on its own (an
    *  error notice's agent hand-off): it asks first when the modal holds
    *  unsaved edits, then runs `proceed`. */
@@ -420,6 +442,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
   const [memoryStore, setMemoryStore] = useState('default')
   const [triggers, setTriggers] = useState('')
   const [displayName, setDisplayName] = useState('')
+  const [description, setDescription] = useState('')
   const [sessionColor, setSessionColor] = useState('')
   const [editModel, setEditModel] = useState(INHERIT_MODEL)
   const [editEffort, setEditEffort] = useState('')
@@ -482,50 +505,13 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     setKiroAgent(a.kiro_agent); setWorkspace(a.workspace); setMemoryStore(a.memory_store)
     setTriggers(a.triggers || '')
     setDisplayName(a.display_name || '')
+    setDescription(a.description || '')
     setSessionColor(a.session_color || '')
     setEditModel(a.model || INHERIT_MODEL)
     setEditEffort(a.reasoning_effort || '')
-    // Normalized through the same coercion the renderer applies, so the dirty
-    // check compares like with like (a junk stored value reads as "no
-    // override" everywhere).
-    const storedTraits = ghostTraitsFrom(a.avatar)
-    const storedImage = imageAvatarFrom(a.avatar)
-    const storedPack = packAvatarFrom(a.avatar)
-    const storedIcon = iconAvatarFrom(a.avatar)
-    // The reaction layer is the ghost's, and rides on a ghost that pins nothing:
-    // a record with no traits that carries motions or sounds is still an
-    // override ("the name-derived face, plus these reactions"). Both readers are
-    // ghost-gated, so a picture or a pack record yields no reactions here.
-    const storedMotions = motionsFrom(a.avatar)
-    const storedSounds = soundsFrom(a.avatar)
-    const reactions = {
-      ...(storedMotions ? { motions: storedMotions } : {}),
-      ...(storedSounds ? { sounds: storedSounds } : {}),
-    }
-    // A record NO reader claimed is owned WHOLE by the passthrough, reactions
-    // included, so it gets no draft at all. Synthesizing `{kind:'ghost',
-    // …reactions}` for it looks harmless and is not: `avatarPayload` prefers a
-    // draft over the passthrough, so the lifted reaction layer would go back as
-    // a GHOST record and the tier it was lifted out of would be dropped — by
-    // exactly the unrelated save the passthrough exists to survive. The builder's
-    // Apply is the only thing allowed to overrule such a record.
-    const storedUnclaimed = unclaimedAvatarFrom(a.avatar)
-    setEditAvatar(
-      storedUnclaimed
-        ? null
-        : storedTraits
-          ? { kind: 'ghost', traits: storedTraits, ...reactions }
-          : storedIcon
-            ? { kind: 'icon', pose: storedIcon.pose, bg: storedIcon.bg }
-            : storedImage
-              ? { kind: 'image', v: storedImage.v }
-              : storedPack
-                ? { kind: 'pack', id: storedPack.id }
-                : Object.keys(reactions).length
-                  ? { kind: 'ghost', ...reactions }
-                  : null,
-    )
-    setAvatarPassthrough(storedUnclaimed)
+    const seeded = avatarDraftFrom(a.avatar)
+    setEditAvatar(seeded.draft)
+    setAvatarPassthrough(seeded.passthrough)
     setRetiredCarry(retiredCarryFrom(a.avatar))
     setAvatarReset(false)
     setAvatarBuilderOpen(false)
@@ -548,7 +534,8 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
   // lifted approvals draft they are LOST if navigation unmounts them. Expose a
   // `memory-*`-scoped dirty flag so the dialog can block navigation while such
   // a draft is live (approvals, being lifted, stays navigable).
-  const memoryDirty = [...childDirty].some(k => k.startsWith('memory-'))
+  // The Soul section's draft is pane-local the same way, so it blocks too.
+  const memoryDirty = [...childDirty].some(k => k.startsWith('memory-') || k === 'soul')
   const setChildDirty = useCallback((key: string, dirty: boolean) => {
     setChildDirtySet(prev => {
       if (dirty === prev.has(key)) return prev
@@ -571,6 +558,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
       'memory-preferences': make('memory-preferences'),
       'memory-projects': make('memory-projects'),
       'memory-records': make('memory-records'),
+      soul: make('soul'),
     } as Record<string, (dirty: boolean) => void>
   }, [setChildDirty])
   const [capabilityBusy, setCapabilityBusy] = useState(false)
@@ -717,48 +705,23 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
         memory_store: memoryStore,
         triggers,
         display_name: displayName,
-        model: editModel,
-        reasoning_effort: editEffort,
+        description,
+        ...changedModelFields(editModel, editEffort, editingAgent),
         session_color: sessionColor,
       }
-      let avatarPayload: CrewAvatarOverride | Record<string, unknown> | null = avatarReset
-        ? null
-        : (editAvatar ?? avatarPassthrough ?? {})
-      if (editAvatar?.kind === 'image') {
-        let stagedToken: string | null = null
-        if (editAvatar.pendingData) {
-          setAvatarUploading(true)
-          try {
-            const comma = editAvatar.pendingData.indexOf(',')
-            const mime = /data:([^;,]+)/.exec(editAvatar.pendingData)?.[1] ?? 'image/png'
-            const bin = atob(editAvatar.pendingData.slice(comma + 1))
-            const bytes = new Uint8Array(bin.length)
-            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-            const up = await api.uploadCrewAvatar(name, new Blob([bytes], { type: mime }))
-            if (!up.ok || !up.token) {
-              settleFor(epoch, up.error || i18nT('pages.kiroCrewAgentsPage.failed_to_update_agent'))
-              return
-            }
-            stagedToken = up.token
-          } catch (e) {
-            // eslint-disable-next-line no-console -- the only record of WHY a staged upload failed once the banner shows the localized string
-            console.warn('avatar upload failed', e)
-            settleFor(epoch, i18nT('pages.kiroCrewAgentsPage.failed_to_update_agent'))
-            return
-          } finally {
-            setAvatarUploading(false)
-          }
-        }
-        avatarPayload = stagedToken
-          ? { kind: 'image', promote: true, token: stagedToken }
-          : { kind: 'image' }
+      // Only a picture picked in this opening uploads before the PUT.
+      const uploads = editAvatar?.kind === 'image' && !!editAvatar.pendingData
+      if (uploads) setAvatarUploading(true)
+      const built = await avatarPayloadFor(name, editAvatar, {
+        reset: avatarReset,
+        passthrough: avatarPassthrough,
+        retiredCarry,
+      }).finally(() => { if (uploads) setAvatarUploading(false) })
+      if ('error' in built) {
+        settleFor(epoch, built.error)
+        return
       }
-      if (retiredCarry && !avatarReset && avatarPayload && typeof avatarPayload === 'object') {
-        const outgoing = avatarPayload as { kind?: unknown }
-        if (outgoing.kind === retiredCarry.kind) {
-          avatarPayload = { ...avatarPayload, ...retiredCarry.keys }
-        }
-      }
+      const avatarPayload = built.payload
       const pendingDiscard = discardAnswer.current
       if (pendingDiscard && (await pendingDiscard.answered)) return
       if (epoch !== sheetEpoch.current) return
@@ -849,6 +812,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     if (editEffort !== (editingAgent.reasoning_effort || '')) out.add('model')
     if (triggers !== (editingAgent.triggers || '')) out.add('routing')
     if (displayName.trim() !== (editingAgent.display_name || '').trim()) out.add('routing')
+    if (description !== (editingAgent.description || '')) out.add('routing')
     if (sessionColor !== (editingAgent.session_color || '')) out.add('routing')
     const savedNorm =
       ghostTraitsFrom(editingAgent.avatar) ??
@@ -875,7 +839,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     if (schedDraft) out.add('schedules')
     if (capabilityDirty) out.add('capabilities')
     return out
-  }, [editingAgent, kiroAgent, workspace, memoryStore, editModel, editEffort, triggers, displayName, sessionColor, schedDraft, editAvatar, capabilityDirty])
+  }, [editingAgent, kiroAgent, workspace, memoryStore, editModel, editEffort, triggers, displayName, description, sessionColor, schedDraft, editAvatar, capabilityDirty])
 
   const requestPane = useCallback((key: CrewPaneKey) => {
     if (schedDraft && key !== pane) { setDiscardAsk(key); return }
@@ -1011,7 +975,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
   const isDefaultCrew = editing === defaultAgent
   const memberNames = useMemo(() => agents.map(a => a.name), [agents])
   const navigateManageMemory = useCallback(() => {
-    const to = `/settings/overview?view=memory&store=${encodeURIComponent(editing === 'default' ? 'default' : memoryStore)}`
+    const to = memoryRoute({ store: editing === 'default' ? 'default' : memoryStore })
     leave(() => navigate(to), to)
   }, [navigate, editing, memoryStore, leave])
   // A guarded navigate for the embedded sub-sections (CrewWakeSection's
@@ -1024,6 +988,10 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
   const guardedNavigate = useCallback((to: string) => {
     leave(() => navigate(to), to)
   }, [navigate, leave])
+  const openProfilePage = useCallback((name: string) => {
+    const state: OpenMateSessionsState & { leaveGranted: true } = { openMateSessions: true, tab: 'profile', leaveGranted: true }
+    navigate(`/members?member=${encodeURIComponent(name)}`, { state })
+  }, [navigate])
   // The leave guard for an action that navigates on its own. With unsaved panes
   // it asks through the editor's own discard confirm and runs `proceed` once
   // the user discards; the host page's guard only refuses and raises that
@@ -1076,6 +1044,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     memoryStore,
     triggers, setTriggers,
     displayName, setDisplayName,
+    description, setDescription,
     sessionColor, setSessionColor,
     editModel, setEditModel,
     editEffort, setEditEffort,
@@ -1140,6 +1109,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     isDefaultCrew,
     navigateManageMemory,
     guardedNavigate,
+    openProfilePage,
     leaveGate,
     memberNames,
     error,

@@ -9,6 +9,8 @@ joints; drop any of them and the loop goes quiet without a test failing.
 
 from pathlib import Path
 
+from skill_script_helpers import skill_text
+
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS = ROOT / "src" / "kiro_crew" / "builtin_skills"
 WEB_VERIFY = SKILLS / "web-verify" / "SKILL.md"
@@ -46,7 +48,7 @@ def _flat(path: Path) -> str:
     setup` and `does not flip` during review), so phrase assertions normalize
     whitespace first and stay robust to reflow.
     """
-    return " ".join(path.read_text(encoding="utf-8").split())
+    return " ".join(skill_text(path).split())
 
 
 def test_browser_skills_name_the_settings_toggle_not_only_a_cli() -> None:
@@ -110,6 +112,23 @@ def test_web_verify_names_all_three_capture_backends() -> None:
     assert "Local preview origins" in body
 
 
+def test_browser_skills_say_when_listing_the_origin_will_not_help() -> None:
+    """Two refusals say listing the origin will not help, so a skill must not ask for it.
+
+    The tool refuses the dashboard's own port even when it is listed, and every local
+    origin while it cannot read that port. A skill that answers every refusal with "ask
+    them to add it" sends the user on a round trip that cannot succeed.
+    """
+    from kiro_crew.mcp_tools import browser
+
+    for text in (browser._GATEWAY_PORT_GATE_TEXT, browser._PORT_UNKNOWN_GATE_TEXT):
+        assert "will not help" in " ".join(text.split())
+    # web-verify gives the advice twice (its backend table and step 3), web-browse once.
+    for skill, places in ((WEB_VERIFY, 2), (WEB_BROWSE, 1)):
+        found = _flat(skill).count("listing will not help")
+        assert found >= places, f"{skill.name} asks for a listing that will not help"
+
+
 def test_web_verify_bounds_the_frame_count() -> None:
     """The cap left the prompt; it has to be enforced somewhere."""
     body = WEB_VERIFY.read_text(encoding="utf-8")
@@ -158,5 +177,5 @@ def test_siblings_route_to_web_verify() -> None:
 
 
 def test_prepare_pr_sources_screenshots_from_verification() -> None:
-    body = PREPARE_PR.read_text(encoding="utf-8")
+    body = skill_text(PREPARE_PR)
     assert "web-verify" in body

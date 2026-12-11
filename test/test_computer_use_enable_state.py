@@ -36,6 +36,7 @@ from kiro_crew.computer_use.types import (
     PolicyStateError,
 )
 from kiro_crew.config import loader as config_loader
+from kiro_crew.config import loosening_provenance
 
 
 @pytest.fixture
@@ -58,9 +59,7 @@ def _write_raw(state_dir, text: str) -> None:
     (state_dir / STATE_FILE_NAME).write_text(text, encoding="utf-8")
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fail-safe reads
-# ──────────────────────────────────────────────────────────────────────────
 class TestFailSafeToDisabled:
     def test_absent_file_is_disabled(self, state_dir):
         assert enable_state.load_state() == {}
@@ -128,9 +127,100 @@ class TestFailSafeToDisabled:
         assert enable_state.is_enabled({}) is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
+class TestByteOrderMarkAndVisibleFailure:
+    """A Windows "UTF-8 with BOM" save reads as saved; an unusable file is named."""
+
+    def test_a_leading_bom_reads_like_the_same_file_without_it(self, state_dir):
+        body = {
+            STATE_KEY_ENABLED: True,
+            STATE_KEY_ALLOWED_APPS: ["notepad"],
+            STATE_KEY_EXTRA_DENIED_APPS: ["regedit"],
+        }
+        (state_dir / STATE_FILE_NAME).write_bytes(b"\xef\xbb\xbf" + json.dumps(body).encode())
+        assert enable_state.load_state() == body
+        assert enable_state.is_enabled() is True
+        assert enable_state.load_state_for_report() == (body, None)
+        policy = enable_state.load_policy_config()
+        assert policy == PolicyConfig.from_state(body)
+        assert policy.allowed_apps and policy.extra_denied_apps
+
+    def test_a_bom_does_not_make_a_string_true_enable(self, state_dir):
+        (state_dir / STATE_FILE_NAME).write_bytes(b'\xef\xbb\xbf{"enabled": "true"}')
+        assert enable_state.is_enabled() is False
+
+    def test_a_second_bom_is_still_unparseable(self, state_dir):
+        (state_dir / STATE_FILE_NAME).write_bytes(b'\xef\xbb\xbf\xef\xbb\xbf{"enabled": true}')
+        assert enable_state.is_enabled() is False
+        assert "could not be parsed" in (enable_state.load_state_for_report()[1] or "")
+
+    def test_an_unusable_file_warns_once_per_version_without_its_contents(self, state_dir, caplog):
+        _write_raw(state_dir, '{"enabled": tr')
+        with caplog.at_level("WARNING", logger=enable_state.logger.name):
+            assert enable_state.load_state() == {}
+            assert enable_state.load_state() == {}
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
+        assert len(warnings) == 1
+        assert STATE_FILE_NAME in warnings[0] and "JSONDecodeError" in warnings[0]
+        assert '"enabled"' not in warnings[0]
+        caplog.clear()
+        _write_raw(state_dir, "[1]")
+        with caplog.at_level("WARNING", logger=enable_state.logger.name):
+            enable_state.load_state()
+        assert any(
+            "not a JSON object" in r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name
+        )
+
+    def test_a_usable_read_lets_the_same_breakage_warn_again(self, state_dir, caplog):
+        with caplog.at_level("WARNING", logger=enable_state.logger.name):
+            _write_raw(state_dir, '{"enabled": tr')
+            enable_state.load_state()
+            _write_raw(state_dir, json.dumps({STATE_KEY_ENABLED: False}))
+            enable_state.load_state()
+            _write_raw(state_dir, '{"enabled": tr')
+            enable_state.load_state()
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
+        assert len(warnings) == 2
+
+    def test_an_unreadable_file_is_named_and_stays_disabled(self, state_dir, caplog, monkeypatch):
+        def refuse(*_args, **_kwargs):
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(loosening_provenance, "reconciled_bytes", refuse)
+        expected = f"{STATE_FILE_NAME} could not be read (PermissionError)"
+        with caplog.at_level("WARNING", logger=enable_state.logger.name):
+            assert enable_state.load_state() == {}
+        [warning] = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
+        assert warning.startswith(expected)
+        state, problem = enable_state.load_state_for_report()
+        assert state == {} and problem == warning
+        assert enable_state.is_enabled() is False
+
+    def test_an_absent_file_has_no_problem_and_no_warning(self, state_dir, caplog):
+        with caplog.at_level("WARNING", logger=enable_state.logger.name):
+            assert enable_state.load_state() == {}
+        assert enable_state.load_state_for_report() == ({}, None)
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
+
+
 # Policy config coercion
-# ──────────────────────────────────────────────────────────────────────────
 class TestPolicyConfig:
     def test_lists_are_normalized(self, state_dir):
         _write_raw(
@@ -227,10 +317,16 @@ class TestPolicyConfig:
         # Even an explicit operator allow-list entry cannot lift the built-in floor.
         assert policy.check_app(ours, cfg) is not None
 
+    def test_the_configured_dashboard_bot_name_is_carried(self, state_dir, tmp_path, monkeypatch):
+        """The self-dashboard title rule needs the name the dashboard titles its tab with."""
+        monkeypatch.setattr(config_loader, "config_path", lambda: tmp_path / "config.json")
+        (tmp_path / "config.json").write_text(
+            json.dumps({"dashboard": {"bot_name": "Atlas"}}), encoding="utf-8"
+        )
+        assert enable_state.load_policy_config().bot_name == "Atlas"
 
-# ──────────────────────────────────────────────────────────────────────────
+
 # Writes
-# ──────────────────────────────────────────────────────────────────────────
 class TestSaveState:
     def test_save_then_load_round_trip(self, state_dir):
         enable_state.save_state({STATE_KEY_ENABLED: True, STATE_KEY_ALLOWED_APPS: ["Preview"]})
@@ -286,9 +382,7 @@ class TestSaveState:
         assert enable_state.is_enabled() is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # THE keystone assertions
-# ──────────────────────────────────────────────────────────────────────────
 class TestKeystoneProtection:
     def test_leaf_is_registered_on_the_secret_floor(self):
         assert STATE_FILE_NAME in security._CREW_SECRET_LEAVES

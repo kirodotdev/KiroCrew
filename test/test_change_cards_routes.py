@@ -228,6 +228,61 @@ def test_a_repeated_proposal_of_a_card_being_applied_writes_no_row(world, tmp_pa
     assert len(rows) == 1
 
 
+def test_a_proposal_already_in_effect_expires_the_callers_waiting_twin(world, tmp_path):
+    """The values were set another way while the card waited: the repeat is
+    answered ``no_change``, and the waiting card stops asking."""
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        first = await _propose_setting(c)
+        world.config["chat.verbosity"] = "ultra-brief"
+        again = await c.post(
+            "/api/cards/agent/propose",
+            json={
+                "kind": "setting.change",
+                "params": {"path": "chat.verbosity", "value": "ultra-brief"},
+            },
+            headers=AGENT,
+        )
+        return first, again.status, await again.json(), c.server.app["state"].frames
+
+    first, status, body, frames = _run(world, store, go)
+    assert status == 400 and body["code"] == "no_change"
+    assert store.get(first["id"])["status"] == "expired"
+    assert store.take_unreported(SLOT) == []
+    assert frames[-1][1]["card"]["id"] == first["id"]
+    assert frames[-1][1]["card"]["status"] == "expired"
+
+
+def test_a_proposal_already_in_effect_is_answered_no_change_when_the_store_is_unreadable(
+    world, tmp_path, monkeypatch
+):
+    store = CardStore(tmp_path / "c.json")
+
+    def unreadable(_path):
+        raise OSError("store unreadable")
+
+    monkeypatch.setattr(cards, "_read_store", unreadable)
+    world.config["chat.verbosity"] = "ultra-brief"
+
+    async def go(c):
+        with pytest.raises(cards.CardError) as warm:
+            await store.warm()
+        r = await c.post(
+            "/api/cards/agent/propose",
+            json={
+                "kind": "setting.change",
+                "params": {"path": "chat.verbosity", "value": "ultra-brief"},
+            },
+            headers=AGENT,
+        )
+        return warm.value.code, r.status, await r.json()
+
+    warm_code, status, body = _run(world, store, go)
+    assert warm_code == "store_unavailable"
+    assert status == 400 and body["code"] == "no_change"
+
+
 def test_an_internal_or_app_caller_can_never_apply_a_card(world, tmp_path):
     store = CardStore(tmp_path / "c.json")
 
@@ -574,6 +629,17 @@ def test_setting_id_with_an_editable_config_key_uses_the_config_route():
     assert cards.resolve_setting({"path": "dashboard.verbosity"})["key"] == "verbosity"
 
 
+def test_a_card_can_turn_pinned_memory_on_and_says_it_widens():
+    target = cards.resolve_setting({"path": "memory.pinned_memory"})
+    assert target["store"] == "kirocrew" and target["key"] == "memory.pinned_memory"
+    assert target["allowed"] == ["off", "enforce"]
+    p = {"path": "memory.pinned_memory", "value": "enforce"}
+    before = {"store": "kirocrew", "key": "memory.pinned_memory", "label": "x", "value": "off"}
+    preview = catalog.build_preview("setting.change", p, before, {})
+    assert preview["apply"][0]["body"] == {"path": "memory.pinned_memory", "value": "enforce"}
+    assert preview["risk"] == "widen"
+
+
 def test_a_setting_with_no_provable_write_path_is_refused():
     with pytest.raises(catalog.CardCatalogError) as exc:
         cards.resolve_setting({"setting_id": "chat.message-font-size"})
@@ -623,6 +689,37 @@ def test_find_setting_returns_writable_matches_and_withholds_credential_values(m
     teams = cards.find_settings("tenant id teams")
     assert all(r["current_value"] is None for r in teams if "tenant" in r["setting_id"])
     assert cards.find_settings("  ") == []
+
+
+def test_find_setting_finds_the_pinned_memory_switch_on_the_memory_tab():
+    rows = cards.find_settings("pinned memory")
+    assert rows and rows[0]["setting_id"] == "memory.pinned-memory"
+    assert rows[0]["tab"] == "memory"
+    entry = next(e for e in cards.settings_registry() if e["id"] == "memory.pinned-memory")
+    assert entry["configKey"] == "memory.pinned_memory"
+    # The link opens the Memory page's inner Settings tab, where the switch sits.
+    assert entry["route"].startswith("/settings/memory?focus=settings&")
+
+
+def test_find_setting_finds_the_repeated_failures_note_on_the_failures_tab():
+    rows = cards.find_settings("repeated failures")
+    assert rows and rows[0]["setting_id"] == "memory.weekly-note-in-the-bell"
+    assert rows[0]["tab"] == "memory"
+    entry = next(
+        e for e in cards.settings_registry() if e["id"] == "memory.weekly-note-in-the-bell"
+    )
+    assert entry["configKey"] == "memory.repeated_failures_notice"
+    # The link opens the Memory page's Failures tab, where the switch sits.
+    assert entry["route"].startswith("/settings/memory?focus=failures&")
+
+
+def test_find_setting_finds_the_strands_model_on_the_agent_harness_tab():
+    rows = cards.find_settings("strands model")
+    assert rows and rows[0]["setting_id"] == "agent.model-strands"
+    assert rows[0]["tab"] == "agent"
+    entry = next(e for e in cards.settings_registry() if e["id"] == "agent.model-strands")
+    assert entry["configKey"] == "agent.strands_model"
+    assert entry["route"] == "/settings/agent?highlight=key%3Aagent.strands_model"
 
 
 def test_find_setting_keeps_tip_text_apart_from_row_text(monkeypatch):

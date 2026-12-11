@@ -52,6 +52,8 @@ import { getCrewRowActions } from '../../components/remoteCrewRowActions'
 import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { copyToClipboard } from '../../utils/clipboard'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
+import { useConnected } from '../../hooks/useConnected'
+import { offlineProps } from '../../utils/offline'
 import { i18nT } from '../../i18n/t'
 import { guideCaution } from '../../guide/trustRoot'
 import { StatusBadge } from './InstancesPanel'
@@ -62,6 +64,17 @@ import {
 } from './InstanceFormFields'
 import type { SigninNotice } from './remoteCrewPanelModel'
 import { SigninPromptBlock } from './RemoteCrewPanelLaunch'
+import { TunnelErrorWhy } from './remoteCrewTunnelError'
+import { lazyRetry } from '../../components/lazyRetry'
+import { isEmbeddedPane } from '../../lib/embedded'
+
+// Loaded on demand: the picker's icon names and option grid are needed only here,
+// so they stay off the dashboard's first load.
+const CrewIconPicker = lazyRetry(() => import('../../components/crewIconPicker'), {
+  layout: 'inline',
+  title: () => i18nT('components.crewIcons.picker_load_failed'),
+  scope: 'crew-icon-picker',
+})
 
 // The badges compress to acronyms (EC2 / SSM / SSH) a first-time reader may
 // not know; the hover title spells out what each one means.
@@ -339,6 +352,13 @@ export function CrewRow({
   const shownStatus = cloudStopped
     ? { ...inst.status, state: 'stopped' as const, error: undefined }
     : { ...inst.status, state: failing ? 'disconnected' as const : inst.status.state, error: undefined }
+  // A delete or stop in flight is the row's status: the tunnel reports
+  // Connected until the machine is gone.
+  const teardown = deleting
+    ? i18nT('pages.settings.remoteCrewPanel.deleting')
+    : busy === `stop:${cloudTag}`
+      ? i18nT('pages.settings.remoteCrewPanel.stopping')
+      : undefined
   const updateShown = useCrewUpdateShown(inst.id, connected && !inst.disabled)
   // A row that needs sign-in opens with its sign-in block showing: that block
   // is the only way to finish the crew's setup. The need can be learned after
@@ -350,6 +370,14 @@ export function CrewRow({
   useEffect(() => { if (editing || blocked) setExpanded(true) }, [editing, blocked])
   const detailsId = `crew-row-details-${inst.id}`
   const actionsDisabled = !!busy || deleting
+  // The row's own writes (connect, disconnect, the switch, start, stop and the
+  // armed delete or remove) are refused while the dashboard is offline, each
+  // naming why on the control. Arming a confirm and opening the editor write
+  // nothing, so they stay live.
+  const online = useConnected()
+  const offline = (label: string) => offlineProps(online, i18nT('utils.offline.manage_crews'), label)
+  const switchLabel = i18nT('pages.settings.remoteCrewPanel.crew_enabled_named', { name: inst.name })
+  const switchOffline = offline(switchLabel)
   // One main action for the row's state. Every other action is in the details.
   const main: 'signin' | 'start' | 'diagnose' | 'update' | 'open' | 'connect' | null = transient
     ? null
@@ -381,7 +409,8 @@ export function CrewRow({
       ? i18nT('pages.settings.remoteCrewPanel.fargate_task_note')
       : unverifiedCloud
         ? i18nT('pages.settings.remoteCrewPanel.unverified_cloud_note')
-        : `${i18nT('pages.settings.remoteCrewPanel.added_by_you')} · ${i18nT('pages.settings.remoteCrewPanel.doesnt_manage')}`
+        : rowActions?.managedBy?.()
+          ?? `${i18nT('pages.settings.remoteCrewPanel.added_by_you')} · ${i18nT('pages.settings.remoteCrewPanel.doesnt_manage')}`
   const targetText = inst.connection_method === 'fargate'
     // Two tasks in one cluster differ only at the far right of the ECS
     // target; the short form keeps that tail visible and the title carries
@@ -421,7 +450,7 @@ export function CrewRow({
           <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[12px] text-muted">
             {inst.disabled
               ? <span>{i18nT('pages.settings.remoteCrewPanel.crew_disabled')}</span>
-              : <StatusBadge status={shownStatus} />}
+              : <StatusBadge status={shownStatus} pending={teardown} />}
             <span aria-hidden>·</span>
             {(inst.provisioner_id === BUILTIN_PROVISIONER_ID || isCloud) && (
               <Badge
@@ -460,8 +489,9 @@ export function CrewRow({
           <Btn
             primary
             onClick={() => onStart(cloudTag, coordsOf(inst))}
-            disabled={actionsDisabled}
+            disabled={actionsDisabled || !online}
             aria-label={i18nT('pages.settings.remoteCrewPanel.start_crew', { name: inst.name })}
+            {...offline(i18nT('pages.settings.remoteCrewPanel.start_crew', { name: inst.name }))}
           >
             <Play className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.start')}
           </Btn>
@@ -483,13 +513,14 @@ export function CrewRow({
           <Btn
             primary
             onClick={() => onConnect(inst.id)}
-            disabled={actionsDisabled || connectBlocked}
+            disabled={actionsDisabled || connectBlocked || !online}
             // A `title` on a disabled button is unreliable: many browsers never
             // show it on hover, and it is not keyboard- or screen-reader-reachable.
             // While connecting is blocked, point the button at the restart banner
             // so the reason is in its accessible description too.
             title={connectBlocked ? i18nT('pages.settings.instancesPanel.connect_disabled_needs_restart') : undefined}
             aria-describedby={connectBlocked ? CREW_NEEDS_RESTART_BANNER_ID : undefined}
+            {...offline(i18nT('pages.settings.instancesPanel.connect'))}
           >
             <Plug className="lucide-inline" /> {busy === `connect:${inst.id}` ? i18nT('pages.settings.instancesPanel.connecting') : i18nT('pages.settings.instancesPanel.connect')}
           </Btn>
@@ -520,7 +551,8 @@ export function CrewRow({
           </Btn>
         ) : isCloud && confirmDelete ? (
           <>
-            <Btn danger onClick={() => onDelete(cloudTag, coordsOf(inst))} disabled={!!busy} aria-label={i18nT('pages.settings.remoteCrewPanel.confirm_delete_of', { name: inst.name })} {...guideCaution}>
+            <Btn danger onClick={() => onDelete(cloudTag, coordsOf(inst))} disabled={!!busy || !online} aria-label={i18nT('pages.settings.remoteCrewPanel.confirm_delete_of', { name: inst.name })} {...guideCaution}
+              {...offline(i18nT('pages.settings.remoteCrewPanel.confirm_delete_of', { name: inst.name }))}>
               {/* Names its target on screen, not only to assistive tech: this click
                   terminates an EC2 instance, and "Confirm delete" beside two other
                   rows does not say WHICH. */}
@@ -534,7 +566,8 @@ export function CrewRow({
           </>
         ) : !isCloud && confirmRemove ? (
           <>
-            <Btn danger onClick={() => onRemove(inst.id)} disabled={!!busy} aria-label={i18nT('pages.settings.instancesPanel.remove', { name: inst.name })}>
+            <Btn danger onClick={() => onRemove(inst.id)} disabled={!!busy || !online} aria-label={i18nT('pages.settings.instancesPanel.remove', { name: inst.name })}
+              {...offline(i18nT('pages.settings.instancesPanel.remove', { name: inst.name }))}>
               <Trash2 className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.remove', { name: inst.name })}
             </Btn>
             <Btn onClick={() => onRequestRemove(null)} disabled={!!busy}>
@@ -562,12 +595,21 @@ export function CrewRow({
           {/* A chained row's port is the crew's own gateway port, not what
               this dashboard forwards to, so it is not shown as a target. */}
           {!reportedOnly && detailRow(i18nT('pages.settings.remoteCrewPanel.detail_port'), inst.remote_port)}
+          {/* Only a crew with a dashboard has a switcher chip to wear the icon. Inside an
+              embedded pane the switcher draws the icons the host relays, so a pick
+              made in this pane would change nothing on screen. */}
+          {hasDashboardPane(inst) && !isEmbeddedPane() && detailRow(
+            i18nT('components.crewIcons.detail_label'),
+            <CrewIconPicker id={inst.id} name={inst.name} loading={<span className="inline-block w-7 h-7" aria-hidden />} />,
+          )}
           {/* The switch's own text names it ("Connections: On"), so it spans the
               row rather than repeating the word in a label cell. */}
-          <div className="col-span-2 inline-flex items-center gap-1.5 text-text">
+          {/* The switch takes no `title`, so its offline reason sits on this
+              wrapper, which a hover over the disabled switch reaches. */}
+          <div className="col-span-2 inline-flex items-center gap-1.5 text-text" title={switchOffline.title}>
             <Toggle checked={!inst.disabled} onChange={on => onSetEnabled(inst.id, on)}
-              disabled={actionsDisabled} describedBy={CREW_SWITCH_HINT_ID}
-              label={i18nT('pages.settings.remoteCrewPanel.crew_enabled_named', { name: inst.name })} />
+              disabled={actionsDisabled || !online} describedBy={CREW_SWITCH_HINT_ID}
+              label={switchOffline['aria-label'] ?? switchLabel} />
             {inst.disabled
               ? i18nT('pages.settings.remoteCrewPanel.crew_disabled')
               : i18nT('pages.settings.remoteCrewPanel.crew_enabled')}
@@ -576,11 +618,8 @@ export function CrewRow({
           {(failing || cloudStopped || awaitingSignin) && detailRow(
             i18nT('pages.settings.remoteCrewPanel.detail_why'),
             failing
-              // The tunnel's own error. `askAgent` is safe: every draft this
-              // page holds lives in the store, so the hand-off loses nothing.
-              // `flex-wrap`: a long error pushes the hand-off onto its own line
-              // instead of past the card's edge.
-              ? <ErrorNotice variant="inline" message={inst.status.error} askAgent className="flex-wrap" />
+              // The tunnel's own error.
+              ? <TunnelErrorWhy error={inst.status.error || ''} code={inst.status.error_code} />
               : cloudStopped
                 ? i18nT('pages.settings.remoteCrewPanel.cloud_stopped_note')
                 : i18nT('pages.settings.remoteCrewPanel.needs_sign_in_hint'),
@@ -612,14 +651,16 @@ export function CrewRow({
         {!transient && (
           <div className="mt-2.5 flex items-center gap-2 flex-wrap">
             {connected ? (
-              <Btn onClick={() => onDisconnect(inst.id)} disabled={actionsDisabled}>
+              <Btn onClick={() => onDisconnect(inst.id)} disabled={actionsDisabled || !online}
+                {...offline(i18nT('pages.settings.instancesPanel.disconnect'))}>
                 <Unplug className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.disconnect')}
               </Btn>
             ) : main !== 'connect' && !inst.disabled && !cloudStopped ? (
               // A crew whose main action is something else (Diagnose, Sign in)
               // can still be connected from here.
-              <Btn onClick={() => onConnect(inst.id)} disabled={actionsDisabled || connectBlocked}
-                aria-describedby={connectBlocked ? CREW_NEEDS_RESTART_BANNER_ID : undefined}>
+              <Btn onClick={() => onConnect(inst.id)} disabled={actionsDisabled || connectBlocked || !online}
+                aria-describedby={connectBlocked ? CREW_NEEDS_RESTART_BANNER_ID : undefined}
+                {...offline(i18nT('pages.settings.instancesPanel.connect'))}>
                 <Plug className="lucide-inline" /> {busy === `connect:${inst.id}` ? i18nT('pages.settings.instancesPanel.connecting') : i18nT('pages.settings.instancesPanel.connect')}
               </Btn>
             ) : null}
@@ -661,12 +702,14 @@ export function CrewRow({
                     crew stopped from here carries Start as its main action. */}
                 {!cloudStopped && (
                   <>
-                    <Btn onClick={() => onStop(cloudTag, coordsOf(inst))} disabled={actionsDisabled}
-                      aria-label={i18nT('pages.settings.remoteCrewPanel.stop_crew', { name: inst.name })}>
+                    <Btn onClick={() => onStop(cloudTag, coordsOf(inst))} disabled={actionsDisabled || !online}
+                      aria-label={i18nT('pages.settings.remoteCrewPanel.stop_crew', { name: inst.name })}
+                      {...offline(i18nT('pages.settings.remoteCrewPanel.stop_crew', { name: inst.name }))}>
                       <Power className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.stop')}
                     </Btn>
-                    <Btn onClick={() => onStart(cloudTag, coordsOf(inst))} disabled={actionsDisabled}
-                      aria-label={i18nT('pages.settings.remoteCrewPanel.start_crew', { name: inst.name })}>
+                    <Btn onClick={() => onStart(cloudTag, coordsOf(inst))} disabled={actionsDisabled || !online}
+                      aria-label={i18nT('pages.settings.remoteCrewPanel.start_crew', { name: inst.name })}
+                      {...offline(i18nT('pages.settings.remoteCrewPanel.start_crew', { name: inst.name }))}>
                       <Play className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.start')}
                     </Btn>
                   </>

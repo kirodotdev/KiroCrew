@@ -16,9 +16,10 @@ from pathlib import Path
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
-from skill_script_helpers import load_skill_script
+from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -57,7 +58,14 @@ def _git_env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_git_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 def _make_repo(tmp_path: Path, *, enforce_from: str | None, subject: str, with_script: bool = True):
@@ -162,7 +170,7 @@ def test_a_lower_code_wins_over_the_sibling_code(tmp_path: Path) -> None:
 
 def test_the_exit_code_is_documented_where_agents_read_it() -> None:
     assert "23 Sibling sweep" in ds.__doc__
-    skill = (PREPARE_PR / "SKILL.md").read_text(encoding="utf-8")
+    skill = skill_text((PREPARE_PR / "SKILL.md"))
     assert "22 template section · 23 sibling list" in skill
     contract = (PREPARE_PR / "references" / "pr-description-contract.md").read_text(
         encoding="utf-8"

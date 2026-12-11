@@ -12,6 +12,7 @@ and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -94,6 +95,9 @@ def _turn_busy(state: DashboardState, slot: Any, key: str) -> bool:
 def _work_pending(slot: Any) -> bool:
     """Queued messages or unconsumed steers: work the runner starts on its own.
 
+    A steer held for the turn's next tool boundary counts: the turn's end puts
+    it at the head of the queue.
+
     A held entry (a card restored after a restart that nobody chose) never
     starts on its own, so it does not count: otherwise a held message whose
     card offers no way to remove it refuses Fresh start forever.
@@ -101,8 +105,10 @@ def _work_pending(slot: Any) -> bool:
     # Imported here: a module-level name would join the members facade's served set.
     from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
 
-    return any(not is_held_queue_entry(item) for item in slot._queue) or bool(
-        getattr(slot, "_pending_steers", None)
+    return (
+        any(not is_held_queue_entry(item) for item in slot._queue)
+        or bool(getattr(slot, "_pending_steers", None))
+        or bool(getattr(slot, "_deferred_steers", None))
     )
 
 
@@ -171,6 +177,7 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
     Same gates as the chat open: app tokens get 404, and the owner's dashboard
     or a team Crew teammate on a person-created Bot passes.
     """
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard import chat_handlers as ch
     from kiro_crew.dashboard.chat_runner import _answer_slash_without_channel
 
@@ -259,7 +266,27 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
     reset_at = datetime.now(timezone.utc).isoformat()
     # Read before the clear, while the rows are those of the conversation it drops.
     written_held = _written_held_ids(slot)
-    outcome = await _answer_slash_without_channel(state, slot, key, "/clear")
+    with contextlib.ExitStack() as releasing:
+        released: dict[str, dict[str, Any]] = {}
+        if crew_pause.root_paused(name):
+            # The Bot stays paused, but Resume must not continue its own stopped
+            # turn on the conversation this drops; its workers keep theirs. Saved
+            # before the clear, put back if the clear stays queued.
+            releasing.enter_context(crew_pause.continuing(name))
+            try:
+                released = await asyncio.to_thread(crew_pause.release, name)
+            except OSError:
+                return web.json_response(
+                    {
+                        "error": "the pause file could not be saved, so nothing was cleared",
+                        "code": "pause_file_unsaved",
+                        "slot": name,
+                    },
+                    status=500,
+                )
+        outcome = await _answer_slash_without_channel(state, slot, key, "/clear")
+        if released and outcome != "discarded":
+            await asyncio.to_thread(crew_pause.rehold, name, released)
     cleared = outcome == "discarded"
     # Whether the fold boundary landed in the member's own log, so the client
     # can tell "durable, survives a reload" from "this session's own fold

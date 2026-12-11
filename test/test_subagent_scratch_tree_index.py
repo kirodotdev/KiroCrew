@@ -14,7 +14,7 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew import agent_scratch as sc
 from kiro_crew import agent_scratch_trees as trees
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import await_until, default_timeout
 
 _UNALLOCATABLE_PID = 99_999_999_999
 
@@ -23,6 +23,7 @@ _UNALLOCATABLE_PID = 99_999_999_999
 def isolated_tree_bindings(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_LIVE", {})
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_TICKETS", {})
+    _floor_monkeypatch.setattr(trees, "_TREE_INDEX_LIVE_PARENTS", {}, raising=False)
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_UNPERSISTED", set(), raising=False)
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_RETIRED_TICKET", -1, raising=False)
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_DISK_SNAPSHOT", None, raising=False)
@@ -42,6 +43,21 @@ class TestAResumedKeyRejoinsItsTree:
     The gateway keeps the index inside the masked root and passes the recorded
     tree as ``shared_scratch`` when the conversation's process starts.
     """
+
+    @pytest.fixture(autouse=True)
+    def settled_lineage(self, _floor_monkeypatch) -> None:
+        """The persisted session-tree lineage reads as loaded unless a test says not."""
+        import importlib.util
+
+        self.real_lineage_reason = None
+        if importlib.util.find_spec("kiro_crew.session_allocation_parts.scratch_ownership") is None:
+            return  # a tree without the check: nothing to stub
+        from kiro_crew.session_allocation_parts import scratch_ownership
+
+        self.real_lineage_reason = getattr(scratch_ownership, "_lineage_unavailable_reason", None)
+        _floor_monkeypatch.setattr(
+            scratch_ownership, "_lineage_unavailable_reason", lambda: "", raising=False
+        )
 
     def test_the_index_round_trips_and_prunes_reclaimed_trees(self, scratch_root: Path) -> None:
         scratch_root.mkdir(parents=True)
@@ -515,7 +531,9 @@ class TestAResumedKeyRejoinsItsTree:
             record = MagicMock(return_value=False)
             monkeypatch.setattr(trees, "record_tree", record)
             await mgr.get_or_create(key, agent="kirocrew")
-            record.assert_called_once_with(key, successor, ticket=record.call_args.kwargs["ticket"])
+            record.assert_called_once_with(
+                key, successor, ticket=record.call_args.kwargs["ticket"], parent=""
+            )
             assert "shared_scratch" not in factory.call_args.kwargs
         finally:
             await mgr.close_all()
@@ -911,7 +929,9 @@ class TestAResumedKeyRejoinsItsTree:
         assert observed == [successor], "the SID was published before the tree was bound"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("exposes_tree", [False, True])
+    @pytest.mark.parametrize(
+        "exposes_tree", [False, True], ids=["starts", "refuses_a_directory_neither_record_holds"]
+    )
     async def test_failed_retirement_warns_and_starts_the_session(
         self, scratch_root: Path, monkeypatch, caplog, exposes_tree: bool
     ) -> None:
@@ -931,6 +951,18 @@ class TestAResumedKeyRejoinsItsTree:
         monkeypatch.setattr(trees, "record_tree", MagicMock(return_value=False))
         monkeypatch.setattr(trees, "atomic_write", MagicMock(side_effect=OSError("full disk")))
         try:
+            if exposes_tree:
+                # Neither the index nor the owner file records the directory the
+                # start would run in, so the allocation is refused, with its warning.
+                with pytest.raises(RuntimeError, match="could not record session"):
+                    await mgr.get_or_create(key, agent="kirocrew")
+                assert mgr.get_provider(key) is None
+                assert any(
+                    record.levelname == "WARNING"
+                    and "Could not persist scratch binding" in record.message
+                    for record in caplog.records
+                )
+                return
             await mgr.get_or_create(key, agent="kirocrew")
             assert mgr.get_provider(key) is not None
             mgr._session_map.set.assert_called()
@@ -943,6 +975,41 @@ class TestAResumedKeyRejoinsItsTree:
             # The row stays on disk, but this process never hands the tree back.
             assert trees._read_tree_index(scratch_root) == {key: tree.name}
             assert trees.recorded_tree(key) is None
+        finally:
+            await mgr.close_all()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("case", ["shared_unrecorded", "sole_owner", "shared_marker"])
+    async def test_an_allocation_into_a_shared_directory_it_cannot_record_fails_closed(
+        self, scratch_root: Path, monkeypatch, case: str
+    ) -> None:
+        """The index takes no write. A shared directory with no owner record either
+        fails the allocation; a sole owner, or a shared one whose owner record
+        landed, allocates as before."""
+        scratch_root.mkdir(parents=True)
+        tree = scratch_root / "dashboard-chat-1-12345678"
+        tree.mkdir()
+        if case != "sole_owner":
+            assert trees.record_tree("dashboard:chat-other", tree)
+        monkeypatch.setattr(trees, "atomic_write", MagicMock(side_effect=OSError("full disk")))
+        if case == "shared_marker":
+            monkeypatch.setattr(trees, "record_owner_marker", lambda key, path, parent="": True)
+        key = "dashboard:chat-1"
+        mgr, factory = self._manager("", tree)
+        killed = MagicMock()
+        monkeypatch.setattr(mgr, "_dispatch_hard_kill", killed)
+        try:
+            if case == "shared_unrecorded":
+                with pytest.raises(RuntimeError, match="could not record session"):
+                    await mgr.get_or_create(key, agent="kirocrew")
+                assert mgr.get_provider(key) is None
+                killed.assert_called_once()  # the started provider is torn down
+                assert trees.recorded_tree(key) is None
+                assert key not in trees.keys_on_tree(tree)
+            else:
+                await mgr.get_or_create(key, agent="kirocrew")
+                assert mgr.get_provider(key) is not None
+                assert trees.recorded_tree(key) == tree
         finally:
             await mgr.close_all()
 
@@ -1129,3 +1196,44 @@ class TestAResumedKeyRejoinsItsTree:
                 assert "dashboard:chat-1" not in trees._TREE_INDEX_LIVE
         finally:
             await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_join_cancelled_while_it_records_still_records_its_founder(
+    scratch_root: Path, monkeypatch
+) -> None:
+    """A is bound only in memory; B's join is cancelled while its write runs. The
+    write finishes, so A must be on disk too: after a restart D still lists A."""
+    from types import SimpleNamespace
+
+    from kiro_crew.session_allocation_parts import get_or_create
+
+    scratch_root.mkdir(parents=True)
+    d = scratch_root / "dashboard-chat-1-abcdef01"
+    d.mkdir()
+    a, b = "dashboard:chat-1-1790000000", "dashboard:chat-2-1790000000"
+    trees._TREE_INDEX_LIVE[a] = d  # A's binding; its index write failed
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+    bound = default_timeout()  # await_until's own lost-run bound: no wait outlives it
+    real_record_tree = trees.record_tree
+
+    def held_record_tree(key, tree, **kwargs):
+        if key == b:
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(bound), "release never came for B's write"
+        return real_record_tree(key, tree, **kwargs)
+
+    monkeypatch.setattr(trees, "record_tree", held_record_tree)
+    owner = SimpleNamespace(_deps=SimpleNamespace(logger=MagicMock()))
+    join = asyncio.ensure_future(get_or_create._record_scratch_tree(owner, b, d))
+    try:
+        await await_until(started, what="B's write to start")
+        join.cancel()
+    finally:
+        release.set()
+        join.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(join, what="the cancelled join to unwind")
+    trees._TREE_INDEX_LIVE.clear()  # a gateway restart
+    assert a in trees.keys_on_tree(d)

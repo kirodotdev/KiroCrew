@@ -110,9 +110,7 @@ def _scoped_client(tmp_path: Path) -> tuple[AcpClient, MagicMock]:
     return client, proc
 
 
-# --------------------------------------------------------------------------- #
 # The stage's budget and errors.
-# --------------------------------------------------------------------------- #
 
 
 def test_admission_leaves_the_client_initialize_its_reserve() -> None:
@@ -277,9 +275,7 @@ async def test_a_restricted_session_keeps_the_code_but_not_the_stderr(
     assert "Transport endpoint" not in text
 
 
-# --------------------------------------------------------------------------- #
 # The two initialize sites wait first and send what admission left.
-# --------------------------------------------------------------------------- #
 
 
 def _record_sends(client: AcpClient, reader: Any) -> list[tuple[str, int]]:
@@ -346,9 +342,7 @@ async def test_the_entitlement_probe_sends_initialize_after_admission_with_its_b
     assert budgets == [pytest.approx(_INIT_TIMEOUT - scope_admission.POLL_INTERVAL_S)]
 
 
-# --------------------------------------------------------------------------- #
 # ensure_ready: a timeout ends the start, a death keeps its one retry.
-# --------------------------------------------------------------------------- #
 
 
 def _counted_start(client: AcpClient, make_reader: Any) -> dict[str, Any]:
@@ -403,17 +397,22 @@ async def test_ensure_ready_retries_a_death_during_admission_once_as_before(
     seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
     _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
 
-    with pytest.raises(AcpProcessDied, match="stage=scope_admission"):
+    # The death ends the start as one non-transient error the chat shows, not an
+    # ``AcpProcessDied`` it retries behind "Connection lost"; the stage stays on
+    # its cause.
+    with pytest.raises(AcpError, match=r"^the agent exited during initialize \(code=1\)") as raised:
         await finished(client.ensure_ready(), "the start")
 
+    assert not isinstance(raised.value, AcpProcessDied)
+    assert raised.value.transient is False
+    assert isinstance(raised.value.__cause__, AcpProcessDied)
+    assert "stage=scope_admission" in str(raised.value.__cause__)
     assert seen["spawns"] == 2
     for proc in seen["procs"]:
         proc.stdin.write.assert_not_called()
 
 
-# --------------------------------------------------------------------------- #
 # The scope's name.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_client_prefix_names_a_unit_the_runtime_readers_skip() -> None:

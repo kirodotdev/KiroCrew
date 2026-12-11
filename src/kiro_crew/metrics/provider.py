@@ -48,8 +48,8 @@ from urllib.parse import urlsplit
 
 from kiro_crew import __version__, beacon, edition
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.config.paths import config_dir
-from kiro_crew.metrics import destination_filter
+from kiro_crew.config.paths import config_dir, data_home, run_with_data_home
+from kiro_crew.metrics import consent_pins, destination_filter
 from kiro_crew.metrics import harness as _harness
 from kiro_crew.metrics import kiro_export, otlp_endpoints, otlp_governance, otlp_session
 from kiro_crew.metrics import provider_flush as _provider_flush
@@ -67,6 +67,8 @@ from kiro_crew.metrics.consent_pins import (  # noqa: F401
     outbound_consented,
     pin_env_var,
 )
+from kiro_crew.metrics.consent_worker_stacks import CONSENT_THREAD_NAME, describe_consent_workers
+from kiro_crew.metrics.otlp_session import _destination_headers, _OwnHeadersOnly  # noqa: F401
 from kiro_crew.metrics.recorder import MetricsRecorder
 from kiro_crew.metrics.recorder_build import _agent_key, _Build  # noqa: F401
 from kiro_crew.platform.context import (
@@ -631,8 +633,8 @@ _build_generation = 0
 # otherwise the config route's own write would put the SDK import back on the loop.
 _ever_built = False
 # True while a consent-check worker is running, so a busy window does not spawn one
-# thread per request. Cleared in the worker's finally, so a crash costs one window
-# rather than stranding the check.
+# thread per request. Set after the worker started and cleared in its finally, so
+# neither a crash nor a failed start strands the check.
 _check_in_flight = False
 
 
@@ -895,6 +897,9 @@ def _build_recorder() -> _Build:
             "to recording (telemetry.enabled: true in config.json, or KIROCREW_TELEMETRY=1)"
         )
     destinations = kiro_export.exported(destinations, outbound)
+    from kiro_crew.metrics import feature_usage, personal_app_ids
+
+    personal_ids = personal_app_ids.wanted_by(cfg, destinations)
 
     # PeriodicExportingMetricReader starts its ticker thread in __init__, so a
     # later raise (e.g. in MeterProvider) leaves it running and logging export
@@ -921,7 +926,9 @@ def _build_recorder() -> _Build:
         # is constructed, so a later failure reaps every earlier one.
         otlp_names: list = []
         for dest in destinations:
-            reader = _build_otlp_reader(dest, cfg)
+            reader = _build_otlp_reader(
+                dest, cfg, personal_ids=personal_ids or feature_usage.personal_ids_ever_wanted()
+            )
             if reader is not None:
                 started_readers.append(reader)
                 otlp_names.append(dest.name)
@@ -1039,6 +1046,7 @@ def _build_recorder() -> _Build:
             agent_key,
             endpoints_key,
             outbound,
+            personal_ids,
         )
     except Exception as exc:
         logger.warning("telemetry init failed; metrics disabled: %s", exc)
@@ -1380,34 +1388,9 @@ def _foreign_signal_route(endpoint: str) -> Optional[str]:
     return None
 
 
-class _OwnHeadersOnly(dict):
-    """A header map the OTLP exporter uses as given, even when it is empty.
-
-    ``OTLPMetricExporter`` reads ``headers or <the OTEL_EXPORTER_OTLP_*HEADERS
-    variables>``, so an empty dict would fall back to the process-wide value. This
-    one is always truthy, which keeps a destination that declared no headers from
-    being sent another collector's credential. Pinned on the wire by
-    ``test_a_list_entry_never_sends_the_process_wide_otel_headers``.
-    """
-
-    def __bool__(self) -> bool:
-        return True
-
-
-def _destination_headers(dest: "OtlpDestination") -> "tuple[dict[str, str], list[str]]":
-    """*dest*'s export headers, and the ``headers_env`` variables that are unset."""
-    headers: "dict[str, str]" = {}
-    missing: "list[str]" = []
-    for header, var in (getattr(dest, "headers_env", None) or {}).items():
-        value = os.environ.get(str(var), "")
-        if value.strip():
-            headers[str(header)] = value
-        else:
-            missing.append(str(var))
-    return headers, sorted(missing)
-
-
-def _build_otlp_reader(dest: "OtlpDestination", cfg: object) -> Optional["_ReaderT"]:
+def _build_otlp_reader(
+    dest: "OtlpDestination", cfg: object, *, personal_ids: bool = False
+) -> Optional["_ReaderT"]:
     """Build one OTLP/HTTP metric reader for *dest*, or None when unavailable.
 
     Egress is OFF by default: reaching here at all means an edition named a
@@ -1489,7 +1472,7 @@ def _build_otlp_reader(dest: "OtlpDestination", cfg: object) -> Optional["_Reade
     # After the gate: this module imports the OTel metrics SDK at module scope,
     # and the whole point of _load_otel is that a default-off host never pays
     # for it.
-    from kiro_crew.metrics import temporality
+    from kiro_crew.metrics import app_present, temporality
 
     try:
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
@@ -1544,12 +1527,22 @@ def _build_otlp_reader(dest: "OtlpDestination", cfg: object) -> Optional["_Reade
         otlp_governance.gate_exporter(
             exporter, endpoint, _policy_ceiling, redact=_policy_redactor(), named_by=named_by
         )
-        # Narrowing, when this destination declared any: a metric allowlist, fixed
-        # point attributes, a reduced Resource. Applied as a WRAPPER around this
-        # destination's own exporter, so the local sink and every other
-        # destination are untouched by construction, and a destination that
-        # declared none is handed back the exporter object itself.
-        exporter = destination_filter.wrap_if_narrowed(dest, exporter)
+        # Stamps the day's app.present rows once this destination has received them.
+        # Inside the narrowing below, so it sees the batch actually sent.
+        app_present.watch_exporter(exporter)
+        # Narrowing, when this destination declared any (or hides app names, which
+        # the operator's own entries never do), as a WRAPPER around this
+        # destination's own exporter: the local sink and every other destination
+        # are untouched, and one that narrows nothing gets the exporter itself.
+        exporter = destination_filter.wrap_if_narrowed(
+            dest,
+            exporter,
+            operator_owned=dest in otlp_endpoints.config_destinations(cfg),
+            personal_ids=personal_ids,
+        )
+        # Outermost, for every destination whatever it declared: a held name
+        # (product_metrics.HELD_FROM_EXPORT) leaves through no network reader.
+        exporter = destination_filter.hold_back(exporter, dest.name)
         return PeriodicExportingMetricReader(
             exporter,
             export_interval_millis=float(getattr(cfg, "export_interval_seconds", 60)) * 1000.0,
@@ -1574,6 +1567,9 @@ def _install_locked(built: _Build) -> None:
     _built_outbound = built.outbound
     _built_agent_key = built.agent_key
     _built_endpoints_key = built.endpoints_key
+    from kiro_crew.metrics.feature_usage import set_personal_ids_wanted
+
+    set_personal_ids_wanted(built.personal_ids)
     _initialized = True
     _consent_checked_at = time.monotonic()
     _ever_built = True
@@ -1690,20 +1686,20 @@ def _schedule_consent_check_locked() -> None:
     """Hand the recheck to a worker. Call under ``_lock``.
 
     Stamps nothing itself: the worker owns the clock, so a failed or superseded
-    check cannot leave the window permanently expired. The in-flight flag is
-    cleared in the worker's ``finally``, so a crash delays the next check by one
-    window rather than stranding it.
+    check cannot leave the window permanently expired. The in-flight flag is set
+    only once ``start()`` returned, so a thread that cannot start leaves no flag
+    behind; the worker's ``finally`` (which needs ``_lock``, held here) clears it.
     """
     global _check_in_flight
     if _check_in_flight:
         return
-    _check_in_flight = True
-    threading.Thread(
-        target=_consent_worker,
-        args=(_build_generation,),
-        name="kirocrew-telemetry-consent",
+    threading.Thread(  # the worker reads the home and the pins seen here, never the env
+        target=run_with_data_home,
+        args=(data_home(), consent_pins.bind_env_pins(_consent_worker), _build_generation),
+        name=CONSENT_THREAD_NAME,
         daemon=True,
     ).start()
+    _check_in_flight = True
 
 
 def get_recorder() -> MetricsRecorder:
@@ -1901,12 +1897,13 @@ def _wait_for_in_flight_consent_worker() -> None:
         with _lock:
             if not _check_in_flight:
                 return
-        if time.monotonic() >= deadline:
-            raise RuntimeError(
-                "reset_for_testing: a consent-check worker is still in flight "
-                f"after {_RESET_WAIT_BOUND_SECS}s; a test must never proceed "
-                "with a live stale worker able to mutate module state"
-            )
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "reset_for_testing: a consent-check worker is still in flight "
+                    f"after {_RESET_WAIT_BOUND_SECS}s; a test must never proceed "
+                    "with a live stale worker able to mutate module state; "
+                    + describe_consent_workers()
+                )
         time.sleep(_RESET_WAIT_POLL_SECS)
 
 

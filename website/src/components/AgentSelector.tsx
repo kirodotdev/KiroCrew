@@ -3,6 +3,7 @@ import { Bot, Check, ChevronDown } from 'lucide-react'
 import { Popover, PopoverTrigger, PopoverContent } from './ui/popover'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useProvider } from '../providers'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { Input, Btn } from './ui'
@@ -26,6 +27,11 @@ export interface KiroCrewAgent {
   /** This agent's own default model. '' means inherit (kiro template pin, then
    *  the global fallback). Optional: older payloads predate the field. */
   model?: string
+  /** The model the agent sets itself, whichever tier set it: its crew `model`
+   *  pin, the user's `templates.<name>.model` or its template file's `model`.
+   *  '' means it follows the Default Model. Read-only and computed by the
+   *  server for `GET /api/agents` rows; absent on catalog rows. */
+  own_model?: string
   /** This agent's own default reasoning effort. '' means inherit the global
    *  default. Optional: older payloads predate the field. */
   reasoning_effort?: string
@@ -71,6 +77,13 @@ export interface KiroCrewAgent {
  *  its own reads as its localized name rather than its config key. */
 export function crewDisplayName(a: Pick<KiroCrewAgent, 'name' | 'display_name'> & { kiro_agent?: unknown }): string {
   return a.display_name?.trim() || (isAssistantMember(a) ? i18nT('components.assistantWelcome.default_name') : a.name)
+}
+
+/** The name an agent picker row shows: a crewmate reads under its label, like
+ *  every other surface that names it; a template has no label. The pickers'
+ *  filter searches this same text. */
+export function agentRowLabel(a: Pick<KiroCrewAgent, 'name' | 'display_name' | 'selection_kind'>): string {
+  return a.selection_kind === 'template' ? a.name : crewDisplayName(a)
 }
 
 interface Props {
@@ -153,7 +166,7 @@ export default function AgentSelector({ agents, defaultAgent, value, onChange, m
   const filtered = useMemo(
     () => filter
       ? agents.filter(a =>
-          (a.name + ' ' + (a.display_name ?? '')).toLowerCase().includes(filter.toLowerCase()))
+          (a.name + ' ' + crewDisplayName(a)).toLowerCase().includes(filter.toLowerCase()))
       : agents,
     [agents, filter],
   )
@@ -204,38 +217,35 @@ export default function AgentSelector({ agents, defaultAgent, value, onChange, m
   // popover asynchronously (an update event, a re-render, then an effect), so
   // there is a window — observed repeatedly in a real browser — where the
   // DIALOG still holds the listener and a single Escape closes both. Claiming
-  // the key at window capture, which runs before every document-level
-  // listener, and marking it defaultPrevented is the one deterministic order:
-  // every DismissableLayer skips its own onDismiss on a defaulted event, and
-  // the popup closes through closeToTrigger alone.
+  // the key as an overlay layer on the Escape stack (issue #25202), asked at
+  // window capture before every document-level listener, and marking it
+  // defaultPrevented is the one deterministic order: every DismissableLayer
+  // skips its own onDismiss on a defaulted event, and the popup closes through
+  // closeToTrigger alone. As the newest overlay it also answers ahead of a tip
+  // opened before it, which stays open.
   //
   // Scoped, because Escape is a shared key: only an Escape originating inside
   // this popup or on its trigger is claimed — one landing anywhere else (an
   // overlay stacked above that did not steal focus, the host form on touch
-  // where the popup never took focus) is left for its own surface, since
-  // consumers like Modal gate their dismissal on !defaultPrevented. A
-  // composition-cancel Escape is declined through the latch — the IME keeps
-  // its native action and no dismissal layer sees the key, so the popup
-  // stays open across the whole composition window, including WebKit's
-  // post-compositionend keydown that the raw flags cannot identify.
-  // Non-composing claimed keys are preventDefault'ed WITHOUT stopPropagation:
-  // handlers that must see every Escape regardless of who consumed it (voice
-  // read-back stop) still do.
-  useEffect(() => {
-    if (!open) return
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      const t = e.target
-      const inPopup = t instanceof Node
-        && (dropdownRef.current?.contains(t) || btnRef.current?.contains(t))
-      if (!inPopup) return
-      if (!imeLatch.claimKey(e)) return
-      e.preventDefault()
-      closeToTrigger()
-    }
-    window.addEventListener('keydown', onEsc, { capture: true })
-    return () => window.removeEventListener('keydown', onEsc, { capture: true })
-  }, [open, closeToTrigger, imeLatch])
+  // where the popup never took focus) passes to the next layer or its own
+  // surface, since consumers like Modal gate their dismissal on
+  // !defaultPrevented. A composition-cancel Escape is declined through the
+  // latch — the IME keeps its native action and no dismissal layer sees the
+  // key, so the popup stays open across the whole composition window,
+  // including WebKit's post-compositionend keydown that the raw flags cannot
+  // identify. A claimed key is preventDefault'ed and yielded rather than
+  // taken, so it is NOT stopped: handlers that must see every Escape
+  // regardless of who consumed it (voice read-back stop) still do.
+  useEscapeLayer(open, e => {
+    const t = e.target
+    const inPopup = t instanceof Node
+      && (dropdownRef.current?.contains(t) || btnRef.current?.contains(t))
+    if (!inPopup) return 'pass'
+    if (!imeLatch.claimKey(e)) return 'yield'
+    e.preventDefault()
+    closeToTrigger()
+    return 'yield'
+  }, ESCAPE_PRIORITY.overlay)
 
   const { onListKeyDown } = useListboxKeyboard({
     open,

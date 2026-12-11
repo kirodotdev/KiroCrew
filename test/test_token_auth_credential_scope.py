@@ -14,12 +14,15 @@ internal path gate, and the other siblings are ``test_token_auth_signing_secret.
 from __future__ import annotations
 
 import pytest
+from aiohttp.test_utils import make_mocked_request
 from token_auth_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _make_request,
     _ok_handler,
     clear_nonces,
 )
+from yarl import URL
 
+from kiro_crew.dashboard.crew_api_errors import CREDENTIAL_HINT
 from kiro_crew.dashboard.token_auth import (
     _api_pattern_matches,
     _app_owns_path,
@@ -58,6 +61,98 @@ def test_an_entry_marked_exact_matches_that_path_alone() -> None:
     assert not _api_pattern_matches("=/api/chat*", "/api/chatx")
     assert not _api_pattern_matches("=", "/")
     assert not _api_pattern_matches("=", "")
+
+
+def test_an_inner_star_part_stands_for_one_path_segment() -> None:
+    entry = "/api/crons/*/enable"
+    assert _api_pattern_matches(entry, "/api/crons/j1/enable")
+    assert _api_pattern_matches(f" {entry} ", "/api/crons/j1/enable")
+    for path in (
+        "/api/crons/j1",
+        "/api/crons/j1/run",
+        "/api/crons/j1/x/enable",
+        "/api/crons//enable",
+        "/api/crons",
+        "/api/crons/enable",
+    ):
+        assert not _api_pattern_matches(entry, path), path
+    # The entry's last part keeps its own rule, and an exact entry reads no `*`.
+    assert _api_pattern_matches("/api/crons/*/history/*", "/api/crons/j1/history/r1")
+    assert not _api_pattern_matches("/api/crons/*/history/*", "/api/crons/j1/run")
+    assert not _api_pattern_matches("=/api/crons/*/enable", "/api/crons/j1/enable")
+
+
+@pytest.mark.asyncio
+async def test_an_app_token_granted_one_cron_route_is_refused_the_others(monkeypatch) -> None:
+    import kiro_crew.dashboard.token_auth as _ta
+
+    monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: ("/api/crons/*/enable",))
+    mw = token_auth_middleware()
+    token = generate_token("cron-page", app="cron-page")
+    for method, path, status in (
+        ("POST", "/api/crons/j1/enable", 200),
+        ("DELETE", "/api/crons/j1", 403),
+        ("POST", "/api/crons/j1/run", 403),
+    ):
+        req = _make_request(path=path, query={"token": token}, method=method)
+        resp = await mw(req, _ok_handler)
+        assert resp.status == status, (method, path)
+
+
+@pytest.mark.parametrize(
+    ("method", "raw_path"),
+    [("DELETE", "/api/crons/j1%2Fenable"), ("PATCH", "/api/crons/j1%2fenable")],
+)
+@pytest.mark.asyncio
+async def test_an_escaped_slash_does_not_stand_in_for_an_inner_star_segment(
+    monkeypatch, method, raw_path
+) -> None:
+    # The router reads `j1%2Fenable` as one `{job_id}`, so the decoded path the
+    # scope check sees must not let `/api/crons/*/enable` admit another route.
+    import kiro_crew.dashboard.token_auth as _ta
+
+    monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: ("/api/crons/*/enable",))
+    mw = token_auth_middleware()
+    token = generate_token("cron-page", app="cron-page")
+    req = _make_request(path="/api/crons/j1/enable", query={"token": token}, method=method)
+    req.raw_path = f"{raw_path}?token={token}"
+    req.rel_url = URL(req.raw_path, encoded=True)
+    resp = await mw(req, _ok_handler)
+    assert resp.status == 403, (method, raw_path)
+
+
+def test_an_absolute_form_target_is_judged_by_its_path(monkeypatch) -> None:
+    # `raw_path` keeps an absolute-form target's scheme and host, whose two extra
+    # slashes would cancel two escaped ones; the router reads only the path.
+    import kiro_crew.dashboard.token_auth as _ta
+
+    monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: ("/api/crons/*/enable",))
+    for target, refused in (
+        ("http://x/api/crons/j1%2Fenable%2Fx", True),
+        ("http://x/api/crons/j1/enable", False),
+    ):
+        req = make_mocked_request("POST", target)
+        denied = _ta._enforce_app_scope(req, "cron-page", req.path)
+        assert (denied is not None) is refused, target
+
+
+def test_an_absolute_form_target_names_its_app_by_its_path() -> None:
+    import kiro_crew.dashboard.token_auth as _ta
+
+    req = make_mocked_request("GET", "http://x/api/apps/cron-page%2F..%2Fother/config")
+    assert _ta._enforce_app_scope(req, "cron-page", req.path) is not None
+
+
+def test_an_escaped_slash_keeps_every_other_entry_shape() -> None:
+    # Only an inner `*` reads the raw path; a prefix, trailing-`*` or exact entry
+    # keeps matching the decoded path, so `%2F` inside a file path still works.
+    raw = "/api/files/docs%2Freadme.md"
+    path = "/api/files/docs/readme.md"
+    for entry in ("/api/files", "/api/files/*", "/api/files/docs/*", "=" + path):
+        assert _api_pattern_matches(entry, path, raw), entry
+    entry, path = "/api/crons/*/enable", "/api/crons/j1/enable"
+    assert _api_pattern_matches(entry, path, path)
+    assert _api_pattern_matches(entry, path, "/api/crons/j%31/enable")
 
 
 def test_app_owns_path_boundaries() -> None:
@@ -113,7 +208,7 @@ def test_reserved_app_path_segments_stay_in_sync() -> None:
     """Drift guard: RESERVED_APP_PATH_SEGMENTS is defined
     INDEPENDENTLY in dashboard.token_auth and apps.manifest (duplicated rather
     than shared to avoid a manifest <-> token_auth import cycle). Both sets, plus
-    the literal /api/apps/<segment> route table in apps.routes.setup_routes, are
+    the literal /api/apps/<segment> route table in apps.routes.register_app_routes, are
     hand-maintained sources of truth that must agree; if they silently drift the
     _app_owns_path carve-out reopens for the un-mirrored segment (the CWE-269
     authorization bypass this fix closes). This asserts the two module sets are
@@ -141,6 +236,39 @@ async def test_app_token_denied_on_unscoped_endpoint(monkeypatch) -> None:
     req = _make_request(path="/api/sessions", query={"token": token})
     resp = await mw(req, _ok_handler)
     assert resp.status == 403
+
+
+@pytest.mark.asyncio
+async def test_app_token_refused_on_a_held_back_entry_is_told_how_to_fix_it(monkeypatch) -> None:
+    """The middleware's refusal body names the held-back entry and the approval step."""
+    import json
+    import time
+
+    import kiro_crew.dashboard.token_auth as _ta
+    from kiro_crew.dashboard.app_scope_refusal import GrantFacts
+
+    stamp = time.time()
+    # The scope check pins a not owner-enabled app to an empty allowlist first.
+    monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
+    monkeypatch.setattr(_ta, "_app_perms_cache", {"file-explorer": (stamp, ("/api/sessions",))})
+    facts = GrantFacts(
+        label="File Explorer",
+        declared=("/api/sessions", "/api/memory/*"),
+        held_back=("/api/memory/*",),
+    )
+    monkeypatch.setattr(_ta, "_app_grant_facts", {"file-explorer": (stamp, facts)})
+    mw = token_auth_middleware()
+    token = generate_token("file-explorer", app="file-explorer")
+    req = _make_request(path="/api/memory/search", query={"token": token})
+
+    resp = await mw(req, _ok_handler)
+
+    assert resp.status == 403
+    body = json.loads(resp.body)
+    assert body["code"] == "app_permission_not_approved"
+    assert body["pending_approval"] == ["/api/memory/*"]
+    assert "/apps/detail/file-explorer" in body["error"]
+    assert "Approve new permissions" in body["error"]
 
 
 @pytest.mark.asyncio
@@ -374,7 +502,7 @@ async def test_a_v1_route_without_a_credential_is_refused_with_the_crew_api_erro
         "error": {
             "type": "authentication_error",
             "code": "invalid_token",
-            "message": "Token required",
+            "message": f"Token required {CREDENTIAL_HINT}",
             "param": None,
             "request_id": "req_noauth1",
         }
@@ -407,7 +535,7 @@ async def test_an_app_token_on_an_owner_route_is_refused_as_owner_only(monkeypat
     monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: ())
     mw = token_auth_middleware()
     token = generate_token("file-explorer", app="file-explorer")
-    req = _make_request(path="/v1/crew/owner/bots", query={"token": token})
+    req = _make_request(path="/v1/crew/owner/bots", headers={"Authorization": f"Bearer {token}"})
     resp = await mw(req, _ok_handler)
     assert resp.status == 403
     error = json.loads(resp.body)["error"]
@@ -424,13 +552,22 @@ async def test_an_app_token_out_of_scope_on_an_api_route_keeps_the_flat_refusal(
     import kiro_crew.dashboard.token_auth as _ta
 
     monkeypatch.setattr(_ta, "_app_api_allowlist", lambda name: ())
+    monkeypatch.setattr(_ta, "_app_perms_cache", {})
+    monkeypatch.setattr(_ta, "_app_grant_facts", {})
     mw = token_auth_middleware()
     token = generate_token("file-explorer", app="file-explorer")
     resp = await mw(_make_request(path="/api/members", query={"token": token}), _ok_handler)
     assert resp.status == 403
+    # The dashboard's flat body, not the Crew API envelope and not ``owner_only``. No
+    # owner-enable marker exists for the app here, so the prime records it as off.
     assert json.loads(resp.body) == {
-        "error": "app token not permitted for this endpoint",
-        "code": "forbidden",
+        "error": (
+            'App "file-explorer" cannot call /api/members while it is turned off. To fix '
+            "this, the dashboard owner opens the app's page (Apps, Library, then Details "
+            'on file-explorer, or /apps/detail/file-explorer) and clicks "Enable".'
+        ),
+        "code": "app_disabled",
+        "pending_approval": [],
     }
 
 

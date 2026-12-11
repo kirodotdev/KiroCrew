@@ -166,6 +166,10 @@ describe('selectContinuable', () => {
     expect(selectContinuable(state({ messages: [msg('user')] }, [{ key: 'slot-1', executor: 'remote' }]))).toBe(false)
   })
 
+  it('is false on a read-only cron run transcript — the server refuses Continue there too', () => {
+    expect(selectContinuable(state({ messages: [msg('user')] }, [{ key: 'slot-1', executor: 'local', cron_run_read_only: true }]))).toBe(false)
+  })
+
   it('is false on a crew-bound slot whose relayed turn died mid-stream', () => {
     // An archive whose last relayed turn died ends on this trailing `error`
     // row, so without the guard the composer would offer a guaranteed-409
@@ -374,12 +378,18 @@ describe('selectTurnInterrupted', () => {
     expect(selectContinuable(s)).toBe(false)
   })
 
-  it('is true with a restored message queued behind an interrupted turn', () => {
-    // A restored queue entry (meta.restored===true) on an interrupted slot:
+  it.each(['restored', 'withdrawable'])('is true with a %s message queued behind an interrupted turn', (flag) => {
+    // A restored queue entry, or a sign-in put-back, on an interrupted slot:
     // both selectors return true and Resume is offered.
-    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next', { restored: true })] })
+    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), msg('queued', 'next', { [flag]: true })] })
     expect(selectTurnInterrupted(s)).toBe(true)
     expect(selectContinuable(s)).toBe(true)
+  })
+
+  it.each([[true, true], [false, false]])('a put-back head (%s) lets Resume past a plain card behind it: %s', (head, want) => {
+    const [held, plain] = [msg('queued', 'held', { withdrawable: true }), msg('queued', 'next')]
+    const s = state({ messages: [msg('user', 'a'), msg('error', 'boom'), ...(head ? [held, plain] : [plain, held])] })
+    expect(selectContinuable(s)).toBe(want)
   })
 
   it('reads the pane slot, not the active one, for a restored queue behind an interrupted turn', () => {
@@ -593,6 +603,11 @@ describe('slotIsRemoteBound', () => {
 
   it('is false when executor is absent — an older gateway still ships it, so an absent one is a missing lookup, not a bound slot', () => {
     expect(slotIsRemoteBound({})).toBe(false)
+  })
+
+  it('is true for a cron run transcript reopened read-only — the server answers 409 `cron_run_read_only`', () => {
+    expect(slotIsRemoteBound({ executor: 'local', cron_run_read_only: true })).toBe(true)
+    expect(slotIsRemoteBound({ executor: 'local', cron_run_read_only: false })).toBe(false)
   })
 
   it('is false for a missing slot (null / undefined)', () => {

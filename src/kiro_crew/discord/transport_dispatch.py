@@ -71,6 +71,7 @@ from kiro_crew.discord.attachments import (
 )
 from kiro_crew.discord.commands import (
     ConversationState,
+    after_bot_mention,
     build_help_text,
     is_bare_mid_turn_override,
     parse_command,
@@ -173,7 +174,8 @@ from kiro_crew.session_map import ConversationOwnershipConflict  # noqa: F401
 from kiro_crew.stats import Stats  # noqa: F401
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Sequence
+    from typing import Protocol
 
     from kiro_crew.context import ContextBuilder
     from kiro_crew.discord.client import DiscordClient
@@ -181,11 +183,16 @@ if TYPE_CHECKING:
     from kiro_crew.history import ConversationLog
     from kiro_crew.session import SessionManager
 
-    #: Where a command handler's single reply goes. A ``!`` text command binds
-    #: this to a channel message; a registered slash command binds it to the
-    #: interaction's own (ephemeral) callback. Handlers reply exactly once, so
-    #: neither binding needs a followup route.
-    ReplyFn = Callable[[str], Awaitable[None]]
+    class ReplyFn(Protocol):
+        """Where a command's replies go: a ``!`` text command binds this to channel
+        messages, a registered slash command to its own private interaction
+        messages. A handler may reply more than once. Returns the message id, or
+        None when the reply did not land."""
+
+        def __call__(
+            self, text: str, *, components: list[dict] | None = None
+        ) -> Awaitable[str | None]: ...
+
 
 from kiro_crew.messaging.queue_receipt import (
     ATTACHMENT_PLACEHOLDER,
@@ -280,12 +287,16 @@ class DiscordDispatcher:
     _handle_status = _commands._handle_status
     _channel_reply = _commands._channel_reply
     _run_reply_command = _commands._run_reply_command
+    _apply_privacy_mode = _commands._apply_privacy_mode
+    _recorded_mode_refusal = _commands._recorded_mode_refusal
 
     # transport_dispatch_interactions.py
     on_interaction = _interactions.on_interaction
     _interaction_actionable = _interactions._interaction_actionable
     _interaction_reply = _interactions._interaction_reply
     _on_command_interaction = _interactions._on_command_interaction
+    _on_autocomplete_interaction = _interactions._on_autocomplete_interaction
+    _on_message_command = _interactions._on_message_command
 
     # transport_dispatch_midturn.py
     _handle_resumed_busy = _midturn._handle_resumed_busy
@@ -301,6 +312,7 @@ class DiscordDispatcher:
     # transport_dispatch_ledger.py
     _record_turn = _ledger._record_turn
     _session_restricted = _ledger._session_restricted
+    _blocks_memory_reads = _ledger._blocks_memory_reads
     _uploads_restricted = _ledger._uploads_restricted
     _persist_turn = _ledger._persist_turn
 
@@ -349,6 +361,9 @@ class DiscordDispatcher:
         self._queue = ReceiptQueue()
         # session_key -> the running turn's renderer (for steer chips).
         self._active_renderers: dict[str, DiscordRenderer] = {}
+        # session_key -> (channel, provider) of the turn holding the session, for
+        # the mid-turn steer check (telegram's ``_turn_chats``).
+        self._turn_channels: dict[str, tuple[str, object]] = {}
         # channel_id -> (lock, in-flight deciders); dropped when the last one leaves.
         self._routing_locks: dict[str, tuple[asyncio.Lock, list[int]]] = {}
         # A message in governance predates a refusal but is not a decider yet.
@@ -357,6 +372,7 @@ class DiscordDispatcher:
             sessions,
             conv_log,
             self._allowed,
+            owner_id=getattr(getattr(cfg, "discord", None), "owner_id", ""),
         )
         # Kept as a direct alias for diagnostics/tests; the controller owns it.
         self._session_pickers = self._session_resume.pickers
@@ -374,7 +390,7 @@ class DiscordDispatcher:
         # ``messaging/queue_drain.py``.
         register_drain(_CHANNEL, self._drain_queue)
 
-    def _channel_turns(self) -> ChannelTurns:
+    def _channel_turns(self, images: Sequence[str] = ()) -> ChannelTurns:
         """The shared turn pipeline, with Discord's ledger, notice and surfacing as adapters.
 
         Built per message from the dispatcher's LIVE attributes (``sessions``,
@@ -383,6 +399,8 @@ class DiscordDispatcher:
         the gateways do through the orchestrator -- and a pipeline built once in
         ``__init__`` would keep the store it was given. Discord's remaining divergences from the pipeline's default are
         declared, not forked: each ``DISCORD_DRIFT`` member is retired by a ruling.
+        *images* are the pictures downloaded for the message, which the ledger keeps
+        with the row; read when the row is written, after the turn fetched them.
         """
         return ChannelTurns(
             _CHANNEL,
@@ -390,12 +408,13 @@ class DiscordDispatcher:
             ctx_builder=self.ctx_builder,
             dispatcher=self,
             agent=self._resolve_agent,
-            record=self._record_turn,
+            record=lambda record: self._record_turn(record, images),
             notice=lambda where, key, provider: self._maybe_notice(
                 where[0], where[1], key, provider
             ),
             surface=self._surface_own_session,
             restricted=self._session_restricted,
+            blocks_reads=self._blocks_memory_reads,
             conv_log=self.conv_log,
             slot_state=lambda: getattr(self._session_resume, "dashboard_state", None),
             # ``_APPROVAL_REGISTRY`` is ``DiscordApprovalDecider`` under a second
@@ -437,8 +456,9 @@ class DiscordDispatcher:
             self._allowed.clear()
             self._allowed.update(users)
             # The ``!sessions`` owner is the third copy of the roster and must
-            # move with it: an added second identity revokes the surface now.
-            self._session_resume.reconfigure(self._allowed)
+            # move with it: an added second identity, or a removed named owner,
+            # revokes the surface now.
+            self._session_resume.reconfigure(self._allowed, getattr(section, "owner_id", ""))
         threads = _coerce_snowflakes(getattr(section, "allowed_thread_ids", None))
         if threads is None:
             logger.warning(
@@ -463,14 +483,20 @@ class DiscordDispatcher:
         drain: bool = True,
         interpret_commands: bool = True,
         origin_tag: str = "",
+        resume_routing: bool = False,
         monitor_completion: MonitorCompletionHook | None = None,
         monitor_session_key: str | None = None,
         skill_trigger_text: str | None = None,
+        reply: ReplyFn | None = None,
     ) -> MonitorDispatchResult | None:
         """Drive one authorized inbound message through the channel turn pipeline.
 
         ``skill_trigger_text`` is what skill triggers match when the text was
         generated rather than typed (an AutoNudge cycle); ``None`` matches the text.
+
+        ``reply`` is where a COMMAND's answers go; ``None`` posts them to the
+        channel. A slash command passes its private interaction sink, so no
+        answer to it is posted where the rest of a thread can read it.
 
         ``interpret_commands`` says whether *text* may execute as a command
         (model-authored text never may). Resume routing is consulted when
@@ -487,7 +513,9 @@ class DiscordDispatcher:
         them. An ``[OPTIONS:]`` press dispatches with commands off but a
         non-empty tag: the buttons were rendered on the bound session's own
         reply, so the choice belongs to that session even though its label must
-        not execute as a command.
+        not execute as a command. ``resume_routing`` asks for routing with
+        commands off and no tag: a person's own request whose text is data (a
+        message command's quoted message) belongs to the session they drive.
 
         ``origin_tag`` is the provenance stamp a pressed option button carried
         (see :func:`~kiro_crew.discord.renderer.session_provenance_tag`). When
@@ -512,10 +540,12 @@ class DiscordDispatcher:
         thread_id = msg.thread_id or ""
         scope_id = self._scope_id(user_id, thread_id)
         text = msg.text
+        if interpret_commands:
+            text = after_bot_mention(text, getattr(self.client, "bot_user_id", ""))
         native_session_key = self._session_key(user_id, thread_id)
 
         async def _resolve_refused_route() -> RoutingDecision:
-            if not (interpret_commands or bool(origin_tag)):
+            if not (interpret_commands or bool(origin_tag) or resume_routing):
                 return RoutingDecision()
             async with self._routing_turn(channel_id):
                 return await self._session_resume.route(channel_id)
@@ -546,8 +576,23 @@ class DiscordDispatcher:
             self.sessions,
             channel_type="discord",
             route=inbound_route,
-            restricted=(True if monitor_completion is not None else _refused_turn_restricted),
+            # A private command is never spooled: the restart notice quotes the
+            # spooled text back into the conversation, where a thread reads it.
+            # Nor is a `!temporary` / `!incognito` message: its mode is not on yet,
+            # and the spool would keep the text the modifier promised not to save.
+            restricted=(
+                True
+                if monitor_completion is not None
+                or reply is not None
+                or (interpret_commands and _commands.is_privacy_message(text))
+                else _refused_turn_restricted
+            ),
         ):
+            if reply is not None:
+                await reply(
+                    "⏳ The gateway is restarting, so the command did not run. "
+                    "Run it again in a moment."
+                )
             return MonitorDispatchResult.BUSY if monitor_completion is not None else None
 
         # Attachments make this a content-bearing turn, not a control command.
@@ -606,8 +651,9 @@ class DiscordDispatcher:
         # `!compact` and `!stop` act on the resolved session, so after a binding was
         # destroyed they would compact or cancel the NATIVE DM session while the user
         # believes they drive the resumed one; deciding here makes that structural.
+        say = reply or self._channel_reply(channel_id)
         route = RoutingDecision()
-        wants_routing = interpret_commands or bool(origin_tag)
+        wants_routing = interpret_commands or bool(origin_tag) or resume_routing
         if wants_routing and cmd not in _DETACH_EXEMPT_COMMANDS:
             async with self._routing_turn(channel_id) as queued:
                 route = await self._session_resume.route(channel_id)
@@ -615,7 +661,7 @@ class DiscordDispatcher:
                     # Settle only once the refusal landed AND nobody who predates it
                     # is still in governance or queued: otherwise that message could
                     # route into a transcript the user never chose.
-                    landed = await self.client.send_message(channel_id, route.refusal)
+                    landed = await say(route.refusal)
                     if landed and len(queued) == 1 and not self._routing_checks.get(channel_id):
                         await self._session_resume.settle(channel_id, route)
                     return monitor_result
@@ -623,7 +669,7 @@ class DiscordDispatcher:
             try:
                 left_resumed = await self._session_resume.leave_resumed_session(channel_id)
             except ResumeReleaseError:
-                await self.client.send_message(channel_id, _RELEASE_FAILURE)
+                await say(_RELEASE_FAILURE)
                 return monitor_result
             self._conv.bump_gen(scope_id)
             new_session_key = self._session_key(user_id, thread_id)
@@ -637,11 +683,13 @@ class DiscordDispatcher:
                 message = "✅ New conversation started — left the resumed session."
             if not saved:
                 message += "\n⚠️ The new conversation could not be saved for restart."
-            await self.client.send_message(channel_id, message)
+            await say(message)
             return monitor_result
         if cmd == "compact":
             self._conv.clear_awaiting(scope_id)
-            await self._handle_compact(user_id, channel_id, thread_id, route.resumed_key)
+            await self._handle_compact(
+                user_id, channel_id, thread_id, route.resumed_key, reply=reply
+            )
             return monitor_result
         if cmd in ("sessions", "bot"):
             # DM-ONLY. The owner gate answers WHO may resume, not WHERE the
@@ -651,8 +699,7 @@ class DiscordDispatcher:
             # member of that thread. Resume is inherently a private-surface
             # operation, so refuse outside a DM rather than redacting harder.
             if thread_id:
-                await self.client.send_message(
-                    channel_id,
+                await say(
                     f"🔒 `!{cmd}` works only in a direct message — it lists and "
                     "replays private conversations, so it will not post "
                     "them into a shared thread. DM me instead.",
@@ -676,21 +723,21 @@ class DiscordDispatcher:
             )
             return monitor_result
         if cmd == "link":
-            await self._handle_link(user_id, channel_id, thread_id, route.resumed_key)
+            await self._handle_link(user_id, channel_id, thread_id, route.resumed_key, reply=reply)
             return monitor_result
         if cmd == "unlink":
-            await self._handle_unlink(user_id, channel_id, thread_id)
+            await self._handle_unlink(user_id, channel_id, thread_id, reply=reply)
             return monitor_result
         if cmd == "help":
-            await self.client.send_message(channel_id, build_help_text())
+            await say(build_help_text())
             return monitor_result
         if cmd == "stop":
-            await self._handle_stop(user_id, channel_id, thread_id, route.resumed_key)
+            await self._handle_stop(user_id, channel_id, thread_id, route.resumed_key, reply=reply)
             return monitor_result
         if cmd in _REPLY_COMMANDS:
             await self._run_reply_command(
                 cmd,
-                self._channel_reply(channel_id),
+                say,
                 user_id=user_id,
                 thread_id=thread_id,
                 text=text,
@@ -702,16 +749,18 @@ class DiscordDispatcher:
                 scope_id,
                 route.resumed_key or self._session_key(user_id, thread_id),
                 parse_command_argument(text),
+                reply=reply,
+                user_id=user_id,
             )
             return monitor_result
         if cmd == "agent":
             if route.resumed_key is not None:
-                reply = (
+                agent_reply = (
                     "ℹ️ This conversation continues a dashboard session, so its agent "
                     "is changed from the dashboard. Send `!new` to start one here."
                 )
             else:
-                reply = await handle_channel_agent_command(
+                agent_reply = await handle_channel_agent_command(
                     self._agent_picks,
                     scope_id,
                     parse_command_argument(text),
@@ -722,8 +771,58 @@ class DiscordDispatcher:
                     session_key=lambda: self._session_key(user_id, thread_id),
                     prefix="!",
                 )
-            await self.client.send_message(channel_id, reply)
+            if not parse_command_argument(text):
+                # A user who thinks of their Bots as agents lands here, and a
+                # Bot is not a Kiro agent this reply could name. Inline, so the
+                # facade binds no name the composition pin does not list.
+                agent_reply += "\n\nLooking for a Bot? Send `!bot` in a DM."
+            await say(agent_reply)
             return monitor_result
+        # `!temporary` / `!incognito` (Slack's modifiers, on the shared
+        # ``privacy_mode``). The mode is applied to the key the turn finally runs
+        # under, after the idle/daily rotation below: marking the pre-rotation key
+        # would leave the turn unprotected while reporting success. A bare modifier
+        # rotates first for the same reason, then only marks.
+        privacy_request: str | None = None
+        # A caption on an attachment is never a command, but a modifier there still
+        # applies, as on Slack: the file is the turn's content, and dropping the
+        # mode would record the very message the user asked to keep private.
+        lead = parse_command(text) if interpret_commands else None
+        if cmd not in _commands._PRIVACY_COMMANDS and msg.attachments:
+            cmd = lead if lead in _commands._PRIVACY_COMMANDS else cmd
+        if (
+            interpret_commands
+            and cmd not in _commands._PRIVACY_COMMANDS
+            and _commands.is_privacy_message(text)
+        ):
+            # `!queue !incognito <msg>` would queue or steer the words with no mode on.
+            await say(_commands._PRIVACY_PREFIXED_REFUSAL)
+            return monitor_result
+        if cmd in _commands._PRIVACY_COMMANDS:
+            if route.resumed_key is not None:
+                await say(_commands._PRIVACY_RESUMED_REFUSAL)
+                return monitor_result
+            if self.sessions.is_busy(self._session_key(user_id, thread_id)):
+                await say(_commands._PRIVACY_BUSY_REFUSAL.format(mode=cmd))
+                return monitor_result
+            rest = parse_command_argument(text)
+            if not rest and not msg.attachments:
+                self._conv.maybe_rotate(
+                    scope_id,
+                    time.time(),
+                    idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
+                    daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
+                )
+                applied = await self._apply_privacy_mode(
+                    cmd, self._session_key(user_id, thread_id), user_id, say
+                )
+                if applied is False:
+                    # Already on, so apply_mode said nothing; silence reads as failure.
+                    await say(_commands.privacy_mode.notice(cmd))
+                return monitor_result
+            privacy_request = cmd
+            text = rest
+            cmd = None
         # A lone `!queue` / `!steer` is a directive missing its message body, and
         # an unrecognized `!token` is a mistyped command. Both would otherwise be
         # forwarded verbatim, and the model answers the literal string — which
@@ -734,15 +833,16 @@ class DiscordDispatcher:
         # been stripped off `text`, so what is left is the user's real message.
         if interpret_as_command and override_mode is None:
             if is_bare_mid_turn_override(text):
-                await self.client.send_message(
-                    channel_id,
-                    "Those take a message: `!queue <msg>` or `!steer <msg>`.",
-                )
+                await say("Those take a message: `!queue <msg>` or `!steer <msg>`.")
                 return monitor_result
             usage = unknown_command_usage(text)
             if usage:
-                await self.client.send_message(channel_id, usage)
+                await say(usage)
                 return monitor_result
+        if reply is not None:
+            # A private command never becomes a turn: a turn streams its answer
+            # into the channel, where the rest of a thread can read it.
+            return monitor_result
 
         # ── Mid-turn concurrency: check the CURRENT-generation key BEFORE any
         # idle/daily rotation (see the Telegram dispatcher's rationale). ──
@@ -767,6 +867,11 @@ class DiscordDispatcher:
             await self.client.send_message(channel_id, _STALE_OPTIONS_REFUSAL)
             return monitor_result
         if self.sessions.is_busy(session_key):
+            if privacy_request is not None:
+                # Checked above too; a turn that started since must not take the
+                # message into its queue or steer with no mode on.
+                await say(_commands._PRIVACY_BUSY_REFUSAL.format(mode=privacy_request))
+                return monitor_result
             if origin_tag:
                 # A tagged press must never enter the busy path: `_handle_busy`
                 # enqueues BARE TEXT and the drain replays it without the tag,
@@ -778,10 +883,13 @@ class DiscordDispatcher:
                 # press-specific remedy instead of the typed-message one.
                 await self.client.send_message(channel_id, _BUSY_OPTIONS_REFUSAL)
                 return monitor_result
-            if monitor_completion is not None:
+            from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+            if monitor_completion is not None or refuse_generated_turn():
                 # This is the dispatcher's concurrency boundary. A synthetic
-                # monitor wake must retry its durable claim, never steer or
-                # queue itself into an unrelated in-flight turn.
+                # monitor wake must retry its durable claim, and a plain nudge
+                # skips its cycle: neither steers or queues itself into an
+                # unrelated in-flight turn.
                 return MonitorDispatchResult.BUSY
             if resumed_key is not None:
                 # NOT `_handle_busy`: that queues into THIS dispatcher's queue,
@@ -828,6 +936,13 @@ class DiscordDispatcher:
             # A wake belongs to the conversation's OWN session; a resumed session's
             # surface owns its turns.
             return MonitorDispatchResult.UNAVAILABLE
+        if (
+            privacy_request is not None
+            and await self._apply_privacy_mode(privacy_request, session_key, user_id, say) is None
+        ):
+            # Refused, audited and announced by apply_mode: running the message
+            # with the mode dropped is the leak the modifier exists to prevent.
+            return monitor_result
         decider = (
             DiscordApprovalDecider(session_key=session_key)
             if self.approval_mode == APPROVAL_INTERACTIVE
@@ -837,15 +952,19 @@ class DiscordDispatcher:
         # the narrowing the top of this method asserted.
         client = self.client
         built: list[DiscordRenderer] = []
+        # Written in ``_prepare``, once the session is held: the renderer is
+        # published before the acquire, so a turn waiting for the key has one too.
+        turn_channel: list[tuple[str, object]] = []
         attachment_temp_paths: list[str] = []
+        attachment_images: list[str] = []
         attachments_fetched: list[Any] = []
 
         async def _renderer(muted: bool) -> DiscordRenderer:
-            # Both render toggles are read PER TURN rather than off the boot-time
-            # config, so changing one in the dashboard takes effect on the next
-            # message instead of at the next restart. That matches Slack, which reads
-            # the same two fields per message, and it is why the settings API reports
-            # them as needing no restart.
+            # The render toggles are read PER TURN rather than off the boot-time
+            # config, so changing one takes effect on the next message instead of at
+            # the next restart. That matches Slack, which reads its own fields per
+            # message, and it is why the settings API reports them as needing no
+            # restart.
             # Off-loop: the per-turn read is a real config.json read plus schema
             # validation, so on the gateway's single loop it stalls every other chat
             # and heartbeat task on a slow disk. Reading fresh is the point of the
@@ -859,6 +978,7 @@ class DiscordDispatcher:
                 uploads_allowed=not await self._uploads_restricted(session_key),
                 reactions_enabled=render_cfg[0],
                 show_thinking=render_cfg[1],
+                show_timing_footer=render_cfg[2],
                 # The phase emoji goes on the USER'S OWN message, the way Slack's
                 # controller keys on the inbound `ts`: it is a progress marker on the
                 # thing that started the turn, so it costs no extra bubble. Without
@@ -894,6 +1014,8 @@ class DiscordDispatcher:
             # cannot render at all and the footer silently ships without the one
             # number that tells a user when to run `!compact`.
             renderer.bind_context_source(provider)
+            turn_channel[:] = [(channel_id, provider)]
+            self._turn_channels[session_key] = turn_channel[0]
             if not msg.attachments:
                 return prompt
             # Acquired before this attachment I/O: a large download yields
@@ -903,6 +1025,7 @@ class DiscordDispatcher:
             if not attachments_fetched:
                 result = await process_discord_attachments(client, msg.attachments)
                 attachment_temp_paths.extend(result.temp_paths)
+                attachment_images.extend(result.image_paths)
                 attachments_fetched.append(result)
             return append_attachment_context(prompt, attachments_fetched[0])
 
@@ -916,7 +1039,7 @@ class DiscordDispatcher:
 
         _pick_before = self._model_pref.get(scope_id)
         try:
-            outcome = await self._channel_turns().answer(
+            outcome = await self._channel_turns(attachment_images).answer(
                 Asker(
                     session_key,
                     chan_id,
@@ -924,6 +1047,14 @@ class DiscordDispatcher:
                     # generated work whose own loop re-fires after a restart.
                     route=inbound_route,
                     start_priority=person_priority(msg.person_origin),
+                    # The token ``!stop`` names this sender by, built as it builds it.
+                    owner=_entry_owner(
+                        _QueuedOrigin(
+                            user_id=str(user_id),
+                            channel_id=str(channel_id),
+                            thread_id=str(thread_id or ""),
+                        )
+                    ),
                     audit_caller=f"discord:{user_id}",
                     reply_to=(channel_id, scope_id),
                     resumed=resumed_key is not None,
@@ -953,6 +1084,8 @@ class DiscordDispatcher:
                     else None
                 ),
                 skill_trigger_text=skill_trigger_text,
+                # Only an option press carries a tag; its label goes as written.
+                quick_prompts=not origin_tag,
             )
             if resumed_key is None and outcome.stop_reason is not None:
                 # The pick is what `!model` shows and a cold start re-applies, so
@@ -969,9 +1102,15 @@ class DiscordDispatcher:
                     before=_pick_before,
                 )
         finally:
+            if monitor_completion is None:
+                # A turn's end is activity: the idle reset counts from here, not
+                # from when a long turn started.
+                self._conv.record_turn_end(scope_id, time.time())
             # Identity-checked: a later turn on this key may have published its own.
             if built and self._active_renderers.get(session_key) is built[0]:
                 self._active_renderers.pop(session_key)
+            if turn_channel and self._turn_channels.get(session_key) is turn_channel[0]:
+                self._turn_channels.pop(session_key)
             await asyncio.to_thread(cleanup_attachments, attachment_temp_paths)
 
         # Drain anything queued during the turn (queue_mode == "queue").
@@ -1287,6 +1426,8 @@ class DiscordDispatcher:
         channel_id: str,
         thread_id: str,
         resumed_key: str | None,
+        *,
+        reply: ReplyFn | None = None,
     ) -> None:
         """Hard cancel: abort the in-flight turn and clear THIS caller's queued messages.
 
@@ -1313,7 +1454,7 @@ class DiscordDispatcher:
                     user_id=str(user_id), channel_id=str(channel_id), thread_id=str(thread_id or "")
                 )
             ),
-            deliver=lambda text: self.client.send_message(channel_id, text),  # type: ignore[union-attr]
+            deliver=reply or self._channel_reply(channel_id),
         )
 
     # ── Public injection surface ────────────────────────────────────────────
@@ -1337,8 +1478,8 @@ class DiscordDispatcher:
         # Deny-by-default (interactions bypass transport.receive, so re-check).
         return bool(user_id) and bool(self._allowed) and user_id in self._allowed
 
-    def _render_config(self) -> tuple[bool, bool]:
-        """``(reactions_enabled, show_thinking)`` for the turn about to start.
+    def _render_config(self) -> tuple[bool, bool, bool]:
+        """``(reactions_enabled, show_thinking, show_timing_footer)`` for the turn about to start.
 
         May block (the fallback ``load()`` stats config.json and validates it),
         so callers run it off the event loop.
@@ -1348,15 +1489,19 @@ class DiscordDispatcher:
         expects the next message to be quiet, not the next restart. A failed read
         keeps the shipped defaults rather than failing the turn, because neither
         toggle is a security control: the loud default is the safe one to fall
-        back to for reactions, and the quiet default is the safe one for
-        reasoning.
+        back to for reactions and the footer, and the quiet default is the safe
+        one for reasoning.
         """
         try:
             discord_cfg = self._live_cfg().discord
-            return bool(discord_cfg.reactions_enabled), bool(discord_cfg.show_thinking)
+            return (
+                bool(discord_cfg.reactions_enabled),
+                bool(discord_cfg.show_thinking),
+                bool(discord_cfg.show_timing_footer),
+            )
         except Exception:
             logger.warning("discord: could not read the render toggles", exc_info=True)
-            return True, False
+            return True, False, True
 
     # ── Live config ────────────────────────────────────────────────────────
 

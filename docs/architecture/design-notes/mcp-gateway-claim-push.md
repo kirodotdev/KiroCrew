@@ -60,6 +60,17 @@ Push (new): gateway rekey() ─────────────────�
    "caller": {...}}` and reads one ack. `pid_start_id` is the runtime's process
    start token (`platform_compat.get_process_start_id`; `None` where
    unavailable). The session token is omitted for legacy/tokenless runtimes.
+   The token read, and an agent binding's token and confinement-tier reads, run
+   off the loop on their own pool (`claim_pool.claim_executor`, `mc-claim`), not
+   the teardown pool, so wedged teardown work cannot spend a claim's budget.
+   The first claim or binding builds that pool on a worker thread
+   (`claim_pool.warm_claim_pool`), so the build's thread starts never run on
+   the loop. When that pool cannot run the work (the host refuses it a
+   thread, `RuntimeError` or `MemoryError`, or it refuses new work after
+   shutdown at exit), the claim logs at WARNING and returns `False`, as an
+   unanswered claim does, and the next claim retries it. A binding's
+   confinement-tier read then runs again on the loop's default executor, and
+   a tier neither pool can read counts as confined.
    Fire-and-forget (`schedule_claim`), bounded at 5 s, no-ops cleanly when
    preconditions are missing. The ack is one of three: `claimed` (connections
    retargeted) returns `True` and logs at INFO; `claim-noop` (accepted,
@@ -89,10 +100,18 @@ Push (new): gateway rekey() ─────────────────�
   an existing identity.
 - The gateway-initiated `claim` may **replace** an existing identity, but a
   session token narrows replacement to that session's connections (plus legacy
-  tokenless connections on a runtime that hosts a single live session). Trust is established by the local transport's
-  positive same-principal check: Linux `SO_PEERCRED`, macOS `LOCAL_PEERCRED`,
-  or the Windows named-pipe owning-process SID. POSIX mode bits and the Windows
-  owner-only DACL are defense in depth.
+  tokenless connections on a runtime that hosts a single live session). The
+  local transport's positive same-principal check comes first: Linux
+  `SO_PEERCRED`, macOS `LOCAL_PEERCRED`, or the Windows named-pipe
+  owning-process SID. POSIX mode bits and the Windows owner-only DACL are
+  defense in depth. Same user is not enough on its own: gatewayd accepts a
+  `claim` (and an `abort`) only from its owning gateway or its exec successor,
+  or from a sender whose frame carries a valid `control_proof`, an HMAC over
+  the frame under a subkey of `token_signing.key` that every sandbox tier
+  hides from agent processes (`daemon/control.py::_control_sender_refusal`,
+  `mcp_gateway/control_proof.py`). Any other claim gets `claim-rejected` and
+  is audited as denied. A daemon started without `--owner-pid`, or a platform
+  with no peer-pid mechanism, keeps the same-uid gate alone.
 - Malformed claims (non-int pid, pid ≤ 1, empty/missing session key) update
   nothing and are audited as denied.
 - A claim naming a **recycled PID** never lands on the pre-recycle
@@ -103,8 +122,11 @@ Push (new): gateway rekey() ─────────────────�
 
 The recaller poll is retained for claim-frame loss and gatewayd restarts
 (a restart empties `_CONN_INDEX`; stubs reconnect and re-register, and a
-still-key-less register restarts the poll). Its 180 s deadline is replaced by
-unbounded polling with interval backoff (1.5 s → 30 s cap), so it can never
+still-key-less register restarts the poll). Only a stub whose register carries
+no `stub_session_token` runs it: gatewayd refuses every recaller on a
+token-carrying connection, which claim-push alone names. The poll's 180 s
+deadline is replaced by unbounded polling with interval backoff
+(1.5 s → 30 s cap), so it can never
 permanently strand a connection while costing a long-idle pool stub one
 identity probe per 30 s.
 

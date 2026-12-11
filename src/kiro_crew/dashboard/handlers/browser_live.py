@@ -51,17 +51,22 @@ from kiro_crew.browser_harness.live_hub import (
     handback_text,
 )
 from kiro_crew.browser_harness.takeover import InputEventError
+from kiro_crew.dashboard import full_chat_waits
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
 )
 from kiro_crew.dashboard.handlers.browser_policy import browse_refusal
+from kiro_crew.dashboard.slot_buffers import MAX_SLOT_KEY_CHARS
 from kiro_crew.dashboard.state import _normalize_slot_key
 
 logger = logging.getLogger(__name__)
 
-#: A session key is an opaque slot key; bounded so it cannot carry free text.
-_SESSION_KEY_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+#: A session key is an opaque slot key; bounded so it cannot carry free text. The
+#: bound is the slot key's own (``MAX_SLOT_KEY_CHARS``) plus the ``dashboard:``
+#: prefix ``_normalize_slot_key`` strips, so every slot this dashboard owns passes.
+_SESSION_KEY_MAX_CHARS = len("dashboard:") + MAX_SLOT_KEY_CHARS
+_SESSION_KEY_RE = re.compile(rf"[A-Za-z0-9_.:-]{{1,{_SESSION_KEY_MAX_CHARS}}}")
 
 #: Largest input-event body; a real one is under 200 bytes.
 _MAX_BODY_BYTES = 4 * 1024
@@ -73,15 +78,20 @@ def _sel() -> Any:
     return sel()
 
 
-def _audit(request: web.Request, *, operation: str, outcome: str, error: str = "") -> None:
-    """Best-effort SEL audit; a logging failure never changes the answer."""
+def _audit(
+    request: web.Request, *, operation: str, outcome: str, error: str = "", resources: str = ""
+) -> None:
+    """Best-effort SEL audit; a logging failure never changes the answer.
+
+    *resources* defaults to the request path.
+    """
     try:
         _sel().log_api_access(
             caller=str(request.get("user") or "dashboard"),
             operation=operation,
             outcome=outcome,
             source="dashboard",
-            resources=request.path,
+            resources=resources or request.path,
             error=error,
         )
     except Exception:
@@ -115,18 +125,20 @@ def _owned_session_key(request: web.Request, body: dict[str, Any]) -> str | None
 Action = Callable[[LiveHub, str, dict[str, Any]], Awaitable[dict[str, Any] | web.Response]]
 
 
-def _turned_off_app(request: web.Request, key: str) -> str:
-    """The app that owns *key*'s slot when that app is turned off, else "".
+def _slot_app(request: web.Request, key: str) -> str:
+    """The app that owns *key*'s slot, or "" for a person's own chat."""
+    slots = getattr(request.app["state"], "_slots", None) or {}
+    return str(getattr(slots.get(key), "_app", "") or "")
+
+
+def _turned_off_app(app: str) -> str:
+    """*app* when that app is turned off, else "".
 
     Who may see or drive the browser of an app's slot: no one while the app is off,
     from any surface (its own page's ``BrowserView`` or the chat card), because the
     app that owns the slot is not running. A person's own chat has no app and is not
     affected. Ending something (hand back, close) is always allowed.
     """
-    slots = getattr(request.app["state"], "_slots", None) or {}
-    app = str(getattr(slots.get(key), "_app", "") or "")
-    if not app:
-        return ""
     from kiro_crew.apps.manager import is_app_enabled  # noqa: PLC0415 - apps sit below dashboard
 
     return "" if is_app_enabled(app) else app
@@ -184,7 +196,10 @@ async def _run(
     if key is None:
         return _error("unknown_session", "session_key does not name an open session", 404)
     hub = get_live_hub()
-    off_app = "" if policy == UNGATED else await asyncio.to_thread(_turned_off_app, request, key)
+    app = "" if policy == UNGATED else _slot_app(request, key)
+    # Only an app's chat has a record to read off the loop: a person's own chat makes no
+    # worker-thread hop here on its acks, which come once per frame per open tab.
+    off_app = await asyncio.to_thread(_turned_off_app, app) if app else ""
     if off_app:
         # The app was turned off since this view opened (another tab, the CLI):
         # end what is still running, so a stale page cannot keep the stream or a
@@ -397,6 +412,8 @@ def bind_live_hub(state: Any) -> LiveHub:
     publish = getattr(state, "deliver_ws_owners", None)
     send_frame = getattr(state, "deliver_ws_owners_bytes", None)
     hub.bind(publish, send_frame)
+    # A parked ask is one of the waits the slot list's ``needs_full_chat`` reports.
+    hub.watch_asks(lambda _key: full_chat_waits.push_slot_list(state))
     hub.attach_recorder(get_recorder())
     refresh_live_config(hub)
     return hub

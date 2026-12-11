@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import session_cleanup_leftovers as _leftovers
 from kiro_crew import session_cleanup_spare as _spare
+from kiro_crew import session_cleanup_token_sweep as _token_sweep
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.metrics.events import SESSION_RUNTIME_RECONCILE
 from kiro_crew.process_identity import (
@@ -33,13 +34,16 @@ from kiro_crew.process_identity import (
 from kiro_crew.runtime_ownership import authorize_runtime_kill
 from kiro_crew.runtime_reconcile import build_reconciler
 from kiro_crew.session_background_hold import background_hold_secs, hold_expired_reason
+from kiro_crew.session_idle_clock import idle_limit as _idle_limit
 from kiro_crew.session_idle_clock import last_activity as _last_activity
 from kiro_crew.session_rss_rebound import (
     RssFootprint,
     RssHold,
     RssRecycle,
     judge_rss_reading,
+    last_release_by_pid,
     prune_rss_records,
+    reading_settling,
     rss_recycle_reason,
 )
 from kiro_crew.watchdog import SessionWatchdog
@@ -111,6 +115,7 @@ class CleanupOwner(Protocol):
     _watchdog: SessionWatchdog
     on_session_expire: Callable[[str], None] | None
     on_stuck_turn: Callable[[str, float], None] | None
+    on_idle_expired: Callable[[str], None] | None
     on_rss_hold: Callable[[str, RssHold], None] | None
 
     async def _cleanup_loop(self) -> None: ...
@@ -201,6 +206,8 @@ class CleanupState:
     scope_reap_failure_warned_at: float | None = None
     stuck_reported: dict[str, float] = field(default_factory=dict)
     last_pycache_gc: float | None = None
+    # When the session-token mapping prune last ran (``SESSION_TOKEN_PRUNE_INTERVAL_SECS``).
+    last_session_token_prune: float | None = None
     active_dashboard_slots: set[str] | None = None
     # Every session key a dashboard slot has owned since boot, which is what
     # makes "this session's owner is gone" answerable for a key of ANY shape.
@@ -312,6 +319,7 @@ class CleanupDeps:
     provider_background_launch: Callable[[LLMProvider], tuple[float, str] | None] = (
         _no_background_launch
     )
+    idle_held_keys: Callable[[], frozenset[str]] = frozenset  # SessionManager.set_idle_hold
 
 
 class SessionCleanup:
@@ -807,6 +815,7 @@ class SessionCleanup:
         # Cached within the tick only: the next tick re-measures, as the tree grows.
         rss_by_pid: dict[int, int] = {}
         if candidates and measure is not None:
+            released = last_release_by_pid((pid, s.last_used) for _k, pid, s in candidates)
             for key, pid, session in candidates:
                 rss = rss_by_pid.get(pid)
                 if rss is None:
@@ -814,6 +823,9 @@ class SessionCleanup:
                     rss = await loop.run_in_executor(executor, measure, pid)
                     rss_by_pid[pid] = rss
                     _spare.note_rss_measured(pid, rss)
+                ceiling, quiet = _spare.rss_limit_for(self, pid), now - released[pid]
+                if reading_settling(key, quiet, rss, ceiling, self._deps.logger):
+                    continue
                 limit = _spare.rss_limit_for(self, pid, rss)
                 # ``None`` leaves the session running: it is under the ceiling, its
                 # runtime's own footprint is over it, or recycling it cannot help.
@@ -1224,7 +1236,7 @@ class SessionCleanup:
             await self._sweep_session_roots()
             await self._sweep_sandbox_artifacts()
             await self._sweep_session_pid_mappings()
-            await self._sweep_session_token_mappings()
+            await self._maybe_sweep_session_token_mappings()
             await self._sweep_member_pid_bindings()
             await self._sweep_session_staging_temps()
             await self._sweep_shell_audit_log()
@@ -1319,38 +1331,12 @@ class SessionCleanup:
                 type(exc).__name__,
             )
 
+    async def _maybe_sweep_session_token_mappings(self) -> None:
+        await _token_sweep.maybe_sweep_session_token_mappings(self)
+
     async def _sweep_session_token_mappings(self) -> None:
-        """Retract ``session_token_*.sig`` mappings unrefreshed past their age limit.
-
-        Every started session publishes one, and the pass that removes them,
-        ``session_pid._prune_stale_session_token_files``, is otherwise reached
-        only from ``cleanup_orphaned_sessions`` (startup and graceful shutdown).
-        A gateway that keeps running, or that is only ever stopped by a kill,
-        would hold one file per session it has started. The pass needs nothing
-        added, only a caller on a bounded cadence, which this tick is.
-
-        Age is the pass's only signal and it is safe at any cadence: a live
-        session republishes its mapping at the start of every turn, before
-        anything in that turn can call a tool, so the TTL never costs a
-        live session its identity. Blocking glob and unlinks over the same-uid
-        agent-writable data home, so it runs on the maintenance executor like
-        the session-pid mapping sweep.
-        """
-        try:
-            removed = await asyncio.get_running_loop().run_in_executor(
-                self._deps.get_maintenance_executor(),
-                self._deps.prune_session_token_mappings,
-            )
-            if removed:
-                self._deps.logger.info(
-                    "Periodic sweep: retracted %d stale session-token mappings",
-                    removed,
-                )
-        except Exception as exc:
-            self._deps.logger.debug(
-                "session token mapping sweep failed: %s",
-                type(exc).__name__,
-            )
+        """Retract aged ``session_token_*.sig`` mappings (``session_cleanup_token_sweep``)."""
+        await _token_sweep.sweep_session_token_mappings(self)
 
     async def _sweep_member_pid_bindings(self) -> None:
         """Collect aged per-pid member-memory binding records.
@@ -1688,13 +1674,13 @@ class SessionCleanup:
         return key.startswith("dashboard:") or key in self.state.slot_owned_keys
 
     def _idle_exempt_keys(self) -> frozenset[str]:
-        """The keys ``session.idle_exempt_keys`` takes off the idle clock.
+        """The keys ``session.idle_exempt_keys`` lists and the idle hold names, off the idle clock.
 
         Read at every sweep, so a config write applies at the next one. Only the
         idle axis asks: a listed session whose slot has closed is still reaped as
         orphaned, and the RSS recycle never consults the list.
         """
-        return frozenset(self._owner._cfg.session.idle_exempt_keys)
+        return frozenset(self._owner._cfg.session.idle_exempt_keys) | self._deps.idle_held_keys()
 
     async def _expire_idle(self, timeout_secs: int) -> None:
         now = self._deps.monotonic()
@@ -1706,6 +1692,7 @@ class SessionCleanup:
         persistent_keys = self._deps.get_persistent_keys()
         channel_prefix = self._deps.get_channel_prefix()
         idle_exempt_keys = self._idle_exempt_keys()
+        automated_timeout_secs = self._owner._cfg.session.automated_idle_timeout_secs
         async with self._owner._lock:
             for key, session in self._owner._sessions.items():
                 if key in persistent_keys or key.startswith(channel_prefix):
@@ -1713,10 +1700,8 @@ class SessionCleanup:
                 total_checked += 1
                 if session.semaphore.locked():
                     continue
-                idle = (
-                    key not in idle_exempt_keys
-                    and now - _last_activity(session, timeout_secs) > timeout_secs
-                )
+                limit = _idle_limit(session, timeout_secs, automated_timeout_secs)
+                idle = key not in idle_exempt_keys and now - _last_activity(session, limit) > limit
                 orphaned = self._owner_is_gone(key)
                 if idle or orphaned:
                     expired.append((key, orphaned, session))
@@ -1837,13 +1822,15 @@ class SessionCleanup:
                     launch[1],
                 )
                 continue
-            # Then the clock, on the idle axis only. A turn that started AND
-            # finished inside the await released the semaphore again but bumped
-            # ``last_used`` on its way in, so the session is not idle now.
-            # The orphan axis ignores the clock and re-asks the live set below.
-            if (
-                not is_orphan
-                and self._deps.monotonic() - _last_activity(scanned, timeout_secs) <= timeout_secs
+            # Then the clock and the exemption, on the idle axis only. A turn that
+            # started AND finished inside the await released the semaphore again but
+            # bumped ``last_used`` on its way in, so the session is not idle now, and
+            # the idle hold may name the key by now. The orphan axis ignores both and
+            # re-asks the live set below.
+            limit = _idle_limit(scanned, timeout_secs, automated_timeout_secs)
+            if not is_orphan and (
+                key in self._idle_exempt_keys()
+                or self._deps.monotonic() - _last_activity(scanned, limit) <= limit
             ):
                 self._deps.logger.info(
                     "Idle sweep: %s became active mid-sweep - left running",
@@ -1996,5 +1983,12 @@ class SessionCleanup:
                 )
                 # Tell the chat, which otherwise resets with no explanation.
                 # After ``reset``, so nothing here reopens a pre-reset window.
+                if not is_orphan and self._owner.on_idle_expired:
+                    try:
+                        self._owner.on_idle_expired(key)
+                    except Exception:
+                        self._deps.logger.warning(
+                            "on_idle_expired callback failed for %s", key, exc_info=True
+                        )
                 if hold_reason is not None:
                     await self._owner._fire_recycle_callback(key, reason=hold_reason)

@@ -20,13 +20,19 @@ import functools
 import importlib.util
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 from unittest import mock
 
+import conftest_floor_tmp
 import pytest
 import source_corpus
+from git_maintenance_helpers import git_maintenance_off_entries
+
+from kiro_crew.testing.wait import default_timeout
 
 # One xdist worker for the whole module: every test here derives from ONE module-cached
 # scan of src/ (rglob + ast.parse, ~30s). Under `--dist loadgroup` an unmarked module is
@@ -498,7 +504,7 @@ class TestLaunchdRedirect:
         self._assert_under(launchd_live_program(), _xdg_config_root)
 
     def test_install_writes_the_launcher_into_tmp_not_the_real_home(
-        self, _xdg_config_root
+        self, _xdg_config_root, monkeypatch
     ) -> None:
         """The exact leak raised in review: install() ignores the PLIST_* pins.
 
@@ -508,8 +514,11 @@ class TestLaunchdRedirect:
         constant. Subprocess is stubbed here because ``launchctl load`` is a
         mutating verb the execution guard would (correctly) refuse.
         """
+        from service_helpers import pin_posix_installer_path
+
         from kiro_crew.service import macos
 
+        pin_posix_installer_path(monkeypatch)
         with mock.patch.object(macos, "_launchctl", return_value=SimpleNamespace(
             returncode=0, stdout="", stderr=""
         )), mock.patch.object(macos, "kirocrew_bin", return_value="/usr/bin/true"), \
@@ -569,6 +578,38 @@ class TestRepositoryRootResidueGuard:
 
         assert root._not_ignored({".pytest_cache"}) == []
 
+    def test_an_ignored_name_round_trips_whatever_its_spelling(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Git's answer is matched against the name the root listing produced.
+
+        In its line-oriented output git quotes a path that carries a byte outside
+        printable ASCII (``core.quotePath``, on by default), so the printed spelling
+        of an ignored name never equals the one ``iterdir`` returned and a correctly
+        ignored artifact is reported as residue. The guard asks in NUL-delimited
+        mode, where the name comes back byte for byte. The ASCII name goes through
+        the same channel, and the unignored one proves the verdict still reads.
+        """
+        git = shutil.which("git")
+        if git is None:
+            pytest.skip("git is unavailable")
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        subprocess.run(
+            [git, "init", "-q", str(repo)], check=True, timeout=default_timeout(), cwd=str(repo)
+        )
+        (repo / ".gitignore").write_text("*.scratch\n", encoding="utf-8")
+        root = _load_root_conftest()
+        monkeypatch.setattr(root, "_REPO_ROOT", repo)
+
+        residue = root._not_ignored({"測試.scratch", "plain.scratch", "kept.txt"})
+
+        assert residue == ["kept.txt"]
+
     def test_an_empty_set_needs_no_subprocess(self) -> None:
         root = _load_root_conftest()
 
@@ -599,7 +640,7 @@ class TestRepositoryRootResidueGuard:
         residue and fail the whole suite on such a host.
         """
         root = _load_root_conftest()
-        fatal = subprocess.CompletedProcess(args=[], returncode=128, stdout="", stderr="fatal")
+        fatal = subprocess.CompletedProcess(args=[], returncode=128, stdout=b"", stderr=b"fatal")
 
         with mock.patch.object(root.subprocess, "run", return_value=fatal):
             assert root._not_ignored({"INJECTED", ".pytest_cache"}) is None
@@ -607,7 +648,7 @@ class TestRepositoryRootResidueGuard:
     def test_nothing_ignored_is_distinguished_from_cannot_look(self) -> None:
         """Exit 1 with the same empty stdout means every name IS residue."""
         root = _load_root_conftest()
-        none_ignored = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="")
+        none_ignored = subprocess.CompletedProcess(args=[], returncode=1, stdout=b"", stderr=b"")
 
         with mock.patch.object(root.subprocess, "run", return_value=none_ignored):
             assert root._not_ignored({"INJECTED"}) == ["INJECTED"]
@@ -690,7 +731,8 @@ class TestRepositoryRootResidueGuard:
         worker = SimpleNamespace(config=SimpleNamespace(workerinput={}))
         before = root._ROOT_BASELINE
 
-        root.pytest_sessionstart(worker)
+        with mock.patch.object(root.subprocess, "run", side_effect=AssertionError("git ran")):
+            root.pytest_sessionstart(worker)
 
         assert root._ROOT_BASELINE is before
 
@@ -752,3 +794,751 @@ class TestRepositoryRootResidueGuard:
         root.pytest_sessionfinish(session, pytest.ExitCode.OK)
 
         assert session.exitstatus == pytest.ExitCode.OK
+
+    def test_a_residue_folder_is_shown_by_its_leaves_and_their_times(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """A bare ``tmp`` names no writer; the leaf inside it names the test that made it."""
+        root = _load_root_conftest()
+        leaf = tmp_path / "tmp" / "pytest-of-ci" / "test_the_writer0" / "probe.pyc"
+        leaf.parent.mkdir(parents=True)
+        leaf.write_bytes(b"")
+        os.utime(leaf, (1_700_000_000, 1_700_000_000))
+
+        shown = os.path.join("tmp", "pytest-of-ci", "test_the_writer0", "probe.pyc")
+        assert root._root_residue_leaves(tmp_path / "tmp") == [f"{shown}  2023-11-14T22:13:20Z"]
+
+    def test_the_report_prints_each_entrys_leaves_under_its_name(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        root = _load_root_conftest()
+        monkeypatch.setattr(root, "_ROOT_BASELINE", set())
+        monkeypatch.setattr(root, "_root_entries", lambda: {"INJECTED"})
+        monkeypatch.setattr(root, "_not_ignored", lambda names: sorted(names))
+        monkeypatch.setattr(root, "_root_residue_leaves", lambda entry: [f"{entry.name}/leaf  T"])
+        lines: list[str] = []
+        reporter = SimpleNamespace(write_sep=lambda *_a, **_k: None, write_line=lines.append)
+        session = SimpleNamespace(
+            config=SimpleNamespace(pluginmanager=SimpleNamespace(get_plugin=lambda _n: reporter)),
+            exitstatus=pytest.ExitCode.OK,
+        )
+
+        root.pytest_sessionfinish(session, pytest.ExitCode.OK)
+
+        named = lines.index("    INJECTED")
+        assert lines[named + 1] == "        INJECTED/leaf  T", lines
+
+    # ── below the root: what `git status` says about the whole checkout ──────
+
+    def _git(self, repo: pathlib.Path, *argv: str) -> None:
+        subprocess.run(
+            ["git", *argv],
+            check=True,
+            capture_output=True,
+            timeout=default_timeout(),
+            cwd=str(repo),
+        )
+
+    def _committed_repo(self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+        """A repository under *tmp_path* with ``README.md`` and ``src/a.txt`` committed."""
+        if shutil.which("git") is None:
+            pytest.skip("git is unavailable")
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        repo = tmp_path / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "README.md").write_text("readme\n", encoding="utf-8")
+        (repo / "src" / "a.txt").write_text("a\n", encoding="utf-8")
+        self._git(repo, "init", "-q")
+        self._git(repo, "add", "-A")
+        self._git(
+            repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c"
+        )
+        return repo
+
+    def _started_on(self, repo: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+        """The root conftest aimed at *repo*, after a controller's session start."""
+        root = _load_root_conftest()
+        monkeypatch.setattr(root, "_REPO_ROOT", repo)
+        root.pytest_sessionstart(SimpleNamespace(config=SimpleNamespace()))
+        return root
+
+    def _finished(self, root, exitstatus: pytest.ExitCode = pytest.ExitCode.OK):
+        """Finish the session; the exit status it ends with and every line it reported."""
+        lines: list[str] = []
+        reporter = SimpleNamespace(
+            write_sep=lambda _sep, title, **_k: lines.append(f"== {title}"),
+            write_line=lines.append,
+        )
+        session = SimpleNamespace(
+            config=SimpleNamespace(pluginmanager=SimpleNamespace(get_plugin=lambda _n: reporter)),
+            exitstatus=exitstatus,
+        )
+        root.pytest_sessionfinish(session, exitstatus)
+        return session.exitstatus, lines
+
+    @pytest.mark.parametrize(
+        ("path", "content", "change"),
+        [
+            ("README.md", "changed\n", "modified"),
+            ("src/a.txt", None, "deleted"),
+            ("src/new.txt", "new\n", "a new file"),
+        ],
+        ids=["tracked-file-rewritten", "tracked-file-deleted", "new-file-in-an-existing-folder"],
+    )
+    def test_a_change_inside_the_checkout_fails_the_run_and_names_the_file(
+        self,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
+        path: str,
+        content: str | None,
+        change: str,
+    ) -> None:
+        """The root listing compares only the root's names, and none of these adds one.
+
+        The rewritten README is the measured case: a code-channel test whose bind made no
+        worktree joined ``README.md`` onto an empty path, the checkout's README went from
+        244218 bytes to 8, and the guard said nothing. A developer saving a file while the
+        suite runs looks the same from here, so the report names that cause as well.
+        """
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        root = self._started_on(repo, monkeypatch)
+        target = repo / path
+        if content is None:
+            target.unlink()
+        else:
+            target.write_text(content, encoding="utf-8")
+
+        status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        assert "== repository checkout changed" in lines
+        assert any(line.startswith(f"    {path}: {change}") for line in lines), lines
+        assert any("while the suite ran" in line for line in lines), lines
+
+    #: Git commands a test can run in the checkout that leave ``git status`` clean at both
+    #: ends, and the start of the report line each must produce.
+    _REPOSITORY_CHANGES = {
+        "commit": "HEAD: branch main at ",
+        "reset-to-an-earlier-commit": "HEAD: branch main at ",
+        "branch-switch": "HEAD: branch main at ",
+        "detach": "HEAD: branch main at ",
+        "config-write": "git config user.signingkey: added",
+        "hooks-folder-moved": "git config core.hookspath: added",
+    }
+
+    def _change_the_repository(self, repo: pathlib.Path, change: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        if change == "commit":
+            (repo / "src" / "new.txt").write_text("new\n", encoding="utf-8")
+            self._git(repo, "add", "-A")
+            self._git(repo, *identity, "commit", "-qm", "a test's commit")
+        elif change == "reset-to-an-earlier-commit":
+            self._git(repo, "reset", "-q", "--hard", "HEAD~1")
+        elif change == "branch-switch":
+            self._git(repo, "checkout", "-q", "-b", "other")
+        elif change == "detach":
+            self._git(repo, "checkout", "-q", "--detach")
+        elif change == "config-write":
+            self._git(repo, "config", "user.signingkey", "test")
+        else:
+            self._git(repo, "config", "core.hooksPath", "nowhere")
+
+    @pytest.mark.parametrize("change", sorted(_REPOSITORY_CHANGES))
+    def test_git_run_in_the_checkout_fails_the_run_though_its_status_stays_the_same(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        """Each status compares the work tree with the HEAD of its own moment, so a test
+        child that runs ``git add -A && git commit`` in the checkout leaves both clean, and
+        so do a reset, a branch switch and a config write. HEAD, the branch and the
+        repository's own config are read at both ends too. A moved hooks folder is named
+        by its config line alone, not by every hook of both folders."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        self._git(repo, "checkout", "-q", "-B", "main")
+        if change == "reset-to-an-earlier-commit":
+            (repo / "src" / "second.txt").write_text("second\n", encoding="utf-8")
+            self._git(repo, "add", "-A")
+            identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            self._git(repo, *identity, "commit", "-qm", "second")
+        root = self._started_on(repo, monkeypatch)
+        self._change_the_repository(repo, change)
+        expected = self._REPOSITORY_CHANGES[change]
+
+        status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        assert "== repository checkout changed" in lines
+        reported = [line.strip() for line in lines if line.startswith("    ")]
+        assert any(line.startswith(expected) for line in reported), lines
+        if change == "commit":
+            assert any(line.endswith(" a test's commit") for line in reported), lines
+        if change == "hooks-folder-moved":
+            assert reported == ["git config core.hookspath: added"], lines
+
+    @pytest.mark.parametrize(
+        ("change", "named"),
+        [("commit", "src/new.txt"), ("reset-to-an-earlier-commit", "src/second.txt")],
+        ids=["commit", "reset-to-an-earlier-commit"],
+    )
+    def test_a_moved_head_names_the_files_that_differ_between_its_commits(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, change: str, named: str
+    ) -> None:
+        """A commit or a hard reset leaves ``git status`` clean at both ends, so the HEAD
+        line is the only place the report can name the checkout file the test changed."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        if change == "reset-to-an-earlier-commit":
+            (repo / "src" / "second.txt").write_text("second\n", encoding="utf-8")
+            self._git(repo, "add", "-A")
+            identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            self._git(repo, *identity, "commit", "-qm", "second")
+        root = self._started_on(repo, monkeypatch)
+        self._change_the_repository(repo, change)
+
+        status, lines = self._finished(root)
+
+        reported = [line.strip() for line in lines if line.startswith("    ")]
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        differ = reported.index("Files that differ between those two commits:")
+        assert reported[differ + 1 :] == [named], lines
+
+    #: Files under ``.git`` a test can write that change what the developer's next git
+    #: command does, and how the report names each.
+    _GIT_FOLDER_WRITES = {
+        "hook": ("hooks/pre-commit", "a new file"),
+        "info-exclude": ("info/exclude", "modified"),
+        "info-attributes": ("info/attributes", "a new file"),
+    }
+
+    @pytest.mark.parametrize("written", sorted(_GIT_FOLDER_WRITES))
+    def test_a_hook_or_exclude_written_into_the_checkouts_git_fails_the_run(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, written: str
+    ) -> None:
+        """A hook runs on the developer's next commit, an exclude hides a file from both
+        status snapshots, and an attributes file changes how git reads every file's content;
+        none is a path ``git status`` lists. The report joins the path with ``/`` on every
+        platform, as git prints its own."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        name, change = self._GIT_FOLDER_WRITES[written]
+        target = repo / ".git" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if written == "info-exclude":
+            target.write_text("# the developer's own excludes\n", encoding="utf-8")
+        root = self._started_on(repo, monkeypatch)
+        if written == "hook":
+            target.write_text("#!/bin/sh\n", encoding="utf-8")
+        elif written == "info-attributes":
+            target.write_text("* -text\n", encoding="utf-8")
+        else:
+            with target.open("a", encoding="utf-8") as exclude:
+                exclude.write("src/hidden.txt\n")
+            (repo / "src" / "hidden.txt").write_text("hidden\n", encoding="utf-8")
+
+        status, lines = self._finished(root)
+
+        reported = [line.strip() for line in lines if line.startswith("    ")]
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        assert reported == [f".git/{name}: {change}"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="git reads the executable bit on POSIX")
+    def test_a_hook_made_executable_fails_the_run(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``chmod +x`` on a sample hook keeps its size and mtime and makes git run it on
+        the developer's next commit, so the fingerprint holds the mode too."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        hook = repo / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("#!/bin/sh\n", encoding="utf-8")
+        hook.chmod(0o644)
+        root = self._started_on(repo, monkeypatch)
+        hook.chmod(0o755)
+
+        status, lines = self._finished(root)
+
+        reported = [line.strip() for line in lines if line.startswith("    ")]
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        assert reported == [".git/hooks/pre-commit: modified"]
+
+    def test_a_removed_git_folder_fails_the_run_instead_of_skipping_the_check(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Git cannot answer at the end because the run took its repository away, which is
+        a change to the checkout, not a question git could not answer."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        root = self._started_on(repo, monkeypatch)
+        (repo / ".git").rename(tmp_path / "moved.git")
+
+        status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        assert "    .git: replaced or removed during the run" in lines
+
+    @pytest.mark.parametrize("replacement", ["empty-folder", "new-repository"])
+    def test_a_git_folder_replaced_by_another_fails_the_run(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, replacement: str
+    ) -> None:
+        """A ``.git`` moved away and replaced by another folder is still a folder, so the
+        check compares which folder it is. Git cannot read an empty one, and reads a new
+        repository's status as every file untracked; either way the replacement is named."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        root = self._started_on(repo, monkeypatch)
+        (repo / ".git").rename(tmp_path / "moved.git")
+        if replacement == "empty-folder":
+            (repo / ".git").mkdir()
+        else:
+            self._git(repo, "init", "-q")
+
+        status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        assert "    .git: replaced or removed during the run" in lines
+
+    @pytest.mark.parametrize(
+        "change", ["config-unparseable", "head-file-deleted", "made-bare", "worktree-elsewhere"]
+    )
+    def test_git_that_answers_with_an_error_at_the_end_fails_the_run(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        """A config line git cannot parse, a deleted ``HEAD`` file, ``core.bare``, or
+        ``core.worktree`` naming another folder leaves git answering at the end, with an
+        error or for another work tree. That is the run's change to the repository, not a
+        slow git, so the run fails and the report gives git's answer."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        root = self._started_on(repo, monkeypatch)
+        if change == "config-unparseable":
+            with (repo / ".git" / "config").open("a", encoding="utf-8") as config:
+                config.write("[core\n")
+        elif change == "head-file-deleted":
+            (repo / ".git" / "HEAD").unlink()
+        elif change == "made-bare":
+            self._git(repo, "config", "core.bare", "true")
+        else:
+            self._git(repo, "config", "core.worktree", str(elsewhere))
+
+        status, lines = self._finished(root)
+
+        reported = [line.strip() for line in lines if line.startswith("    ")]
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        if change == "worktree-elsewhere":
+            assert any(line.startswith("git: takes ") for line in reported), lines
+            assert "git config core.worktree: added" in reported, lines
+        else:
+            assert any(
+                line.startswith("git can no longer read the checkout: exit 128: ")
+                for line in reported
+            ), lines
+        if change == "made-bare":
+            assert "git config core.bare: changed" in reported, lines
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            subprocess.TimeoutExpired("git", 30),
+            subprocess.CompletedProcess(args=[], returncode=-9, stdout=b"", stderr=b""),
+        ],
+        ids=["timed-out", "killed"],
+    )
+    def test_what_other_worktrees_and_a_slow_git_change_is_no_checkout_change(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, answer: object
+    ) -> None:
+        """Every linked worktree shares the local config, and ``git worktree add -b`` or
+        ``git push -u`` in another one writes its ``branch.<name>`` keys there while this run
+        goes on; a tag or a stash entry is shared the same way. A git that times out or is
+        killed at the end while ``.git`` is unchanged gave no answer, so it only skips the
+        check."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        root = self._started_on(repo, monkeypatch)
+        self._git(repo, "config", "branch.elsewhere.remote", "origin")
+        self._git(repo, "tag", "elsewhere")
+
+        assert self._finished(root) == (pytest.ExitCode.OK, [])
+
+        root = self._started_on(repo, monkeypatch)
+
+        def git(*_args, **_kwargs):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with mock.patch.object(conftest_floor_tmp.subprocess, "run", side_effect=git):
+            status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.OK, lines
+        assert any(line.startswith("repository checkout change check skipped") for line in lines)
+
+    @pytest.mark.parametrize("rewritten", [False, True], ids=["left-alone", "rewritten"])
+    def test_a_file_already_changed_at_the_start_counts_only_when_the_run_writes_it(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, rewritten: bool
+    ) -> None:
+        """A developer's own edit lists the same before and after, so git's code alone
+        cannot see a test rewriting it: the size and mtime taken at the start do. The
+        rewrite keeps the size, so the mtime is what tells it apart."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        edited = repo / "README.md"
+        edited.write_text("my edit\n", encoding="utf-8")
+        os.utime(edited, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+        root = self._started_on(repo, monkeypatch)
+        if rewritten:
+            edited.write_text("written\n", encoding="utf-8")
+            os.utime(edited, ns=(1_700_000_100_000_000_000, 1_700_000_100_000_000_000))
+
+        status, lines = self._finished(root)
+
+        if rewritten:
+            assert status == pytest.ExitCode.TESTS_FAILED, lines
+            assert any(line.startswith("    README.md: written during the run") for line in lines)
+        else:
+            assert status == pytest.ExitCode.OK, lines
+            assert "== repository checkout changed" not in lines
+
+    def test_a_new_root_entry_is_reported_once_by_the_root_check(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Git lists the files inside a new root folder too, and the root report already
+        names that folder with its leaves."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        root = self._started_on(repo, monkeypatch)
+        (repo / "INJECTED").mkdir()
+        (repo / "INJECTED" / "leaf.txt").write_text("x\n", encoding="utf-8")
+
+        status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.TESTS_FAILED, lines
+        assert "== repository root residue" in lines
+        assert "== repository checkout changed" not in lines
+
+    def test_runner_scratch_inside_the_checkout_is_not_a_change(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """pytest rewrites its own cache during every run. Where git does not ignore it
+        (the measured Windows case above), that rewrite must not fail the run."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        cache = repo / ".pytest_cache" / "v" / "cache" / "lastfailed"
+        cache.parent.mkdir(parents=True)
+        cache.write_text("{}\n", encoding="utf-8")
+        root = self._started_on(repo, monkeypatch)
+        cache.write_text('{"test_x": true}\n', encoding="utf-8")
+
+        status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.OK, lines
+        assert "== repository checkout changed" not in lines
+
+    @pytest.mark.parametrize(
+        "exitstatus",
+        [pytest.ExitCode.INTERRUPTED, pytest.ExitCode.INTERNAL_ERROR],
+        ids=["interrupted", "internal-error"],
+    )
+    def test_a_change_keeps_a_more_specific_exit_status(
+        self,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
+        exitstatus: pytest.ExitCode,
+    ) -> None:
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        root = self._started_on(repo, monkeypatch)
+        (repo / "README.md").write_text("changed\n", encoding="utf-8")
+
+        status, lines = self._finished(root, exitstatus)
+
+        assert status == exitstatus
+        assert "== repository checkout changed" in lines
+
+    @pytest.mark.parametrize("above", ["nothing", "a-repository-past-the-ceiling"])
+    def test_a_folder_git_cannot_read_skips_the_check_out_loud(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, above: str
+    ) -> None:
+        """Git exits 128 outside a checkout, and an unanswerable question must not red
+        the run: both checks say they skipped.
+
+        The ``GIT_CEILING_DIRECTORIES`` the session started with stays in git's environment,
+        so git never climbs past it to a repository above, such as one that holds a host's
+        temp root, which the floor fences the same way. Without it git answered for that
+        repository, and the export's new ``README.md`` read as root residue.
+        """
+        if shutil.which("git") is None:
+            pytest.skip("git is unavailable")
+        monkeypatch.delenv("GIT_DIR", raising=False)
+        parent = tmp_path
+        if above == "a-repository-past-the-ceiling":
+            parent = self._committed_repo(tmp_path, monkeypatch)
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(parent))
+        export = parent / "export"
+        export.mkdir()
+        root = self._started_on(export, monkeypatch)
+        (export / "README.md").write_text("changed\n", encoding="utf-8")
+
+        status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.OK, lines
+        assert any(line.startswith("repository checkout change check skipped") for line in lines)
+        assert any(line.startswith("repository-root residue check skipped") for line in lines)
+
+    @pytest.mark.parametrize("layout", ["export-inside-a-repository", "folder-of-a-repository"])
+    def test_a_root_that_is_not_gits_top_level_is_not_read_as_the_repository_around_it(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, layout: str
+    ) -> None:
+        """Asked from a source export inside another checkout, or from a folder of a larger
+        repository (a vendored copy), git answers for the repository around it, with paths
+        relative to that repository's top. An edit anywhere in it then read as a change to
+        this checkout, so the check skips and says so."""
+        outer = self._committed_repo(tmp_path, monkeypatch)
+        inner = outer / ("src" if layout == "folder-of-a-repository" else "export")
+        inner.mkdir(exist_ok=True)
+        (inner / "kept.txt").write_text("kept\n", encoding="utf-8")
+        if layout == "folder-of-a-repository":
+            self._git(outer, "add", "-A")
+            identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            self._git(outer, *identity, "commit", "-qm", "v")
+        root = self._started_on(inner, monkeypatch)
+        (outer / "README.md").write_text("edited in the outer repository\n", encoding="utf-8")
+
+        status, lines = self._finished(root)
+
+        assert status == pytest.ExitCode.OK, lines
+        assert any(line.startswith("repository checkout change check skipped") for line in lines)
+        assert "== repository checkout changed" not in lines
+
+    @pytest.mark.parametrize("beside", [False, True], ids=["temp-files-only", "beside-them"])
+    def test_the_runs_own_temp_files_inside_the_checkout_are_not_a_change(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, beside: bool
+    ) -> None:
+        """With the temp dir in a folder of the checkout, pytest's basetemp is still there
+        when this check runs, because pytest removes it in a ``pytest_sessionfinish`` that
+        runs later, and an earlier run's numbered folder may be cleaned away. That is the
+        run's temp space, not the checkout; a file written beside it still counts."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        earlier = repo / "tmp" / "pytest-of-ci" / "pytest-4" / "old.txt"
+        earlier.parent.mkdir(parents=True)
+        earlier.write_text("an earlier run\n", encoding="utf-8")
+        monkeypatch.setattr(tempfile, "tempdir", str(repo / "tmp"))
+        root = self._started_on(repo, monkeypatch)
+        earlier.unlink()
+        session_dir = repo / "tmp" / "pytest-of-ci" / "pytest-5" / "git-global0"
+        session_dir.mkdir(parents=True)
+        (session_dir / "inherit.gitconfig").write_text("[include]\n", encoding="utf-8")
+        if beside:
+            (repo / "src" / "new.txt").write_text("new\n", encoding="utf-8")
+
+        status, lines = self._finished(root)
+
+        named = [line.split(":")[0].strip() for line in lines if line.startswith("    ")]
+        if beside:
+            assert (status, named) == (pytest.ExitCode.TESTS_FAILED, ["src/new.txt"]), lines
+        else:
+            assert (status, lines) == (pytest.ExitCode.OK, [])
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            OSError("no git"),
+            subprocess.SubprocessError("broken"),
+            subprocess.CompletedProcess(args=[], returncode=128, stdout=b"", stderr=b"fatal"),
+            subprocess.CompletedProcess(args=[], returncode=129, stdout=b"", stderr=b"usage"),
+        ],
+        ids=["git-missing", "spawn-failed", "not-a-checkout", "git-too-old"],
+    )
+    def test_git_that_cannot_answer_gives_no_status_rather_than_a_clean_one(
+        self, answer: object
+    ) -> None:
+        """An exit 128 or 129 comes back with empty stdout, which would parse as a clean
+        checkout, so the exit code is what says git never looked."""
+        root = _load_root_conftest()
+
+        def git(*_args, **_kwargs):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with mock.patch.object(root.subprocess, "run", side_effect=git):
+            assert conftest_floor_tmp._checkout_status(_REPO_ROOT, ("git", {})) is None
+
+    def test_the_status_lists_one_path_per_record_byte_for_byte(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A staged rename lists as its two paths, a name keeps its spaces and non-ASCII
+        bytes, and an ignored file is absent, so a path can be looked up on disk as given."""
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        (repo / ".gitignore").write_bytes(b"*.log\n")
+        self._git(repo, "mv", "README.md", "READ ME.md")
+        added = repo / "src" / "測試.txt"
+        added.write_bytes(b"x\n")
+        (repo / "src" / "run.log").write_bytes(b"x\n")
+        git = conftest_floor_tmp._checkout_git(os.environ)
+
+        listed = conftest_floor_tmp._checkout_status(repo, git)
+
+        assert listed is not None
+        assert sorted(listed) == [".gitignore", "READ ME.md", "README.md", "src/測試.txt"]
+        assert listed["README.md"] == ("D ", None)
+        assert listed["READ ME.md"][0] == "A "
+        on_disk = os.lstat(added)
+        fingerprint = (on_disk.st_mode, on_disk.st_size, on_disk.st_mtime_ns)
+        assert listed["src/測試.txt"] == ("??", fingerprint)
+
+    def test_a_long_report_names_the_first_paths_and_counts_the_rest(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        changes = [(f"src/f{n:02}.txt", "", "??") for n in range(23)]
+
+        lines = conftest_floor_tmp._checkout_report(tmp_path, changes)
+
+        assert lines[0] == f"23 paths in {tmp_path} changed during this run:"
+        assert lines[1] == "    src/f00.txt: a new file"
+        assert lines[20] == "    src/f19.txt: a new file"
+        assert lines[21] == "    and 3 more"
+
+    #: How the environment git reads can change between the guard's two snapshots, as
+    #: (variables when the session starts, variables changed before it finishes); ``None``
+    #: removes one. In the values, ``ignore`` lists ``src/notes.txt``, ``config`` is a git
+    #: config whose ``core.excludesFile`` is that list, ``safe`` trusts every directory,
+    #: ``home`` and ``xdg`` are where git finds a developer's own config and excludes
+    #: unasked, and ``elsewhere`` is an empty folder.
+    _ENVIRONMENT_CHANGES = {
+        "global-config-swapped": (
+            {"GIT_CONFIG_GLOBAL": "{config}"},
+            {"GIT_CONFIG_GLOBAL": "{empty}"},
+        ),
+        "safe-directory-lost": (
+            {"GIT_CONFIG_GLOBAL": "{safe}", "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"},
+            {"GIT_CONFIG_GLOBAL": "{empty}"},
+        ),
+        "system-config-dropped": (
+            {"GIT_CONFIG_NOSYSTEM": None, "GIT_CONFIG_SYSTEM": "{config}"},
+            {"GIT_CONFIG_NOSYSTEM": "1"},
+        ),
+        "config-entries-added": (
+            {"GIT_CONFIG_COUNT": None},
+            {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.excludesFile",
+                "GIT_CONFIG_VALUE_0": "{ignore}",
+            },
+        ),
+        "config-parameters-removed": (
+            {"GIT_CONFIG_PARAMETERS": "'core.excludesfile'='{ignore}'"},
+            {"GIT_CONFIG_PARAMETERS": None},
+        ),
+        "home-moved": ({"GIT_CONFIG_GLOBAL": None, "HOME": "{home}"}, {"HOME": "{elsewhere}"}),
+        "xdg-config-moved": (
+            {"GIT_CONFIG_GLOBAL": None, "HOME": "{elsewhere}", "XDG_CONFIG_HOME": "{xdg}"},
+            {"XDG_CONFIG_HOME": "{elsewhere}"},
+        ),
+        "index-file-removed": ({"GIT_INDEX_FILE": "{elsewhere}/index"}, {"GIT_INDEX_FILE": None}),
+        "ceiling-set": ({}, {"GIT_CEILING_DIRECTORIES": "{parent}"}),
+        "path-without-git": ({}, {"PATH": "{elsewhere}"}),
+        "working-directory-moved": ({}, {}),
+    }
+
+    @staticmethod
+    def _set_environment(
+        monkeypatch: pytest.MonkeyPatch, changes: dict[str, str | None], paths: dict[str, str]
+    ) -> None:
+        """Apply *changes*, then put back the floor's maintenance-off config entries, which
+        a case that rewrites ``GIT_CONFIG_COUNT`` drops."""
+        for name, value in changes.items():
+            if value is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, value.format(**paths))
+        for name, value in git_maintenance_off_entries(os.environ).items():
+            monkeypatch.setenv(name, value)
+
+    @pytest.mark.parametrize("change", sorted(_ENVIRONMENT_CHANGES))
+    def test_an_environment_change_between_the_snapshots_is_no_checkout_change(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, change: str
+    ) -> None:
+        """Both snapshots ask the same git with the environment the session started with.
+
+        The session-scoped ``_git_global_config`` swaps ``GIT_CONFIG_GLOBAL``, adds
+        ``GIT_CONFIG_COUNT`` entries and removes ``GIT_CONFIG_PARAMETERS`` and the location
+        variables, and is still in place at ``pytest_sessionfinish`` in a run an interrupt
+        cuts short; a per-test floor moves ``XDG_CONFIG_HOME``, a test that drives these
+        hooks itself changes the environment in between, and a test that sets ``os.environ``
+        without ``monkeypatch`` leaves its change for the rest of the session. Each case
+        hides the unchanged ``src/notes.txt`` from one snapshot only, or takes git's
+        configuration or the program away at the end. Asked under the environment of each
+        moment, git reported a change that never happened, or could not answer.
+        """
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        (repo / "src" / "notes.txt").write_text("the developer's notes\n", encoding="utf-8")
+        for folder in ("elsewhere", "home", "xdg/git"):
+            (tmp_path / folder).mkdir(parents=True)
+        ignore = tmp_path / "ignore"
+        ignore.write_text("src/notes.txt\n", encoding="utf-8")
+        excludes = f"[core]\n\texcludesFile = {ignore.as_posix()}\n"
+        (tmp_path / "config").write_text(excludes, encoding="utf-8")
+        (tmp_path / "home" / ".gitconfig").write_text(excludes, encoding="utf-8")
+        (tmp_path / "xdg" / "git" / "ignore").write_text("src/notes.txt\n", encoding="utf-8")
+        (tmp_path / "safe").write_text("[safe]\n\tdirectory = *\n", encoding="utf-8")
+        (tmp_path / "empty").write_text("", encoding="utf-8")
+        names = ("parent", "elsewhere", "home", "xdg", "ignore", "config", "safe", "empty")
+        paths = {name: (tmp_path / name).as_posix() for name in names}
+        paths["parent"] = tmp_path.as_posix()
+        at_start, before_finish = self._ENVIRONMENT_CHANGES[change]
+        self._set_environment(monkeypatch, at_start, paths)
+        root = self._started_on(repo, monkeypatch)
+        self._set_environment(monkeypatch, before_finish, paths)
+        if change == "working-directory-moved":
+            monkeypatch.chdir(tmp_path / "elsewhere")
+
+        status, lines = self._finished(root)
+
+        assert (status, lines) == (pytest.ExitCode.OK, [])
+
+    def test_the_root_check_judges_ignored_by_the_environment_the_session_started_with(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A new root folder the developer's own excludes cover is left out of the report.
+
+        Asked with a configuration that changed before the end (``_git_global_config``'s,
+        still in place in a run an interrupt cuts short, or an ``os.environ`` change a test
+        left), git called it residue. The status check leaves a new root folder's files to
+        this check, so the two must agree on what is ignored or a folder one of them ignores
+        is never named.
+        """
+        repo = self._committed_repo(tmp_path, monkeypatch)
+        ignore = tmp_path / "ignore"
+        ignore.write_text(".direnv/\n", encoding="utf-8")
+        own = tmp_path / "own.gitconfig"
+        own.write_text(f"[core]\n\texcludesFile = {ignore.as_posix()}\n", encoding="utf-8")
+        swapped = tmp_path / "session.gitconfig"
+        swapped.write_text("", encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(own))
+        root = self._started_on(repo, monkeypatch)
+        (repo / ".direnv").mkdir()
+        (repo / ".direnv" / "state").write_text("x\n", encoding="utf-8")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(swapped))
+
+        status, lines = self._finished(root)
+
+        assert (status, lines) == (pytest.ExitCode.OK, [])
+
+    def test_the_guard_drops_only_the_variables_that_point_git_elsewhere_and_finds_git(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """The developer's configuration stays, so git sees what their own ``git status``
+        sees, and so does ``GIT_CEILING_DIRECTORIES``, which only stops git's upward search.
+        The other location variables the product strips go, so git finds the repository from
+        the checkout root and not from a hook's ``GIT_DIR`` or ``GIT_INDEX_FILE``."""
+        from kiro_crew.platform import update_governance
+
+        program = tmp_path / ("git.bat" if sys.platform == "win32" else "git")
+        program.write_bytes(b"")
+        program.chmod(0o700)
+        kept = {"PATH": str(tmp_path), "HOME": "h", "GIT_CONFIG_GLOBAL": "g"}
+        kept["GIT_CONFIG_PARAMETERS"] = "'core.excludesfile'='x'"
+        kept["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
+        located = {name: "inherited" for name in update_governance._GIT_LOCATION_VARS}
+        del located["GIT_CEILING_DIRECTORIES"]
+
+        found, env = conftest_floor_tmp._checkout_git({**kept, **located})
+
+        assert env == kept
+        assert os.path.normcase(found) == os.path.normcase(str(program))

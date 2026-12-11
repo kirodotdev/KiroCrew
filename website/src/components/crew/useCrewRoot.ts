@@ -1,11 +1,19 @@
 import { useAppSelector } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
 import { i18nT } from '../../i18n/t'
 import { useCrewWorkerSummary } from '../../pages/chat/command-center/CrewWorkerList'
 import type { CrewWorker } from '../../types'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The last title each root was seen with in this tab: the name a closed root
  *  shows until its saved title is read. */
 const lastRootTitle = new Map<string, string>()
+
+/** Test seam: no root title seen yet, as at load. */
+function __resetLastRootTitlesForTests(): void {
+  lastRootTitle.clear()
+}
+registerModuleStateReset(__resetLastRootTitlesForTests)
 
 export interface CrewRootView {
   /** The root's tab is closed (no live row). Closed, not deleted: its saved
@@ -29,7 +37,7 @@ export interface CrewRootView {
  * root's name and every worker's real state (edge review R2 Y3).
  */
 export function useCrewRoot(root: string): CrewRootView {
-  const rootRow = useAppSelector(s => s.dashboard.slots.find(item => item.key === root))
+  const rootRow = useAppSelector(s => slotRowByKey(s.dashboard.slots, root))
   const { lastWorkers, failed, savedTitle } = useCrewWorkerSummary(root)
   if (rootRow?.title) lastRootTitle.set(root, rootRow.title)
   else if (savedTitle) lastRootTitle.set(root, savedTitle)

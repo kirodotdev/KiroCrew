@@ -67,6 +67,7 @@ class StubGateway:
                 "query": dict(request.query),
                 "body": body,
                 "cookie": request.headers.get("Cookie", ""),
+                "app_secret": request.headers.get("X-App-Secret", ""),
             }
         )
         if self.statuses:
@@ -179,6 +180,31 @@ class TestAuthCookie:
             assert await mc.get_status() == {"version": "x"}
         assert gw.last["cookie"].endswith("=fresh")
 
+    async def test_explicit_app_secret_authenticates_and_refreshes(self, gw, monkeypatch, tmp_path):
+        # A self-managed app holds the secret its registration returned: no
+        # env pair and no file in the app's folder.
+        monkeypatch.delenv("KIROCREW_PROXY_SECRET", raising=False)
+        monkeypatch.delenv("KIROCREW_APP_NAME", raising=False)
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        token_route = ("POST", "/api/apps/a/token")
+        gw.responses[token_route] = {"token": "t1"}
+
+        async with _client(gw, app_name="a", app_secret="s") as mc:
+            assert await mc.authenticate() is True
+            assert (gw.last["method"], gw.last["path"]) == token_route
+            assert gw.last["app_secret"] == "s"
+            assert mc.token == "t1"
+
+            gw.statuses = [401]
+            gw.responses[token_route] = {"token": "t2"}
+            await mc.get_status()
+
+        refresh, retried = gw.requests[-2], gw.requests[-1]
+        assert (refresh["method"], refresh["path"]) == token_route
+        assert refresh["app_secret"] == "s"
+        assert (retried["method"], retried["path"]) == ("GET", "/api/status")
+        assert retried["cookie"].endswith("=t2")
+
 
 class TestContextNotQueued:
     """A full pending-context queue answers 429 ``context_not_queued``. It is not
@@ -240,6 +266,46 @@ class TestContextNotQueued:
             assert mc.last_flush_dropped == 0, "each send reports only its own drops"
         posts = [r for r in gw.requests if r["method"] == "POST"]
         assert any(r["path"] == "/api/chat" for r in posts), "the turn send went through"
+        assert mc.pending_context_count == 0
+
+
+class TestContextSourceCap:
+    """The pending-context route answers 429 ``capacity_reached`` when the entry's
+    source already holds the per-source maximum. Only a turn drains that bucket,
+    so on that route the client fails fast and the flush drops the entry; the
+    same code from another route stays retryable."""
+
+    _SOURCE_FULL = {
+        "error": "too many pending context entries from this source",
+        "code": "capacity_reached",
+    }
+
+    async def test_source_cap_on_the_context_route_is_not_retried(self, gw):
+        gw.statuses = [429]
+        gw.status_bodies = {429: self._SOURCE_FULL}
+        async with _client(gw, max_retries=3, retry_base_delay=0) as mc:
+            with pytest.raises(KiroCrewError) as exc:
+                await mc.inject_context("slot-1", "c", source="s")
+        assert exc.value.code == ErrorCode.RATE_LIMITED
+        assert len(gw.requests) == 1, "a full source bucket must fail fast, not retry"
+
+    async def test_capacity_reached_on_another_route_is_still_retried(self, gw):
+        gw.statuses = [429]
+        gw.status_bodies = {429: self._SOURCE_FULL}
+        async with _client(gw, max_retries=3, retry_base_delay=0) as mc:
+            await mc.spawn("t")
+        assert [r["path"] for r in gw.requests] == ["/api/spawn", "/api/spawn"]
+
+    async def test_full_source_bucket_does_not_block_the_send(self, gw):
+        gw.statuses = [429]  # the one /context flush post is refused
+        gw.status_bodies = {429: self._SOURCE_FULL}
+        async with _client(gw, max_retries=3, retry_base_delay=0) as mc:
+            mc.set_default_slot("slot-1")
+            await mc.inject_context(None, "ctx", source="s")
+            await mc.send_message("slot-1", "hello")  # must not raise
+            assert mc.last_flush_dropped == 1, "the dropped entry is reported to the caller"
+        paths = [r["path"] for r in gw.requests if r["method"] == "POST"]
+        assert paths == ["/api/chat/slots/slot-1/context", "/api/chat"]
         assert mc.pending_context_count == 0
 
 

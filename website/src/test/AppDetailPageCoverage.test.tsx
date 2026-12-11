@@ -39,6 +39,7 @@ const members = vi.fn()
 vi.mock('../api/client', () => ({
   api: {
     getApp: (...a: unknown[]) => getApp(...a),
+    listApps: async () => [],
     listRegistry: (...a: unknown[]) => listRegistry(...a),
     system: (...a: unknown[]) => system(...a),
     installFromRegistryStream: (...a: unknown[]) => installFromRegistryStream(...a),
@@ -50,6 +51,11 @@ vi.mock('../api/client', () => ({
     untrustApp: (...a: unknown[]) => untrustApp(...a),
     getAppBotGrants: (...a: unknown[]) => getAppBotGrants(...a),
     members: (...a: unknown[]) => members(...a),
+    // The browsing sites card reads its own list; an empty one draws nothing.
+    getAppBrowserSites: () => Promise.resolve({ sites: [], active: [] }),
+    // The Updates card reads app_updates; a config with none follows the default.
+    kirocrewConfig: () => Promise.resolve({}),
+    patchConfig: vi.fn(),
   },
 }))
 
@@ -468,8 +474,10 @@ describe('AppDetailPage — uncovered surfaces', () => {
     // The streaming log panel is dropped: nothing landed on the gateway.
     expect(screen.queryByText('Install complete')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy command' }))
+    const copy = screen.getByRole('button', { name: 'Copy command' })
+    fireEvent.click(copy)
     expect(writeText).toHaveBeenCalledWith(resolved)
+    await waitFor(() => expect(copy.querySelector('.lucide-check')).not.toBeNull())
   })
 
   it('falls back to the app platform block and a host placeholder', async () => {
@@ -847,9 +855,23 @@ describe('AppDetailPage — uncovered surfaces', () => {
       manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], bots: ['read'] } },
       approvedGrants: { api: [], events: [], bots: ['read'] },
     }))
-    fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ bots: ['read'] })))
     await waitFor(() => expect(getAppBotGrants).toHaveBeenCalledTimes(2))
+  })
+
+  it('names the per-tool switches, not disabling the app, when held-back agent tools are shown', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [] } },
+      approvedGrants: { api: [], events: [] },
+      agentToolsGrant: { approved: [], staged: [{ name: 'lens_tag', description: 'Tag a ledger row.', entry: 'lens_tag@cccccccccccc' }] },
+    }))
+    renderDetail()
+    await loaded()
+
+    const undo = await screen.findByTestId('grants-reconsent-undo')
+    expect(undo.textContent).toBe('After you approve, you can turn off each tool with its own switch on this page.')
+    expect(screen.queryByText(/using them by disabling it/)).not.toBeInTheDocument()
   })
 
   it('lists held-back permissions and approves them on click', async () => {
@@ -885,7 +907,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, {
       api: ['/api/memory'], events: ['log'], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], linkOpenHosts: [], linkOpenFullUrl: [],
-      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browser: [],
+      api: ['/api/memory'], events: ['log'], bots: [], linkPreviewHosts: [], linkPreviewTextPatterns: [], linkPreviewFullUrl: [], messageActions: [], composerActions: [], selectionActions: [], workerAutoApprove: [], members: [], unattended: [], slack: [], pods: [], reachableByUserSessions: [], desktopCapabilities: [], frameSources: [], browserSites: [], kiroOperations: [], browserRecipes: [], browser: [],
     }))
     expect(await screen.findByText('Approved: /api/memory, log. The app can use them now.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve new permissions' })).not.toBeInTheDocument()
@@ -954,6 +976,16 @@ describe('AppDetailPage — uncovered surfaces', () => {
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ frameSources: ['https://new.example.com'] })))
   })
 
+  it('says what an inner * stands for when an update narrows an api entry to one route', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: ['/api/crons/*/enable'], events: [] } },
+      approvedGrants: { api: ['/api/crons/*'], events: [] },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText("A * in the middle of a path stands for any one part of it, such as one job's ID.")).toBeTruthy()
+  })
+
   it('lists the browsing sites an install held back, with what they allow, and approves them', async () => {
     const sites = ['https://www.example.com/watch', 'https://video.example.org/v/*']
     getApp.mockResolvedValue(installedApp({
@@ -966,8 +998,36 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText(/the app's own agent can open, read, type and click on these pages/)).toBeInTheDocument()
     const staged = screen.getByTestId('staged-browser-sites')
     for (const site of sites) expect(staged).toHaveTextContent(site)
-    fireEvent.click(screen.getByRole('button', { name: 'Approve new permissions' }))
+    // Nothing was approved before: a first approval, not an update asking for more.
+    expect(screen.getByText('Ledger Lens asks for these permissions. They stay off until you approve them.')).toBeInTheDocument()
+    expect(screen.queryByText(/This version|asks for new permissions|permissions you already approved/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Approve these permissions' }))
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, false, expect.objectContaining({ browserSites: sites })))
+  })
+
+  it('names the first-approval button in the browser note while no verb was approved', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], browser: ['view'] } },
+      approvedGrants: { api: [], events: [] },
+      browserGrant: { approved: [], staged: ['view'], preview: false },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByTestId('staged-browser-note')).toHaveTextContent('Approve these permissions lets the app do each thing below')
+    expect(screen.getByRole('button', { name: 'Approve these permissions' })).toBeInTheDocument()
+  })
+
+  it('keeps the update wording when a Bot scope arrives beside an approved browser verb', async () => {
+    getApp.mockResolvedValue(installedApp({
+      manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], bots: ['read'], browser: ['view'] } },
+      approvedGrants: { api: [], events: [], bots: [] },
+      browserGrant: { approved: ['view'], staged: [], preview: false },
+    }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText(/This version of Ledger Lens asks for new permissions/)).toBeInTheDocument()
+    expect(screen.getByText('Ignore this to keep Ledger Lens on the permissions you already approved.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Approve new permissions' })).toBeInTheDocument()
   })
 
   it('lists the browser verbs an install held back, says the preview is off, and approves them', async () => {
@@ -1127,7 +1187,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByRole('button', { name: 'Enable and allow chat control' })).toBeInTheDocument()
   })
 
-  it('still says a disabled app is off when it holds new permissions without a consent step', async () => {
+  it('still says a disabled app is off, in first-approval words, when it holds permissions without a consent step', async () => {
     const sites = ['https://www.example.com/watch']
     getApp.mockResolvedValue(installedApp({
       enabled: false,
@@ -1138,9 +1198,16 @@ describe('AppDetailPage — uncovered surfaces', () => {
     renderDetail()
     await loaded()
 
-    const notice = screen.getByText('Ledger Lens is off. Turn it on, then approve these new permissions here.')
+    const notice = screen.getByText('Ledger Lens is off. Turn it on, then approve these permissions here.')
     expect(notice.closest('[role="status"]')).not.toBeNull()
     expect(screen.queryByText(/allow it to control your chats/)).not.toBeInTheDocument()
+  })
+
+  it('keeps "new permissions" on a disabled app once some site was approved before', async () => {
+    getApp.mockResolvedValue(installedApp({ enabled: false, manifest: { displayName: 'Ledger Lens', permissions: { api: [], events: [], browserSites: ['https://a.example/x', 'https://a.example/y'] } }, approvedGrants: { api: [], events: [] }, browserSitesGrant: { approved: ['https://a.example/y'], staged: ['https://a.example/x'] } }))
+    renderDetail()
+    await loaded()
+    expect(screen.getByText('Ledger Lens is off. Turn it on, then approve these new permissions here.')).toBeInTheDocument()
   })
 
   it('reports a failed sync inline and lets the user dismiss it', async () => {
@@ -1368,7 +1435,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText('Chat approval modes it can set')).toBeInTheDocument()
     // Each mode carries the picker's gloss, so "Trust" here cannot be read as
     // the consent verb.
-    expect(screen.getByText(/checks with you before anything else/)).toBeInTheDocument()
+    expect(screen.getByText(/It usually asks before making changes/)).toBeInTheDocument()
     expect(screen.getByText('sessionApproval')).toBeInTheDocument()
     expect(screen.getByText('Normal')).toBeInTheDocument()
     expect(screen.getByText('Reads')).toBeInTheDocument()

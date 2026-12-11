@@ -8,32 +8,62 @@ plus the helpers they rely on (:func:`_build_export_zip`,
 
 Callers import these names from :mod:`kiro_crew.portability`, which re-exports them.
 The primitives shared with the import side (``_mc_dir``, ``_backup_sqlite``,
-``_walk_contained``, the session writer/planner, …) are read through that facade.
-``portability`` imports this module only at its very bottom, after those names are
-defined, so the dependency runs one way and the import cycle never closes.
+``_walk_contained``, the session writer/planner, …) are read through that facade when
+a builder runs (:func:`_facade`), never at import. The facade imports this module to
+re-export it, and this module imports nothing that imports the facade, so either one
+can be the first a process imports.
 """
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
+import shutil
 import socket
+import sys
+import tempfile
 import time
 import zipfile
 from collections.abc import Callable
 from pathlib import Path, PurePath
+from types import ModuleType
 from typing import Any, cast
 
 from kiro_crew import pinned_fs
-from kiro_crew import portability as _pf
+from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
-from kiro_crew.snapshot import EXPORT_MANIFEST_VERSION, is_product_tree_database
+from kiro_crew.owner_only_files import SQLITE_SIDECAR_SUFFIXES
+from kiro_crew.snapshot import (
+    CRONS_ARCHIVE_FILE,
+    CRONS_HOME_FILE,
+    EXPORT_MANIFEST_VERSION,
+    _caller_name,
+    is_product_tree_database,
+)
 
-# Shared helpers are read as ``_pf.<name>`` at CALL time, never copied at import:
-# that keeps the import one-way, and keeps a
-# ``monkeypatch.setattr(portability, "<name>", ...)`` visible to this code.
+_FACADE = "kiro_crew.portability"
+
+
+def _facade() -> ModuleType:
+    """``kiro_crew.portability``, resolved when a builder runs: the builders' patch target.
+
+    Each builder binds it as ``_pf`` and reads the shared helpers as ``_pf.<name>``, so a
+    ``monkeypatch.setattr(portability, "<name>", ...)`` reaches this code as it reaches
+    the facade's own. Resolved per call, never at import: imported while this module
+    loads, the facade would, in a process that imports this module first, re-export this
+    module's names before they are defined; and a stored reference would go stale when a
+    test purges and re-imports the facade. :data:`sys.modules` answers first, because
+    ``importlib.import_module`` is an attribute a test can patch; the import answers only
+    in a process that imported this module and not yet the facade.
+    """
+    try:
+        return sys.modules[_FACADE]
+    except KeyError:
+        return importlib.import_module(_FACADE)
+
 
 #: The stem-order type the planner hands the writer; the same alias as
 #: ``portability._SessionOrder``, repeated here for the annotations below.
@@ -69,13 +99,14 @@ def create_export_zip(
 
     *include_agent_templates* adds the agent templates the crews name, and the ones
     those name in turn (:func:`bundled_agent_templates`), under ``agents/`` with every
-    MCP server ``env`` and ``headers`` value replaced by a placeholder. The manifest
-    then lists them in ``agent_templates``. Off by default; with it off the archive is
-    unchanged. A memory-only export carries none.
+    MCP server ``env``, ``headers`` and ``oauth.clientSecret`` value replaced by a
+    placeholder. The manifest then lists them in ``agent_templates``. Off by default;
+    with it off the archive is unchanged. A memory-only export carries none.
     """
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    _pf = _facade()
     mc = _pf._mc_dir()
     ts = _pf.datetime.now(_pf.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = f"kirocrew-export-{ts}"
@@ -103,11 +134,92 @@ def _add_sqlite_member(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
     ``0600``. ``force_zip64`` because the size is not known when the local header goes
     out, like `_add_from_fd`.
     """
+    _pf = _facade()
     info = zipfile.ZipInfo(arcname, date_time=time.localtime(time.time())[:6])
     info.compress_type = zf.compression
     info.external_attr = 0o600 << 16
     with zf.open(info, "w", force_zip64=True) as dest:
         return _pf._backup_sqlite(src, dest)
+
+
+#: How many times a product database is copied again when its log restarted under the copy.
+_TREE_DATABASE_COPY_ATTEMPTS = 3
+
+#: A SQLite WAL header: magic, version, page size, checkpoint count, salts, checksums.
+_WAL_HEADER_BYTES = 32
+
+
+def _keep_tree_member(rel: PurePath) -> bool:
+    """`_keep_for_export`, minus the ``-wal``, ``-shm`` and ``-journal`` of a product database.
+
+    Such a database (`is_product_tree_database`: the Knowledge library) is archived as one
+    self-contained copy (`_add_tree_database`), and a log archived beside it would be
+    replayed into whichever database it lands next to. The same suffixes on any other
+    file are the operator's own and travel. Lexical only, like the filter it extends.
+    """
+    posix = rel.as_posix()
+    for suffix in SQLITE_SIDECAR_SUFFIXES:
+        if posix.endswith(suffix) and is_product_tree_database(posix[: -len(suffix)]):
+            return False
+    return bool(_facade()._keep_for_export(rel))
+
+
+def _copy_out(fd: int, dest: Path) -> None:
+    """Copy the whole file behind *fd* to *dest*, a file in a private directory."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    with os.fdopen(os.dup(fd), "rb") as src, open(dest, "wb") as out:
+        shutil.copyfileobj(src, out)
+
+
+def _database_state(fd: int, log_fd: int | None) -> tuple[object, ...]:
+    """What must not change while the database *fd* and its log *log_fd* are copied.
+
+    With a log: which file it is and its header, which SQLite rewrites whenever it
+    restarts the log. A checkpoint writes into the main file only pages whose frames are
+    still in that log, so a main file copied while one runs is made whole again from the
+    log copied after it. An empty log has no header, and a sync that writes it and
+    checkpoints it empty again leaves its mark only on the main file, so then, as without a
+    log, the main file's size and times count too.
+    """
+    st = os.fstat(fd)
+    main = (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    if log_fd is None:
+        return main
+    log = os.fstat(log_fd)
+    os.lseek(log_fd, 0, os.SEEK_SET)
+    header = os.read(log_fd, _WAL_HEADER_BYTES)
+    return (log.st_dev, log.st_ino, header, *(main if len(header) < _WAL_HEADER_BYTES else ()))
+
+
+def _add_tree_database(
+    zf: zipfile.ZipFile, mc_real: str, rel: PurePath, fd: int, arcname: str
+) -> int:
+    """Archive the product database the walk opened as *fd* as one consistent file.
+
+    The gateway holds it open under WAL, so part of it lives in its ``-wal``. Both files
+    are read through descriptors the export's own checks opened (`_open_contained_file`),
+    never by name, into a private directory, and SQLite backs that pair up into one file
+    (`_add_sqlite_member`). When the log restarted between the two copies, or the database
+    behind an empty log changed (`_database_state`), the pair is copied again; after the
+    last attempt the export fails rather than carry a library the import would refuse.
+    """
+    _pf = _facade()
+    log_rel = rel.with_name(rel.name + "-wal")
+    with tempfile.TemporaryDirectory() as private:
+        copy = Path(private, rel.name)
+        log_copy = Path(private, log_rel.name)
+        for _attempt in range(_TREE_DATABASE_COPY_ATTEMPTS):
+            with _pf._open_contained_file(mc_real, log_rel) as log_fd:
+                before = _database_state(fd, log_fd)
+                _copy_out(fd, copy)
+                if log_fd is None:
+                    log_copy.unlink(missing_ok=True)
+                else:
+                    _copy_out(log_fd, log_copy)
+            with _pf._open_contained_file(mc_real, log_rel) as log_fd:
+                if _database_state(fd, log_fd) == before:
+                    return _add_sqlite_member(zf, copy, arcname)
+    raise OSError(f"{rel.as_posix()} kept changing while it was copied; export again")
 
 
 def _build_export_zip(
@@ -131,6 +243,7 @@ def _build_export_zip(
     (:func:`_plan_sessions`); the writer still judges each chat authoritatively.
     ``None`` lets :func:`_write_sessions` discover and sort the stems itself.
     """
+    _pf = _facade()
     mc = _pf._mc_dir()
     contents_summary: dict = {}
     # Core JSON/text files (none of them is memory)
@@ -141,7 +254,7 @@ def _build_export_zip(
             "config.json",
             *_pf._SETTINGS_DOCUMENTS,
             "hooks.json",
-            "crons.json",
+            CRONS_HOME_FILE,
             "notifications.jsonl",
             "folders.json",
             "project_dir",
@@ -149,10 +262,11 @@ def _build_export_zip(
         )
     )
     for fname in core_files:
-        src = mc / fname
+        src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
-            zf.write(str(src), f"{prefix}/{fname}")
-            contents_summary[fname] = src.stat().st_size
+            archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
+            zf.write(str(src), f"{prefix}/{archived}")
+            contents_summary[archived] = src.stat().st_size
 
     # The crewmate team list: one document in its own directory. Written by name like
     # the core files above -- the directory holds nothing else that rides (its lock
@@ -184,11 +298,15 @@ def _build_export_zip(
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
     for dirname in trees:
         count = 0
-        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _pf._keep_for_export):
+        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
             try:
                 # A zip member name is POSIX-separated by spec; ``as_posix()`` keeps
                 # it from depending on ``ZipInfo`` rewriting ``os.sep``.
-                _pf._add_from_fd(zf, fd, f"{prefix}/{rel.as_posix()}")
+                arcname = f"{prefix}/{rel.as_posix()}"
+                if is_product_tree_database(rel.as_posix()):
+                    _add_tree_database(zf, mc_real, rel, fd, arcname)
+                else:
+                    _pf._add_from_fd(zf, fd, arcname)
             finally:
                 os.close(fd)
             count += 1
@@ -244,7 +362,7 @@ def _build_export_zip(
         "format": "zip",
         "created_at": _pf.datetime.now(_pf.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "hostname": socket.gethostname(),
-        "user": os.environ.get("USER", "unknown"),
+        "user": _caller_name(),
         # The importer moves the paths under this home to its own (`home_path_rewrite`).
         "home": str(Path.home()),
         "home_real": os.path.realpath(Path.home()),
@@ -254,6 +372,13 @@ def _build_export_zip(
         manifest["components"] = ["memory"]
     if include_agent_templates:
         manifest["agent_templates"] = bundled_templates
+    # The apps the export notice names, so the import can name the ones the other
+    # machine has not set up (`portability_export.apps_not_set_up`).
+    apps, apps_past_cap = ([], 0) if memory_only else _pf.recorded_apps()
+    if apps:
+        manifest["unbundled_apps"] = apps
+    if apps_past_cap:
+        manifest["unbundled_apps_past_cap"] = apps_past_cap
     if include_sessions:
         session_mtimes: dict[str, float] = {}
         # The writer judges each chat authoritatively under its lock (privacy +
@@ -288,6 +413,7 @@ def _measure_nonsession_footprint(
     reparse-safe `_walk_contained`), so a workspace junction is skipped here too and
     is never resolved.
     """
+    _pf = _facade()
     mc = _pf._mc_dir()
     members = 0
     nbytes = 0
@@ -299,7 +425,7 @@ def _measure_nonsession_footprint(
             "config.json",
             *_pf._SETTINGS_DOCUMENTS,
             "hooks.json",
-            "crons.json",
+            CRONS_HOME_FILE,
             "notifications.jsonl",
             "folders.json",
             "project_dir",
@@ -307,7 +433,7 @@ def _measure_nonsession_footprint(
         )
     )
     for fname in core_files:
-        src = mc / fname
+        src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
             members += 1
             nbytes += src.stat().st_size
@@ -325,10 +451,14 @@ def _measure_nonsession_footprint(
 
     trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
     for dirname in trees:
-        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _pf._keep_for_export):
+        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
             try:
                 members += 1
                 nbytes += os.fstat(fd).st_size
+                if is_product_tree_database(rel.as_posix()):
+                    # Its one member holds at most the main file and its log.
+                    with _pf._open_contained_file(mc_real, rel.with_name(rel.name + "-wal")) as log:
+                        nbytes += 0 if log is None else os.fstat(log).st_size
             finally:
                 os.close(fd)
 
@@ -426,6 +556,7 @@ def plan_export(
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    _pf = _facade()
     mc = _pf._mc_dir()
     ts = _pf.datetime.now(_pf.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = f"kirocrew-export-{ts}"
@@ -461,13 +592,18 @@ def plan_export(
             "format": "zip",
             "created_at": created_at,
             "hostname": socket.gethostname(),
-            "user": os.environ.get("USER", "unknown"),
+            "user": _caller_name(),
             "home": str(Path.home()),
             "home_real": os.path.realpath(Path.home()),
             "contents": contents_summary,
         }
         if include_agent_templates:
             manifest_skeleton["agent_templates"] = bundled_templates
+        apps, apps_past_cap = _pf.recorded_apps()
+        if apps:
+            manifest_skeleton["unbundled_apps"] = apps
+        if apps_past_cap:
+            manifest_skeleton["unbundled_apps_past_cap"] = apps_past_cap
         session_order, sessions_skipped = _pf._plan_sessions(
             mc_real,
             prefix,

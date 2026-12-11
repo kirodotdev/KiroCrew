@@ -2,22 +2,24 @@ import { useRef, useEffect, useCallback, type MutableRefObject, type Dispatch, t
 import { refusalMessage } from '../shared-crew/overloadCopy'
 import { baseRevisionFor, clearSendRaceNotice, isSendRaceConflict, noteSendRevision, sendIdempotencyKey, setSendRaceNotice } from '../../../api/sendRace'
 import { baseRevisionForPress } from '../../../hooks/sharedCrew/sendRevisionSeed'
-import { noteComposerSent } from '../shared-crew/typingSignal'
+import { noteComposerInput, noteComposerSent } from '../shared-crew/typingSignal'
 import { isComposerLocked, noteComposerLocked } from '../../../api/typingLease'
 import type { CapacityResponse } from '../../../api/sharedCrew'
 import type { UseMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { store, type AppDispatch } from '../../../store'
 import type { ChatMessage, ChatSlot } from '../../../types'
-import { expandAll as expandPasteTokens, carryPastes, mergeCarriedDraft, type PasteBlock } from '../../../utils/pasteTokens'
-import { mergeSessionRefs, type SessionRef } from '../../../utils/sessionRefs'
+import { expandAll as expandPasteTokens, carryPastes, mergeCarriedDraft, restoreMissingBlocks, type PasteBlock } from '../../../utils/pasteTokens'
+import { appendSessionRefLinks, formatSessionRefLink, mergeSessionRefs, sanitizeSessionRefs, type SessionRef } from '../../../utils/sessionRefs'
+import { sanitizePasteBlocks } from '../../../utils/chatPasteDrafts'
 import type { PickedFileTokens } from './composerFileMentions'
 import { queuedSendStash } from '../../../hooks/useQueuedMessageActions'
-import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion } from '../../../store/chatSlice'
+import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, selectSlotTurnRunning, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion } from '../../../store/chatSlice'
 import { confirmedDelivered } from '../../../utils/sendDelivery'
 import { warnDeliveryUnconfirmed } from '../../../utils/deliveryWarning'
-import { announceIfRemovedSendDelivered } from '../../../components/useDeliveryWarningStrip'
-import { mintSendId, sendTurn } from '../../../chat-core/transport/sendTurn'
-import { prependQuote, type MessageQuote } from '../../../chat-core/composer/messageQuote'
+import { forgetSendRecovery, markSendRecoveryResent } from '../../../utils/sendRecoveryStore'
+import { announceIfRemovedSendDelivered, type RecoveredSends } from '../../../components/useDeliveryWarningStrip'
+import { holdForStop, mintSendId, sendTurn } from '../../../chat-core/transport/sendTurn'
+import { prependQuote, readMessageQuote, type MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { isEmptyTurn, buildOutgoingTurn } from '../../../chat-core/composer/outgoingTurn'
 import { storeSentPastes } from '../../../chat-core/composer/composerPastes'
 import { clearDictated, markDictated, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
@@ -25,18 +27,19 @@ import { addNotification } from '../../../store/notificationsSlice'
 import { isInterceptedSlashCommand, interceptSlashCommand } from '../ChatInput'
 import { loadChatConfig } from '../ChatSettings'
 import { api } from '../../../api/client'
+import type { LaunchOrigin } from '../../../api/client/chat'
 import { resolveAskAfterSend } from '../../../lib/resolveAskAfterSend'
 import { uniqueNotificationTs } from './notificationTs'
 import { CHANNEL_CHALLENGE_ORIGIN, takeChallengeSend } from '../../../utils/channelChallengeSend'
 import { PREFILL_STORAGE_KEY } from '../../../utils/navIntent'
 import { isComposerSendHeld } from '../../../utils/composerSendHolds'
 import type { ComposerHandle } from '../../../chat-core/composer/Composer'
-import { loadDrafts, mergeRecoveredDraft, setDraft } from '../../../utils/chatDrafts'
+import { loadDrafts, markDraftApplied, mergeRecoveredDraft, setDraft, takeDraftApplied } from '../../../utils/chatDrafts'
 import { setFileDraft } from '../../../utils/chatFileDrafts'
 import { NO_SLOT_TOKEN_KEY } from '../../../utils/chatFileTokenDrafts'
-import { setPasteDraft } from '../../../utils/chatPasteDrafts'
-import { setSessionRefDraft } from '../../../utils/chatSessionRefDrafts'
-import { extractKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
+import { pasteDraftsSaveFailed, setPasteDraft } from '../../../utils/chatPasteDrafts'
+import { sessionRefDraftsSaveFailed, setSessionRefDraft } from '../../../utils/chatSessionRefDrafts'
+import { splitKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
 import { i18nT } from '../../../i18n/t'
 import type { useActiveSlotState } from './activeSlotState'
 import { slashRefusal, type RefusedPressAction } from './turnActions'
@@ -55,7 +58,7 @@ interface ComposerSendOptions {
   drafts: MutableRefObject<Record<string, string>>
   fileDrafts: MutableRefObject<Record<string, string[]>>
   pasteDrafts: MutableRefObject<Record<string, PasteBlock[]>>
-  saveDrafts: () => void
+  saveDrafts: () => boolean
   sessionRefDrafts: MutableRefObject<Record<string, SessionRef[]>>
   activeSlotRef: MutableRefObject<string | null>
   composerSlotRef: MutableRefObject<string | null>
@@ -100,6 +103,8 @@ interface ComposerSendOptions {
   scrollBottom: (instant?: boolean) => void
   setRefusedPress: Dispatch<SetStateAction<{ action: RefusedPressAction; message: string; } | null>>
   createFailReason: (e: unknown) => string
+  /** Speaks the sent message through the transcript's live region (`useTranscriptAnnouncement`). */
+  announceSent?: (markdown: string) => void
 }
 
 /** What a send consumed from the composer, in the shape `restoreSentTurn` puts back. */
@@ -123,14 +128,51 @@ export function mergeSentTurns(earlier: SentTurnRestore, later: SentTurnRestore)
   const tokens: Record<string, string[]> = { ...earlier.slotTokens }
   for (const [k, v] of Object.entries(later.slotTokens ?? {})) tokens[k] = [...new Set([...(tokens[k] ?? []), ...v])]
   const knowledgeIds = new Set((earlier.knowledge ?? []).map(i => i.id))
+  const refs = mergeSessionRefs(earlier.sessionRefs, later.sessionRefs)
+  const cut = [...earlier.sessionRefs, ...later.sessionRefs].filter((r, i, all) => !refs.some(k => k.key === r.key) && all.findIndex(x => x.key === r.key) === i)
   return {
-    inlined: mergeRecoveredDraft(earlier.inlined, carried.text),
+    inlined: appendSessionRefLinks(mergeRecoveredDraft(earlier.inlined, carried.text), cut),
     pastes: carried.pastes,
-    sessionRefs: mergeSessionRefs(earlier.sessionRefs, later.sessionRefs),
+    sessionRefs: refs,
     quote: earlier.quote ?? later.quote,
     slotTokens: earlier.slotTokens || later.slotTokens ? tokens : undefined,
     knowledge: [...(earlier.knowledge ?? []), ...(later.knowledge ?? []).filter(i => !knowledgeIds.has(i.id))],
     ...(earlier.dictated || later.dictated ? { dictated: true } : {}),
+  }
+}
+
+const isKnowledgeResult = (v: unknown): v is KnowledgeResult => {
+  if (!v || typeof v !== 'object') return false
+  const k = v as Record<string, unknown>
+  return typeof k.id === 'string' && typeof k.title === 'string' && typeof k.content === 'string'
+    && typeof k.summary === 'string' && typeof k.match_type === 'string' && typeof k.tokens === 'number'
+    && (k.source === null || typeof k.source === 'string')
+}
+
+/** A persisted page payload, or `null` when `isEmptyTurn` would refuse it. The quote comes back inside
+ *  the text: the stage is not saved with the draft, so a second reload would lose it. */
+export function parseSentTurn(v: unknown): SentTurnRestore | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  if (typeof r.inlined !== 'string') return null
+  const quote = readMessageQuote({ quote: r.quote })
+  const sessionRefs = sanitizeSessionRefs(r.sessionRefs) ?? []
+  if (!r.inlined.trim() && !quote && !sessionRefs.length) return null
+  const tokens: Record<string, string[]> = {}
+  if (r.slotTokens && typeof r.slotTokens === 'object') {
+    for (const [k, list] of Object.entries(r.slotTokens as Record<string, unknown>)) {
+      if (Array.isArray(list)) tokens[k] = list.filter((t): t is string => typeof t === 'string')
+    }
+  }
+  const knowledge = Array.isArray(r.knowledge) ? r.knowledge.filter(isKnowledgeResult) : []
+  return {
+    inlined: quote ? prependQuote(r.inlined, quote) : r.inlined,
+    pastes: sanitizePasteBlocks(r.pastes) ?? [],
+    sessionRefs,
+    quote: null,
+    ...(Object.keys(tokens).length ? { slotTokens: tokens } : {}),
+    ...(knowledge.length ? { knowledge } : {}),
+    ...(r.dictated === true ? { dictated: true } : {}),
   }
 }
 
@@ -146,7 +188,7 @@ export function useComposerSend({
   mode, dispatch, slots, connected, activeSlot, knowledgeFetchRef, slotRunning, drafts, fileDrafts, pasteDrafts, saveDrafts, sessionRefDrafts, activeSlotRef, composerSlotRef, composerMountedRef, forkUnavailable,
   setInput, inputRef, sendingRef, pendingAgentRef, pendingAgentKindRef, setPendingAgent, pendingModelRef, setPendingModel, pendingProjectRef, setPendingProject, setActionError, showActionError,
   messageQuote, setPrefillHint, autoSendRef, setAutoSendTick, newSessionRef, widgetPrefillRef, mergeSlotTokens, pasteBlocksRef, pendingFilesRef, pendingSessionsRef, pickedFileTokens, setPasteBlocks, readPasteBlocks, installPasteBlocks,
-  setPendingFiles, setPendingSessions, composerRef, currentProjectRef, colorThemeRef, autoFollowAllowed, scrollBottom, setRefusedPress, createFailReason,
+  setPendingFiles, setPendingSessions, composerRef, currentProjectRef, colorThemeRef, autoFollowAllowed, scrollBottom, setRefusedPress, createFailReason, announceSent,
 }: ComposerSendOptions) {
   // Scroll to show Footer when agent starts running (loading indicator appears)
   const prevRunningRef = useRef(false)
@@ -213,7 +255,9 @@ export function useComposerSend({
    * literal. Shares the create-failure path's merge rule so a reference
    * staged while the send was in flight is not clobbered.
    */
-  const restoreSentTurn = useCallback((slot: string, sent: SentTurnRestore) => {
+  const restoreSentTurn = useCallback((slot: string, sent: SentTurnRestore, recovered?: RecoveredSends) => {
+    // Its text is already in this draft from an earlier load: only what the draft lacks comes back.
+    const inDraft = recovered?.applied === true
     // Ownership of the live composer state, not the active tab: see the
     // steer receipt's `onScreenNow` for the mid-switch window this closes.
     const onScreenNow = composerSlotRef.current === slot
@@ -234,19 +278,24 @@ export function useComposerSend({
     const keepText = onScreenNow ? inputRef.current : (drafts.current[slot] ?? '')
     const keepPastes = onScreenNow ? readPasteBlocks() : (pasteDrafts.current[slot] ?? [])
     const carried = carryPastes(sent.inlined, sent.pastes, keepPastes)
-    const pastesBack = carried.pastes
+    const pastesBack = inDraft ? restoreMissingBlocks(keepText, keepPastes, sent.pastes) : carried.pastes
     // Same merge rule as the create-failure path above, and the separator lives
     // in `mergeRecoveredDraft` rather than in a template literal here: the blank
     // line between the kept draft and the recovered payload is message
     // structure, not copy, so it stays off the i18n gate honestly rather than by
     // exemption (same treatment as appendSessionRefLinks).
     // The quote: back on the stage when live and free, else in the text.
-    const textBack = messageQuote.recoverInto(mergeCarriedDraft(keepText, carried), sent.quote, onScreenNow && composerMountedRef.current)
+    const textMerged = inDraft ? keepText : messageQuote.recoverInto(mergeCarriedDraft(keepText, carried), sent.quote, onScreenNow && composerMountedRef.current && !recovered?.ids.length)
+    // A reference the recovery ceiling cut comes back as its link in the text, so a stored hand-back keeps every one.
+    const cutRefs = sent.sessionRefs.filter(r => !refsBack.some(b => b.key === r.key) && !textMerged.includes(formatSessionRefLink(r)))
+    const textBack = appendSessionRefLinks(textMerged, cutRefs)
     if (sent.dictated) markDictated(slot)
     setDraft(drafts.current, slot, textBack)
+    if (recovered) markDraftApplied(slot, recovered.ids, textBack)
     setPasteDraft(pasteDrafts.current, slot, pastesBack)
     setSessionRefDraft(sessionRefDrafts.current, slot, refsBack)
-    saveDrafts()
+    const stored = saveDrafts() && !pasteDraftsSaveFailed() && !sessionRefDraftsSaveFailed()
+    const kept = (slot in drafts.current || (!textBack && !sent.quote)) && (!pastesBack.length || slot in pasteDrafts.current) && (!refsBack.length || slot in sessionRefDrafts.current)
     if (onScreenNow) {
       setInput(textBack); installPasteBlocks(pastesBack); setPendingSessions(refsBack)
       // Advance the effect-synced mirrors with their setters, so a second restore
@@ -260,6 +309,7 @@ export function useComposerSend({
     // fresh bookkeeping (fork GPT review; same rule as the text above).
     if (sent.slotTokens) mergeSlotTokens(slot, sent.slotTokens)
     if (sent.knowledge?.length && onScreenNow) mergeKnowledgeBack(sent.knowledge)
+    return stored && kept && !sent.knowledge?.length
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messageQuote.recoverInto])
 
@@ -285,7 +335,10 @@ export function useComposerSend({
   // `ownFiles` is for an isolated send that carries its own uploaded files (a
   // discussion card's pictures): only these paths go with it, never what the
   // composer has staged. Ignored on a composer send.
-  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = []): Promise<boolean> => {
+  // `launchOrigin` is for an isolated send of text the person did not type (an
+  // armed launch, a one-click follow-up Start): it goes out as context. A typed
+  // send never passes it.
+  const send = useCallback(async (optionText?: string, targetSlot?: string, steerNow?: boolean | 'auto', isolated = false, sendNow = false, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles: readonly string[] = [], launchOrigin?: LaunchOrigin): Promise<boolean> => {
     const ownsFailureReport = !!onUndelivered
     // Defense-in-depth: ChatInput already gates Send/Optimize buttons and
     // the keyboard Enter shortcut on `connected`, but a future caller (a
@@ -425,7 +478,7 @@ export function useComposerSend({
           // draft now on screen, is not the command and stays. "On screen" is
           // composerSlotRef, as the steer hand-back reads it.
           if (composerMountedRef.current && composerSlotRef.current === uiSlot) {
-            if (inputRef.current.trim() === raw && pasteBlocksRef.current === slashPastes) { setInput(''); setPasteBlocks([]) }
+            if (inputRef.current.trim() === raw && pasteBlocksRef.current === slashPastes) { setInput(''); setPasteBlocks([]); noteComposerInput(true) }
           } else if (uiSlot && (drafts.current[uiSlot] ?? '').trim() === raw) {
             // The parked draft held the command's words, and no composer commit
             // will see it emptied, so its dictation mark goes with it here.
@@ -449,10 +502,12 @@ export function useComposerSend({
     }
 
     // Knowledge fetch: intercept @knowledge prefix, show picker instead of sending
-    const kq = extractKnowledgeQuery(raw)
-    if (kq && !optionText) {
-      knowledgeFetchRef.current.searchKnowledge(kq)
-      setInput('')
+    const kq = splitKnowledgeQuery(raw)
+    if (kq?.query && !optionText) {
+      knowledgeFetchRef.current.searchKnowledge(kq.query)
+      // The lines after the prefix are the person's draft, so they stay.
+      setInput(kq.rest)
+      noteComposerInput(!kq.rest)
       // Not a send: the staged quote stays staged for the real one.
       restageOrPark()
       return false
@@ -518,6 +573,8 @@ export function useComposerSend({
                   .map(p => [p, pickedFileTokens.current[uiSlot]![p]]))
               : undefined))
       : undefined
+    let recoveredIds: string[] = []
+    const retireRecovered = () => { if (uiSlot) for (const id of recoveredIds) forgetSendRecovery(uiSlot, id) }
     if (!isolated && !optionText) {
       // Drops only THIS slot's own token sub-map (`pickedFileTokens` is
       // slot-scoped -- see useFileMentionTokens), never another slot's: a
@@ -528,7 +585,7 @@ export function useComposerSend({
       // new-chat composer leaves its aliases behind to revive on the next draft
       // (#14571). The text/file/paste drafts stay slot-gated: they are never
       // written without a slot.
-      setInput(''); setPendingFiles([]); delete pickedFileTokens.current[uiSlot ?? NO_SLOT_TOKEN_KEY]; setPasteBlocks([]); setPendingSessions([]); if (uiSlot) { delete drafts.current[uiSlot]; delete fileDrafts.current[uiSlot]; delete pasteDrafts.current[uiSlot]; delete sessionRefDrafts.current[uiSlot]; saveDrafts() }
+      setInput(''); setPendingFiles([]); delete pickedFileTokens.current[uiSlot ?? NO_SLOT_TOKEN_KEY]; setPasteBlocks([]); setPendingSessions([]); if (uiSlot) { recoveredIds = takeDraftApplied(uiSlot, drafts.current[uiSlot] ?? ''); delete drafts.current[uiSlot]; delete fileDrafts.current[uiSlot]; delete pasteDrafts.current[uiSlot]; delete sessionRefDrafts.current[uiSlot]; saveDrafts() }
       // Only the consumed draft ends typing, before a create can switch sessions.
       noteComposerSent(composerSendSlot)
       // The challenge-handoff prompt is seeded into PREFILL_STORAGE_KEY and the
@@ -608,11 +665,11 @@ export function useComposerSend({
         // A project picked on the fresh composer is applied right after the
         // create below, so the server must not make a session folder for it.
         // An isolated send is an app's chat launch, and a forceNew send with
-        // optionText is a page's auto-send launch (Projects, Dev Fleet, Prompts
+        // optionText is a page's auto-send launch (Dev Fleet, Prompts
         // via ?autoSend=1&newSession=1). Neither is the person's own first
         // message, so neither asks for their default sidebar folder.
         const launched = isolated || (forceNew && optionText !== undefined)
-        created = await dispatch(createSlot({ agent: pendingAgentRef.current || undefined, agent_kind: pendingAgentRef.current ? pendingAgentKindRef.current : undefined, model: pendingModelRef.current || undefined, mode: modeRef.current, ...(pendingProjectRef.current ? { sessionFolder: false } : launched ? {} : { defaultFolder: true }) })).unwrap()
+        created = await dispatch(createSlot({ agent: pendingAgentRef.current || undefined, agent_kind: pendingAgentRef.current ? pendingAgentKindRef.current : undefined, model: pendingModelRef.current || undefined, mode: modeRef.current, ...(pendingProjectRef.current ? { sessionFolder: false } : launched ? {} : { defaultFolder: true }), ...(launched ? {} : { startModeDefault: true }) })).unwrap()
       } catch (e: unknown) {
         sendingRef.current = false
         if (isolated) {
@@ -626,8 +683,8 @@ export function useComposerSend({
         // Recover the payload WITHOUT clobbering anything newer. Two traps make a
         // plain assignment lossy here:
         //  - The composer is only cleared above when `!optionText`, and the
-        //    reachable forceNew path IS the optionText path (Projects / Dev Fleet /
-        //    Prompts navigate to ?autoSend=1&newSession=1), so the composer still
+        //    reachable forceNew path IS the optionText path (Dev Fleet / Prompts
+        //    navigate to ?autoSend=1&newSession=1), so the composer still
         //    holds the user's own draft — overwriting it would destroy exactly the
         //    kind of text this guard exists to protect.
         //  - The create is awaited, so meanwhile the user may have typed, attached
@@ -768,6 +825,7 @@ export function useComposerSend({
         if (uiSlot) {
           if (wasDictated) markDictated(uiSlot)
           setDraft(drafts.current, uiSlot, restoredText)
+          markDraftApplied(uiSlot, recoveredIds, restoredText)
           setPasteDraft(pasteDrafts.current, uiSlot, restoredPastes)
           setFileDraft(fileDrafts.current, uiSlot, restoredFiles)
           setSessionRefDraft(sessionRefDrafts.current, uiSlot, restoredRefs)
@@ -801,6 +859,9 @@ export function useComposerSend({
     // A busy snapshot may be stale. The server's user event supplies the
     // bubble for an immediate dispatch; a real queue has its own card.
     const _busy = selectComposerBusy(store.getState(), slot ?? null)
+    // Read before startLocalTurn marks the slot running. Sub-agents alone do
+    // not hold a composer send, so it starts a turn that Stop must reach.
+    const turnRunning = slot ? selectSlotTurnRunning(store.getState(), slot) : true
     // Whether THIS send drew its own bubble. A plain send on a busy slot does
     // not: the server's `queue_push` card represents it. The receipt arms
     // below read this so none of them describes a row that was never rendered.
@@ -821,6 +882,10 @@ export function useComposerSend({
       // their payload out of the person's ↑ history.
       if (slot && (!isolated || ownsFailureReport)) dispatch(recordSendAttempt({ slot, text: turn.bubble, sendId, pastes: turn.pastes }))
     }
+    // Spoken at the send, not when the row reaches the transcript: a user row at
+    // the tail is also what a still-running session looks like on first load.
+    // Only a send to the session on screen; one to another session is not heard here.
+    if (!isolated && (!slot || slot === store.getState().chat.activeSlot)) announceSent?.(turn.bubble)
     if (!isolated) window.dispatchEvent(new Event('voice-stop'))
     sendingRef.current = false
     // Settings -> Chat can turn the send-time jump off (#25754).
@@ -828,6 +893,10 @@ export function useComposerSend({
     // session (a follow-up Start) must not scroll the one on screen.
     if (loadChatConfig().scrollOnSend) setTimeout(() => { if (!slot || store.getState().chat.activeSlot === slot) scrollBottom() }, SCROLL_AFTER_RENDER_MS)
     if (slot) dispatch(startLocalTurn(slot))
+    // Stop shows from here on, so a turn-starting send is cancellable from here
+    // too, through the revision wait below. Behind a running turn the gateway
+    // queues this send, and Stop keeps the queue.
+    const stopHold = slot && !turnRunning ? holdForStop(slot) : undefined
     const sendEpoch = slot ? selectSlotRunEpoch(store.getState(), slot) : 0
     // Only this unconfirmed send owns the optimistic running flag. Once a live
     // frame or a slots broadcast has taken the turn over (the epoch moved or
@@ -842,14 +911,28 @@ export function useComposerSend({
       // App payloads remain in the page-level error notice for copying; the
       // composer was never consumed and must not gain the app's text or chips.
       if (!slot || isolated) return
-      restoreSentTurn(slot, { inlined: turn.inlined, pastes: activePastes, sessionRefs: sentSessionRefs, quote: sentQuote, slotTokens: sentSlotTokens, ...(wasDictated ? { dictated: true } : {}) })
+      restoreSentTurn(slot, { inlined: turn.inlined, pastes: activePastes, sessionRefs: sentSessionRefs, quote: sentQuote, slotTokens: sentSlotTokens, knowledge: knowledgeBlock?.items, ...(wasDictated ? { dictated: true } : {}) }, slot === uiSlot ? { ids: recoveredIds, applied: false } : undefined)
+      recoveredIds = []
     }
     // A send carries the revision it is based on (first submit wins); one
     // pressed before this tab learned it waits for the session's read, bounded.
     const baseRevision = await baseRevisionForPress(slot, slot === entrySendSlot ? baseAtPress : baseRevisionFor(slot))
+    if (slot && stopHold?.signal.aborted) {
+      // Stop landed during the wait above, so nothing left the browser. Known
+      // unsent, unlike a cancelled POST: the bubble goes, the draft returns,
+      // and the caller hears the send was not delivered. An app payload has
+      // no draft to return to, so it stays copyable in the page notice.
+      if (bubbleMinted) dispatch(resolveOptimisticSteer({ slot, sendId, outcome: 'queued' }))
+      endOwnLocalTurn()
+      restoreComposerAfterFailedSend()
+      if (isolated && !ownsFailureReport) setActionError({ message: i18nT('appChatLaunch.unsent', { error: i18nT('pages.chat.stopEventCard.stopped'), message: raw }), preserveOnSwitch: true })
+      onUndelivered?.('refused')
+      return false
+    }
     // The POST, its 10 s deadline, the resolves-not-rejects trap and the body
     // classification all live in the chat-core transport now; this surface
     // only decides how to REACT to the receipt. `sendTurn` never rejects.
+    if (uiSlot && recoveredIds.length) markSendRecoveryResent(uiSlot, recoveredIds, sendId)
     const receipt = await sendTurn({
       message: turn.wire,
       slot: slot ?? undefined,
@@ -857,6 +940,8 @@ export function useComposerSend({
       steer: sendNow ? undefined : steerNow,
       colorTheme: colorThemeRef.current,
       race: { baseRevision, sendNow, idempotencyKey: sendIdempotencyKey(sendId) },
+      stopHold,
+      ...(isolated && launchOrigin ? { launchOrigin } : {}),
     })
     const { body } = receipt
     // - `transport-error`: the fetch rejected. Restore and report only when
@@ -896,7 +981,7 @@ export function useComposerSend({
       }
     }
     if (receipt.status === 'transport-error') {
-      if (slot && selectSendConfirmed(store.getState(), slot, sendId)) { reportConfirmed?.(true); return true }
+      if (slot && selectSendConfirmed(store.getState(), slot, sendId)) { retireRecovered(); reportConfirmed?.(true); return true }
       // Cause-stating and naming the restore ("...and try again"), the shared
       // core copy the other surfaces use, instead of a bare "Connection error".
       failLocalTurn({ role: 'error', content: i18nT('pages.chatPage.send_failed_connection'), cls: '' })
@@ -913,7 +998,7 @@ export function useComposerSend({
       // `optimistic` flag. A correlated echo is stronger evidence than the
       // missing response -- a channel-linked slot can deliver one -- and then
       // there is nothing to warn about.
-      if (slot && selectSendConfirmed(store.getState(), slot, sendId)) { reportConfirmed?.(true); return true }
+      if (slot && selectSendConfirmed(store.getState(), slot, sendId)) { retireRecovered(); reportConfirmed?.(true); return true }
       // A caller that owns the failure report gets the same maybe-delivered
       // verdict as a lost receipt, and no "resend manually" notice, which would
       // invite running its prompt a second time.
@@ -924,8 +1009,9 @@ export function useComposerSend({
       }
       // An unconfirmed STEER is not counted as delivered: the steer receipt
       // policy hands its text back (applySteerReceipt), so a caller that
-      // persists on this verdict (a comment batch) keeps its payload.
-      const lateVerdict = !steerNow
+      // persists on this verdict (a comment batch) keeps its payload. Nor is a
+      // send Stop cancelled before its POST left: nothing reached the gateway.
+      const lateVerdict = !steerNow && !receipt.unsent
       // A busy-slot Queue send minted no bubble, so there is no row to mark and
       // the notice below would point at nothing. It keeps the bare pending
       // verdict; what becomes of its text is the restore decision this arm
@@ -939,7 +1025,7 @@ export function useComposerSend({
       // slot like the failure rows: the user can switch sessions inside the
       // deadline window.
       dispatch(markSendUnconfirmed({ slot, sendId }))
-      if (!isolated) warnDeliveryUnconfirmed<SentTurnRestore>(slot, { sendId, surface: 'page', epoch: sendEpoch, sent: { inlined: turn.inlined, pastes: activePastes, sessionRefs: sentSessionRefs, quote: sentQuote, slotTokens: sentSlotTokens, knowledge: knowledgeBlock?.items, ...(wasDictated ? { dictated: true } : {}) } })
+      if (!isolated && warnDeliveryUnconfirmed<SentTurnRestore>(slot, { sendId, surface: 'page', epoch: sendEpoch, sent: { inlined: turn.inlined, pastes: activePastes, sessionRefs: sentSessionRefs, quote: sentQuote, slotTokens: sentSlotTokens, knowledge: knowledgeBlock?.items, ...(wasDictated ? { dictated: true } : {}) } })) retireRecovered()
       dispatch(appendSlotMessage({ slot, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT(isolated ? 'pages.chatPage.delivery_unconfirmed_resend_manually' : 'pages.chatPage.delivery_unconfirmed_pending'), cls: '', meta: { deliveryNoticeFor: sendId } } }))
       return lateVerdict
     }
@@ -1058,6 +1144,7 @@ export function useComposerSend({
     // invited could duplicate a delivered turn.
     reportConfirmed?.(receipt.status === 'dispatched' || receipt.status === 'queued'
       || (!!slot && selectSendConfirmed(store.getState(), slot, sendId)))
+    if (receipt.status !== 'refused') retireRecovered()
     return receipt.status !== 'refused'
     // `send` is deliberately kept stable: it reads volatile values (agent,
     // model, project, mode, colorTheme, activeSlot) through refs so it does not

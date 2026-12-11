@@ -69,7 +69,8 @@ function toggle(): HTMLElement {
 describe('SecurityPanel - credential redaction toggle', () => {
   beforeEach(() => {
     cleanup()
-    vi.clearAllMocks()
+    // Reset, not clear: a cleared mock keeps the answer an earlier test set.
+    vi.resetAllMocks()
     ;(api.deniedCommands as ReturnType<typeof vi.fn>).mockResolvedValue({
       builtins: [], user_added: [], disable_all: false, effective_count: 0, governance_locked: false,
     })
@@ -113,6 +114,12 @@ describe('SecurityPanel - credential redaction toggle', () => {
     // No line of prose under the label: the sentence is the info tip's text.
     expect(screen.queryByText(/keys, tokens and passwords/i)).toBeNull()
     expect(screen.getByTitle(/^Hides keys, tokens and passwords in chat, messaging channels/)).toBeTruthy()
+  })
+
+  it('says the edition keeps redaction on when no policy can lift the lock', async () => {
+    await renderRedaction({ ...LOCKED, locked_by_edition: true })
+    expect(toggle()).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('credential-redaction-locked').textContent).toBe('This edition always redacts credentials, and an admin cannot turn it off.')
   })
 
   it('is locked, with one line saying an administrator controls it, when policy keeps redaction on', async () => {

@@ -1,14 +1,20 @@
 import { useState, useRef, useEffect, memo } from 'react'
 import { AnimatePresence, motion, useMotionValue, useSpring } from 'framer-motion'
-import { Hourglass, ChevronUp, X, Zap, Pencil, Check, Bot, Loader2, ArrowUp, ArrowDown, AppWindow, BookOpen } from 'lucide-react'
+import { Hourglass, ChevronUp, X, Zap, Pencil, Check, Bot, Loader2, ArrowUp, ArrowDown, AppWindow, BookOpen, ListX } from 'lucide-react'
 import type { ChatMessage } from '../types'
+import type { QueuedCancelFailure } from '../hooks/useQueuedMessageActions'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { Glass } from './Glass'
+import { useConfirm } from './ConfirmDialog'
+import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
+import { clipboardFiles, hasPlainClipboardText } from './composerPastePolicy'
+import { errMessage } from '../utils/thunkError'
 
 import { i18nT } from '../i18n/t'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
 import { stripAppEnvelope } from '../pages/chat/groupDisplayItems'
-import { hasSubagentCompletionPrefix } from '../pages/chat/subagentCompletion'
+import { hasSubagentCompletionPrefix } from '../lib/subagentCompletion'
 import { prependQuote, quoteBlock, quoteExcerpt, readMessageQuote, stripQuoteBlock } from '../chat-core/composer/messageQuote'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { knowledgeEnvelopeEnd } from '../utils/knowledgeEnvelope'
@@ -325,8 +331,12 @@ const SPRING = { type: 'spring' as const, stiffness: 400, damping: 30 }
  *  ordinary edit would glue the markers together and the queue edit's
  *  whitespace-bounded marker match would prune every attachment but the last.
  *  Enter commits (the composer's own contract); Shift+Enter inserts a line. */
-function EditInput({ initial, onCommit, onCancel, onDraftChange, pastes = [] }: {
+function EditInput({ initial, onCommit, onCancel, onDraftChange, onFilesRefused, pastes = [] }: {
   initial: string
+  /** A file was pasted. A queue edit carries text only, so the file is not
+   *  added; the host says so. Text on the same clipboard wins, as in the
+   *  composer, and goes into the textarea. */
+  onFilesRefused?: () => void
   /** The edited text and the blocks still LIVE in it (`liveBlocks`: the
    *  opening blocks whose id-carrying token stands whole in the text), so
    *  the commit expands exactly the tokens the editor shows: not one whose
@@ -417,6 +427,7 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, pastes = [] }: 
     // expand a token inline (the hook requires it for that).
     onPasteBlocksChange: () => {},
     showFullPastes: false,
+    fencePastedCode: false,
     inputRef: ref,
     valueRef: currentDraftRef,
     valueFromUserRef,
@@ -444,6 +455,11 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, pastes = [] }: 
         onSelect={handleSelectSnap}
         onCopy={handleCopy}
         onCut={handleCut}
+        onPaste={e => {
+          if (hasPlainClipboardText(e.clipboardData) || !clipboardFiles(e.clipboardData).length) return
+          e.preventDefault()
+          onFilesRefused?.()
+        }}
         onKeyDown={e => {
           e.stopPropagation()
           if (handleTokenKey(e)) return
@@ -474,9 +490,14 @@ function EditInput({ initial, onCommit, onCancel, onDraftChange, pastes = [] }: 
   )
 }
 
-function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, onEditDraft, onReorder, fuseBelow = true, pendingIds }: {
+function QueueStackInner({ messages, onCancel, onCancelAll, onInterrupt, onEdit, onEditOpen, onEditDraft, onReorder, fuseBelow = true, pendingIds }: {
   messages: ChatMessage[]
   onCancel?: (queueId: string) => void
+  /** Cancel every listed card at once. When set, the collapsed stack of two or
+   *  more cards offers Discard all, which asks first and then hands over the
+   *  ids of the cards that were shown and not already in flight. Resolves to
+   *  the cancels that did not go through. */
+  onCancelAll?: (queueIds: readonly string[]) => Promise<readonly QueuedCancelFailure[]>
   onInterrupt?: (queueId: string) => void
   /** `pastes` is set when the entry carried paste blocks: the ones whose
    *  tokens the edit kept, in token order (empty when it kept none), for the
@@ -512,10 +533,15 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
   // which has nothing to expand either -- drops the pointer cursor, so a reader
   // does not hesitate over a click that would do nothing (#19920). The
   // dashboard always passes callbacks, so its stack is unchanged.
-  const readOnly = !onCancel && !onInterrupt && !onEdit && !onReorder
+  const readOnly = !onCancel && !onCancelAll && !onInterrupt && !onEdit && !onReorder
   const clickable = messages.length > 1 || !readOnly
   const readOnlyHint = readOnly ? i18nT('components.queueStack.read_only_waiting_to_send') : undefined
   const [editingId, setEditingId] = useState<string | null>(null)
+  // The card whose editor refused a pasted file. The notice stays while that
+  // card is listed, so a blur that closes the editor leaves it readable, and
+  // goes with the card, so it never reappears beside another message.
+  const [pasteRefusedId, setPasteRefusedId] = useState<string | null>(null)
+  const pasteRefused = !!pasteRefusedId && messages.some(m => m.meta?.queueId === pasteRefusedId)
   // The row as it was when its editor opened. The editor's value, the blocks
   // behind its tokens, the change check, the expansion on commit and the
   // record of the kept blocks all read this one snapshot: a `queue_edit`
@@ -525,6 +551,9 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
   const editingRow = useRef<ChatMessage | null>(null)
   // The queue id whose editor is open and holds its entry on the server.
   const openEditRef = useRef<string | null>(null)
+  // The card whose pencil press sent its hold ahead of the open editor's blur
+  // release; cleared when an editor opens, released if the press never clicks.
+  const preHeldRef = useRef<string | null>(null)
 
   // Reset expanded when queue drains to trivial size
   useEffect(() => {
@@ -546,6 +575,7 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
   onEditOpenRef.current = onEditOpen
   useEffect(() => () => {
     if (openEditRef.current) onEditOpenRef.current?.(openEditRef.current, false)
+    if (preHeldRef.current) onEditOpenRef.current?.(preHeldRef.current, false)
   }, [])
   // The hold lapses on its own deadline, so an editor left open renews it; a
   // closed or killed tab stops renewing and the queue moves on soon after.
@@ -559,8 +589,26 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
   const openEdit = (queueId: string) => {
     if (openEditRef.current && openEditRef.current !== queueId) onEditOpen?.(openEditRef.current, false)
     openEditRef.current = queueId
+    // Held again even after its press: a press hold that outlived its press
+    // may have lapsed, and on a live one a second hold only renews it.
+    const pressed = preHeldRef.current
+    preHeldRef.current = null
+    if (pressed && pressed !== queueId) onEditOpen?.(pressed, false)
     onEditOpen?.(queueId, true)
+    setPasteRefusedId(null)
     setEditingId(queueId)
+  }
+  // The press fires before the open editor's blur releases its card.
+  const preHoldEdit = (queueId: string) => {
+    if (!openEditRef.current || openEditRef.current === queueId || preHeldRef.current === queueId) return
+    if (preHeldRef.current) onEditOpen?.(preHeldRef.current, false)
+    preHeldRef.current = queueId
+    onEditOpen?.(queueId, true)
+  }
+  const dropPreHold = (queueId: string) => {
+    if (preHeldRef.current !== queueId) return
+    preHeldRef.current = null
+    onEditOpen?.(queueId, false)
   }
 
   const commitEdit = (queueId: string, content: string, pastes?: PasteBlock[]) => {
@@ -575,6 +623,42 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
     openEditRef.current = null
     setEditingId(null)
     if (open) onEditOpen?.(open, false)
+  }
+
+  // Discard all: the ids are read on the press, so a card queued while the
+  // dialog is open is not discarded with the ones the dialog counted. A card
+  // whose row is written (`meta.written`) and not held is left out, as its own
+  // cancel is: the server refuses to cancel it, and it will still run.
+  const { confirm, confirmDialog } = useConfirm()
+  // The cancels that did not go through. The line names those still shown, so
+  // it goes once each has left the stack (run, cancelled, or a lost answer the
+  // gateway did act on).
+  const [discardFailure, setDiscardFailure] = useState<{ ids: readonly string[]; message: string } | null>(null)
+  const failedStillShown = discardFailure
+    ? messages.filter(m => discardFailure.ids.includes(m.meta?.queueId as string)).length
+    : 0
+  const discardableIds = () => messages
+    .filter(m => m.meta?.written !== true || m.meta?.withdrawable === true)
+    .map(m => m.meta?.queueId as string | undefined)
+    .filter((id): id is string => !!id && !pendingIds?.has(id))
+  const discardAll = async () => {
+    if (!onCancelAll) return
+    const ids = discardableIds()
+    if (!ids.length) return
+    const confirmed = await confirm({
+      title: i18nT('components.queueStack.discard_all_title', { count: ids.length }),
+      body: i18nT('components.queueStack.discard_all_body'),
+      confirmLabel: i18nT('components.queueStack.discard_all_confirm'),
+    })
+    if (!confirmed) return
+    setDiscardFailure(null)
+    const failed = await onCancelAll(ids)
+    if (failed.length) {
+      setDiscardFailure({
+        ids: failed.map(f => f.queueId),
+        message: errMessage(failed[0].reason) || i18nT('components.errorBoundary.something_went_wrong'),
+      })
+    }
   }
 
   // A held card (the server's `meta.held`: it waits for the person) says so on
@@ -661,6 +745,30 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
           once, as text BESIDE the stack: inside it they would join the
           expand button's accessible name once per card. */}
       {readOnlyHint && messages.length > 0 && <span className="sr-only" data-testid="queue-readonly-hint">{readOnlyHint}</span>}
+      {/* Above the stack: the collapsed card slides under the composer, and
+          a line below it would too. No hand-off: the composer below holds
+          an unsent draft. */}
+      {discardFailure && failedStillShown > 0 && (
+        <div className="mb-1">
+          <ErrorNotice
+            variant="inline"
+            testId="queue-discard-all-error"
+            title={i18nT('components.queueStack.discard_all_failed', { count: failedStillShown })}
+            message={discardFailure.message}
+            onDismiss={() => setDiscardFailure(null)}
+          />
+        </div>
+      )}
+      {pasteRefused && (
+        // mousedown keeps focus in an open editor, whose blur would commit it.
+        <Glass variant="chip" thickness="thick" radius={8} className="mb-1" onMouseDown={(e: React.MouseEvent) => e.preventDefault()}>
+          <StatusNotice
+            testId="queue-edit-paste-files-refused"
+            message={i18nT('components.queueStack.edit_paste_files_refused')}
+            onDismiss={() => setPasteRefusedId(null)}
+          />
+        </Glass>
+      )}
       <motion.div
         className={clickable ? 'relative cursor-pointer' : 'relative'}
         animate={{ height: targetHeight }}
@@ -722,9 +830,11 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
             const isAppEntry = isAppMessageQueued(m)
             const isServerWritten = isServerWrittenQueued(m)
             // Its user row is already in the conversation (the server's
-            // `meta.written`): the queue refuses an edit or cancel of it, so the
-            // card offers only Send now.
+            // `meta.written`): the queue refuses an edit of it, and a cancel
+            // unless it is a sign-in put-back (`meta.withdrawable`), whose
+            // place is its row's, so it trades the reorder arrows for Cancel.
             const isWritten = m.meta?.written === true
+            const withdrawable = isWritten && m.meta?.withdrawable === true
             const displayText = queuedDisplayText(m)
             const notDurable = m.meta?.durable === false
             // The card hides the knowledge envelope, so this chip is what says
@@ -814,6 +924,7 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
                           commitEdit(queueId!, wire, queuedPastes(opened).length ? live : undefined)
                         }}
                         onCancel={cancelEdit}
+                        onFilesRefused={() => setPasteRefusedId(queueId!)}
                         // Blank typed words report no draft, checked before the
                         // reglue: the card's quote or knowledge envelope would
                         // otherwise make a cleared editor read as an edit.
@@ -860,7 +971,7 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
                           Index 0 runs first and renders at the BOTTOM of the
                           expanded stack, so "run sooner" moves the card DOWN
                           visually: ArrowDown = sooner, ArrowUp = later. */}
-                      {onReorder && expanded && messages.length > 1 && (
+                      {onReorder && expanded && messages.length > 1 && !withdrawable && (
                         <>
                           <button
                             className="shrink-0 p-0.5 rounded hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-30 disabled:hover:bg-transparent"
@@ -888,6 +999,8 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
                           title={i18nT('components.queueStack.edit_queued_message')}
                           aria-label={i18nT('components.queueStack.edit_queued_message')}
                           disabled={isPending}
+                          onMouseDown={(e) => { if (e.button === 0 && !e.ctrlKey) preHoldEdit(queueId!) }}
+                          onMouseLeave={() => dropPreHold(queueId!)}
                           onClick={(e) => { e.stopPropagation(); editingRow.current = m; openEdit(queueId!) }}
                         >
                           <Pencil size={13} />
@@ -904,15 +1017,38 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
                           <Zap size={13} fill="currentColor" />
                         </button>
                       )}
-                      {onCancel && showActions && !isWritten && (
+                      {onCancel && showActions && (!isWritten || withdrawable) && (
                         <button
                           className="shrink-0 p-0.5 rounded hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                          title={i18nT(isServerWritten ? 'components.queueStack.cancel_queued_message' : 'components.queueStack.cancel_and_move_back_to_input')}
+                          title={i18nT(isServerWritten || withdrawable ? 'components.queueStack.cancel_queued_message' : 'components.queueStack.cancel_and_move_back_to_input')}
                           aria-label={i18nT('components.queueStack.cancel_queued_message')}
                           disabled={isPending}
                           onClick={(e) => { e.stopPropagation(); onCancel(queueId!) }}
                         >
                           <X size={13} />
+                        </button>
+                      )}
+                      {isFrontCollapsed && messages.length > 1 && onCancelAll && (
+                        <button
+                          data-testid="queue-discard-all"
+                          className="shrink-0 mr-1 inline-flex items-center gap-1 whitespace-nowrap px-1 py-0.5 text-[11px] rounded hover:bg-[var(--bg-hover)] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                          // No aria-label: the visible "Discard all…" is the
+                          // button's name, so someone using voice control can
+                          // say the words they see. The title adds the longer
+                          // tooltip, read out as the description.
+                          title={i18nT('components.queueStack.discard_all_queued_messages')}
+                          disabled={!discardableIds().length}
+                          // The stack's own Enter/Space toggles it open; this key
+                          // press belongs to the button.
+                          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation() }}
+                          onClick={(e) => { e.stopPropagation(); void discardAll() }}
+                        >
+                          <ListX size={13} aria-hidden="true" />
+                          {/* On a narrow card only the icon shows, like the
+                              knowledge chip's label, and the name stays. */}
+                          <span data-testid="queue-discard-all-label" className="@max-[360px]/queuecard:sr-only">
+                            {i18nT('components.queueStack.discard_all_open')}
+                          </span>
                         </button>
                       )}
                       {isFrontCollapsed && messages.length > 1 && (
@@ -939,6 +1075,9 @@ function QueueStackInner({ messages, onCancel, onInterrupt, onEdit, onEditOpen, 
           })}
         </AnimatePresence>
       </motion.div>
+      {/* Outside the stack's own box: the dialog portals out of the DOM, but
+          its clicks still bubble through React to the stack's toggle. */}
+      {confirmDialog}
     </div>
   )
 }
@@ -949,6 +1088,7 @@ export default memo(QueueStackInner, (prev, next) =>
   prev.pendingIds === next.pendingIds &&
   prev.messages.every((m, i) => m === next.messages[i]) &&
   prev.onCancel === next.onCancel &&
+  prev.onCancelAll === next.onCancelAll &&
   prev.onInterrupt === next.onInterrupt &&
   prev.onEdit === next.onEdit &&
   prev.onEditOpen === next.onEditOpen &&

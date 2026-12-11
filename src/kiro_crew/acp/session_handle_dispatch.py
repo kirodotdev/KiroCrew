@@ -32,7 +32,7 @@ import time
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import raw_sdk_tasks
+from kiro_crew.acp import kas_wire, raw_sdk_tasks
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
@@ -45,7 +45,6 @@ from kiro_crew.acp.client import (
     _COMPACTION_FAILED_TURN_BUDGET,
     _is_tool_interrupted_marker,
     _loggable_request_id,
-    _raise_acp_error,
     compaction_failure_detail,
     compaction_failure_is_transient,
     format_command_result,
@@ -64,6 +63,10 @@ from kiro_crew.acp.liveness import (
     VERDICT_WORKING,
 )
 from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_native_children import (
+    AUTO_REJECT_MISSING_SECURITY_CONTEXT,
+    flush_closed_child_text,
+)
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.session_handle_watchdog import INTERACTIVE_POLICY_WAIT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
@@ -90,6 +93,7 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     JSONRPC_METHOD_NOT_FOUND,
     OWN_STEERING_REQUEST_METHODS,
+    STEERING_ANSWER_READ,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
@@ -97,6 +101,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_STALE_RECOVER,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -127,16 +132,30 @@ _CANCELLED_TURN_METERING_GRACE_SECS = 0.25
 
 
 async def _dispatch_events(
-    self: AcpSessionHandle, req_id: int, timeout: float, *, extract_command_result: bool = False
+    self: AcpSessionHandle,
+    req_id: int,
+    timeout: float,
+    *,
+    extract_command_result: bool = False,
+    observe_idle: float | None = None,
 ) -> AsyncGenerator[AcpEvent, None]:
     """Core event dispatch loop. Yields AcpEvent objects from the session queue.
 
     ``extract_command_result`` (commands/execute turns): the command's
     output arrives in the RESPONSE result rather than as session/update
     chunks — surface it as a text chunk before the terminal event.
+
+    ``observe_idle`` (observed turns, :meth:`observe_turn`): no response
+    will name *req_id*. The turn ends on the engine's own ``turn_end`` for
+    this session, read only after its ``turn_start``; with neither a
+    ``turn_start`` nor a permission request within that many seconds it
+    ends with a synthetic ``end_turn``.
     """
     deadline = time.monotonic() + timeout
     last_data_ts = time.monotonic()
+    # Observed-turn state. Unread on a prompted turn (observe_idle is None).
+    _observe_t0 = last_data_ts
+    _observe_started = False
     # Cleared per turn: armed by the compaction branch below on a
     # `failed` status, then read by the post-failure budget check at the
     # loop top (mirrors AcpClient._prompt_loop).
@@ -162,6 +181,12 @@ async def _dispatch_events(
     # to bound.
     last_own_data_ts = last_data_ts
     parked_at_own_data = parked_at_data
+    # Whether this turn has dequeued a frame attributable to this session
+    # (the test that moves last_own_data_ts; a keepalive touch is no frame).
+    # Before one, a model-wait DEAD reading is a prompt nothing has answered
+    # yet, not a finished turn whose frame was lost, so it gets the UNKNOWN
+    # window instead of the immediate probe.
+    own_frame_seen = False
     # When the tool branch last read the in-flight tool's subtree as
     # WORKING. The remote_flat narrowing measures its quiet stretch from the
     # later of this and the last own frame, so a remote call that moves bytes
@@ -321,6 +346,7 @@ async def _dispatch_events(
                             VERDICT_UNKNOWN,
                             _silence_evidence,
                             _silent.silence,
+                            req_id=req_id,
                             stalled=_silent.state,
                         ):
                             yield ev
@@ -355,10 +381,38 @@ async def _dispatch_events(
             )
 
             try:
-                msg = await asyncio.wait_for(
-                    self._queue.get(), timeout=min(remaining, QUEUE_POLL_SECS)
-                )
+                _get_wait = min(remaining, QUEUE_POLL_SECS)
+                if observe_idle is not None and not _observe_started:
+                    # Wake at the idle deadline, not up to 5s past it. Never
+                    # zero: a zero wait would refuse a frame already queued.
+                    _get_wait = max(
+                        0.01,
+                        min(_get_wait, _observe_t0 + observe_idle - time.monotonic()),
+                    )
+                msg = await asyncio.wait_for(self._queue.get(), timeout=_get_wait)
             except asyncio.TimeoutError:
+                if (
+                    observe_idle is not None
+                    and not _observe_started
+                    and self._queue.empty()
+                    and time.monotonic() - _observe_t0 >= observe_idle
+                ):
+                    # The engine started no turn here: its nudge went to a
+                    # later turn (the session was busy) or there was none.
+                    logger.info(
+                        "observed turn on session %s: no engine turn began within "
+                        "%.0fs; ending it",
+                        self._session_id,
+                        observe_idle,
+                    )
+                    self._turn_done.set()
+                    yield AcpEvent(
+                        kind=EVENT_COMPLETE,
+                        stop_reason=STOP_REASON_END_TURN,
+                        synthetic_completion=True,
+                        usage=self.last_prompt_stats.to_turn_usage(),
+                    )
+                    return
                 # ── Verdict-driven watchdogs ──
                 # Wellness (the liveness oracle) is the detector; timeouts
                 # govern only the UNKNOWN class. Both idle clocks, tool and
@@ -595,7 +649,7 @@ async def _dispatch_events(
                         window=_cancel_window,
                     )
                     async for ev in self._end_stalled_tool(
-                        verdict, evidence, _tool_idle, status=_input_wait
+                        verdict, evidence, _tool_idle, req_id=req_id, status=_input_wait
                     ):
                         yield ev
                     return
@@ -645,12 +699,15 @@ async def _dispatch_events(
                     _flat_wait = evidence.startswith(
                         (EVIDENCE_ESTABLISHED_FLAT, EVIDENCE_PLATFORM_LIMITED)
                     )
-                    if verdict != VERDICT_DEAD:
+                    if verdict != VERDICT_DEAD or not own_frame_seen:
                         # UNKNOWN: probe only past the window. An established-
                         # but-flat backend connection is probably a non-streamed
                         # server-side think — probing it cancels + regenerates
                         # the think, so it gets the extended window. The hard
-                        # cap bounds any UNKNOWN deferral absolutely.
+                        # cap bounds any UNKNOWN deferral absolutely. A DEAD
+                        # reading before this turn's first own frame waits the
+                        # same window: the done-but-lost-frame wedge it stands
+                        # for needs a turn that has produced something.
                         window = wd.model_silent_probe_secs if _flat_wait else wd.stale_window_secs
                         if _stale_idle <= min(window, wd.tool_stall_hard_cap_secs):
                             continue
@@ -702,8 +759,12 @@ async def _dispatch_events(
                 continue
 
             if msg is None:
-                # Runtime process died — sentinel
                 raise self._died("Runtime process died during prompt")
+            if msg.method == STEERING_ANSWER_READ:
+                # Crew's own marker, queued where a claude steering answer was read:
+                # the frames after it are the adapter's output after the answer.
+                claude_steer_runs(self).answer_read((msg.params or {}).get("token"))
+                continue
 
             # What Claude Code's background work sent before this frame, drawn
             # above it by the dashboard turn alone (``raw_sdk_tasks``), as the
@@ -723,6 +784,7 @@ async def _dispatch_events(
                 # (a co-tenant's), and only the runtime knows which.
                 last_own_data_ts = last_data_ts
                 parked_at_own_data = parked_at_data
+                own_frame_seen = True
                 if (
                     req_id == AGENT_STARTED_REQUEST_ID
                     # A native child's frame is its own work: its tool calls
@@ -788,7 +850,11 @@ async def _dispatch_events(
                     # AcpPromptBusy when the backend reports a concurrent
                     # in-flight prompt. Advertised ids feed the entitlement
                     # discriminator (see _wait_for_response).
-                    _raise_acp_error(
+                    # Under KAS machine mode a refused credential is the host token's.
+                    from kiro_crew.agent_sdk.kas_machine import raise_turn_error
+
+                    raise_turn_error(
+                        self._runtime,
                         msg.error,
                         self._advertised_model_ids(),
                         backend=self._runtime.acp_backend,
@@ -967,7 +1033,11 @@ async def _dispatch_events(
                 # refused whether or not this consumer opted into the child
                 # contract, and naming that reason in the audit is more use
                 # than naming the fidelity one for the same rejected call.
-                # A zero-tool spec refuses every request first, a child's too.
+                # A reused toolCallId whose arguments contradict the cached call
+                # is refused before all of them: neither side is the call to judge.
+                # A zero-tool spec then refuses every request, a child's too.
+                if await self._refuse_reused_call_id(_perm_event):
+                    continue
                 if await self._deny_zero_tools(_perm_event):
                     continue
                 if await self._deny_spec_disabled_tool(_perm_event):
@@ -1009,17 +1079,16 @@ async def _dispatch_events(
                         "without verifiable security context",
                         cause=DENY_CAUSE_SURFACE_POLICY,
                     )
+                    # Backend-controlled title: bound before redaction and
+                    # cap the display, consistent with the drain notice and
+                    # the [:4096] pre-redaction bounds.
+                    _shown = redact_text(str(_perm_event.title or "<unknown tool>")[:4096])[:120]
                     yield AcpEvent(
                         kind=EVENT_SUBAGENT_ACTIVITY,
                         sub_session_id=_perm_event.sub_session_id,
-                        # Backend-controlled title: bound before redaction
-                        # and cap the display, consistent with the drain
-                        # notice and the [:4096] pre-redaction bounds.
-                        text=(
-                            "Blocked: permission auto-rejected (missing security "
-                            "context): "
-                            f"{redact_text(str(_perm_event.title or '<unknown tool>')[:4096])[:120]}"
-                        ),
+                        text=f"Blocked: permission auto-rejected (missing security context): {_shown}",
+                        title=_shown,
+                        auto_reject_reason=AUTO_REJECT_MISSING_SECURITY_CONTEXT,
                     )
                     continue
                 # Pending until approve_tool or reject_tool takes it: an ask
@@ -1029,6 +1098,8 @@ async def _dispatch_events(
                 # an observer reading the park mid-flight must be able to tell
                 # "waiting for a human" from "the consumer stopped pulling".
                 self._awaiting_permission = True
+                # An observed turn that asks is under way (unread otherwise).
+                _observe_started = True
                 yield _perm_event
             elif action == "elicitation":
                 # An MCP server's human-in-the-loop ask. The handle answers it
@@ -1073,6 +1144,29 @@ async def _dispatch_events(
                     _echo = self._goose_steer_echo(msg)
                     if _echo is not None:
                         yield _echo
+                _boundary = self._observed_turn_boundary(msg) if observe_idle is not None else None
+                if _boundary is not None and _boundary[0] == kas_wire.KIND_TURN_START:
+                    _observe_started = True
+                elif _boundary is not None and _observe_started:
+                    # The engine's own end of the turn it started: the
+                    # observed turn's terminal, read like a prompt response's.
+                    reason = _boundary[1] or STOP_REASON_END_TURN
+                    if self._stale_probe and reason == STOP_REASON_CANCELLED:
+                        reason = STOP_REASON_STALE_RECOVER
+                        self._stale_probe = False
+                    reason, _refusal = self.last_prompt_stats.terminal_refusal(reason)
+                    self._last_stop_reason = reason
+                    self._tool_dispatched = False
+                    for _injected in self._release_proven_steers(reason, _refusal):
+                        yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=_injected)
+                    self._turn_done.set()
+                    yield AcpEvent(
+                        kind=EVENT_COMPLETE,
+                        stop_reason=reason,
+                        refusal=_refusal,
+                        usage=self.last_prompt_stats.to_turn_usage(),
+                    )
+                    return
                 for ev in self._handle_update(msg):
                     # Before the yield, so the observation is recorded even for a
                     # consumer that stops pulling: the call already ran, and this
@@ -1095,13 +1189,24 @@ async def _dispatch_events(
                     self._release_settled_tool_call(
                         _upd, str((msg.params or {}).get("sessionId") or self._session_id)
                     )
+                    _interrupted = ev.kind == EVENT_TEXT_CHUNK and _is_tool_interrupted_marker(
+                        ev.text
+                    )
+                    if _interrupted:
+                        # The engine waits for the next prompt and will not answer
+                        # this one, so it stops counting as owed (a Stop then reads
+                        # the session idle). Before the yield: a consumer that
+                        # closes the stream on this chunk must not leave it owed.
+                        _forget = getattr(self._runtime, "forget_routed_request", None)
+                        if _forget is not None:
+                            _forget(req_id)
                     yield ev
                     # kiro-cli's built-in security filter can abort a turn's
                     # tools and emit ONLY this text marker — never a `complete`
                     # response. Synthesize one so the caller exits instead of
                     # hanging until the 2h prompt timeout. Mirrors
                     # AcpClient._dispatch_events.
-                    if ev.kind == EVENT_TEXT_CHUNK and _is_tool_interrupted_marker(ev.text):
+                    if _interrupted:
                         self._emit_tool_interrupted_sel("_dispatch_events")
                         self._tool_dispatched = False
                         self._turn_done.set()
@@ -1203,6 +1308,7 @@ async def _dispatch_events(
                 # before surfacing it (parity with other text surfaces).
                 summary = redact_text(str(params.get("summary", "") or ""))
                 if status_type == "failed":
+                    summary = compaction_failure_detail(params)
                     if owns_frame:
                         # Arm the bounded post-failure wait (the budget check
                         # at the loop top) and carry the notification's own
@@ -1210,7 +1316,16 @@ async def _dispatch_events(
                         # "unknown error".
                         self._compaction_failed_at = time.monotonic()
                         self.last_compaction_transient = compaction_failure_is_transient(params)
-                    summary = compaction_failure_detail(params)
+                        # The record a notice the dashboard hides still leaves.
+                        logger.warning(
+                            "Compaction failed on session %s: %s",
+                            self._session_id,
+                            (
+                                summary
+                                if self._runtime.recording_allowed
+                                else "reason not logged outside persistent memory"
+                            ),
+                        )
                 yield AcpEvent(
                     kind=EVENT_COMPACTION_STATUS,
                     text=status_type,
@@ -1281,6 +1396,9 @@ async def _dispatch_events(
                         # And its sub-agent calls' activity; a co-tenant's
                         # roster restarts no timer of this session's.
                         self.note_subagent_frame()
+                    # A child this roster closes puts its held text on its card first.
+                    for _held_text in flush_closed_child_text(self, subs):
+                        yield _held_text
                     yield AcpEvent(
                         kind=EVENT_SUBAGENT_LIST,
                         subagents=subs,
@@ -1396,11 +1514,9 @@ async def _dispatch_events(
                     # was observed, and a child whose tool frame was lost or
                     # differently spelled must not read as "did nothing".
                     self._prompt_or_tool_seen = True
-                    yield AcpEvent(
-                        kind=EVENT_SUBAGENT_ACTIVITY,
-                        sub_session_id=ssid,
-                        text=redact_text(su_text),
-                    )
+                    # Through the child's own redactor, as the plain spelling's route.
+                    for _child_text in self._child_text_activity(ssid, su_text):
+                        yield _child_text
             elif action == "mcp_oauth_request":
                 request = self._accept_oauth_request(msg)
                 if request is None:

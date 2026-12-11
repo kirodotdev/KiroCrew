@@ -10,9 +10,15 @@ Each provider is described by a :class:`ProviderSpec`: kind, lane, egress,
 authority, capability row, supported question types and budget window. The spec
 is DATA and grants nothing: authorization stays in the gate.
 
-The registry is a closed table, not a plug-in hook. Adding a provider is an edit
-to :data:`_REGISTRY` that a reviewer reads beside the gate, because each entry
-names a destination conversation text can reach.
+The built-in registry is a closed table. Adding a provider to it is an edit to
+:data:`_REGISTRY` that a reviewer reads beside the gate, because each entry names
+a destination conversation text can reach.
+
+An edition adds a provider one way only: a ``DecisionModelEntry`` on its composed
+platform context (``kiro_crew.decision_models``), validated at boot. Config can
+select such an entry by the address the owner-only provider route builds for it
+and cannot load code. :func:`select` answers :func:`entry_spec` for that address,
+and the gate holds it to the same consent, scopes, ceiling, scrub and log.
 
 Imports nothing heavy: every factory imports its implementation at call time, so
 neither ``httpx`` nor the session layer lands on a hot caller's import graph,
@@ -71,6 +77,12 @@ QUESTION_KINDS = frozenset({"choice", "noul", "score"})
 #: one; the gate sends neither to a spec that does not (``gate.decide``).
 KIND_BOX = "box"
 CAPABILITY_IMAGE = "image"
+
+#: Declared by a provider whose ``ask`` takes the ``call=`` keyword, a
+#: ``platform.interfaces.DecisionCall`` naming the decision point and the time
+#: left. Only an edition's registered entry declares it (:func:`entry_spec`); the
+#: gate passes the keyword to no other provider.
+CAPABILITY_CALL = "call"
 
 #: Registry ids. Stable identifiers for code and tests, never persisted.
 PROVIDER_HOSTED = "systemone-hosted"
@@ -144,8 +156,11 @@ class ProviderSpec:
     #: keeps at most this many in flight, and one that needs more falls back to a
     #: mode that asks one at a time.
     max_in_flight: int = 1
-    #: Typical answer time in milliseconds, as declared. A caller reads it only to
-    #: pick a pace before it has measured its own; it never bounds a request.
+    #: Typical answer time in milliseconds, as declared (a local preset's own
+    #: median may raise it, ``gate.capabilities``). A caller reads it to pick a
+    #: pace and a wait, and the browser's pick and check to skip a provider that
+    #: typically answers after their wait; the gate's budget still bounds every
+    #: request.
     latency_ms: int = 1000
 
     def capabilities(self) -> Capabilities:
@@ -253,8 +268,30 @@ _REGISTRY: dict[str, ProviderSpec] = {
 }
 
 
+def entry_spec(entry: Any) -> ProviderSpec:
+    """The spec of an edition's registered ``DecisionModelEntry``.
+
+    Governed as a hosted provider that leaves the machine: the keystone authorizes
+    it and ``capabilities.decisions`` governs it. It declares the text question
+    types only, so the gate sends it no image and no Box question, and
+    :data:`CAPABILITY_CALL`, so its ``ask`` is told the decision point and the
+    time left. The factory is handed the entry's own model (``gate.lane_model``).
+    """
+    return ProviderSpec(
+        id=f"edition:{entry.id}",
+        kind=KIND_HOSTED,
+        lane=LANE_ENDPOINT,
+        egress=EGRESS_THIRD_PARTY,
+        authority=AUTHORITY_KEYSTONE,
+        governance_row=ROW_DECISIONS,
+        supports=QUESTION_KINDS | {CAPABILITY_CALL},
+        timeout_window=None,
+        factory=entry.provider,
+    )
+
+
 def providers() -> tuple[ProviderSpec, ...]:
-    """Every registered provider, in registration order."""
+    """Every built-in provider, in registration order."""
     return tuple(_REGISTRY.values())
 
 
@@ -275,6 +312,12 @@ def select(lane: str, *, endpoint: object = "", model: object = "") -> ProviderS
     """
     if lane == LANE_SESSION_LLM:
         return _REGISTRY[PROVIDER_SESSION_LLM]
+    # An edition's registered entry, by the address the provider route built for it.
+    from kiro_crew import decision_models
+
+    entry = decision_models.for_endpoint(endpoint)
+    if entry is not None:
+        return entry_spec(entry)
     # A ``sagemaker://`` endpoint: the same request over SageMaker with SigV4.
     from kiro_crew.decisions.impl_sagemaker import is_sagemaker_endpoint
 

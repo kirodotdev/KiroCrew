@@ -256,7 +256,7 @@ class TestDoctorKasBundle:
         _floor_monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: None)
 
     def test_a_host_below_the_glibc_floor_is_told_so_not_to_install(self, monkeypatch, capsys):
-        """Amazon Linux 2 (glibc 2.26) with kiro-cli signed out: the bundle route is
+        """A glibc 2.17 host (below every floor) with kiro-cli signed out: the bundle route is
         automatic and the engine cannot run here, so the row names glibc instead of
         a first-chat download or an install that is refused every time."""
         from kiro_crew.acp import kas_route
@@ -270,16 +270,16 @@ class TestDoctorKasBundle:
         monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: None)
         monkeypatch.setattr("platform.system", lambda: "Linux")
         monkeypatch.setattr("platform.machine", lambda: "x86_64")
-        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: (2, 26))
+        monkeypatch.setattr("kiro_crew.constants._host_glibc_version", lambda: (2, 17))
         issues: list[str] = []
         cli_doctor._doctor_kas(issues)
         out = capsys.readouterr().out
         assert "bundle:      ❌" in out
-        assert "glibc (2.26)" in out
+        assert "glibc (2.17)" in out
         assert "first chat" not in out
         assert "kirocrew kas install" not in out
         assert len(issues) == 1
-        assert "glibc (2.26)" in issues[0]
+        assert "glibc (2.17)" in issues[0]
 
     def test_a_host_with_no_engine_build_is_told_so_not_to_install(self, monkeypatch, capsys):
         """A Linux host on an architecture the engine publishes no build for: every
@@ -476,6 +476,25 @@ class TestDoctorKasBundle:
         assert "not signed in" in out
         assert issues == []
 
+    def test_the_api_key_opt_in_names_the_key_as_the_auth_owner(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``agent.kas_api_key_sign_in`` with an empty vault: the engine signs in with
+        the key, so the vault's "not signed in" warning would send a headless host
+        to a sign-in it does not need."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, "0.66.33")
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        issues: list[str] = []
+        cli_doctor._doctor_kas(issues)
+        out = capsys.readouterr().out
+        assert "auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in" in out
+        assert "Kiro Crew vault" not in out
+        assert "not signed in" not in out
+        assert issues == []
+
     def test_the_pinned_engine_reports_the_block_written_from_the_engine_gate(
         self, monkeypatch, capsys, tmp_path
     ):
@@ -585,6 +604,25 @@ class TestDoctorKasBundle:
         assert "also installed" not in out
         assert issues == []
 
+    def test_an_al2_host_reads_the_al2_pin_as_its_pin(self, monkeypatch, capsys, tmp_path):
+        """On a host whose pin is the AL2 one, that install is the pin (no ⚠), and
+        the normal pin left from before is listed as kept, not judged."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        al2 = kas_bundle.KAS_PIN_AL2_VERSION
+        installed = self._installed(tmp_path, al2)
+        monkeypatch.setattr(kas_bundle, "host_pin_version", lambda: al2)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(
+            kas_bundle, "installed_versions", lambda: [kas_bundle.KAS_PIN_VERSION, al2]
+        )
+        issues: list[str] = []
+        cli_doctor._doctor_kas(issues)
+        out = capsys.readouterr().out
+        assert f"pin:         ✅ KAS {al2} is this release's pin" in out
+        assert f"also installed: {kas_bundle.KAS_PIN_VERSION}" in out
+        assert issues == []
+
     def test_an_overridden_engine_is_a_warning_naming_the_variable(
         self, monkeypatch, capsys, tmp_path
     ):
@@ -641,6 +679,27 @@ class TestDoctorKasBundle:
         assert f"crew vault:  {detail}" in out
         assert kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY in out
         assert "auth owner:  Kiro Crew vault" in out
+        assert "kirocrew kas logout" not in out
+
+    def test_a_stored_sign_in_that_keeps_the_key_out_names_the_sign_out(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``agent.kas_api_key_sign_in`` is on and the key is set, but a stored
+        sign-in owns the route: the row says how to let the key in."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, kas_bundle.KAS_PIN_VERSION)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda: [installed.version])
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: True)
+        detail = "social/Google, expired, refresh token rejected -> not usable"
+        monkeypatch.setattr("kiro_crew.auth.bridge.describe_vault_identity", lambda: detail)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_waits_on_sign_out", lambda environ: True)
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        assert "auth owner:  Kiro Crew vault" in out
+        assert "run `kirocrew kas logout`, then `kirocrew restart`." in out
 
 
 class TestDoctorAgentAuthOnTheBundleRoute:
@@ -683,6 +742,14 @@ class TestDoctorAgentAuthOnTheBundleRoute:
         assert "Sign in with `kirocrew kas login`" in out
         assert "could not check" not in out
         assert "kiro-cli login" not in out
+
+    def test_the_api_key_opt_in_is_the_signed_in_row(self, monkeypatch, capsys):
+        """``agent.kas_api_key_sign_in`` with an empty vault: no browser sign-in remedy."""
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        out = self._run(monkeypatch, capsys, vault_holds=False)
+        assert "✅ KIRO_API_KEY (agent.kas_api_key_sign_in)" in out
+        assert "not signed in" not in out
+        assert "kirocrew kas login" not in out
 
     def test_a_signed_in_vault_mentions_no_second_store(self, monkeypatch, capsys):
         detail = "social/Google, expires in 42m, refresh token present -> usable"
@@ -1358,22 +1425,32 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         assert issues[0].startswith("kiro-cli cannot serve the KAS engine")
 
     @pytest.mark.parametrize(
-        ("selected", "verdict", "expected"),
+        ("selected", "verdict", "kas_selectable", "expected"),
         [
-            (True, (None, None), False),
-            (True, (False, "no v3"), False),
-            (True, (True, None), True),
-            (False, (None, None), True),
+            (True, (None, None), True, False),
+            (True, (False, "no v3"), True, False),
+            (True, (True, None), True, True),
+            (True, (True, None), False, False),
+            (False, (None, None), True, True),
+            (False, (None, None), False, True),
         ],
-        ids=["kiro-pick-unknown", "kiro-pick-gap", "kiro-pick-on-kas", "kas-pick"],
+        ids=[
+            "kiro-pick-unknown",
+            "kiro-pick-gap",
+            "kiro-pick-on-kas",
+            "kiro-pick-kas-not-selectable",
+            "kas-pick",
+            "kas-pick-kas-not-selectable",
+        ],
     )
     def test_kas_only_rows_run_only_where_the_pick_runs_on_kas(
-        self, monkeypatch, capsys, selected, verdict, expected
+        self, monkeypatch, capsys, selected, verdict, kas_selectable, expected
     ):
         """A Kiro CLI pick kept on v2 gets no KAS permissions or tool-name rows."""
         ran: list[str] = []
         monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: selected)
         monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", lambda: verdict)
+        monkeypatch.setattr(cli_doctor, "_kas_selectable", lambda: kas_selectable)
         monkeypatch.setattr(
             cli_doctor, "_report_kas_spec_permissions", lambda issues: ran.append("perm")
         )

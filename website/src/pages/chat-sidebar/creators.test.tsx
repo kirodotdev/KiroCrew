@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
+import { queryClient } from '../../api/queryClient'
 import { renderHook } from '@testing-library/react'
-import type { PeopleRow } from '../../api/sharedCrewUi'
+import { SHARED_CREW_MODE_KEY, type PeopleRow } from '../../api/sharedCrewUi'
 import type { Slot } from './types'
 import { useSidebarCreators } from './creators'
 
@@ -27,5 +28,27 @@ describe('useSidebarCreators', () => {
     expect(labels).toContain(`${email} (Crew owner)`)
     expect(labels).toContain(email)
     expect(new Set(labels).size).toBe(labels.length)
+  })
+
+  afterEach(() => { queryClient.removeQueries({ queryKey: SHARED_CREW_MODE_KEY }) })
+
+  it('names an owner known only by a machine name Crew owner once, not tagged twice', () => {
+    const host = 'ip-10-0-0-1.ec2.internal'
+    queryClient.setQueryData(SHARED_CREW_MODE_KEY, { owner_label: host, owner_label_is_machine: true, owner_ids: ['p_owner'] })
+    const owner = { id: 'p_owner', kind: 'human' as const, display: { name: host, login: '', captured_at: null } }
+    const people: PeopleRow[] = [
+      { principal: human('p_me', 'ann@example.test'), sources: ['observed'], is_viewer: true },
+      { principal: owner, sources: ['observed'], is_owner: true },
+    ]
+    const { result } = renderHook(() => useSidebarCreators({
+      shown: true,
+      selectedKeys: new Set(),
+      people,
+      viewerIds: new Set(['p_me']),
+      rows: [slot('a', owner as ReturnType<typeof human>)],
+    }))
+    const labels = result.current.creatorFilterRows.map(row => row.label)
+    expect(labels).toContain('Crew owner')
+    expect(labels.some(label => label.includes(host))).toBe(false)
   })
 })

@@ -32,7 +32,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
 
 
 def _status(posture: str, available_gb: float = 8.0) -> SimpleNamespace:
-    return SimpleNamespace(posture=posture, available_gb=available_gb)
+    return SimpleNamespace(posture=posture, decision_posture=posture, available_gb=available_gb)
 
 
 def _headroom(root: str, space_pct: float, inodes: int = 100_000) -> TempHeadroom:
@@ -130,7 +130,10 @@ def test_the_sample_reads_disk_in_the_worker_thread_and_publishes(monkeypatch):
     notifier = rp.ResourcePressureNotifier(
         SimpleNamespace(push=lambda _note: None),
         probe_fn=lambda: SimpleNamespace(
-            posture=POSTURE_AMPLE, available_gb=9.0, agent_ceiling=None
+            posture=POSTURE_AMPLE,
+            decision_posture=POSTURE_AMPLE,
+            available_gb=9.0,
+            agent_ceiling=None,
         ),
         disk_fn=lambda: (POSTURE_TIGHT, "/tmp 7% free"),
         on_posture_change=lambda: pulls.append(1),
@@ -253,7 +256,7 @@ def test_worker_rows_hold_only_the_callers_own_bound_items(monkeypatch, tmp_path
     first = _bound_item(CONDUCTOR, "chat-w1")
     second = _bound_item(CONDUCTOR, "chat-w2")
     _bound_item(OTHER_CONDUCTOR, "chat-stranger")
-    monkeypatch.setattr(sms, "_largest_test_tree_mb", lambda _pid: 0.0)
+    monkeypatch.setattr(sms, "_largest_test_tree_mb", lambda _pid, _read_children: 0.0)
     payload = _sessions(
         {"key": "dashboard_chat-w1", "pid": 11, "sharers": 1, "rss_mb": 900.0, "procs": 7},
         {"key": "chat-w2", "pid": 12, "sharers": 1, "rss_mb": 300.0, "procs": 2},
@@ -304,12 +307,66 @@ def test_a_shared_runtime_withholds_counts_and_the_tree_walk(monkeypatch):
 
     _bound_item(CONDUCTOR, "chat-w1")
     walked: list[object] = []
-    monkeypatch.setattr(sms, "_largest_test_tree_mb", lambda pid: walked.append(pid) or 0.0)
+    monkeypatch.setattr(
+        sms, "_largest_test_tree_mb", lambda pid, _read_children: walked.append(pid) or 0.0
+    )
     payload = _sessions({"key": "chat-w1", "pid": 11, "sharers": 3, "rss_mb": 100.0, "procs": 9})
     (row,) = sms.caller_worker_rows(
         payload, CONDUCTOR, running=lambda _k: False, project_of=lambda _k: ""
     )
     assert row["procs"] is None and row["test_mb"] is None and walked == []
+
+
+def _rows_from_one_map(monkeypatch, workers: int, *, runner: int | None = None, sharers: int = 1):
+    """Rows for *workers* bound workers, worker ``i`` running as pid ``100 + i``,
+    and every ``/proc`` child map the call built."""
+    from kiro_crew import platform_compat
+    from kiro_crew.dashboard.handlers import session_memory_scope as sms
+
+    walks: list[bool] = []
+
+    def child_map(*, session_members=False, **_kw):
+        walks.append(session_members)
+        return {100 + i: [200 + i] for i in range(workers)}
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform_compat, "proc_child_map", child_map)
+    monkeypatch.setattr(sms, "_proc_cmdline", lambda pid: b"pytest\0" if pid == runner else b"sh\0")
+    import kiro_crew.session_pid as sp
+    import kiro_crew.session_pid_rss as spr
+
+    for module in (sp, spr):
+        monkeypatch.setattr(module, "_read_rss_pages", lambda _pid: 256)
+    index = {_bound_item(CONDUCTOR, f"chat-w{i}"): i for i in range(workers)}
+    sessions = [
+        {"key": f"chat-w{i}", "pid": 100 + i, "sharers": sharers, "rss_mb": 900.0, "procs": 15}
+        for i in range(workers)
+    ]
+    rows = sms.caller_worker_rows(
+        _sessions(*sessions), CONDUCTOR, running=lambda _k: False, project_of=lambda _k: ""
+    )
+    return {index[row["item_id"]]: row for row in rows}, walks
+
+
+@pytest.mark.parametrize("workers", [1, 5, 20])
+def test_one_call_reads_the_process_table_once_for_every_worker(monkeypatch, workers):
+    rows, walks = _rows_from_one_map(monkeypatch, workers)
+    assert len(rows) == workers
+    assert walks == [True], f"{len(walks)} /proc child maps for {workers} bound workers"
+
+
+def test_each_worker_still_gets_its_own_test_tree_from_the_one_map(monkeypatch):
+    from kiro_crew.session_pid import _PAGE_SIZE
+
+    rows, walks = _rows_from_one_map(monkeypatch, 3, runner=201)
+    assert rows[1]["test_mb"] == round(256 * _PAGE_SIZE / 2**20, 1)
+    assert rows[0]["test_mb"] == 0.0 and rows[2]["test_mb"] == 0.0
+    assert len(walks) == 1
+
+
+def test_shared_runtimes_alone_read_no_map(monkeypatch):
+    rows, walks = _rows_from_one_map(monkeypatch, 2, sharers=3)
+    assert [row["test_mb"] for row in rows.values()] == [None, None] and walks == []
 
 
 @pytest.mark.parametrize(
@@ -439,16 +496,34 @@ def test_tight_steps_wake_per_gb_and_a_repeat_or_a_smaller_fall_does_not():
     assert pulls == [1, 1]
 
 
-def test_a_recovery_inside_the_level_wakes_nobody_and_raises_the_reference():
-    """RFC §10 test 7."""
+def test_a_recovery_and_a_fall_back_inside_the_level_wake_nobody():
+    """RFC §10 test 7: memory swinging a step up and back down, sample after sample,
+    keeps the reference at the last wake; a step below that wake, or a level change,
+    still wakes."""
     pulls: list[int] = []
     notifier = _notifier(pulls, [(POSTURE_AMPLE, "")])
     _feed_free(notifier, POSTURE_TIGHT, 4.0)
     _feed_free(notifier, POSTURE_TIGHT, 3.0)
-    _feed_free(notifier, POSTURE_TIGHT, 3.8)
     assert len(pulls) == 2
-    _feed_free(notifier, POSTURE_TIGHT, 2.8)
-    assert len(pulls) == 3 and "was 3.8 GB" in rp.worsened()[1]
+    for _ in range(60):
+        _feed_free(notifier, POSTURE_TIGHT, 3.8)
+        _feed_free(notifier, POSTURE_TIGHT, 2.8)
+    assert len(pulls) == 2
+    _feed_free(notifier, POSTURE_TIGHT, 2.0)
+    assert len(pulls) == 3 and "was 3.0 GB at the last wake" in rp.worsened()[1]
+    _feed_free(notifier, POSTURE_CRITICAL, 1.9)
+    assert len(pulls) == 4 and rp.worsened() is None
+
+
+def test_an_axis_off_the_level_does_not_raise_its_reference_either():
+    """On a host tight on disk, memory crossing its own line back and forth
+    (4.4 <-> 3.4 GB) steps once, not on every fall."""
+    pulls: list[int] = []
+    notifier = _notifier(pulls, [(POSTURE_AMPLE, "")])
+    for _ in range(30):
+        _feed_free(notifier, POSTURE_AMPLE, 4.4, disk_pct=8.0, disk_level=POSTURE_TIGHT)
+        _feed_free(notifier, POSTURE_TIGHT, 3.4, disk_pct=8.0, disk_level=POSTURE_TIGHT)
+    assert len(pulls) == 2 and "was 4.4 GB" in rp.worsened()[1]
 
 
 def test_the_critical_step_is_half_a_gb():
@@ -668,8 +743,9 @@ def test_the_watchdog_hands_over_only_own_runtime_sizes(monkeypatch):
 
 
 def test_a_renewed_fall_to_an_earlier_reading_is_a_new_step():
-    """GPT a8b37eb49a9a / Opus 74fc18755a62: 4 -> 3 -> 4 -> 3 in one tight period,
-    and the same reading in a later tight period, each publish a token not seen yet."""
+    """The same reading in a later tight period publishes a token not seen yet.
+    Inside one period, 4 -> 3 -> 4 -> 3 is one step on purpose: the recovery leaves
+    the reference at 3 GB (RFC §4.2)."""
     pulls: list[int] = []
     notifier = _notifier(pulls, [(POSTURE_AMPLE, "")])
     tokens: list[str] = []
@@ -685,7 +761,7 @@ def test_a_renewed_fall_to_an_earlier_reading_is_a_new_step():
         _feed_free(notifier, level, free)
         if rp.worsened() is not None and rp.worsened()[0] not in tokens:
             tokens.append(rp.worsened()[0])
-    assert len(tokens) == 3 and all(t.endswith(":mem3.0:disk-") for t in tokens)
+    assert len(tokens) == 2 and all(t.endswith(":mem3.0:disk-") for t in tokens)
 
 
 def test_the_probe_wakes_again_for_the_same_reading_in_a_later_tight_period(monkeypatch):

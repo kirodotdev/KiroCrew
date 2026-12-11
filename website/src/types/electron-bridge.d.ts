@@ -25,6 +25,16 @@ declare global {
     externalKB: number | null
   }
 
+  /** What the remote Crews loaded in this window cost (`remote-crew:usage`). */
+  interface RemoteCrewUsage {
+    /** Remote Crews loaded now, SSH and relay. */
+    panes: number
+    /** Of those, panes in the main window's own process: counted, not measured. */
+    sharedPanes: number
+    memoryMb: number
+    cpuPercent: number
+  }
+
   interface ElectronMenuSeparator {
     type: 'separator'
     index: number
@@ -92,6 +102,8 @@ declare global {
     /** The OS session locked (macOS and Windows only). Optional: absent in a
      *  browser and on an older shell. */
     onSessionLocked?: (cb: () => void) => () => void
+    /** The OS refused to open an http(s) link the page asked for. */
+    onExternalOpenFailed?: (cb: (url: string) => void) => () => void
     /** A macOS swipe the shell relays as one route-history step (-1 Back,
      *  1 Forward). Optional: absent in a browser and on an older shell. */
     onHistoryStep?: (cb: (delta: unknown) => void) => () => void
@@ -105,14 +117,19 @@ declare global {
     getNaturalScrolling?: () => unknown
     /** `menuBarOverlap` is false when macOS placed the fullscreen window below
      *  the menu bar (a notched display), so no band needs keeping clear. */
-    onFullScreenChanged: (cb: (isFullScreen: boolean, menuBarOverlap: boolean) => void) => () => void
+    onFullScreenChanged: (cb: (isFullScreen: boolean, menuBarOverlap: boolean, pageRaised: boolean) => void) => () => void
     setBadgeCount: (count: number) => void
     reportMicDenied: () => void
     reportMemorySample: (sample: ElectronMemorySample) => void
     heapStatisticsKB: () => { usedHeapKB: number | null } | null
     getGlobalHotkey: () => Promise<ElectronGlobalHotkeyInfo>
+    /** Store and bind a recorded summon hotkey ("" turns it off); resolves what is bound afterwards.
+     *  Absent on a remote gateway window and an older shell, where the config file is the way to change it. */
+    setGlobalHotkey?: (accelerator: string) => Promise<ElectronGlobalHotkeyInfo>
     /** Evict the HTTP cache of one loopback pane origin; resolves to whether a purge ran. */
     clearPaneHttpCache?: (origin: string) => Promise<boolean>
+    /** Memory and CPU of the remote Crews loaded in this window. Absent on a remote gateway window and an older shell. */
+    remoteCrewUsage?: (origins: string[]) => Promise<RemoteCrewUsage>
     /** Copy the image drawn at a main-frame point (CSS pixels). Optional: absent on an older shell. */
     copyImageAt?: (x: number, y: number) => Promise<boolean>
   }
@@ -172,6 +189,15 @@ declare global {
     restart: () => Promise<'restarting' | 'unavailable'>
   }
 
+  /** Signs the page back in before the session banner shows
+   *  (electron/sign-in-again.js): the app mints a token for the gateway it runs
+   *  and exchanges it in this window's own session. Resolves two facts about
+   *  that exchange, never the token. Absent in plain browsers and in windows on
+   *  another machine's gateway. */
+  interface DesktopSignInAPI {
+    signInAgain: () => Promise<{ tokenAccepted: boolean; ownerOk: boolean }>
+  }
+
   /** Remote Crew pane ports the desktop app's managed SSH forward carries in
    *  client-only mode. `forwardPorts` names the ports this window's panes load
    *  and resolves once each has been tried: `up` or `down` per port, or null
@@ -180,8 +206,20 @@ declare global {
     forwardPorts: (ports: number[]) => Promise<Record<string, 'up' | 'down'> | null>
   }
 
+  /** The count of new crashes, the newest one's time and, when the file log is
+   *  off, its cause code; never a path, file name, module name, exception code
+   *  or logs directory. */
+  interface CrashReportsSummary {
+    newCount: number
+    /** ISO 8601 UTC time of the newest new crash, or null when none parses.
+     *  Optional: absent on an older shell. */
+    lastCrashAt?: string | null
+    /** Why Chromium's file log is off this launch, as a cause code; absent when it is on. */
+    nativeLogOff?: 'disk_full' | 'no_access' | 'in_use' | 'unreadable' | 'other'
+  }
+
   interface CrashReportsAPI {
-    get: () => Promise<{ newCount: number }>
+    get: () => Promise<CrashReportsSummary>
     reveal: () => Promise<{ ok: boolean; error?: string }>
   }
 
@@ -214,6 +252,11 @@ declare global {
     available: () => Promise<boolean>
     /** The chosen absolute folder, or null when the user cancels; rejects when no dialog could be shown. */
     pick: () => Promise<string | null>
+  }
+
+  interface WakaTimeConnectAPI {
+    /** Opens this dashboard's WakaTime panel in the system browser; false when the OS hand-off failed. */
+    openInBrowser: () => Promise<boolean>
   }
 
   interface ZoomAPI {
@@ -369,6 +412,8 @@ declare global {
      *  the local bundled gateway's policy provider was accepted via the
      *  three-gate assertLocalDashboard check. */
     policyGoverned?: boolean
+    /** The version an overnight restart did not bring in; "" when none. */
+    overnightFailed?: string
   }
 
   interface UpdateResult {
@@ -410,10 +455,12 @@ declare global {
     minimizeToTrayAPI?: MinimizeToTrayAPI
     remoteCrewSetupAPI?: RemoteCrewSetupAPI
     gatewayRestartAPI?: GatewayRestartAPI
+    desktopSignInAPI?: DesktopSignInAPI
     remoteCrewPaneAPI?: RemoteCrewPaneAPI
     crashReportsAPI?: CrashReportsAPI
     wslAPI?: WslAPI
     folderPickAPI?: FolderPickAPI
+    wakatimeConnectAPI?: WakaTimeConnectAPI
     zoomAPI?: ZoomAPI
     browserAPI?: BrowserAPI
     updateAPI?: UpdateAPI

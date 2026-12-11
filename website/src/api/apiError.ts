@@ -5,8 +5,8 @@
  * transport, and its module graph pulls in `queryClient`, `installApiTransport`,
  * artifact-write bookkeeping and the error journal — side effects a standalone
  * app has no business importing just to name an error type. Apps that already
- * import `client.ts` for other reasons are unaffected; the three that do not
- * (design-tweak, design-critique, mochi) stay independent of it.
+ * import `client.ts` for other reasons are unaffected; the one that does not
+ * (mochi) stays independent of it.
  *
  * `client.ts` re-exports `ApiError` and `friendlyErrText`, so every existing
  * import path — and every test that mocks `../api/client` — keeps working.
@@ -217,6 +217,98 @@ export const FILE_PENDING_REVIEW_URL = '/settings/security?highlight=security.co
 /** The message every such refusal shows, whichever save hit it. */
 export const filePendingReviewMessage = (): string => i18nT('api.client.file_pending_review')
 
+/**
+ * The `code` a save answers when `config.json` does not parse: the gateway runs on
+ * defaults and refuses every write, leaving the file as it is.
+ */
+export const CONFIG_UNREADABLE_CODE = 'config_unreadable'
+
+/**
+ * Where the line to fix is named: the bell note the gateway posts for a config
+ * file that does not parse (`notifications/config_syntax_note.py`, key
+ * `config-syntax-error`), opened on the Notifications page.
+ */
+export const CONFIG_UNREADABLE_URL = '/notifications?note_key=config-syntax-error'
+
+/** The message every such refusal shows, whichever save hit it. */
+export const configUnreadableMessage = (): string => i18nT('api.client.config_unreadable')
+
+/**
+ * The same refusal on Customize step 2, which keeps the answers in memory and
+ * names its own way forward: Next retries, a second Skip leaves without saving.
+ */
+export const configUnreadableAnswersMessage = (): string => i18nT('api.client.config_unreadable_answers')
+
+/**
+ * The same refusal at Import setup's done mark. Only the mark failed: an import
+ * that ran before it was written and stays (the "Close setup for now" hint
+ * beside it says so), so the line must not say "nothing was saved", which
+ * would send the person to import again.
+ */
+export const configUnreadableSetupMessage = (): string => i18nT('api.client.config_unreadable_setup')
+
+/**
+ * Where config.json stops parsing, as a `config_unreadable` refusal of
+ * `PATCH /api/config/kirocrew` names it: always the file's path, plus the line,
+ * column and the parser's own (English) reason when the file does not parse.
+ * Null for any other failure, or a refusal that names no path (an older gateway).
+ */
+export const configUnreadableWhere = (e: unknown): {
+  path: string
+  at: { line: number; column: number; reason: string } | null
+} | null => {
+  if (!(e instanceof ApiError) || errorBodyCode(e.body) !== CONFIG_UNREADABLE_CODE) return null
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(e.body) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const { path, line, column, reason } = parsed
+  if (typeof path !== 'string' || !path) return null
+  const at = Number.isInteger(line) && Number.isInteger(column) && typeof reason === 'string'
+    ? { line: line as number, column: column as number, reason }
+    : null
+  return { path, at }
+}
+
+/**
+ * The reason a save failed, on a screen drawn before the app (the Kiro
+ * prerequisite gate, Harness setup). A config.json refusal there can't link the
+ * bell note that names the line, so the sentence names the file and, when it
+ * does not parse, the line and column. Every other failure reads as
+ * {@link saveFailureText} does.
+ */
+export const outsideAppSaveFailureText = (err: unknown, fallback: string): string => {
+  const where = configUnreadableWhere(err)
+  if (!where) return saveFailureText(err, fallback)
+  return where.at
+    ? i18nT('api.client.config_unreadable_outside_app', { path: where.path, ...where.at })
+    : i18nT('api.client.config_unreadable_outside_app_path', { path: where.path })
+}
+
+/**
+ * A pending-review refusal on a screen drawn before the app. Settings -> Security
+ * is reachable only through a control on that screen that leaves it (*exit*, its
+ * real label); with none, the line says only what happened.
+ */
+export const filePendingReviewOutsideAppMessage = (exit: string | null): string => exit
+  ? i18nT('api.client.file_pending_review_outside_app_exit', { control: exit })
+  : i18nT('api.client.file_pending_review_outside_app')
+
+/**
+ * The reason a save failed, when the gateway named one by a code this page has
+ * its own message for, else *fallback* (the save's own failure line). Every
+ * settings save reads its error through this, so a refusal that has a way
+ * forward says so wherever it was hit.
+ */
+export const saveFailureText = (err: unknown, fallback: string): string => {
+  const code = apiErrorCode(err)
+  if (code === CONFIG_UNREADABLE_CODE) return configUnreadableMessage()
+  if (code === FILE_PENDING_REVIEW_CODE) return filePendingReviewMessage()
+  return fallback
+}
+
 /** The first of `keys` a JSON object body sets, when it is a non-blank string, else `''`. */
 const jsonMessage = (trimmed: string, keys: readonly string[]): string => {
   if (!trimmed.startsWith('{')) return ''
@@ -272,6 +364,9 @@ export const friendlyErrText = (status: number, body: string): string => {
   // Shown in the reader's language, not the gateway's English sentence; the
   // code decides, never the prose.
   if (errorBodyCode(body) === FILE_PENDING_REVIEW_CODE) return filePendingReviewMessage()
+  // `config_unreadable` is NOT mapped here: other routes send it for other files
+  // (mcp.json, channel settings), so only `saveFailureText`, at config.json
+  // saves, turns it into the config.json sentence.
   if (status === 429) {
     // Any other 429 the gateway sent names its reason in `error`; one with no
     // reason, like the tunnel edge's burst throttle, is a wait-and-retry.

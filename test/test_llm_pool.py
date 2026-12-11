@@ -47,9 +47,7 @@ from kiro_crew.knowledge.llm_pool import (
     _read_config,
 )
 
-# ---------------------------------------------------------------------------
 # Fixtures — mock workers that don't spawn real processes
-# ---------------------------------------------------------------------------
 
 
 class DeadOnSecondCallWorker(Worker):
@@ -79,9 +77,7 @@ class DeadOnSecondCallWorker(Worker):
         self.calls_since_reset = 0
 
 
-# ---------------------------------------------------------------------------
 # Tests: Pool basics
-# ---------------------------------------------------------------------------
 
 
 class TestLLMPoolBasics:
@@ -120,9 +116,7 @@ class TestLLMPoolBasics:
         assert pool._started is False
 
 
-# ---------------------------------------------------------------------------
 # Tests: Semaphore and concurrency
-# ---------------------------------------------------------------------------
 
 
 class TestLLMPoolConcurrency:
@@ -194,9 +188,7 @@ class TestLLMPoolConcurrency:
         assert max_in_flight <= 2
 
 
-# ---------------------------------------------------------------------------
 # Tests: Dead worker replacement
-# ---------------------------------------------------------------------------
 
 
 class TestLLMPoolWorkerReplacement:
@@ -279,9 +271,7 @@ class TestAcpWorkerFailureRetiresClient:
         assert stuck.send_message.await_count == 1
 
 
-# ---------------------------------------------------------------------------
 # Tests: send_batch error handling
-# ---------------------------------------------------------------------------
 
 
 class TestLLMPoolBatchErrors:
@@ -322,9 +312,7 @@ class TestLLMPoolBatchErrors:
         assert "ok" in results[0] or results[0] == ""
 
 
-# ---------------------------------------------------------------------------
 # Tests: Provider detection
-# ---------------------------------------------------------------------------
 
 
 class TestProviderDetection:
@@ -383,9 +371,7 @@ class TestProviderDetection:
             assert _get_provider_type() == "acp"
 
 
-# ---------------------------------------------------------------------------
 # Tests: sandbox mode (knowledge workers honour agent.sandbox; default auto)
-# ---------------------------------------------------------------------------
 
 
 class TestSandboxMode:
@@ -442,9 +428,7 @@ class TestSandboxMode:
         assert _get_sandbox_mode({}) == "auto"  # unset → intended default
 
 
-# ---------------------------------------------------------------------------
 # Tests: shared config read (single disk read threaded into pure parsers)
-# ---------------------------------------------------------------------------
 
 
 class TestReadConfig:
@@ -709,7 +693,11 @@ class TestReadConfig:
         with caplog.at_level("WARNING", logger="kiro_crew.knowledge.llm_pool"):
             assert _get_acp_backend({"agent": agent}) == ACP_BACKEND_KIRO
             assert _get_acp_backend({}) == ACP_BACKEND_KIRO
-        assert [r for r in caplog.records if r.levelname == "WARNING"] == []
+        assert [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.knowledge.llm_pool" and r.levelname == "WARNING"
+        ] == []
 
         with caplog.at_level("WARNING", logger="kiro_crew.knowledge.llm_pool"):
             assert _get_acp_backend({"agent": {"acp_backend": ACP_BACKEND_KAS}}) == (
@@ -745,9 +733,7 @@ class TestReadConfig:
         assert backends == [ACP_BACKEND_KIRO]
 
 
-# ---------------------------------------------------------------------------
 # Tests: Pool start (mocked workers)
-# ---------------------------------------------------------------------------
 
 
 class TestLLMPoolStart:
@@ -800,9 +786,7 @@ class TestLLMPoolStart:
         assert call_count == 1
 
 
-# ---------------------------------------------------------------------------
 # Tests: Context manager
-# ---------------------------------------------------------------------------
 
 
 class TestLLMPoolContextManager:
@@ -830,9 +814,7 @@ class TestLLMPoolContextManager:
             assert p._started is False
 
 
-# ---------------------------------------------------------------------------
 # Tests: AcpWorker (mocked AcpClient)
-# ---------------------------------------------------------------------------
 
 
 class TestAcpWorker:
@@ -1282,9 +1264,9 @@ class TestAcpWorkerZeroToolConfirmation:
 
     @pytest.mark.asyncio
     async def test_fallback_is_sticky_across_reset_conversation(self, tmp_path):
-        """Once a worker has fallen back to Kiro, ``reset_conversation`` (which
-        just re-runs ``start()``) must stay on Kiro rather than re-resolving
-        the originally configured backend and falling back again."""
+        """Once a worker has fallen back to Kiro, a ``reset_conversation`` that
+        restarts (here because the reset in place is refused) must stay on Kiro
+        rather than re-resolving the configured backend and falling back again."""
         first = _zero_tool_client()
         first.is_ready = True
         first.backend = ACP_BACKEND_OPENCODE
@@ -1293,6 +1275,7 @@ class TestAcpWorkerZeroToolConfirmation:
         second.is_ready = True
         second.backend = ACP_BACKEND_KIRO
         second.spec_zero_tools = False
+        second.new_conversation.side_effect = NotImplementedError
         third = _zero_tool_client()
         third.is_ready = True
         third.backend = ACP_BACKEND_KIRO

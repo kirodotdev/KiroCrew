@@ -16,6 +16,7 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useBrowserLiveInControl } from '../../hooks/useBrowserLive'
 import { PackLoaderImage } from './PackLoaderImage'
 import { TOOL_LOG_CAP } from './types'
+import type { ThinkingTipRowFn } from './ThinkingTip'
 type StopState = 'idle' | 'soft_pending' | 'killing'
 
 /** One carousel beat — the cadence the .csb4 cross-fade was built around. */
@@ -306,15 +307,16 @@ export function turnSentHere(messages: ReadonlyArray<Pick<ChatMessage, 'role' | 
 }
 
 /** Every tool call in the slot's tool log (`selectSlotToolLog`, where each new
- *  call adds an entry not yet returned) has returned or was refused; false
+ *  call adds an entry not yet returned) has returned, was refused or belongs
+ *  to a turn that ended without its result (`turn_ended`); false
  *  while the log holds none. A call is judged by its newest entry per
  *  `tool_call_id`, the one a result lands on, and a full log is never trusted:
  *  it may have dropped a call still running. */
-export function allToolCallsReturned(log: ReadonlyArray<Pick<ToolActivity, 'type' | 'output' | 'output_partial' | 'rejected' | 'tool_call_id'>>): boolean {
+export function allToolCallsReturned(log: ReadonlyArray<Pick<ToolActivity, 'type' | 'output' | 'output_partial' | 'rejected' | 'turn_ended' | 'tool_call_id'>>): boolean {
   if (log.length >= TOOL_LOG_CAP) return false
   const calls = new Map<string | number, (typeof log)[number]>()
   log.forEach((e, i) => { if (e.type === 'tool') calls.set(e.tool_call_id || i, e) })
-  return calls.size > 0 && [...calls.values()].every(e => e.rejected || (toolReturned(e) && !e.output_partial))
+  return calls.size > 0 && [...calls.values()].every(e => e.rejected || e.turn_ended || (toolReturned(e) && !e.output_partial))
 }
 
 /** Whether this view may watch the turn for a stall. A turn already running
@@ -375,7 +377,10 @@ function StallNotice({ since }: { since: number }) {
  *  (ChatEmbed) passes a window wider than its poll interval, because its tick
  *  only advances once per poll and a shorter window would flash the indicator
  *  between every two reads of a reply that is still arriving. */
-const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole, regenerating, stopState, streamTick = 0, sendUnconfirmed = false, streamIdleMs = STREAM_IDLE_MS, statusLabel, browserSessionKey = null, activityKey, sentHere = false, waitingOnUser = false, toolsReturned = false }: {
+const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole, regenerating, stopState, streamTick = 0, sendUnconfirmed = false, streamIdleMs = STREAM_IDLE_MS, statusLabel, browserSessionKey = null, activityKey, sentHere = false, waitingOnUser = false, toolsReturned = false, thinkingTipRow = null, admissionQueued = false }: {
+  /** Shared Crew: the turn still waits in fair admission, so nothing runs yet and
+   *  the queued message's own line is the only status. */
+  admissionQueued?: boolean
   running: boolean; stopping: boolean; state: string; lastRole: string; regenerating?: boolean; stopState?: StopState; streamTick?: number; sendUnconfirmed?: boolean; streamIdleMs?: number
   /** `transcriptActivityKey(messages)` whenever the host's transcript is
    *  authoritative (loaded, no switch in flight), running or not; a host may
@@ -399,6 +404,11 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
    *  browser (BrowserLiveCard takeover) the line reads "Waiting for you to hand
    *  the browser back" instead of "Thinking…", because the agent is not. */
   browserSessionKey?: string | null
+  /** Draws the "Thinking…" row with its exploratory tip after it
+   *  (`ThinkingTip.tsx`). Only the full dashboard chat passes it, and only
+   *  while there is a tip or a failed tip load; every other host leaves the
+   *  row as it was. */
+  thinkingTipRow?: ThinkingTipRowFn | null
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const browserInControl = useBrowserLiveInControl(browserSessionKey)
@@ -432,6 +442,7 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
   // slot.running true for the whole turn, so the post-tool gap stays covered
   // rather than letting the indicator vanish mid-turn.
   if (!regenerating && !running && stopState !== 'soft_pending' && stopState !== 'killing') return null
+  if (admissionQueued && !regenerating && !stopping && stopState !== 'soft_pending' && stopState !== 'killing') return null
   // ...but never while text is actively arriving: MarkdownRenderer already renders
   // the real blinking caret (.streaming-caret) there, and a second indicator
   // alongside it reads as two cursors.
@@ -445,31 +456,11 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
   // statement about the slot and still shows. The receipt or echo that finally
   // confirms the row clears the mark, and the indicator returns by itself.
   if (sendUnconfirmed && !regenerating && !stopping && state !== 'compacting' && stopState !== 'soft_pending' && stopState !== 'killing') return null
-  // width from CSS var --mc-content-width
-  return (
-    <div data-testid="chat-footer" className={`px-4 mx-auto w-full py-1${regenerating ? '' : ' animate-slide-up'}`} style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
-      {/* Vertical breathing room only. A horizontal pad here would stack on the
-          row wrapper's own `px-4` gutter and inset the indicator 14px right of
-          every message, tool and card row it sits under. */}
-      <div className="py-2.5">
-        {stopState === 'soft_pending' ? (
-          <motion.span
-            className="text-danger text-[13px] font-mono"
-            animate={{ opacity: [0.6, 1, 0.6] }}
-            transition={{ duration: 1.2, repeat: Infinity }}
-          >{i18nT('pages.chat.chatFooter.stopping')}</motion.span>
-        ) : stopState === 'killing' ? (
-          <span className="text-danger text-[13px] font-mono">{i18nT('pages.chat.chatFooter.killing')}</span>
-        ) : !regenerating && stopping ? (
-          <span className="text-muted text-[13px] font-mono animate-pulse">{i18nT('pages.chat.chatFooter.stopping')}</span>
-        ) : !regenerating && state === 'compacting' ? (
-          <span className="text-muted text-[13px] font-mono animate-pulse"><Hourglass className="lucide-inline" /> {i18nT('pages.chat.chatFooter.compacting')}</span>
-        ) : (
-          // The ghost poses animate; the "Thinking…" label sits beside them so a
-          // first-time (sighted) user reads what the row means instead of guessing
-          // at bare glyphs (#19377). `role=status` + aria-label keep a stable
-          // accessible name for assistive tech (the pose art is aria-hidden), so
-          // the label is now visible to everyone, not screen-reader-only (#13779).
+  // The ghost poses animate; the "Thinking…" label sits beside them (see the
+  // comment where it renders). Built here so the exploratory tip can sit after
+  // it without adding a wrapper to the row when there is no tip.
+  const showThinkingTip = !browserInControl && !statusLabel
+  const statusRow = (
           <div
             className="inline-flex items-center gap-2"
             role="status"
@@ -508,6 +499,33 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
               ? <span aria-hidden="true" className="text-muted text-[13px] font-mono tabular-nums">{statusLabel.label}</span>
               : <span aria-hidden="true" className="text-muted text-[13px] font-mono">{i18nT('pages.chat.chatFooter.thinking')}</span>}
           </div>
+  )
+  // width from CSS var --mc-content-width
+  return (
+    <div data-testid="chat-footer" className={`px-4 mx-auto w-full py-1${regenerating ? '' : ' animate-slide-up'}`} style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
+      {/* Vertical breathing room only. A horizontal pad here would stack on the
+          row wrapper's own `px-4` gutter and inset the indicator 14px right of
+          every message, tool and card row it sits under. */}
+      <div className="py-2.5">
+        {stopState === 'soft_pending' ? (
+          <motion.span
+            className="text-danger text-[13px] font-mono"
+            animate={{ opacity: [0.6, 1, 0.6] }}
+            transition={{ duration: 1.2, repeat: Infinity }}
+          >{i18nT('pages.chat.chatFooter.stopping')}</motion.span>
+        ) : stopState === 'killing' ? (
+          <span className="text-danger text-[13px] font-mono">{i18nT('pages.chat.chatFooter.killing')}</span>
+        ) : !regenerating && stopping ? (
+          <span className="text-muted text-[13px] font-mono animate-pulse">{i18nT('pages.chat.chatFooter.stopping')}</span>
+        ) : !regenerating && state === 'compacting' ? (
+          <span className="text-muted text-[13px] font-mono animate-pulse"><Hourglass className="lucide-inline" /> {i18nT('pages.chat.chatFooter.compacting')}</span>
+        ) : (
+          // The ghost poses animate; the "Thinking…" label sits beside them so a
+          // first-time (sighted) user reads what the row means instead of guessing
+          // at bare glyphs (#19377). `role=status` + aria-label keep a stable
+          // accessible name for assistive tech (the pose art is aria-hidden), so
+          // the label is now visible to everyone, not screen-reader-only (#13779).
+          showThinkingTip && thinkingTipRow ? thinkingTipRow(statusRow) : statusRow
         )}
         {stallSince !== null && <StallNotice since={stallSince} />}
         {statusLabel && !stopping && stopState !== 'soft_pending' && stopState !== 'killing' && (

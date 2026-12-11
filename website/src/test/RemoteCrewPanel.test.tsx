@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { copyToClipboard } from '../utils/clipboard'
 import { consumeChatHandoff, __resetErrorJournalForTests } from '../utils/errorReport'
@@ -173,7 +173,7 @@ describe('RemoteCrewPanel', () => {
       new Promise(resolve => { releaseLaunches = resolve }) as ReturnType<typeof api.cloudLaunches>,
     )
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     // While launches are in flight the list is not classified at all.
     expect(await screen.findByText(/Loading/i)).toBeInTheDocument()
@@ -429,7 +429,7 @@ describe('RemoteCrewPanel', () => {
     }
     vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [fargate] })
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     expect(await screen.findByText('fargate-idle')).toBeInTheDocument()
     expect(screen.queryByTestId('turn-url')).not.toBeInTheDocument()
@@ -482,7 +482,7 @@ describe('RemoteCrewPanel', () => {
         }),
       ),
     )
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     // Both saved crews render, each with its own Connect button.
     expect(await screen.findByText('dev-box-1')).toBeInTheDocument()
@@ -561,7 +561,7 @@ describe('RemoteCrewPanel', () => {
       return rows[0]
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -593,7 +593,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
     vi.mocked(api.updateInstance).mockRejectedValue(new ApiError(409, 'name is already in use'))
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -666,7 +666,8 @@ describe('RemoteCrewPanel', () => {
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 
     // The localized "not installed" line still explains the gap…
-    expect(await screen.findByText('Session Manager plugin')).toBeInTheDocument()
+    // In the answered list: the rows drawn while the check runs carry the same titles.
+    expect(await screen.findByText('Session Manager plugin', { selector: 'ul:not([aria-busy]) div' })).toBeInTheDocument()
     // …but no Copy button appears with nothing to copy.
     expect(screen.queryByRole('button', { name: /Copy command/i })).not.toBeInTheDocument()
   })
@@ -773,7 +774,7 @@ describe('RemoteCrewPanel', () => {
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 
     const profileInput = await screen.findByLabelText(/AWS profile/i)
-    const credsRow = await screen.findByText('AWS credentials')
+    const credsRow = await screen.findByText('AWS credentials', { selector: 'ul:not([aria-busy]) div' })
     // compareDocumentPosition: 4 = FOLLOWING — the row comes after the input.
     expect(profileInput.compareDocumentPosition(credsRow) & 4).toBeTruthy()
     // And the probed identity is stated in plain words, never as a profile named "none set".
@@ -813,7 +814,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.cloudStart).mockResolvedValue({ started: true } as never)
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /^Start Kiro Crew Cloud/i }))
@@ -843,12 +844,16 @@ describe('RemoteCrewPanel', () => {
     let release: (v: unknown) => void = () => {}
     vi.mocked(api.cloudStop).mockReturnValue(new Promise(r => { release = r }) as never)
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /^Stop Kiro Crew Cloud/i }))
     // While in flight the clicked button reports progress rather than still saying "Stop".
     await waitFor(() => expect(screen.getByRole('button', { name: /^Stop Kiro Crew Cloud/i })).toHaveTextContent('…'))
+    // The row's status says the stop too, not the tunnel's Connected.
+    const row = document.querySelector('[data-crew-id="kc1"]') as HTMLElement
+    expect(within(row).queryByText('Connected')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Stopping…')).toHaveLength(2)
     release({ ok: true })
   })
 
@@ -860,7 +865,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.cloudDestroy).mockResolvedValue({ cleanup: 'pending' } as never)
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /^Delete Kiro Crew Cloud/i }))
@@ -869,6 +874,10 @@ describe('RemoteCrewPanel', () => {
     // The row now reflects the in-flight teardown and cannot be re-triggered.
     const deleting = await screen.findByRole('button', { name: /Deleting…/i })
     expect(deleting).toBeDisabled()
+    // Its status no longer reads Connected beside "Deleting…".
+    const row = deleting.closest('[data-crew-id]') as HTMLElement
+    expect(within(row).queryByText('Connected')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Deleting…')).toHaveLength(2)
   })
 
   it('shows the enable CTA when the feature is disabled (403)', async () => {
@@ -906,7 +915,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [CLOUD_INSTANCE, MANUAL_INSTANCE] })
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB, RUNNING_JOB] })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     // Cloud row carries the cloud attribution + a Stop control; manual row does not.
     await expandRows()
@@ -926,12 +935,12 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
     vi.mocked(api.cloudPreflight).mockResolvedValue({ ...PREFLIGHT_OK, session_manager_plugin: false })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     // Prereq checklist rendered; a missing plugin blocks Launch.
     expect(await screen.findByText(/Before you start/i)).toBeInTheDocument()
-    expect(screen.getByText('Session Manager plugin')).toBeInTheDocument()
+    expect(await screen.findByText('Session Manager plugin', { selector: 'ul:not([aria-busy]) div' })).toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: /^Launch$/ })).toBeDisabled())
     expect(screen.getByText('Fix “Session Manager plugin” above to enable this.')).toBeInTheDocument()
   })
@@ -1022,7 +1031,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const launch = await screen.findByRole('button', { name: /^Launch$/ })
@@ -1041,7 +1050,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     await u.type(await screen.findByRole('textbox', { name: 'Subnet ID (optional)' }), ' subnet-0123abcd ')
@@ -1064,7 +1073,7 @@ describe('RemoteCrewPanel', () => {
       suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' },
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 
     // The organization's portal is preselected and named; the form asks only for the region.
@@ -1100,7 +1109,7 @@ describe('RemoteCrewPanel', () => {
       suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' },
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const url = await screen.findByRole('textbox', { name: /Identity Center start URL/i })
     await waitFor(() => expect(url).toHaveValue('https://example.awsapps.com/start'))
@@ -1128,7 +1137,7 @@ describe('RemoteCrewPanel', () => {
       suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' },
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     await waitFor(() => expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked())
     await u.click(screen.getByRole('radio', { name: /^Builder ID$/i }))
@@ -1149,7 +1158,7 @@ describe('RemoteCrewPanel', () => {
     let resolveIdentity: (v: Awaited<ReturnType<typeof api.cloudIdentity>>) => void = () => {}
     vi.mocked(api.cloudIdentity).mockReturnValue(new Promise((r) => { resolveIdentity = r }))
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     // Prerequisites are satisfied, but the identity read is pending: the
     // Builder ID default is a placeholder, so Launch must NOT be clickable —
@@ -1177,7 +1186,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudIdentity).mockReturnValue(new Promise(() => {})) // never resolves
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const launch = screen.getByRole('button', { name: /^Launch$/ })
     expect(launch).toBeDisabled()
@@ -1197,7 +1206,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudIdentity).mockRejectedValue(new Error('kiro-cli whoami timed out'))
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     // The failure is shown as a short human cause (never the raw exception
     // text) and offers the agent hand-off: the form keeps what the user typed,
@@ -1235,7 +1244,7 @@ describe('RemoteCrewPanel', () => {
     // nothing rather than a Builder ID default that would read as a fact.
     vi.mocked(api.cloudIdentity).mockResolvedValue({ identity: null, suggested_target: null, discovery: 'unknown' })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     expect((await screen.findByText(/kiro-cli whoami did not answer/i)).closest('[role="status"]')).not.toBeNull() // amber, not red
     const launch = screen.getByRole('button', { name: /^Launch$/ })
@@ -1267,7 +1276,7 @@ describe('RemoteCrewPanel', () => {
       identity: { account_type: 'IamIdentityCenter' }, suggested_target: null, discovery: 'unknown',
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const notice = await screen.findByText(/signed in through Identity Center, but its portal address could not be read/i)
     expect(notice.textContent).not.toMatch(/did not answer/)
@@ -1360,7 +1369,7 @@ describe('RemoteCrewPanel', () => {
         instances: [FARGATE, SSH, SSM, CHAINED],
       } as unknown as Awaited<ReturnType<typeof api.listInstances>>)
       vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
-      renderWithProviders(<RemoteCrewPanel />)
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
       await screen.findByText('fargate-crew')
 
       // The fargate connect SUCCEEDS and carries a port -- the exact shape that passed
@@ -1459,7 +1468,7 @@ describe('RemoteCrewPanel', () => {
       ;vi.mocked(api.disconnectInstance).mockResolvedValue({} as never)
       ;vi.mocked(api.removeInstance).mockResolvedValue({} as never)
       const u = userEvent.setup()
-      renderWithProviders(<RemoteCrewPanel />)
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
       await screen.findByText('Nimbus')
       await openRowMenu(u)
       await u.click(await screen.findByRole('button', { name: /Diagnose Nimbus/i }))
@@ -1549,7 +1558,7 @@ describe('RemoteCrewPanel', () => {
       ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [WITH_TTL] } as never)
       ;vi.mocked(api.instanceStatus).mockResolvedValue(DIAGNOSED as never)
       const u = userEvent.setup()
-      const first = renderWithProviders(<RemoteCrewPanel />)
+      const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
       await screen.findByText('Nimbus')
       await openRowMenu(u)

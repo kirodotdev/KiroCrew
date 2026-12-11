@@ -40,6 +40,7 @@ from kiro_crew.mate_config import (
     MateConfigError,
     _resolved_source_spec,
     has_mate_config,
+    mate_id_of_file,
     source_agents_dir,
     write_mate_spec,
 )
@@ -119,11 +120,16 @@ def _read_ledger() -> dict[str, Any]:
 
 
 def _write_ledger(data: dict[str, Any]) -> None:
-    from kiro_crew.atomic_write import atomic_write
+    """Rewrite the ledger in place; every caller holds ``mate_ledger_lock.ledger_lock``.
+
+    A running Linux sandbox bind-mounts the ledger read-only, and a rename over it
+    would detach that seal, so the record keeps its inode.
+    """
+    from kiro_crew.atomic_write import rewrite_in_place
 
     path = _ledger_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(path, json.dumps(data, indent=2) + "\n", restrict_to_owner=True)
+    rewrite_in_place(path, json.dumps(data, indent=2) + "\n", restrict_to_owner=True)
 
 
 def _names(data: dict[str, Any]) -> set[str]:
@@ -475,6 +481,23 @@ def moved_from_agents() -> frozenset[str]:
     )
 
 
+def _unsafe_row(name: object, member_id: str) -> bool:
+    """Whether row *name* or its *member_id* is not one path component; logs a warning.
+
+    Both become file names (``mates/agents/<name>.json``, the member directory), so a
+    stored row that names a path is left alone. The row's values are not logged.
+    """
+    from kiro_crew.members import is_single_path_component
+
+    if is_single_path_component(name) and (not member_id or is_single_path_component(member_id)):
+        return False
+    logger.warning(
+        "crewmate migration: row %r skipped: its name or member_id is not a single path component",
+        str(name)[:40],
+    )
+    return True
+
+
 def _mint_candidates(cfg: KiroCrewConfig) -> set[str]:
     """The used rows with no ``member_id`` that move once given an identity. Reads only.
 
@@ -497,6 +520,8 @@ def _mint_candidates(cfg: KiroCrewConfig) -> set[str]:
         return out
     for name, binding in cfg.agents.items():
         if name in ("default", getattr(cfg, "default_agent", "")):
+            continue
+        if _unsafe_row(name, ""):
             continue
         if str(getattr(binding, "member_id", "") or "").strip():
             continue
@@ -580,6 +605,8 @@ def _candidates(
         if name == "default":
             continue
         member_id = str(getattr(binding, "member_id", "") or "").strip()
+        if _unsafe_row(name, member_id):
+            continue
         if not member_id and name not in minting:
             logger.debug("crewmate migration: %r has no member id; not a crewmate", name)
             continue
@@ -1114,7 +1141,7 @@ def _governed_source(source_agent: str) -> dict[str, Any]:
         raw = agent_specs.load_agent_spec(source_agents_dir(source_agent), source_agent)
     except agent_specs.AgentSpecUnreadable as exc:
         raise MateConfigError(str(exc)) from exc
-    raw_prompt = raw.get("prompt")
+    raw_prompt = agent_specs.spec_prompt(raw)
     if not (isinstance(raw_prompt, str) and raw_prompt.strip()):
         # A prompt-less agent resolves to the engine's fallback text, which is
         # not something the agent carried, so it is no addition to the worker.
@@ -1199,7 +1226,7 @@ def _read_back(name: str) -> dict[str, Any]:
     """The written file as the worker merge reads it (``resolve_worker_spec``)."""
     mates_dir = paths_mod.mate_agents_dir()
     spec = agent_specs.load_agent_spec(mates_dir, name)
-    prompt = spec.get("prompt")
+    prompt = agent_specs.spec_prompt(spec)
     if isinstance(prompt, str) and prompt.strip():
         spec["prompt"] = agent_specs.resolve_prompt(spec, agent_id=name, agents_dir=mates_dir)
     else:
@@ -1227,9 +1254,9 @@ def repair_partial_platform_servers() -> list[str]:
     except OSError:
         return repaired
     for path in files:
-        name = path.stem
-        if is_mate_service_agent(name):
-            # The generated conductor and worker specs share the folder.
+        name = mate_id_of_file(path)
+        if not name or is_mate_service_agent(name):
+            # Not a Bot's own file; the generated conductor and worker specs share the folder.
             continue
         try:
             with agents_spec_lock(path.parent):
@@ -1257,12 +1284,14 @@ def migrate_existing_crewmates(
     del work_dir
     report = MigrationReport()
     repair_partial_platform_servers()
+    from kiro_crew.mate_held_rescope import rescope_held_limits
     from kiro_crew.mate_mount_repair import restore_withheld_mounts
     from kiro_crew.mate_policy_repair import restore_dropped_policy
 
     # Before the moves, so only a Bot an earlier start moved is read.
     restore_withheld_mounts(cfg)
     restore_dropped_policy(cfg)
+    rescope_held_limits()
     try:
         cfg = cfg or KiroCrewConfig.load()
         paths_mod.mate_agents_dir().mkdir(parents=True, exist_ok=True)

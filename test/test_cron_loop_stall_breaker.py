@@ -12,6 +12,7 @@ BEFORE the timer is armed, once per dump.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import time
@@ -20,13 +21,20 @@ from pathlib import Path
 import pytest
 from stall_dump_helpers import CHAT_STACK, CRON_STACK, write_dump
 
+from kiro_crew import cron as cron_module
 from kiro_crew import cron_inflight
 from kiro_crew.cron import CronJob, CronService, CronStoreUnreadable
+from kiro_crew.cron_history import CronHistoryStore, CronRunRecord
+from kiro_crew.cron_service.execution import interruption_note
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard import crash_dump_store
 from kiro_crew.stall_attribution import attribute_dump, describe
 from kiro_crew.testing.wait import finished
 
 pytestmark = pytest.mark.asyncio
+
+#: A fixed one-shot time in the past, so the job is due when the service starts.
+_ONE_SHOT_SLOT = 1_700_017_200.0
 
 
 @pytest.fixture
@@ -36,20 +44,28 @@ def dead_pids(monkeypatch: pytest.MonkeyPatch) -> set[int]:
     return alive
 
 
-def _abandoned_marker(base: Path, job_id: str, name: str, pid: int, started_at: float) -> None:
+def _abandoned_marker(
+    base: Path,
+    job_id: str,
+    name: str,
+    pid: int,
+    started_at: float,
+    run: str | None = None,
+    phase: str | None = None,
+) -> None:
     d = cron_inflight.running_dir(base)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{job_id}.json").write_text(
-        json.dumps(
-            {
-                "job_id": job_id,
-                "name": name,
-                "started_at": started_at,
-                "pid": pid,
-                "pid_domain": crash_dump_store._pid_domain(),
-            }
-        ),
-        encoding="utf-8",
+    payload: dict[str, object] = {
+        "job_id": job_id,
+        "name": name,
+        "started_at": started_at,
+        "pid": pid,
+        "pid_domain": crash_dump_store._pid_domain(),
+    }
+    if phase is not None:
+        payload["phase"] = phase
+    (d / (f"{job_id}.json" if run is None else f"{job_id}.{run}.json")).write_text(
+        json.dumps(payload), encoding="utf-8"
     )
 
 
@@ -95,7 +111,7 @@ class TestBreaker:
             assert "loop-stall watchdog" in paused.last_error
             assert f"kirocrew cron resume {job.id}" in paused.last_error
             # Persisted, so a reload sees the pause.
-            raw = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))
+            raw = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))
             (rec,) = [r for r in raw["jobs"] if r["id"] == job.id]
             assert rec["auto_paused"] is True
             # The marker was consumed -- the breaker acted on it, and the verdict
@@ -185,6 +201,35 @@ class TestBreaker:
         finally:
             await svc.stop()
 
+    async def test_a_run_in_its_jitter_wait_is_not_a_second_candidate(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """A run still sleeping out its jitter has run nothing, so it cannot
+        have stalled the loop: the stalled job is still the one paused, and the
+        waiting run is filed as one that never started."""
+        seed = CronService(base_dir=tmp_path)
+        stalled = seed.add_job(name="stalled", message="m", every_secs=3600)
+        waiting = seed.add_job(name="waiting", message="m", cron_expr="0 9 * * *", timezone="UTC")
+        now = time.time()
+        write_dump(tmp_path / "dumps", 4_100_015, CRON_STACK, mtime=now - 30)
+        _abandoned_marker(tmp_path, stalled.id, stalled.name, 4_100_015, now - 60)
+        _abandoned_marker(
+            tmp_path, waiting.id, waiting.name, 4_100_015, now - 50, run="waitrun", phase="jitter"
+        )
+        svc = await _started_service(tmp_path, tmp_path / "dumps")
+        try:
+            assert svc.get_job(stalled.id).auto_paused is True  # type: ignore[union-attr]
+            assert svc.get_job(waiting.id).auto_paused is False  # type: ignore[union-attr]
+            rows, total = await svc._history.get_job_history(waiting.id)
+            assert total == 1, "the run cut in its jitter wait left no history row"
+            assert (rows[0]["status"], rows[0]["error"]) == (
+                "cancelled",
+                interruption_note(dispatched=False),
+            )
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+
     async def test_a_marker_no_dump_explains_is_swept(
         self, tmp_path: Path, dead_pids: set[int]
     ) -> None:
@@ -199,6 +244,723 @@ class TestBreaker:
             assert cron_inflight.read_markers(tmp_path) == []
         finally:
             await svc.stop()
+
+    async def test_a_run_no_dump_explains_is_filed_before_its_marker_goes(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """A crash, a kill or a power loss leaves no dump, and the cut run ran
+        no ``finally``: its marker is all that says it ran. The boot files it as
+        ``stop()`` files a run it cut -- the job waits for its next slot, a
+        cancelled row, the interrupt notice -- and only then removes the marker."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(name="hard-cut", message="m", every_secs=3600)
+        started_at = time.time() - 600
+        # The previous run's stamp: overdue now, so left as it is the timer
+        # would run the job again at once, against what the notice says.
+        job.last_run_ts = started_at - 3600
+        seed._save()
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_011, started_at)
+        notices: list[tuple[str, str]] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append((j.id, detail))
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        try:
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1, "the cut run left no history row"
+            note = interruption_note(dispatched=True)
+            assert (rows[0]["status"], rows[0]["started_at"], rows[0]["error"]) == (
+                "cancelled",
+                started_at,
+                note,
+            )
+            assert cron_inflight.read_markers(tmp_path) == []
+            filed = CronService(base_dir=tmp_path).get_job(job.id)
+            assert filed is not None and filed.last_run_ts == started_at
+        finally:
+            await svc.stop()
+        assert notices == [(job.id, note)]
+
+    async def test_a_run_cut_in_its_jitter_wait_is_filed_as_never_started(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """A hard exit in the jitter wait leaves the marker written before the
+        wait. The run executed nothing, so its row and notice say it never
+        started, as a graceful stop at the same point says."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(name="daily", message="m", cron_expr="0 9 * * *", timezone="UTC")
+        claimed_at = time.time() - 600
+        _abandoned_marker(
+            tmp_path, job.id, job.name, 4_100_014, claimed_at, run="waitrun", phase="jitter"
+        )
+        notices: list[tuple[str, str]] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append((j.id, detail))
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        try:
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1, "the run cut in its jitter wait left no history row"
+            note = interruption_note(dispatched=False)
+            assert (rows[0]["status"], rows[0]["started_at"], rows[0]["error"]) == (
+                "cancelled",
+                claimed_at,
+                note,
+            )
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+        assert notices == [(job.id, note)]
+
+    async def test_a_started_one_shot_a_hard_exit_cut_is_parked(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cut one-shot stays inspectable but cannot fire on the first timer tick."""
+        from unittest.mock import MagicMock
+
+        from kiro_crew import sel as sel_mod
+
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_018, _ONE_SHOT_SLOT + 5, run="cutrun")
+        stub = MagicMock()
+        monkeypatch.setattr(sel_mod, "sel", lambda: stub)
+        ran: list[str] = []
+        notices: list[tuple[str, str]] = []
+
+        async def on_job(j: CronJob) -> str | None:
+            ran.append(j.id)
+            return None
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append((j.id, detail))
+
+        svc = await CronService.create(base_dir=tmp_path, on_job=on_job)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        try:
+            # Drive the first due scan instead of sleeping toward it.
+            await svc._on_timer()
+            stored = CronService(base_dir=tmp_path).get_job(job.id)
+            assert stored is not None
+            assert stored.enabled is False and stored.auto_paused is True
+            assert stored.last_status == "error"
+            assert "paused" in (stored.last_error or "").lower()
+            assert f"kirocrew cron resume {job.id}" in (stored.last_error or "")
+            assert ran == [], "the parked one-shot fired on the first timer tick"
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+            rows, total = await svc._history.get_job_history(job.id)
+            assert (total, rows[0]["run_id"], rows[0]["status"]) == (
+                1,
+                "cutrun",
+                "cancelled",
+            )
+            note = rows[0]["error"]
+            assert "paused" in note.lower()
+            assert f"kirocrew cron resume {job.id}" in note
+        finally:
+            await svc.stop()
+        assert notices == [(job.id, note)]
+        pause_outcomes = [
+            c.kwargs.get("outcome")
+            for c in stub.log_tool_invocation.call_args_list
+            if c.kwargs.get("tool_kind") == "cron_auto_pause"
+        ]
+        assert pause_outcomes == ["auto_paused_cut_run"]
+        removals = [
+            c
+            for c in stub.log_api_access.call_args_list
+            if c.kwargs.get("outcome") == "one_shot_completed"
+        ]
+        assert removals == []
+
+    async def test_an_already_filed_failed_one_shot_keeps_its_resume(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A surviving marker cannot undo the operator's resume of a filed run."""
+        from unittest.mock import MagicMock
+
+        from kiro_crew import sel as sel_mod
+
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        started_at = _ONE_SHOT_SLOT + 5
+        finished_at = started_at + 30
+        job.last_status = "error"
+        job.last_error = "payload failed"
+        job.last_run_ts = finished_at
+        job.enabled, job.auto_paused = False, True
+        seed._save()
+        assert seed._history.append_sync(
+            CronRunRecord(
+                run_id="failedrun",
+                job_id=job.id,
+                started_at=started_at,
+                finished_at=finished_at,
+                status="failure",
+                error="payload failed",
+            )
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_026, started_at, run="failedrun")
+        stub = MagicMock()
+        monkeypatch.setattr(sel_mod, "sel", lambda: stub)
+        resumer = CronService(base_dir=tmp_path)
+        assert await resumer.enable_job_async(job.id, True) is True
+        stub.reset_mock()
+        notices: list[tuple[str, str]] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append((j.id, detail))
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        monkeypatch.setattr(svc, "_arm_timer", lambda: None)
+        await svc.start()
+        try:
+            resumed = svc.get_job(job.id)
+            assert resumed is not None
+            assert resumed.enabled is True and resumed.auto_paused is False
+            assert resumed.last_run_ts == finished_at
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1 and rows[0]["run_id"] == "failedrun"
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+        assert notices == []
+        pause_outcomes = [
+            c.kwargs.get("outcome")
+            for c in stub.log_tool_invocation.call_args_list
+            if c.kwargs.get("tool_kind") == "cron_auto_pause"
+        ]
+        assert pause_outcomes == []
+
+    async def test_an_unreadable_history_still_parks_a_cut_one_shot(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed history read keeps the conservative pause and marker."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_027, _ONE_SHOT_SLOT + 5, run="cutrun")
+        states_at_read: list[tuple[bool, bool]] = []
+        notices: list[tuple[str, str]] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append((j.id, detail))
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+
+        def unreadable(_history: CronHistoryStore, _job_id: str, _run_id: str) -> bool:
+            current = svc.get_job(job.id)
+            if current is not None:
+                states_at_read.append((current.enabled, current.auto_paused))
+            raise OSError(errno.EIO, "history unreadable")
+
+        monkeypatch.setattr(CronHistoryStore, "has_run_sync", unreadable)
+        await svc.start()
+        try:
+            assert states_at_read == [(True, False)]
+            parked = svc.get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+            assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["cutrun"]
+            assert (await svc._history.get_job_history(job.id))[1] == 0
+        finally:
+            await svc.stop()
+        assert notices == []
+
+    async def test_a_one_shot_cut_in_its_jitter_wait_stays_due(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """A run cut in its jitter wait ran nothing, so the one-shot is kept enabled
+        and due, as a graceful stop at that point keeps it (``run_never_started``)."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(
+            tmp_path, job.id, job.name, 4_100_019, _ONE_SHOT_SLOT, run="waitrun", phase="jitter"
+        )
+        svc = await _started_service(tmp_path, tmp_path / "no-dumps")
+        try:
+            # Read before any await: start() arms the timer last, so it has not fired.
+            assert svc._history.has_run_sync(job.id, "waitrun"), "the cut run was not filed"
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+            kept = CronService(base_dir=tmp_path).get_job(job.id)
+            assert kept is not None and kept.enabled
+            assert cron_module.is_due(kept, _ONE_SHOT_SLOT + 600)
+        finally:
+            await svc.stop()
+
+    async def test_a_parked_one_shot_retries_an_unwritable_history(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """A failed row write cannot strand the pause, row, or notice."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_020, _ONE_SHOT_SLOT + 5, run="cutrun")
+        notices: list[tuple[str, str]] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append((j.id, detail))
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        with pytest.MonkeyPatch.context() as history_patch:
+            history_patch.setattr(CronHistoryStore, "append_sync", lambda self, record: False)
+            await svc.start()
+            try:
+                parked = CronService(base_dir=tmp_path).get_job(job.id)
+                assert parked is not None
+                assert parked.enabled is False and parked.auto_paused is True
+                assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["cutrun"]
+                assert (await svc._history.get_job_history(job.id))[1] == 0
+            finally:
+                await svc.stop()
+        assert notices == []
+
+        again = await CronService.create(base_dir=tmp_path)
+        again._dumps_dir = tmp_path / "no-dumps"
+        again.set_interrupt_alert(notice)
+        await again.start()
+        try:
+            rows, total = await again._history.get_job_history(job.id)
+            assert total == 1 and rows[0]["run_id"] == "cutrun"
+            note = rows[0]["error"]
+            assert "paused" in note.lower()
+            assert f"kirocrew cron resume {job.id}" in note
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+            parked = CronService(base_dir=tmp_path).get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+        finally:
+            await again.stop()
+        assert notices == [(job.id, note)]
+
+    async def test_a_one_shot_park_save_failure_holds_this_boot_and_retries(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """A failed pause save keeps the in-memory job non-due until retry."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_021, _ONE_SHOT_SLOT + 5, run="cutrun")
+        ran: list[str] = []
+
+        async def on_job(j: CronJob) -> str | None:
+            ran.append(j.id)
+            return None
+
+        svc = await CronService.create(base_dir=tmp_path, on_job=on_job)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        original_save = CronService._save
+        failed = False
+
+        def fail_once(service: CronService, jobs: list[CronJob] | None = None) -> None:
+            nonlocal failed
+            if service is svc and not failed:
+                failed = True
+                raise OSError(errno.ENOSPC, "disk full")
+            original_save(service, jobs)
+
+        with pytest.MonkeyPatch.context() as store_patch:
+            store_patch.setattr(CronService, "_save", fail_once)
+            await svc.start()
+            try:
+                held = svc.get_job(job.id)
+                assert held is not None
+                assert held.enabled is False and held.auto_paused is True
+                on_disk = CronService(base_dir=tmp_path).get_job(job.id)
+                assert on_disk is not None
+                assert on_disk.enabled is True and on_disk.auto_paused is False
+                assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["cutrun"]
+                # Exercise the first due scan; the in-memory pause must win.
+                await svc._on_timer()
+                assert ran == []
+                assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["cutrun"]
+            finally:
+                await svc.stop()
+        assert failed is True
+
+        again = await CronService.create(base_dir=tmp_path, on_job=on_job)
+        again._dumps_dir = tmp_path / "no-dumps"
+        await again.start()
+        try:
+            await again._on_timer()
+            assert ran == []
+            parked = CronService(base_dir=tmp_path).get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+            rows, total = await again._history.get_job_history(job.id)
+            assert total == 1 and rows[0]["run_id"] == "cutrun"
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await again.stop()
+
+    async def test_a_queued_one_shot_is_parked_and_the_notice_names_resume(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """A running marker can still name a script queued before payload start."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="queued-script",
+            message="",
+            at_ts=_ONE_SHOT_SLOT,
+            delete_after_run=True,
+            script="queued.py:run",
+        )
+        _abandoned_marker(
+            tmp_path,
+            job.id,
+            job.name,
+            4_100_022,
+            _ONE_SHOT_SLOT + 5,
+            run="queuedrun",
+            phase="running",
+        )
+        ran: list[str] = []
+        notices: list[tuple[str, str]] = []
+
+        async def on_job(j: CronJob) -> str | None:
+            ran.append(j.id)
+            return None
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append((j.id, detail))
+
+        svc = await CronService.create(base_dir=tmp_path, on_job=on_job)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        try:
+            await svc._on_timer()
+            assert ran == []
+            parked = CronService(base_dir=tmp_path).get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1 and rows[0]["run_id"] == "queuedrun"
+            note = rows[0]["error"]
+            assert "paused" in note.lower()
+            assert f"kirocrew cron resume {job.id}" in note
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+        assert notices == [(job.id, note)]
+
+    async def test_a_kept_marker_leaves_a_resume_of_its_parked_one_shot_standing(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The boot that files a parked run's kept marker does not park it again."""
+        from unittest.mock import MagicMock
+
+        from kiro_crew import sel as sel_mod
+
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_023, _ONE_SHOT_SLOT + 5, run="cutrun")
+        stub = MagicMock()
+        monkeypatch.setattr(sel_mod, "sel", lambda: stub)
+        notices: list[tuple[str, str]] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append((j.id, detail))
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        with pytest.MonkeyPatch.context() as history_patch:
+            history_patch.setattr(CronHistoryStore, "append_sync", lambda self, record: False)
+            await svc.start()
+            await svc.stop()
+        parked = CronService(base_dir=tmp_path).get_job(job.id)
+        assert parked is not None and parked.auto_paused is True
+        assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["cutrun"]
+        assert CronService(base_dir=tmp_path).enable_job(job.id, True) is True
+
+        again = await CronService.create(base_dir=tmp_path)
+        again._dumps_dir = tmp_path / "no-dumps"
+        again.set_interrupt_alert(notice)
+        await again.start()
+        try:
+            # Read before any await: the resumed one-shot is due, and start() arms
+            # the timer last, so it has not fired.
+            resumed = CronService(base_dir=tmp_path).get_job(job.id)
+            assert resumed is not None
+            assert resumed.enabled is True and resumed.auto_paused is False
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await again.stop()
+        rows, total = await again._history.get_job_history(job.id)
+        assert total == 1 and rows[0]["run_id"] == "cutrun"
+        assert notices == [(job.id, rows[0]["error"])]
+        pause_outcomes = [
+            c.kwargs.get("outcome")
+            for c in stub.log_tool_invocation.call_args_list
+            if c.kwargs.get("tool_kind") == "cron_auto_pause"
+        ]
+        assert pause_outcomes == ["auto_paused_cut_run", "auto_pause_cleared"]
+
+    async def test_a_later_cut_of_a_resumed_one_shot_is_parked_again(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The park is per run: a run cut after the resume is parked and audited again,
+        though the store still holds the first park's status and error."""
+        from unittest.mock import MagicMock
+
+        from kiro_crew import sel as sel_mod
+
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(
+            name="launch-reminder", message="hi", at_ts=_ONE_SHOT_SLOT, delete_after_run=True
+        )
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_024, _ONE_SHOT_SLOT + 5, run="cutrun")
+        stub = MagicMock()
+        monkeypatch.setattr(sel_mod, "sel", lambda: stub)
+        svc = await _started_service(tmp_path, tmp_path / "no-dumps")
+        await svc.stop()
+        assert CronService(base_dir=tmp_path).enable_job(job.id, True) is True
+        resumed = CronService(base_dir=tmp_path).get_job(job.id)
+        assert resumed is not None
+        assert (resumed.enabled, resumed.last_status) == (True, "error")
+        assert f"kirocrew cron resume {job.id}" in (resumed.last_error or "")
+        # The resumed one-shot runs and a hard exit cuts it too, which leaves only
+        # that run's marker: its own token and a later start.
+        second_start = _ONE_SHOT_SLOT + 900
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_025, second_start, run="secondrun")
+
+        again = await _started_service(tmp_path, tmp_path / "no-dumps")
+        try:
+            parked = CronService(base_dir=tmp_path).get_job(job.id)
+            assert parked is not None
+            assert parked.enabled is False and parked.auto_paused is True
+            assert parked.last_run_ts == second_start
+            rows, total = await again._history.get_job_history(job.id)
+            assert total == 2
+            assert sorted(r["run_id"] for r in rows) == ["cutrun", "secondrun"]
+            assert cron_inflight.abandoned_markers(tmp_path) == []
+        finally:
+            await again.stop()
+        pause_outcomes = [
+            c.kwargs.get("outcome")
+            for c in stub.log_tool_invocation.call_args_list
+            if c.kwargs.get("tool_kind") == "cron_auto_pause"
+        ]
+        assert pause_outcomes == [
+            "auto_paused_cut_run",
+            "auto_pause_cleared",
+            "auto_paused_cut_run",
+        ]
+
+    async def test_a_run_cancel_already_filed_is_not_filed_again(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """``cancel()`` and the reaper file a run under its marker token before
+        its task clears the marker, so a process that ends in between leaves a
+        marker for a run that already has its row. The row, not a timestamp,
+        says so: the job's ``last_run_ts`` is still the claim's, before the
+        marker's start."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(name="cancelled", message="m", every_secs=3600)
+        started_at = time.time() - 600
+        job.last_run_ts = started_at - 5
+        seed._save()
+        filed = CronRunRecord(
+            run_id="cancelledrun",
+            job_id=job.id,
+            started_at=started_at - 5,
+            finished_at=started_at + 30,
+            status="cancelled",
+        )
+        assert seed._history.append_sync(filed)
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_013, started_at, run="cancelledrun")
+        notices: list[str] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append(j.id)
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        try:
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1 and rows[0]["run_id"] == "cancelledrun"
+            assert cron_inflight.read_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+        assert notices == []
+
+    async def test_a_cut_run_is_filed_though_a_later_run_stamped_the_job(
+        self, tmp_path: Path, dead_pids: set[int]
+    ) -> None:
+        """A marker kept by a failed row outlives the job's later runs, so the
+        later ``last_run_ts`` says nothing about the cut run: it is filed under
+        its own token, and the later run's stamp stays."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(name="later-run", message="m", every_secs=3600)
+        started_at = time.time() - 600
+        job.last_run_ts = started_at + 300
+        seed._save()
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_014, started_at, run="cutrun")
+        notices: list[str] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append(j.id)
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        try:
+            rows, total = await svc._history.get_job_history(job.id)
+            assert total == 1
+            assert (rows[0]["run_id"], rows[0]["status"], rows[0]["started_at"]) == (
+                "cutrun",
+                "cancelled",
+                started_at,
+            )
+            assert cron_inflight.read_markers(tmp_path) == []
+            reloaded = CronService(base_dir=tmp_path).get_job(job.id)
+            assert reloaded is not None and reloaded.last_run_ts == started_at + 300
+        finally:
+            await svc.stop()
+        assert notices == [job.id]
+
+    async def test_a_cut_run_whose_history_cannot_be_read_keeps_its_marker(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unread history file is not one without the run's row: the marker
+        stays for the next boot, and nothing is filed or sent."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(name="unreadable", message="m", every_secs=3600)
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_015, time.time() - 600, run="unreadrun")
+        monkeypatch.setattr(
+            CronHistoryStore,
+            "_get_run_detail_sync",
+            lambda self, job_id, run_id: (_ for _ in ()).throw(OSError(errno.EIO, "io")),
+        )
+        notices: list[str] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append(j.id)
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        try:
+            assert (await svc._history.get_job_history(job.id))[1] == 0
+        finally:
+            await svc.stop()
+        assert [m.run_token for m in cron_inflight.read_markers(tmp_path)] == ["unreadrun"]
+        assert notices == []
+
+    @pytest.mark.parametrize("cause", ["disk-full", "history-denied", "store-quarantined"])
+    async def test_a_cut_run_whose_row_is_not_written_keeps_its_marker(
+        self, tmp_path: Path, dead_pids: set[int], monkeypatch: pytest.MonkeyPatch, cause: str
+    ) -> None:
+        """The marker is the only evidence of the cut run, so it stays for the
+        next boot until a row has been written, and no notice goes out first:
+        also when a denial turned history off, or the store was moved aside."""
+        seed = CronService(base_dir=tmp_path)
+        job = seed.add_job(name="full-disk", message="m", every_secs=3600)
+        _abandoned_marker(tmp_path, job.id, job.name, 4_100_012, time.time() - 600)
+        if cause == "disk-full":
+            monkeypatch.setattr(
+                CronHistoryStore,
+                "_append_sync",
+                lambda self, record: (_ for _ in ()).throw(OSError(errno.ENOSPC, "disk full")),
+            )
+        elif cause == "history-denied":
+            # ``start()``'s ``rotate_all()`` degrades the store before the breaker runs.
+            monkeypatch.setattr(
+                CronHistoryStore,
+                "_rotate_all_sync",
+                lambda self: (_ for _ in ()).throw(PermissionError(errno.EACCES, "denied")),
+            )
+        else:
+            seed._path.write_bytes(b"{")
+        notices: list[str] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append(j.id)
+
+        quarantine = cause == "store-quarantined"
+        svc = await CronService.create(base_dir=tmp_path, quarantine_unreadable=quarantine)
+        svc._dumps_dir = tmp_path / "no-dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        await svc.stop()
+        assert (svc.quarantined_store is not None) is quarantine
+        assert svc._history.enabled is (cause != "history-denied")
+        assert [m.job_id for m in cron_inflight.read_markers(tmp_path)] == [job.id]
+        assert notices == []
+
+    @pytest.mark.parametrize("settled", [True, False], ids=["claimed-dump", "fresh-dump"])
+    async def test_a_run_cut_after_an_older_dump_is_filed(
+        self, tmp_path: Path, dead_pids: set[int], settled: bool
+    ) -> None:
+        """A dump stays on disk long after its stall, so a later hard exit that
+        left no dump of its own still finds one; the run that exit cut is filed."""
+        seed = CronService(base_dir=tmp_path)
+        cut = seed.add_job(name="cut", message="m", every_secs=3600)
+        now = time.time()
+        dump = write_dump(tmp_path / "dumps", 4_100_016, CRON_STACK, mtime=now - 30)
+        _abandoned_marker(tmp_path, cut.id, cut.name, 4_100_017, now - 10, run="laterexit")
+        if settled:
+            assert cron_inflight.write_claim(tmp_path, dump.name)
+        else:
+            stalled = seed.add_job(name="stalled", message="m", every_secs=3600)
+            _abandoned_marker(tmp_path, stalled.id, stalled.name, 4_100_016, now - 60)
+        notices: list[str] = []
+
+        async def notice(j: CronJob, detail: str) -> None:
+            notices.append(j.id)
+
+        svc = await CronService.create(base_dir=tmp_path)
+        svc._dumps_dir = tmp_path / "dumps"
+        svc.set_interrupt_alert(notice)
+        await svc.start()
+        try:
+            rows, total = await svc._history.get_job_history(cut.id)
+            assert total == 1, "the run the later exit cut left no history row"
+            assert (rows[0]["run_id"], rows[0]["status"], rows[0]["started_at"]) == (
+                "laterexit",
+                "cancelled",
+                now - 10,
+            )
+            if not settled:
+                j = svc.get_job(stalled.id)
+                assert j is not None and j.auto_paused is True
+                assert (await svc._history.get_job_history(stalled.id))[1] == 0
+            assert cron_inflight.read_markers(tmp_path) == []
+        finally:
+            await svc.stop()
+        assert notices == [cut.id]
 
     async def test_an_unpersisted_pause_is_retried_on_the_next_boot(
         self, tmp_path: Path, dead_pids: set[int]
@@ -365,6 +1127,47 @@ class TestRunMarker:
         (marker,) = seen[0]
         assert marker.job_id == job.id and marker.name == "probe" and marker.pid == os.getpid()
         assert cron_inflight.read_markers(tmp_path) == []
+
+    async def test_a_run_in_its_jitter_wait_is_on_disk_before_the_wait(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hard exit in the jitter wait runs no ``finally``, so the claimed run
+        is on disk before the wait begins, under its claim time, as a run that
+        has not started; it reads as running only once it executes."""
+        on_disk: list[list[dict[str, object]]] = []
+        executing: list[list[cron_inflight.RunningMarker]] = []
+
+        async def wait_out(_seconds: float) -> None:
+            on_disk.append(
+                [
+                    json.loads(p.read_text(encoding="utf-8"))
+                    for p in cron_inflight.running_dir(tmp_path).glob("*.json")
+                ]
+            )
+            executing.append(cron_inflight.read_markers(tmp_path))
+
+        async def on_job(job: CronJob) -> str | None:
+            executing.append(cron_inflight.read_markers(tmp_path))
+            return None
+
+        monkeypatch.setattr(cron_module, "_sleep_out_jitter", wait_out)
+        svc = await CronService.create(base_dir=tmp_path, on_job=on_job)
+        job = svc.add_job(name="daily", message="m", cron_expr="0 9 * * *", timezone="UTC")
+        monkeypatch.setattr(svc, "_compute_jitter", lambda _job: 30.0)
+        svc._running = True
+        claim = svc._claim_run(job.id, "scheduled")
+        await svc._run_job_isolated(job, claim)
+        assert [len(markers) for markers in on_disk] == [1], "no marker before the jitter wait"
+        ((waiting,),) = on_disk
+        assert (waiting["job_id"], waiting["phase"], waiting["started_at"]) == (
+            job.id,
+            "jitter",
+            claim.claimed_at,
+        )
+        in_wait, in_run = executing
+        assert in_wait == []
+        assert [(m.job_id, m.phase) for m in in_run] == [(job.id, "running")]
+        assert list(cron_inflight.running_dir(tmp_path).glob("*.json")) == []
 
     async def test_marker_is_cleared_when_the_callback_raises(self, tmp_path: Path) -> None:
         async def on_job(job: CronJob) -> str | None:

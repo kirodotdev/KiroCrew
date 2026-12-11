@@ -277,8 +277,9 @@ class TestABrokenParamsMapOnDiskCostsOnlyItsBadEntries:
         }
         with caplog.at_level(logging.WARNING, logger=job_sdk.logger.name):
             assert len(JobRun.from_dict(raw).params) == job_sdk._MAX_PARAMS
-        assert len(caplog.records) == 1, f"expected one line, got {caplog.text!r}"
-        line = caplog.records[0].getMessage()
+        records = [r for r in caplog.records if r.name == job_sdk.logger.name]
+        assert len(records) == 1, f"expected one line, got {caplog.text!r}"
+        line = records[0].getMessage()
         assert "\n" not in line, f"the id started a second line: {line!r}"
         assert "policy check passed" not in line, f"forged text survived: {line!r}"
         assert len(line) < 200, f"the id padded the line to {len(line)}"
@@ -294,7 +295,9 @@ class TestABrokenParamsMapOnDiskCostsOnlyItsBadEntries:
         }
         with caplog.at_level(logging.WARNING, logger=job_sdk.logger.name):
             assert len(JobRun.from_dict(raw).params) == job_sdk._MAX_PARAMS
-        assert caplog.text == "", f"a conforming map warned: {caplog.text!r}"
+        assert [
+            r for r in caplog.records if r.name == job_sdk.logger.name
+        ] == [], f"a conforming map warned: {caplog.text!r}"
 
     def test_a_broken_entry_does_not_cost_a_valid_one_its_place(self) -> None:
         """The count bound applies to the entries that SURVIVE.

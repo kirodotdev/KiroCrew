@@ -467,6 +467,7 @@ describe('the on-screen backstop', () => {
   let overlay: HTMLElement
   let hitMode: Row['hit'] = 'transcript'
   beforeEach(() => {
+    hitMode = 'transcript'
     transcript = document.createElement('div')
     transcript.appendChild(document.createElement('p'))
     overlay = document.createElement('div')

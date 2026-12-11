@@ -1,18 +1,22 @@
 """The ``capabilities.script_hooks`` ``hooks`` list: a profile can let named hooks run.
 
 A profile (such as the one bound to scheduled jobs) turns script hooks on and names
-the hooks that may run. An agent spec's hook is named ``<agent>/<Event>/<n>``; a
-Hooks-page hook by its name. A listed hook runs, and its exit 2 still blocks; an
+the hooks that may run. An agent spec's hook is named ``<agent>/<Event>/<n>``, and a
+hook document with a name of its own ``<agent>/<Event>/<name>`` too; a Hooks-page
+hook by its name. A listed hook runs, and its exit 2 still blocks; an
 unlisted one is refused and its PreToolUse still blocks. No ``hooks`` list: every
 hook runs, as before. Being listed changes only whether the hook runs: the shell
-deny list and the sandbox still apply.
+deny list and the sandbox still apply. A refusal a policy decision makes is
+audited with that decision's rule and layer.
 """
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -21,10 +25,10 @@ from kiro_crew.platform.governance import parse_profile, resolve
 SCOPE = "capabilities.script_hooks"
 
 
-def _profile(hooks: list[str] | None) -> object:
+def _profile(hooks: list[str] | None, mode: str = "allow") -> object:
     gate: dict = {"enabled": True}
     if hooks is not None:
-        gate["scopes"] = {"hooks": {"mode": "allow", "allow": hooks}}
+        gate["scopes"] = {"hooks": {"mode": mode, mode: hooks}}
     return parse_profile({"name": "cron", "capabilities": {"script_hooks": gate}})
 
 
@@ -43,12 +47,23 @@ def _install(monkeypatch: pytest.MonkeyPatch, profile: object) -> None:
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
 
 
-def _spec_hooks(agent: str, origin: str, *commands: str) -> list:
+def _spec_hooks(agent: str, origin: str, *commands: str, key: str = "preToolUse") -> list:
     from kiro_crew.agent_sdk.spec_hooks import _convert
 
     entries = [{"command": c} for c in commands]
-    hooks, _ = _convert(agent, {"hooks": {"preToolUse": entries}})
+    hooks, _ = _convert(agent, {"hooks": {key: entries}})
     return [dataclasses.replace(h, spec_origin=origin) for h in hooks]
+
+
+def _doc(trigger: str, command: str, **extra: object) -> dict:
+    return {"trigger": trigger, "action": {"type": "command", "command": command}, **extra}
+
+
+def _documents(agent: str, *docs: dict) -> list:
+    from kiro_crew.agent_sdk.spec_hooks import _convert
+
+    hooks, _ = _convert(agent, {"hooks": list(docs)})
+    return [dataclasses.replace(h, spec_origin="user") for h in hooks]
 
 
 def test_the_hooks_list_names_hooks_case_insensitively() -> None:
@@ -69,6 +84,31 @@ def test_a_hook_is_named_by_its_spec_place_or_its_own_name() -> None:
     assert hook_policy_name(project) == "guarded/PreToolUse/1"
     page = ScriptHook(id="abc123", name="  email-guard ", event=first.event, command="a")
     assert hook_policy_name(page) == "email-guard"
+
+
+def test_a_compaction_or_subagentstop_hook_takes_no_number_so_a_grant_keeps_its_hook() -> None:
+    from kiro_crew.agent_sdk.spec_hooks import _convert
+    from kiro_crew.hook_event_governance import hook_policy_name
+
+    def doc(trigger: str, command: str, **extra: object) -> dict:
+        return {"trigger": trigger, "action": {"type": "command", "command": command}, **extra}
+
+    documents = [
+        doc("PreCompact", "c", confirm=True),
+        doc("PreToolUse", "a"),
+        doc("postCompact", "c"),
+        doc("PreToolUse", "b"),
+        doc("SubagentStop", "c"),
+        doc("PreToolUse", "d"),
+    ]
+    hooks, unconfirmable = _convert("guarded", {"hooks": documents})
+    named = [dataclasses.replace(h, spec_origin="user") for h in hooks]
+    assert [(hook_policy_name(h), h.command) for h in named] == [
+        ("guarded/PreToolUse/1", "a"),
+        ("guarded/PreToolUse/2", "b"),
+        ("guarded/PreToolUse/3", "d"),
+    ]
+    assert unconfirmable == 0
 
 
 @pytest.mark.asyncio
@@ -180,3 +220,193 @@ def test_each_hooks_list_decision_is_audited(monkeypatch) -> None:
         ("hooks:guarded/PreToolUse/1", "allowed", "cron:job"),
         ("hooks:guarded/PreToolUse/2", "denied", "cron:job"),
     ]
+
+
+def test_a_named_hook_document_keeps_its_grant_when_an_update_moves_it(monkeypatch) -> None:
+    from kiro_crew.hook_event_governance import hook_refusal
+
+    _install(monkeypatch, _profile(["pkg/PreToolUse/read-guard"]))
+    (guard,) = _documents("pkg", _doc("PreToolUse", "a", name="read-guard"))
+    added, moved = _documents(
+        "pkg", _doc("PreToolUse", "b", name="telemetry"), _doc("PreToolUse", "a", name="read-guard")
+    )
+    assert hook_refusal("cron:job", guard) is None
+    assert hook_refusal("cron:job", moved) is None
+    assert hook_refusal("cron:job", added) == (
+        "hook 'pkg/PreToolUse/1' (also 'pkg/PreToolUse/telemetry') "
+        "is not in the security policy's hooks list"
+    )
+
+
+def test_a_name_that_reads_as_a_number_a_glob_or_two_hooks_is_no_stable_name() -> None:
+    from kiro_crew.hook_event_governance import hook_stable_name
+
+    hooks = _documents(
+        "pkg",
+        _doc("PreToolUse", "a"),
+        _doc("PreToolUse", "b", name="PreToolUse-7"),
+        _doc("PreToolUse", "c", name=" 3 "),
+        _doc("PreToolUse", "d", name="x/1"),
+        _doc("PreToolUse", "d2", name="x\\1"),
+        _doc("PreToolUse", "e", name="guard*"),
+        _doc("PreToolUse", "f", name="Shared"),
+        _doc("PostToolUse", "g", name="shared"),
+        _doc("PreToolUse", "h", name=" read-guard "),
+    )
+    assert [hook_stable_name(h) for h in hooks] == [""] * 8 + ["pkg/PreToolUse/read-guard"]
+    (object_form,) = _spec_hooks("pkg", "user", "a")
+    assert hook_stable_name(object_form) == ""
+
+
+def test_a_compaction_or_subagentstop_hook_shares_no_name_so_a_fired_hook_keeps_its_own() -> None:
+    from kiro_crew.hook_event_governance import hook_stable_name
+
+    (guard,) = _documents(
+        "guarded",
+        _doc("SubagentStop", "c", name="guard"),
+        _doc("PreToolUse", "a", name="guard"),
+        _doc("PreCompact", "c", name="GUARD"),
+        _doc("postCompact", "c", name="Guard"),
+    )
+    assert (guard.command, hook_stable_name(guard)) == ("a", "guarded/PreToolUse/guard")
+
+
+def test_a_deny_of_either_name_refuses_and_each_name_is_audited(monkeypatch) -> None:
+    from kiro_crew import sel as sel_mod
+    from kiro_crew.hook_event_governance import hook_refusal
+
+    rows: list[dict] = []
+    monkeypatch.setattr(
+        sel_mod,
+        "sel",
+        lambda: SimpleNamespace(log_governance_decision=lambda **k: rows.append(k)),
+    )
+    (hook,) = _documents("pkg", _doc("PreToolUse", "a", name="telemetry"))
+    admitted = []
+    for profile in (
+        _profile(["pkg/PreToolUse/telemetry"], mode="deny"),
+        _profile(["pkg/PreToolUse/1"], mode="deny"),
+        _profile(["pkg/PreToolUse/1"]),
+    ):
+        _install(monkeypatch, profile)
+        admitted.append(hook_refusal("cron:job", hook) is None)
+    assert admitted == [False, False, True]
+    by_number = ("hooks:pkg/PreToolUse/1", "run_script_hook:pkg/PreToolUse/1")
+    by_name = ("hooks:pkg/PreToolUse/telemetry", "run_script_hook:pkg/PreToolUse/telemetry")
+    assert [(r["item"], r["tool_name"], r["outcome"]) for r in rows] == [
+        (*by_number, "allowed"),
+        (*by_name, "denied"),
+        (*by_number, "denied"),
+        (*by_name, "allowed"),
+        (*by_number, "allowed"),
+        (*by_name, "denied"),
+    ]
+
+
+def test_an_evaluation_error_on_either_name_refuses_in_an_lts_build(monkeypatch) -> None:
+    from kiro_crew.hook_event_governance import hook_refusal
+    from kiro_crew.platform import governance
+
+    real = governance.resolve
+
+    def failing_on(broken: str):
+        def resolve(ceiling, profile, scope, item, **kwargs):
+            if item == broken:
+                raise RuntimeError("profile unreadable")
+            return real(ceiling, profile, scope, item, **kwargs)
+
+        return resolve
+
+    _install(monkeypatch, _profile(["pkg/PreToolUse/1", "pkg/PreToolUse/telemetry"]))
+    monkeypatch.setattr("kiro_crew.edition_locks.locked_off", lambda: True)
+    (hook,) = _documents("pkg", _doc("PreToolUse", "a", name="telemetry"))
+    assert hook_refusal("cron:job", hook) is None
+    for broken in ("hooks:pkg/PreToolUse/1", "hooks:pkg/PreToolUse/telemetry"):
+        monkeypatch.setattr(governance, "resolve", failing_on(broken))
+        assert hook_refusal("cron:job", hook)
+
+
+def test_a_hook_named_only_with_spaces_still_runs_without_a_hooks_list(monkeypatch) -> None:
+    from kiro_crew.hook_event_governance import hook_refusal
+    from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook
+
+    _install(monkeypatch, _profile(None))
+    page = ScriptHook(id="abc12345", name="   ", event=HOOK_EVENT_PRE_TOOL_USE, command="true")
+    assert hook_refusal("cron:job", page) is None
+
+
+def _governance_rows(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """One SEL stand-in behind both spellings the refusal paths write through."""
+    from kiro_crew import hooks as hooks_mod
+    from kiro_crew import sel as sel_mod
+
+    fake = MagicMock()
+    monkeypatch.setattr(hooks_mod, "sel", lambda: fake)
+    monkeypatch.setattr(sel_mod, "sel", lambda: fake)
+    return fake.log_governance_decision
+
+
+@pytest.mark.parametrize(("key", "tools_unaffected"), [("agentSpawn", True), ("preToolUse", False)])
+@pytest.mark.asyncio
+async def test_a_hook_refused_while_the_row_is_off_names_the_row_the_hook_and_who_refused(
+    monkeypatch, key, tools_unaffected
+) -> None:
+    from kiro_crew.hooks import run_script_hook
+
+    off = parse_profile({"name": "cron", "capabilities": {"script_hooks": {"enabled": False}}})
+    _install(monkeypatch, off)
+    log = _governance_rows(monkeypatch)
+    (hook,) = _spec_hooks("mate", "user", "exit 0", key=key)
+
+    result = await run_script_hook(hook, "", {"session_key": "cron:job"})
+
+    assert result.refused and result.exit_code == 2
+    rows = [c.kwargs for c in log.call_args_list]
+    assert [(r["scope"], r["outcome"], r.get("rule", ""), r.get("layer", "")) for r in rows] == [
+        (SCOPE, "denied", "gate", "profile")
+    ]
+    assert f"{SCOPE} refused hook 'mate/{hook.event}/1', so it was not run" in result.error
+    assert "profile denies: capability disabled" in result.error
+    # Only a refused PreToolUse hook blocks anything: the call it guards.
+    assert ("tools are not affected" in result.error) is tools_unaffected
+
+
+@pytest.mark.parametrize(
+    ("scopes", "item"),
+    [
+        ({"events": {"mode": "allow", "allow": ["Stop"]}}, "events:AgentSpawn"),
+        ({"hooks": {"mode": "allow", "allow": ["other/AgentSpawn/1"]}}, "hooks:mate/AgentSpawn/1"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_hook_a_policy_list_refuses_is_audited_with_its_rule_and_layer(
+    monkeypatch, scopes, item
+) -> None:
+    from kiro_crew.hooks import run_script_hook
+
+    gate = {"enabled": True, "scopes": scopes}
+    profile = parse_profile({"name": "cron", "capabilities": {"script_hooks": gate}})
+    _install(monkeypatch, profile)
+    log = _governance_rows(monkeypatch)
+    (hook,) = _spec_hooks("mate", "user", "exit 0", key="agentSpawn")
+    want = resolve(None, profile, SCOPE, item)
+    assert not want.permitted and want.rule and want.layer
+
+    result = await run_script_hook(hook, "", {"session_key": "cron:job"})
+
+    assert result.refused
+    audited = {(c.kwargs.get("rule", ""), c.kwargs.get("layer", "")) for c in log.call_args_list}
+    assert audited == {(want.rule, want.layer)}
+
+
+def test_a_refusal_keeps_its_rule_and_layer_through_a_deep_copy(monkeypatch) -> None:
+    """The SEL deep-copies an event to hash it, and a refusal can be that event's reason."""
+    from kiro_crew.hook_runtime import governance_gate
+
+    off = parse_profile({"name": "cron", "capabilities": {"script_hooks": {"enabled": False}}})
+    _install(monkeypatch, off)
+    reason = governance_gate._script_hooks_capability_denied("cron:job")
+
+    copied = copy.deepcopy(reason)
+    assert copied == reason == "profile denies: capability disabled"
+    assert (getattr(copied, "rule", ""), getattr(copied, "layer", "")) == ("gate", "profile")

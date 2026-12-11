@@ -14,6 +14,7 @@
  */
 import type { ComponentType } from 'react'
 import { reportSeamCollision } from './seamCollision'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export interface TopBarWidget {
   /** Stable key for React reconciliation + de-dup. */
@@ -23,6 +24,16 @@ export interface TopBarWidget {
 }
 
 const TOP_BAR_WIDGETS: TopBarWidget[] = []
+
+/** The widgets an edition registered when its modules loaded: what the first
+ *  reset sees, since a test file imports every module before its first test. */
+let loadedWidgets: TopBarWidget[] | null = null
+/** Test seam: back to the widgets registered at load, dropping any a test added. */
+function __resetTopBarWidgetsForTests(): void {
+  loadedWidgets ??= [...TOP_BAR_WIDGETS]
+  TOP_BAR_WIDGETS.splice(0, TOP_BAR_WIDGETS.length, ...loadedWidgets)
+}
+registerModuleStateReset(__resetTopBarWidgetsForTests)
 
 /**
  * Register one or more top-bar widgets. A duplicate `id` is ignored and logs a

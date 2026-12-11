@@ -1,6 +1,10 @@
 import type { ChatMessage } from '../types'
 import { parseRecoveryMessage } from '../pages/chat/RecoveryCard'
 import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
+import { perMessage } from '../utils/perMessage'
+
+/** Mirrors `chat_utils.HOST_DECLINE_CAUSE_META_KEY` (Python); the value is the decline's cause. */
+const HOST_DECLINE_CAUSE_META_KEY = 'host_decline_cause'
 
 /**
  * True when the turn containing `index` had a tool call blocked by policy.
@@ -27,6 +31,10 @@ import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
  * streaming row has no persisted meta yet, so the chip would appear live and
  * vanish on refresh.
  *
+ * A host approval decline is the same misattribution: the host folds its own notice
+ * into the turn, and the row telling the person the host declined carries the
+ * cause under `HOST_DECLINE_CAUSE_META_KEY`, so that row suppresses the chip too.
+ *
  * A turn that ALSO carries a steer the person sent keeps its chip: their steer
  * deserves its acknowledgement, and suppressing on the presence of a policy
  * notice alone would silently swallow it.
@@ -42,12 +50,25 @@ export function turnHadPolicyBlock(messages: readonly ChatMessage[], index: numb
       if ((m.meta as Record<string, unknown> | undefined)?.steer) return false
       break
     }
-    if (m.role === 'inject' && parseRecoveryMessage(m.content ?? '')?.kind === 'tool_blocked') {
+    if (m.role === 'inject' && isToolBlockedNotice(m)) {
+      blocked = true
+    }
+    if ((m.meta as Record<string, unknown> | undefined)?.[HOST_DECLINE_CAUSE_META_KEY]) {
       blocked = true
     }
   }
   return blocked
 }
+
+/** Each row's own answers, kept per message object (`perMessage`). An assistant
+ *  row is `shown`, `hidden` (invisible-only text) or `steer-only` (hidden only
+ *  when its turn drops the Steered chip). */
+const rowHiddenOf = perMessage((m): 'shown' | 'hidden' | 'steer-only' => {
+  if (!isHiddenInvisibleAssistantRow(m, { steerChip: false })) return 'shown'
+  return isHiddenInvisibleAssistantRow(m) ? 'hidden' : 'steer-only'
+})
+
+const isToolBlockedNotice = perMessage(m => parseRecoveryMessage(m.content ?? '')?.kind === 'tool_blocked')
 
 /**
  * True when assistant row `m` draws nothing on a surface that shows file chips:
@@ -58,6 +79,6 @@ export function turnHadPolicyBlock(messages: readonly ChatMessage[], index: numb
  * all ask this, so a hidden row never keeps actions from the row above it.
  */
 export function isHiddenReplyAt(m: ChatMessage, messages: readonly ChatMessage[], index: number): boolean {
-  if (!isHiddenInvisibleAssistantRow(m, { steerChip: false })) return false
-  return isHiddenInvisibleAssistantRow(m) || turnHadPolicyBlock(messages, index)
+  const hidden = rowHiddenOf(m)
+  return hidden === 'hidden' || (hidden === 'steer-only' && turnHadPolicyBlock(messages, index))
 }

@@ -38,7 +38,7 @@ PLAN_PLACEHOLDER = "_PLAN = None  # the renderer substitutes the plan here\n"
 _PLAN_LINE = "_PLAN = {}\n"
 
 #: The program's parts, in the order their text runs in it, under ``sandbox_launcher_parts/``.
-_PARTS = ("pinned_mounts.py", "mask_stages.py", "exec_lockdown.py")
+_PARTS = ("pinned_mounts.py", "mask_stages.py", "sealed_roots.py", "exec_lockdown.py")
 #: The facade line a part's text replaces, spelled for each part in :data:`_PARTS`.
 _PART_MARKER = "# -- the launcher program continues in sandbox_launcher_parts/{}.py --\n"
 #: What every part marker starts with, so a marker naming no known part is caught too.

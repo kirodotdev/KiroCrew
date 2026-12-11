@@ -2,8 +2,7 @@
  * Screenshot harness for the REMAINING Pierre-migration surfaces — the ones the
  * chat-focused `capture-pierre-chat-diffs.mjs` does not reach: the renamed
  * links-only side-panel tab, the `+` menu that now offers it, the pull-request
- * panel's per-file diff, the tool-input patch preview, and Papyrus's `.tex`
- * editor.
+ * panel's per-file diff and the tool-input patch preview.
  *
  * Same gateway-free harness as every other script in this folder: the REAL built
  * SPA (website/dist) behind the shared in-process static server, with every
@@ -29,15 +28,6 @@
  *                           PayloadView → ToolInputText trips `isDiffText` and
  *                           renders PierrePatch with the compact inline options
  *                           (no line numbers, `simple` hunk separators, wrapped).
- *   25-papyrus-tex          Papyrus with a `.tex` document open in PierreEditor.
- *                           Papyrus passes only a FILENAME (PapyrusEditor.tsx:70-73)
- *                           and Pierre derives the language itself
- *                           (FileRenderer.js:375), whose extension map sends
- *                           tex/ltx/sty/cls to the Shiki `tex` grammar. Both
- *                           `tex-*.js` and `latex-*.js` chunks ship in dist; the
- *                           frame is evidence of WHICH scoping the editor gets —
- *                           the plainer TeX grammar, not the richer `latex` one the
- *                           deleted Monarch grammar approximated.
  *
  * Frames are ELEMENT (or clipped) screenshots, never full-page: at
  * deviceScaleFactor 2 a 1440x900 viewport is 2880x1800, well over the 2000px-per-
@@ -131,42 +121,6 @@ const TOOL_PATCH = [
   ' export function pierreThemeType(isDark: boolean) {',
   "   return isDark ? 'dark' : 'light'",
   ' }',
-].join('\n')
-
-/* Frame 25's document. `\documentclass`, a `\section{}`, inline `$math$` and a
- * `%` comment are all present on purpose: they are exactly the constructs the
- * deleted Monarch grammar scoped and the ones whose treatment under the Shiki
- * `tex` grammar the frame has to show. */
-const TEX_DOC = [
-  '% Draft — measurement section. Do not cite yet.',
-  '\\documentclass[11pt,twocolumn]{article}',
-  '\\usepackage{amsmath}',
-  '\\usepackage{graphicx}',
-  '',
-  '\\title{Rendering Diffs Without a Monaco Worker}',
-  '\\author{K. Hasman}',
-  '',
-  '\\begin{document}',
-  '\\maketitle',
-  '',
-  '\\section{Introduction}',
-  'The editor previously shipped a worker bundle per language. We replace it with',
-  'a shared highlighter, so the marginal cost of a language is a grammar rather',
-  'than a worker \\cite{shiki2024}.',
-  '',
-  '\\section{Cost model}',
-  'Let $n$ be the number of open diff surfaces and $g$ the grammars they need.',
-  'The old cost was $O(n \\cdot g)$ workers; the new cost is $O(g)$ grammars and',
-  'a single pool, so',
-  '\\begin{equation}',
-  '  T_{\\text{paint}} = \\alpha g + \\frac{\\beta n}{p}, \\qquad p = 4.',
-  '\\end{equation}',
-  '',
-  '\\subsection{Measured paint time}',
-  '% TODO: rerun on the 4-core box before submission',
-  'Median first paint fell from $410$ms to $96$ms across $n = 12$ surfaces.',
-  '',
-  '\\end{document}',
 ].join('\n')
 
 const t0 = Math.floor(Date.now() / 1000) - 1200
@@ -325,16 +279,6 @@ const PR_SOURCE = {
 /** The file row expanded for frame 23. */
 const PR_EXPAND_PATH = 'website/src/pierre/config.ts'
 
-// ── Papyrus fixture (frame 25) ──────────────────────────────────────────────
-
-const PAPYRUS_PROJECT = 'pierre-tex-evidence'
-const PAPYRUS_MAIN = 'main.tex'
-const PAPYRUS_FILES = {
-  [PAPYRUS_MAIN]: TEX_DOC,
-  'sections/measurement.tex': '\\section{Measurement}\n% filled in later\n',
-  'refs.bib': '@article{shiki2024,\n  title = {Shiki},\n  year = {2024},\n}\n',
-}
-
 // ── Harness ─────────────────────────────────────────────────────────────────
 
 /** PNG width/height straight out of the IHDR chunk — no image dependency. */
@@ -355,19 +299,7 @@ async function main() {
     // 11-13px panel type and Pierre's 12px diff rows render soft at 1x on GitHub.
     deviceScaleFactor: 2,
   })
-  const page = await context.newPage()
-
-  // Pierre's component is a React.lazy chunk while its CSS ships in the main
-  // bundle, so a chunk that fails to load yields a mounted-but-empty surface
-  // rather than an error. Surface that instead of screenshotting the hole.
-  page.on('console', m => {
-    if (m.type() === 'error') console.log('CONSOLE-ERR', m.text().slice(0, 300))
-  })
-  page.on('requestfailed', r =>
-    console.log('REQ-FAIL', r.failure()?.errorText, r.url().slice(-90)))
-  page.on('response', r => {
-    if (r.status() >= 400) console.log('HTTP', r.status(), r.url().slice(-90))
-  })
+  let page = null
 
   /** Fixture routes this harness owns, consulted before the shared boot map. */
   const extra = async (path, route) => {
@@ -393,48 +325,30 @@ async function main() {
     }
     if (path === '/api/source/pull-request/checks') return json(route, { checks: PR_SOURCE.checks }), true
 
-    // ── Papyrus (frame 25) ──
-    if (path === '/api/apps/papyrus/health') {
-      return json(route, {
-        status: 'ok', compiler: 'tectonic', git: true,
-        managed: {
-          supported: true, installed: true, release: 'v0.15.0', version: '0.15.0',
-          job: { state: 'done', error: '', attempt: 1, bytes_downloaded: 0, bytes_total: 0, elapsed: 0 },
-        },
-      }), true
-    }
-    if (path === '/api/apps/papyrus/projects') {
-      return json(route, {
-        projects: [{ name: PAPYRUS_PROJECT, modified: Math.floor(Date.now() / 1000) - 600, has_pdf: false }],
-      }), true
-    }
-    if (path === '/api/apps/papyrus/project') {
-      return json(route, {
-        name: PAPYRUS_PROJECT, main_file: PAPYRUS_MAIN,
-        files: Object.keys(PAPYRUS_FILES), has_pdf: false,
-      }), true
-    }
-    if (path === '/api/apps/papyrus/file') {
-      const p = url.searchParams.get('path') || PAPYRUS_MAIN
-      const body = PAPYRUS_FILES[p]
-      // A fixture miss used to fall back to '' and paint an empty editor that
-      // looked like a Pierre failure. Say so loudly instead.
-      if (body === undefined) {
-        console.log('FIXTURE-MISS /file path=' + JSON.stringify(p),
-          'known=' + JSON.stringify(Object.keys(PAPYRUS_FILES)))
-      }
-      console.log('SERVE /file path=' + p, 'len=' + (body ?? '').length)
-      return json(route, { path: p, content: body ?? '' }), true
-    }
-    if (path === '/api/apps/papyrus/git') return json(route, { is_git: false }), true
-
     // DiffBlock / file chips HEAD-probe this before offering an Open control.
     if (path === '/api/file-read') return route.fulfill({ status: 200, body: '' }), true
     return false
   }
 
-  await stubDashboardApi(page, { slots, extra })
-  logPageProblems(page)
+  /** Close the last page and open a fresh one, stubbed once with `seed`: its
+   *  one init script clears storage and writes `seed` on navigation. */
+  async function freshPage(seed) {
+    await page?.close()
+    page = await context.newPage()
+    // Pierre's component is a React.lazy chunk while its CSS ships in the main
+    // bundle, so a chunk that fails to load yields a mounted-but-empty surface
+    // rather than an error. Surface that instead of screenshotting the hole.
+    page.on('console', m => {
+      if (m.type() === 'error') console.log('CONSOLE-ERR', m.text().slice(0, 300))
+    })
+    page.on('requestfailed', r =>
+      console.log('REQ-FAIL', r.failure()?.errorText, r.url().slice(-90)))
+    page.on('response', r => {
+      if (r.status() >= 400) console.log('HTTP', r.status(), r.url().slice(-90))
+    })
+    await stubDashboardApi(page, { slots, extra, localStorageEntries: seed })
+    logPageProblems(page)
+  }
 
   const wrote = []
 
@@ -483,21 +397,19 @@ async function main() {
    * the top of the transcript.
    */
   async function load(surface, { tabs = [], activeId = null } = {}) {
-    await page.addInitScript(([key, tabList, active, panelWidth]) => {
-      localStorage.clear()
-      localStorage.setItem('mc-theme', 'dark')
-      localStorage.setItem('mc-onboarded', '1')
-      localStorage.setItem('mc-active-slot-chat', key)
-      localStorage.setItem('mc-chat-config', JSON.stringify({
+    const key = surface.key
+    await freshPage({
+      'mc-active-slot-chat': key,
+      'mc-chat-config': JSON.stringify({
         pinLastPrompt: false,
         streamMode: 'immediate',
-      }))
-      localStorage.setItem('mc-side-panel-width', String(panelWidth))
-      if (active) {
-        localStorage.setItem(`mc-activity-open:${key}`, 'true')
-        localStorage.setItem(`mc-panel-tabs:${key}`, JSON.stringify({ activeId: active, tabs: tabList }))
-      }
-    }, [surface.key, tabs, activeId, PANEL_W])
+      }),
+      'mc-side-panel-width': String(PANEL_W),
+      ...(activeId ? {
+        [`mc-activity-open:${key}`]: 'true',
+        [`mc-panel-tabs:${key}`]: JSON.stringify({ activeId, tabs }),
+      } : {}),
+    })
     await page.goto(base + '/?sid=' + encodeURIComponent(surface.key), { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(2600)
     // Belt and braces over the localStorage seed, the way the pod-e2e runner
@@ -626,60 +538,6 @@ async function main() {
     const row = page.locator('div:has(> div > button[aria-label^="Hide details"])').first()
     const target = (await row.count()) ? row : page.locator('.pierre-surface').first()
     await shot(target, '24-tool-input-diff')
-  }
-
-  // ── Frame 25: Papyrus with a .tex document open ───────────────────────────
-  await page.addInitScript(project => {
-    localStorage.clear()
-    localStorage.setItem('mc-theme', 'dark')
-    localStorage.setItem('mc-onboarded', '1')
-    // The page's own last-open-project key: seeded so it lands in the workspace
-    // rather than the project list, and opens main_file on its own.
-    localStorage.setItem('kc:papyrus:project', project)
-  }, PAPYRUS_PROJECT)
-  await page.goto(base + '/papyrus', { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('[data-testid="papyrus-editor"]', { timeout: 20000 })
-  await page.waitForTimeout(3000)
-  console.log('DIAG papyrus', JSON.stringify(await page.evaluate(() => {
-    const ed = document.querySelector('[data-testid="papyrus-editor"]')
-    // Pierre paints into a shadow root, but its injected <style> is the FIRST
-    // element child — so probing querySelector('*') finds the style tag, whose
-    // shadowRoot is null. Walk every descendant and take the first real host.
-    const hosts = [...(ed?.querySelectorAll('*') ?? [])].filter(e => e.shadowRoot)
-    const root = hosts[0]?.shadowRoot ?? null
-    const spans = [...(root ?? ed ?? document).querySelectorAll('span[style*="color"], span[class]')]
-    const colours = new Set(
-      spans.map(s => s.getAttribute('style')?.match(/color:\s*([^;]+)/)?.[1]).filter(Boolean),
-    )
-    // Text with the injected stylesheet excluded, so an empty editor reads empty.
-    const styleText = [...(ed?.querySelectorAll('style') ?? [])]
-      .map(s => s.textContent || '').join('')
-    const visible = (ed?.textContent || '').replace(styleText, '').trim()
-    return {
-      editor: !!ed,
-      hostCount: hosts.length,
-      hostTags: hosts.slice(0, 3).map(h => h.tagName.toLowerCase()),
-      shadow: !!root,
-      spans: spans.length,
-      distinctColours: colours.size,
-      sampleColours: [...colours].slice(0, 8),
-      visibleLen: visible.length,
-      visible: visible.slice(0, 120).replace(/\s+/g, ' '),
-      shadowText: (root?.textContent || '').slice(0, 120).replace(/\s+/g, ' '),
-      edHtml: (ed?.innerHTML || '').replace(styleText, '«css»').slice(0, 400),
-    }
-  })))
-  {
-    const editor = page.locator('[data-testid="papyrus-editor"]').first()
-    const box = await editor.boundingBox()
-    // Element screenshot of a full-height editor column would exceed the budget
-    // at dsf 2 only if it were taller than 1000 CSS px; the column is ~760 here,
-    // but clamp anyway so the assertion can never be the thing that fails.
-    await clipShot({
-      x: box.x, y: box.y,
-      width: Math.min(box.width, 990),
-      height: Math.min(box.height, 990),
-    }, '25-papyrus-tex')
   }
 
   console.log('\n── SUMMARY ─────────────────────────────')

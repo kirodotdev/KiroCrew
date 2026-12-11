@@ -85,7 +85,9 @@ class WeComConfig:
             "Let every member of the WeCom organization DM the bot, bypassing "
             "the allow-list. Safe-ish because a WeCom AI bot is reachable only "
             "inside your own org tenant (unlike globally addressable bots), "
-            "but it grants agent access to the whole company. Default off.",
+            "but it grants agent access to the whole company. Users not on the "
+            "allow-list can chat but get no tools; the owner and allowed_users "
+            "keep tools. Default off.",
             tags=["wecom"],
         ),
     )
@@ -406,7 +408,9 @@ class WeixinConfig:
             "DM Policy",
             "Who may DM the bot: 'allowlist' (only allowed_user_ids, the default), "
             "'open' (any sender), or 'disabled'. Defaults to allowlist with an empty "
-            "list, so a freshly connected bot authorizes NOBODY until you add an id.",
+            "list, so a freshly connected bot authorizes NOBODY until you add an id. "
+            "Under 'open', senders not on allowed_user_ids can chat but get no tools; "
+            "add your own id to keep tools.",
             tags=["weixin"],
         ),
     )
@@ -416,6 +420,17 @@ class WeixinConfig:
             "Allowed User IDs",
             "Weixin user ids permitted to DM the bot when dm_policy='allowlist'. "
             "Empty = deny all (fail closed).",
+            tags=["weixin"],
+        ),
+    )
+    owner_user_id: str = field(
+        default="",
+        metadata=_meta(
+            "Owner User ID",
+            "Your own Weixin user id. A /dashboard link you request from it then "
+            "opens your own dashboard session, chat included; every other "
+            "allow-listed user's link stays theirs. The id must also be in "
+            "Allowed User IDs. Empty = no owner here.",
             tags=["weixin"],
         ),
     )
@@ -621,6 +636,17 @@ class DiscordConfig:
             tags=["discord"],
         ),
     )
+    owner_id: str = field(
+        default="",
+        metadata=_meta(
+            "Owner ID",
+            "Discord user ID (snowflake) of the Crew's owner, the one allowed user "
+            "who may run owner-only commands such as !sessions and !bot. It must "
+            "also be in allowed_user_ids: this setting admits nobody. Empty = the "
+            "only allowed user when exactly one is listed, otherwise nobody.",
+            tags=["discord"],
+        ),
+    )
     allowed_thread_ids: list[str] = field(
         default_factory=list,
         metadata=_meta(
@@ -675,6 +701,15 @@ class DiscordConfig:
             tags=["discord"],
         ),
     )
+    show_timing_footer: bool = field(
+        default=True,
+        metadata=_meta(
+            "Show Timing Footer",
+            'Post the "Finished in … · ctx …%" line under each reply. Turn it off for a '
+            "cleaner chat; choice buttons still post.",
+            tags=["discord"],
+        ),
+    )
     session_folder: str = field(
         default="",
         metadata=_meta(
@@ -721,6 +756,18 @@ class WebexConfig:
             "Allowed Emails",
             "Webex account emails permitted to DM the bot. Empty = deny all "
             "(fail closed): anyone in the org can message a Webex bot.",
+            tags=["webex"],
+        ),
+    )
+    owner_email: str = field(
+        default="",
+        metadata=_meta(
+            "Owner Email",
+            "Your own Webex account email, the way KIROCREW_OWNER_ID names you on "
+            "Slack. A /kirocrew dashboard link you request in a direct message "
+            "then opens your own dashboard session, chat included; every other "
+            "allow-listed user's link stays theirs. The email must also be in "
+            "Allowed Emails. Empty = no owner here.",
             tags=["webex"],
         ),
     )
@@ -954,6 +1001,17 @@ class TeamsConfig:
             "often absent), so listing object ids works out of the box; emails "
             "are matched when Teams supplies them. Empty = deny all (fail "
             "closed): a Teams bot is reachable by anyone in the org.",
+            tags=["teams"],
+        ),
+    )
+    owner_id: str = field(
+        default="",
+        metadata=_meta(
+            "Owner ID",
+            "Your own Teams identity, your UPN/email or your AAD object id, the "
+            "way KIROCREW_OWNER_ID names you on Slack. A /dashboard link you request "
+            "then opens your own dashboard session, chat included; every other "
+            "allow-listed user's link stays theirs. Empty = no owner here.",
             tags=["teams"],
         ),
     )

@@ -5,7 +5,11 @@ Each slow step advances a fake clock from inside itself, so host load cannot cha
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -282,18 +286,54 @@ async def test_a_fast_event_logs_no_event_warning(clock, store, monkeypatch, cap
 
 
 @pytest.mark.asyncio
-async def test_one_slow_hook_logs_both_the_hook_and_the_event_line(
-    clock, store, monkeypatch, caplog
-):
+async def test_one_slow_hook_alone_logs_only_its_own_line(clock, store, monkeypatch, caplog):
     _each_hook_takes(monkeypatch, clock, _SLOW_SECS)
     caplog.set_level(logging.INFO)
 
     await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write")
 
     (hook_line,) = _slow_warnings(caplog)
-    assert "gov_hook=2000ms" in hook_line.getMessage()
+    assert "guard (PreToolUse) took 2000ms: " in hook_line.getMessage()
+    assert _event_warnings(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_one_slow_hook_and_slow_time_outside_it_log_both_lines(
+    clock, store, monkeypatch, caplog
+):
+    _each_hook_takes(monkeypatch, clock, _SLOW_SECS)
+    _slow_persist(monkeypatch, clock, store)
+    caplog.set_level(logging.INFO)
+
+    await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write")
+
     (event_line,) = _event_warnings(caplog)
-    assert "took 2000ms; hooks=1: guard=2000ms; other=0ms" in event_line.getMessage()
+    assert "took 4000ms; hooks=1: guard=2000ms; other=2000ms" in event_line.getMessage()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "slow_hook, totals",
+    [("guard", "guard=2000ms, guard-2=100ms"), ("guard-2", "guard=100ms, guard-2=2000ms")],
+)
+async def test_one_slow_hook_among_several_logs_the_event_line(
+    slow_hook, totals, clock, store, monkeypatch, caplog
+):
+    _add_guards(store, 1)
+
+    def one_is_slow(_session_key, hook):
+        clock.now += _SLOW_SECS if hook.name == slow_hook else 0.1
+        return None
+
+    monkeypatch.setattr("kiro_crew.hook_event_governance.hook_refusal", one_is_slow)
+    caplog.set_level(logging.INFO)
+
+    await store.fire(HOOK_EVENT_PRE_TOOL_USE, tool_name="fs_write")
+
+    (hook_line,) = _slow_warnings(caplog)
+    assert f"{slow_hook} (PreToolUse) took 2000ms: " in hook_line.getMessage()
+    (event_line,) = _event_warnings(caplog)
+    assert f"took 2100ms; hooks=2: {totals}; other=0ms" in event_line.getMessage()
 
 
 @pytest.mark.asyncio
@@ -360,12 +400,16 @@ async def test_a_slow_event_cancelled_mid_hook_still_logs_the_event_line(
     import asyncio
     import threading
 
+    _add_guards(store, 1)
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
     release = threading.Event()
 
-    def slow(_session_key, _hook):
-        clock.now += _SLOW_SECS
+    def slow(_session_key, hook):
+        if hook.name == "guard":
+            clock.now += 0.5
+            return None
+        clock.now += 0.6
         loop.call_soon_threadsafe(started.set)
         release.wait(30)
         return None
@@ -382,4 +426,82 @@ async def test_a_slow_event_cancelled_mid_hook_still_logs_the_event_line(
         release.set()
 
     (event_line,) = _event_warnings(caplog)
-    assert "took 2000ms; hooks=1: guard=2000ms" in event_line.getMessage()
+    assert "took 1100ms; hooks=2: guard=500ms, guard-2=600ms" in event_line.getMessage()
+
+
+_HOP_MARKER: ContextVar[str] = ContextVar("hop_marker", default="")
+
+
+class _RefusingExecutor(ThreadPoolExecutor):
+    """A default executor that runs nothing, so a hop handed to it fails the test."""
+
+    def __init__(self) -> None:
+        super().__init__(max_workers=1)
+        self.submitted = 0
+
+    def submit(self, fn, /, *args, **kwargs):  # type: ignore[override]
+        self.submitted += 1
+        raise RuntimeError("a hook hop reached the loop's default executor")
+
+
+@pytest.mark.asyncio
+async def test_a_hop_runs_on_the_hook_pool_not_the_default_executor():
+    loop = asyncio.get_running_loop()
+    default = _RefusingExecutor()
+    loop.set_default_executor(default)
+    _HOP_MARKER.set("caller")
+
+    def check() -> tuple[str, str]:
+        return threading.current_thread().name, _HOP_MARKER.get()
+
+    try:
+        timing = hook_fire_timing.HookFireTiming("guard", HOOK_EVENT_PRE_TOOL_USE)
+        thread_name, seen = await asyncio.wait_for(timing.hop("gov_hook", check), 30)
+    finally:
+        default.shutdown(wait=True)
+
+    assert default.submitted == 0
+    assert thread_name.startswith("mc-hookhop")
+    assert seen == "caller"
+    pool = hook_fire_timing.hook_hop_executor()
+    assert pool is hook_fire_timing.hook_hop_executor()
+    assert pool._max_workers == hook_fire_timing._MAX_HOOK_HOP_WORKERS
+
+
+@pytest.mark.asyncio
+async def test_a_script_hook_prepare_runs_on_its_own_pool_in_the_callers_scope(monkeypatch):
+    from kiro_crew.hooks import ScriptHook, run_script_hook
+    from kiro_crew.platform import context as platform_context
+
+    # One worker, so the scoped and the unscoped prepare share a thread. Not
+    # raising keeps a tree without the pool reaching the assertions below.
+    monkeypatch.setattr(hook_fire_timing, "_MAX_HOOK_PREPARE_WORKERS", 1, raising=False)
+    monkeypatch.setattr(hook_fire_timing, "_prepare_pool", None, raising=False)
+    seen: list[tuple[str, object]] = []
+
+    def prepare(argv, *, env):
+        seen.append((threading.current_thread().name, platform_context.active_scope()))
+        return list(argv), env, None
+
+    monkeypatch.setattr("kiro_crew.sandbox.sandboxed_spawn_argv", prepare)
+    loop = asyncio.get_running_loop()
+    default = _RefusingExecutor()
+    loop.set_default_executor(default)
+    hook = ScriptHook(id="guard", name="guard", event=HOOK_EVENT_PRE_TOOL_USE, command="exit 0")
+    try:
+        with platform_context.scoped_context(platform_context.current_context()):
+            scope = platform_context.active_scope()
+            scoped = await asyncio.wait_for(run_script_hook(hook, "tool context"), 30)
+        unscoped = await asyncio.wait_for(run_script_hook(hook, "tool context"), 30)
+    finally:
+        default.shutdown(wait=True)
+        if hook_fire_timing._prepare_pool is not None:
+            hook_fire_timing._prepare_pool.shutdown(wait=True)
+
+    assert default.submitted == 0
+    assert (scoped.exit_code, unscoped.exit_code) == (0, 0)
+    (scoped_thread, scoped_seen), (unscoped_thread, unscoped_seen) = seen
+    assert scoped_thread.startswith("mc-hookprep")
+    assert unscoped_thread == scoped_thread
+    assert scope is not None and scoped_seen is scope
+    assert unscoped_seen is None

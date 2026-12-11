@@ -27,6 +27,9 @@ from chat_runner_coverage_helpers import (
 from chat_test_helpers import pin_harness_choice
 
 from kiro_crew.acp.types import (
+    EVENT_STEER_CONSUMED,
+    EVENT_SUBAGENT_ACTIVITY,
+    EVENT_SUBAGENT_LIST,
     EVENT_TEXT_CHUNK,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_STALE_RECOVER,
@@ -34,8 +37,17 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard.chat_utils import RecoveryPayload
+from kiro_crew.dashboard.state import STALE_RECOVERY_PREFIX, TOOL_STALL_RECOVERY_PREFIX
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.testing.wait import await_until
+
+#: A native sub-agent row of the turn's own roster, already finished.
+_DONE_CHILD = {
+    "sessionId": "child-1",
+    "initialQuery": "write a.txt",
+    "status": {"type": "completed"},
+}
 
 # ── model backfill / pin guards ───────────────────────────────────────────
 
@@ -190,6 +202,7 @@ class TestRunChatLocalCommands:
             acp_backend,
             backend_override=None,
             crew_backend=None,
+            required_pick=None,
         )
 
         notices = [
@@ -340,8 +353,10 @@ class TestRunChatLocalCommands:
         cfg.save()
         # save() keeps the harness fields as stored, so the choice goes on disk.
         pin_harness_choice(member_acp_backend="claude")
-        member_memory_auth.bind_private_session_store(
-            chat_runner.effective_session_key(slot), store
+        await asyncio.to_thread(
+            member_memory_auth.bind_private_session_store,
+            chat_runner.effective_session_key(slot),
+            store,
         )
         client.capabilities = capabilities_for("")
         client.memory_mode = "persistent"
@@ -619,6 +634,7 @@ class TestRunChatLocalCommands:
                 "",
                 backend_override=None,
                 crew_backend=None,
+                required_pick=None,
             )
 
     @pytest.mark.asyncio
@@ -833,15 +849,215 @@ class TestRunChatLocalCommands:
 class TestRunChatRecoveryLadders:
     @pytest.mark.asyncio
     async def test_stale_recover_requeues_a_continuation(self, tmp_path):
+        """A probed turn that streamed something is continued, not replayed."""
         state, client = _runner_state(tmp_path)
         slot = _slot()
-        _set_stream(client, [_complete(STOP_REASON_STALE_RECOVER)])
+        _set_stream(
+            client,
+            [LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial"), _complete(STOP_REASON_STALE_RECOVER)],
+        )
+        queue_recovery = MagicMock(wraps=chat_runner._queue_recovery)
 
-        with patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)):
+        with (
+            patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+            patch.object(chat_runner, "_queue_recovery", new=queue_recovery),
+        ):
             await _drive(state, slot)
 
         assert slot._stale_recovery_retries == 1
         assert any("Recovering a stalled turn" in err for err in _errors(slot))
+        (_turn, _index, content), kwargs = queue_recovery.call_args
+        assert content.startswith(STALE_RECOVERY_PREFIX)
+        assert kwargs["payload"] == RecoveryPayload.CONTINUATION
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("names_a_call", [True, False], ids=["unanswered-stall", "stale-probe"])
+    async def test_stale_recover_naming_a_stalled_call_hands_it_back_after_the_reset(
+        self, tmp_path, names_a_call
+    ):
+        """A tool stall whose cancel went unanswered ends ``stale_recover`` with the
+        call's facts: the session is reset and the model is then told that call timed
+        out. A stale probe's end names no call and gets the generic continue."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        title = "Fetching the release notes"
+        facts = {
+            "title": title,
+            "text": (
+                "verdict=unknown; idle_secs=301; processes_terminated=0; "
+                "silence_timer=builtin: no frame for this call in 301s (bound 300s)"
+            ),
+        }
+        _set_stream(
+            client,
+            [
+                LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+                _complete(STOP_REASON_STALE_RECOVER, **(facts if names_a_call else {})),
+            ],
+        )
+        queue_recovery = MagicMock(wraps=chat_runner._queue_recovery)
+
+        with (
+            patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+            patch.object(chat_runner, "_queue_recovery", new=queue_recovery),
+        ):
+            await _drive(state, slot)
+
+        state.sessions.reset.assert_awaited_once()
+        assert slot._stale_recovery_retries == 1
+        (_turn, _index, content), kwargs = queue_recovery.call_args
+        prefix = TOOL_STALL_RECOVERY_PREFIX if names_a_call else STALE_RECOVERY_PREFIX
+        assert content.startswith(prefix)
+        assert (title in content and "timeout error" in content) is names_a_call
+        assert kwargs["payload"] == RecoveryPayload.CONTINUATION
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("synthetic", "payload"),
+        [(False, RecoveryPayload.ORIGINAL), (True, RecoveryPayload.CONTINUATION)],
+        ids=["user-turn", "recovery-turn"],
+    )
+    async def test_stale_recover_with_nothing_streamed_resends_the_message(
+        self, tmp_path, synthetic, payload
+    ):
+        """The agent may not hold a prompt it never answered, so a continue would
+        have nothing to continue: the message itself goes out again, tagged the
+        person's own words only when they were."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        state.sessions.reset = AsyncMock()
+        _set_stream(client, [_complete(STOP_REASON_STALE_RECOVER)])
+        queue_recovery = MagicMock(wraps=chat_runner._queue_recovery)
+
+        with (
+            _quiet_sel(),
+            patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+            patch.object(chat_runner, "_queue_recovery", new=queue_recovery),
+        ):
+            await chat_runner._run_chat(state, slot, "do the thing", _synthetic_payload=synthetic)
+        await _settle(slot)
+
+        assert slot._stale_recovery_retries == 1
+        assert any("Recovering a stalled turn" in err for err in _errors(slot))
+        state.sessions.reset.assert_awaited_once()
+        (_turn, _index, content), kwargs = queue_recovery.call_args
+        assert content == "do the thing"
+        assert kwargs["payload"] == payload
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("event", "continued"),
+        [
+            (LLMEvent(kind=EVENT_SUBAGENT_LIST, subagents=[_DONE_CHILD]), True),
+            (LLMEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="child-1", text="wrote"), True),
+            (
+                LLMEvent(kind=EVENT_SUBAGENT_LIST, subagents=[_DONE_CHILD], runtime_global=True),
+                False,
+            ),
+        ],
+        ids=["roster", "child-activity", "co-tenant-roster"],
+    )
+    async def test_stale_recover_after_native_subagent_activity_continues(
+        self, tmp_path, event, continued
+    ):
+        """A native sub-agent of the turn may already have acted, so sending the
+        message again would run its work twice: the turn is continued. A roster a
+        shared runtime fanned out from a co-tenant is not the turn's own."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [event, _complete(STOP_REASON_STALE_RECOVER)])
+        queue_recovery = MagicMock(wraps=chat_runner._queue_recovery)
+
+        with (
+            _quiet_sel(),
+            patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+            patch.object(chat_runner, "_queue_recovery", new=queue_recovery),
+        ):
+            await chat_runner._run_chat(state, slot, "do the thing")
+        await _settle(slot)
+
+        assert slot._stale_recovery_retries == 1
+        (_turn, _index, content), _kwargs = queue_recovery.call_args
+        assert content.startswith(STALE_RECOVERY_PREFIX) is continued
+        assert (content == "do the thing") is not continued
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("steered", [False, True], ids=["queued", "steer-consumed"])
+    async def test_stale_recover_with_nothing_streamed_yields_to_a_user_followup(
+        self, tmp_path, steered
+    ):
+        """A replay lands at queue index 0, ahead of the correction the person
+        typed meanwhile, so nothing is queued and the turn gives up instead. A
+        steer the session already took is that correction too: replaying the
+        message would undo it."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        correction = "actually, do this instead"
+        events = [_complete(STOP_REASON_STALE_RECOVER)]
+        if steered:
+            slot._pending_steers.append(correction)
+            echo = f"<user_message>\n{correction}\n</user_message>"
+            events.insert(0, LLMEvent(kind=EVENT_STEER_CONSUMED, text=echo))
+        else:
+            slot.queue_insert(0, correction, kind="user", payload="")
+        _set_stream(client, events)
+        queue_recovery = MagicMock(wraps=chat_runner._queue_recovery)
+
+        with (
+            patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+            patch.object(chat_runner, "_queue_recovery", new=queue_recovery),
+        ):
+            await _drive(state, slot, "do the thing")
+
+        queue_recovery.assert_not_called()
+        # The echo settled the steer, so it is not requeued either.
+        assert [e["content"] for e in slot._queue] == ([] if steered else [correction])
+        assert slot._stale_recovery_retries == 0
+        assert any("please retry" in err for err in _errors(slot)), _errors(slot)
+        assert not any("Recovering a stalled turn" in err for err in _errors(slot))
+
+    @pytest.mark.asyncio
+    async def test_stale_recover_with_a_spent_budget_and_a_user_followup_asks_for_a_new_chat(
+        self, tmp_path
+    ):
+        """A spent budget is the terminal notice whatever the person queued since."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        slot._stale_recovery_retries = chat_runner.STOP_RECOVERY_MAX_RETRIES
+        _set_stream(client, [_complete(STOP_REASON_STALE_RECOVER)])
+        slot.queue_insert(0, "actually, do this instead", kind="user", payload="")
+
+        await _drive(state, slot, "do the thing")
+
+        assert any("start a new chat" in err for err in _errors(slot)), _errors(slot)
+        assert not any("please retry" in err for err in _errors(slot))
+
+    @pytest.mark.asyncio
+    async def test_stale_recover_with_nothing_streamed_requeues_an_owed_completion(self, tmp_path):
+        """A sub-agent completion the parent is still owed is queued again as the
+        completion it is, ahead of a follow-up the person queued meanwhile."""
+        completion = "[Subagent completion event] the child finished"
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        state.sessions.reset = AsyncMock()
+        _set_stream(client, [_complete(STOP_REASON_STALE_RECOVER)])
+        slot.queue_insert(0, "actually, do this instead", kind="user", payload="")
+
+        with (
+            _quiet_sel(),
+            patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+        ):
+            await chat_runner._run_chat(
+                state, slot, completion, _turn_actor="subagent", _on_consumed=MagicMock()
+            )
+        await _settle(slot)
+
+        assert slot._stale_recovery_retries == 1
+        assert any("Recovering a stalled turn" in err for err in _errors(slot))
+        assert [(e["kind"], e["content"]) for e in slot._queue] == [
+            (chat_runner.SUBAGENT_COMPLETION_KIND, completion),
+            ("user", "actually, do this instead"),
+        ]
 
     @pytest.mark.asyncio
     async def test_stale_recover_budget_exhaustion_asks_for_a_new_chat(self, tmp_path):
@@ -867,6 +1083,43 @@ class TestRunChatRecoveryLadders:
 
         assert any("please retry" in err for err in _errors(slot))
         assert slot._queue == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("followup", "depth", "retries", "exhausted"),
+        [
+            (True, 0, 0, True),
+            (False, 1, 0, True),
+            (False, 0, chat_runner.STOP_RECOVERY_MAX_RETRIES, True),
+            (False, 0, 0, False),
+        ],
+        ids=["replay-vetoed", "nested", "spent-budget", "replayed"],
+    )
+    async def test_stale_recover_metric_is_exhausted_exactly_when_the_turn_gives_up(
+        self, tmp_path, followup, depth, retries, exhausted
+    ):
+        """A stall that is not re-driven in place dies with a notice, a fault
+        fault_rate must count, so its sample is labelled exhausted."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        slot._stale_recovery_retries = retries
+        state.sessions.reset = AsyncMock()
+        _set_stream(client, [_complete(STOP_REASON_STALE_RECOVER)])
+        if followup:
+            slot.queue_insert(0, "actually, do this instead", kind="user", payload="")
+        emit = MagicMock()
+
+        with (
+            _quiet_sel(),
+            patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+            patch.object(chat_runner, "_emit_turn_metric", new=emit),
+        ):
+            await chat_runner._run_chat(state, slot, "do the thing", _prompt_depth=depth)
+        await _settle(slot)
+
+        emit.assert_called_once()
+        assert emit.call_args.kwargs["exhausted"] is exhausted
+        assert slot._stale_recovery_retries == retries + (0 if exhausted else 1)
 
     @pytest.mark.asyncio
     async def test_compaction_failure_neither_retries_nor_claims_a_lost_link(self, tmp_path):
@@ -920,6 +1173,188 @@ class TestRunChatRecoveryLadders:
         state.sessions.reset.assert_awaited_once()
         assert slot._queue == []
         assert slot._acp_pipe_death_retries == 0
+
+    @pytest.mark.asyncio
+    async def test_a_requeued_turn_makes_a_marker_durable_without_placing_it(self, tmp_path):
+        """Both halves matter and they pull apart. A marker held mid-turn has no durable
+        copy until something writes one, so a restart before the next save drops it. But
+        RELEASING it at this seam appends its row before the re-queued turn's reply, which
+        moves the boundary permanently. So the seam persists the hold and writes no row,
+        and the ladder's own later seam is what places the marker — after everything the
+        re-queued turn produced, never before it."""
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.dashboard.slot_buffers import DeferredHoldOutcome
+        from kiro_crew.session_directive import SECTION_MARKER_ROLE
+
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+
+        _set_stream(client, [_complete()])
+        slot._deferred_notes.append(
+            {
+                "content": "— End of section: item-42 —",
+                "cls": "",
+                "context": None,
+                "session": effective_session_key(slot),
+                "role": SECTION_MARKER_ROLE,
+                "meta": {"label": "item-42"},
+            }
+        )
+        saved: list[list[str]] = []
+        persisted: list[str] = []
+
+        async def _spy(_state, saved_slot):
+            saved.append([m.get("role") for m in saved_slot.messages])
+
+        def _persist_spy(_log, _slot_arg, key):
+            persisted.append(key)
+            return DeferredHoldOutcome(written=True, evidence=MagicMock())
+
+        slot._empty_response_retries = 0
+        with (
+            _quiet_sel(),
+            patch.object(chat_runner, "save_slot_off_loop", new=_spy),
+            patch.object(chat_runner, "persist_held_markers_sync", new=_persist_spy),
+        ):
+            await chat_runner._run_chat(state, slot, "hello")
+        await _settle(slot)
+
+        assert persisted, "the held marker was never given a durable copy"
+        for roles in saved:
+            assert (
+                SECTION_MARKER_ROLE not in roles
+            ), "a save wrote the marker row ahead of the auto-continued reply"
+        roles = [m.get("role") for m in slot.messages]
+        if SECTION_MARKER_ROLE in roles:
+            at = roles.index(SECTION_MARKER_ROLE)
+            earlier = [r for r in roles[:at] if r in ("user", "assistant", "inject")]
+            later = [r for r in roles[at + 1 :] if r in ("user", "assistant", "inject")]
+            assert earlier, "the marker was placed before any row of the re-queued turn"
+            assert not later, (
+                "the marker was released at the re-queue seam, so rows the turn wrote "
+                f"afterwards now sit below the boundary: {roles}"
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_landing_turn_saves_the_marker_after_its_reply_and_keeps_notes_held(
+        self, tmp_path
+    ):
+        """``append`` only marks the slot dirty, so a marker released after the turn's
+        save rides the periodic flush and a restart in that window drops it. It must
+        be IN the landing save, after the reply, while a held ``/note`` waits for
+        the queue cycle that follows the turn."""
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.session_directive import SECTION_MARKER_ROLE
+
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [LLMEvent(kind=EVENT_TEXT_CHUNK, text="item-42 is done."), _complete()])
+        session = effective_session_key(slot)
+        slot._deferred_notes.append(
+            {
+                "content": "— End of section: item-42 —",
+                "cls": "",
+                "context": None,
+                "session": session,
+                "role": SECTION_MARKER_ROLE,
+                "meta": {"label": "item-42"},
+            }
+        )
+        slot._deferred_notes.append({"content": "held-note", "cls": "", "session": session})
+        saved: list[list[str]] = []
+        saved_text: list[list[str]] = []
+
+        async def _spy(_state, saved_slot):
+            saved.append([m.get("role") for m in saved_slot.messages])
+            saved_text.append([m.get("content") or "" for m in saved_slot.messages])
+
+        with _quiet_sel(), patch.object(chat_runner, "save_slot_off_loop", new=_spy):
+            await chat_runner._run_chat(state, slot, "hello")
+
+        assert saved, "fixture: the landing save never ran"
+        roles = saved[-1]
+        assert SECTION_MARKER_ROLE in roles, "the marker missed the turn's last save"
+        assert roles.index("assistant") < roles.index(
+            SECTION_MARKER_ROLE
+        ), f"the marker was saved ahead of the reply it closes: {roles}"
+        assert all(
+            "held-note" not in text for text in saved_text
+        ), "the marker release wrote a /note into the turn's save"
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_queues_its_own_continuation_keeps_the_marker_held(self, tmp_path):
+        """A promise-only turn lands its save, then queues a continuation whose reply
+        finishes the item. Releasing the marker into that save would put the boundary
+        one reply early, permanently. The same holds for the capacity-retry arm, which
+        also queues this turn's continuation through ``_queue_recovery``."""
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.dashboard.slot_buffers import DeferredHoldOutcome
+        from kiro_crew.session_directive import SECTION_MARKER_ROLE
+
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(
+            client,
+            [
+                LLMEvent(kind=EVENT_TEXT_CHUNK, text="I'll go ahead and run the gate now."),
+                _complete(),
+            ],
+        )
+        slot._deferred_notes.append(
+            {
+                "content": "— End of section: item-42 —",
+                "cls": "",
+                "context": None,
+                "session": effective_session_key(slot),
+                "role": SECTION_MARKER_ROLE,
+                "meta": {"label": "item-42"},
+            }
+        )
+        saved: list[list[str]] = []
+        persisted: list[str] = []
+
+        async def _spy(_state, saved_slot):
+            saved.append([m.get("role") for m in saved_slot.messages])
+
+        def _persist_spy(_log, _slot_arg, key):
+            persisted.append(key)
+            return DeferredHoldOutcome(written=True, evidence=MagicMock())
+
+        with (
+            _quiet_sel(),
+            patch.object(chat_runner, "save_slot_off_loop", new=_spy),
+            patch.object(chat_runner, "persist_held_markers_sync", new=_persist_spy),
+        ):
+            await chat_runner._run_chat(state, slot, "hello")
+
+        assert any(
+            "auto-continuing once" in (m.get("content") or "") for m in slot.messages
+        ), "fixture: the promise-only continuation never fired"
+        assert saved, "fixture: the landing save never ran"
+        assert persisted, "the held marker was never given a durable copy"
+        assert (
+            SECTION_MARKER_ROLE not in saved[0]
+        ), "the landing save wrote the marker ahead of the continuation's reply"
+
+    @pytest.mark.asyncio
+    async def test_a_requeued_turn_with_nothing_held_still_saves_nothing(self, tmp_path):
+        """The re-queue skips persistence so it cannot bank an empty turn or skew
+        the reliability counters. Only a marker that would otherwise be lost earns
+        a save here, so with nothing held the skip must still hold."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [_complete()])
+        saved: list[str] = []
+
+        async def _spy(_state, _slot):
+            saved.append("save")
+
+        slot._empty_response_retries = 0
+        with _quiet_sel(), patch.object(chat_runner, "save_slot_off_loop", new=_spy):
+            await chat_runner._run_chat(state, slot, "hello")
+        await _settle(slot)
+
+        assert saved == [], "an empty re-queue with nothing held must not persist"
 
     @pytest.mark.asyncio
     async def test_a_throttled_compaction_requeues_the_abandoned_message(self, tmp_path):

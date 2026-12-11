@@ -45,6 +45,11 @@ async def api_tool_grants_list(request: web.Request) -> web.Response:
     With ``server``, also ``refusal``: the code that keeps that server's toggles
     off (``""`` when they may be turned on).
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    denied = await require_owner_for_dashboard_caller(request, "tool_grants.list")
+    if denied is not None:
+        return denied
     server = request.query.get("server", "")
     if server and not always_allow_tool.tool_ref(server, "x"):
         return web.json_response({"error": "invalid server", "code": "invalid_server"}, status=400)
@@ -85,10 +90,17 @@ async def api_tool_grant_add(request: web.Request) -> web.Response:
         return always_allow_tool.refuse(
             request, op, refusal, "this tool cannot be always allowed", 409, ref=ref
         )
-    refused = await always_allow_tool.save_grant(request, ref, add=True, operation=op)
+    server = ref[1:].partition("/")[0]
+    # No session asks here: bind the launches a session of the configured
+    # default template would see for the server (its spec and the user's
+    # mcp.json files), the agent the gate reads when a call names none.
+    launches = await asyncio.to_thread(always_allow_tool.grant_launches, server, resolved_agent="")
+    refused = await always_allow_tool.save_grant(
+        request, ref, add=True, operation=op, launches=launches
+    )
     if refused is not None:
         return refused
-    return await _grants_response(ref[1:].partition("/")[0])
+    return await _grants_response(server)
 
 
 async def api_tool_grant_remove(request: web.Request) -> web.Response:

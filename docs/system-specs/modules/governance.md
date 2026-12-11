@@ -46,6 +46,21 @@ The run's own tool gate still receives its explicit `agent`. An agent with no
 profile leaves the surface profile deciding. When live runs share the same key,
 every name must be permitted. The policy ceiling binds in every case.
 
+When the parent is a cron turn (a `cron:` key), its tool gate judges each call
+under the job's agent: the capture's `gate_agent`, or a sequence step's alias.
+While a scheduled turn streams, it notes that agent for its key
+(`cron_turn_agents`), and `_spawning_agents` returns it. So the profile bound
+to that agent decides the turn's `capabilities.spawn` ahead of the `cron`
+surface profile, as it decides the turn's other calls, and it may allow or
+refuse. The note is read by key alone, so every spawn under that key while the
+turn streams is judged this way. The note ends with the turn. A spawn under a
+`cron:` key with no scheduled turn streaming, such as one from a person's turn
+on the job's tab or from the turn that hands a finished child's report back to
+the job's session, is judged by the `cron` surface profile alone. So is a
+re-check that runs after the turn has ended: the one the gate makes when a
+child that waited in the queue drains, and the one at the start of a child
+that inherits its agent.
+
 ## The four archetypes (one composition algebra each)
 
 Every governed control is exactly one of four shapes. The evaluator dispatches
@@ -63,7 +78,8 @@ and extensible (adding a scope is data, not engine code).
 can reorder strictness or redefine matching):
 
 - `_ORDINAL_SCALES`: `approval = yolo < auto < interactive`;
-  `sandbox = off < standard < cc < strict` (verified against `sandbox_tiers.py`).
+  `sandbox = off < standard < cc < strict` (verified against `sandbox_tiers.py`);
+  `command_chains = whole < each`.
 - `_MATCHERS` — exactly **seven**: `identifier` (case-insensitive), `command`
   (case-sensitive `fnmatchcase`), `path`, `host`, `mcp` (a `@server` grant covers
   `@server/tool`), `origin` (a `scheme://host[:port]` origin in browser form, used by
@@ -114,8 +130,21 @@ can reorder strictness or redefine matching):
   `normpath`'d. Each Windows reading is an OR beside the as-written comparison,
   so no deny loses a path that comparison covers, and a negated class (`[!a-z]`)
   stays as case sensitive as the as-written match. Compared as written only, a `~/.ssh/**` deny matched no path
-  at all there. A pattern rooted without a drive (`/data/**`) still never
-  meets an item, which `abspath` gives a drive. POSIX is unchanged.
+  at all there. A pattern rooted without a drive (`/data/**`) meets no local
+  drive path, which `abspath` always gives a drive, while a remote-workspace
+  target still meets it (below): on Windows such a rule binds guest files only.
+  A pattern whose first segment is a wildcard (`/**`, `/*`) can also meet a
+  local UNC path (`\\host\share\...`), since either separator matches.
+  `ScopedRuleset.from_dict` logs one WARNING for each such entry when the
+  policy loads ("Filesystem + egress at the host gate" below). A Windows
+  gateway may also run with no `HOME`, since Windows keeps the home in
+  `USERPROFILE`: a **deny** pattern that starts with `$HOME` or `${HOME}` then
+  reads `USERPROFILE`, the twin `env.windows_twin_fills` names
+  (`_match_denied_path`). Only that leading name is respelled, never the
+  environment, the item or the rest of the pattern (a later `$HOME` or a `$$`
+  escape reads as written), and a set `HOME`, even an empty one, still wins. An
+  allow pattern keeps the literal, which meets no local path, so it refuses.
+  POSIX is unchanged.
 
   **Path matcher — lexical-only contract.** The `path` matcher does **not**
   resolve symlinks (no `realpath`): a symlink lexically inside an allow-prefix
@@ -135,6 +164,17 @@ can reorder strictness or redefine matching):
   of them dodges a deny naming `C:\x`. UNC, volume GUID and named-stream
   spellings stay as written, as they do in the keystone; off Windows nothing is
   folded.
+
+  **Path matcher — Windows `%VAR%` readings.** kiro-cli expands `~`, `$VAR`
+  and `${VAR}` only, so it writes a `%VAR%` segment as literal text, while this
+  host's `ntpath.expandvars` expands it. On Windows `_norm_items` therefore
+  gives two normalized items for such a path: the host's reading and the tool's
+  (`paths_resolver._expanded_spellings`). A deny refuses when it meets either.
+  An allow list (`_path_allowed`, used by `ScopedRuleset.permits` and by
+  enterprise-policy translation's `_admits`) admits only when every reading is
+  met by some entry, so separate entries may cover separate readings. The
+  sensitive-path keystone's `_candidate_forms` takes both readings' candidates.
+  Off Windows the two readings are the same string and nothing changes.
 
   **Path matcher — remote-workspace targets.** A remote workspace's file tools
   act on a Linux guest, so their targets are matched as the guest's POSIX paths
@@ -171,10 +211,11 @@ In an `oss` build a scope the policy does not name is ungoverned and permitted (
 
 - **Where it applies.** `evaluator._policy_level` fills the POLICY level only, in `resolve`. `_query_level` still permits a `None` control, because it also answers the profile level: a profile that does not name a scope must not impose the baseline again beneath a remote widening. For the same reason no baseline is added when a `Profile` sits in the ceiling slot (`governance_profiles` asks `may_skip_gate` about one profile alone) or when `gate_decision`'s alias-group pass asks the profile layer alone (`resolve(..., baseline=False)`). `policy_level_control` exposes the same lookup to readers that inspect a ceiling directly: `may_skip_gate` and `_ceiling_mentions_mcp_server` use it, so an auto-approve grant cannot skip the gate for an unnamed scope, the policy viewer (`GET /api/governance/policy`) reports the baseline instead of "ungoverned", and the member-dashboard script grant (`member_dashboard._egress_decision`) reads an unnamed `network.egress` as the baseline's off. A `folders.*` query finds the policy's `filesystem.*` rule before the baseline answers, because the parser stores it under the canonical scope.
 - **Who may widen.** The remote policy, by naming the scope. A profile only narrows.
-- **Not gated.** `BASELINE_UNGATED` lists, each with its reason, the scopes that keep Crew's own default: the two ordinals (`approval_mode`, `sandbox.min_level`) and the open controls of RFC D3 as amended on 2026-11-02 (`mcp`, `filesystem.read`, `filesystem.write`, `commands`, `tools`, `capabilities.spawn`, `capabilities.cron`, `apps`; appendix "Crew default") and as amended on 2026-11-05 (`capabilities.memory_writes`, `capabilities.theme_persona`, `capabilities.milestones`, `capabilities.decisions_local`), plus `unattended_web_tools` and `external_access.registry_hosts`. Open means permitted, not switched on: a feature's preview flag or user setting, where it has one, keeps its `oss` default, and `capabilities.decisions_local` only narrows `capabilities.decisions`, which the baseline turns on with its `providers` list limited to the non-Jev models (`plumb-4b`, `strands-decider-2b`, `laya`, `sagemaker`, `clef`). `capabilities.app_dev_mode` and `app_versions` stay in `BASELINE_CONTROLS`. `edition_locks.policy_permits` (the process-wide switch milestones read) lets an open scope's `default`-layer permit stand; every other scope it answers still needs a policy-layer permit (`follows_policy`). With the policy silent, an open control answers as in `oss`, ungoverned; a remote policy that names one still decides, and a local tier composed under a silent central policy still narrows it. A scope in neither table (one registered at run time) is denied.
+- **Not gated.** `BASELINE_UNGATED` lists, each with its reason, the scopes that keep Crew's own default: the three ordinals (`approval_mode`, `sandbox.min_level`, `command_chains`) and the open controls of RFC D3 as amended on 2026-11-02 (`mcp`, `filesystem.read`, `filesystem.write`, `commands`, `tools`, `capabilities.spawn`, `capabilities.cron`, `apps`; appendix "Crew default") and as amended on 2026-11-05 (`capabilities.memory_writes`, `capabilities.theme_persona`, `capabilities.milestones`, `capabilities.decisions_local`), plus `unattended_web_tools` and `external_access.registry_hosts`. Open means permitted, not switched on: a feature's preview flag or user setting, where it has one, keeps its `oss` default, and `capabilities.decisions_local` only narrows `capabilities.decisions`, which the baseline turns on with its `providers` list limited to the non-Jev models (`plumb-4b`, `strands-decider-2b`, `laya`, `sagemaker`, `clef`). `capabilities.app_dev_mode` and `app_versions` stay in `BASELINE_CONTROLS`. `edition_locks.policy_permits` (the process-wide switch milestones read) lets an open scope's `default`-layer permit stand; every other scope it answers still needs a policy-layer permit (`follows_policy`). With the policy silent, an open control answers as in `oss`, ungoverned; a remote policy that names one still decides, and a local tier composed under a silent central policy still narrows it. A scope in neither table (one registered at run time) is denied.
 - **Minimal sets that differ from the appendix wording.** `approval_modes` is `normal`, `trust`, `trust_reads` (only `yolo` is off; the catalog floor is `normal` alone, so a remote `permission_mode` rule may narrow it). `updates.source` is not a catalog scope and has no baseline.
 - **A proven non-shell call is judged in its own scopes.** `classify_tool_title` reads an unprefixed name as a command body and a tool name both, and kiro-cli titles an MCP call `Running: @server/tool`, so with `commands` off (a remote policy that turns it off) the title alone would refuse every built-in and every MCP call. In an LTS build `GateFacts.governance_own_scopes` proves, from the trusted identity of a call the client did not classify as shell, that the call is MCP-served (`("mcp",)`) or a host built-in whose `BUILTIN_TOOL_SCOPES` row has no `commands` (`("tools", *row)`; a KAS id through its admitting kiro-cli alias only, so `delete_file`, `run_command` and `code` stay unproven). `gate_decision(own_scopes=...)` then keeps every `commands` pair, the title's `tools` pair, an MCP identity's `tools` pair, and a built-in's argument pair outside its row as deny-only: an explicit deny there (a local `curl *` deny) still refuses, an allow-mode miss does not. Each scope in a built-in's row that its arguments name no target in is asked about `_NO_TARGET_ITEM` (in `filesystem.write`, `_NO_WRITE_TARGET_ITEM`: the same item, whose refusal says to make the change as a file edit that names the file's full path), so an allow-mode `filesystem.read` the remote policy names refuses a pathless `grep` or `glob` (it searches a directory the gate cannot see), and an allow-mode `filesystem.write` refuses a write that does not arrive as an edit. A relative path is anchored at the gateway's working directory, as for every `filesystem.*` rule. `oss` never sets `own_scopes`.
 - **A shell call is judged on its recovered command.** A harness may title its shell call without the command (KAS titles it `Run Command`), so a `commands` rule read off the title alone would never meet the command, and a policy deny such as `*backdoor*` would let `echo backdoor` through to the `read-only` row's auto-approve. The `governance` row therefore passes the recovered command (`ToolCall.command`, the same command every shell row judges) as `gate_decision(shell_command=...)`, and the call's `commands` items are that whole command plus each command of its chain (`allowed_commands.chain_commands`). A deny on any of them refuses the call before any grant or classify row runs, so a deny glob still meets the whole string. An allow-mode `commands` set admits the call only when it lists every item (the title `Run Command` is on no list, so the title alone would refuse every KAS shell call); the parts matter because `*` in a glob also matches `&&`, `;` and `|`, so `git *` alone would admit `git status && python3 -c x`. A command `chain_commands` cannot split (a quote inside a chain, a redirect, a substitution, a newline, too long) is also asked about a never-permittable marker, an item of its own type (`matching._UnmatchableCommand`) that the command matcher refuses for every pattern (even `*`); a real command is always matched on its text, whatever characters it holds, so an allow-mode set refuses it while a deny-mode or ungoverned scope permits it. Every never-permittable marker (`matching._Marker`) carries a plain refusal that `ScopedRuleset.permits` gives in place of the marker's text when an allow list refuses it, so the reason says why the call could not be checked and what to try, while the denial's audited subject (`Decision.item`) still names the marker; a deny pattern that meets a marker is still reported by name. Every other `commands` pair of the call, the title and a tool name read as a command body, may refuse it only by an explicit deny, as an off-scope pair of a proven non-shell call does. A shell call with no recovered command never reaches this row (`unverifiable-shell` refuses it). This strict reading applies only when the title's own `commands` item is not the recovered command, and only to what the earlier reading refused. The call is first judged as before (the title and `Running: <command>` both judged in full); whatever that admits, such as every command under `allow: ["*"]`, stays admitted, so nothing it permitted is newly refused. Only a call it refused, which under allow mode means a title on no list, is judged on its command, its parts and the marker, since anything admitted there is new permission. A title that carries the command (kiro-cli's `Running: <command>`) is judged on that title exactly as before.
+- **`command_chains: "each"` checks each command of every shell chain.** `command_chains` is an ordinal on the scale `whole` < `each` (`"command_chains": "each"` or `{"value": "each"}` in a policy or a profile); `whole`, or leaving the key out, is the reading above. Strictest-of composes it, so either level turns `each` on and neither turns the other's off; a profile `whole` under a policy `each` aborts boot, as a looser `sandbox.min_level` does, and a build without the row refuses a document naming it. Under `each`, once `gate_decision` permits a shell call with a recovered command, whatever its title carries, `hook_runtime/governance_gate._governance_denial` asks `evaluator.command_chain_refusal` on the same ceiling and profile: the whole command and each command of its chain (`chain_commands`), or the never-permittable marker when it does not split, are each asked `commands`, and the first refusal refuses the call with the usual `Blocked by governance policy: ...` reason naming that item (for the marker, its plain refusal, as above). A cron `command` body gets the same check (below). It runs only after the existing decision permits, so it admits nothing `whole` refuses. In deny mode it lets a deny glob meet each command of a chain that splits (`rm *` refuses `git status && rm -rf x`); a command that does not split is still matched whole there, because the marker matches no deny pattern. In allow mode it refuses every command `chain_commands` will not split: a quote, a backslash or a non-ASCII character in a chain, a redirect, a substitution, any `$` (so `$HOME` too), a lone `&`, unquoted `(){}`, a newline, more than 16 commands or over 4096 characters.
 - **Inner lists the remote leaves out.** `BASELINE_INNER_LISTS` names inner lists that keep their baseline even when the remote policy names their capability: today `capabilities.publish` `regions`, `audience` and `accounts`, all off, and `capabilities.decisions` `providers`, the non-Jev models. `parsing.with_inner_baseline` fills them into a remote-named gate, in `evaluator._policy_level` and in `tiers._with_lts_baseline` for a central authority, so a local tier cannot supply a list the remote left out.
 - **Local policy tiers.** `compose_tier_ladder` first fills the authority tier's unnamed scopes from the baseline (`tiers._with_lts_baseline`), so the tighten-only `_intersect_ceilings` composes a local tier (`env`, `home`, `bundled`) WITH the baseline: a local tier can narrow it and never supply a scope's whole answer. With no central document the authority is itself local, so it is intersected with the baseline scope by scope rather than filled; only a central authority's named scopes replace the baseline. The installed ceiling therefore names every gated scope in an LTS build, and `kirocrew policy show` lists the baseline rows beside the document's own.
 - **Not covered here.** The `ceiling is None and profile is None` early returns in `hook_runtime/governance_gate.py`, `mcp_gateway/app_call.py` and `governance_profiles.governance_permits` still permit before `resolve` runs; an enterprise host with no policy at all is the LTS gate's to refuse (RFC Migration plan phase 2).
@@ -357,11 +398,27 @@ every wheel apply checks the pin again under the update lock before downloading
   authority's channel, else the subordinate's. The `cli.sh` installer still
   reads the file directly.
 - **`min_version`**: the minimum version the fleet may run. A host below it
-  gets a **mandatory** update notice, overriding the user's `auto_update=false`
-  (user config sits under the enterprise ceiling): the update prompt cannot be
-  dismissed. It never refuses to *boot*: bricking a fleet on a policy typo would
+  gets a **mandatory** update, overriding the user's `overnight_update=false`
+  (user config sits under the enterprise ceiling): the update button shows
+  even with "Remind me about updates" off. It never refuses to *boot*: bricking a fleet on a policy typo would
   remove the surface an admin needs to fix it. An unparseable floor imposes none,
-  for the same reason. The gateway never restarts itself for a floor (maintainer
+  for the same reason. For the mandatory verdict (`UpdatePins.meets_min_version`)
+  a prerelease, nightly or post stamp, on the floor or on the running build,
+  reads as its release in either spelling (`0.12.3rc2`, `0.12.3.dev5`,
+  `0.12.3.post1` and `0.12.3-insider.2` all as `0.12.3`), with no channel
+  consulted, because a stable build can still carry its candidate's stamp
+  ([decision](../../decisions/2026-12-02-a-policy-minimum-version-reads-a-prerelease-as-its-release.md)).
+  So that verdict compares releases only: a floor cannot ask for "`0.12.3rc13`
+  or later" or for the final build over its candidates. Two other readers of a
+  floor keep PEP 440 order, folding the stamp of the version they judge only
+  on the stable channel: the release feed's own floor (`_feed_requires_update`,
+  the running build) and the refusal of a downgrade below the policy floor
+  (`_downgrade_target_below_min_version`, its target). Two tiers' floors of
+  one release keep the subordinate's where the authority's carries a PEP 440
+  stamp (`0.12.3rc13`), else the authority's (a semver stamp such as
+  `0.12.3-rc.13` included), so that refusal keeps a subordinate's `0.12.3`
+  over an authority's `0.12.3rc13`.
+  The gateway never restarts itself for a floor (maintainer
   decision of 2026-11-10,
   [decision](../../decisions/2026-11-10-updates-never-restart-a-running-gateway.md)),
   so what "takes the update" means depends on the install
@@ -387,10 +444,23 @@ every wheel apply checks the pin again under the update lock before downloading
   - **pip and pipx installs** only light the update badge, even when the feed
     has nothing newer.
   - **Docker and the desktop app's bundled gateway** (without a provider) do
-    not apply from the backend; a container needs a newer image. The app's own
+    not apply from the backend; a container needs a newer image. In a
+    container the update-found prompt opens only once the gateway has
+    confirmed it can pull a newer image that reaches the floor: it cannot be
+    dismissed and shows the `docker pull` command. The app's own
     updater does not act on the floor: with the app's update switch off, the
     floor only makes the update-found prompt undismissable, and with it on (the
-    default) the floor has no effect.
+    default) the app downloads the build itself. Either way, once a build that
+    reaches the floor is downloaded, the floor also makes the "Update ready"
+    dialog (`UpdateModal`) undismissable, on a shell that can set an install
+    on quit and only until the person sets it with "Install when I quit".
+    After that the dialog can be closed and the build installs on quit. The
+    app restarts only when the person presses the restart button.
+    The release feed's own floor (`min_version` in `latest-cli.json`, see
+    [release.md](../../build/release.md#breaking-releases-the-forced-update-floor))
+    reaches both installs the same way, with one difference in the app: while
+    the build the app offers is still below the feed floor, and this policy
+    floor does not bind, the update-found prompt can be dismissed.
   - No floor forces a restart, however long the update has been waiting.
 - **`check_command`** / **`apply_command`** — select the command update
   provider (`platform/update_provider.py` `CommandProvider`), which then owns
@@ -422,7 +492,7 @@ every wheel apply checks the pin again under the update lock before downloading
   checks or applies.
 - **`unattended_apply`** — a JSON boolean; absent or `null` reads `true`. `false`
   stops the gateway preparing an update by itself on every install shape,
-  whatever the user's `auto_update` says: the check still runs, the badge still
+  whatever the user's `overnight_update` says: the check still runs, the badge still
   lights, and a person's Update applies it. `auto_update_effect` answers `notify`
   but keeps the route, so the provider path still reads `can_apply` off it, the
   status frame's `update_auto_manual_only` is true, and About shows its "use
@@ -462,18 +532,28 @@ cannot drift. It resolves the remote git would *actually* fetch from — reading
 `branch.<name>.remote` rather than assuming `origin`, via `ls-remote --get-url`
 so `url.<base>.insteadOf` rewriting is applied — and returns a blocking reason or
 `""`. Host git run through `git_command_env()` does not read the user's global
-or system config or attributes files (a sandboxed agent can write them), so a
-`~/.gitconfig` rewrite reaches some fetches and not others. Each path therefore
-judges the URL ITS OWN fetch will connect to: `resolve_remote_url(proj,
-fetch_env=...)` takes the environment that fetch runs with, and each caller passes
-one variable to both the pin check and the fetch, so the two cannot drift. The
-gateway auto-update (and the route check that decides it) passes its
+config or attributes files, or the system ones outside Windows (a sandboxed
+agent can write them), so a `~/.gitconfig` rewrite reaches some fetches and not
+others. Each path therefore judges the URL ITS OWN fetch will connect to:
+`resolve_remote_url(proj, fetch_env=...)` takes the environment that fetch runs
+with, and each caller passes one variable to both the pin check and the fetch,
+so the two cannot drift. On Windows the env also sets `core.longpaths=true` as
+command-scope config: a user who sets that key in global config would lose it
+here, and a checkout path past 260 characters fails without it. That config
+entry overrides a deliberate `false`. The gateway auto-update (and the route
+check that decides it) passes its
 `git_command_env()` result, so an agent-planted `url.<x>.insteadOf` can neither
 redirect that fetch nor dress up an unapproved origin for it. `kirocrew update`
 and the dashboard update pass `None`: their fetch inherits the process
 environment and so applies the operator's own rewrite, and the pin judges that
 rewritten URL, as before (a pin written for the `ssh` spelling of an `https`→`ssh`
-rewrite still passes there). A URL the fetch will not use is never judged. **A pin blocks; an unresolvable pin does not:** if governance cannot be read
+rewrite still passes there). The owner's dashboard click that runs the update
+check is the one fetch that resolves its URL isolated but connects under the
+operator's config (cli.md, "Whose git config the check's fetch reads"), so the
+operator's rewrite applies at that fetch and no pin judges it; that holds only
+because `manual_check_operator_transport()` keeps that click isolated on every
+governed install, the only place an update source pin can be in force. A URL the
+fetch will not use is never judged. **A pin blocks; an unresolvable pin does not:** if governance cannot be read
 at all the update proceeds, because refusing one would strand a host on a build
 that may need a patch. `unattended_apply` is the exception and then reads `false`
 (`unattended_apply_allowed`): reading it as on would install unattended on a host
@@ -587,7 +667,10 @@ in an oss build). One fetch is the Kiro control plane's
   registered harness and a deny of `kas` has no effect. `app_use` (`<app>@<version>`)
   lands in `app_versions` as written and in `apps` by app name; only a deny of every
   version (`<app>@*`, or a bare name) takes the app away. `script_hook` lands in
-  `capabilities.script_hooks` (its `events` list). `skill`, `mcp` and `subagent` also
+  `capabilities.script_hooks` (its `events` list). `embedding_model_use` lands in
+  `memory.embedding_sources` over the closed list `bundled` / `custom` / `ollama`
+  with no floor; its LTS baseline is `bundled`, and a deny alone narrows that
+  baseline. `skill`, `mcp` and `subagent` also
   land in the one `capabilities.extension_install` gate, by kind (`skill:`, `mcp:`,
   `agent:`): a scope-less allow, or an `allow all` / `allow builtin` copied onto them,
   grants install of that kind (D13); an `mcp` grant installs a whole server only
@@ -595,8 +678,8 @@ in an oss build). One fetch is the Kiro control plane's
   checks every skill a package holds (see "Extensions" below), but a named deny on
   `skill` inside an allowed glob (no one-mode form), or any named deny on `subagent`
   (an agent install id is a package), turns that kind's install off; plugin sync stays off. A row may
-  land in more than one key (`Managed.also`). Not read yet: `embedding_model_use`
-  (D13). `web_fetch` and `web_search` are KAS's to enforce; only an `ask` on either,
+  land in more than one key (`Managed.also`).
+  `web_fetch` and `web_search` are KAS's to enforce; only an `ask` on either,
   named directly or through `all` / `builtin`, is read, into the open ruleset
   `unattended_web_tools` as a deny of that term (`web_ask_ruleset`). `kiro_crew.web_ask_rule`
   reads it, with KAS's own consent block on the request (`matchedRule.effect: ask`,
@@ -605,7 +688,10 @@ in an oss build). One fetch is the Kiro control plane's
   scoped grant, trust sweep or `tool_permission` grant answers it, on the dashboard,
   Slack, messaging, channel, headless, cron and task-decomposition paths alike; a
   surface with nobody to ask refuses it. A KAS request with no tool id under such a
-  policy is treated the same way. A rule on a meta-capability
+  policy is treated the same way. KAS's consent block names no capability, so it
+  holds any KAS request: one for another tool (a skill load's `disclose_context`, a
+  power or context tool) that carries it reaches the card the same way; the
+  `unattended_web_tools` record covers the two web terms only. A rule on a meta-capability
   (`all`, `builtin`, `filesystem`) reaches the managed capabilities beneath it in
   `acp/kas_permissions.py` `META_CAPABILITY_EXPANSION`; a deny on `all` reaches
   every managed capability, the stricter reading. An
@@ -623,7 +709,10 @@ in an oss build). One fetch is the Kiro control plane's
   (`/`, `~` or `~/...`), one `/` between segments, no trailing `/`, no `.` or `..`
   segment, and no `\`, drive letter, `~user`, `[`, `$` or extended glob
   (`enterprise_policy_translate._non_canonical`, plain string checks); any other
-  shape refuses a deny and is dropped from an allow. The reply's settings (`body.configuration`, each entry's
+  shape refuses a deny and is dropped from an allow. A `/`-rooted path is
+  canonical on every gateway OS, so a Windows gateway neither refuses nor drops
+  it: there it binds remote-workspace targets and no local drive path ("Path
+  matcher" above). The reply's settings (`body.configuration`, each entry's
   `value` the setting as JSON) are shape-checked and hashed when the reply declares a
   hash, and then a badly shaped entry refuses the reply. With no hash they are read
   leniently, as before, so an entry Crew does not read never refuses a reply, and a
@@ -779,6 +868,9 @@ remembers the document it resolved in `_TierProcessState.last_bundled` and
 `compose_installed_ceiling` reads it from there. Without that, the bundled tier would silently drop out of the
 ladder at the first refresh, loosening a ceiling an edition tightened. The packaged
 resource is static for the process lifetime, so caching it is sound.
+`bundled_tier_loaded()` reports whether a load resolved one; the gateway sends it to
+gatewayd, which never composes that tier, as `ceiling_bundled` on the owner-port
+announce (see [mcp-shareability](mcp-shareability.md)).
 
 `apply_ceiling` then validates that **composed** result the way boot does — so the
 floor gates judge what will actually govern rather than one rung of it — and installs
@@ -1461,9 +1553,12 @@ not run it), and `prime_ceiling_projection` **seeds nothing while it is set**, l
 at WARNING: the first poll rebuilds against the unseeded baseline, reports its own hold, and
 the memo advances only once every spec is rewritten. A host **without central distribution
 has no poll**: `start_refresher` starts nothing unless the active policy names a source and
-an interval, the ceiling there is installed at boot alone (`set_context` is called by the
-platform bootstrap and by `apply_ceiling`; nothing watches `security_policy.json`), and so a
-local tightening takes effect at the next boot — and a conductor spec THAT boot's rebuild
+an interval, the gateway's ceiling there is installed at boot alone (in the gateway,
+`set_context` is called by the platform bootstrap and by `apply_ceiling`; nothing watches
+`security_policy.json`), and so a local tightening takes effect at the gateway's next boot (a
+spawned app backend that runs no boot, on a profile other than standalone, binds it earlier, at
+its SDK names' next call: `bootstrap.resolve_context_unbooted`) — and a conductor spec THAT
+boot's rebuild
 held would keep the previous ceiling's list for the process lifetime, with the hook never
 called. `agent.retry_held_conductor_specs` is that host's retry: the gateway's **hourly
 maintenance wake** (the loop that already hosts the scratch, work-root and session-dir sweeps
@@ -1496,7 +1591,15 @@ because no written grant consulted it. A profile is saved by editing a file, whi
 distribution poll observes, and a host without central distribution has no poll at all, so
 the gateway runs its own **profile watch**: every `_PROFILE_PROJECTION_POLL_S` (15 s), off
 the event loop, `agent.reproject_for_profile_change` re-stats the directory and calls the
-hook when the answer differs from the one the memo records. A projection that does not land
+hook when the answer differs from the one the memo records. A re-stat that reloads the store to
+the snapshot it already holds is not a difference: the profile generation moves only when the
+published snapshot differs from the one it replaces (`governance_profiles._publish_snapshot`).
+On a fresh data home the directory does not exist at boot and the first sandboxed spawn
+creates it empty, so its read-only seal has a target; that reload, a `chmod`, or a rewrite with
+the same bytes leaves the answer, and so the watch, alone. Counting that reload as a move would
+have the first tick after a fresh start rebuild the agent config for no governance change and
+replace the files the sandbox pins under any hook starting in that second
+(`test/test_rebuild_keeps_pinned_files.py`). A projection that does not land
 (a declined rebuild or a held spec, each of which logs a refusal and an audit event per
 attempt) is retried by the watch every `agent._PROFILE_WATCH_RETRY_S` (an hour) rather than
 every tick, and one whose rebuild raised after `agent._PROFILE_WATCH_RAISE_RETRY_S` (five
@@ -1543,8 +1646,8 @@ The projection is built per session, so the translated merge asks
 `may_skip_gate_for_session(session_key, app)` instead of `may_skip_gate_now`, and so does
 the spec's own sub-agent allow (`use_subagent` in `allowedTools`, a `subagent` allow in its
 `permissions`, `kas_agents._authored_allow_gate`); the spec's other authored allows still
-ask `may_skip_gate_now`. The ceiling
-and `hooks.confirm_tools` are asked as before. Of the profiles, only those the gate could
+ask `may_skip_gate_now`. The ceiling, `hooks.confirm_tools` and `hooks.auto_deny_tools`
+are asked as before. Of the profiles, only those the gate could
 resolve for one of that session's calls count
 (`governance_profiles.session_profiles_govern`): the one `resolve_active_scope(session_key)`
 picks (the surface bind, or the unattended deny-all), every `task` bind (a call's agent may
@@ -1559,7 +1662,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which the meetings `dispatch_to_agent` is, and the auto-improvement
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the auto-improvement
 `MemberSessionRunner`) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
@@ -1606,8 +1709,8 @@ above it, so the gateway registers `tailnet_serve.revoke_if_governance_now_pins_
 `origin.withdraw_refused_origins` (an origin in the server's set is asked only when added),
 `terminal_lifecycle.end_shells_if_policy_refuses` (a policy that refuses the terminal ends the
 shells already open), `credential_redaction.push_switch_moved_by_policy` (a withdrawn
-redaction opt-in purges open dashboards) and `agent.reproject_for_ceiling_change`
-before it starts the poller (`slack/gateway_runtime/service_boot.py`). Hooks run on the refresher thread wherever a poll **confirms** what governs — an install *or*
+redaction opt-in purges open dashboards) and `agent.reproject_for_ceiling_change` and `bind_refresh.restart_if_bind_refused` (the bind address
+is asked only when the server binds) before it starts the poller (`slack/gateway_runtime/service_boot.py`). Hooks run on the refresher thread wherever a poll **confirms** what governs — an install *or*
 an `unchanged` result — and best-effort: an exception is logged at ERROR **with a `degraded`
 governance incident** and the next hook still runs. The incident is what puts a control the
 installed ceiling calls for and the host is not applying onto `security_posture` and the
@@ -1829,7 +1932,7 @@ either, which is how a bearer token reaches an agent-authored cron script. A tes
 the list against `POLICY_DISTRIBUTION_ENV_VARS` (which owns the set) and separately
 drives `_clean_cron_env` to prove the exact-match consumer really drops them.
 
-`apps/backend.py`, the shared ACP launch tail, and managed MCP entries put child processes in **cache-only mode** (`KIROCREW_POLICY_CACHE_ONLY`)
+`apps/backend.py`, the shared ACP launch tail, managed MCP entries, and the script-cron launcher put child processes in **cache-only mode** (`KIROCREW_POLICY_CACHE_ONLY`)
 rather than forwarding the source at all. That resolves a real tension instead of picking
 a side: forwarding the settings would hand arbitrary third-party code the fleet's control
 plane (the header is a live token, and a pre-signed URL is itself the credential), while
@@ -1837,6 +1940,10 @@ forwarding nothing would drop the child to a lower policy tier — a looser ceil
 exactly the code that most needs one. In cache-only mode the child needs neither, because
 the gateway has already written the last-known-good cache: the cache IS the
 administrator's ceiling, and the child adopts it with no URL, no token and no network.
+Both markers are on `_AGENT_DENIED_ENV_KEYS`, so a `sandbox.min_level` floor that raises an app
+backend to the cc or strict tier would scrub them; the backend therefore also carries
+them as assignments to a trusted absolute `env` ahead of its argv
+(`mcp_discovery_probe._with_post_scrub_markers`), which apply after that scrub.
 The recorded-source check is skipped in that mode, which is sound rather than a
 relaxation — there is one cache, the parent wrote it, and the parent applied the repoint
 rule when it did. Only `max_cache_age_secs` rides along, because it is the one setting
@@ -1869,7 +1976,7 @@ An LTS build always enters the central tier, and that includes a Kiro Crew MCP s
 | Marker | "Started by the launcher" is `KIROCREW_SANDBOX_ACTIVE`. `cli.main` and `mcp_entry` drop it at start, so they note it first. It picks where the ceiling comes from, never whether one applies: a child that clears it tries to fetch, which the sandbox denies. | `sandbox_launch_mark` |
 | Sandbox | Every sandboxed spawn of an LTS build lifts `policy_cache` the way an app backend's spawn does, and the plan keeps a lifted cache read-only (`sandbox_plan.is_policy_cache_dir`). The vault, `kas` and every other credential path stay hidden. `policy_cache` is pre-created, so its seal has a target before the first fetch. | `sandbox_tiers.enterprise_policy_cache_view`, `sandbox_wrap.wrap_argv` |
 
-The cache holds no credential: `policy.json` is the document the agent is already governed by, `policy.meta.json` carries a digest of the build's fixed source plus the fetch validators, and `policy.lock` is empty. A long-running child keeps the ceiling it booted with until its session restarts. An oss build is unchanged: the cache stays hidden and nothing is cache-only without the flag.
+The cache holds no credential: `policy.json` is the document the agent is already governed by, `policy.meta.json` carries a digest of the build's fixed source plus the fetch validators, and `policy.lock` is empty. A long-running child keeps the ceiling it booted with until its session restarts; an app backend that runs no boot on a profile other than standalone instead recomposes at its next SDK call after the cache document changed (`bootstrap.resolve_context_unbooted`), and a cache-only app backend on the standalone profile reloads its governance alone the same way, with `load_security_policy()` and none of boot's gates. A backend spawned while the gateway's ceiling came from a local tier is not cache-only and keeps its first ceiling until it restarts. An oss build is unchanged: the cache stays hidden and nothing is cache-only without the flag.
 
 ## Policy authenticity (`identity.signature`)
 
@@ -2062,7 +2169,7 @@ Safety switches, whose owner-gated route audits each change before it is written
 
 **The Bot folder `~/.kiro/mates/agents` and its state files beside it** (`owners.json`, `revoked-approvals.json`, `tool-access.json`, `migrated.json`) sit on the same write-only tier, also under `KIRO_HOME`. Only gateway handlers write them, directly rather than through the tool gate, so the agent's file-edit tools are refused and reads are unchanged.
 
-**Every other harness's own permission files sit on the same write-only tier**, listed per harness in `agent_sdk.native_allow_stores.NATIVE_ALLOW_STORES`: claude `~/.claude/settings*.json`, goose `permission.yaml` and `config.yaml` (in `~/.config/goose`, and on Windows in `%APPDATA%\Block\goose\config`), opencode's global config, MiMo Code's global config (`~/.config/mimocode/`; its other relocation, `MIMOCODE_HOME`, is refused at the launch), codex `config.toml`, pi `settings.json` and `extensions/`, copilot `mcp-config.json` and `installed-plugins/` (its `config.json`, which carries its permission settings, is already refused both ways as its credential leaf), each also at its harness's own home variable (`GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` / `CLAUDE_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `COPILOT_HOME`) and through a symlinked config dir, plus a project's own harness config in any directory (`PROJECT_ALLOW_STORES`): `.claude/settings*.json`, opencode's `opencode.json` / `opencode.jsonc` and everything under `.opencode/`, MiMo Code's `mimocode.json` / `mimocode.jsonc` and everything under `.mimocode/` (the home directory's own `.mimocode/` included), and pi's `.pi/settings.json`, `.pi/mcp.json` and everything under `.pi/extensions/`. goose reads no project file of this kind, and copilot's are not listed: a Copilot session is refused outright where one exists (`acp/harness/copilot.py`). `agent.env` refuses each of those home variables, so a store cannot move for the harness child alone. Only the agent's file-edit tools are refused; a shell write to these files is not fenced yet. `test/test_native_allow_stores.py` fails when a harness has neither a row nor a stated reason.
+**Every other harness's own permission files sit on the same write-only tier**, listed per harness in `agent_sdk.native_allow_stores.NATIVE_ALLOW_STORES`: claude `~/.claude/settings*.json`, goose `permission.yaml` and `config.yaml` (in `~/.config/goose`, and on Windows in `%APPDATA%\Block\goose\config`), opencode's global config, MiMo Code's global config (`~/.config/mimocode/`; its other relocation, `MIMOCODE_HOME`, is refused at the launch), codex `config.toml`, pi `settings.json` and `extensions/`, copilot `mcp-config.json` and `installed-plugins/` (its `config.json`, which carries its permission settings, is already refused both ways as its credential leaf), each also at its harness's own home variable (`GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` / `CLAUDE_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `COPILOT_HOME`) and through a symlinked config dir, plus a project's own harness config in any directory (`PROJECT_ALLOW_STORES`): `.claude/settings*.json`, opencode's `opencode.json` / `opencode.jsonc` and everything under `.opencode/`, MiMo Code's `mimocode.json` / `mimocode.jsonc` and everything under `.mimocode/` (the home directory's own `.mimocode/` included), and pi's `.pi/settings.json`, `.pi/mcp.json` and everything under `.pi/extensions/`; on Windows every store above, home and project, also when a name in its path ends in dots or spaces. goose reads no project file of this kind, and copilot's are not listed: a Copilot session is refused outright where one exists (`acp/harness/copilot.py`). `agent.env` refuses each of those home variables, so a store cannot move for the harness child alone. Only the agent's file-edit tools are refused; a shell write to these files is not fenced yet. `test/test_native_allow_stores.py` fails when a harness has neither a row nor a stated reason.
 
 That residual matters for the same reason the whole gap did. Since
 `hooks.on_tool_call` runs **only** from the `EVENT_PERMISSION_REQUEST` branch (the
@@ -2093,8 +2200,9 @@ canonical taxonomy parser — never re-implemented). Resolution is:
 `resolve_task_bound_profile(agent)` reads only the `task` bind for one agent,
 with no app or surface fallback (an unloaded store denies). A caller that already
 resolved the active profile uses it to narrow that by a second agent's own
-profile without re-applying the surface default; the one caller is a Bot
-stub's app callback (`mcp_gateway/app_call.py`).
+profile without re-applying the surface default; its callers are a Bot stub's
+app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
+(`kas_workflows/policy.py`).
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -2225,8 +2333,9 @@ disposition:
   audit row names the direction, `outbound:<channel>`), writes a governed allow
   `critical=True`, and fails closed. Discord re-checks it in
   `discord/client_recheck.py` after each REST wait and in
-  `discord/transport_dispatch_interactions.py` before the approval-verdict edit, so a
-  policy installed during a send stops it.
+  `discord/transport_dispatch_interactions.py` before the approval-verdict edit, each
+  private slash reply and a non-empty autocomplete answer, so a policy installed during
+  a send stops it.
   Detail: [messaging.md](messaging.md).
 - **Slack workspace admission (`slack.enterprise`)** audits via `log_api_access`
   (not `log_governance_decision`) and its posture probe fails **closed** (returns
@@ -2240,7 +2349,15 @@ Profiles hot-reload via an mtime fingerprint (`ProfileStore`); a schema-invalid
 profile falls back to deny-all (Validation rule 5), **not** the ceiling — unless
 the policy declares a top-level `fallback` profile (see *Configurable fallback*
 below), which is substituted instead. `extends` is monotonic narrowing
-(`compose_profiles`).
+(`compose_profiles`). The substitute carries why it was substituted
+(`Profile.fallback_reason`: the file, and that it could not be read, is not a valid
+profile, or `extends` a parent that is missing or itself extends one), and a refusal
+it makes reads `profile denies: <that reason>` instead of the empty allow-set's
+`'<item>' not in allow-set`, so the refusal points at the file to fix rather than at
+an allow list. The store's load warnings (a profiles directory it cannot list, an
+unreadable or invalid file) name the error in the message and carry no traceback. The same error, in plain words, is kept per
+substituted stem (`fallback_profile_cause`) for `kirocrew policy` only, never in
+`fallback_reason`: a refusal reaches the agent, and a parse error can quote the file.
 
 **Configurable fallback (policy-only).** By default the substitute for an unusable
 profile is the most-restrictive deny-all. A policy MAY declare a top-level
@@ -2373,17 +2490,24 @@ working surface over a narrowing that was never in effect. Boot differs precisel
 because no prior state proves the fleet is within its ceiling, so boot aborts.
 
 Fingerprint + recovery: the dir fingerprint is `st_mtime_ns + st_size +
-st_ctime_ns` per file (ctime included so a `chmod` that fixes perms — which
+st_ctime_ns` per file (ctime included so a POSIX `chmod` that fixes perms — which
 changes ctime, not mtime/size — busts the cache). The store **always commits**
 the fingerprint after a reload, even one that produced a deny-all for an
 unreadable file, so a persistently-unreadable profile does NOT re-run
 `iterdir`+`read_text` on every synchronous `resolve_active_scope` (a slow-FS
 event-loop wedge). Recovery is the **normal hot-reload path**: because an
 unreadable/malformed profile fails CLOSED (a deny-all — there is nothing STALE
-being served), the only transition needed is "file fixed", and every realistic fix
-(edit, `chmod`, delete, atomic-rename) changes `mtime`/`size`/`ctime` and busts
-the fingerprint, so the next resolve reloads. There is **no** same-metadata bounded
-retry: with fail-closed there is no *preserved* (stale) entry to re-read.
+being served), the only transition needed is "file fixed". An edit, delete,
+atomic-rename or POSIX `chmod` changes `mtime`/`size`/`ctime` and busts the
+fingerprint, so the next resolve reloads. A Windows ACL fix changes none of them
+(`st_ctime_ns` is the creation time there), so the snapshot also records the files
+whose read raised `OSError` (`unreadable_files`), and once every
+`_UNREADABLE_PROBE_S` (5 s) a warm resolve tries to `open` each of them; one that
+opens forces the reload. That is the only same-metadata retry: a folder with no
+such file opens nothing, a file that still fails to open costs one failed `open`
+per interval, one that opens but still fails to read costs one reload per
+interval, and a file that failed only on its encoding (`UnicodeError`) is not
+recorded and not retried.
 
 Freshness picks its reload discipline from **one** condition — has this store ever
 loaded? — not from which thread is calling. `_Snapshot.loaded` records that
@@ -2483,7 +2607,12 @@ read-your-writes should add it deliberately, with its own tests.
   identity does not express. Each covers a security dimension the other cannot,
   so a deny on EITHER denies the call: a `~/.aws/credentials` title still denies
   behind a harmless canonical name, and a denied canonical name still denies
-  behind benign prose. **Server-only identity.** When the backend proves the
+  behind benign prose. A title that is exactly that `mcp__<server>__<tool>`
+  spelling of a provenance-verified identity (`identity_trusted`) is asked for
+  an explicit deny only (`gate_decision(mcp_identity_trusted=True)`): its split
+  on the LAST `__` reads a tool named `a__b` as server `<server>__a`, which an
+  allow list naming the server would refuse, while a deny written in that
+  spelling still binds. **Server-only identity.** When the backend proves the
   server but not the tool (no `_meta.kiro.toolName`, or an uncached permission
   event), `gate_decision` is asked about `mcp__<mcp_server_name>` instead. That
   is a complete question for this plane and only this plane: `mcp_title_to_ref`
@@ -2494,7 +2623,13 @@ read-your-writes should add it deliberately, with its own tests.
   is deliberately NOT added to the deny-floor targets: that plane matches raw
   text and operator regexes, where `mcp__<server>` is a different string from
   the canonical identity a rule is written against rather than a broader form of
-  it. A server-only identity never satisfies auto-approval. **Several spellings
+  it. A server-only identity never satisfies auto-approval. **Stated name.** A
+  harness that sends no identity and titles an MCP call `<server>: <tool>`
+  (claude-agent-acp 0.113.0) keeps the `mcp__<server>__<tool>` name only on its
+  `tool_call` frame. For a call with no server the gate asks about
+  that name (`ToolCall.stated_mcp_name`) beside the title, as one more extra
+  title, so an `mcp` ceiling binds a server Crew did not place; one more title
+  can only refuse. **Several spellings
   of one tool.** A KAS built-in reaches the gate under its raw engine id
   (`str_replace`) while the operator's rule is written under the kiro-cli name
   it governs (`fs_write`); the two are one tool, not two targets, and asking
@@ -2578,7 +2713,10 @@ read-your-writes should add it deliberately, with its own tests.
   is the SOLE denied-command enforcement point, not a secondary layer. The gate
   is authoritative; Kiro Crew does not regenerate `~/.kiro/agents/*.json`.
 - **Plane C — out-of-band executors**: the cron `command` (runs via `sh -c`
-  outside the ACP flow) is gated in `mcp_cron._vet_command_governance`; the
+  outside the ACP flow) is gated in `mcp_cron._vet_command_governance` (the
+  whole command, folded at authoring and as stored at fire time, and under
+  `command_chains: each` each command of its chain, split after line
+  continuations are folded, from one ceiling and profile); the
   cron *capability* on/off gate in `mcp_cron._vet_cron_capability_governance`.
   Both run at `cron_add` (authoring) AND again at fire time — for EVERY job
   kind — via the shared `mcp_cron.vet_job_at_fire_time(job)` entry point
@@ -2650,9 +2788,23 @@ read-your-writes should add it deliberately, with its own tests.
   events a hook may fire on; an unnamed list permits every event; then
   `hooks:<name>` for its inner `hooks` list, where an agent spec's hook is
   `<agent>/<Event>/<n>`, the `#n` of its name, and a Hooks-page hook is its
-  name; an unnamed list permits every hook, a refused PreToolUse hook still
+  name; a spec hook document with a name of its own is also
+  `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
+  `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
+  or `[`, never shared by two of the spec's documents other than a `PreCompact`,
+  `PostCompact` or `SubagentStop` one, see `with_stable_names`).
+  Each name is asked once through `vet_and_audit`, so policy and profile
+  together, with one audit row per name: an explicit deny of either, or an LTS
+  evaluation error on either, refuses, and short of that a permit of either
+  admits the hook; a policy that lists only the number beneath a profile that
+  lists only the name refuses it; an unnamed list permits every
+  hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
-  sandbox; `hook_event_governance.hook_refusal`); inbound
+  sandbox; `hook_event_governance.hook_refusal`). Whether a KAS sub-agent with
+  `preToolUse` hooks is registered asks the same decision for each of its hooks
+  under its own name through `hook_refusal_without_audit`, which writes no
+  decision row per hook and reads an answer that cannot be had as a refusal in
+  every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
   members `agent` for `POST /api/hooks/agent` and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest
@@ -2800,6 +2952,12 @@ reads is checked: `allow` in allow mode, `deny` in deny mode. The warning names
 the dead entry and its reason and offers no replacement host. It warns rather than
 raising: refusing the document would turn one stale entry into a boot failure on
 upgrade for a policy that loads today.
+On a Windows gateway the same loader reports a `path` entry in the list the mode
+reads whose expansion starts with exactly one separator (`/data/**`): it meets no
+path on a drive letter, so the scope permits (deny mode) or refuses (allow mode)
+the local path it names, while a remote-workspace target still meets it ("Path
+matcher" above). A drive, a `//` or `\\` share prefix, a `~` or `$VAR`
+that expands to a drive, and an unrooted glob stay silent, and matching is unchanged.
 
 `on_tool_call(..., tool_kind=, raw_params=)` carries these from the ACP event
 (`AcpEvent.tool_kind` / `.raw_tool_params`); the call sites thread them
@@ -2977,8 +3135,8 @@ APPROVE/TRUST presses outright, but an explicit REJECT press (Slack transport +
 native `reject_tool`, Discord `a:…:0`, Telegram `a:…:0`) is allowed through to
 RESOLVE the pending approval as refused (`False`). A reject is itself a denial —
 exactly what the policy wants — and silently dropping it would strand the kiro-cli
-approval future until it times out (~300s) with the tool neither run nor cleanly
-refused. So a blocked APPROVE on a governed-off channel also resolves the future
+approval future until it times out (`agent.tool_approval_timeout_secs` on Slack
+and Discord, 300 s on Telegram) with the tool neither run nor cleanly refused. So a blocked APPROVE on a governed-off channel also resolves the future
 as denied (prompt refusal) rather than returning without resolving.
 
 ### Governance policy viewer (`GET /api/governance/policy`)
@@ -3211,11 +3369,12 @@ denials leave the same forensic trail.
 
 The **enforced** scopes in v1 are: `tools`, `mcp`, `commands` (host gate + cron
 command body + the enterprise force-pin for built-in denied-command rules, see
-below), `filesystem.read` / `filesystem.write` / `folders.*` and
+below), `command_chains` (each command of a shell chain, at the host gate and
+for a cron command body), `filesystem.read` / `filesystem.write` / `folders.*` and
 `network.egress` (host gate via tool kind + args), `channels` (per-transport at
 the messaging chokepoint AND at transport startup), `apps` (app
 activation), `agent_backend` (which ACP harness a deployment may select —
-materialised by narrowing the `acp_backends` registry at gateway start),
+materialised by narrowing the `acp_backends` registry at each process boot),
 `approval_modes` (the `trust_reads`, `trust` and `yolo` modes), `yolo_duration`
 (the `permanent` and `until_shutdown` no-expiry choices), `sandbox.min_level`
 (ordinal floor at `wrap_argv`), `approval_mode` (boot floor only), and every capability
@@ -3269,22 +3428,10 @@ Jev decision seam's paid external egress — the consent PUT plus the gate's own
 keystone read, every layer honoured; see below), and
 `capabilities.decisions_local` (a local decision-model preset, which only narrows
 `capabilities.decisions`; see [the Jev decision seam](#the-jev-decision-seam--capabilitiesdecisions)), and
-`capabilities.kiro_cloud_sessions` (opt-in, `capability_default=False`: a session
-on Kiro Agent's Kiro Cloud Sessions feature runs its agent and tools in Kiro's cloud, outside every scope of
-this ceiling. `coder.session_launch.kiro_cloud_governance_refusal` refuses
-the start with `SessionEnvironmentUnavailable` when the policy or the session's
-profile governs any scope other than this row (no second scope list, so a
-scope added to the catalog later is covered), unless the POLICY enables this
-row and no profile withdraws it; a profile alone
-cannot grant it. Resolution receives the provider's execution agent and the
-app that owns the chat (the chat slot's own `slot._app`, the one the tool gate
-passes, carried by session allocation onto the provider as `owning_app`; never
-read from transcript metadata), so an app-bound profile applies first, then
-an agent-bound task profile, then the surface binding. A policy or profile
-denial of this capability refuses even on an otherwise ungoverned host, and
-an unreadable ceiling or profile fails closed. Every grant, denial and evaluation
-error is emitted through `sel().log_governance_decision`, including the session,
-agent, capability and reason; audit failures never change the permission result),
+`capabilities.kiro_cloud_sessions` (retired: the Kiro Cloud Sessions provider it
+gated was removed, so nothing reads it. The catalog and baseline rows stay as
+inert data so a policy that names it still parses, since an unknown governed key
+fails the whole policy closed and the row has no `RETIRED_SCOPES` successor),
 and `capabilities.credential_redaction_off` (opt-in, `capability_default=False`; it is the one
 credential-redaction row, whatever path the setting reaches: on a host whose policy governs any
 scope, credential redaction is ON, whatever the owner stored and whatever the default, unless the
@@ -3325,8 +3472,12 @@ an allow-mode `commands` allowlist is a deny-by-default gate enforced solely by
 Because `security_policy.json` is on the `_SENSITIVE_HOME_DIRS` keystone (the
 agent cannot write it — `assert_governance_paths_protected`), a pin is
 un-opt-out-able by construction. NOTE: the governance `command` matcher is
-case-sensitive `fnmatchcase` while the security union matches case-insensitively;
-a pin is an independent ceiling that *covers the same command*, not literally the
+case-sensitive `fnmatchcase` while the security union matches case-insensitively.
+For the pin-only ADA print row, deny-mode command matching resolves the persisted
+pattern to its built-in id and uses the same argv predicate as the security gate.
+This preserves profile-scoped pins without changing other patterns or allow-mode
+matching; unpinned profiles still permit the command.
+A pin is an independent ceiling that *covers the same command*, not literally the
 same rule string. Double coverage (gate + security union) is intended and
 harmless — both only deny. New public surface (reflected in `__all__`):
 `COMMANDS_SCOPE`, `resolve_pinned_commands`; purely additive — no new
@@ -3623,7 +3774,8 @@ bare "Telemetry", because this scope governs the outbound heartbeat and OTLP exp
 
 `dashboard.tailscale.enabled` lets the gateway ask the local Tailscale daemon for
 this machine's MagicDNS name at startup and add `https://<name>` to the CSRF origin
-allowlist and the DNS-rebinding `Host` barrier, so `tailscale serve` reaches the
+allowlist (`https://<name>:<port>` in its place when `dashboard.tailscale.https_port`
+is not 443) and the DNS-rebinding `Host` barrier, so `tailscale serve` reaches the
 dashboard without a hand-written `dashboard.url` (`dashboard/tailnet.py`; RFC
 `request-for-change/rfc-tailnet-dashboard-access.md`). Governed by the
 `capabilities.tailnet_origin` `SCOPE_CATALOG` capability row
@@ -3722,7 +3874,7 @@ Every place an origin becomes trusted, and what decides it:
 
 In an LTS build `dashboard_origins` is an exact-origin allow list. Deny mode is refused at load (`parsing.ALLOW_ONLY_IN_LTS`). Each entry must be a literal lower-case ASCII `scheme://host[:port]`: an entry with a wildcard (`* ? [ ]`), non-ASCII (write the `xn--` form), a path or trailing `/`, userinfo, or a written-out default port is refused at load, naming the key and the entry (`parsing._refuse_inexact_origin_entries`). So is an entry a browser would serialize differently (`parsing._browser_serialized_origin`, the WHATWG host rules): an IPv6 literal not in its shortest hex form (`[2001:0db8::0:1]`, `[::ffff:192.0.2.1]`), an IPv4 host not in four decimal parts (`10.1`), or a port above 65535. The error names the spelling to write instead (`[2001:db8::1]`, `[::ffff:c000:201]`, `10.0.0.1`). Matching is exact set membership on the origin as a browser sends it (`matching._browser_origin`: lower-case, default port dropped), with no IDNA conversion, IP rewriting or glob. An approved origin, the tunnel URL included, is stored in `allowed_origins` in that same form (`urls.stored_origin`: `urls.origin_policy_item`, the item the policy was asked), so a configured `https://Crew.Example.com:443` is trusted as the `https://crew.example.com` a browser sends, and `check_origin` compares a non-loopback `Origin` by exact membership in that set. Six review rounds found spellings that slipped past a matcher; exact membership leaves nothing to normalise. An `oss` build keeps the glob matcher and both modes (`matching._origin_form`); there an item that is not `scheme://host[:port]` is refused while a policy governs the key.
 
-The tunnel half of "Bind address and tunnel" stays an edition lock (`edition_locks.UNKEYED_LOCKS["tunnel"]`). The bind address is decided when the gateway starts; a policy refresh that narrows it takes effect at the next restart (#24363). A refresh that widens `dashboard_origins` adds no origin until the next start either; one that narrows it applies at once (above). `capabilities.tailnet_origin` is asked at each derivation, recovery attempt and publish, the tunnel URL at each connect, and `capabilities.computer_use` at each dispatch, so a refresh applies to those from the next ask. Each acting ask writes the answer it enforced to SEL (`governance_decision`, critical on an evaluation error); a pure read such as the status card does not. No profile is read: the questions are answered from the installed ceiling alone.
+The tunnel half of "Bind address and tunnel" stays an edition lock (`edition_locks.UNKEYED_LOCKS["tunnel"]`). The bind address is decided when the gateway binds. A live refresh that refuses the address the primary listener's bind asked (IPv6 zone included, which the bound socket's name drops), asked once that listener's address is published and never for another listener on the same runner, restarts the gateway through the in-app restart once the gateway is idle (`bind_refresh.restart_if_bind_refused`, a post-install hook, for either server entry point; both wire `restart_admission`), so the new process binds what the ceiling permits. The floor is never asked; the first ask is a pure read and only a refusal is audited; an evaluation error refuses. One restart task per gateway waits on the event loop, not for a later poll (polling stops for good once the ceiling names no source). While an update step or another restart owns the process, or the shared quiescence census (`quiescence`, typing window and settle included) does not read quiescent, it keeps serving and checks again on a backoff that starts at 10 s and doubles to a 60 s cap; it never forces the restart, so a gateway that never goes idle keeps serving the refused address until it does (decision 2026-11-25). Each check first asks again as a pure read and stops if the address is permitted by then; a restart that is still declined goes back to the backoff. When, once idle, the restart cannot run (no usable launcher or interpreter, or an update that declined to restart), the gateway stops with status 77 (`BIND_REFUSED_EXIT_CODE`) rather than keep listening there; a supervisor's relaunch binds the permitted address once the install can start. A refresh that widens the bind address waits for the next start. A refresh that widens `dashboard_origins` adds no origin until the next start either; one that narrows it applies at once (above). `capabilities.tailnet_origin` is asked at each derivation, recovery attempt and publish, the tunnel URL at each connect, and `capabilities.computer_use` at each dispatch, so a refresh applies to those from the next ask. Each acting ask writes the answer it enforced to SEL (`governance_decision`, critical on an evaluation error); a pure read such as the status card does not. No profile is read: the questions are answered from the installed ceiling alone.
 
 ### Hosted feature-video media — `capabilities.feature_videos_download`
 
@@ -3903,7 +4055,7 @@ Three keys from the RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts
 | `app_versions` (ruleset, `identifier`) | Which third-party app versions may be installed and loaded | `<app>@<version>` from the manifest, or the registration's own version when no manifest is sent, or, for an activation (boot, enable, restart) whose manifest names no version, the installed record's version (an install or update never falls back); with no readable (semver) version, such as none or a JSON `null`, any policy that governs the key refuses. The registry install's pre-clone admission skips the version (its manifest can be a stale local checkout); the clone-time admission asks it on the fetched manifest before the build or `onInstall` | `apps/admission.py::app_admission_denied`, run at install, update, boot, restart and enable; builtins stay exempt as for every admission rule |
 | `capabilities.app_dev_mode` | App developer mode: the toggle and every dev-mode read | the gate | `apps/dev_mode.py` (`set_dev_mode`, `is_dev_mode`, `is_dev_mode_cached`, `_load_dev_apps`) through `extension_governance.developer_mode_permitted`, which any other developer-mode switch reads too |
 
-The seam runs each check on `governance_executor`, off the event loop, because the profile store stats the profiles directory. The async registry install paths (`registry_pipeline/install.py`, `install_clone.py`) run `app_admission_denied` in a thread for the same reason; the self-managed registration, which stays on the loop, asks `admission.app_version_refusal` off the loop first and passes `version_checked=True` to `register_external_app`. `is_dev_mode_cached` (the UI hot path) reads only the in-memory set: `_load_dev_apps` and the off-loop cache writers filter it by the key, and the watcher re-reads it on the tick after the key's answer changes. A denial and a governed permit are audited; a permit nothing governs is not. In an LTS build with no ceiling and no profile, where `governance_permits` answers "ungoverned" (left to the LTS gate, see above), `extension_governance` asks `resolve` instead, so these three keys answer the baseline and stay off; other scopes are unchanged.
+The seam runs each check on `governance_executor`, off the event loop, because the profile store stats the profiles directory. The async registry install paths (`registry_pipeline/install.py`, `install_clone.py`) run `app_admission_denied` in a thread for the same reason; the self-managed registration, which stays on the loop, asks `admission.app_version_refusal` and the `apps` activation check (`_app_activation_denied`) off the loop first and passes `version_checked=True` and that verdict as `activation_permitted` to `register_external_app`. `is_dev_mode_cached` (the UI hot path) reads only the in-memory set: `_load_dev_apps` and the off-loop cache writers filter it by the key, and the watcher re-reads it on the tick after the key's answer changes. A denial and a governed permit are audited; a permit nothing governs is not. In an LTS build with no ceiling and no profile, where `governance_permits` answers "ungoverned" (left to the LTS gate, see above), `extension_governance` asks `resolve` instead, so these three keys answer the baseline and stay off; other scopes are unchanged.
 
 Plugin sync asks `extensions:plugin:<package>` for each package `plugins_out_of_sync` reports, and refuses the whole sync if any is denied. A package that drifts between that read and the sync is not asked (a known gap). A refused dev-mode toggle answers `locked_by_policy` (409 over HTTP), audited as a denied `app_dev_mode` SEL row.
 
@@ -4003,7 +4155,8 @@ status tick rather than waiting out the cache's stale window.
 **And follows a profile-layer edit.** The value in that frame is
 `governance_profiles.governance_answer_generation()`, which is
 `context.governance_generation()` plus a module-private `_profile_generation()`
-bumped whenever `ProfileStore._ensure_fresh` publishes a new snapshot. The field's
+bumped whenever `ProfileStore._ensure_fresh` publishes a snapshot that differs from the one it
+replaces (a reload to an equal snapshot decides nothing and moves nothing). The field's
 contract is unchanged — it stays an opaque, comparison-only integer, so combining two
 monotonic counters is not a change of meaning and no consumer needs to know. This
 exists because the ceiling counter alone missed Level-2 edits: a profile file
@@ -4094,17 +4247,11 @@ gateway session whose resolved backend is KAS (`lts_boot.require_kas_harness`,
 `lts_boot.refuse_unstartable_kas`); no session the provider factory builds
 falls back to the Kiro CLI harness. An LTS build has no automatic
 fallback to the Kiro CLI harness anywhere: the Kiro CLI harness runs only as an
-explicit pick (`agent.acp_backend` `"kiro"`) that the remote policy allows. Two
-runtimes outside the provider factory fall back to it in `oss` when their backend
-cannot serve them: the knowledge model pool, which never spawns KAS
-(`knowledge/llm_pool.py`), and Code Review Sage for a backend served neither by
-its shared review runtime nor by a per-task client
-(`code_review_sage/sage_lib/review_pool.py`; a backend `acp_client_spawnable`
-answers for, such as `claude`, runs each task on a client of its own). In an
-LTS build both refuse instead, before any process exists
-(`KnowledgeHarnessUnavailable`, `ReviewHarnessDenied`); Sage with no backend
-configured runs on the governed default, KAS, and refuses a KAS that boot proved
-cannot start. A background runtime whose `agent.acp_backend` cannot be read takes
+explicit pick (`agent.acp_backend` `"kiro"`) that the remote policy allows. One
+runtime outside the provider factory falls back to it in `oss` when its backend
+cannot serve it: the knowledge model pool, which never spawns KAS
+(`knowledge/llm_pool.py`). In an LTS build it refuses instead, before any process
+exists (`KnowledgeHarnessUnavailable`). A background runtime whose `agent.acp_backend` cannot be read takes
 the build's floor, and refuses that KAS the same way.
 
 **Enforced by RECOMPUTING the registry, not by a per-decision read.** This is the
@@ -4187,8 +4334,11 @@ logged warning).
 only. Every decision lands a `governance_decision` SEL record through
 `log_governance_decision` with `outcome` `"allowed"` / `"denied"` — the vocabulary
 `sel.py` pins and `governance_profiles` emits, so a log query for allowed
-decisions cannot miss this scope. The full record is affordable precisely because
-the decision is materialised: it runs once per gateway start, not per panel open — and *which harnesses did this deployment admit* is
+decisions cannot miss this scope. The full record is kept because the decision is
+materialised: it runs once per process boot (each process that calls
+`boot_platform`), not per panel open and not on a pushed ceiling, so its volume
+follows process starts (for example each CLI command, MCP server process and
+script cron run), not requests — and *which harnesses did this deployment admit* is
 the question an operator actually reconstructs afterwards, which a denials-only
 log cannot answer. Audit failure is swallowed: an unwritable log must not decide
 which harness starts.
@@ -4257,6 +4407,29 @@ or one made with the field already on, does not name it, since the field cannot 
 it there. Because it widens the host it is in the authority-only class: a lower tier
 cannot supply it, and the authority's value stands.
 
+**`mcp_registry_mode` (policy top level, policy-only).** A JSON boolean, `false`
+when absent; any other value fails the load, and a profile carrying it is rejected.
+`true` puts every host that reads the policy in MCP registry mode whatever its own
+`agent.mcp_registry_mode` says, so an admin turns the mode on for a fleet once
+instead of on each machine. It is read through `registry_mode_set_by_policy()`, and
+every reader of the mode takes `agent.mcp_registry_mode is True or
+registry_mode_set_by_policy()`: the agent spec's registry marker and withheld servers
+(`managed_mcp._read_mcp_registry_mode`, both its branches), the session readiness
+wait (`runtime_session_load._declared_governed`), the registry loopback site
+(`registry_loopback_boot.start_if_declared`) and `kirocrew doctor`. A ceiling that
+cannot be read answers `False`, so the local value decides, as before the field
+existed. The local value is never rewritten: `kirocrew config get` (keyed or whole)
+and the `GET /api/config/kirocrew` body show the mode on while the policy sets it, and
+`config get` says on stderr that the policy sets it; `config set
+agent.mcp_registry_mode false` still writes the local value and changes nothing
+while the field is on; taking the field out gives each host its own value back. The
+per-session registry notice on KAS, the KAS start warning and `kirocrew doctor`'s
+remedies name the policy instead of the local command.
+The loopback site binds only when the gateway starts, so the field takes full effect
+at the next start. It is in the authority-only class: registry mode also binds that
+loopback site and loosens the readiness wait, so it is not a pure narrowing, and a
+host's own config can turn it on anyway.
+
 **LTS values under local tiers.** In an LTS build
 `tiers._with_lts_value_floors` fills the authority's `updates.channel`
 (`stable`), `yolo_max_seconds` (1800) and, when `slack` is a permitted member, an
@@ -4277,6 +4450,33 @@ the active slot), and `yolo` (auto-approve every tool everywhere). The
 matcher — data-only shape, no evaluator change, mirroring `agent_backend`
 above) lets a managed fleet forbid an auto-approve mode and force interactive
 approval.
+
+On a KAS chat a person drives from the dashboard, the picker can also offer
+**Approve for me** (`approve_for_me`, set through
+`POST /api/chat/slots/{slot}/approve-for-me`), where the engine judges each call
+(see [security.md](security.md), "KAS approve-for-me"). It is no rung of the
+trust ladder and not in `KNOWN_APPROVAL_MODES`; it has a verdict of its own
+(`approval_mode_policy.APPROVE_FOR_ME_MODE`), and its default follows the
+edition (`edition.is_lts()`, fixed at build time; no config key changes it).
+Every build not stamped LTS reports `oss`, source checkouts and downstream
+builds of this core included, and gets the `oss` column on purpose
+([decision](../../decisions/2026-12-08-approve-for-me-is-on-by-default-where-no-approval-modes-rule-refuses-it.md)):
+
+| Installed `approval_modes` rule | `oss` | `lts` |
+|---|---|---|
+| none (no policy, or a policy with no `approval_modes` rule) | permitted | denied |
+| `allow` list names `approve_for_me` | permitted | permitted |
+| `allow` list omits it (even if it allows `trust`) | denied | denied |
+| deny-mode rule that names it | denied | denied |
+| deny-mode rule that leaves it out | permitted | denied |
+| cannot be read | denied | denied |
+
+On `oss` the rule answers it as it answers any mode (`_query_level`), so a
+composed rule is still the AND of its tiers and a lower tier can only take it
+away. On `lts` only an `allow` list that names it, in either tier of a composed
+rule, opts in, and the whole composed rule must still permit it. An `lts`
+build's installed ceiling always carries the baseline `approval_modes` row,
+whose `allow` list omits it, so it stays off until a deployer lists it.
 
 **The scope governs `trust_reads`, `trust` and `yolo`; `normal` is the floor**
 ([RFC D9](../../request-for-change/rfc-crew-lts-edition.md)). The KGL term is
@@ -4320,19 +4520,83 @@ refuse a denied mode before any mutation: `api_chat_mode` and `apply_approval_mo
 approval card's Trust and Trust-reads actions (`api_chat_slot_approve`), the crewmate
 record writes (`PUT /api/agents/{name}`, create), a cron job's `approval_mode: "auto"`
 (`cron_service.fields`), a spawn's `approval_mode: "auto"` and the config fallback in
-the subagent admission gate and `resolve_parent_policy`, and the Trust buttons of the
+the subagent admission gate and `resolve_parent_policy`, a Claude Code session's
+requested `auto` (`KIROCREW_CC_PERMISSION_MODE`, whose classifier approves a call
+without asking: `_apply_claude_requested_mode` sends no `session/set_mode` `auto`),
+and the Trust buttons of the
 messaging transports (`messaging.session_trust.add_trusted_session`, the Slack and
 Telegram press handlers, the typed Trust reply's grant in `deliver_verdict`, a channel's `trust`
 decision): a press there approves the one tool. A crewmate's unset or stored Profile
-mode is clamped to the highest permitted mode (`clamp_session_mode`). Read sites mask
+mode is clamped to the highest permitted mode (`clamp_session_mode`), and so is the
+owner's stored start mode for a plain New chat (`dashboard.default_approval_mode`,
+seeded by `dashboard/chat_default_mode.py`): a denied Reads leaves the chat on Normal,
+the create still succeeds, and its reply carries `default_mode_refused: "policy"`. A
+verdict still being installed is waited out first (`ensure_resolved`), so a passing
+deny is never what the chat starts on. Read sites mask
 a grant made before the deny: `_ChatSlot._trust` / `._trust_reads` read back only what
 the policy permits, `SessionManager.get_approval_policy` returns `""` for a stored
 `"auto"` unless a session-wide YOLO grant is live, `is_session_trusted`, a channel's
-`trusted`, the messaging driver's `trust` / `trust_reads` ladder, and a cron job's
-`auto` at fire time. At the install that resolves a deny, `register_deny_hook` callbacks
-drop what the mask hides (the dashboard's slot flags and their stored `"auto"`, the
-messaging Trust set), so a later policy that allows the mode again brings back no grant
-nobody re-made. A channel's persisted `trusted` flag is masked, not dropped.
+`trusted`, the messaging driver's `trust` / `trust_reads` ladder, a cron job's
+`auto` at fire time, and a requested-`auto` Claude Code session's approving mode at
+the end of each start and before each prompt (`_restore_claude_asking_mode_if_due`
+moves it to `default`). At the install that resolves a deny, `register_deny_hook`
+callbacks drop what the mask hides. The dashboard callback drops slot flags and their
+stored `"auto"`; the messaging callback drops the Trust set. The Claude callback walks
+a weak registry of requested-`auto` clients whose sessions have callable tools,
+captures each live process in an approving
+mode and schedules that exact process to stop on its own event loop. Side Chat and
+zero-tool sessions are neither followed nor registered, because their reported mode
+cannot approve a callable tool. Before the stop,
+it settles every current unasked call that has no row yet and builds its
+`interrupted_by_policy` SEL row without awaiting; it writes those rows only once the
+process is stopped. Every interrupted row is `claude_unattributed` with reason
+`claude_unasked_call`, while `permission_mode` keeps the confirmed mode, because a
+following permission request may still be unread when the stop lands. Nothing awaits
+between a captured-process identity check and the
+stop, so a delayed callback cannot stop a replacement session. The callback sends no
+`session/set_mode` and reads no stdout, so it can land while startup or a pre-prompt
+restore owns the stream. The restore re-reads the denial mark and the current
+process's stop task after every wait; a hook that lands during the verdict wait owns
+the stop, with no restore audit or mode request. A prompt whose restore is in flight
+fails once with the process-exit error, and the next prompt starts a fresh session
+whose start reads the denying ceiling and keeps `default`. The stop runs the client's
+own teardown (`_claude_stop_session`, `_kill_process_ending_leftovers`, `_kill_process`)
+with the process, start identity and child snapshot captured before any await, so the
+session read, the tree kill and the bounded wait reach only that process, and the
+client's kill-origin and Windows-cleanup marks are written only while it is still the
+client's process. On Windows that teardown drains the captured process's tree by its
+handle, also once the root has exited. A stop whose teardown raises does not count the
+denial as handled. On POSIX the next prompt's restore then moves the session to
+`default`, or stops it if that move fails. On Windows the failed drain leaves the cleanup
+mark set, so the next prompt's readiness check kills and resets the session before any
+restore runs. The denial is recorded once per process, by whichever of the hook and the
+restore reaches it first. A deny that finds a client's event loop closed, or open but not
+running, cannot run that teardown, so it is recorded with one warning and the captured
+process is killed from the installing thread; this path writes no interrupted rows (a
+queued stop that runs later writes its own). On POSIX the
+root's process group goes first, when `process_identity.isolated_group_of` vouches for it
+with the captured start identity: on the default Linux spawn that group holds Crew's sandbox
+launcher, the adapter and every tool process that stayed in it. The root is then killed
+through its process object. A process that left the group, a group that cannot be vouched
+for, and on Windows everything below the root are left to the runtime reapers. An open
+loop also gets the normal stop queued, so its teardown finishes if the loop runs again; a
+loop that stops after that check and before it runs the queued stop does not run it until the
+loop runs again, and never if the loop is closed first; until then nothing kills that
+process.
+Separately, a mode report read after a requested-`auto` start has settled that puts the
+session in a mode it may not hold (`acceptEdits` or `bypassPermissions`, which it never
+requested, or an `auto` Crew withdrew, the ceiling does not permit as `trust`, or that a
+session on the foreign-`settings.local.json` exclusion path reached) schedules the same
+captured-process stop from the existing reader and waits for it before that reader can
+dispatch an agent-started turn. Any other settled `auto`, such as the end of a `plan`
+cycle approved with the adapter's "use auto mode" option, schedules nothing; a report read
+before the start settles
+(the start drain, or a fresh conversation until it returns) still uses the restore. The callback writes the
+`mode_change:claude_auto` / `approval_mode_denied_by_policy` SEL row directly on its
+installing thread. Requested-mode audit sites reached from the ACP loop use
+`asyncio.to_thread`, so first-use SEL initialization never blocks that loop. A later
+policy that allows the mode again therefore brings back no grant nobody re-made. A
+channel's persisted `trusted` flag is masked, not dropped.
 
 **Enforced at every `yolo` surface**, because a mode is only actually off if every
 path that can arm it — and every path that HONOURS an existing grant — refuses:
@@ -4419,7 +4683,7 @@ and none of them gates it on `yolo_policy_permits()`:
 | Entry point | Whose prompts its `auto` skips | What it asks instead |
 |---|---|---|
 | a cron job's `approval_mode: "auto"` (`cron_service.fields`) | the job's runs | the `trust` deny, when the job is written and when it fires |
-| the `approval_mode` field of `POST /api/spawn` (the `spawn_run` tool forwards a cron job's `auto` here) | the spawned run | the `trust` deny, in the spawn admission gate |
+| the `approval_mode` field of `POST /api/spawn` (the `spawn_run` tool forwards a cron job's `auto` here; an internal-secret caller keeps `auto` only when its own session already has it: a trusted parent, a cron job set to `auto`, or a sub-agent running `auto`, else the run keeps its session's mode) | the spawned run | the `trust` deny, in the spawn admission gate |
 | a spawn's `approval_mode: "auto"` (`subagent_manager/admission/gate.py`; an app's background spawn always passes it) | the spawned run | the `trust` deny |
 | config `agent.approval_mode` (default `auto`) | the messaging transports' turns for the owner | nothing; only its subagent fallback asks the `trust` deny |
 
@@ -4503,11 +4767,17 @@ issuer string. `validate` reads the profile store's unrecoverable set before it 
 profiles directory: a directory it could not list (a file at that path, or `EACCES`, recorded as a
 `<dir:...>` entry) prints INVALID and exits 1 under a policy ceiling, as the boot gate
 (`assert_profiles_within_ceiling`) would refuse it, and only warns on a standalone host; a missing
-directory still prints `(no profiles directory)`. `explain` traces the rule/layer/reason of `resolve(ceiling, profile, scope, item)` —
+directory still prints `(no profiles directory)`. Under each profile the store substituted, `validate`
+prints a `cause:` line, and `profile <name>` puts the same cause in its fallback warning
+(`fallback_profile_cause`: the read error, the parser's message such as the field it refused, or
+the `extends` parent that is missing, chained or failed to load). `show` and `profile` print each
+control in words (`allow only: a, b`, `allow all except: x`, `enabled`, an ordinal's value), not as
+a dataclass repr; each entry, key and cause goes through `safe_terminal_line`. `explain` traces the rule/layer/reason of `resolve(ceiling, profile, scope, item)` —
 the question `gate_decision`'s main loop asks of each pair, though its alias groups, deny-only
 aliases and `own_scopes` off-scope pairs refuse on an allow-mode miss less often (an explicit deny
 binds in all of them) — and, as `gate verdict`, `gate_decision` over the item read as a display
-title with no arguments, which ignores the scope. `--json` prints that answer as one object (the
+title with no arguments, which ignores the scope. Both read one item or one display title and do
+not model `command_chains: each`. `--json` prints that answer as one object (the
 inputs plus `verdict`, `profile`, `rule`, `layer`, `reason`, `explicit_deny`, `gate_verdict`,
 `gate_reason`); `--batch FILE` (`-` = stdin, read as bytes and decoded as UTF-8 like a file, not in the console code
 page; a path is read through `safe_read_file`) answers one
@@ -4532,6 +4802,7 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   It keeps the auto-approve surface it decides itself (`may_skip_gate` with
   `BUILTIN_TOOL_SCOPES` / `BUILTIN_TOOL_CAPABILITIES`, `strip_ungoverned_auto_approve`,
   the `hooks.confirm_tools` gate, `may_skip_gate_now`, `withheld_by_confirm_tools`,
+  `withheld_by_auto_deny_tools` (doctor names the operator's own rule as the cause),
   `mcp_scope_governed_now`, `sanitize_agent_config_governance`) and the two boot checks,
   `assert_governance_floor` and `assert_governance_paths_protected`. Its owners, one
   responsibility each, lowest layer first; new work goes to the owner it belongs to:
@@ -4565,17 +4836,24 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `require_policy_signature` / `trust_keys` / `trust_public_keys`, and
   `read_policy_trust_root` (the side-effect-free trust-root reader).
 - `platform/update_governance.py` — the shared update seam (`resolve_remote_url`,
-  `git_command_env`, `update_blocked_reason`, `update_required`, `min_version`) called by
+  `git_command_env`, `update_blocked_reason`, `update_required`, `min_version`,
+  `manual_check_operator_transport`) called by
   the update handler owners (`dashboard/handlers/updates_verdict.py`, `updates_check.py`,
   `updates_apply.py`), `cli_server_update.py` and the gateway's update owners
   (`slack/gateway_runtime/update_schedule.py`, `slack/gateway_runtime/update_apply.py`).
 - `platform/update_fetch.py` — `fetch_and_pin_upstream`, the isolated fetch the update
   check and the unattended apply share. It fetches into a throwaway git dir so no hook in
   the checkout's config fires, and every read it makes goes through
-  `update_governance`'s guarded probe. A killed fetch keeps none of its download, so the
-  check's deadline (`updates_check._GIT_FETCH_TIMEOUT_S`, 300s) must cover the whole
-  transfer of a far-behind checkout; after every fetch, timed-out ones included, it reaps
-  stale `tmp_pack_*` from the checkout's object store through `git_tmp_packs`. The
+  `update_governance`'s guarded probe. The dir is outside the checkout, so no `includeIf`
+  scoped to the checkout matches there: when the caller's env leaves `credential.helper`
+  unpinned (it reads the operator's own config), the global and system `credential.*`
+  entries are resolved against the checkout and forwarded through `GIT_CONFIG_*` behind
+  an empty `credential.helper` reset; the isolated default env forwards none, also on
+  Windows, where it still reads the system config. A killed fetch keeps none of its
+  download, so the check's deadline (`updates_check._GIT_FETCH_TIMEOUT_S`, 300s) must
+  cover the whole transfer of a far-behind checkout; after every fetch, timed-out ones
+  included, it reaps stale `tmp_pack_*` from the checkout's object store through
+  `git_tmp_packs`. The
   throwaway dir carries no scratch owner record and no allocator name, so the scratch sweep
   leaves it:
   it is removed on every path, including an error while it is built and a cancel that
@@ -4596,6 +4874,73 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   - `platform/policy_distribution_boot.py` — `parse_distributed_policy`,
     `load_distributed_policy`, `fetch_once`, `validate_ceiling` and the
     `_sanitize_detail` redaction sink.
+- `platform/server_pattern_reach.py` — whether an operator tool pattern can reach a
+  call on one MCP server: `may_match_spelling` (the
+  literal-prefix test `server_requires_confirmation` runs over `@server`,
+  `@server/<tool>` and `Running: @server/<tool>`) and `may_name_server_call`, which
+  `_operator_denies` asks for a whole-server grant (`@server`, `@server/q*`). The gate
+  judges such a call's `hooks.auto_deny_tools` under `@server`, `@server/<tool>`,
+  `Running: @server/<tool>`, `mcp__server__<tool>` and the bare tool name, so every
+  pattern that can match one of those withholds the grant, a bare name or wildcard
+  (`read_private`, `delete_*`) included. A pattern keeps it only when it begins `@` or
+  `mcp__` and names another server (`@other/*`, `mcp__other__*`), or holds whitespace
+  and cannot spell `Running: @server/<tool>` (`*rm -rf*`, `Running: @other/*`): only
+  that spelling holds whitespace, one space after `running:`. Kiro Crew's own managed
+  servers (`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`) are judged against their real tools
+  instead: a pattern withholds such a server's grant only when it matches one of those
+  spellings for a tool the server can expose, switched-off ones included
+  (`_managed_spellings`, read through `mcp_discovery_managed.managed_tool_names_for_policy`
+  once per server per process and imported only then; a list that is empty or cannot be
+  read withholds). So `["*curl*"]` or `["web_fetch"]` keeps `@kirocrew-core` and
+  withholds a third-party `@ops`, whose tool names are not known here, and `["delete_*"]`
+  withholds both, since it names `kirocrew-core`'s `delete_message`. A pattern that
+  names one tool keeps an exact grant of another (`read_private` keeps
+  `@server/other_tool`).
+- `platform/operator_deny_grants.py` — `sibling_tool_grants`: when only the
+  operator's `hooks.auto_deny_tools` withholds a plain `@server` grant (the ceiling
+  and profiles permit it, `hooks.confirm_tools` does not name it), the `allowedTools`
+  writers (`mcp_sources.sync_shared_server_refs`, which grants the user's own
+  `mcp.json` servers, and `auto_approve._apply_allowed_tools_ceiling` and
+  `auto_approve.final_ceiling_pass`, which a rebuild of an existing spec meets, for the
+  spec on disk; `kas_agents._ceiling_permitted` for the KAS projection) put back one exact
+  `@server/<tool>` grant for each tool the probe cache lists
+  (`kas_hook_mcp.cached_mcp_tool_names`) that the filter's own predicate permits.
+  For one of Kiro Crew's own servers the cache holds no list for, the list is the
+  tools the server declares (`mcp_discovery_managed._managed_tools_in_process`; a
+  spawned probe may list fewer, and the server refuses a switched-off app's tool in
+  band), read only after the deny judgment has imported that module
+  (`server_pattern_reach._managed_spellings`).
+  A tool any deny pattern can name stays without a grant and is refused at the
+  gate; a tool the list does not hold, a cached name with any character outside
+  `A-Z a-z 0-9 _ . -` (a glob, brace or backslash escape kiro-cli would read, `/`,
+  whitespace), and a wildcard grant get none, so they ask. Never wider than the
+  `@server` grant it replaces. Without it, `["@playwright/browser_tabs"]` made
+  every other playwright tool ask on each call. The probe cache is in memory and the
+  spec is built at boot, before the first probe, so a server found with no list is
+  remembered and `ensure_agent_materialized` rebuilds the spec at the next start
+  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. Until
+  then the user-server sync (`add_sibling_grants`, the only caller passing
+  `remembered=True`) reads the tool names the server's last successful probe listed,
+  kept in `mcp-tool-names.json` under the data home (`mcp_tool_names_store`, written
+  for `_cache_probe` on a worker when it runs on an event loop, bounded on write and
+  on read, a damaged file read as empty), and asks the
+  predicate about each name again. Without it the boot rebuild wrote the spec with no grant for
+  the server, so every chat started before the probe asked for approval on each call
+  to its other tools, on both backends, also on the first restart after the rule was
+  added. A server never probed successfully still gets none. A name read there grants
+  nothing the `@server` grant would not, and the denied tool stays refused. For a
+  third-party server, or one of Kiro Crew's own servers mounted under another name,
+  a `@server` grant the spec held only in its own `allowedTools` is gone from the
+  list that rebuild reads, so its other tools still ask after a cold boot: a stated
+  limit ([#44187](https://github.com/kirodotdev/KiroCrew/issues/44187),
+  `docs/decisions/2026-11-29-a-deny-rule-keeps-a-built-in-servers-other-tools-granted-after-a-restart.md`),
+  pinned by `test_a_grant_withheld_before_the_probe_still_asks_after_it`. Granting
+  those tools one by one is the workaround: an exact grant survives every restart.
+  The shipped `@kirocrew-core` grant is not in that case. The
+  `mcp_auto_approve_withheld` record each of them emits names the exact grants put
+  back (`stand_in_note`), so the trail matches what was written. The other
+  `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop
+  the whole server.
 - `platform/governance_profiles.py` — `ProfileStore` (hot-reload),
   `resolve_active_scope`, `governance_permits`, `governance_floor_ordinal`,
   `GOVERNANCE_ERROR_REASON` (the eval-error marker consumers match on),
@@ -4605,8 +4950,13 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
 - `agent_backend_governance.py` — the `agent_backend` scope: `SCOPE`,
   `narrow_selectable_backends` (the registry recompute, plus its host-bound,
   both-directions audit), driven from `platform/bootstrap.py::bootstrap_context`
-  at gateway start. Runtime ceiling installs deliberately leave the registry
+  at each process boot. Runtime ceiling installs deliberately leave the registry
   unchanged until the next start.
+- `embedding_source_governance.py` — the `memory.embedding_sources` scope:
+  `source_permitted` and `egress_permitted`, both `True` on `oss` before any
+  policy read. Asked by `embeddings_model.resolve_custom_model`,
+  `embeddings_ollama.resolve_ollama_settings`, the embedder factory and its cached
+  re-check in `embeddings_shared`, and the dashboard model apply and status routes.
 - `acp_backends.py` — the selectable registry the scope narrows:
   `GOVERNANCE_FLOOR_BACKEND`, `POLICY_ID_BY_BACKEND`, the baseline/effective
   split (`registered_backends` / `selectable_backends`) and

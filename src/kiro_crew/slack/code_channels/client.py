@@ -235,11 +235,33 @@ class CodeChannelsClient:
         }
         await self._call("agents.conversations.setProperties", body)
 
+    async def set_pr_status(self, channel_id: str, value: str) -> None:
+        """``agents.conversations.setProperties`` with the channel-wide ``pr_status``.
+
+        Its own call, never batched with the context bar or ``agent_resource``,
+        so a refused value takes neither with it. *value* must be one of :data:`~.workspace.context_bar.PR_STATUS_VALUES` exactly (``""``
+        clears the status); anything else is refused before it is sent.
+        """
+        from kiro_crew.slack.code_channels.workspace.context_bar import PR_STATUS_VALUES
+
+        _check_id(channel_id, "channel_id")
+        if not isinstance(value, str) or value not in PR_STATUS_VALUES:
+            raise CodeChannelRequestError("pr_status must be one of Slack's values")
+        body = {"channel_id": channel_id, "code_channel": {"pr_status": value}}
+        await self._call("agents.conversations.setProperties", body)
+
     async def list_views(self, channel_id: str) -> list[dict[str, Any]]:
-        """``agents.conversations.listViews``: every view tab (at most five)."""
+        """``agents.conversations.listViews``: every view of every type.
+
+        Slack lists them in ``session_views``; its older ``views`` list holds html
+        views only (no pull request, Block Kit or canvas view) and is read only
+        when the answer carries no ``session_views``.
+        """
         _check_id(channel_id, "channel_id")
         data = await self._call("agents.conversations.listViews", {"channel_id": channel_id})
-        views = data.get("views")
+        views = data.get("session_views")
+        if not isinstance(views, list):
+            views = data.get("views")
         return [v for v in views if isinstance(v, dict)] if isinstance(views, list) else []
 
     async def set_diff_view(
@@ -319,6 +341,7 @@ def parse_channel_info(channel_id: str, raw: Any) -> ChannelInfo:
         archived=(
             channel.get("is_archived") if isinstance(channel.get("is_archived"), bool) else None
         ),
+        mpim=channel.get("is_mpim") if isinstance(channel.get("is_mpim"), bool) else None,
     )
 
 

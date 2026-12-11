@@ -105,6 +105,20 @@ def live_quality_resolution(value: object) -> str:
     return LIVE_QUALITY_AUTO
 
 
+def _spelled_int(value: object) -> int | None:
+    """The int a digit string spells, else None.
+
+    ``str.isdigit`` also passes ``"\u00b2"`` and a run past Python's integer-string
+    limit, which ``int`` refuses; both read as no number, so the caller falls back.
+    """
+    if not isinstance(value, str) or not value.strip().isdigit():
+        return None
+    try:
+        return int(value.strip())
+    except ValueError:
+        return None
+
+
 def live_max_fps_resolution(value: object) -> int:
     """The ceiling ``browser.live.max_fps`` of *value* selects. Pure; never logs.
 
@@ -115,8 +129,9 @@ def live_max_fps_resolution(value: object) -> int:
     """
     if isinstance(value, bool):
         return LIVE_MAX_FPS_DEFAULT
-    if isinstance(value, str) and value.strip().isdigit():
-        value = int(value.strip())
+    spelled = _spelled_int(value)
+    if spelled is not None:
+        value = spelled
     if isinstance(value, int) and value in LIVE_MAX_FPS_CHOICES:
         return value
     return LIVE_MAX_FPS_DEFAULT
@@ -145,7 +160,8 @@ def _validated_quality(value: object) -> str:
 
 def _validated_max_fps(value: object) -> int:
     resolved = live_max_fps_resolution(value)
-    spelled = int(value.strip()) if isinstance(value, str) and value.strip().isdigit() else value
+    number = _spelled_int(value)
+    spelled = value if number is None else number
     if value is not None and not (
         isinstance(spelled, int) and not isinstance(spelled, bool) and spelled == resolved
     ):
@@ -267,6 +283,7 @@ class BrowserRecordingConfig:
 #: ``browser.run`` ceilings. 0 is off; the bounds keep a hand-edited value sane.
 RUN_MAX_OPS_CAP = 1_000_000
 RUN_MAX_REPEATS_CAP = 10_000
+RUN_MAX_MINUTES_CAP = 1_440
 
 
 @dataclass
@@ -292,6 +309,16 @@ class BrowserRunConfig:
             "different step starts the count again. 0 (the default) sets no limit.",
         ),
     )
+    max_minutes: int = field(
+        default=0,
+        metadata=_meta(
+            "Most minutes of one browser run",
+            "Once a chat's browser run has lasted this many minutes since its first "
+            "step, the next step is not run and the agent is told why. Time between "
+            "turns counts, as the step count does. Taking over the browser or starting "
+            "a new chat starts the clock again. 0 (the default) sets no limit.",
+        ),
+    )
 
     @classmethod
     def from_raw(cls, section: object) -> "BrowserRunConfig":
@@ -301,6 +328,7 @@ class BrowserRunConfig:
         return cls(
             max_ops=reader.read("max_ops", _safe_int, 0, RUN_MAX_OPS_CAP),
             max_repeats=reader.read("max_repeats", _safe_int, 0, RUN_MAX_REPEATS_CAP),
+            max_minutes=reader.read("max_minutes", _safe_int, 0, RUN_MAX_MINUTES_CAP),
         )
 
 
@@ -418,6 +446,20 @@ class BrowserConfig:
             "document, not what is inside frames. Off by default.",
         ),
     )
+    local_network_access: bool = field(
+        default=True,
+        metadata=_meta(
+            "Let the agent's browser reach your local network",
+            "Kiro's Chromium lets every page it opens send requests to private-network "
+            "addresses this machine can reach (such as 10.x or 192.168.x), which some "
+            "internal sites need to load, including services on this machine that "
+            "listen on a network address. Loopback (127.0.0.1, localhost) and the "
+            "cloud metadata services (such as 169.254.169.254) stay blocked either "
+            "way. Off leaves Chromium's own default: blocked when it "
+            "runs with no window, a prompt when it has one. Takes effect the next "
+            "time the browser starts.",
+        ),
+    )
     live: BrowserLiveConfig = field(
         default_factory=BrowserLiveConfig,
         metadata=_meta("Live view", "The live view of the agent's browser in chat."),
@@ -458,6 +500,10 @@ class BrowserConfig:
         would reach anyway). Accepts whatever ``json.loads`` produced, ``None`` and
         a non-dict included.
         """
+        # Imported here, not at module level: every module-level name an owner binds
+        # is served by the ``config.sections`` facade, whose import list is frozen.
+        from kiro_crew.config.fields import _coerce_bool
+
         if not isinstance(section, dict):
             return cls()
         reader = SectionReader(cls, section)
@@ -465,6 +511,14 @@ class BrowserConfig:
             choice=_validated_choice(reader.get("choice")),
             isolation=_validated_isolation(reader.get("isolation")),
             report_changes=reader.read("report_changes", _safe_bool),
+            # ``_coerce_bool`` with an OFF fallback, as ``auto_update`` does: a
+            # hand-written ``"false"`` must stay off, and a value nobody can
+            # read must not widen what pages reach. Only an ABSENT key is on.
+            local_network_access=(
+                reader.default("local_network_access")
+                if "local_network_access" not in section
+                else _coerce_bool(section.get("local_network_access"), False)
+            ),
             live=BrowserLiveConfig.from_raw(section.get("live")),
             credentials=BrowserCredentialsConfig.from_raw(section.get("credentials")),
             recording=BrowserRecordingConfig.from_raw(section.get("recording")),

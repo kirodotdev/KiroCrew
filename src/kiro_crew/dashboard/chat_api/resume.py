@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         _STRUCTURED_CONTENT_MAX_CHARS,
         _STRUCTURED_CONTENT_PLACEHOLDER,
         MERGED_FROM_MAX_CREATED_AT_CHARS,
+        METADATA_LINE_CORRUPT,
         DashboardState,
         ResumeOutcome,
         ResumeRefusal,
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
         carry_provenance,
         close_in_flight,
         close_metadata_under_lock,
+        default_row_cls,
         durable_row_count,
         effective_session_key,
         logger,
@@ -182,6 +184,7 @@ def _materialise_slot_from_history(
     broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
+    first_row_at: str | None = None,
 ) -> _ChatSlot:
     """Build and hydrate a slot from a persisted history snapshot, UNPUBLISHED.
 
@@ -273,6 +276,7 @@ def _materialise_slot_from_history(
     # consumes capacity for the process lifetime. ``slot`` may be unbound if
     # ``get_or_create_slot`` itself raised (e.g. the under-construction create
     # guard), so the rollback is conditional on it existing.
+    from kiro_crew.dashboard.relay_archive import mark_cron_run_read_only
     from kiro_crew.dashboard.slot_persistence import metadata_codec
 
     slot = None
@@ -328,7 +332,10 @@ def _materialise_slot_from_history(
             broadcast_rows=broadcast_rows,
             mint_missing_mids=mint_missing_mids,
             keeps_mode=keeps_mode,
+            first_row_at=first_row_at,
         )
+        read = disk_meta_observed and bool(meta or all_messages)
+        mark_cron_run_read_only(slot, history_key=history_key, app=app, transcript_read=read)
     except BaseException:
         # ``slot`` is None if ``get_or_create_slot`` itself raised (nothing was
         # reserved). Otherwise release the construction count, drop the slot from
@@ -342,6 +349,11 @@ def _materialise_slot_from_history(
             state._slots.pop(slot.key, None)
             state._restricted_keys.discard(f"dashboard:{slot.key}")
         raise
+    # A slot built here has no creator (RESUME leaves ``created_by`` to a revive that
+    # corroborates it), so it is not thread-born: a mark this process still holds
+    # from before the close is dropped, as a restart drops it, and a revive marks it
+    # again from the creator it verifies (``members.note_worker_lineage``).
+    members_mod.note_worker_lineage(slot.key, "")
     # DELIBERATELY does NOT end construction on success -- the caller ends it at
     # its own tail, after its finalization (import awaits Layer B write/join + a
     # durable save with the slot RETRACTED from ``_slots``). This asymmetry is
@@ -370,6 +382,7 @@ def _hydrate_slot_from_history(
     broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
+    first_row_at: str | None = None,
 ) -> None:
     """Apply persisted metadata to *slot* and hydrate its message window.
 
@@ -403,6 +416,7 @@ def _hydrate_slot_from_history(
             disk_meta_observed=disk_meta_observed,
             history_key=slot_history_key(slot),
             keeps_mode=keeps_mode,
+            first_row_at=first_row_at,
         ),
     )
     disk_total = len(all_messages)
@@ -443,7 +457,7 @@ def _hydrate_slot_from_history(
         # ``is_stop_event_row``), so a resumed session dropping it reads the
         # user's deliberate Stop as an interrupted turn. Import rows carry none
         # and fall through to the role default as before.
-        cls = m.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
+        cls = m.get("cls") or default_row_cls(role)
         content = m.get("content", "")
         slot.append(
             role,
@@ -552,6 +566,18 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
     recent, next_before, floor_reached = await clip_page_off_loop(
         state.conversation_log, slot_history_key(slot), recent, total - len(recent)
     )
+    # The client sends this cursor back to slot detail, which pages the corpus.
+    from kiro_crew.dashboard.archived_prefix import live_offset
+
+    archived = await live_offset(
+        state.conversation_log,
+        slot,
+        slot_history_key(slot),
+        total,
+        recent,
+        window_may_predate_rotation=False,
+    )
+    next_before, total = next_before + archived, total + archived
     from kiro_crew.dashboard.responsive_chat import written_queue_ids
 
     return web.json_response(
@@ -617,7 +643,7 @@ async def resume_slot_from_history(
     """
     if not request_app and state.conversation_log:
         # A cron transcript reopens as its job's own tab, which ``slot_args`` binds
-        # to the line's ``cron:`` link, so the cron paths that look that tab up by
+        # to the transcript's own ``cron:`` key, so the cron paths that look that tab up by
         # name reach it. Named here, before the bookkeeping below keys on it.
         from kiro_crew.dashboard.chat_utils import cron_tab_name
         from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
@@ -1119,6 +1145,7 @@ async def _resume_slot_from_history_noted(
     # loop, before the synchronous construction below.
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
+    from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
 
     restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
         lambda: (
@@ -1126,6 +1153,12 @@ async def _resume_slot_from_history_noted(
             _has_validated_effort_marker(_prefetched_effort),
             resume_keeps_mode(meta.get("mode")),
         )
+    )
+    # A line with no creation time takes its first row's, read off the loop too.
+    first_row_at = (
+        await asyncio.to_thread(first_row_time, state.conversation_log, history_key, meta)
+        if meta and not meta.get("created_at")
+        else ""
     )
     # Re-check after the await: a concurrent resume can publish the slot while we
     # are suspended, and the publish below would skip the ownership gate above.
@@ -1316,7 +1349,7 @@ async def _resume_slot_from_history_noted(
                     "member thread agent is pinned", "member_thread_agent_pinned", 409
                 )
             )
-    post_read_meta = state.conversation_log.get_metadata(history_key)
+    post_read_meta, post_read_readable = state.conversation_log.get_metadata_status(history_key)
     if _member_binding is not None and post_read_meta != meta:
         # Identity barrier for the window the binding await opened: the
         # transcript was read at `meta`-time (with `all_messages`), and this
@@ -1336,6 +1369,21 @@ async def _resume_slot_from_history_noted(
         return ResumeOutcome(
             refusal=ResumeRefusal(
                 "this thread changed while resuming; open it again", "member_resume_conflict", 409
+            )
+        )
+    # On the loop the read's retries cannot pause, so a brief Windows hold on the
+    # file can fail them all; an empty line read that way would build the slot
+    # without its app, links and effort. A damaged line no retry will read
+    # resumes as empty, so the next save can rewrite it.
+    if (
+        not post_read_readable
+        and state.conversation_log.metadata_line_state(history_key) != METADATA_LINE_CORRUPT
+    ):
+        if request_app:
+            return ResumeOutcome(refusal=_RESUME_APP_NOT_FOUND)
+        return ResumeOutcome(
+            refusal=ResumeRefusal(
+                "this session changed while resuming; open it again", "resume_conflict", 409
             )
         )
 
@@ -1498,6 +1546,7 @@ async def _resume_slot_from_history_noted(
         # would describe a session that never appears.
         broadcast_rows=not reserved,
         keeps_mode=keeps_mode,
+        first_row_at=first_row_at,
     )
     if _member_binding is None:
         # Restore the protected choice read before construction, not the
@@ -1512,13 +1561,18 @@ async def _resume_slot_from_history_noted(
         # slot runs on the default model, and its next save writes ``model: ""``
         # over the user's pick. Resume only: import deliberately does not carry a
         # model (see session_transfer). The marker was read for the pre-await
-        # snapshot, so it only vouches for an unchanged effort value.
-        _restore_model_fields(
-            slot,
-            meta,
-            cfg=restore_cfg,
-            effort_marker=effort_marker and meta.get("reasoning_effort") == _prefetched_effort,
-        )
+        # snapshot, so it only vouches for an unchanged effort value. A tab that
+        # joined a live tab holding a chosen model unit when it was built keeps that
+        # unit; one linked below decides at its join.
+        from kiro_crew.dashboard.transcript_binding import live_model_outranks_disk
+
+        if not live_model_outranks_disk(state, slot):
+            _restore_model_fields(
+                slot,
+                meta,
+                cfg=restore_cfg,
+                effort_marker=effort_marker and meta.get("reasoning_effort") == _prefetched_effort,
+            )
         if containment is not None and not getattr(slot, "_app", "") and post_read_meta.get("app"):
             # The hook reads the slot's own fields; ``_app`` comes from the request
             # (none here), so the line's app scope is restored onto the built slot
@@ -1554,7 +1608,19 @@ async def _resume_slot_from_history_noted(
             # refuses the linked build discards the slot and the mark with it.
             note_crew_log_class(state, slot)
             relinked = True
-        if fresh_link or post_read_meta.get("channel_origin"):
+        # A job's tab (its own ``cron:`` link) and a task's review tab (its own
+        # ``taskrunner:`` link, line names no app) are never a channel's, whatever the line says.
+        from kiro_crew.dashboard.slot_persistence.restore_inputs import (
+            is_cron_link,
+            is_task_review_link,
+        )
+
+        own_link = getattr(slot, "linked_session_key", "") or ""
+        # An app's review tab keeps the mark. This reopen takes the slot's app from the
+        # request, not from the line, so the mark is what keeps that chat off the chat list.
+        review_tab = is_task_review_link(own_link) and not post_read_meta.get("app")
+        unattended_tab = is_cron_link(own_link) or review_tab
+        if not unattended_tab and (fresh_link or post_read_meta.get("channel_origin")):
             slot.channel_origin = True
     except BaseException:
         state.end_slot_construction(slot.key)

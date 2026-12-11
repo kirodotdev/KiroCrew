@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Mapping, NoReturn
 
 from kiro_crew import platform_compat
-from kiro_crew.kas_env_shim import windows_child_command
+from kiro_crew.kas_env_shim import windows_bind_children_to_self, windows_child_command
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.stub_bridge import logger
@@ -306,6 +306,7 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(AttributeError, OSError, ValueError):
             stream.flush()
+    windows_bind_children_to_self()
     proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         [resolved, *argv[1:]],
         env=exec_env,
@@ -317,10 +318,8 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
         rc = proc.wait()
     except BaseException:
         # Do not leave the backend holding kiro-cli's pipe with nobody waiting on
-        # it. A hard ``TerminateProcess`` on us cannot be intercepted at all, and
-        # the child survives that; what saves the session there is the pipe
-        # itself -- kiro-cli's exit closes fd 0 and an MCP server exits on stdin
-        # EOF, exactly as a directly-launched one would.
+        # it. A hard ``TerminateProcess`` on us cannot be intercepted at all;
+        # the job this process joined above ends the child's tree then.
         with contextlib.suppress(OSError):
             proc.terminate()
         raise
@@ -466,6 +465,34 @@ def _refuse_unresolved_secret_references(
     raise SystemExit(_EXIT_UNRESOLVED_SECRET)
 
 
+def _secret_refusal_reason(args: argparse.Namespace) -> str:
+    """Why a confined chat cannot start this server itself, or ``""`` when it can.
+
+    Its declared env holds a ``secret://`` value, which only the gateway resolves,
+    so :func:`fallback_exec` would refuse the start
+    (:func:`_refuse_unresolved_secret_references`). The stub answers with this
+    reason instead (``stub_link._serve_refusal``). An env file that cannot be read
+    answers ``""``: the start itself then decides.
+    """
+    # Deferred: the module imports the vault, which only this rare path needs.
+    from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
+
+    try:
+        declared = _parse_env_file(getattr(args, "env_file", "") or "")
+    except Exception:  # noqa: BLE001 -- unreadable: the start decides
+        return ""
+    if not secret_reference_keys(declared):
+        return ""
+    server = getattr(args, "server", "") or "?"
+    logger.warning("refused per chat: MCP server %r needs the shared gateway", server)
+    return (
+        f"MCP server {server!r} is not available in this chat: its settings hold a "
+        "secret:// value, which only the shared MCP gateway can resolve, and this "
+        "chat's sandbox is stricter than the gateway's, so the gateway does not serve "
+        "it. Use this server from a chat with the standard sandbox."
+    )
+
+
 def fallback_exec(args: argparse.Namespace) -> None:
     """Replace the current process with the real MCP backend. ``execvpe``
     never returns on success; a return raises so the caller surfaces a
@@ -496,7 +523,12 @@ def fallback_exec(args: argparse.Namespace) -> None:
     # passes the same vetting gatewayd applies before it hands a pooled backend
     # the token, and drop it for anything else.
     exec_env.pop(STUB_SESSION_TOKEN_ENV, None)
-    if session_token and _fallback_target_is_own_control_plane(args, target_args, exec_env):
+    # A service manager often exports PYTHONUNBUFFERED to the whole runtime. A
+    # control plane that keeps the token runs without the inherited one, as the
+    # pooled resolver starts it; a declared one stays and still costs the token.
+    vetted_env = {k: v for k, v in exec_env.items() if k != "PYTHONUNBUFFERED" or k in declared_env}
+    if session_token and _fallback_target_is_own_control_plane(args, target_args, vetted_env):
+        exec_env = vetted_env
         exec_env[STUB_SESSION_TOKEN_ENV] = session_token
         # Same defense in depth gatewayd applies to an accepted control plane.
         exec_env["PYTHONSAFEPATH"] = "1"

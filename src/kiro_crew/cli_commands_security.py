@@ -1,10 +1,12 @@
 """``kirocrew security`` and ``kirocrew policy``: the security and governance inspection commands.
 
 ``_security`` prints the deny lists, audits history and memory, lists security events
-in a window (``parse_time_selector`` reads ``--since`` and ``--until``) and verifies
-the event log; ``_policy`` shows, validates and explains the governance policy and
-profile and where they came from. ``_policy_fetch`` (``policy fetch``) is the one verb
-that writes: it fetches the central policy and caches it as this host's own.
+in a window (``parse_time_selector`` reads ``--since`` and ``--until``) or counts them
+by type (``--by-type``), verifies the event log, and runs ``report``, which
+``cli_security_report`` implements; ``_policy`` shows, validates and
+explains the governance policy and profile and where they came from. ``_policy_fetch``
+(``policy fetch``) is the one verb that writes: it fetches the central policy and caches
+it as this host's own.
 
 An owner of the mirror facade ``kiro_crew.cli_commands``: callers and tests reach every
 name here as ``kiro_crew.cli_commands.<name>``, and a patch through the facade reaches
@@ -82,18 +84,72 @@ def parse_time_selector(raw: str, *, now: datetime | None = None) -> datetime | 
     iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     try:
         parsed = datetime.fromisoformat(iso)
-    except ValueError:
+        # An offset at the edge of the date range (year 1 or 9999) cannot convert to UTC.
+        return (
+            parsed.replace(tzinfo=timezone.utc)
+            if parsed.tzinfo is None
+            else parsed.astimezone(timezone.utc)
+        )
+    except (ValueError, OverflowError):
         raise ValueError(
             f"cannot read {raw!r} as a time. Use a relative age (30m, 2h, 7d, 1w) "
             "or an ISO 8601 instant (2026-08-21, 2026-08-21T04:00:00Z)."
         ) from None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+
+
+def _window_text(since: datetime | None, until: datetime | None) -> str:
+    """`` in [<since>, <until|now>)`` when a window was asked for, else ``""``."""
+    if not (since or until):
+        return ""
+    return f" in [{since.isoformat() if since else '-'}, {until.isoformat() if until else 'now'})"
+
+
+def _print_type_counts(
+    args: argparse.Namespace,
+    filters: dict[str, str],
+    since: datetime | None,
+    until: datetime | None,
+) -> None:
+    """``security events --by-type``: count and stored bytes per event type in the window.
+
+    Read-only, and over every row in the window: the listing's options that shape rows
+    (``-n``, ``--format``, ``--out``) do not apply, so each one typed is named on stderr
+    and dropped.
+    """
+    from kiro_crew.sel import sel_key_problem
+    from kiro_crew.sel_filter import count_by_type, render_type_counts
+
+    log = sel()
+    key_problem = sel_key_problem(log)
+    if key_problem:
+        print(
+            f"warning: {key_problem} Showing the live log only, unverified; "
+            "new events are not being recorded.",
+            file=sys.stderr,
+        )
+    if getattr(args, "limit_given", False):
+        print("warning: -n applies to the event listing, not --by-type; ignored", file=sys.stderr)
+    if (getattr(args, "format", "") or "text").lower() != "text":
+        print(
+            "warning: --format applies to the event listing, not --by-type; ignored",
+            file=sys.stderr,
+        )
+    if getattr(args, "out", ""):
+        print(
+            "warning: --out applies to --format jsonl or csv, not --by-type; ignored",
+            file=sys.stderr,
+        )
+    counts = count_by_type(log, filters=filters, since=since, until=until)
+    window = _window_text(since, until)
+    if not counts.rows:
+        what = "matched the filters" if any(filters.values()) else "recorded"
+        print(f"No security events {what}{window}.")
+        return
+    print("\n".join(render_type_counts(counts, window)))
 
 
 def _security(args: argparse.Namespace) -> None:
-    """Security audit and deny list commands."""
+    """Security audit, deny list and evidence report commands."""
 
     action = getattr(args, "sec_action", None)
     if action == "deny-list":
@@ -105,8 +161,8 @@ def _security(args: argparse.Namespace) -> None:
             _denied_state,
             _read_denied_data,
             build_denied_commands_snapshot,
+            profile_only_rule_ids,
         )
-        from kiro_crew.security import pinned_builtin_command_ids
 
         rows = {
             r["pattern"]: r
@@ -119,19 +175,12 @@ def _security(args: argparse.Namespace) -> None:
         # therefore not enforced everywhere and gets its own section.
         state = _denied_state(_read_denied_data())
         opted_out = set(state["disabled_ids"])
-        ceiling_pins = pinned_builtin_command_ids()
-
-        def _profile_only(p: str) -> bool:
-            row = rows.get(p, {})
-            rid = row.get("id")
-            return (
-                row.get("lock_reason") == "policy"
-                and rid not in ceiling_pins
-                and (state["disable_all"] or rid in opted_out)
-            )
+        profile_only_ids = profile_only_rule_ids(rows.values(), state)
 
         lock_notes = {"floor": "  (always on: floor rule)", "policy": "  (kept on: governance pin)"}
-        profile_only = [p for p in BUILTIN_DENY_PATTERNS if _profile_only(p)]
+        profile_only = [
+            p for p in BUILTIN_DENY_PATTERNS if rows.get(p, {}).get("id") in profile_only_ids
+        ]
         enforced = [
             p
             for p in BUILTIN_DENY_PATTERNS
@@ -246,20 +295,124 @@ def _security(args: argparse.Namespace) -> None:
             since = parse_time_selector(getattr(args, "since", "") or "")
             until = parse_time_selector(getattr(args, "until", "") or "")
         except ValueError as exc:
-            print(f"❌ {exc}")
+            print(f"❌ {exc}", file=sys.stderr)
             sys.exit(2)
         if since and until and since >= until:
-            print("❌ --since must be earlier than --until")
+            print("❌ --since must be earlier than --until", file=sys.stderr)
             sys.exit(2)
-        events = sel().recent(limit=limit, since=since, until=until)
-        window = ""
-        if since or until:
-            window = (
-                f" in [{since.isoformat() if since else '-'}, "
-                f"{until.isoformat() if until else 'now'})"
+        from contextlib import ExitStack, suppress
+        from pathlib import Path
+
+        from kiro_crew import platform_compat
+        from kiro_crew.owner_only_files import owner_only_opener
+        from kiro_crew.sel import sel_key_problem
+        from kiro_crew.sel_filter import (
+            CLI_SCAN_LIMIT,
+            FIELD_KEYS,
+            build_manifest,
+            render_csv,
+            render_jsonl,
+            select_events,
+        )
+
+        filters = {name: getattr(args, name, "") or "" for name in FIELD_KEYS}
+        if getattr(args, "by_type", False):
+            _print_type_counts(args, filters, since, until)
+            return
+        fmt = (getattr(args, "format", "") or "text").lower()
+        if fmt not in ("text", "jsonl", "csv"):
+            print(
+                f"warning: --format {safe_terminal_line(fmt)} is not text, jsonl or csv; "
+                "showing text",
+                file=sys.stderr,
             )
+            fmt = "text"
+        out_name = getattr(args, "out", "") or ""
+        if out_name and fmt == "text":
+            print("warning: --out applies to --format jsonl or csv; ignored", file=sys.stderr)
+            out_name = ""
+        export_all = fmt != "text" and not getattr(args, "limit_given", False)
+        log = sel()
+        key_problem = sel_key_problem(log)
+        if key_problem:
+            print(
+                f"warning: {key_problem} Showing the live log only, unverified; "
+                "new events are not being recorded.",
+                file=sys.stderr,
+            )
+        picked = select_events(
+            log,
+            limit=None if export_all else limit,
+            filters=filters,
+            since=since,
+            until=until,
+            scan_limit=CLI_SCAN_LIMIT,
+        )
+        events = picked.rows
+        if picked.scan_capped:
+            print(
+                f"note: looked at the newest {CLI_SCAN_LIMIT} rows only; set an earlier --until "
+                "to reach older rows",
+                file=sys.stderr,
+            )
+        if fmt != "text":
+            ordered = list(reversed(events))
+            payload = render_jsonl(ordered) if fmt == "jsonl" else render_csv(ordered)
+            manifest = build_manifest(
+                ordered,
+                fmt=fmt,
+                payload=payload,
+                filters=filters,
+                since=since,
+                until=until,
+                scan_capped=picked.scan_capped,
+                now=datetime.now(tz=timezone.utc),
+            )
+            if not out_name:
+                sys.stdout.write(payload)
+                first, last = (str(manifest[f"chain_hash_{end}"]) for end in ("first", "last"))
+                print(
+                    f"rows={manifest['rows']} first={safe_terminal_line(first)} "
+                    f"last={safe_terminal_line(last)}",
+                    file=sys.stderr,
+                )
+                return
+            shown = safe_terminal_line(Path(out_name).name)
+            created: list[Path] = []
+            try:  # claim both names exclusively before either gets text
+                target = Path(out_name).expanduser()
+                if not target.name:  # "." and "/" name a directory: refuse before any claim
+                    print("Error: --out needs a file name, not a directory", file=sys.stderr)
+                    sys.exit(1)
+                side = target.with_name(target.name + ".manifest.json")
+                with ExitStack() as stack:
+                    handles = []
+                    for path in (target, side):
+                        handle = stack.enter_context(
+                            open(path, "x", encoding="utf-8", newline="", opener=owner_only_opener)
+                        )
+                        created.append(path)
+                        platform_compat.restrict_to_owner(path)  # lockdown-ok: new empty file
+                        handles.append(handle)
+                    handles[0].write(payload)
+                    handles[1].write(json.dumps(manifest, indent=2) + "\n")
+            except (OSError, RuntimeError, ValueError) as exc:  # never str(exc): it quotes a path
+                for path in created:
+                    with suppress(OSError):
+                        path.unlink(missing_ok=True)
+                why = type(exc).__name__
+                if isinstance(exc, FileExistsError):
+                    why = "it or its manifest already exists; nothing written"
+                elif isinstance(exc, OSError) and exc.strerror:
+                    why += f" ({exc.strerror})"
+                print(f"Error: could not write {shown}: {why}", file=sys.stderr)
+                sys.exit(1)
+            print(f"Wrote {len(events)} event(s) to {shown} and {shown}.manifest.json")
+            return
+        window = _window_text(since, until)
         if not events:
-            print(f"No security events recorded{window}.")
+            what = "matched the filters" if any(filters.values()) else "recorded"
+            print(f"No security events {what}{window}.")
             return
         print(f"📋 Last {len(events)} security event(s){window}:\n")
 
@@ -306,8 +459,16 @@ def _security(args: argparse.Namespace) -> None:
         # mid-verification) leaves the ROTATED segments unchecked, and the
         # command whose job is to surface tampering must not call that run
         # "intact" over the live log alone.
-        result = sel().verify_integrity(detailed=True)
-        if not result.history_verifiable:
+        from kiro_crew.sel import sel_key_problem
+
+        log = sel()
+        key_problem = sel_key_problem(log)
+        if key_problem:
+            print(f"❌ {key_problem} The chain cannot be verified without it.", file=sys.stderr)
+            raise SystemExit(1)
+        result = log.verify_integrity(detailed=True)
+        status = result.status
+        if status == "unverifiable":
             # The live-log clause is derived from the SAME pass's counts, so
             # it can never claim "intact" over entries that did not verify.
             if result.total and result.total != result.valid:
@@ -324,9 +485,9 @@ def _security(args: argparse.Namespace) -> None:
                 f"Rotated segments were not checked — {live}."
             )
             raise SystemExit(1)
-        elif result.total == 0:
+        elif status == "empty":
             print("No security events to verify.")
-        elif result.total == result.valid:
+        elif status == "intact":
             print(f"✅ HMAC chain intact: {result.total} entries verified.")
         else:
             print(
@@ -334,8 +495,13 @@ def _security(args: argparse.Namespace) -> None:
                 f"valid, {result.total - result.valid} tampered."
             )
             raise SystemExit(1)
+    elif action == "report":
+        from kiro_crew.cli_security_report import security_report_cmd
+
+        if rc := security_report_cmd(args):
+            raise SystemExit(rc)
     else:
-        print("Usage: kirocrew security {audit|deny-list|events|verify}")
+        print("Usage: kirocrew security {audit|deny-list|events|verify|report}")
 
 
 def _print_denied_command_summary(*, ids: bool) -> None:
@@ -372,6 +538,41 @@ def _print_denied_command_summary(*, ids: bool) -> None:
         print("     (add --ids for rule ids, or see Settings → Security)")
 
 
+def _control_text(control: object) -> str:
+    """One governed control in words, such as ``allow only: a, b``, never a dataclass repr."""
+    from kiro_crew.platform.governance import (
+        MODE_ALLOW,
+        CapabilityGate,
+        OrdinalControl,
+        ScopedMap,
+        ScopedRuleset,
+        _AndRuleset,
+    )
+
+    if isinstance(control, ScopedRuleset):
+        if control.mode == MODE_ALLOW:
+            listed = ", ".join(map(safe_terminal_line, control.allow))
+            return f"allow only: {listed}" if control.allow else "allow nothing"
+        listed = ", ".join(map(safe_terminal_line, control.deny))
+        return f"allow all except: {listed}" if control.deny else "allow all"
+    if isinstance(control, _AndRuleset):
+        return f"{_control_text(control.outer)}, and {_control_text(control.inner)}"
+    if isinstance(control, OrdinalControl):
+        return safe_terminal_line(control.value)
+    if isinstance(control, CapabilityGate):
+        return ("enabled" if control.enabled else "disabled") + "".join(
+            f"; {safe_terminal_line(name)}: {_control_text(rule)}"
+            for name, rule in sorted(control.scopes.items())
+        )
+    if isinstance(control, ScopedMap):
+        return _control_text(control.members) + "".join(
+            f"; {safe_terminal_line(f'{member}.{leaf}')}: {_control_text(rule)}"
+            for member, leaves in sorted(control.posture.items())
+            for leaf, rule in sorted(leaves.items())
+        )
+    return safe_terminal_line(str(control))
+
+
 def _policy(args: argparse.Namespace) -> None:
     """Governance policy + profile inspection (read-only; safe to expose to LLM).
 
@@ -404,7 +605,7 @@ def _policy(args: argparse.Namespace) -> None:
         if not ceiling.controls:
             print("   (no governed scopes)")
         for scope in sorted(ceiling.controls):
-            print(f"   • {scope}: {ceiling.controls[scope]}")
+            print(f"   • {scope}: {_control_text(ceiling.controls[scope])}")
         _print_denied_command_summary(ids=getattr(args, "ids", False))
 
     elif action == "validate":
@@ -442,6 +643,7 @@ def _policy(args: argparse.Namespace) -> None:
         from kiro_crew.platform.governance_profiles import (
             _STORE,
             _profiles_dir,
+            fallback_profile_cause,
             fallback_profile_names,
         )
 
@@ -477,6 +679,9 @@ def _policy(args: argparse.Namespace) -> None:
                 if status != "OK":
                     ok = False
                 print(f"   profile {f.name}: {status}")
+                cause = safe_terminal_line(fallback_profile_cause(f.stem)) if failed else ""
+                if cause:
+                    print(f"      cause: {cause}")
         else:
             print("   (no profiles directory)")
         if not ok:
@@ -526,12 +731,17 @@ def _policy(args: argparse.Namespace) -> None:
         # Without this warning the broken file reads as a deliberate, normal one. Enforcement is correct
         # either way; the warning only lets the operator tell a lockdown they
         # wrote from a file that failed to load.
-        from kiro_crew.platform.governance_profiles import fallback_profile_names
+        from kiro_crew.platform.governance_profiles import (
+            fallback_profile_cause,
+            fallback_profile_names,
+        )
 
         if args.name in fallback_profile_names():
+            cause = safe_terminal_line(fallback_profile_cause(args.name)) or (
+                "unreadable, invalid, or a missing, chained or broken 'extends' parent"
+            )
             print(
-                f"⚠️  profile {args.name!r} failed to load (unreadable, invalid, or a "
-                "missing, chained or broken 'extends' parent) and is running as the "
+                f"⚠️  profile {args.name!r} failed to load ({cause}) and is running as the "
                 "fallback profile shown below. Fix the file, or the parent it extends, "
                 "in ~/.kiro/crew/profiles/.",
                 file=sys.stderr,
@@ -541,7 +751,7 @@ def _policy(args: argparse.Namespace) -> None:
         if not prof.controls:
             print("   (no governed scopes — inherits policy ceiling unchanged)")
         for scope in sorted(prof.controls):
-            print(f"   • {scope}: {prof.controls[scope]}")
+            print(f"   • {scope}: {_control_text(prof.controls[scope])}")
 
     elif action == "source":
         _print_policy_source()

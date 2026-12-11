@@ -36,8 +36,8 @@ import {
   X,
 } from 'lucide-react'
 import type { McpServer } from '../../types'
-import type { ConnectionStatus } from '../../api/client/connections'
-import { fmtDate, fmtList } from '../../i18n/format'
+import type { ConnectionAppManifest, ConnectionStatus } from '../../api/client/connections'
+import { fmtDate, fmtList, joinSentences } from '../../i18n/format'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import ProviderLogo, { PROVIDER_LOGO_SLUGS } from './ProviderLogo'
@@ -54,6 +54,7 @@ const CREW_SIGN_IN_SETTING_ID = 'developer.mcp-sign-in-by-kiro-crew'
 import { isValidLoopbackReturnAddress, normalizeLoopbackReturnAddress } from '../../utils/loopbackReturnAddress'
 import { isElectron } from '../../lib/electron'
 import { useDocumentImeLatch, useImeGuard } from '../../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import {
   errorIndicatesProviderRejection,
   type ConnectionAction,
@@ -111,6 +112,8 @@ interface ConnectionCardProps {
    *  on the connected row; it never removes an action, because the sign-in runs
    *  on Kiro CLI and its grant is real for Kiro CLI chats. */
   backendLacksOauth?: boolean
+  /** Turning MCP sign-in by Kiro Crew on would serve this card. */
+  crewSignInOffered?: boolean
   /** The `needs-configuration` card is waiting for Crew's own sign-in, not for an
    *  OAuth app: its instruction and its link point at that setting. */
   needsCrewSignIn?: boolean
@@ -128,6 +131,10 @@ interface ConnectionCardProps {
   /** Where this card's sign-in returns, from the status row; shown beside the
    *  consent actions so the user can hand it to an org admin. */
   signInRedirect?: ConnectionStatus['signInRedirect']
+  /** The OAuth app the gateway generates for this card (GET
+   *  /api/connections/app-manifests). While the card needs its app, the
+   *  "Before you connect" tip offers to create it and to copy its manifest. */
+  appManifest?: ConnectionAppManifest
   busy?: ConnectionAction
   /** The provider NAME (not slug) of whichever card currently owns the single
    *  in-flight Connections Test, or undefined when none is running. Used only
@@ -203,11 +210,14 @@ const PREREQUISITE_KEYS = {
  * needs attention) or carry a form (the remote return-address relay) -- copy
  * about what an action will do or needs is neither, and goes here.
  */
-function PrerequisiteTip({ label, heading, text, redirect, link }: {
+function PrerequisiteTip({ label, heading, text, redirect, link, app }: {
   label: string
   heading: string
   /** A plain string, or a `Trans` when a step links somewhere. */
   text: ReactNode
+  /** The provider's OAuth app the gateway can generate: a button that opens
+   *  the vendor's create page with it filled in, and one that copies it. */
+  app?: { provider: string; manifest: ConnectionAppManifest; inSteps?: boolean }
   /** Where this card's sign-in returns, each value with its own copy control, so
    *  an org admin can be handed the whole address (`signInRedirect` on the
    *  status row). */
@@ -228,7 +238,7 @@ function PrerequisiteTip({ label, heading, text, redirect, link }: {
   const open = pinned || hovered
   // A bubble with a link or a copy control is something to operate, not just
   // read, so it is a non-modal dialog the icon's Tab moves into.
-  const interactive = !!(link || redirect)
+  const interactive = !!(link || redirect || app)
   // IMEs cycle candidates with Tab, so a Tab the bubble re-aims is claimed
   // first: one the IME owns keeps its composition (see useDocumentImeLatch).
   const tipImeLatch = useDocumentImeLatch(open && interactive)
@@ -255,10 +265,20 @@ function PrerequisiteTip({ label, heading, text, redirect, link }: {
     btnRef.current?.focus()
   }
 
+  // Escape dismisses the open bubble through the page-wide Escape stack
+  // (#25202), so one press closes the bubble and nothing under it. Gated on
+  // `open`, not `pinned`: a tip opened by keyboard focus alone must still
+  // dismiss on Escape (WCAG 1.4.13).
+  useEscapeLayer(open, () => {
+    if (tipRef.current?.contains(document.activeElement)) backToIcon()
+    setPinned(false)
+    setHovered(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
   useEffect(() => {
-    // Gated on `open`, not `pinned`: a tip opened by keyboard focus alone must
-    // still dismiss on Escape (WCAG 1.4.13), and an outside click may as well
-    // clear a merely-hovered tip too. A press INSIDE the bubble neither passes
+    // Gated on `open`, not `pinned`: an outside click may as well clear a
+    // merely-hovered tip too. A press INSIDE the bubble neither passes
     // through (the bubble is pointer-eventful, so a control hidden beneath it —
     // worst case a sibling Connect starting an unchosen OAuth flow — is never
     // the target) nor dismisses, so the steps stay drag-selectable; dismissal
@@ -267,12 +287,6 @@ function PrerequisiteTip({ label, heading, text, redirect, link }: {
     const onDown = (e: MouseEvent) => {
       if (btnRef.current?.contains(e.target as Node)) return
       if (tipRef.current?.contains(e.target as Node)) return
-      setPinned(false)
-      setHovered(false)
-    }
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (tipRef.current?.contains(document.activeElement)) backToIcon()
       setPinned(false)
       setHovered(false)
     }
@@ -286,11 +300,9 @@ function PrerequisiteTip({ label, heading, text, redirect, link }: {
       setHovered(false)
     }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     document.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
       document.removeEventListener('scroll', onScroll, true)
     }
   }, [open])
@@ -370,7 +382,12 @@ function PrerequisiteTip({ label, heading, text, redirect, link }: {
           style={{ ...pos(), backgroundColor: 'var(--card)', boxShadow: 'var(--shadow-lg)' }}
         >
           <span id={headingId} className="block font-medium text-text-strong">{heading}</span>
-          {text && <span className="mt-0.5 block">{text}</span>}
+          {/* The app comes first: every later step needs its Client ID and
+              Client Secret. When the text already numbers the steps (step 1
+              creates the app), the buttons follow it with no line of their own. */}
+          {app && !app.inSteps && <CreateAppActions provider={app.provider} manifest={app.manifest} hint />}
+          {text && <span className={`${app && !app.inSteps ? 'mt-2' : 'mt-0.5'} block`}>{text}</span>}
+          {app?.inSteps && <CreateAppActions provider={app.provider} manifest={app.manifest} hint={false} />}
           {redirect && (
             <>
               <span className="mt-1.5 block text-muted">{redirect.caption}</span>
@@ -384,6 +401,58 @@ function PrerequisiteTip({ label, heading, text, redirect, link }: {
           )}
         </div>
       }</OverlayPortal>}
+    </>
+  )
+}
+
+/** Create the provider's OAuth app from the manifest the gateway generated, or
+ *  copy that manifest. The create link opens the vendor's page in a new tab,
+ *  and only an https link is offered. The copy acknowledgment and its refusal
+ *  work as `RedirectValue`'s do. */
+function CreateAppActions({ provider, manifest, hint }: { provider: string; manifest: ConnectionAppManifest; hint: boolean }) {
+  const { t } = useTranslation()
+  const [failed, setFailed] = useState(false)
+  const copyRef = useRef<HTMLButtonElement>(null)
+  const { copyStatus, copyPath } = useCopyAck(manifest.manifest, async () => {
+    const ok = await copyToClipboard(manifest.manifest)
+    setFailed(!ok)
+    return ok
+  })
+  const copied = copyStatus === 'copied'
+  const createUrl = manifest.create_url.startsWith('https://') ? manifest.create_url : ''
+  return (
+    <>
+      {hint && <span className="mt-0.5 block">{t('pages.connectionsPage.create_app_hint', { provider })}</span>}
+      <span className="mt-1.5 flex flex-wrap items-center gap-2">
+        {createUrl && (
+          <a
+            href={createUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-[11px] font-medium text-accent-fg hover:opacity-90"
+          >
+            {t('pages.connectionsPage.create_provider_app', { provider })} <ExternalLink className="lucide-inline" aria-hidden="true" />
+          </a>
+        )}
+        <button
+          ref={copyRef}
+          type="button"
+          onClick={() => void copyPath()}
+          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text hover:bg-bg-hover hover:text-text-strong"
+        >
+          {copied ? <Check className="h-3.5 w-3.5 text-ok" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+          <span aria-live="polite">{copied ? t('pages.connectionsPage.app_manifest_copied') : t('pages.connectionsPage.copy_app_manifest')}</span>
+        </button>
+      </span>
+      {failed && (
+        <ErrorNotice
+          variant="inline"
+          message={t('pages.connectionsPage.app_manifest_copy_failed')}
+          askAgent={false}
+          onDismiss={() => { copyRef.current?.focus(); setFailed(false) }}
+          className="mt-0.5"
+        />
+      )}
     </>
   )
 }
@@ -506,12 +575,14 @@ function ConnectionCard({
   grantSharedWith,
   grantSharedUnconfirmed,
   backendLacksOauth = false,
+  crewSignInOffered = false,
   needsCrewSignIn = false,
   crewSignInNotOwned = false,
   crewMintRefused,
   signInInChat = false,
   crewHeld = false,
   signInRedirect,
+  appManifest,
   busy,
   testingProvider,
   feedbackSlots,
@@ -805,21 +876,22 @@ function ConnectionCard({
     ? t('pages.connectionsPage.stored_sign_in_no_server', { provider: provider.name })
     : ''
   // Caveats first: they are the part a user can read without the provider's setup terms.
-  const prerequisiteText = [storedSignIn, backendCaveat, providerPrerequisite].filter(Boolean).join(' ')
+  const prerequisiteText = joinSentences([storedSignIn, backendCaveat, providerPrerequisite])
   const sharedGrant = (grantSharedWith && grantSharedWith.length > 0) || grantSharedUnconfirmed
   const sharedText = sharedGrant
-    ? `${
+    ? joinSentences([
         grantSharedWith && grantSharedWith.length > 0
           ? t('pages.connectionsPage.grant_shared_fact', { names: fmtList(grantSharedWith) })
-          : t('pages.connectionsPage.grant_shared_fact_unconfirmed')
-      } ${t('pages.connectionsPage.grant_shared_caveat')}`
+          : t('pages.connectionsPage.grant_shared_fact_unconfirmed'),
+        t('pages.connectionsPage.grant_shared_caveat'),
+      ])
     : ''
   // A shared row already has a Disconnect tip, so the caveat joins it. A row
   // that is not shared has no tip to join, and the card rule allows one tip per
   // row and no new heading key, so there the caveat is a fact about the
   // current state and rides the status list instead (chatUseNote below).
   const kasSignInNote = signInInChat ? t('pages.connectionsPage.chat_use_kas_sign_in', { word: provider.slug }) : ''
-  const connectedTipText = sharedGrant ? [sharedText, backendCaveat, kasSignInNote].filter(Boolean).join(' ') : ''
+  const connectedTipText = sharedGrant ? joinSentences([sharedText, backendCaveat, kasSignInNote]) : ''
   const chatUseNote = (backendLacksOauth || signInInChat) && !sharedGrant
   // The address the sign-in returns to, for an org admin's redirect allowlist:
   // one exact URI when Crew registers it, else the loopback origins on any port.
@@ -836,6 +908,11 @@ function ConnectionCard({
   // in the same tip as the caveat that sends the user there.
   const adminGuide = docSectionHref(provider.org_admin_guide)
   const link = adminGuide ? { href: adminGuide, label: t('pages.connectionsPage.org_admin_checklist_link') } : undefined
+  // Only on a card that still needs its OAuth app; the page passes none once
+  // the app's client is saved.
+  const createApp = state === 'needs-configuration' && appManifest
+    ? { provider: provider.name, manifest: appManifest }
+    : undefined
   const prerequisiteTip = prerequisiteText || redirect ? (
     <PrerequisiteTip
       label={t('pages.connectionsPage.prerequisites_for_provider', { provider: provider.name })}
@@ -860,12 +937,23 @@ function ConnectionCard({
         label={t('pages.connectionsPage.prerequisites_for_provider', { provider: provider.name })}
         heading={t('pages.connectionsPage.before_you_connect')}
         text={(
-          <Trans
-            i18nKey="pages.connectionsPage.needs_crew_sign_in_help"
-            values={{ provider: provider.name }}
-            components={{ settingsLink: <Link to={settingsPath({ tab: 'agent' })} className="underline hover:text-accent" /> }}
-          />
+          // With an app to create, creating it is step 1 of the same numbered
+          // list, and its last step says where the Client ID and Secret go.
+          createApp ? (
+            <Trans
+              i18nKey="pages.connectionsPage.needs_crew_sign_in_with_app_help"
+              values={{ provider: provider.name, tab: t('settings.tabs.agent.label') }}
+              components={{ settingsLink: <Link to={settingsPath({ tab: 'agent' })} className="underline hover:text-accent" /> }}
+            />
+          ) : (
+            <Trans
+              i18nKey="pages.connectionsPage.needs_crew_sign_in_help"
+              values={{ provider: provider.name, tab: t('settings.tabs.agent.label') }}
+              components={{ settingsLink: <Link to={settingsPath({ tab: 'agent' })} className="underline hover:text-accent" /> }}
+            />
+          )
         )}
+        app={createApp && { ...createApp, inSteps: true }}
       />
       <Link
         to={settingsPath({ tab: 'developer', sub: 'feature-previews', highlight: CREW_SIGN_IN_SETTING_ID })}
@@ -931,14 +1019,14 @@ function ConnectionCard({
             </span>
           )}
         </span>
-        <h3 className="m-0 min-w-0 flex-1 truncate text-[14px] font-semibold text-text-strong">
+        <h3 className="-m-1 min-w-0 flex-1 truncate p-1 text-[14px] font-semibold text-text-strong">
           {toggle ? (
             <button
               type="button"
               onClick={toggle.onToggle}
               aria-expanded={open}
               aria-controls={toggle.panelId}
-              className="inline-flex max-w-full items-center gap-1 border-none bg-transparent p-0 text-left font-semibold text-text-strong hover:text-accent"
+              className="inline-flex max-w-full items-center gap-1 border-none bg-transparent p-0 text-left font-semibold text-text-strong hover:text-accent focus-visible:rounded-md"
             >
               <span className="min-w-0 truncate">{provider.name}</span>
               <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
@@ -1127,7 +1215,10 @@ function ConnectionCard({
                 <PrerequisiteTip
                   label={t('pages.connectionsPage.prerequisites_for_provider', { provider: provider.name })}
                   heading={t('pages.connectionsPage.before_you_connect')}
-                  text={t('pages.connectionsPage.needs_configuration_help', { provider: provider.name })}
+                  // With an app to create, its line already says what Set up {provider}
+                  // does; the generic setup text would describe a second way.
+                  text={createApp ? '' : t('pages.connectionsPage.needs_configuration_help', { provider: provider.name })}
+                  app={createApp}
                 />
               )}
               {/* Not a Connect button: the missing step is the OAuth app part,
@@ -1320,16 +1411,23 @@ function ConnectionCard({
               const helpLabel = slot.value.help
                 ? t('pages.connectionsPage.documentation')
                 : ''
+              const settingLabel = slot.value.crewSignIn
+                ? t('pages.connectionsPage.open_crew_sign_in_setting')
+                : ''
               return (
                 <div
                   key={slot.slug}
                   aria-hidden="true"
-                  data-placeholder={[slot.value.text, slot.value.detail, revokeLabel, helpLabel].filter(Boolean).join(' ')}
+                  data-placeholder={[slot.value.crewSignIn?.text ?? slot.value.text, slot.value.detail, revokeLabel, helpLabel, settingLabel].filter(Boolean).join(' ')}
                   className="invisible col-start-1 row-start-1 before:content-[attr(data-placeholder)]"
                 />
               )
             }
             const isError = slot.value.kind === 'error'
+            // A card that MCP sign-in by Kiro Crew would serve once turned on: the
+            // line that names that switch, with its link.
+            const crewSignInText = crewSignInOffered ? slot.value.crewSignIn?.text : undefined
+            const shownText = crewSignInText ?? slot.value.text
             return (
               <div
                 key={slot.slug}
@@ -1357,8 +1455,8 @@ function ConnectionCard({
                      generic action failure; the single-flight refusal separately
                      has no diagnosis to hand over, being self-describing and
                      self-correcting (wait for the running test, click again). */
-                  <ErrorNotice variant="inline" message={slot.value.text} report={slot.value.report} />
-                ) : slot.value.text}
+                  <ErrorNotice variant="inline" message={shownText} report={slot.value.report} />
+                ) : shownText}
                 {slot.value.detail && (
                   <>
                     {' '}
@@ -1379,6 +1477,17 @@ function ConnectionCard({
                     <a href={slot.value.help.href} target="_blank" rel="noopener noreferrer" className="font-medium text-accent hover:text-accent-hover">
                       {t('pages.connectionsPage.documentation')} <ExternalLink className="lucide-inline" aria-hidden="true" />
                     </a>
+                  </>
+                )}
+                {crewSignInText && (
+                  <>
+                    {' '}
+                    <Link
+                      to={settingsPath({ tab: 'developer', sub: 'feature-previews', highlight: CREW_SIGN_IN_SETTING_ID })}
+                      className="font-medium text-accent hover:text-accent-hover"
+                    >
+                      {t('pages.connectionsPage.open_crew_sign_in_setting')}
+                    </Link>
                   </>
                 )}
               </div>

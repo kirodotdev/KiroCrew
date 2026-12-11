@@ -1,4 +1,4 @@
-"""The agent tools first-party apps declare, read once per manifest change, for every reader.
+"""The agent tools apps declare, read once per manifest or approval change, for every reader.
 
 An app's manifest ``agentTools`` block (``apps/manifest_agent_tools.py``) declares MCP
 tools the app serves from its own process. Three core readers build on this module, and
@@ -13,7 +13,7 @@ none of them names an app:
   against the declaration and hands it to the app's own declared route.
 
 Trust. A declaration is data the core checks; no app code is imported here or in the
-MCP server. Only a FIRST-PARTY app's block is read, in one of two ways:
+MCP server. A FIRST-PARTY app's block is read with no grant, in one of two ways:
 
 - a name in ``execution.builtin_app_names()`` (a shipped manifest declares it AND the
   builtin owns the installed slot), with the block read from that shipped
@@ -25,13 +25,18 @@ MCP server. Only a FIRST-PARTY app's block is read, in one of two ways:
   wheel copy is released, so the block is read from the adopted record's own
   ``app.json``, and a tool is kept only when it equals, route included, one the wheel
   copy's shipped block declares: the wheel copy is the ceiling, so an edited or
-  drifted declaration lists nothing, and narrower (fewer tools) is accepted.
+  drifted declaration lists nothing, and narrower (fewer tools) is accepted. Once a
+  release deletes the wheel copy, the block its pin row froze from that copy stands in
+  for it (:func:`shipped_tools`), so the ceiling is the last shipped copy's, no wider.
 
 The tools are listed under ``kirocrew-core``, which the default agent auto-approves as
-a whole server, so a tool listed there skips the permission prompt; a third-party
-app's tools have no such grant, and any other installed or registry app's block is
-therefore ignored here until a listing path exists that asks before each call. Such an
-app can still ship its own ``mcpServers`` entry, which is approved per call.
+a whole server, so a tool listed there skips the permission prompt. A third-party app's
+block is therefore listed only tool by tool, as the owner approved it: the install card
+shows each declared tool, installing approves those entries, and an update that adds or
+changes a tool holds it back until the owner approves it on the app's page
+(:func:`third_party_tools`, ``apps/agent_tool_grants.py``). Those rules are narrower:
+the block is read from the data-home ``app.json``, with no stated ``namespace`` other
+than the app's own, no ``strictSession`` tool, and no name a first-party tool has.
 
 The reader keeps a tool only when the app's whole block parsed cleanly, its name is in
 the app's namespace, and no other app declares the same name. A name a core tool
@@ -40,7 +45,8 @@ so the core tool keeps its handler and schema. The deny universe of an app agent
 (:func:`shipped_tools`) names every tool a shipped first-party manifest declares, whether
 its app is installed, switched off or neither, so a scoped agent is never handed a tool
 by an install that happens after it was materialized; the gateway refuses a call to an
-app that is not enabled.
+app that is not enabled. A deleted wheel copy's frozen block is in that universe too,
+so a tool its adopted record lists is still withheld from every other app's agent.
 
 The scan stats ``<apps dir>/<name>/app.json`` for every installed app and caches the
 result on each file's ``(mtime_ns, size)`` and on the first-party sets, so a
@@ -50,12 +56,13 @@ adopted-record trust is read only for an installed name whose wheel copy declare
 
 from __future__ import annotations
 
+import copy
 import functools
 import logging
 import os
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -65,6 +72,7 @@ from kiro_crew.apps.manifest import (
     AgentToolDecl,
     AppManifest,
 )
+from kiro_crew.apps.manifest_agent_tools import AgentToolsConfig
 
 if TYPE_CHECKING:
     from kiro_crew.validation_parts.field_engine import ToolSchema
@@ -74,11 +82,13 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class DeclaredTool:
-    """One tool a first-party app declares, with the app and route that serve it."""
+    """One tool an app declares, with the app and route that serve it."""
 
     app: str
     route: str
     decl: AgentToolDecl
+    #: The app is not first party: the tool is listed only once the owner approved it.
+    third_party: bool = False
 
     @property
     def name(self) -> str:
@@ -87,6 +97,7 @@ class DeclaredTool:
 
 _cache_lock = threading.Lock()
 _cache: tuple[tuple[Any, ...], tuple[DeclaredTool, ...]] | None = None
+_third_party_cache: tuple[tuple[Any, ...], tuple[DeclaredTool, ...]] | None = None
 
 
 def _fingerprint(root: str) -> tuple[Any, ...]:
@@ -117,13 +128,18 @@ def _first_party_apps() -> frozenset[str]:
         return frozenset()
 
 
-def _adopted_first_party_apps(installed: Iterable[str], builtin: frozenset[str]) -> frozenset[str]:
-    """The installed former built-ins adopted from their pin: see the module docstring's Trust.
+def adopted_first_party_apps(
+    names: Iterable[str], builtin: frozenset[str] = frozenset()
+) -> frozenset[str]:
+    """Those of *names* that are former built-ins adopted from their pin, *builtin* aside.
 
-    Only a name the wheel copy declares tools for is asked, so a host with no such
-    adopted record reads no config here.
+    See the module docstring's Trust. Only a name the wheel copy declares tools for (or,
+    once deleted, its pin row's frozen block, :func:`shipped_tools`) is asked, so a host
+    with no such adopted record reads no config here. The tool gate's agent-to-app map
+    keeps the agents of the same apps (``builtin_adoption_gate._publish``), so the gate
+    knows an adopted app's own agents exactly when this set names the app.
     """
-    candidates = {t.app for t in shipped_tools()}.intersection(installed) - builtin
+    candidates = {t.app for t in shipped_tools()}.intersection(names) - builtin
     if not candidates:
         return frozenset()
     from kiro_crew.apps.builtin_adoption_gate import adopted_under_pin_trust
@@ -131,19 +147,37 @@ def _adopted_first_party_apps(installed: Iterable[str], builtin: frozenset[str])
     return frozenset(name for name in sorted(candidates) if adopted_under_pin_trust(name))
 
 
+def _read_data_home_manifest(name: str) -> AppManifest:
+    """Read the app manifest without following links."""
+    from kiro_crew import hooks
+    from kiro_crew.apps.manager import app_dir
+    from kiro_crew.user_json import loads_user_json
+
+    root = app_dir(name)
+    raw = hooks.safe_read_file_bytes_nolink(str(root / "app.json"), str(root))
+    if raw is None:
+        raise ValueError("app.json is unreadable")
+    data = loads_user_json(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"app.json must be a JSON object, got {type(data).__name__}")
+    return AppManifest.from_dict(data)
+
+
 def _adopted_manifest(name: str) -> AppManifest | None:
     """The adopted record's own ``app.json``; its tools are held to the wheel copy's."""
-    from kiro_crew.apps.manager import app_dir
-
     try:
-        return AppManifest.from_json_file(app_dir(name) / "app.json")
+        return _read_data_home_manifest(name)
     except Exception:  # noqa: BLE001 - an unreadable manifest declares nothing
         logger.warning("app %s: adopted manifest unreadable; agentTools ignored", name)
         return None
 
 
 def _within_wheel_copy(name: str, tools: list[DeclaredTool]) -> list[DeclaredTool]:
-    """The *tools* of *name* that equal a declaration of its wheel copy, route included."""
+    """The *tools* of *name* that equal a declaration of its wheel copy, route included.
+
+    The copy's as :func:`shipped_tools` reads it: the shipped block, or the one the pin
+    row froze once a release deleted the copy.
+    """
     ceiling = [t for t in shipped_tools() if t.app == name]
     kept = [t for t in tools if t in ceiling]
     if len(kept) != len(tools):
@@ -180,6 +214,32 @@ def _shipped_first_party_roots() -> dict[str, Path]:
     for root, name in _shipped_builtin_apps():
         roots.setdefault(name, root)
     return roots
+
+
+def _frozen_copy_manifests(shipped: Iterable[str]) -> dict[str, AppManifest]:
+    """Each pinned app with no wheel copy among *shipped*, as the ``agentTools`` its row froze.
+
+    The block the pin row froze from the copy a release deleted
+    (``builtin_adoption_pins.frozen_limit_input``), parsed as a shipped manifest's is,
+    so it lists, withholds and caps exactly as that copy did. A row that froze none, or
+    a table that does not read, adds nothing. Every ``kirocrew-core`` listing reads
+    this, so the table is loaded only when it can freeze a block
+    (``credential_masks.pin_table_may_freeze``).
+    """
+    from kiro_crew.apps.credential_masks import pin_table_may_freeze
+
+    if not pin_table_may_freeze("agentTools"):
+        return {}
+    from kiro_crew.apps.builtin_adoption_pins import frozen_limit_input, load_adoption_pins
+    from kiro_crew.apps.manifest_agent_tools import AgentToolsConfig
+
+    pins = load_adoption_pins()
+    manifests: dict[str, AppManifest] = {}
+    for name in sorted(set(pins) - set(shipped)):
+        block = frozen_limit_input(pins[name], "agentTools")
+        if block:
+            manifests[name] = AppManifest(name=name, agentTools=AgentToolsConfig.from_value(block))
+    return manifests
 
 
 def _collect(
@@ -239,7 +299,7 @@ def declared_tools() -> tuple[DeclaredTool, ...]:
     rows = _fingerprint(str(apps_dir()))
     trusted = _first_party_apps() if rows else frozenset()
     adopted = (
-        _adopted_first_party_apps((row[0] for row in rows[1:]), trusted) if rows else frozenset()
+        adopted_first_party_apps((row[0] for row in rows[1:]), trusted) if rows else frozenset()
     )
     key = (rows, trusted, adopted)
     with _cache_lock:
@@ -266,19 +326,159 @@ def shipped_tools() -> tuple[DeclaredTool, ...]:
 
     Read once per process, and without the release check :func:`_first_party_manifest`
     makes: that check reads config, which a names-only tool listing never does, and an
-    app released by adoption only leaves a name that is still withheld.
+    app released by adoption only leaves a name that is still withheld. A pinned app
+    whose wheel copy a release deleted is read from the block its pin row froze
+    (:func:`_frozen_copy_manifests`), so the universe, and the adopted record's ceiling
+    (:func:`_within_wheel_copy`), stay what the last shipped copy made them.
     """
     roots = _shipped_first_party_roots()
-    return _collect(
-        sorted(roots),
-        drop_clashes=False,
-        read=lambda name: _read_shipped_manifest(name, roots[name]),
-    )
+    frozen = _frozen_copy_manifests(roots)
+
+    def read(name: str) -> AppManifest | None:
+        return _read_shipped_manifest(name, roots[name]) if name in roots else frozen[name]
+
+    return _collect(sorted({*roots, *frozen}), drop_clashes=False, read=read)
+
+
+def _third_party_manifest(name: str) -> AppManifest | None:
+    """*name*'s data-home ``app.json`` when its block may list, else ``None``.
+
+    A third-party block names tools in the app's own namespace only: a stated
+    ``namespace`` keeps a former core tool's name for a first-party app, and no
+    third-party app has one. A ``strictSession`` tool acts as the calling session,
+    which stays first-party only, so a block that declares one lists nothing.
+    """
+    try:
+        manifest = _read_data_home_manifest(name)
+    except Exception:  # noqa: BLE001 - an unreadable manifest declares nothing
+        logger.warning("app %s: manifest unreadable; agentTools ignored", name)
+        return None
+    block = manifest.agentTools
+    if block.namespace and block.namespace != name.replace("-", "_"):
+        logger.warning("app %s: agentTools namespace %r ignored", name, block.namespace)
+        return None
+    if any(tool.strict_session for tool in block.tools):
+        logger.warning("app %s: strictSession agentTools are first-party only", name)
+        return None
+    return manifest
+
+
+def _third_party_names(installed: list[str]) -> list[str]:
+    """The *installed* names that are not first party, not adopted, and no shipped app's.
+
+    A shipped app's name is never third party, so the first-party names, which read
+    every built-in's install record, are read only when some other name is asked.
+    """
+    # Adopted candidates come from shipped_tools(), so shipped names already exclude them.
+    # Its apps add a deleted copy's pin-frozen name; it reads no record, so no get_app.
+    shipped = frozenset(_shipped_first_party_roots()) | {t.app for t in shipped_tools()}
+    rest = [n for n in installed if n not in shipped]
+    if not rest:
+        return []
+    trusted = _first_party_apps()
+    return [n for n in rest if n not in trusted]
+
+
+def is_third_party(name: str) -> bool:
+    """Whether installed app *name* is third party, so its tools list only once approved."""
+    return bool(_third_party_names([name]))
+
+
+def _approved_only(tools: Iterable[DeclaredTool]) -> list[DeclaredTool]:
+    """The *tools* whose ``agentTools`` entry their app's approved set holds."""
+    from kiro_crew.apps.agent_tool_grants import GRANT_FAMILY, tool_entry
+    from kiro_crew.apps.manager import staged_app_grants
+
+    by_app: dict[str, list[DeclaredTool]] = {}
+    for tool in tools:
+        by_app.setdefault(tool.app, []).append(tool)
+    kept: list[DeclaredTool] = []
+    for app, app_tools in by_app.items():
+        entries = {tool_entry(t.route, t.decl): t for t in app_tools}
+        approved = set(staged_app_grants(app, GRANT_FAMILY, lambda: list(entries)))
+        kept.extend(t for entry, t in entries.items() if entry in approved)
+    return kept
+
+
+def third_party_tools() -> tuple[DeclaredTool, ...]:
+    """The tools of the installed third-party apps that the owner approved, enabled or not.
+
+    A third-party app is an installed app that is not first party, not adopted and
+    not under a shipped manifest's name. Its block is read from its data-home
+    ``app.json``, and a tool is kept only when the app's approved ``agentTools`` set
+    holds the tool's current entry (``apps/agent_tool_grants.py``), so a new or changed
+    declaration lists nothing until the owner approves it. A name a first-party app
+    declares, installed or shipped, stays the first-party app's, and a name two
+    third-party apps declare is neither's.
+
+    The approved set lives in a store the session sandbox masks, so this reader
+    answers in the gateway only; inside a sandbox it finds no approval and lists
+    nothing (``mcp_tools/catalog/app_tools.py`` asks the gateway instead).
+    """
+    global _third_party_cache
+    from kiro_crew.apps.manager import apps_dir
+
+    rows = _fingerprint(str(apps_dir()))
+    if not rows:
+        return ()
+    names = _third_party_names([row[0] for row in rows[1:]])
+    # Only the declarations are cached. The approval filter runs on every lookup: a
+    # lookup inside an update's swap or an install's record write is granted nothing,
+    # and a cached empty answer would outlive that window under an unchanged key.
+    key = (rows, tuple(names))
+    with _cache_lock:
+        cached = (
+            _third_party_cache[1] if _third_party_cache and _third_party_cache[0] == key else None
+        )
+    if cached is None:
+        first_party = {t.name for t in shipped_tools()} | {t.name for t in declared_tools()}
+        found = [
+            t for t in _collect(names, read=_third_party_manifest) if t.name not in first_party
+        ]
+        cached = tuple(replace(t, third_party=True) for t in found)
+        with _cache_lock:
+            _third_party_cache = (key, cached)
+    return tuple(_approved_only(cached))
+
+
+def tool_row(tool: DeclaredTool) -> dict[str, Any]:
+    """*tool* as the gateway's listing route answers it: the app, the route, and the
+    declaration in its manifest form, so :func:`tool_from_row` parses it again."""
+    decl = tool.decl
+    raw: dict[str, Any] = {
+        "name": decl.name,
+        "description": decl.description,
+        "inputSchema": copy.deepcopy(decl.input_schema),
+        "maxResultChars": decl.max_result_chars,
+        "strictSession": decl.strict_session,
+        "timeoutSeconds": decl.timeout_seconds,
+        "result": decl.result,
+    }
+    if decl.title:
+        raw["title"] = decl.title
+    return {"app": tool.app, "route": tool.route, "tool": raw}
+
+
+def tool_from_row(row: Any) -> DeclaredTool | None:
+    """The third-party tool a listing row names, checked as a manifest block is; else ``None``."""
+    if not isinstance(row, dict) or not isinstance(row.get("app"), str):
+        return None
+    block = AgentToolsConfig.from_value({"route": row.get("route"), "tools": [row.get("tool")]})
+    if block.validate(row["app"]) or len(block.tools) != 1 or block.tools[0].strict_session:
+        return None
+    return DeclaredTool(app=row["app"], route=block.route, decl=block.tools[0], third_party=True)
 
 
 def declared_tool(name: str) -> DeclaredTool | None:
-    """The declared tool called *name*, or ``None``."""
+    """The tool called *name* that a first-party app declares or the owner approved, or ``None``.
+
+    The gateway's reader: a third-party tool is looked up only when no first-party one
+    has the name, and only this process can read the owner's approvals.
+    """
     for tool in declared_tools():
+        if tool.name == name:
+            return tool
+    for tool in third_party_tools():
         if tool.name == name:
             return tool
     return None

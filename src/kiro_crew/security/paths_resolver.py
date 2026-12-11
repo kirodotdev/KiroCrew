@@ -22,6 +22,7 @@ import contextlib
 import logging
 import os
 import platform
+import posixpath
 import re
 import threading
 import time
@@ -311,19 +312,18 @@ def _pool_down_to_last_child() -> bool:
 def _child_request(op: int, payload: bytes) -> bytes | None:
     """One round trip to the resolver child, on THIS thread, inside the shared deadline.
 
-    Only ever called under an armed deadline (callers check
-    :func:`_outside_bounded_call` first and resolve in-process otherwise), so the
-    pool never holds a child for a request with no bound.  ``None`` means the child
-    could not be STARTED at all (``Popen`` raised), or that children have faulted
-    ``_CHILD_FAULT_WARN_STREAK`` times in a row: the caller resolves in-process
-    instead, today's behaviour, after one warning.  Below that streak every
-    other fault propagates: :class:`SubprocessPoolUnavailable` (the child died,
-    faulted or answered out of frame) and :class:`SubprocessPoolTimeout` (it took
-    the request and missed the deadline) are the caller's to classify, and neither
-    may ever read as an empty answer.  A run of ``_CHILD_FAULT_WARN_STREAK``
-    consecutive transport faults is logged once at warning level and, from then until
-    a child answers again, resolved in-process, because a gate that refuses everything
-    on a host whose children keep dying is an outage, not a defence.
+    Only ever called under an armed deadline (callers check :func:`_outside_bounded_call`
+    first and resolve in-process otherwise), so the pool never holds a child for a request
+    with no bound.  ``None`` means the child could not be STARTED at all (``Popen`` raised),
+    or that children have faulted ``_CHILD_FAULT_WARN_STREAK`` times in a row: the caller
+    resolves in-process instead, today's behaviour, after one warning.  Below that streak
+    every other fault propagates: :class:`SubprocessPoolUnavailable` (the child died,
+    faulted or answered out of frame) and :class:`SubprocessPoolTimeout` (it took the
+    request and missed the deadline) are the caller's to classify, and neither may ever
+    read as an empty answer.  A run of ``_CHILD_FAULT_WARN_STREAK`` consecutive transport
+    faults is logged once at warning level and, from then until a child answers again,
+    resolved in-process, because a gate that refuses everything on a host whose children
+    keep dying is an outage, not a defence.
     """
     global _child_fallback_warned, _child_fault_streak, _child_fault_warned
     deadline = getattr(_child_budget, "deadline", None)
@@ -333,6 +333,8 @@ def _child_request(op: int, payload: bytes) -> bytes | None:
     try:
         answer = path_resolve_executor().call_op(op, payload, timeout)
     except SubprocessPoolUnavailable as exc:
+        if exc.held:
+            raise  # a refusal, not a fault: if counted, the streak would resolve in-process
         with _path_resolve_lock:
             _child_fault_streak += 1
             streak = _child_fault_streak
@@ -349,15 +351,14 @@ def _child_request(op: int, payload: bytes) -> bytes | None:
                 exc,
             )
         if degraded:
-            # A sustained run of faults is a host where children start and keep dying
-            # (antivirus, an OOM killer, a pool with every slot held by killed children
-            # that will not exit).  Refusing every gate for as long as that lasts would
-            # take file reads, edits and shell calls down with the child on a host that
-            # worked with the thread pool, so the run degrades to the same bounded
-            # in-process fallback the cannot-spawn arm uses: still on the deadline,
-            # still fail-closed when it misses, and never an empty answer.  A single
-            # fault stays a refusal -- one fault is a killed-and-respawned child, and an
-            # answer computed in this interpreter for it would be the load-shaped
+            # A sustained run of faults is a host where children start and keep dying (antivirus,
+            # an OOM killer, a pool with every slot held by killed children that will not exit).
+            # Refusing every gate for as long as that lasts would take file reads, edits and
+            # shell calls down with the child on a host that worked with the thread pool, so the
+            # run degrades to the same bounded in-process fallback the cannot-spawn arm uses:
+            # still on the deadline, still fail-closed when it misses, and never an empty
+            # answer.  A single fault stays a refusal -- one fault is a killed-and-respawned
+            # child, and an answer computed in this interpreter for it would be the load-shaped
             # refusal the pool exists to remove, taken for no reason.
             return None
         raise
@@ -414,7 +415,9 @@ def _inline_bounded(path: str, fn: Callable[[], _ResolvedT]) -> _ResolvedT:
         return future.result(timeout=max(0.0, deadline - time.monotonic()))
     except FuturesTimeoutError:
         logger.debug("in-process fallback resolution missed the budget; prefix not charged")
-        raise PathResolutionStalled(path, _stall_prefix(path)) from None
+        raise PathResolutionStalled(
+            path, _stall_prefix(path), cause=StallCause.INLINE_TIMEOUT
+        ) from None
 
 
 def _resolved_spellings_inline(expanded: str) -> set[str]:
@@ -459,10 +462,79 @@ def _resolved_spellings(expanded: str) -> set[str]:
         payload = _child_request(OP_REALPATH_SPELLINGS, os.fsencode(_absolutized(expanded)))
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on a candidate: %s", exc)
-        raise PathResolutionStalled(expanded, _stall_prefix(expanded)) from None
+        raise PathResolutionStalled(
+            expanded, _stall_prefix(expanded), cause=StallCause.CHILD_FAULT
+        ) from None
     if payload is None:
         return _inline_bounded(expanded, lambda: _resolved_spellings_inline(expanded))
     return {os.fsdecode(value) for value in unpack_strings(payload)}
+
+
+class StallCause:
+    """Which branch refused a resolution: the closed id :class:`PathResolutionStalled`
+    carries as ``cause``, so a refusal's audit row can say why a path went unverified.
+
+    :data:`FILESYSTEM_STALL` and :data:`LOAD_BUDGET_SPENT` charge the prefix;
+    :data:`COOLDOWN_OPEN` and :data:`REPROBE_DEFERRED` refuse under a charge already
+    made, and every other id refuses one resolution and charges nothing.
+    """
+
+    #: A raise that names no branch.
+    UNCLASSIFIED = "unclassified"
+    #: The off-loop judgment's shared resolver budget was spent before this request.
+    JUDGMENT_BUDGET_SPENT = "judgment-budget-spent"
+    #: The calling event-loop thread's cumulative wait allowance was spent.
+    WAIT_ALLOWANCE_SPENT = "wait-allowance-spent"
+    #: The prefix is inside the cooldown an earlier charged miss opened.
+    COOLDOWN_OPEN = "cooldown-open"
+    #: A re-probe of a stalled prefix was held back: the pool was down to its last child.
+    REPROBE_DEFERRED = "reprobe-deferred"
+    #: No child took the request within the budget.
+    POOL_SATURATED = "pool-saturated"
+    #: The wait was clamped by the allowance or the judgment budget, so it proves nothing.
+    GRACE_CLAMPED = "grace-clamped"
+    #: A child missed the deadline in no stat or readlink syscall (on CPU, in a futex or in
+    #: another syscall), so not in the filesystem.
+    UNDER_LOAD = "under-load"
+    #: A child missed the deadline after the prefix's misses under load used up their
+    #: allowance (``_load_arm_budget_spent``), so this one charges although the child was
+    #: not in the filesystem.
+    LOAD_BUDGET_SPENT = "load-budget-spent"
+    #: A child missed the deadline blocked in the filesystem, or with no readable sample of
+    #: what it was doing (none on this host, an unmapped architecture, the child already
+    #: gone), which charges the same (``_child_blocked_in_filesystem``).
+    FILESYSTEM_STALL = "filesystem-stall"
+    #: The pool could not serve the request (``SubprocessPoolUnavailable``): the child died,
+    #: faulted or answered out of frame, or no live child was left to lease or kept back.
+    CHILD_FAULT = "child-fault"
+    #: The child answered a different number of anchors than it was sent.
+    ANSWER_MISMATCH = "answer-mismatch"
+    #: The in-process fallback (no child could be started, or children kept faulting)
+    #: missed the deadline.
+    INLINE_TIMEOUT = "inline-timeout"
+    #: The pool refused or faulted in a way the worker did not classify.
+    RESOLUTION_FAILED = "resolution-failed"
+    #: ``KIROCREW_HOME`` changed between an app-row listing's submission and its start.
+    HOME_CHANGED = "home-changed"
+    #: An app-row listing missed its deadline.
+    LISTING_TIMEOUT = "listing-timeout"
+    #: An earlier app-row listing that missed its deadline is still running.
+    LISTING_IN_FLIGHT = "listing-in-flight"
+    #: Two app-row listings in a row were overtaken by an install, update or uninstall.
+    LISTING_OVERTAKEN = "listing-overtaken"
+
+
+class StallStage:
+    """What was being resolved when :class:`PathResolutionStalled` was raised (``stage``)."""
+
+    #: The agent-supplied path (:func:`_resolved_forms_bounded`).
+    CANDIDATE = "candidate"
+    #: ``$HOME`` and the override roots (``paths_targets._resolved_root_key``).
+    ROOTS = "roots"
+    #: The home-directory target set (``paths_targets._rebuild_targets_bounded``).
+    TARGETS = "targets"
+    #: The installed apps' declared rows (``paths_targets._listed_rows``).
+    APP_ROWS = "app-rows"
 
 
 class PathResolutionStalled(RuntimeError):
@@ -474,14 +546,27 @@ class PathResolutionStalled(RuntimeError):
     form cannot be established is refused, never matched on its lexical
     spelling alone -- a lexical-only match would let a workspace symlink into a
     credential store pass while the mount it does not even live on is wedged.
+
+    ``cause`` names the branch that raised it (:class:`StallCause`) and ``stage`` what
+    was being resolved (:class:`StallStage`). An anchor stall is raised again by the
+    anchor set's own resolver, which keeps the inner ``cause`` and names its ``stage``.
     """
 
-    def __init__(self, path: str, prefix: str) -> None:
+    def __init__(
+        self,
+        path: str,
+        prefix: str,
+        *,
+        cause: str = StallCause.UNCLASSIFIED,
+        stage: str = StallStage.CANDIDATE,
+    ) -> None:
         super().__init__(
             f"symlink resolution of {path!r} is unavailable (stalled mount under {prefix!r})"
         )
         self.path = path
         self.prefix = prefix
+        self.cause = cause
+        self.stage = stage
 
 
 # Tracebacks and logs name the class at the import path callers use.
@@ -661,18 +746,23 @@ def _extend_cooldown(prefix: str) -> None:
         _path_resolve_degraded[prefix] = (now + cooldown, stalls)
 
 
-def _mark_stalled(prefix: str, budget: float) -> None:
-    """Record an OBSERVED stall under *prefix*: back off exponentially on repeats.
+def _mark_stalled(prefix: str, budget: float, *, cause: str = StallCause.FILESYSTEM_STALL) -> None:
+    """Record a charged miss under *prefix*: back off exponentially on repeats.
 
-    Only a resolution that actually RAN in a child and timed out blocked in the
-    filesystem is recorded.  A refusal issued because no child took the request,
-    or because the child was on the CPU rather than in a syscall when the budget
-    ran out, says nothing about the filesystem and must not charge the refused
-    prefix -- often the local workspace -- a backoff it never earned, or a
-    transient dual-mount outage would keep refusing healthy paths for the accrued
-    window after the mounts recover.  The log line deliberately omits
-    the path: the token is agent-supplied and is what the gates exist to keep
-    out of clear-text logs.
+    Two misses are recorded, and *cause* names which one this is.  One is a
+    resolution that actually RAN in a child and timed out blocked in the
+    filesystem (:data:`StallCause.FILESYSTEM_STALL`).  The other is a miss with
+    the child off the filesystem after the prefix's uncharged load-arm probes are
+    used up (:data:`StallCause.LOAD_BUDGET_SPENT`): it says nothing about the
+    mount, and is charged only to bound the event-loop time repeated probes can
+    spend (:func:`_load_arm_budget_spent`).  A refusal issued because no child
+    took the request, or because the child was on the CPU rather than in a
+    syscall while those probes last, says nothing about the filesystem and must
+    not charge the refused prefix -- often the local workspace -- a backoff it
+    never earned, or a transient dual-mount outage would keep refusing healthy
+    paths for the accrued window after the mounts recover.  The log line
+    deliberately omits the path: the token is agent-supplied and is what the
+    gates exist to keep out of clear-text logs.
     """
     now = _path_resolve_clock()
     with _path_resolve_lock:
@@ -686,16 +776,20 @@ def _mark_stalled(prefix: str, budget: float) -> None:
         )
         _path_resolve_degraded[prefix] = (now + cooldown, stalls)
     logger.warning(
-        "sensitive-path symlink resolution did not complete in %.1fs (stalled "
-        "mount?); refusing paths under the stalled prefix for the next %.0fs "
-        "(stall #%d)",
+        "sensitive-path symlink resolution did not complete in %.1fs (%s); refusing "
+        "paths under the stalled prefix for the next %.0fs (stall #%d)",
         budget,
+        (
+            "under load, uncharged probes used up"
+            if cause == StallCause.LOAD_BUDGET_SPENT
+            else "stalled mount?"
+        ),
         cooldown,
         stalls,
     )
 
 
-_UNC_PREFIX_RE = re.compile(r"^[\\/]{2}[^\\/]")
+_UNC_PREFIX_RE = re.compile(r"^[\\/]{2,}[^\\/]")
 
 
 _ON_WINDOWS = os.name == "nt"
@@ -711,6 +805,29 @@ _WIN_DEFAULT_STREAM_RE = re.compile(
 )
 
 
+# kiro-cli's expansion: ``$VAR``/``${VAR}`` only, whatever OS this host runs.
+_tool_expandvars = posixpath.expandvars
+
+
+def _expanded_spellings(path_str: str) -> list[str]:
+    """*path_str* with ``~`` and variables expanded as the tool does, then as this host does.
+
+    kiro-cli keeps a ``%VAR%`` literal; Windows ``expandvars`` expands it. Gates judge both.
+    """
+    tool = os.path.expanduser(_tool_expandvars(path_str))
+    host = os.path.expanduser(os.path.expandvars(path_str))
+    return [tool] if host == tool else [tool, host]
+
+
+def gate_expands_spelling(path_str: str) -> bool:
+    """Whether the path gates judge *path_str* by an expansion of it (``~`` or a variable).
+
+    Such a spelling names a different path from the one written, so a caller's own
+    ``realpath`` of the written path does not stand in for the gate's resolution of it.
+    """
+    return _expanded_spellings(path_str) != [path_str]
+
+
 def _fold_windows_alias(path: str) -> str:
     """Lexically fold a Windows alias of a local path to its plain spelling; identity off Windows."""
     if not _ON_WINDOWS:
@@ -720,8 +837,34 @@ def _fold_windows_alias(path: str) -> str:
     return _WIN_DEFAULT_STREAM_RE.sub("", folded)
 
 
+def _fold_same_file_alias(path: str) -> str:
+    """:func:`_fold_windows_alias` of *path* when Win32 opens that plain spelling as the
+    same file, else *path* as written (a verbatim-only name, a ``.``/``..``, a volume)."""
+    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
+
+    folded = _fold_windows_alias(path)
+    plain = os.path.normcase(folded)
+    if folded != path and (
+        os.path.normcase(os.path.abspath(folded)) != plain
+        or (path.startswith(("\\\\?\\", "\\??")) and "/" in path)  # verbatim "/", or rooted \??/
+        or plain.endswith(":\\")  # the volume, not the folder
+        or names_a_verbatim_only_file("\\\\?\\" + folded)
+    ):
+        return path
+    return folded
+
+
+def _trim_windows_name_ends(path: str) -> str:
+    """Drop each name's trailing dots and spaces (more than Win32 does), then fold; else as is."""
+    if not _ON_WINDOWS:
+        return path
+    names = path.replace("/", "\\").split("\\")
+    trimmed = [name if name in (".", "..") else name.rstrip(". ") for name in names]
+    return _fold_windows_alias("\\".join(trimmed)) if trimmed != names else path
+
+
 def _is_unc_path(expanded: str) -> bool:
-    """``\\\\server\\share\\...`` in either separator spelling.
+    """``\\\\server\\share\\...``: two or more leading separators, either style (as ``is_unc_shape``).
 
     On Windows ``os.path.realpath`` on a UNC path opens it
     (``GetFinalPathNameByHandle``), which is a network round-trip to the named
@@ -837,11 +980,11 @@ def _run_resolution_bounded(
             "sensitive-path symlink resolution refused without probing: the "
             "judgment's shared resolver budget is spent; prefix not charged"
         )
-        raise PathResolutionStalled(expanded, prefix)
+        raise PathResolutionStalled(expanded, prefix, cause=StallCause.JUDGMENT_BUDGET_SPENT)
     with _path_resolve_lock:
         history = _path_resolve_degraded.get(prefix)
     if history is not None and now < history[0]:
-        raise PathResolutionStalled(expanded, prefix)
+        raise PathResolutionStalled(expanded, prefix, cause=StallCause.COOLDOWN_OPEN)
     if history is not None and _pool_down_to_last_child():
         # A re-probe of a prefix that has already stalled, with one live child left:
         # the probe is expected to wedge, and a wedged child is killed and replaced
@@ -855,7 +998,7 @@ def _run_resolution_bounded(
             "down to its last child; prefix cooldown extended"
         )
         _extend_cooldown(prefix)
-        raise PathResolutionStalled(expanded, prefix)
+        raise PathResolutionStalled(expanded, prefix, cause=StallCause.REPROBE_DEFERRED)
     caller_tid = threading.get_ident()
     seconds_spent = 0.0
     if on_loop:
@@ -886,7 +1029,13 @@ def _run_resolution_bounded(
                 else "the judgment's shared resolver budget is spent"
             ),
         )
-        raise PathResolutionStalled(expanded, prefix)
+        raise PathResolutionStalled(
+            expanded,
+            prefix,
+            cause=(
+                StallCause.WAIT_ALLOWANCE_SPENT if on_loop else StallCause.JUDGMENT_BUDGET_SPENT
+            ),
+        )
     # Budget plus grace, as ONE deadline (see the note above _PATH_RESOLVE_GRACE_FACTOR).
     entitled = budget + min(budget * _PATH_RESOLVE_GRACE_FACTOR, _PATH_RESOLVE_GRACE_MAX_SECS)
     granted = min(entitled, remaining)
@@ -902,7 +1051,7 @@ def _run_resolution_bounded(
                 "sensitive-path symlink resolution refused: the resolver pool was "
                 "saturated and the resolution never started; prefix not charged"
             )
-            raise PathResolutionStalled(expanded, prefix) from None
+            raise PathResolutionStalled(expanded, prefix, cause=StallCause.POOL_SATURATED) from None
         if granted < entitled:
             # The deadline was clamped by the calling thread's allowance or its
             # judgment's budget, not by
@@ -914,17 +1063,26 @@ def _run_resolution_bounded(
                 "by the calling thread's wait allowance or judgment budget; prefix not "
                 "charged"
             )
-            raise PathResolutionStalled(expanded, prefix) from None
-        if not _child_blocked_in_filesystem(sampled) and not _load_arm_budget_spent(prefix):
+            raise PathResolutionStalled(expanded, prefix, cause=StallCause.GRACE_CLAMPED) from None
+        blocked = _child_blocked_in_filesystem(sampled)
+        if not blocked and not _load_arm_budget_spent(prefix):
             # The child RAN but was not in the filesystem when the budget ran out: the
             # same conclusion as the saturated-pool arm, reached one step later.  Refuse THIS
             # resolution instead of opening a cooldown across every path under the
             # prefix.
             logger.debug("sensitive-path resolution timed out under load; prefix not charged")
-            raise PathResolutionStalled(expanded, prefix) from None
-        logger.debug("sensitive-path resolution timed out blocked in the filesystem")
-        _mark_stalled(prefix, budget)
-        raise PathResolutionStalled(expanded, prefix) from None
+            raise PathResolutionStalled(expanded, prefix, cause=StallCause.UNDER_LOAD) from None
+        cause = StallCause.FILESYSTEM_STALL if blocked else StallCause.LOAD_BUDGET_SPENT
+        if blocked:
+            logger.debug("sensitive-path resolution timed out blocked in the filesystem")
+        else:
+            logger.debug(
+                "sensitive-path resolution timed out under load with the prefix's uncharged "
+                "probes used up; prefix charged"
+            )
+        _mark_stalled(prefix, budget, cause=cause)
+        getattr(path_resolve_executor(), "note_filesystem_stall", lambda: None)()  # hold evidence
+        raise PathResolutionStalled(expanded, prefix, cause=cause) from None
     except PathResolutionStalled:
         # The worker itself refused (a transport fault to the child): fail-closed,
         # exactly like a stall, and never the lexical forms.
@@ -998,12 +1156,16 @@ def _realpaths_or_none(paths: list[str]) -> list[str | None]:
         )
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on the anchors: %s", exc)
-        raise PathResolutionStalled(paths[0], _stall_prefix(paths[0])) from None
+        raise PathResolutionStalled(
+            paths[0], _stall_prefix(paths[0]), cause=StallCause.CHILD_FAULT
+        ) from None
     if payload is None:
         return _inline_bounded(paths[0], lambda: realpaths_sharing_folders(paths))
     answers = unpack_strings(payload)
     if len(answers) != len(paths):
-        raise PathResolutionStalled(paths[0], _stall_prefix(paths[0]))
+        raise PathResolutionStalled(
+            paths[0], _stall_prefix(paths[0]), cause=StallCause.ANSWER_MISMATCH
+        )
     return [os.fsdecode(value) if value else None for value in answers]
 
 

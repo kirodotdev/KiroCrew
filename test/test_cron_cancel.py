@@ -41,6 +41,7 @@ from kiro_crew.cron_script import (
     kill_running_process,
     run_command_sandboxed,
 )
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.handlers.cron import api_cron_cancel
 from kiro_crew.testing.wait import LoopHop, await_until, finished, wait_until
 
@@ -122,6 +123,8 @@ class TestCronServiceCancel:
         assert total == 1
         assert runs[0]["status"] == "cancelled"
         assert runs[0]["trigger"] == "manual"
+        # The run's marker token, which the next boot's breaker looks the run up by.
+        assert runs[0]["run_id"] == claim.marker_run
         mock_sel().log_tool_invocation.assert_called_once()
         assert mock_sel().log_tool_invocation.call_args.kwargs["tool_name"] == "cron_cancel"
 
@@ -460,11 +463,12 @@ class TestCronServiceCancel:
             "fence down cron:fenced",
         ], "the ending fence lifted before the run's terminal record and audit were written"
         tree_kill.assert_not_awaited()
-        assert mock_sel().log_tool_invocation.call_args.kwargs["outcome"] == "failed"
-        assert (
-            "kill failed: a cold start under the key was past its spawn door when the run was ended"
-            in (job.last_error or "")
-        )
+        # The audit names the start; the user's record does not call the fence's
+        # own refusal a failed kill.
+        audit = mock_sel().log_tool_invocation.call_args.kwargs
+        assert audit["outcome"] == "failed"
+        assert "past its spawn door" in audit["metadata"]["kill_failed"]
+        assert re.fullmatch(r"Cancelled by user after \d+s", job.last_error or ""), job.last_error
 
     @pytest.mark.asyncio
     async def test_cancel_names_a_session_registered_under_the_key_after_the_pop_as_a_failed_kill(
@@ -589,6 +593,8 @@ class TestCronServiceCancel:
         assert row["error"] == "Interrupted: the cron service stopped before this run finished"
         assert row["summary"] == row["error"]
         assert prior_error not in json.dumps(row)
+        # The marker token, so a marker the best-effort clear left is not filed again.
+        assert row["run_id"] == claim.marker_run
         merged = mock_merge.call_args.args[0]
         assert (merged.last_status, merged.last_error) == ("error", prior_error)
         assert (job.last_status, job.last_error) == ("error", prior_error)
@@ -934,6 +940,8 @@ def _make_state(job: CronJob | None, cancel_result: bool = True) -> MagicMock:
     state = MagicMock()
     state.crons = MagicMock()
     state.crons.list_jobs.return_value = [job] if job else []
+    state.crons.list_jobs_async = AsyncMock(return_value=[job] if job else [])
+    state.crons.raise_if_store_unreadable = MagicMock()
     state.crons.cancel = AsyncMock(return_value=cancel_result)
     state.push_refresh = MagicMock()
     return state
@@ -1408,7 +1416,8 @@ class TestCancelledOneShotIsParked:
         svc = CronService(base_dir=tmp_path, on_job=on_job)
         await _start_without_timer(svc)
         job = await svc.add_job_async("remind-once", "msg", at_ts=time.time() - 1)
-        store = tmp_path / "crons.json"
+        store = tmp_path / _CRONS_FILE
+        store.parent.mkdir(parents=True, exist_ok=True)
         real_merge = svc._merge_terminal_state_locked
         real_read = Path.read_bytes
 

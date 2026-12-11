@@ -1,7 +1,7 @@
 ---
 name: web-verify
 description: Use after a user-visible UI edit to verify your OWN change on an isolated loopback server. Capture, read and show real screenshots. Backends: the `browser` MCP tool (live in chat; origin must be listed), agent-browser (pixel diff, a11y), or scripted Playwright. Not web-preview or web-browse.
-triggers: verify the ui, check my change, does it look right, screenshot my change, verify front-end, visual check, self-verify, look at the change, prove the ui works, screenshots for the pr, agent-browser, playwright screenshot
+triggers: verify the ui, check my change, screenshot my change, verify front-end, visual check, self-verify, pr screenshots, agent-browser, playwright screenshot
 ---
 
 # Web Verify: look at your own front-end change
@@ -21,7 +21,7 @@ here is about context cost, not permission.
 
 | backend | how | notes |
 |---|---|---|
-| **`browser` MCP tool** | `browser(op="navigate", args={"url": ...})` then `browser(op="screenshot")`. It writes a PNG and returns its absolute path; read that file. | The live path: the user watches the page in the chat while you verify. It refuses a loopback URL unless that exact `host:port` is listed under **Settings → Browser → Local preview origins** (every URL in this skill is loopback), so this backend works only when the user listed your dev server's origin. A refusal means it is not listed: say so and use a row below, or ask them to add it. |
+| **`browser` MCP tool** | `browser(op="navigate", args={"url": ...})` then `browser(op="screenshot")`. It writes a PNG and returns its absolute path; read that file. | The live path: the user watches the page in the chat while you verify. It refuses a loopback URL unless that exact `host:port` is listed under **Settings → Browser → Local preview origins** (every URL in this skill is loopback), so this backend works only when the user listed your dev server's origin. A refusal means it is not listed: say so and use a row below, or ask them to add it. The exception is a refusal that says listing will not help (the URL is on the dashboard's own port, or that port cannot be read): use a row below and do not ask them to add it. |
 | **agent-browser** (`vercel-labs/agent-browser`) | `agent-browser open <url>` then `screenshot <path>`; `snapshot -i` for refs, `screenshot --full` for a whole page, `screenshot --annotate` for numbered element labels, `diff screenshot --baseline before.png` for a pixel diff, `a11y` for an axe-core audit. Batch a whole flow in one call with `agent-browser batch`. | A standalone Rust CLI (`npm install -g agent-browser` plus `agent-browser install`); it drives its own Chrome, so frames land on disk and do **not** appear in the chat's live view. Reach for it when it is already installed, or when you specifically want annotated frames, a baseline pixel diff, or the a11y audit. |
 | **Scripted Playwright** | the `pod-e2e` runner, or a repo capture harness under `website/scripts/`, writing PNGs to a directory. | The right choice for many deterministic frames or a repeatable harness in CI, and it keeps this loop working on a host with no browser set up at all. |
 
@@ -92,6 +92,8 @@ to the other two backends unchanged; only the navigate and screenshot calls diff
    you landed on the right page. **A refusal here is the loopback gate**, not a
    broken install: the origin is not in the user's list. Say so and either ask
    them to add it or switch to another backend; never try to widen the gate.
+   If the refusal says listing will not help, switch to another backend and do
+   not ask them to add it.
 4. **Screenshot** with `browser(op="screenshot")` and take the path it returns,
    then **read the file** and actually check it: is the surface you changed
    present, laid out, and legible? A screenshot you never looked at is not

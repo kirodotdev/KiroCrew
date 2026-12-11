@@ -19,15 +19,16 @@ from aiohttp import web
 from kiro_crew.cron import CronPauseNotSaved, CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.chat_persistence import _restore_dismissed_source_links
 from kiro_crew.dashboard.cron_inject import (
+    apply_cron_source_links_off,
     apply_cron_turn_timeout,
-    chat_folder_exists,
-    chat_folder_refuses_store,
     hydrate_slot_from_history,
     inject_cron_result_to_dashboard,
     prefetch_cron_dismissed,
     read_cron_tab_rows,
     restore_cron_turn_timeout,
-    stored_cron_folder,
+    seed_minted_cron_tab,
+    stored_cron_line,
+    take_stored_created_at,
 )
 from kiro_crew.dashboard.cron_note_ack import (
     cron_item_already_recorded,
@@ -49,10 +50,81 @@ from kiro_crew.dashboard.handlers.cron_shared import (
     _refuse_foreign_app_job,
 )
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
+from kiro_crew.dashboard.slot_persistence.metadata_values import _mark_source_links_off_unread
 from kiro_crew.dashboard.state import DashboardState, SlotOrigin, note_crew_log_class
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-from ._shared import guard_owner_surface_routes, read_bounded_json
+from ._shared import (
+    RouteGuard,
+    _audit_member_scope_decision,
+    dashboard_owner_surface_guard,
+    guard_owner_surface_routes,
+    internal_memory_scope,
+    member_request_scope,
+    member_scope_denied_refusal,
+    owner_surface_guard,
+    read_bounded_json,
+)
+
+
+def _member_own_job_guard(operation: str, fallback: RouteGuard) -> RouteGuard:
+    """Admit a member session to its OWN job's run or history; else ``fallback``.
+
+    The cron MCP server names the calling session on ``cron_trigger`` and the
+    ``cron_list`` history read, so a member bound to a private store reaches
+    these routes as that member. The owner-surface check refuses every member
+    caller, which would refuse it its own job. A job whose ``session_key`` is
+    the verified calling session is that member's own; any other job id,
+    including a missing one, gets the owner-surface refusal unchanged. The read
+    is strict: a store that cannot confirm the owner answers 409, never admits.
+    A caller with no member store goes to ``fallback`` as before.
+
+    Every member decision here writes one SEL row through the member-scope writer
+    (``_audit_member_scope_decision``), off the event loop as every member denial
+    is, with ``session=<key> job_id=<id>`` in its resources: allowed, denied, or
+    error for a store that could not confirm the owner. The other returns write
+    their own row: ``internal_memory_scope`` for an unverified identity, and for a
+    caller that is not a member, ``fallback`` and the route behind it (the app gate's
+    ``_audit_app_cron`` rows; the owner check's refusal row; the owner's own call is
+    not a member decision).
+    """
+
+    async def guard(request: web.Request) -> web.Response | None:
+        store, refusal = await internal_memory_scope(request, operation)
+        if refusal is not None:
+            return refusal
+        if store is None:
+            return await fallback(request)
+        session = (await member_request_scope(request)).session or ""
+        job_id = request.match_info.get("job_id", "")
+        valid_id = _invalid_path_id_response(job_id, "job_id") is None
+        # A path id that fails the shape check is left out of the row.
+        named = f"session={session} job_id={job_id if valid_id else ''}"
+        if session and valid_id:
+            state: DashboardState = request.app["state"]
+            try:
+                job = await state.crons.get_job_async(job_id, strict=True)
+            except CronStoreBusy:
+                await _audit_member_scope_decision(operation, "error", "cron store busy", named)
+                return web.json_response(
+                    {
+                        "error": _CRON_BUSY_BODY["error"],
+                        "retryable": True,
+                        "code": "cron_store_busy",
+                    },
+                    status=409,
+                )
+            except CronStoreUnreadable as exc:
+                await _audit_member_scope_decision(
+                    operation, "error", "cron store unreadable", named
+                )
+                return _cron_unreadable_response(exc)
+            if job is not None and getattr(job, "session_key", None) == session:
+                await _audit_member_scope_decision(operation, "allowed", "", named)
+                return None
+        return await member_scope_denied_refusal(operation, named)
+
+    return guard
 
 
 async def _run_target_missing(state: DashboardState, job_id: str) -> web.Response:
@@ -109,6 +181,12 @@ async def api_cron_run(request: web.Request) -> web.Response:
     # not blocked.
     job = await state.crons.get_job_async(job_id)
     if not job:
+        # The lookup above refreshed the unreadable-store latch: an unreadable store loads
+        # as an empty list, so a missing job there is not a job that never existed.
+        try:
+            state.crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable_response(exc)
         return await _run_target_missing(state, job_id)
     # trigger_run is await-free, so although the lookup above awaits and two
     # concurrent requests can both reach it, only one passes its guard.
@@ -135,6 +213,16 @@ async def api_cron_cancel(request: web.Request) -> web.Response:
     jobs = state.crons.list_jobs(include_disabled=True)
     job = next((j for j in jobs if j.id == job_id), None)
     if not job:
+        # A job another process just added is not in the cache until the next timer
+        # refresh: read the store before answering that it is missing. The same read
+        # refreshes the unreadable-store latch, which an empty list cannot tell apart.
+        jobs = await state.crons.list_jobs_async(include_disabled=True)
+        job = next((j for j in jobs if j.id == job_id), None)
+    if not job:
+        try:
+            state.crons.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable_response(exc)
         return web.json_response({"error": "job not found"}, status=404)
     try:
         cancelled = await state.crons.cancel(job_id)
@@ -162,7 +250,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     if app_denied is not None:
         return app_denied
     slot_name = f"cron-{job_id}"
-    # The job's tab key is held by an app's slot: it is not adopted (see
+    # The job's tab key is held by an app's or a script cron's slot: it is not adopted (see
     # slot_ownership.app_holds_gateway_key), so there is no tab to open.
     if app_holds_gateway_key(
         state, slot_name, "cron.to_chat", actor=str(request.get("app") or "dashboard")
@@ -188,7 +276,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             job.last_result or "",
             history=tab,
             dismissed=await prefetch_cron_dismissed(state, job.id),
-            stored_folder=await stored_cron_folder(state, job.id),
+            stored_line=await stored_cron_line(state, job.id),
             include_prompt=False,
         )
         await restore_cron_turn_timeout(state, job.id)
@@ -201,12 +289,13 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             else ([], (0, 0))
         )
         if history:
-            # Read before the mint, so the folder is on the tab before any await
-            # (a flush there would otherwise save the tab unfiled).
-            folder = await stored_cron_folder(state, job_id)
+            # Read before the mint, so the folder and marks are on the tab before
+            # any await (a flush there would otherwise save the tab without them).
+            stored_line = await stored_cron_line(state, job_id)
             slot = state.get_or_create_slot(name=slot_name, agent="", origin=SlotOrigin.CRON)
             if not slot.linked_session_key:
                 slot.linked_session_key = session_key
+                take_stored_created_at(slot, stored_line)
                 # A cron link is exempt from the channel class, so this records nothing
                 # in practice -- it is here so that EVERY assignment site reaches the
                 # recorder and the derived pin needs no exception for this one.
@@ -240,13 +329,12 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                 # The tab's own turn time limit is unread for the same reason:
                 # its saves carry the on-disk value until the read below lands.
                 mark_turn_timeout_unread(state, slot)
-                # The folder the closed tab was filed in, set before the read below
-                # so a flush during it keeps it; dropped when gone or refusing the store.
-                store = str(getattr(slot, "memory_store", "") or "")
-                if chat_folder_exists(state, folder) and not chat_folder_refuses_store(
-                    state, folder, store
-                ):
-                    slot.folder_id = folder
+                # So is its chips-off switch.
+                _mark_source_links_off_unread(slot)
+                # The folder the closed tab was filed in, and its pin, tags, colour
+                # and project directory, set before the read below so a flush during
+                # it keeps them.
+                seed_minted_cron_tab(state, slot, stored_line)
                 if state.conversation_log is not None:
                     try:
                         _meta, _readable = await asyncio.to_thread(
@@ -261,6 +349,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                         # another transcript takes nothing from this one.
                         if slot.linked_session_key == session_key:
                             apply_cron_turn_timeout(slot, _meta)
+                            apply_cron_source_links_off(slot, _meta)
         else:
             # No session log — fall back to notification body.
             notif = next(
@@ -484,5 +573,20 @@ async def api_cron_history_all(request: web.Request) -> web.Response:
 
 
 # Every api_* handler in this module is an owner surface, so a private member's
-# internal call is refused before it runs.
-guard_owner_surface_routes(globals(), member_scoped=frozenset())
+# internal call is refused before it runs, and so is a dashboard session that is
+# neither the owner nor a teammate: a run's summary, trace and error are the owner's.
+# The writes ask the owner gate in their bodies, so a refusal keeps its own audit
+# name (``crons.run``, ``crons.ack``, ``crons.cancel``).
+guard_owner_surface_routes(
+    globals(),
+    member_scoped=frozenset(),
+    resource_scoped={
+        **{name: owner_surface_guard(name) for name in ("api_cron_ack", "api_cron_cancel")},
+        # A member session may run and read the history of its own job only.
+        "api_cron_run": _member_own_job_guard("api_cron_run", owner_surface_guard("api_cron_run")),
+        "api_cron_history": _member_own_job_guard(
+            "api_cron_history", dashboard_owner_surface_guard("api_cron_history")
+        ),
+    },
+    dashboard_owner_only=True,
+)

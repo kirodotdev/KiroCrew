@@ -27,11 +27,13 @@ POST /api/spawn/{agent_id}/retry api_spawn_retry
 POST /api/spawn/{agent_id}/continue api_spawn_continue
 POST /api/spawn/{agent_id}/steer api_spawn_steer
 POST /api/spawn/{agent_id}/release api_spawn_release
+POST /api/sessions/history-access api_history_access
 HEAD /api/lessons api_lessons
 GET /api/lessons api_lessons
 POST /api/lessons api_lessons_create
 DELETE /api/lessons api_lessons_delete
 PATCH /api/lessons api_lessons_update
+PUT /api/lessons/trigger api_lessons_trigger
 HEAD /api/resource-subscriptions api_resource_subscriptions_list
 GET /api/resource-subscriptions api_resource_subscriptions_list
 POST /api/resource-subscriptions api_resource_subscribe
@@ -53,6 +55,8 @@ POST /api/mediated-secret-capability api_mediated_secret_capability
 POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
+POST /api/aws-access api_aws_access
+POST /api/pinned-memory api_pinned_memory
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action
@@ -97,9 +101,13 @@ POST /api/guide/replay api_guide_replay
 POST /api/guide/refuse api_guide_refuse
 POST /api/guide/replan api_guide_replan
 POST /api/guide/observe api_guide_observe
+POST /api/guide/open api_guide_open
+HEAD /go/{kind}/{target} go_page
+GET /go/{kind}/{target} go_page
 POST /api/member/self/update api_member_self_update
 POST /api/member/self/propose api_member_self_propose
 POST /api/members/{slug}/self-changes/{change_id}/undo api_member_self_undo
+POST /api/member/self/memory/list api_member_self_memory_list
 POST /api/member/self/capabilities api_member_self_capabilities
 GET /api/members/{slug}/goals api_member_goals_get
 DELETE /api/members/{slug}/goals/key-results/{kr_id} api_member_goals_key_result_delete
@@ -110,6 +118,8 @@ POST /api/member/self/goals/read api_member_self_goals_read
 POST /api/member/self/goals/key-result api_member_self_key_result
 POST /api/member/self/goals/report api_member_self_goal_report
 POST /api/member/self/notes api_member_self_notes
+HEAD /api/members/{slug}/usage api_member_usage
+GET /api/members/{slug}/usage api_member_usage
 PUT /api/members/{slug}/goals/long-term api_member_goals_long_term
 PUT /api/members/{slug}/goals/key-results api_member_goals_key_results
 PUT /api/members/{slug}/goals/schedules api_member_goals_schedules
@@ -131,6 +141,7 @@ POST /api/cards/{card_id}/dismiss api_cards_dismiss
 POST /api/members/import api_members_import
 GET /api/members/import/{sha256}/files api_members_import_files
 POST /api/cards/agent/request-server api_cards_agent_request_server
+POST /api/cards/agent/request-hook api_cards_agent_request_hook
 POST /api/agents/detail/{name}/mcp-additions api_template_mcp_addition_add
 DELETE /api/agents/detail/{name}/mcp-additions/{server} api_template_mcp_addition_remove
 HEAD /api/chat/slots/{slot}/dashboard api_session_dashboard
@@ -219,6 +230,8 @@ GET /api/crew-sessions/read api_crew_sessions_read
 POST /api/session-control/queue api_session_control_queue
 HEAD /api/session-control/crews api_session_control_crews
 GET /api/session-control/crews api_session_control_crews
+HEAD /api/session-control/worker-capabilities api_session_control_worker_capabilities
+GET /api/session-control/worker-capabilities api_session_control_worker_capabilities
 POST /api/session-control/run-queued api_session_control_run_queued
 HEAD /api/browser/status api_browser_harness_status
 GET /api/browser/status api_browser_harness_status
@@ -228,6 +241,8 @@ POST /api/browser/disconnect api_browser_harness_disconnect
 POST /api/computer-use/invoke api_computer_use_invoke
 POST /api/browser/op api_browser_op
 POST /api/app-tools/call api_app_agent_tool_call
+HEAD /api/app-tools/list api_app_agent_tool_list
+GET /api/app-tools/list api_app_agent_tool_list
 POST /api/browser/handback api_browser_handback
 POST /api/browser/ask/poll api_browser_ask_poll
 POST /api/computer-use/frame api_computer_use_frame
@@ -292,6 +307,8 @@ HEAD /api/workflows/runs api_workflow_runs
 GET /api/workflows/runs api_workflow_runs
 HEAD /api/workflows/runs/{run_id} api_workflow_run_get
 GET /api/workflows/runs/{run_id} api_workflow_run_get
+HEAD /api/workflows/runs/{run_id}/agents/{agent_id}/transcript api_workflow_step_transcript
+GET /api/workflows/runs/{run_id}/agents/{agent_id}/transcript api_workflow_step_transcript
 POST /api/workflows/runs/{run_id}/promote api_workflow_run_promote
 HEAD /api/workflows/runs/{run_id}/update-definition api_workflow_run_update_preview
 GET /api/workflows/runs/{run_id}/update-definition api_workflow_run_update_preview
@@ -320,6 +337,11 @@ HEAD /api/artifacts/{slug} api_artifact_detail
 GET /api/artifacts/{slug} api_artifact_detail
 HEAD /api/artifacts/{slug}/asset api_artifact_asset
 GET /api/artifacts/{slug}/asset api_artifact_asset
+HEAD /api/artifacts/{slug}/docx api_artifact_docx
+GET /api/artifacts/{slug}/docx api_artifact_docx
+POST /api/artifacts/{slug}/assets api_canvas_asset_upload
+HEAD /api/artifacts/{slug}/assets/{name} api_canvas_asset_read
+GET /api/artifacts/{slug}/assets/{name} api_canvas_asset_read
 PATCH /api/artifacts/{slug} api_artifact_update
 DELETE /api/artifacts/{slug} api_artifact_delete
 POST /api/artifacts/{slug}/settle api_artifact_settle_blank

@@ -285,9 +285,13 @@ def _mount_pinned_source_names(
 
     A bind mount records its source as the ``root`` field (field 4) of a
     ``/proc/<pid>/mountinfo`` line, and the staged sources are direct children
-    of a tmpfs root, so the basename of that field is the staged entry's name
-    (mkdtemp names carry no spaces, so mountinfo's octal escaping never
-    applies to them). Only prefix-shaped basenames are collected — a foreign
+    of a tmpfs root, so the basename of that field is the staged entry's name.
+    The field is read as the kernel prints it: a line ends at LF, one space
+    separates fields, a space, tab, newline or backslash in a path is a
+    three-digit octal escape, and every other byte is printed as it is. The
+    basename is unescaped and decoded the way ``os.listdir`` decodes the entry
+    it must equal, so a pin matches its entry whatever bytes the name holds.
+    Only prefix-shaped basenames are collected — a foreign
     mount whose root merely resembles a path cannot pin anything. Keying is by
     basename, so two identically-named entries on different roots would share
     a pin; mkdtemp's random suffix makes that vanishingly rare, and the error
@@ -425,6 +429,10 @@ def _scan_mount_pins(
     views: _MountViews,
 ) -> tuple[set[str], bool]:
     """The walk :func:`_mount_pinned_source_names` describes, one read per view."""
+    # The decoder the launcher reads its own mountinfo with, imported here so that
+    # importing this module does not load the launcher program.
+    from kiro_crew.sandbox_launcher_program import _unescape_mount_point
+
     pinned: set[str] = set()
     complete = True
     seen: set[str] = set()
@@ -487,17 +495,19 @@ def _scan_mount_pins(
             return
         if data in parsed_tables:
             return
-        for line in data.decode("utf-8", errors="replace").splitlines():
-            if line_hint is not None and _MOUNT_SOURCE_PREFIX not in line:
+        # Split only at LF and one space: the kernel escapes both inside a path,
+        # but not a CR, a form feed or the other bytes a wider split would cut at.
+        for line in data.split(b"\n"):
+            if line_hint is not None and line_hint not in line:
                 continue
-            fields = line.split()
+            fields = line.split(b" ")
             if len(fields) > 3:
                 source = fields[3]
-                if source.endswith("//deleted"):
-                    source = source[: -len("//deleted")]
-                source = os.path.basename(source)
-                if match(source):
-                    pinned.add(source)
+                if source.endswith(b"//deleted"):
+                    source = source[: -len(b"//deleted")]
+                name = os.fsdecode(_unescape_mount_point(source.rpartition(b"/")[2]))
+                if match(name):
+                    pinned.add(name)
         if not cache_full:
             if (
                 len(parsed_tables) >= _MOUNT_TABLE_CACHE_MAX_ENTRIES

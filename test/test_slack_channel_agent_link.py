@@ -202,6 +202,7 @@ def _linked_ds(agent: str):
     slot = MagicMock()
     type(slot).running = PropertyMock(return_value=False)
     slot.key = "slot1"
+    slot.linked_session_key = ""
     slot.agent = agent
     slot.agent_kind = ""
     slot.window_pending = False

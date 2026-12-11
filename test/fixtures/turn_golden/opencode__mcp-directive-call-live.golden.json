@@ -24,6 +24,7 @@
             "jev_route": false,
             "model_withheld": null,
             "served_model": "",
+            "engine_promoted_model": "",
             "reasoning_effort": "",
             "mode": "",
             "surface": "",
@@ -31,12 +32,14 @@
             "project": "",
             "executor": "local",
             "instance_id": "",
+            "cron_run_read_only": false,
             "row_identity": "chat-golden-1",
             "artifact": "",
             "messages": 0,
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "run_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -57,7 +60,9 @@
             "unread_ts": "",
             "unread_failed": false,
             "waiting_for_input": false,
+            "last_conv_role": "",
             "needs_input": false,
+            "needs_full_chat": false,
             "interrupted": false,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
@@ -87,6 +92,7 @@
             "pinned": false,
             "mutes_opened": false,
             "muted": false,
+            "source_links_off": false,
             "tags": [],
             "tags_revision": "<tags_revision>",
             "color_index": null,
@@ -96,6 +102,9 @@
             "theme_consent_sha": null,
             "memory_mode": "persistent",
             "forked_from": null,
+            "fork_point_mid": null,
+            "fork_point_ts": null,
+            "fork_direction": null,
             "linked_session_key": "",
             "history_key": "dashboard:chat-golden-1",
             "app": "",
@@ -284,6 +293,7 @@
             "jev_route": false,
             "model_withheld": null,
             "served_model": "",
+            "engine_promoted_model": "",
             "reasoning_effort": "",
             "mode": "",
             "surface": "",
@@ -291,12 +301,14 @@
             "project": "",
             "executor": "local",
             "instance_id": "",
+            "cron_run_read_only": false,
             "row_identity": "chat-golden-1",
             "artifact": "",
             "messages": 2,
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "run_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -317,7 +329,9 @@
             "unread_ts": "<stamp>",
             "unread_failed": false,
             "waiting_for_input": true,
+            "last_conv_role": "assistant",
             "needs_input": false,
+            "needs_full_chat": false,
             "interrupted": false,
             "interrupted_stale": false,
             "interrupted_by_sign_in": false,
@@ -347,6 +361,7 @@
             "pinned": false,
             "mutes_opened": false,
             "muted": false,
+            "source_links_off": false,
             "tags": [],
             "tags_revision": "<tags_revision>",
             "color_index": null,
@@ -356,6 +371,9 @@
             "theme_consent_sha": null,
             "memory_mode": "persistent",
             "forked_from": null,
+            "fork_point_mid": null,
+            "fork_point_ts": null,
+            "fork_direction": null,
             "linked_session_key": "",
             "history_key": "dashboard:chat-golden-1",
             "app": "",
@@ -415,6 +433,14 @@
         "data": {
           "kinds": [
             "turn_end"
+          ]
+        }
+      },
+      {
+        "type": "refresh",
+        "data": {
+          "kinds": [
+            "agents"
           ]
         }
       }

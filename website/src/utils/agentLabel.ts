@@ -3,16 +3,14 @@ import type { MemorySource } from '../lib/agentMemorySource'
 
 /**
  * An agent label marked with the memory it runs on, for a session whose agent
- * shares its name with the other kind (#19472): `reviewer · own memory` on the
- * crewmate, `reviewer · shared memory` on the custom agent. `source` comes from
+ * shares its name with the other kind: `reviewer · Global memory` on the
+ * pick that runs on Global memory. The pick with its own memory keeps the bare
+ * name, which the tag on the other one already tells apart. `source` comes from
  * `sessionMemoryTag`, which is null for every name without a same-name pair, so
  * the label is unchanged then.
  */
 export function withMemorySource(label: string, source: MemorySource | null): string {
-  if (!source) return label
-  return source === 'own'
-    ? i18nT('components.agentDropdownList.label_own_memory', { label })
-    : i18nT('components.agentDropdownList.label_shared_memory', { label })
+  return source === 'shared' ? i18nT('components.agentDropdownList.label_shared_memory', { label }) : label
 }
 
 /**
@@ -27,8 +25,8 @@ export function withMemorySource(label: string, source: MemorySource | null): st
  * the first word is the agent's identity and the second is its inherited state.
  * Degrades to the literal `default` until the default loads or when none is
  * configured. The inherited-default tooltip also explains the dynamic binding
- * on interactive surfaces. Textual (not a styled badge) because the Worlds scene
- * layers render it as a plain string.
+ * on interactive surfaces. Textual (not a styled badge) so a surface that can
+ * only render a plain string shows the same words.
  *
  * The one shared spelling for every surface that renders this state; do not
  * inline copies.

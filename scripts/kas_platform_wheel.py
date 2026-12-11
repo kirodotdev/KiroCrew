@@ -9,7 +9,9 @@ backend's own installer (``kas_bundle.install_bundle``, every byte checked again
 the pinned manifest) and trimmed by ``kas_bundle.trim_for_shipping``, exactly as
 ``packaging/build-desktop.sh`` stages the desktop app's copy. Run it on the host
 the wheel is for (``build-platform-wheels.yml``'s matrix): the installer runs the
-staged Node once, so a build that cannot run its own engine fails here.
+staged Node once, so a build that cannot run its own engine fails here. The engine's
+notices (``packaging/kas_notices.py``) are written into the tree after the trim, so
+a package with no license text fails the build too.
 
 ``verify`` is the release gate: it opens a platform wheel and fails unless it holds
 the pinned engine and a Node for the right host, with the recorded digests equal to
@@ -28,6 +30,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -36,9 +39,11 @@ import stat
 import sys
 import tempfile
 import zipfile
+from email.parser import Parser
 from pathlib import Path, PurePosixPath
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+_REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_REPO / "src"))
 
 from kiro_crew.acp import kas_bundle  # noqa: E402
 from kiro_crew.acp.kas_pin import KAS_PIN_MANIFEST_SHA256, KAS_PIN_VERSION  # noqa: E402
@@ -99,8 +104,21 @@ def _flatten_links(root: Path) -> int:
     return count
 
 
+def _write_notices(home: Path) -> None:
+    """Write the engine's notices into *home*, as the desktop app's staging does."""
+    packaging = _REPO / "packaging"
+    spec = importlib.util.spec_from_file_location("kas_notices", packaging / "kas_notices.py")
+    assert spec is not None and spec.loader is not None
+    notices = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(notices)
+    kept = packaging / "kas-licenses"
+    output = home / "THIRD-PARTY-NOTICES.txt"
+    if notices.main(["--extra-licenses", str(kept), "--output", str(output)]) != 0:
+        raise GateError("a package in the staged KAS engine has no license text")
+
+
 def stage_engine(dest: Path, tag: str, base_url: str) -> kas_bundle.InstalledKasBundle:
-    """Stage and trim the pinned engine for *tag* under *dest*/<pin>/."""
+    """Stage and trim the pinned engine for *tag* under *dest*/<pin>/, with its notices."""
     system, machine = PLATFORM_TAGS[tag]
     manifest, url = kas_bundle.fetch_manifest(
         base_url, version=KAS_PIN_VERSION, sha256=KAS_PIN_MANIFEST_SHA256
@@ -110,6 +128,7 @@ def stage_engine(dest: Path, tag: str, base_url: str) -> kas_bundle.InstalledKas
     )
     freed = kas_bundle.trim_for_shipping(installed)
     links = _flatten_links(installed.root)
+    _write_notices(installed.root)
     print(
         f"  staged KAS {installed.version} for {tag}; trimmed {freed / 1048576:.0f} MiB, {links} link(s) copied"
     )
@@ -148,8 +167,12 @@ def build(pure_wheel: Path, tag: str, out_dir: Path, base_url: str) -> Path:
                     continue
                 data = src.read(info)
                 if name == f"{dist_info}/WHEEL":
+                    # setuptools ends WHEEL with a blank line, and a blank line ends
+                    # the headers pip reads: drop it so the new Tag stays a header.
                     lines = [
-                        ln for ln in data.decode("utf-8").splitlines() if not ln.startswith("Tag:")
+                        ln
+                        for ln in data.decode("utf-8").splitlines()
+                        if ln and not ln.startswith("Tag:")
                     ]
                     lines.append(f"Tag: py3-none-{tag}")
                     data = ("\n".join(lines) + "\n").encode("utf-8")
@@ -252,10 +275,12 @@ def verify_wheel(wheel: Path, base_url: str, *, pure: Path | None = None) -> str
         node = zf.getinfo(f"{prefix}/{record['node_bin']}")
         if system != "Windows" and not (node.external_attr >> 16) & stat.S_IXUSR:
             raise GateError("the bundled node is not executable")
-        tag_line = f"Tag: py3-none-{match['tag']}"
+        want_tags = [f"py3-none-{match['tag']}"]
         wheel_meta = zf.read(f"{match['stem']}-{match['version']}.dist-info/WHEEL").decode()
-        if tag_line not in wheel_meta.splitlines():
-            raise GateError(f"WHEEL metadata does not say {tag_line!r}")
+        # Read the tags the way `pip check` does: only the header block counts.
+        tags = Parser().parsestr(wheel_meta).get_all("Tag", [])
+        if tags != want_tags:
+            raise GateError(f"WHEEL metadata tags are {tags!r}, expected {want_tags!r}")
         if pure is not None:
             _check_same_as_pure(zf, pure, f"{match['stem']}-{match['version']}.dist-info")
     return f"{wheel.name}: KAS {KAS_PIN_VERSION} + Node {record.get('node_version')} ({record['node_key']})"

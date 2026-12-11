@@ -200,15 +200,18 @@ class TestRenderer:
         await r.on_done()
         comps = cli.final_components()
         assert comps is not None
-        labels = [b["label"] for row in comps for b in row["components"]]
-        assert labels == ["A", "B"]
+        buttons = [b for row in comps for b in row["components"] if b["type"] == 2]
+        assert [b["label"] for b in buttons] == ["A", "B"]
+        # Two or more choices also get the "Choose several..." select, last.
+        (select,) = comps[-1]["components"]
+        assert select["type"] == 3 and select["custom_id"].startswith("sel:")
         assert "[OPTIONS" not in cli.final_text()
         # The sealed row is PROVENANCE-STAMPED with this renderer's session key —
         # the producer half of the stale-press fix. Without this pin, reverting
         # the call sites to untagged build_option_components(opts) keeps the
         # whole suite green while every new button falls back to the legacy
         # current-binding path, silently reopening cross-session injection.
-        ids = [b["custom_id"] for row in comps for b in row["components"]]
+        ids = [b["custom_id"] for b in buttons]
         assert ids == [
             f"opt:0:{session_provenance_tag('sk')}",
             f"opt:1:{session_provenance_tag('sk')}",
@@ -228,7 +231,7 @@ class TestRenderer:
         await r.on_done()
 
         components = [c for _, c in cli.sent if c] + [c for _, _, c in cli.edits if c]
-        labels = [b["label"] for row in components[0] for b in row["components"]]
+        labels = [b["label"] for row in components[0] for b in row["components"] if b["type"] == 2]
         assert labels == ["Alpha", "Bravo", "Charlie"]
         visible = "\n".join([t for t, _ in cli.sent] + [t for _, t, _ in cli.edits])
         assert "[OPTIONS" not in visible
@@ -473,14 +476,15 @@ class TestRenderer:
         DiscordApprovalDecider._NONCES.pop(DiscordApprovalDecider.key("sk", "req1"), None)
 
     @pytest.mark.asyncio
-    async def test_prompt_falls_back_to_the_last_tool_without_a_title(self) -> None:
-        """Non-vacuity: the fallback still runs when the event carried no name."""
+    async def test_prompt_without_a_title_names_no_earlier_tool(self) -> None:
+        """No tool call id reaches the prompt, so an untitled request cannot be tied
+        to the last tool_call seen: it reads ``this tool``, never that call's name."""
         r, cli = self._renderer()
         await r.on_turn_start()
         await r.on_tool_call("t1", "fs_read")
         await r.on_prompt_choice([], request_id="req2")
         text, _ = cli.sent[-1]
-        assert "fs_read" in text
+        assert text == "🔐 Approve `this tool`?"
         DiscordApprovalDecider._NONCES.pop(DiscordApprovalDecider.key("sk", "req2"), None)
 
     @pytest.mark.asyncio

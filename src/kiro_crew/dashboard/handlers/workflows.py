@@ -12,6 +12,8 @@ Routes (registered in dashboard/server.py):
   GET  /api/workflows/runs                          → [{run_id, name, status, ...}]
   GET  /api/workflows/runs/{id}                     → {…, events:[…], plan?}  (full)
                                                       ``?plan=1`` adds ``plan``
+  GET  /api/workflows/runs/{id}/agents/{agent_id}/transcript
+                                                    → {entries:[…], dropped}  (one step's)
   POST /api/workflows/runs/{id}/cancel              → {cancelled: bool}
   POST /api/workflows/runs/{id}/promote             → save the original completed source
   GET/POST /api/workflows/runs/{id}/update-definition
@@ -38,6 +40,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.workflows.preview import plan_from_source
+from kiro_crew.workflows.step_transcripts import get as step_transcript
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +273,15 @@ def _error(message: str, code: str, status: int) -> web.Response:
     raise ValueError(f"unsupported workflow error status: {status}")
 
 
+#: Why an app-owned caller is refused on the workflow routes. ``derive_caller_app``
+#: gives an app's own cron jobs and subagents their app's identity, so a cron an app
+#: registered is refused here like the app's token.
+_APP_CALLER_REFUSED = (
+    "dashboard user required: an app, and any cron job or subagent an app owns, "
+    "cannot use the workflow routes"
+)
+
+
 async def _private_memory_refusal(request: web.Request, operation: str) -> web.Response | None:
     """Authenticate the caller before a workflow can lose its private binding."""
     _store, refusal = await internal_memory_scope(
@@ -278,7 +290,7 @@ async def _private_memory_refusal(request: web.Request, operation: str) -> web.R
     if refusal is not None:
         return refusal
     if request.get("app"):
-        return _error("dashboard user required", "dashboard_user_required", 403)
+        return _error(_APP_CALLER_REFUSED, "dashboard_user_required", 403)
     request["workflow_expected_store"] = (
         (_store or "") if request.get("internal_auth") is True else None
     )
@@ -293,6 +305,14 @@ async def _run_scope_refusal(
     refusal = await _private_memory_refusal(request, "workflow.access")
     if refusal is not None:
         return refusal
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # ``authorize_run`` below takes a dashboard session as the owner, and a run
+    # snapshot carries its script source, so the session must be the owner's or a
+    # teammate's first. Internal callers stay under their run binding.
+    owner_denied = await require_owner_for_dashboard_caller(request, "workflow.access")
+    if owner_denied is not None:
+        return owner_denied
     svc = _svc(request)
     registry = getattr(svc, "registry", None)
     handle = registry.get(run_id) if registry is not None else None
@@ -322,6 +342,12 @@ def _lineage(value: Any) -> Optional[dict[str, Any]]:
 
 async def api_workflow_definitions(request: web.Request) -> web.Response:
     """GET /api/workflows/definitions — list or locally search saved workflows."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # Each definition carries its full script source.
+    owner_denied = await require_owner_for_dashboard_caller(request, "workflow_definition_list")
+    if owner_denied is not None:
+        return owner_denied
     svc = _svc(request)
     if svc is None:
         return _error("workflows not available", "workflows_unavailable", 503)
@@ -403,6 +429,12 @@ async def api_workflow_definitions_create(request: web.Request) -> web.Response:
 
 async def api_workflow_definition_get(request: web.Request) -> web.Response:
     """GET /api/workflows/definitions/{ref} — resolve by id or slug."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # The definition carries its full script source, as the list does.
+    owner_denied = await require_owner_for_dashboard_caller(request, "workflow_definition_get")
+    if owner_denied is not None:
+        return owner_denied
     svc = _svc(request)
     if svc is None:
         return _error("workflows not available", "workflows_unavailable", 503)
@@ -429,6 +461,15 @@ def _expected_id(value: Any) -> tuple[Optional[str], Optional[web.Response]]:
     if not isinstance(value, str) or not value.strip():
         return None, _error("expected_id must be a workflow id", "workflow_definition_invalid", 400)
     return value, None
+
+
+def _builtin_error(out: dict[str, Any]) -> web.Response:
+    """A write that named a built-in workflow: refused, a copy can be saved instead."""
+    return _error(
+        _redact_obj(out.get("error") or "a built-in workflow cannot be changed"),
+        "workflow_definition_builtin",
+        409,
+    )
 
 
 async def api_workflow_definition_update(request: web.Request) -> web.Response:
@@ -484,6 +525,8 @@ async def api_workflow_definition_update(request: web.Request) -> web.Response:
             "workflow_definition_not_found",
             404,
         )
+    if out.get("builtin"):
+        return _builtin_error(out)
     if out.get("conflict"):
         return web.json_response(
             {
@@ -542,6 +585,8 @@ async def api_workflow_definition_remove(request: web.Request) -> web.Response:
             "workflow_definition_conflict",
             409,
         )
+    if out.get("builtin"):
+        return _builtin_error(out)
     if not out.get("ok"):
         return _error("no such saved workflow", "workflow_definition_not_found", 404)
     definition = out.get("definition") or {}
@@ -947,6 +992,12 @@ async def api_workflow_runs(request: web.Request) -> web.Response:
     refusal = await _private_memory_refusal(request, "workflow.list")
     if refusal is not None:
         return refusal
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    # Refused once here rather than once per run in the scope check below.
+    owner_denied = await require_owner_for_dashboard_caller(request, "workflow.list")
+    if owner_denied is not None:
+        return owner_denied
     runs = []
     for snapshot in svc.list_runs():
         if await _run_scope_refusal(request, snapshot["run_id"]) is None:
@@ -972,6 +1023,33 @@ async def api_workflow_run_get(request: web.Request) -> web.Response:
     if request.query.get("plan") in ("1", "true", "yes"):
         snap = await _with_plan(snap)
     return await _json_response_off_loop(snap)
+
+
+async def api_workflow_step_transcript(request: web.Request) -> web.Response:
+    """GET /api/workflows/runs/{id}/agents/{agent_id}/transcript — one step's kept transcript.
+
+    The run page's read-only step view (``workflows.step_transcripts``). The owner's
+    or a teammate's dashboard only: a step's reasoning is for the person, never an
+    agent or an app (as a sub-agent card's thinking is). 404 once the run left the
+    registry or when nothing was kept for the step; a step the table let go reads back
+    empty and marked ``dropped``.
+    """
+    svc = _svc(request)
+    if svc is None:
+        return _error("workflows not available", "workflows_unavailable", 503)
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    owner_denied = await require_owner_dashboard_request(request, "workflow.step_transcript")
+    if owner_denied is not None:
+        return owner_denied
+    run_id = request.match_info.get("run_id", "")
+    refusal = await _run_scope_refusal(request, run_id)
+    if refusal is not None:
+        return refusal
+    kept = step_transcript(run_id, request.match_info.get("agent_id", ""))
+    if svc.registry.get(run_id) is None or kept is None:
+        return _error("no transcript kept for this step", "workflow_step_transcript_missing", 404)
+    return await _json_response_off_loop(kept.snapshot())
 
 
 async def _with_plan(snap: dict[str, Any]) -> dict[str, Any]:
@@ -1082,6 +1160,7 @@ def _run_update_refusal(out: dict[str, Any]) -> web.Response:
         ("source_not_original", "workflow_run_source_not_original", 409),
         ("source_changed", "workflow_run_source_changed", 409),
         ("conflict", "workflow_definition_conflict", 409),
+        ("builtin", "workflow_definition_builtin", 409),
         ("unchanged", "workflow_definition_unchanged", 400),
         ("format_mismatch", "workflow_definition_format_mismatch", 400),
     )
@@ -1120,7 +1199,7 @@ async def api_workflow_run_update_preview(request: web.Request) -> web.Response:
         return _error("could not read saved workflow", "workflow_definition_read_failed", 500)
     if not out.get("ok"):
         return _run_update_refusal(out)
-    from kiro_crew.dashboard.change_cards_readers import workflow_source_diff
+    from kiro_crew.dashboard.change_cards import workflow_source_diff
 
     diff = ""
     if out["target"] is not None and not out["unchanged"] and not out["format_mismatch"]:

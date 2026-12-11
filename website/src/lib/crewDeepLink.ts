@@ -4,11 +4,16 @@
  * "Crew deep link".
  *
  *  - Hub: `useCrewDeepLink` handles the route the desktop resolver hands over
- *    the native navigate channel (never read from the router URL), and
- *    `useDeliverPendingPaneSlot` posts the held key to the crew's pane.
- *  - Pane: `usePaneOpenSlot` opens a posted key the way a local session link does.
+ *    the native navigate channel (pane switch, connect rule), and
+ *    `useDeliverPendingPaneSlot` posts the held key to the crew's pane, or the
+ *    bot a Bots page row for that crew names (#41490).
+ *    `useCrewAddressLink` reads the same route off the dashboard's own address,
+ *    and only opens the crew window.
+ *  - Pane: `usePaneOpenSlot` opens a posted key the way a local session link does,
+ *    and a posted bot on its own page.
  */
 import { useCallback, useEffect, useRef } from 'react'
+import { matchPath, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { api, type InstanceView } from '../api/client'
 import { useAppDispatch, useAppSelector, useAppStore } from '../store'
@@ -25,9 +30,21 @@ import { rememberPaneSlot } from './paneLastSlot'
 import { rememberActivePane } from './activePaneMemory'
 import { hasDashboardPane } from '../utils/remoteCrew'
 import { applyNavIntentInMain } from '../utils/navIntent'
+import { appPathname } from './basePath'
+import { crewWindowCalls, openCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 
 /** Hub -> pane: open this session. Carries only the key. */
 export const PANE_OPEN_SLOT_TYPE = 'mc-open-slot'
+
+/** Hub -> pane: open this bot's page. Carries only its name. A pane on an older
+ *  build has no listener for it, so it stays on the page the switch showed. */
+export const PANE_OPEN_MEMBER_TYPE = 'mc-open-member'
+
+/** A bot name as the hub's crew read carries it: free text (`Review & QA`), at
+ *  most the 128 characters that read keeps. */
+function isPaneMemberName(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= 128
+}
 
 /** The resolver's crew-link key rule (`CREW_SLOT_KEY_RE` in deep-link.js). */
 export function isCrewLinkKey(v: unknown): v is string {
@@ -161,7 +178,77 @@ export function useCrewDeepLink(): (path: string) => boolean {
   }, [dispatch, store, queryClient])
 }
 
-/** Hub side: post the held key once its crew's pane is ready for a src loaded after the link. */
+/** The query params of a crew link route. */
+export const CREW_LINK_PARAMS = ['crew', 'crewSid', 'crewError']
+
+/**
+ * Drop from `next` each crew link param the live address no longer carries.
+ * A URL writer that copies the router's search can still see a route
+ * `useCrewAddressLink` took off the address: the router commits a navigation
+ * in a transition, so a render in between reads the entry before the replace,
+ * and writing that back would put the spent route on the address again.
+ */
+export function withoutSpentCrewLink(next: URLSearchParams): URLSearchParams {
+  const live = new URLSearchParams(window.location.search)
+  CREW_LINK_PARAMS.forEach(p => { if (!live.has(p)) next.delete(p) })
+  return next
+}
+
+/**
+ * Hub side, the dashboard's own address: `/chat?crew=<crew id>&crewSid=<key>`
+ * (the route the desktop resolver builds) opens that session in the crew window
+ * over the local chat page. Unlike the native link it never switches to the
+ * crew's pane and never connects, because any web page can open a dashboard
+ * address: a crew that is not connected opens the window not connected.
+ */
+export function useCrewAddressLink() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const dispatch = useAppDispatch()
+  const store = useAppStore()
+  const queryClient = useQueryClient()
+  // Bumped only for a link, so the re-run its own replace causes keeps it.
+  const seq = useRef(0)
+  useEffect(() => {
+    // The LIVE address, not this render's: the chat page's URL writer, which
+    // copies every other param, may have replaced the entry since the render.
+    const live = new URL(window.location.href)
+    const path = appPathname(live.pathname)
+    if (isEmbeddedPane() || !matchPath('/chat/:slug?', path)) return
+    const link = parseCrewDeepLink('/chat' + live.search)
+    if (!link) return
+    const mine = ++seq.current
+    CREW_LINK_PARAMS.forEach(p => live.searchParams.delete(p))
+    navigate(path + live.search + live.hash, { replace: true })
+    // The window shows over the local chat page, so the link wins over a
+    // remembered crew pane, as the native link does.
+    if ((store.getState().instances?.activeId ?? null) === null) rememberActivePane(null)
+    if (localCovered(store.getState())) dispatch(setActiveId(null))
+    // A read that answers after the user moved gives up: a newer address link, a
+    // window opened or closed (a sidebar pick closes one), a crew pane forward, another page.
+    const calls = crewWindowCalls()
+    const superseded = () => mine !== seq.current || crewWindowCalls() !== calls
+      || localCovered(store.getState()) || !matchPath('/chat/:slug?', appPathname(window.location.pathname))
+    const refuse = (message: string) => dispatch(setAgentSwitchNotice({ message, error: true }))
+    if (link.kind === 'error') {
+      refuse(i18nT('store.chatSlice.crew_link_malformed'))
+      return
+    }
+    void queryClient.ensureQueryData({ queryKey: ['instances'], queryFn: () => api.listInstances() }).then(
+      ({ instances }) => {
+        if (superseded()) return
+        const inst = instances.find(i => i.id === link.crewId)
+        if (!inst) refuse(i18nT('store.chatSlice.crew_link_unknown'))
+        else if (inst.disabled) refuse(i18nT('store.chatSlice.crew_link_off'))
+        else if (!hasDashboardPane(inst)) refuse(i18nT('store.chatSlice.crew_link_no_dashboard'))
+        else openCrewWindow({ instanceId: inst.id, key: link.key })
+      },
+      () => { if (!superseded()) refuse(i18nT('store.chatSlice.crew_link_load_failed')) },
+    )
+  }, [location.key, location.pathname, location.search, navigate, dispatch, store, queryClient])
+}
+
+/** Hub side: post the held key or bot once its crew's pane is ready for a src loaded after the switch. */
 export function useDeliverPendingPaneSlot(
   frames: { current: Map<string, HTMLIFrameElement> },
   warm: Record<string, WarmConn>,
@@ -175,8 +262,13 @@ export function useDeliverPendingPaneSlot(
     const target = frames.current.get(pending.id)?.contentWindow
     if (!w || w.token === pending.staleToken || !target) return
     try {
-      // The pane's exact loopback origin, never '*', like the host model.
-      target.postMessage({ type: PANE_OPEN_SLOT_TYPE, v: 1, key: pending.key }, paneOriginFor(w.port))
+      const message = pending.member !== undefined
+        ? { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: pending.member }
+        : { type: PANE_OPEN_SLOT_TYPE, v: 1, key: pending.key }
+      // The pane's exact loopback origin, never '*', like the host model. A
+      // relayed pane is an opaque origin with no tuple origin to name, so it is
+      // posted '*' -- to this one frame's own window, never a broadcast.
+      target.postMessage(message, w.relayCapability ? '*' : paneOriginFor(w.port))
     } catch {
       return // frame mid-navigation: its next ready retries
     }
@@ -184,7 +276,7 @@ export function useDeliverPendingPaneSlot(
   }, [pending, ready, warm, frames, dispatch])
 }
 
-/** Pane side: open a key the hub posted, from whatever page is on screen. */
+/** Pane side: open a key or a bot's page the hub posted, from whatever page is on screen. */
 export function usePaneOpenSlot(nav: Nav) {
   const dispatch = useAppDispatch()
   const navRef = useRef(nav)
@@ -194,16 +286,19 @@ export function usePaneOpenSlot(nav: Nav) {
     const onMessage = (e: MessageEvent) => {
       // Only our direct parent; its CSP-pinned origin is the hub.
       if (e.source !== window.parent) return
-      const d = e.data as { type?: unknown; v?: unknown; key?: unknown } | null
-      if (d?.type !== PANE_OPEN_SLOT_TYPE || d.v !== 1 || !isCrewLinkKey(d.key)) return
-      applyNavIntentInMain(
-        { path: '/chat', slotKey: d.key },
-        {
-          navigate: navRef.current.navigate,
-          switchSlot: key => { dispatch(switchSlot({ key, announceOnMissing: true })) },
-          mayLeave: navRef.current.mayLeave,
-        },
-      )
+      const d = e.data as { type?: unknown; v?: unknown; key?: unknown; name?: unknown } | null
+      if (d?.v !== 1) return
+      const deps = {
+        navigate: navRef.current.navigate,
+        switchSlot: (key: string) => { dispatch(switchSlot({ key, announceOnMissing: true, pick: true })) },
+        mayLeave: navRef.current.mayLeave,
+      }
+      if (d.type === PANE_OPEN_MEMBER_TYPE && isPaneMemberName(d.name)) {
+        applyNavIntentInMain({ path: '/members', search: `?member=${encodeURIComponent(d.name)}` }, deps)
+        return
+      }
+      if (d.type !== PANE_OPEN_SLOT_TYPE || !isCrewLinkKey(d.key)) return
+      applyNavIntentInMain({ path: '/chat', slotKey: d.key }, deps)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)

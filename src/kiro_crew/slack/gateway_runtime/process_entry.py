@@ -228,11 +228,13 @@ def _start_kas_cli_floor(cfg: KiroCrewConfig) -> "asyncio.Task[None]":
     each ``kas_floor_wait.KIRO_PICK_VERDICT_RETRY_SECS`` delay, until the verdict is
     known or the stored pick changes. The first verdict releases the spawn
     gate, so no spawn waits for those asks; the task ends when they do.
+
+    A Kiro CLI pick saved while the gateway runs gets the same check
+    (:func:`_watch_saved_kiro_pick`).
     """
     global _KAS_CLI_FLOOR_TASK
     from kiro_crew.acp_backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
     from kiro_crew.agent_sdk import kas_floor_wait
-    from kiro_crew.agent_sdk.backends import kiro_cli_pick_verdict_open
 
     async def _run() -> None:
         try:
@@ -246,11 +248,7 @@ def _start_kas_cli_floor(cfg: KiroCrewConfig) -> "asyncio.Task[None]":
             kas_floor_wait.release_kas_floor_wait(
                 task, main=not main_default, member=not member_default
             )
-            kas_defaulted = (
-                (kas_main or member)
-                and (not kas_main or main_default)
-                and (not member or member_default)
-            )
+            kas_defaulted = _kas_floor_defaulted(cfg, main_default, member_default)
             kiro_selected = kiro_main and await asyncio.to_thread(_main_stored_as_kiro)
             await asyncio.to_thread(
                 apply_kas_cli_floor,
@@ -259,21 +257,8 @@ def _start_kas_cli_floor(cfg: KiroCrewConfig) -> "asyncio.Task[None]":
                 kiro_selected=kiro_selected,
             )
             await _reconcile_live_config_with_kiro_verdict()
-            # An unknown verdict (a probe that timed out on a busy host, a run the
-            # sandbox launcher ended) says nothing about kiro-cli, so the floor
-            # asks again while a Kiro CLI pick still runs the v2 launch.
-            for delay in kas_floor_wait.KIRO_PICK_VERDICT_RETRY_SECS if kiro_selected else ():
-                if not kiro_cli_pick_verdict_open():
-                    break
-                # This boot's verdict has landed: no spawn waits for a later ask.
-                kas_floor_wait.release_kas_floor_wait(task, main=True, member=True)
-                await asyncio.sleep(delay)
-                if not await asyncio.to_thread(_main_stored_as_kiro):
-                    break
-                await asyncio.to_thread(
-                    apply_kas_cli_floor, cfg, kas_defaulted=kas_defaulted, kiro_selected=True
-                )
-                await _reconcile_live_config_with_kiro_verdict()
+            if kiro_selected:
+                await _ask_again_while_pick_open(task, cfg, kas_defaulted=kas_defaulted)
         except Exception:
             logging.getLogger(__name__).warning(
                 "KAS kiro-cli floor check failed; continuing", exc_info=True
@@ -285,7 +270,6 @@ def _start_kas_cli_floor(cfg: KiroCrewConfig) -> "asyncio.Task[None]":
     # A Kiro CLI main backend may be a stored pick the probe moves onto KAS, so it
     # is armed too; the declaration read releases it at once when it is not one.
     kiro_main = not bundle and getattr(agent, "acp_backend", None) == ACP_BACKEND_KIRO
-    member = not bundle and getattr(agent, "member_acp_backend", None) == ACP_BACKEND_KAS
     task = asyncio.create_task(_run(), name="kas-cli-floor")
     _KAS_CLI_FLOOR_TASK = task
     # A Bot can land on KAS with neither field naming it (an inherited member harness
@@ -294,7 +278,102 @@ def _start_kas_cli_floor(cfg: KiroCrewConfig) -> "asyncio.Task[None]":
     # non-bundle route here, and ``_kas_floor_gates_spawns`` (off the loop) releases
     # it at once unless a Bot may land on KAS.
     kas_floor_wait.arm_kas_floor_wait(task, main=kas_main or kiro_main, member=not bundle)
+    _watch_saved_kiro_pick(task)
     return _KAS_CLI_FLOOR_TASK
+
+
+async def _ask_again_while_pick_open(
+    gate: "asyncio.Task[None]", cfg: KiroCrewConfig, *, kas_defaulted: bool
+) -> None:
+    """Ask the floor about a stored Kiro CLI pick again while its verdict stays open.
+
+    An unknown verdict (a probe that timed out on a busy host, a run the sandbox
+    launcher ended) says nothing about kiro-cli, so the floor asks again after each
+    ``kas_floor_wait.KIRO_PICK_VERDICT_RETRY_SECS`` delay while the pick still runs
+    the v2 launch and is still stored. *gate* is the task spawns wait on; its
+    verdict has landed by now, so no spawn waits for a later ask.
+    """
+    from kiro_crew.agent_sdk import kas_floor_wait
+    from kiro_crew.agent_sdk.backends import kiro_cli_pick_verdict_open
+
+    for delay in kas_floor_wait.KIRO_PICK_VERDICT_RETRY_SECS:
+        if not kiro_cli_pick_verdict_open():
+            break
+        kas_floor_wait.release_kas_floor_wait(gate, main=True, member=True)
+        await asyncio.sleep(delay)
+        if not await asyncio.to_thread(_main_stored_as_kiro):
+            break
+        await asyncio.to_thread(
+            apply_kas_cli_floor, cfg, kas_defaulted=kas_defaulted, kiro_selected=True
+        )
+        await _reconcile_live_config_with_kiro_verdict()
+
+
+def _watch_saved_kiro_pick(boot_floor: "asyncio.Task[None]") -> None:
+    """Run the boot floor's Kiro CLI pick check for a pick saved while the gateway runs.
+
+    A boot with no pick stored records kiro-cli's help verdict and starts nothing;
+    a stored pick moves onto KAS only after a v3 start that was not refused
+    (``agent_sdk.backends.kiro_cli_pick_backend``). So a pick saved later, by any
+    writer (the dashboard, ``kirocrew config set``, an applied hand edit), loads as
+    the v2 launch, and its ``agent.acp_backend`` change reaches this subscription.
+    Unless a start verdict already stands, it schedules the check a boot with that
+    pick stored runs (:func:`apply_kas_cli_floor` with *kiro_selected* on a fresh
+    load, then the forced reload and the later asks), off the watcher's applier,
+    whose bound a v3 start can outlast. For a pick saved after the boot floor has
+    landed, new main-role spawns wait for that verdict, bounded. Nothing is started
+    without a stored pick, and the bundle route (which keeps a pick on kiro-cli) is
+    never asked about.
+
+    One subscription per gateway process, on the process watcher; one check at a
+    time, held by the callback's own set, after *boot_floor* has finished.
+    """
+    from kiro_crew.acp_backends import ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk import kas_floor_wait
+    from kiro_crew.agent_sdk.backends import kiro_cli_pick_verdict_open
+    from kiro_crew.config import live
+
+    checks: set[asyncio.Task[None]] = set()
+
+    async def _check() -> None:
+        try:
+            if not boot_floor.done():
+                await asyncio.wait({boot_floor})
+            if not await asyncio.to_thread(_main_stored_as_kiro):
+                return
+            cfg = await asyncio.to_thread(KiroCrewConfig.load)
+            gates = await asyncio.to_thread(_kas_floor_gates_spawns, cfg)
+            kas_defaulted = _kas_floor_defaulted(cfg, *gates)
+            await asyncio.to_thread(
+                apply_kas_cli_floor, cfg, kas_defaulted=kas_defaulted, kiro_selected=True
+            )
+            await _reconcile_live_config_with_kiro_verdict()
+            current = asyncio.current_task()
+            if current is not None:
+                await _ask_again_while_pick_open(current, cfg, kas_defaulted=kas_defaulted)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "KAS kiro-cli floor check for a saved Kiro CLI pick failed; continuing",
+                exc_info=True,
+            )
+
+    def _on_backend_change(change: Any) -> None:
+        agent = getattr(change.new, "agent", None)
+        picked_kiro_cli = getattr(agent, "acp_backend", None) == ACP_BACKEND_KIRO
+        if not picked_kiro_cli or getattr(agent, "kas_bundle", False):
+            return
+        if checks or not kiro_cli_pick_verdict_open():
+            return
+        check = asyncio.create_task(_check(), name="kas-cli-floor-saved-pick")
+        checks.add(check)
+        check.add_done_callback(checks.discard)
+        if boot_floor.done():
+            # The boot gate has landed, so this check's verdict is the one to wait for.
+            kas_floor_wait.arm_kas_floor_wait(check, main=True, member=False)
+
+    live.subscribe(
+        "agent.acp_backend", callback=_on_backend_change, name="kas-cli-floor.saved-pick"
+    )
 
 
 def _kas_floor_gates_spawns(cfg: KiroCrewConfig) -> tuple[bool, bool]:
@@ -333,6 +412,22 @@ def _kas_floor_gates_spawns(cfg: KiroCrewConfig) -> tuple[bool, bool]:
     except Exception:
         logging.getLogger(__name__).debug("backend declared-check failed", exc_info=True)
         return False, False
+
+
+def _kas_floor_defaulted(cfg: KiroCrewConfig, main_default: bool, member_default: bool) -> bool:
+    """Whether a role runs KAS and each such role waits for the probe (the floor's *kas_defaulted*).
+
+    *main_default* and *member_default* are :func:`_kas_floor_gates_spawns`'s answer for *cfg*.
+    """
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+
+    agent = getattr(cfg, "agent", None)
+    bundle = getattr(agent, "kas_bundle", False)
+    kas_main = not bundle and getattr(agent, "acp_backend", None) == ACP_BACKEND_KAS
+    member = not bundle and getattr(agent, "member_acp_backend", None) == ACP_BACKEND_KAS
+    return (
+        (kas_main or member) and (not kas_main or main_default) and (not member or member_default)
+    )
 
 
 async def _reconcile_live_config_with_kiro_verdict() -> None:
@@ -457,6 +552,7 @@ async def run_gateway(
     cfg: KiroCrewConfig,
     *,
     no_dashboard: bool = False,
+    headless: bool = False,
     no_crons: bool = False,
     no_tunnel: bool = False,
     no_open: bool = False,
@@ -552,6 +648,13 @@ async def run_gateway(
                 logging.getLogger(__name__).warning(
                     "aggregate cgroup ceiling apply failed", exc_info=True
                 )
+            # Answered here so the first runtime spawn can already carry OOMPolicy=.
+            from kiro_crew.sandbox import probe_scope_oom_policy
+
+            try:
+                await asyncio.to_thread(probe_scope_oom_policy)
+            except Exception:
+                logging.getLogger(__name__).warning("scope OOMPolicy probe failed", exc_info=True)
 
         _SLICE_LIMITS_TASK = asyncio.create_task(_apply_slice_limits(), name="agents-slice-limits")
 
@@ -616,7 +719,8 @@ async def run_gateway(
     # each recorded owner pid instead of clearing wholesale at boot. Hourly
     # repeats catch processes that die while the gateway stays up (no
     # per-teardown hook: the positive liveness signal covers every death
-    # path by construction). Same containment posture as the janitor above:
+    # path by construction; one exception: a Codex runtime's kill reclaims its
+    # private-state dir, see agent_scratch). Same containment posture as the janitor above:
     # offloaded, fail-open, skipped in test_mode. The same wake also sweeps the
     # cross-process work root (see kiro_crew.work_root), which is idle-keyed
     # BECAUSE outliving its creator is that root's contract.
@@ -650,7 +754,7 @@ async def run_gateway(
                 try:
                     await asyncio.to_thread(agent_scratch.sweep_dead_scratch)
                 except Exception:
-                    logging.getLogger(__name__).debug("agent-scratch sweep failed", exc_info=True)
+                    logging.getLogger(__name__).warning("agent-scratch sweep failed", exc_info=True)
                 # The cross-process work root rides the SAME hourly wake rather
                 # than a scheduler of its own: it reclaims on an idle window
                 # with no correctness deadline either, and a second timer would
@@ -660,7 +764,7 @@ async def run_gateway(
                     await asyncio.to_thread(work_root.sweep_work_root)
                 except Exception:
                     logging.getLogger(__name__).debug("work-root sweep failed", exc_info=True)
-                # The large-transfer staging root rides the SAME hourly wake, same
+                # The large-transfer staging roots ride the SAME hourly wake, same
                 # posture: a snapshot/restore/import removes its own per-call subtree on
                 # success and failure, so this reclaims only a tree orphaned by a hard
                 # crash. Idle-keyed with a short grace (see kiro_crew.staging); its own
@@ -671,8 +775,8 @@ async def run_gateway(
                     await asyncio.to_thread(staging.sweep_staging)
                 except Exception:
                     logging.getLogger(__name__).debug("staging sweep failed", exc_info=True)
-                # The dashboard import extracts under its own sandbox-hidden leaf;
-                # the same idle sweep reclaims a tree that a killed import left there.
+                # The dashboard import spools and extracts under its own sandbox-hidden
+                # leaf; the same idle sweep reclaims a tree that a killed import left there.
                 try:
                     from kiro_crew import staging
 
@@ -681,6 +785,17 @@ async def run_gateway(
                     )
                 except Exception:
                     logging.getLogger(__name__).debug("import staging sweep failed", exc_info=True)
+                # A snapshot build or restore stages under the masked transfer root, so
+                # the same idle sweep reclaims a tree a killed run left there.
+                try:
+                    from kiro_crew import staging
+                    from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+
+                    await asyncio.to_thread(staging.sweep_staging, leaf=STAGING_DIR_LEAF)
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "transfer staging sweep failed", exc_info=True
+                    )
                 # The per-run work directories of subagent and stateless cron
                 # sessions ride the same wake. The ordinary end of a run reclaims
                 # its own (AcpProvider.shutdown); the boot sweep took what a dead
@@ -714,6 +829,19 @@ async def run_gateway(
                     )
                 except Exception:
                     logging.getLogger(__name__).debug("read-only spec reap failed", exc_info=True)
+                # The agents-dir janitor again: kiro-cli keeps a new numbered copy of
+                # one of Crew's own specs each time another tool changes it at a
+                # session start, so on a gateway that stays up the boot sweep alone lets them
+                # pile up until the engine can start no process. Foreign backups stay
+                # with the boot sweep: this wake must not act on a setting read at boot.
+                try:
+                    await asyncio.to_thread(
+                        lambda: sweep_agents_dir(kiro_agents_dir(), sweep_backups=False)
+                    )
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "hourly agents-dir janitor sweep failed", exc_info=True
+                    )
 
         _AGENT_SCRATCH_SWEEP_TASK = asyncio.create_task(
             _run_agent_scratch_sweep(), name="agent-scratch-sweep"
@@ -773,6 +901,7 @@ async def run_gateway(
     orchestrator = GatewayOrchestrator(
         cfg,
         no_dashboard=no_dashboard,
+        headless=headless,
         no_crons=no_crons,
         no_open=no_open,
         port_override=port_override,

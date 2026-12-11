@@ -15,7 +15,11 @@ session (:func:`_v2_skills`).
 
 from __future__ import annotations
 
+import gc
 import json
+import os
+import types
+import weakref
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -23,10 +27,15 @@ import pytest
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
+from kiro_crew import build_reuse, skill_trust
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.agent_discovery import session_skill_globs
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+#: The replica layers whose skills KAS loads (``kiro_crew.kiro_cloud_skills``).
+_CLOUD_LAYERS = ("organization", "user")
 
 
 def _skill(root: Path, dirname: str, name: str | None = None) -> Path:
@@ -71,8 +80,12 @@ async def _entry(agent: str, checkout: Path) -> dict:
 
 
 def _kas_catalog(kiro: Path, entry: dict) -> set[str]:
-    """What KAS loads before any policy: the default tree plus the agent's resources."""
+    """What KAS loads before any policy: the default trees (``~/.kiro/skills`` and the
+    Kiro cloud replica's skills, as KAS 3.3.0 was measured to) plus the agent's
+    resources."""
+    replica = kiro / "cloud-cache" / "resolved" / "config"
     paths = [str(kiro / "skills" / "*" / "SKILL.md")]
+    paths += [str(replica / layer / "skills" / "*" / "SKILL.md") for layer in _CLOUD_LAYERS]
     paths += [r[len("skill://") :] for r in entry.get("resources", []) if r.startswith("skill://")]
     return kas_skill_scope.skill_names(paths)
 
@@ -98,6 +111,12 @@ def _v2_skills(agent: str, checkout: Path) -> set[str] | None:
     """The skills a kiro-cli session of *agent* loads under Crew (inheritance off)."""
     globs = session_skill_globs("", agent, project_dir=str(checkout), provider_type=PROVIDER_ACP)
     return None if globs is None else kas_skill_scope.skill_names(globs)
+
+
+_NO_PROJECT_WALK = pytest.mark.skipif(
+    not skill_trust.project_skill_traversal_supported(),
+    reason="the workspace census needs the no-follow project walk",
+)
 
 
 @pytest.mark.asyncio
@@ -154,7 +173,7 @@ async def test_an_inheriting_agent_keeps_the_default_trees_and_gets_no_rule(home
 
     entry = await _entry("plain", checkout)
 
-    assert "permissions" not in entry
+    assert _skill_rules(entry) == []
     assert _kas_offers(kiro, entry) == _v2_skills("plain", checkout)
     assert len(_kas_offers(kiro, entry)) == 5
 
@@ -170,6 +189,13 @@ async def test_an_agent_that_may_not_inherit_loads_no_skill(home):
     assert _kas_offers(kiro, entry) == set()
 
 
+def _skill_rules(entry: dict) -> list[dict]:
+    """*entry*'s rules other than the deny on Kiro Crew's own agents every
+    sub-agent tool carries (``kas_subagent_targets.deny_own_agents``)."""
+    rules = (entry.get("permissions") or {}).get("rules") or []
+    return [r for r in rules if r.get("capability") != "subagent"]
+
+
 @pytest.mark.asyncio
 async def test_the_whole_catalog_worker_is_not_narrowed(home):
     kiro, checkout, _package = home
@@ -178,7 +204,7 @@ async def test_the_whole_catalog_worker_is_not_narrowed(home):
     entry = await _entry("kirocrew-worker", checkout)
 
     assert _v2_skills("kirocrew-worker", checkout) is None
-    assert "permissions" not in entry
+    assert _skill_rules(entry) == []
 
 
 @pytest.mark.asyncio
@@ -198,21 +224,1057 @@ async def test_a_scope_past_the_exclude_bound_denies_by_name_and_keeps_parity(ho
     assert len(_kas_offers(kiro, entry)) == count
 
 
+def _untrusted_project_skill(checkout: Path) -> None:
+    # KAS loads the workspace's ``.kiro/skills`` whatever Crew's trust store says;
+    # the folder name differs from the front-matter name KAS keys its deny on.
+    from kiro_crew.skills import project_skill_tree_present
+
+    _skill(checkout / ".kiro" / "skills", "proj-dir", name="proj-front")
+    assert not project_skill_tree_present(checkout)
+
+
+@_NO_PROJECT_WALK
 @pytest.mark.asyncio
-async def test_a_failed_scope_costs_the_narrowing_not_the_session(home, monkeypatch):
+async def test_a_wide_scope_denies_an_untrusted_projects_skill_by_its_kas_name(home):
+    kiro, checkout, package = home
+    _untrusted_project_skill(checkout)
+    count = kas_skill_scope._MAX_PATTERNS_PER_RULE + 6
+    _agent(kiro, "wide", {"tools": ["*"], "resources": [f"skill://{package}/*/SKILL.md"]})
+    for i in range(count):
+        _skill(package, f"wide-{i:03d}")
+
+    entry = await _entry("wide", checkout)
+
+    rules = entry["permissions"]["rules"]
+    patterns = [p for r in rules for p in r.get("match", [])]
+    assert all("exclude" not in r for r in rules)
+    assert "proj-front" in patterns
+    assert "proj-dir" not in patterns
+    assert not any(_denied(rules, f"wide-{i:03d}") for i in range(count))
+
+
+@pytest.mark.asyncio
+async def test_a_narrow_scope_denies_an_untrusted_projects_skill_through_exclude(home):
+    kiro, checkout, package = home
+    _untrusted_project_skill(checkout)
+    path = _skill(package, "alpha")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
+
+    entry = await _entry("mapped", checkout)
+
+    rules = _skill_rules(entry)
+    assert rules == [{"capability": "skill", "exclude": ["alpha"], "effect": "deny"}]
+    assert _denied(rules, "proj-front")
+
+
+@pytest.mark.parametrize(
+    "agent, spec", [("kirocrew-worker", {"tools": ["*"]}), ("plain", {"tools": ["fs_read"]})]
+)
+@pytest.mark.asyncio
+async def test_a_default_tree_scope_denies_an_untrusted_projects_skill(home, agent, spec):
+    kiro, checkout, _package = home
+    _untrusted_project_skill(checkout)
+    _agent(kiro, agent, spec)
+
+    entry = await _entry(agent, checkout)
+
+    rules = _skill_rules(entry)
+    kept = [f"global-{i}" for i in range(5)]
+    assert rules == [{"capability": "skill", "exclude": kept, "effect": "deny"}]
+    assert _denied(rules, "proj-front")
+
+
+@pytest.mark.asyncio
+async def test_a_default_tree_scope_is_held_in_the_sessions_own_cwd(home, tmp_path):
+    kiro, runtime_dir, _package = home
+    child = _child_checkout(tmp_path)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    extras = await KasHarness().session_extras(
+        "kirocrew-worker", work_dir=str(runtime_dir), session_cwd=str(child)
+    )
+    [entry] = extras.custom_agents
+
+    assert _denied(_skill_rules(entry), "proj-front")
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_default_tree_scope_past_the_exclude_bound_denies_the_projects_skill(home):
+    kiro, checkout, _package = home
+    _untrusted_project_skill(checkout)
+    count = kas_skill_scope._MAX_PATTERNS_PER_RULE + 6
+    for i in range(5, count):
+        _skill(kiro / "skills", f"global-{i}")
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    rules = _skill_rules(entry)
+    assert [p for r in rules for p in r.get("match", [])] == ["proj-front"]
+    assert not any(_denied(rules, f"global-{i}") for i in range(count))
+
+
+@pytest.mark.parametrize("extra", [0, kas_skill_scope._MAX_PATTERNS_PER_RULE])
+@pytest.mark.asyncio
+async def test_the_pinned_walk_holds_a_default_tree_scope_up_to_and_past_the_bound(
+    home, monkeypatch, extra
+):
+    # Without descriptor-relative opens (Windows) the pinned walk names the tree.
+    kiro, checkout, _package = home
+    _untrusted_project_skill(checkout)
+    for i in range(5, 5 + extra):
+        _skill(kiro / "skills", f"global-{i}")
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    rules = _skill_rules(entry)
+    assert _denied(rules, "proj-front")
+    assert not any(_denied(rules, f"global-{i}") for i in range(5 + extra))
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_trusted_projects_skill_leaves_a_default_tree_scope_without_a_rule(home):
+    kiro, checkout, _package = home
+    _skill(checkout / ".kiro" / "skills", "proj-dir", name="proj-front")
+    skill_trust.grant_project_trust(checkout)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    assert _skill_rules(entry) == []
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_home_under_a_bracketed_folder_keeps_its_skills(home, monkeypatch, tmp_path):
+    _kiro, checkout, _package = home
+    kiro = tmp_path / "home [1]" / "kiro"
+    monkeypatch.setattr(paths_mod, "kiro_home", lambda: kiro)
+    _skill(kiro / "skills", "mine")
+    replica = kiro / "cloud-cache" / "resolved" / "config"
+    _skill(replica / "user" / "skills", "cloud-one")
+    (replica / "state.json").write_text('{"layers": []}', encoding="utf-8")
+    _untrusted_project_skill(checkout)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    kept = ["cloud-one", "mine"]
+    assert _skill_rules(entry) == [{"capability": "skill", "exclude": kept, "effect": "deny"}]
+
+
+@pytest.mark.asyncio
+async def test_a_default_tree_scope_keeps_a_skill_named_beside_a_comment(home):
+    # KAS reads the front matter as YAML, so the trailing comment is no part of the name.
+    kiro, checkout, _package = home
+    path = kiro / "skills" / "mine" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        "---\nname: mine # personal skill\ndescription: my own skill\n---\nbody\n",
+        encoding="utf-8",
+    )
+    _untrusted_project_skill(checkout)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    rules = _skill_rules(entry)
+    assert not _denied(rules, "mine")
+    assert _denied(rules, "proj-front")
+
+
+@pytest.mark.asyncio
+async def test_a_skill_with_a_bad_yaml_tag_leaves_a_default_tree_scope_held(home):
+    # PyYAML raises a LookupError on that tag, not a YAMLError.
+    kiro, checkout, _package = home
+    path = kiro / "skills" / "odd" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text('---\nname: odd\ndescription: d\nx: !!int ""\n---\nbody\n', encoding="utf-8")
+    _untrusted_project_skill(checkout)
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    rules = _skill_rules(await _entry("kirocrew-worker", checkout))
+
+    assert not _denied(rules, "global-0")
+    assert _denied(rules, "proj-front")
+
+
+_SCOPE_FAILED = "could not work out which skills"
+
+
+def _boom(*_a, **_k):
+    raise RuntimeError("scope read failed")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_scope_denies_every_skill_but_starts_the_session(home, monkeypatch):
+    kiro, checkout, package = home
+    path = _skill(package, "alpha")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
+    monkeypatch.setattr(kas_skill_scope, "scope_globs", _boom)
+
+    extras = await KasHarness().session_extras("mapped", work_dir=str(checkout))
+    [entry] = extras.custom_agents
+
+    assert entry["id"] == "mapped"
+    assert _kas_offers(kiro, entry) == set()
+    assert extras.withheld_credentials_notice.count(_SCOPE_FAILED) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_scope_rules_keep_only_the_copies_already_made(home, monkeypatch):
+    kiro, checkout, package = home
+    path = _raw_skill(package, "nodesc", "---\nname: nodesc\n---\nUse me well\n")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
+    monkeypatch.setattr(kas_skill_scope, "skill_scope_rules", _boom)
+
+    extras = await KasHarness().session_extras("mapped", work_dir=str(checkout))
+    [entry] = extras.custom_agents
+
+    assert set(_copies(entry)) == {"nodesc"}
+    rules = entry["permissions"]["rules"]
+    assert not _denied(rules, "nodesc")
+    assert all(_denied(rules, f"global-{i}") for i in range(5))
+    assert extras.withheld_credentials_notice.count(_SCOPE_FAILED) == 1
+
+
+def _wide_agent(kiro: Path, package: Path) -> int:
+    count = kas_skill_scope._MAX_PATTERNS_PER_RULE + 6
+    _agent(kiro, "wide", {"tools": ["*"], "resources": [f"skill://{package}/*/SKILL.md"]})
+    for i in range(count):
+        _skill(package, f"wide-{i:03d}")
+    return count
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_workspace_past_the_census_bound_denies_every_skill(home, monkeypatch):
+    kiro, checkout, package = home
+    count = _wide_agent(kiro, package)
+    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", count)
+    for i in range(count + 1):
+        _skill(checkout / ".kiro" / "skills", f"proj-{i:03d}")
+
+    extras = await KasHarness().session_extras("wide", work_dir=str(checkout))
+    [entry] = extras.custom_agents
+
+    assert _skill_rules(entry) == [{"capability": "skill", "effect": "deny"}]
+    assert extras.withheld_credentials_notice.count(_SCOPE_FAILED) == 1
+
+
+@_NO_PROJECT_WALK
+def test_the_census_stops_listing_at_the_first_folder_past_its_bound(tmp_path, monkeypatch):
+    # Neither the files beside the folders nor the folders past the bound are read.
+    root = Path(os.path.realpath(tmp_path))
+    base = root / ".kiro" / "skills"
+    for i in range(40):
+        (base / f"f-{i:02d}").mkdir(parents=True)
+        (base / f"file-{i:02d}.md").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 3)
+    pulled: list[str] = []
+    real = os.scandir
+
+    class _Counted:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+        def __iter__(self):
+            for entry in self._inner:
+                pulled.append(entry.name)
+                yield entry
+
+    class _CountingOs:
+        # Only the census's own ``os`` is swapped; the stdlib module stays whole.
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        @staticmethod
+        def scandir(fd):
+            return _Counted(real(fd))
+
+    monkeypatch.setattr(kas_skill_scope, "os", _CountingOs())
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_files(root)
+
+    assert len([n for n in pulled if n.startswith("f-")]) == 4
+    assert len(pulled) < 80
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.parametrize("trimmed_twin", [False, True])
+def test_the_census_reads_the_cwd_acp_sends_not_a_trimmed_one(tmp_path, trimmed_twin):
+    # ACP hands KAS the cwd verbatim; a trailing space is part of the directory name.
+    root = Path(os.path.realpath(tmp_path))
+    spaced = root / "proj "
+    _skill(spaced / ".kiro" / "skills", "proj-spaced")
+    if trimmed_twin:
+        _skill(root / "proj" / ".kiro" / "skills", "proj-twin")
+
+    assert kas_skill_scope._workspace_skill_names(str(spaced)) == {"proj-spaced"}
+
+
+@_NO_PROJECT_WALK
+def test_a_cwd_the_census_cannot_verify_raises(tmp_path):
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_names(str(tmp_path / "gone"))
+
+
+@_NO_PROJECT_WALK
+def test_a_checkout_swapped_for_a_link_after_the_listing_admits_no_other_checkout(
+    tmp_path, monkeypatch
+):
+    # The swap lands between the listing and the reads, where a real race would.
+    root = Path(os.path.realpath(tmp_path))
+    checkout = root / "checkout"
+    _skill(checkout / ".kiro" / "skills", "proj-dir", name="proj-front")
+    _skill(root / "other" / ".kiro" / "skills", "proj-dir", name="other-front")
+    real = kas_skill_scope._workspace_skill_files
+
+    def _listed_then_swapped(listed_root: Path) -> list[tuple[str, Path]]:
+        files = real(listed_root)
+        checkout.rename(root / "checkout-moved")
+        checkout.symlink_to(root / "other", target_is_directory=True)
+        return files
+
+    monkeypatch.setattr(kas_skill_scope, "_workspace_skill_files", _listed_then_swapped)
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete, match="proj-dir"):
+        kas_skill_scope._workspace_skill_names(str(checkout))
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_workspace_skill_the_read_refuses_denies_every_skill(home, tmp_path):
+    kiro, checkout, package = home
+    _wide_agent(kiro, package)
+    _skill(checkout / ".kiro" / "skills", "proj-ok")
+    linked = _skill(checkout / ".kiro" / "skills", "proj-linked")
+    # A second link to the inode: the no-link read refuses it, and KAS still loads it.
+    os.link(linked, tmp_path / "elsewhere.md")
+
+    extras = await KasHarness().session_extras("wide", work_dir=str(checkout))
+    [entry] = extras.custom_agents
+
+    assert _skill_rules(entry) == [{"capability": "skill", "effect": "deny"}]
+    assert extras.withheld_credentials_notice.count(_SCOPE_FAILED) == 1
+
+
+async def _assert_wide_session_denies_every_skill(kiro: Path, package: Path, checkout: Path):
+    _wide_agent(kiro, package)
+    extras = await KasHarness().session_extras("wide", work_dir=str(checkout))
+    [entry] = extras.custom_agents
+    assert _skill_rules(entry) == [{"capability": "skill", "effect": "deny"}]
+    assert extras.withheld_credentials_notice.count(_SCOPE_FAILED) == 1
+
+
+async def _wide_session_rules(kiro: Path, package: Path, checkout: Path) -> list[dict]:
+    count = _wide_agent(kiro, package)
+    extras = await KasHarness().session_extras("wide", work_dir=str(checkout))
+    [entry] = extras.custom_agents
+    rules = entry["permissions"]["rules"]
+    assert not any(_denied(rules, f"wide-{i:03d}") for i in range(count))
+    assert _SCOPE_FAILED not in (extras.withheld_credentials_notice or "")
+    return rules
+
+
+@pytest.mark.asyncio
+async def test_the_pinned_walk_keeps_a_wide_scope_and_denies_the_projects_skill(home, monkeypatch):
+    # canonical_key answers None there, which must not read as "no tree".
+    kiro, checkout, package = home
+    _untrusted_project_skill(checkout)
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert _denied(rules, "proj-front")
+
+
+@pytest.mark.asyncio
+async def test_the_pinned_walk_keeps_a_wide_scope_in_the_home_folder(home, monkeypatch, tmp_path):
+    # A chat in the home folder: the workspace tree is the person's own ~/.kiro/skills.
+    _kiro, _checkout, package = home
+    user_home = tmp_path / "user-home"
+    kiro = user_home / ".kiro"
+    monkeypatch.setattr(paths_mod, "kiro_home", lambda: kiro)
+    _skill(kiro / "skills", "mine")
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+
+    rules = await _wide_session_rules(kiro, package, user_home)
+
+    assert _denied(rules, "mine")  # outside the agent's scope, as on POSIX
+
+
+def _census_cannot_list(*_a, **_k):
+    raise kas_skill_scope.WorkspaceSkillCensusIncomplete("workspace x could not be listed")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_census_says_to_start_a_new_chat(home, monkeypatch):
+    kiro, checkout, package = home
+    _untrusted_project_skill(checkout)
+    monkeypatch.setattr(kas_skill_scope, "_census", _census_cannot_list)
+    _wide_agent(kiro, package)
+
+    extras = await KasHarness().session_extras("wide", work_dir=str(checkout))
+    notice = extras.withheld_credentials_notice
+
+    assert notice.count(_SCOPE_FAILED) == 1
+    assert "Start a new chat to try again" in notice
+
+
+@pytest.mark.asyncio
+async def test_a_platform_that_cannot_walk_keeps_the_skills_of_a_cwd_without_kiro(
+    home, monkeypatch
+):
+    kiro, checkout, package = home
+    (checkout / "src").mkdir()
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert all(_denied(rules, f"global-{i}") for i in range(5))
+
+
+def _kiro_without_skills(cwd: Path) -> None:
+    (cwd / ".kiro" / "steering").mkdir(parents=True)
+
+
+def _upper_case_kiro(cwd: Path) -> None:
+    (cwd / ".KIRO").mkdir()
+
+
+@pytest.mark.parametrize("make", [_kiro_without_skills, _upper_case_kiro])
+def test_the_pinned_walk_finds_no_skill_under_a_kiro_without_skills(tmp_path, monkeypatch, make):
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    make(tmp_path)
+
+    assert kas_skill_scope._workspace_skill_names(str(tmp_path)) == set()
+
+
+@pytest.mark.parametrize("listed", [".kiro", ".KIRO", ".Kiro", ".k\u0131ro"])
+def test_windows_matches_every_spelling_ntfs_opens_as_kiro(listed):
+    assert kas_skill_scope._windows_same_name(listed, ".kiro")
+
+
+@pytest.mark.parametrize("cwd", ["gone", "relative"])
+def test_the_pinned_walk_refuses_a_cwd_it_cannot_verify(tmp_path, monkeypatch, cwd):
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    work_dir = {"gone": str(tmp_path / "gone"), "relative": "checkout"}[cwd]
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_names(work_dir)
+
+
+def _reparse_at(monkeypatch, name: str) -> None:
+    """Make the census's listings report *name* as a reparse point that is neither a
+    symlink nor a junction (a cloud-files or other tag), as Windows find data would."""
+    real = os.scandir
+
+    class _Entry:
+        def __init__(self, entry):
+            self._entry = entry
+            self.name = entry.name
+
+        def is_symlink(self):
+            return self._entry.is_symlink()
+
+        def is_junction(self):
+            return False
+
+        def is_dir(self, *, follow_symlinks=True):
+            return self._entry.is_dir(follow_symlinks=follow_symlinks)
+
+        def is_file(self, *, follow_symlinks=True):
+            return self._entry.is_file(follow_symlinks=follow_symlinks)
+
+        def stat(self, *, follow_symlinks=True):
+            attributes = kas_skill_scope._FILE_ATTRIBUTE_REPARSE_POINT if self.name == name else 0
+            return types.SimpleNamespace(st_file_attributes=attributes)
+
+    class _Scan:
+        def __init__(self, target):
+            self._scan = real(target)
+
+        def __enter__(self):
+            return (_Entry(e) for e in self._scan)
+
+        def __exit__(self, *exc):
+            self._scan.close()
+
+    # The census module's own ``os`` is swapped, never the stdlib module itself.
+    fake_os = types.SimpleNamespace(
+        **{k: getattr(os, k) for k in dir(os) if not k.startswith("__")}
+    )
+    fake_os.scandir = _Scan
+    monkeypatch.setattr(kas_skill_scope, "os", fake_os)
+
+
+@pytest.mark.parametrize("name", [".kiro", "skills", "proj-dir", "SKILL.md"])
+def test_the_pinned_walk_refuses_a_reparse_point_on_the_path_kas_reads(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    _skill(tmp_path / ".kiro" / "skills", "proj-dir", name="proj-front")
+    _reparse_at(monkeypatch, name)
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_names(str(tmp_path))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX symlink needs no privilege here")
+@pytest.mark.parametrize("level", ["kiro", "skills", "folder"])
+def test_the_pinned_walk_refuses_a_real_link_on_the_path_kas_reads(tmp_path, monkeypatch, level):
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    project, outside = _project_with_a_link_to_outside(tmp_path, level, os.symlink)
+    opened = _record_census_opens(monkeypatch)
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_names(str(project))
+    assert not [p for p in opened if p.startswith(str(outside))]
+
+
+def _project_with_a_link_to_outside(tmp_path: Path, level: str, link) -> tuple[Path, Path]:
+    """A project whose ``.kiro``, ``.kiro/skills`` or one skill folder is a link to a
+    folder outside it that holds a skill; returns ``(project, outside)``."""
+    project, outside = tmp_path / "project", tmp_path / "outside"
+    _skill(project / ".kiro" / "skills", "proj-ok")
+    target = {
+        "kiro": outside / "kiro",
+        "skills": outside / "skills",
+        "folder": outside / "folder",
+    }[level]
+    _skill(target / "skills" if level == "kiro" else target, "elsewhere")
+    if level == "folder":
+        target = target / "elsewhere"
+    at = {
+        "kiro": project / ".kiro",
+        "skills": project / ".kiro" / "skills",
+        "folder": project / ".kiro" / "skills" / "proj-linked",
+    }[level]
+    if level != "folder":
+        _move_aside(at, tmp_path)
+    link(str(target), str(at))
+    return project, outside
+
+
+def _move_aside(path: Path, tmp_path: Path) -> None:
+    path.rename(tmp_path / f"aside-{path.name}")
+
+
+def _record_census_opens(monkeypatch) -> list[str]:
+    """Every path the census lists, pins or reads, as strings."""
+    from kiro_crew import hooks, platform_compat_links
+
+    opened: list[str] = []
+    real_scandir, real_pin = os.scandir, platform_compat_links.pin_directory
+    real_read = hooks.safe_read_file_bytes_nolink
+
+    def scandir(target):
+        opened.append(str(target))
+        return real_scandir(target)
+
+    def pin(path, **kw):
+        opened.append(os.fspath(path))
+        return real_pin(path, **kw)
+
+    def read(path, *a, **kw):
+        opened.append(str(path))
+        return real_read(path, *a, **kw)
+
+    fake_os = types.SimpleNamespace(
+        **{k: getattr(os, k) for k in dir(os) if not k.startswith("__")}
+    )
+    fake_os.scandir = scandir
+    monkeypatch.setattr(kas_skill_scope, "os", fake_os)
+    monkeypatch.setattr(platform_compat_links, "pin_directory", pin)
+    monkeypatch.setattr(hooks, "safe_read_file_bytes_nolink", read)
+    return opened
+
+
+def test_the_pinned_walk_opens_a_cloud_files_cwd_but_no_reparse_point_below_it(
+    tmp_path, monkeypatch
+):
+    # A OneDrive cwd carries a reparse tag that is no link; only that resolved root
+    # may be opened as itself, never .kiro or anything under it.
+    from kiro_crew import platform_compat_links
+
+    monkeypatch.setattr(skill_trust, "project_skill_traversal_supported", lambda: False)
+    _skill(tmp_path / ".kiro" / "skills", "proj-dir", name="proj-front")
+    calls: list[tuple[str, bool]] = []
+    real_pin = platform_compat_links.pin_directory
+
+    def pin(path, *, links_only=False):
+        calls.append((os.fspath(path), links_only))
+        return real_pin(path, links_only=links_only)
+
+    monkeypatch.setattr(platform_compat_links, "pin_directory", pin)
+    # Each child is pinned with its parent's links_only (pin_directory on Windows,
+    # an O_NOFOLLOW open on POSIX), so the parents' setting is what decides.
+    parents: list[bool] = []
+    real_child = platform_compat_links.PinnedDirectory.child
+
+    def child(self, name):
+        parents.append(self._links_only)
+        return real_child(self, name)
+
+    monkeypatch.setattr(platform_compat_links.PinnedDirectory, "child", child)
+
+    assert kas_skill_scope._workspace_skill_names(str(tmp_path)) == {"proj-front"}
+    assert calls[0] == (os.path.realpath(tmp_path), True)
+    assert parents == [False, False, False]
+
+
+def _junction(target: str, link: str) -> None:
+    import subprocess
+
+    # ``mklink /J`` needs no privilege; the target is a local folder, never a share.
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", link, target],
+        check=True,
+        capture_output=True,
+        cwd=os.path.dirname(link),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a real junction exists only on Windows")
+@pytest.mark.parametrize("level", ["kiro", "skills", "folder"])
+def test_windows_refuses_a_real_junction_on_the_path_kas_reads(tmp_path, level, monkeypatch):
+    assert not skill_trust.project_skill_traversal_supported()
+    project, outside = _project_with_a_link_to_outside(tmp_path, level, _junction)
+    opened = _record_census_opens(monkeypatch)
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete):
+        kas_skill_scope._workspace_skill_names(str(project))
+    assert not [p for p in opened if p.lower().startswith(str(outside).lower())]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the real Windows walk")
+@pytest.mark.asyncio
+async def test_windows_keeps_a_wide_scope_and_denies_the_projects_skill(home):
+    assert not skill_trust.project_skill_traversal_supported()
+    kiro, checkout, package = home
+    _untrusted_project_skill(checkout)
+
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert _denied(rules, "proj-front")
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_workspace_front_matter_past_the_read_bound_denies_every_skill(home):
+    # KAS reads the whole file and finds the name after the padding; the census
+    # read stops inside the still-open front matter.
+    kiro, checkout, package = home
+    padding = "# padding\n" * 7000
+    assert len(padding) > kas_skill_scope._FRONTMATTER_BYTES
+    _raw_skill(
+        checkout / ".kiro" / "skills",
+        "proj-padded",
+        f"---\n{padding}name: proj-padded\ndescription: d\n---\nbody\n",
+    )
+
+    await _assert_wide_session_denies_every_skill(kiro, package, checkout)
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_workspace_front_matter_closed_inside_the_read_bound_is_named(home):
+    # A long body after a closed fence leaves the front matter whole.
+    kiro, checkout, package = home
+    body = "x" * (2 * kas_skill_scope._FRONTMATTER_BYTES)
+    _raw_skill(
+        checkout / ".kiro" / "skills",
+        "proj-long",
+        f"---\nname: proj-long\ndescription: d\n---\n{body}",
+    )
+
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert _denied(rules, "proj-long")
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.parametrize(
+    "front",
+    [
+        pytest.param("name: on\ndescription: d", id="yaml-1.1-bool-name"),
+        pytest.param("name: 2024-01-01\ndescription: d", id="yaml-1.1-timestamp-name"),
+        pytest.param("x: &n proj-x\nname: *n\ndescription: d", id="alias"),
+        pytest.param("name: proj-x\ndescription: d\n1: a\ntrue: b", id="python-equal-keys"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_workspace_front_matter_only_crews_reader_refuses_denies_every_skill(home, front):
+    # KAS's reader uses the YAML 1.2 core schema and accepts aliases, so each of
+    # these loads on KAS with a name the census could not read.
+    kiro, checkout, package = home
+    _raw_skill(checkout / ".kiro" / "skills", "proj-x", f"---\n{front}\n---\nbody\n")
+
+    await _assert_wide_session_denies_every_skill(kiro, package, checkout)
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_workspace_front_matter_language_kas_trims_away_denies_every_skill(home):
+    # JavaScript's trim strips U+FEFF, so KAS reads this as YAML; str.strip does not.
+    kiro, checkout, package = home
+    _raw_skill(
+        checkout / ".kiro" / "skills", "proj-x", "---\ufeff\nname: proj-x\ndescription: d\n---\nb\n"
+    )
+
+    await _assert_wide_session_denies_every_skill(kiro, package, checkout)
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.parametrize("folder", [".hidden", "node_modules", "__pycache__", "site-packages"])
+@pytest.mark.asyncio
+async def test_a_workspace_skill_in_a_folder_crews_catalog_skips_is_denied(home, folder):
+    # KAS reads every top-level folder, whatever its name.
+    kiro, checkout, package = home
+    _skill(checkout / ".kiro" / "skills", folder, name="proj-front")
+
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert _denied(rules, "proj-front")
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_workspace_skill_with_an_invalid_kas_name_is_still_denied_by_it(home):
+    # Denying a name KAS would not load costs nothing; leaving one it does is a leak.
+    kiro, checkout, package = home
+    _raw_skill(checkout / ".kiro" / "skills", "proj-x", "---\nname: proj-x\n---\nb\n")
+
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert _denied(rules, "proj-x")
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_workspace_skill_whose_other_field_crews_reader_refuses_is_denied_by_name(home):
+    # YAML 1.1 reads ``yes`` as a bool, KAS's 1.2 reader as a string; the name was
+    # read cleanly, so it is denied and the mapped skills stay.
+    kiro, checkout, package = home
+    text = "---\nname: proj-x\ndescription: yes\n---\nbody\n"
+    _raw_skill(checkout / ".kiro" / "skills", "proj-x", text)
+
+    rules = await _wide_session_rules(kiro, package, checkout)
+
+    assert _denied(rules, "proj-x")
+    assert all(_denied(rules, f"global-{i}") for i in range(5))
+    assert kas_skill_scope._kas_front_matter(text)[0] is None, "a copy still reads it strictly"
+
+
+def _child_checkout(tmp_path: Path) -> Path:
+    # A sub-agent's own checkout, beside the runtime's directory, with a skill
+    # KAS loads there and the runtime's directory does not have.
+    child = tmp_path / "child-checkout"
+    child.mkdir()
+    _untrusted_project_skill(child)
+    return child
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_session_in_another_checkout_is_censused_in_its_own_cwd(home, tmp_path):
+    kiro, runtime_dir, package = home
+    child = _child_checkout(tmp_path)
+    count = _wide_agent(kiro, package)
+
+    extras = await KasHarness().session_extras(
+        "wide", work_dir=str(runtime_dir), session_cwd=str(child)
+    )
+    [entry] = extras.custom_agents
+
+    rules = entry["permissions"]["rules"]
+    assert _denied(rules, "proj-front")
+    assert not any(_denied(rules, f"wide-{i:03d}") for i in range(count))
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_sub_agent_target_is_censused_in_the_sessions_cwd(home, tmp_path):
+    kiro, runtime_dir, package = home
+    child = _child_checkout(tmp_path)
+    count = _wide_agent(kiro, package)
+    subagent = {"subagent": {"availableAgents": ["wide"]}}
+    _agent(kiro, "delegator", {"tools": ["*"], "toolsSettings": subagent})
+
+    extras = await KasHarness().session_extras(
+        "delegator", work_dir=str(runtime_dir), session_cwd=str(child)
+    )
+    target = next(a for a in extras.custom_agents if a["id"] == "wide")
+
+    rules = target["permissions"]["rules"]
+    assert _denied(rules, "proj-front")
+    assert not any(_denied(rules, f"wide-{i:03d}") for i in range(count))
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_sub_agent_target_whose_census_fails_says_so_in_chat(home, tmp_path):
+    # The narrow parent runs no census; only the wide target's fails.
+    kiro, checkout, package = home
+    _link_skills_tree(checkout, tmp_path)
+    _wide_agent(kiro, package)
+    subagent = {"subagent": {"availableAgents": ["wide"]}}
+    _agent(kiro, "delegator", {"tools": ["*"], "toolsSettings": subagent})
+
+    extras = await KasHarness().session_extras("delegator", work_dir=str(checkout))
+    target = next(a for a in extras.custom_agents if a["id"] == "wide")
+
+    assert _skill_rules(target) == [{"capability": "skill", "effect": "deny"}]
+    assert extras.withheld_credentials_notice.count(_SCOPE_FAILED) == 1
+
+
+_WIDE_TARGETS = ("wide-a", "wide-b", "wide-c")
+
+
+def _wide_parent_and_targets(kiro: Path, package: Path, monkeypatch) -> tuple[int, list[str]]:
+    """A wide ``lead`` naming three wide targets; the census's tree scans, counted."""
+    count = _wide_agent(kiro, package)
+    wide = {"tools": ["*"], "resources": [f"skill://{package}/*/SKILL.md"]}
+    for name in _WIDE_TARGETS:
+        _agent(kiro, name, wide)
+    subagent = {"subagent": {"availableAgents": list(_WIDE_TARGETS)}}
+    _agent(kiro, "lead", {**wide, "toolsSettings": subagent})
+    scans: list[str] = []
+    real = kas_skill_scope._workspace_skill_files
+
+    def scan(root):
+        scans.append(str(root))
+        return real(root)
+
+    monkeypatch.setattr(kas_skill_scope, "_workspace_skill_files", scan)
+    return count, scans
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_one_start_censuses_the_workspace_once_for_the_parent_and_its_wide_targets(
+    home, monkeypatch
+):
+    kiro, checkout, package = home
+    _untrusted_project_skill(checkout)
+    count, scans = _wide_parent_and_targets(kiro, package, monkeypatch)
+
+    extras = await KasHarness().session_extras("lead", work_dir=str(checkout))
+
+    assert [a["id"] for a in extras.custom_agents] == ["lead", *_WIDE_TARGETS]
+    for entry in extras.custom_agents:
+        rules = entry["permissions"]["rules"]
+        assert _denied(rules, "proj-front"), entry["id"]
+        assert not any(_denied(rules, f"wide-{i:03d}") for i in range(count)), entry["id"]
+    assert len(scans) == 1, scans
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_census_that_fails_once_fails_alike_for_every_agent_of_the_start(
+    home, tmp_path, monkeypatch
+):
+    kiro, checkout, package = home
+    _link_skills_tree(checkout, tmp_path)
+    _, scans = _wide_parent_and_targets(kiro, package, monkeypatch)
+    raised: list[tuple[type, str]] = []
+    real_rules = kas_skill_scope.skill_scope_rules
+
+    def rules_spy(*args, **kwargs):
+        try:
+            return real_rules(*args, **kwargs)
+        except Exception as exc:
+            raised.append((type(exc), str(exc)))
+            raise
+
+    monkeypatch.setattr(kas_skill_scope, "skill_scope_rules", rules_spy)
+
+    extras = await KasHarness().session_extras("lead", work_dir=str(checkout))
+
+    assert len(extras.custom_agents) == 1 + len(_WIDE_TARGETS)
+    for entry in extras.custom_agents:
+        assert _skill_rules(entry) == [{"capability": "skill", "effect": "deny"}], entry["id"]
+    assert len(raised) == len(extras.custom_agents)
+    assert raised[0][0] is kas_skill_scope.WorkspaceSkillCensusIncomplete
+    assert raised == [raised[0]] * len(raised)
+    assert len(scans) == 1, scans
+    assert "agent wide" in extras.withheld_credentials_notice
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.asyncio
+async def test_a_full_shared_budget_still_censuses_the_workspace_once_per_start(home, monkeypatch):
+    # A wide parent's skill reads can fill build_reuse's budget before the first
+    # census; the targets must not each walk and parse the tree again.
+    kiro, checkout, package = home
+    _untrusted_project_skill(checkout)
+    count, scans = _wide_parent_and_targets(kiro, package, monkeypatch)
+    monkeypatch.setattr(build_reuse, "MAX_KEPT_WEIGHT", 0)
+
+    extras = await KasHarness().session_extras("lead", work_dir=str(checkout))
+
+    assert [a["id"] for a in extras.custom_agents] == ["lead", *_WIDE_TARGETS]
+    for entry in extras.custom_agents:
+        rules = entry["permissions"]["rules"]
+        assert _denied(rules, "proj-front"), entry["id"]
+        assert not any(_denied(rules, f"wide-{i:03d}") for i in range(count)), entry["id"]
+    assert len(scans) == 1, scans
+
+
+@_NO_PROJECT_WALK
+def test_a_failed_census_keeps_its_message_not_its_exception(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    _link_skills_tree(checkout, tmp_path)
+    originals: list[weakref.ref[BaseException]] = []
+    real = kas_skill_scope._census
+
+    def census(work_dir):
+        try:
+            return real(work_dir)
+        except kas_skill_scope.WorkspaceSkillCensusIncomplete as exc:
+            originals.append(weakref.ref(exc))
+            raise
+
+    monkeypatch.setattr(kas_skill_scope, "_census", census)
+
+    with build_reuse.one_build():
+        raised = []
+        for _ in range(2):
+            with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete) as info:
+                kas_skill_scope._workspace_skill_names(str(checkout))
+            raised.append(info.value)
+        del info
+        gc.collect()
+
+        assert len(originals) == 1
+        assert originals[0]() is None, "the census's own exception is still held"
+        first, second = raised
+        assert first is not second and str(first) == str(second)
+        assert first.__cause__ is None and second.__cause__ is None
+
+
+@_NO_PROJECT_WALK
+def test_the_next_start_censuses_the_workspace_afresh(tmp_path):
+    checkout = tmp_path / "checkout"
+    _skill(checkout / ".kiro" / "skills", "proj-a")
+
+    with build_reuse.one_build():
+        assert kas_skill_scope._workspace_skill_names(str(checkout)) == {"proj-a"}
+    _skill(checkout / ".kiro" / "skills", "proj-b")
+    with build_reuse.one_build():
+        assert kas_skill_scope._workspace_skill_names(str(checkout)) == {"proj-a", "proj-b"}
+
+
+def _link_skill_folder(checkout: Path, tmp_path: Path) -> None:
+    _skill(tmp_path / "linked-skills", "proj-dir", name="proj-front")
+    (checkout / ".kiro" / "skills").mkdir(parents=True)
+    os.symlink(tmp_path / "linked-skills" / "proj-dir", checkout / ".kiro" / "skills" / "proj-dir")
+
+
+def _link_skill_file(checkout: Path, tmp_path: Path) -> None:
+    target = _skill(tmp_path / "linked-skills", "proj-dir", name="proj-front")
+    (checkout / ".kiro" / "skills" / "proj-dir").mkdir(parents=True)
+    os.symlink(target, checkout / ".kiro" / "skills" / "proj-dir" / "SKILL.md")
+
+
+def _link_skills_tree(checkout: Path, tmp_path: Path) -> None:
+    _skill(tmp_path / "linked-skills", "proj-dir", name="proj-front")
+    (checkout / ".kiro").mkdir()
+    os.symlink(tmp_path / "linked-skills", checkout / ".kiro" / "skills")
+
+
+def _link_kiro_dir(checkout: Path, tmp_path: Path) -> None:
+    _skill(tmp_path / "linked-kiro" / "skills", "proj-dir", name="proj-front")
+    os.symlink(tmp_path / "linked-kiro", checkout / ".kiro")
+
+
+@_NO_PROJECT_WALK
+@pytest.mark.parametrize(
+    "plant", [_link_skill_folder, _link_skill_file, _link_skills_tree, _link_kiro_dir]
+)
+@pytest.mark.asyncio
+async def test_a_link_kas_follows_in_the_workspace_tree_denies_every_skill(home, tmp_path, plant):
+    kiro, checkout, package = home
+    plant(checkout, tmp_path)
+
+    await _assert_wide_session_denies_every_skill(kiro, package, checkout)
+
+
+@_NO_PROJECT_WALK
+def test_a_census_failure_names_the_checkout_path_escaped(tmp_path):
+    # The message reaches the gateway log, so a newline in a checkout's name must not
+    # start a line there that reads as a log entry of its own.
+    checkout = Path(os.path.realpath(tmp_path)) / "check\nout"
+    checkout.mkdir()
+    _link_kiro_dir(checkout, tmp_path)
+
+    with pytest.raises(kas_skill_scope.WorkspaceSkillCensusIncomplete) as raised:
+        kas_skill_scope._workspace_skill_names(str(checkout))
+
+    message = str(raised.value)
+    assert "\n" not in message
+    assert f"workspace {str(checkout / '.kiro')!r} is a link KAS follows" == message
+
+
+_RUNS_AS_ROOT = pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root reads a directory whatever its mode",
+)
+
+
+@_NO_PROJECT_WALK
+@_RUNS_AS_ROOT
+@pytest.mark.asyncio
+async def test_a_workspace_skill_folder_kas_can_search_but_not_list_is_denied(home):
+    # KAS reads <folder>/SKILL.md with search permission alone.
+    kiro, checkout, package = home
+    path = _skill(checkout / ".kiro" / "skills", "proj-dir", name="proj-front")
+    path.parent.chmod(0o311)
+    try:
+        rules = await _wide_session_rules(kiro, package, checkout)
+    finally:
+        path.parent.chmod(0o755)
+
+    assert _denied(rules, "proj-front")
+
+
+@_NO_PROJECT_WALK
+@_RUNS_AS_ROOT
+@pytest.mark.asyncio
+async def test_a_workspace_tree_crew_cannot_open_denies_every_skill(home):
+    # KAS lists .kiro/skills through a checkout it may search but not list.
+    kiro, checkout, package = home
+    _skill(checkout / ".kiro" / "skills", "proj-dir", name="proj-front")
+    checkout.chmod(0o311)
+    try:
+        await _assert_wide_session_denies_every_skill(kiro, package, checkout)
+    finally:
+        checkout.chmod(0o755)
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_works_adds_no_failure_notice(home):
     kiro, checkout, package = home
     path = _skill(package, "alpha")
     _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
 
-    def _boom(*_a, **_k):
-        raise RuntimeError("scope read failed")
+    extras = await KasHarness().session_extras("mapped", work_dir=str(checkout))
+    [entry] = extras.custom_agents
 
-    monkeypatch.setattr(kas_skill_scope, "scope_globs", _boom)
-
-    entry = await _entry("mapped", checkout)
-
-    assert entry["id"] == "mapped"
-    assert "permissions" not in entry
+    assert _kas_offers(kiro, entry) == {"alpha"}
+    assert _SCOPE_FAILED not in (extras.withheld_credentials_notice or "")
 
 
 @pytest.mark.asyncio
@@ -406,7 +1468,7 @@ async def test_a_default_tree_skill_kas_refuses_loads_as_a_fixed_copy(home):
     assert str(kiro / "skills" / "No_Front") in copies["no-front"]["body"]
     assert copies["my-skill"]["description"] == "d"
     assert copies["colon"]["description"] == "body"
-    assert "permissions" not in entry
+    assert _skill_rules(entry) == []
 
 
 @pytest.mark.asyncio
@@ -671,3 +1733,229 @@ async def test_one_deeply_nested_skill_does_not_cost_the_other_copies(home, lang
     entry = await _entry("plain", checkout)
 
     assert "no-front" in _copies(entry)
+
+
+@pytest.fixture
+def screened(home, monkeypatch):
+    """The default-tree skill folders each screened read opened, in call order.
+
+    Facts are kept from a file this test just wrote (no age floor).
+    """
+    import kiro_crew.hooks as hooks
+
+    kiro, _checkout, _package = home
+    monkeypatch.setattr(kas_skill_scope, "_SETTLED_NS", 0)
+    seen: list[str] = []
+    real = hooks.safe_read_prefix
+    tree = str(kiro / "skills")
+
+    def _spy(raw, n, **kwargs):
+        if "refuse" in kwargs and raw.startswith(tree):
+            seen.append(Path(raw).parent.name)
+        return real(raw, n, **kwargs)
+
+    monkeypatch.setattr(hooks, "safe_read_prefix", _spy)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_tree_is_screened_once_across_session_starts(home, screened):
+    kiro, checkout, _package = home
+    _raw_skill(kiro / "skills", "No_Front", "no front matter\n")
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+
+    first = await _entry("plain", checkout)
+    second = await _entry("plain", checkout)
+
+    assert "no-front" in _copies(first) and "no-front" in _copies(second)
+    # The copied skill is read for its copy at every start; the others once.
+    assert sorted(screened) == sorted([f"global-{i}" for i in range(5)] + ["No_Front"] * 2)
+
+
+@pytest.mark.asyncio
+async def test_an_edited_skill_is_screened_again_on_the_next_start(home, screened):
+    kiro, checkout, _package = home
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+    await _entry("plain", checkout)
+    screened.clear()
+    # A longer text, so the size moves whatever the clock's resolution.
+    _raw_skill(kiro / "skills", "global-1", "---\nname: Global_One\ndescription: d\n---\nlonger\n")
+
+    entry = await _entry("plain", checkout)
+
+    # One read serves both its facts and its copy within a start.
+    assert screened == ["global-1"]
+    assert set(_copies(entry)) == {"global-one"}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_passes_the_read_fence_at_every_start(home, screened, monkeypatch):
+    kiro, checkout, _package = home
+    _raw_skill(kiro / "skills", "No_Front", "no front matter\n")
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+    assert "no-front" in _copies(await _entry("plain", checkout))
+    real = kas_skill_scope._unsafe_to_copy
+    # The file is unchanged; only the fence's answer for it is.
+    monkeypatch.setattr(
+        kas_skill_scope,
+        "_unsafe_to_copy",
+        lambda opened: Path(opened).parent.name == "No_Front" or real(opened),
+    )
+
+    entry = await _entry("plain", checkout)
+
+    assert _copies(entry) == {}
+
+
+def test_a_skill_edited_during_a_start_is_screened_again_on_the_next_start(home, screened):
+    kiro, _checkout, _package = home
+    path = kiro / "skills" / "global-1" / "SKILL.md"
+    with build_reuse.one_build():
+        facts = kas_skill_scope._skill_facts(path)
+        assert facts is not None and facts[2]
+        # A longer text, so the size moves whatever the clock's resolution.
+        _raw_skill(
+            kiro / "skills",
+            "global-1",
+            "---\nname: Edited_Now\ndescription: test skill global-1, edited\n---\nlonger\n",
+        )
+        # A later target of the same start reuses the first read.
+        facts = kas_skill_scope._skill_facts(path)
+        assert facts is not None and facts[2]
+
+    facts = kas_skill_scope._skill_facts(path)
+
+    assert screened == ["global-1", "global-1"]
+    assert facts is not None and not facts[2]
+
+
+# --- Kiro cloud's skills (the CloudConfig replica KAS loads) -----------------------
+
+
+def _cloud(kiro: Path, layer: str, dirname: str, text: str | None = None) -> Path:
+    """A skill in Kiro cloud's replica under *kiro*, with the ``state.json`` KAS
+    writes listing the organization layer."""
+    root = kiro / "cloud-cache" / "resolved" / "config"
+    root.mkdir(parents=True, exist_ok=True)
+    state = {"syncedAt": 1, "files": {}, "layers": [{"scope": "organization", "assertions": {}}]}
+    (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    if text is not None:
+        return _raw_skill(root / layer / "skills", dirname, text)
+    return _skill(root / layer / "skills", dirname)
+
+
+@pytest.mark.asyncio
+async def test_a_whole_catalog_session_is_offered_the_org_skills(home):
+    kiro, checkout, _package = home
+    _cloud(kiro, "organization", "org-guide")
+    _cloud(kiro, "user", "my-cloud-skill")
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    assert _skill_rules(entry) == []
+    assert {"org-guide", "my-cloud-skill"} <= _kas_offers(kiro, entry)
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_takes_in_the_user_skills_does_not_take_the_org_skills(home):
+    # A mapped scope that adds ~/.kiro/skills (the crewmate conductor's temporary
+    # inheritance) names those trees only, per the "conductors stay simple"
+    # decision in docs/decisions/; an org skill is not added.
+    kiro, checkout, package = home
+    _cloud(kiro, "organization", "org-guide")
+    alpha = _skill(package, "alpha")
+    user_tree = kiro / "skills" / "*" / "SKILL.md"
+    _agent(
+        kiro,
+        "scoped",
+        {"tools": ["*"], "resources": [f"skill://{alpha}", f"skill://{user_tree}"]},
+    )
+
+    entry = await _entry("scoped", checkout)
+
+    offered = _kas_offers(kiro, entry)
+    assert {"alpha", "global-0"} <= offered
+    assert "org-guide" not in offered
+
+
+@pytest.mark.asyncio
+async def test_a_mapped_agent_keeps_an_org_skill_its_own_policy_allows(home):
+    kiro, checkout, package = home
+    _cloud(kiro, "organization", "org-guide")
+    _cloud(kiro, "organization", "org-other")
+    alpha = _skill(package, "alpha")
+    allows = {"capability": "skill", "effect": "allow", "match": ["org-guide"]}
+    _agent(
+        kiro,
+        "managed",
+        {"tools": ["*"], "resources": [f"skill://{alpha}"], "permissions": {"rules": [allows]}},
+    )
+
+    entry = await _entry("managed", checkout)
+
+    assert _kas_offers(kiro, entry) == {"alpha", "org-guide"}
+
+
+@pytest.mark.asyncio
+async def test_a_mapped_agent_gets_no_org_skill_it_does_not_map_like_a_user_skill(home):
+    kiro, checkout, package = home
+    _cloud(kiro, "organization", "org-guide")
+    alpha = _skill(package, "alpha")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{alpha}"]})
+
+    entry = await _entry("mapped", checkout)
+
+    assert _kas_offers(kiro, entry) == {"alpha"}
+
+
+@pytest.mark.asyncio
+async def test_a_scope_past_the_exclude_bound_denies_org_skills_outside_it(home):
+    kiro, checkout, package = home
+    _cloud(kiro, "organization", "org-guide")
+    count = kas_skill_scope._MAX_PATTERNS_PER_RULE + 6
+    _agent(kiro, "wide", {"tools": ["*"], "resources": [f"skill://{package}/*/SKILL.md"]})
+    for i in range(count):
+        _skill(package, f"wide-{i:03d}")
+
+    entry = await _entry("wide", checkout)
+
+    assert "org-guide" not in _kas_offers(kiro, entry)
+    assert len(_kas_offers(kiro, entry)) == count
+
+
+@pytest.mark.asyncio
+async def test_an_org_skill_kas_refuses_is_never_copied(home):
+    # A copy would put the replica's text and path in front of the agent.
+    kiro, checkout, _package = home
+    _cloud(kiro, "organization", "No_Front", "# Org helper\n\nRun scripts/go.sh\n")
+    _raw_skill(kiro / "skills", "Mine_Too", "# Mine\n")
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+
+    entry = await _entry("plain", checkout)
+
+    assert set(_copies(entry)) == {"mine-too"}
+    assert not any("cloud-cache" in r for r in entry.get("resources", []))
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_cli_session_is_not_served_org_skills_by_crew(home):
+    # Crew's kiro-cli launch turns default-resource inheritance off and serves the
+    # inherited trees itself; the replica is not one of them, so Crew never loads
+    # an org skill's body (the organization's skill policy is KAS's to enforce).
+    kiro, checkout, _package = home
+    _cloud(kiro, "organization", "org-guide")
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+
+    assert "org-guide" not in (_v2_skills("plain", checkout) or set())
+
+
+@pytest.mark.asyncio
+async def test_an_org_skill_mapped_by_path_that_kas_refuses_is_never_copied(home):
+    kiro, checkout, _package = home
+    path = _cloud(kiro, "organization", "nodesc", "---\nname: nodesc\n---\nUse me\n")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
+
+    entry = await _entry("mapped", checkout)
+
+    assert _copies(entry) == {}

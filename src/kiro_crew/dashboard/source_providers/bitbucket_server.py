@@ -23,7 +23,7 @@ from urllib.parse import quote
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     contract,
@@ -38,6 +38,7 @@ from kiro_crew.dashboard.source_providers.contract import (
     SourceProviderNotConfigured,
     SourceRef,
 )
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -192,7 +193,8 @@ class _Client:
         host = self.ref.host
         _require_listed(host)
         try:
-            async with self.session.get(url, allow_redirects=False) as resp:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
+            async with self.session.get(url, allow_redirects=False, proxy=proxy) as resp:
                 if resp.status in {401, 403}:
                     # Every remedy here names the token's vault entry, so it also
                     # rides as its own field: with two or more hosts listed the
@@ -222,7 +224,7 @@ class _Client:
                     raise SourceProviderError(
                         f"Bitbucket Server at {host} returned HTTP {resp.status}. Try again later."
                     )
-                body = await _shared.read_capped_response(resp, cap)
+                body = await upstream_read.read_capped_response(resp, cap)
         except SourceProviderError:
             raise
         except (ClientError, asyncio.TimeoutError) as exc:
@@ -361,12 +363,40 @@ def _file_rows(changes: Any, diff: Any, partial: list[str]) -> list[dict[str, An
                 "additions": additions,
                 "deletions": deletions,
                 "patch": patch,
+                # The changes page carries no file mode.
+                "symlink": False,
             }
         )
     return rows
 
 
-def _comment_rows(client: _Client, activities: Any, partial: list[str]) -> list[dict[str, Any]]:
+def _cleared_accounts(pr: dict[str, Any]) -> set[str]:
+    """Accounts the pull request itself reads as having no verdict (``UNAPPROVED``).
+
+    Clearing "needs work" writes no activity, so only ``reviewers[].status`` and
+    ``participants[].status`` on the pull request show it. An account any list
+    shows with another status keeps its verdict.
+    """
+    cleared: set[str] = set()
+    standing: set[str] = set()
+    for entry in (
+        *projection._as_list(pr.get("reviewers")),
+        *projection._as_list(pr.get("participants")),
+    ):
+        member = projection._as_dict(entry)
+        account = _account(member.get("user"))
+        if not account:
+            continue
+        if str(member.get("status") or "").upper() == "UNAPPROVED":
+            cleared.add(account)
+        else:
+            standing.add(account)
+    return cleared - standing
+
+
+def _comment_rows(
+    client: _Client, activities: Any, partial: list[str], pr: dict[str, Any]
+) -> list[dict[str, Any]]:
     """Flatten the activity stream into comment, inline and review rows, oldest first."""
     page = projection._as_dict(activities)
     if page.get("isLastPage", True) is False:
@@ -442,6 +472,14 @@ def _comment_rows(client: _Client, activities: Any, partial: list[str]) -> list[
                 }
             )
             verdicts.setdefault(_account(activity.get("user")), []).append(rows[-1])
+    # A reviewer the pull request reads as UNAPPROVED has no verdict, even when
+    # the stream still holds their REVIEWED entry (a cleared "needs work").
+    # shortcut: the pull request and the stream are read separately, so a review
+    # submitted between the two reads is dropped until the next fetch; compare
+    # activity dates with the pull request's if that window ever matters.
+    for account in _cleared_accounts(pr):
+        for row in verdicts.pop(account, []):
+            rows.remove(row)
     return rows
 
 
@@ -535,7 +573,7 @@ async def _fetch_pull_request(ref: SourceRef) -> dict[str, Any]:
             "changedFiles": len(files),
             "commits": _commit_rows(client, commit_page),
             "checks": checks,
-            "comments": _comment_rows(client, projection._or_empty(activities), partial),
+            "comments": _comment_rows(client, projection._or_empty(activities), partial, pr),
             "files": files,
             "partialSections": partial,
             "failedSections": failed,

@@ -3,19 +3,25 @@ import { WidgetFrameProfileContext, widgetFramePolicy } from './widgetFrameProfi
 import { widgetHeightKey, getWidgetHeight, setWidgetHeight, estimateWidgetHeight, clampFrameHeight } from '../utils/widgetHeights'
 import { Maximize2, Minimize2, ExternalLink, Download, RotateCw, Eye } from 'lucide-react'
 import { Btn, IconButton, IconButtonGroup } from './ui'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useTheme } from '../hooks/useTheme'
 import { AGENT_PAGE_SANDBOX, buildSrcdoc, popoutLinkBridgeScript, readThemeVars } from '../lib/widgetSrcdoc'
 import { analyzeWidgetComplexity } from '../lib/widgetComplexity'
 import { useWidgetArtifact, WidgetArtifactTitle, WidgetStarButton } from './WidgetArtifact'
+import ErrorNotice from './ErrorNotice'
+import { isDesktopAppPane } from '../lib/hostRelay'
+import { openPopout as openArtifactPopout } from '../utils/artifactPopout'
 
 import { i18nT } from '../i18n/t'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
 import { useFrameSrc } from '../hooks/useFrameSrc'
+import { useFrameAliveRecovery } from '../hooks/useFrameAliveRecovery'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { blockedLinkFor, type BlockedLink } from './blockedLinkRecords'
 import { useSilentLoadWatch } from '../hooks/useSilentLoadWatch'
 import { useNearViewport } from '../hooks/useNearViewport'
 import { sliceCodePoints } from '../utils/codePoints'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 // Upper bound on the text a single widget action may pre-fill into the
 // composer. A malicious LLM-emitted <script> can postMessage
@@ -85,6 +91,13 @@ export function staggeredBuildWait(baseWait: number, slot: number): number {
 const NO_FRAMES: ReadonlyArray<RefObject<HTMLIFrameElement | null>> = []
 let jumpBuildSlot = 0
 let jumpBuildResetAt = 0
+/** Test seam: no scroll jump seen and no build slot taken, as at load. */
+function __resetWidgetBuildTimingForTests(): void {
+  lastProgrammaticScrollAt = 0
+  jumpBuildSlot = 0
+  jumpBuildResetAt = 0
+}
+registerModuleStateReset(__resetWidgetBuildTimingForTests)
 
 
 interface WidgetFrameProps {
@@ -115,7 +128,14 @@ interface WidgetFrameProps {
 
 const NO_BLOCKED: readonly BlockedLink[] = []
 
-export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, slotKey, blockedLinks = NO_BLOCKED, linksPending = false }: WidgetFrameProps) {
+/** In a kept host that moves (the chat's side panel across a fold), the browser
+ *  reloads this frame onto its spent single-use document URL, a 404, so the
+ *  widget starts over with a new document instead (`RemountOnHostMove`). */
+export default function WidgetFrame(props: WidgetFrameProps) {
+  return <RemountOnHostMove><WidgetDocumentFrame {...props} /></RemountOnHostMove>
+}
+
+function WidgetDocumentFrame({ html, title = 'Widget', slug, messageTs, slotKey, blockedLinks = NO_BLOCKED, linksPending = false }: WidgetFrameProps) {
   // Re-read theme CSS vars whenever the resolved theme, active color theme,
   // or themeVersion counter changes. themeVersion is the trigger for
   // in-place custom-theme edits via the theme editor: the slug stays the
@@ -128,6 +148,7 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const [expanded, setExpanded] = useState(false)
+  const [popoutBlocked, setPopoutBlocked] = useState(false)
   // Two-stage reveal. The IntersectionObserver marks the widget "near" the
   // viewport; the expensive iframe build (Tailwind CDN runtime + JIT, on the
   // parent's main thread) is normally done as soon as it's near — cheap for a
@@ -194,6 +215,8 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
       // passed in because the iframe cannot reach the parent's i18n catalog.
       showLoadingOverlay: complexity.needsProgressIndicator,
       loadingLabel: i18nT('components.widgetFrame.rendering'),
+      // Answers the host's ping, so a reload onto the spent url is re-minted.
+      aliveReply: true,
     }) : '',
     [html, themeVars, theme, visible, complexity.needsProgressIndicator, policy],
   )
@@ -207,6 +230,9 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
   )
   // Later documents replace the first in place (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
+  // The browser can reload this frame by itself onto its spent url: re-mint when
+  // the document stops answering (AGENT_PAGE_SANDBOX grants scripts).
+  useFrameAliveRecovery(iframeRef, blobUrl, true, retryMint)
   const refuseLink = useCallback(
     (url: string) => linksPending || blockedLinkFor(url, blockedLinks) !== null,
     [linksPending, blockedLinks],
@@ -301,7 +327,24 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
     }
   }, [key, policy])
 
-  const openInNewTab = useCallback(() => {
+  // The artifact this widget is: its slug, whether it exists and is starred, and
+  // the star action. Shared with the markdown-bodied widget (`WidgetArtifact`).
+  const artifact = useWidgetArtifact({ body: html, title, slug, messageTs, slotKey })
+
+  const { existingSlug, recheckExisting } = artifact
+  const openInNewTab = useCallback(async () => {
+    // A crew's pane in the desktop app runs on the crew's port, and the desktop
+    // app refuses a window for a blob that port made. So open the widget's own
+    // artifact in the artifact pop-out, which the hub frames. Only a derived slug
+    // proves that artifact holds this body; a welcome widget is never shown on an
+    // artifact page. With no such artifact the refusal below still says so.
+    if (isDesktopAppPane() && policy.saveAsArtifact && !slug) {
+      const artifactSlug = existingSlug ?? await recheckExisting()
+      if (artifactSlug) {
+        openArtifactPopout(artifactSlug)
+        return
+      }
+    }
     // Build the wrapper via DOM API instead of template literals: the browser
     // handles attribute escaping and HTML serialization, so LLM-generated
     // srcdoc/title can't break out of the document. The blob page sandboxes
@@ -338,9 +381,11 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
     const html = `<!DOCTYPE html>\n${doc.documentElement.outerHTML}`
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
     const url = URL.createObjectURL(blob)
-    window.open(url, '_blank')
+    // A null return is a refused popout (a popup blocker, or a desktop shell
+    // that denies the window): without this the click does nothing visible.
+    setPopoutBlocked(window.open(url, '_blank') === null)
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
-  }, [srcdoc, title, policy])
+  }, [srcdoc, title, policy, slug, existingSlug, recheckExisting])
 
   const downloadAsHtml = useCallback(() => {
     // Note: downloaded HTML runs with file:// origin when opened locally.
@@ -357,13 +402,10 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
     setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
   }, [srcdoc, title])
 
-  // The artifact this widget is: its slug, whether it exists and is starred, and
-  // the star action. Shared with the markdown-bodied widget (`WidgetArtifact`).
-  const artifact = useWidgetArtifact({ body: html, title, slug, messageTs, slotKey })
-
   return (
     <div
       ref={containerRef}
+      data-fills-bubble=""
       className={`group my-2 transition-colors ${expanded ? 'fixed inset-4 z-[100] flex flex-col rounded-xl border border-border bg-card overflow-hidden shadow-2xl' : ''}`}
     >
       {!visible ? (
@@ -385,17 +427,27 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
         <IconButtonGroup reveal={!expanded}>
           {/* A welcome widget is not saved: an artifact page would draw it under the chat profile. */}
           {policy.saveAsArtifact && <WidgetStarButton artifact={artifact} />}
-          <IconButton onClick={downloadAsHtml} title={i18nT('components.widgetFrame.download_as_html')} aria-label={i18nT('components.widgetFrame.download_as_html')}>
+          <IconButton onClick={downloadAsHtml} aria-label={i18nT('components.widgetFrame.download_as_html')}>
             <Download size={12} />
           </IconButton>
-          <IconButton onClick={openInNewTab} title={i18nT('components.widgetFrame.open_in_new_tab')} aria-label={i18nT('components.widgetFrame.open_in_new_tab')}>
+          <IconButton onClick={openInNewTab} aria-label={i18nT('components.widgetFrame.open_in_new_tab')}>
             <ExternalLink size={12} />
           </IconButton>
-          <IconButton onClick={() => setExpanded(!expanded)} title={expanded ? i18nT('components.widgetFrame.minimize') : i18nT('components.widgetFrame.expand')} aria-label={expanded ? i18nT('components.widgetFrame.minimize') : i18nT('components.widgetFrame.expand')}>
+          <IconButton onClick={() => setExpanded(!expanded)} aria-label={expanded ? i18nT('components.widgetFrame.minimize') : i18nT('components.widgetFrame.expand')}>
             {expanded ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
           </IconButton>
         </IconButtonGroup>
       </div>
+
+      {/* A refused popout leaves nothing to destroy, so the hand-off is safe. */}
+      {popoutBlocked && (
+        <ErrorNotice
+          askAgent
+          className="mx-3 my-2"
+          message={i18nT('components.widgetFrame.popout_blocked')}
+          onDismiss={() => setPopoutBlocked(false)}
+        />
+      )}
 
       {mintFailed && <div className="px-3 py-2 flex items-center gap-3 text-text">
         <span>{i18nT('components.widgetFrame.could_not_render')}</span>

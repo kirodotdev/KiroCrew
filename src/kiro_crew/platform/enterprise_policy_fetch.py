@@ -44,13 +44,13 @@ import json
 import logging
 import os
 import signal
-import ssl
 import urllib.error
 import urllib.request
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from kiro_crew import __version__, edition
 from kiro_crew import lts_sign_in as _sign_in
+from kiro_crew._ssl_compat import ssl
 from kiro_crew.auth.login.control_plane import (
     ControlPlaneError,
     control_plane_url,
@@ -98,8 +98,9 @@ _CONFIG_FIELDS = ("key", "value", "source", "composeBehavior")
 #: ``harness_use``, ``app_use`` and ``script_hook`` are read, and ``skill``, ``mcp`` and
 #: ``subagent`` also say what may be installed. ``t5``: a named ``skill`` deny lands
 #: as the skill names, not as skill install off. ``t6``: an ``ask`` on ``web_fetch`` or
-#: ``web_search`` lands in ``unattended_web_tools``.
-TRANSLATION_REVISION = "t6"
+#: ``web_search`` lands in ``unattended_web_tools``. ``t7``: ``embedding_model_use`` is
+#: read into ``memory.embedding_sources``.
+TRANSLATION_REVISION = "t7"
 
 
 def _sign_in_remedy() -> str:
@@ -423,7 +424,9 @@ def _post(url: str, identity: _Identity, sent_version: str, timeout: float) -> b
 
 def _unreachable(reason: object) -> str:
     """Why the service could not be reached, never quoting the exception text."""
-    if isinstance(reason, ssl.SSLCertVerificationError):
+    # ``ssl`` is None in a server started without OpenSSL (kiro_crew.mcp_no_openssl),
+    # which reads the gateway's policy cache and never fetches.
+    if ssl is not None and isinstance(reason, ssl.SSLCertVerificationError):
         return "the governance service's TLS certificate did not verify for its pinned host"
     if isinstance(reason, BaseException):
         return f"the governance service could not be reached ({type(reason).__name__})"

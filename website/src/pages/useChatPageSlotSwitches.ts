@@ -4,14 +4,16 @@ import { store, type AppDispatch, type AppStore } from '../store'
 import type { ErrorReport } from '../utils/errorReport'
 import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSlot, switchSlot, createSlot, type FollowupItem, setPendingInput, dismissFollowupItem, deleteSlot, openActivityToTab, requestSlotFolderOpen, setAgentSwitchNotice } from '../store/chatSlice'
 import { api } from '../api/client'
+import type { LaunchOrigin } from '../api/client/chat'
 import { ApiError } from '../api/apiError'
 import { safeSetSessionItem } from '../utils/safeStorage'
 import { extractPromptFromToken, extractSlackContextFromToken } from '../utils/tokenPrompt'
-import { takeUrlToken } from '../lib/urlToken'
+import { hasUrlToken, takeUrlToken } from '../lib/urlToken'
 import { markChallengeAutoSend } from '../utils/channelChallengeSend'
 import { PREFILL_STORAGE_KEY, writePrefill } from '../utils/navIntent'
 import { errMessage } from '../utils/thunkError'
 import { showTranscriptForkFailure } from '../utils/forkFailure'
+import type { PrivateForkMemoryMode } from '../utils/forkMemoryModes'
 import { withReason } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import type { FollowupStartMode } from '../components/FollowUpCard'
@@ -38,7 +40,7 @@ export function useForkSession({
   // history; with it off the plain entry already forks with history. A primitive, so it can sit in
   // the transcript renderer's dependency list.
   const forkDirectionChoice = forkCfg?.tail_fork_enabled === true
-  const handleFork = useCallback(async (visibleIndex: number, messageId?: string, explicitDirection?: 'head'): Promise<boolean> => {
+  const handleFork = useCallback(async (visibleIndex: number, messageId?: string, explicitDirection?: 'head', memoryMode?: PrivateForkMemoryMode): Promise<boolean> => {
     if (!activeSlot) return false
     let direction: 'head' | 'tail' = 'head' // hoisted so the catch advises the same way
     let control: string | undefined
@@ -71,7 +73,7 @@ export function useForkSession({
       if (resolvedCfg?.tail_fork_enabled === true) {
         control = i18nT(direction === 'head' ? 'pages.chat.assistantMessage.fork_earlier_messages' : 'pages.chat.assistantMessage.fork_later_messages_only')
       }
-      const result = await dispatch(forkSlot({ slot: activeSlot, atIndex: visibleIndex, messageId, direction })).unwrap()
+      const result = await dispatch(forkSlot({ slot: activeSlot, atIndex: visibleIndex, messageId, direction, ...(memoryMode ? { memoryMode } : {}) })).unwrap()
       if (result.ok) {
         if (forkMayOpen(store.getState(), origin)) {
           const switching = dispatch(switchSlot({ key: result.key, requestSeq: origin.seq }))
@@ -111,6 +113,8 @@ interface SignedLinkAnchorOptions {
   raisePrefillHint: () => void
   setAutoSendTick: Dispatch<SetStateAction<number>>
   tokenConsumingRef: MutableRefObject<boolean>
+  /** Bumped when the guard is released, so the page's auto-select runs again. */
+  setTokenReleaseTick: Dispatch<SetStateAction<number>>
   getNoCarryCreateIdsRef: () => MutableRefObject<Set<string>>
 }
 
@@ -137,11 +141,13 @@ export function agentMismatchRefusal(body: string): { agent: string } | null {
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
 export function useSignedLinkAnchor({
-  embedded, mode, dispatch, composerSlotRef, setInput, autoSendRef, newSessionRef, raisePrefillHint, setAutoSendTick, tokenConsumingRef, getNoCarryCreateIdsRef,
+  embedded, mode, dispatch, composerSlotRef, setInput, autoSendRef, newSessionRef, raisePrefillHint, setAutoSendTick, tokenConsumingRef, setTokenReleaseTick, getNoCarryCreateIdsRef,
 }: SignedLinkAnchorOptions) {
   // Consume prompt from token payload (channel challenge-and-redirect flow).
-  // The prompt is HMAC-signed in the token — server validates the signature
-  // and sets the session cookie before the SPA loads. Once the target session is
+  // The prompt is HMAC-signed in the token. This page cannot check that
+  // signature, so takeUrlToken() hands over only a token the gateway accepted
+  // (lib/urlToken.ts); a forged or expired one never reaches the claims read
+  // below. Once the target session is
   // active the prompt is sent, tagged as already in the channel thread so the
   // mirror does not quote it back there (`utils/channelChallengeSend`).
   //
@@ -162,17 +168,20 @@ export function useSignedLinkAnchor({
     // for the whole session and blocks slot selection.
     if (embedded) { tokenConsumingRef.current = false; return }
     // Boot stripped it already (lib/urlToken.ts).
-    const token = takeUrlToken()
-    if (!token) { tokenConsumingRef.current = false; return }
-    const prompt = extractPromptFromToken(token)
-    if (!prompt) { tokenConsumingRef.current = false; return }
-    const { sessionKey, channel, threadTs, msgTs } = extractSlackContextFromToken(token)
-    // Backend session keys are history keys (dashboard:chat-…); the frontend
-    // slot key is the bare form.
-    const targetSlot = sessionKey ? sessionKey.replace(/^dashboard:/, '') : null
+    if (!hasUrlToken()) { tokenConsumingRef.current = false; return }
     tokenConsumingRef.current = true
     ;(async () => {
      try {
+      // Null unless the gateway accepted this exact token, so no claim below
+      // is read from a forged or expired one.
+      const token = await takeUrlToken()
+      if (!token) return
+      const prompt = extractPromptFromToken(token)
+      const { sessionKey, channel, threadTs, msgTs } = extractSlackContextFromToken(token)
+      if (!prompt && !sessionKey && !(channel && threadTs)) return
+      // Backend session keys are history keys (dashboard:chat-…); the frontend
+      // slot key is the bare form.
+      const targetSlot = sessionKey ? sessionKey.replace(/^dashboard:/, '') : null
       let slotKey: string | null = null
       let agentMismatch = false
       if (targetSlot) {
@@ -227,11 +236,16 @@ export function useSignedLinkAnchor({
       if (slotKey) {
         newSessionRef.current = false
         dispatch(switchSlot(slotKey))
-        safeSetSessionItem(
-          PREFILL_STORAGE_KEY,
-          JSON.stringify({ slotKey, prompt, ts: Date.now() }),
-        )
+        if (prompt) {
+          safeSetSessionItem(
+            PREFILL_STORAGE_KEY,
+            JSON.stringify({ slotKey, prompt, ts: Date.now() }),
+          )
+        }
       }
+      // A long link can omit its prompt while keeping the Slack session route.
+      // Leave the target's draft intact and do not send a replacement message.
+      if (!prompt) return
       // While the switch to `slotKey` has not committed yet, the composer still
       // belongs to the old session and a write here would persist the prompt
       // into ITS draft. The slot-change effect restores the prompt from the
@@ -246,8 +260,11 @@ export function useSignedLinkAnchor({
       }
      } finally {
       // Release the auto-select guard once the session is created/linked (or
-      // failed), so normal slot selection resumes.
+      // failed), so normal slot selection resumes. The tick re-runs it: the
+      // gateway's answer can arrive after the slots, and a refused link
+      // switches to nothing that would.
       tokenConsumingRef.current = false
+      setTokenReleaseTick(t => t + 1)
      }
     })()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -257,7 +274,7 @@ interface OpenFollowupSessionOptions {
   mode?: string
   dispatch: AppDispatch
   /** The composer's send path (useComposerSend). */
-  send: (optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean, sendNow?: boolean, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void) => Promise<boolean>
+  send: (optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean, sendNow?: boolean, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles?: readonly string[], launchOrigin?: LaunchOrigin) => Promise<boolean>
   setActionError: Dispatch<SetStateAction<{ title?: string; message: string; preserveOnSwitch?: boolean } | null>>
 }
 
@@ -314,8 +331,12 @@ export function useOpenFollowupSession({
       // render its error on the still-mounted card instead of unmounting it.
       const slot = await dispatch(createSlot({ mode, project, folder_id: folderId, activate: false })).unwrap()
       slotKey = slot?.key || ''
-    } catch {
-      throw new Error(fail.notCreated)
+    } catch (e) {
+      // The gateway's refusal (the create, or the project scope that deleted
+      // the new chat) goes before the card's retry text, and to the console.
+      // eslint-disable-next-line no-console -- keeps the whole rejection, which the card text shortens to its message
+      console.warn('[followup] start: session not created', e)
+      throw new Error(withReason(errMessage(e), fail.notCreated))
     }
     // A fulfilled thunk with no key would skip every guard below and leave the
     // prompt for whatever session is on screen. Fail closed instead.
@@ -353,8 +374,10 @@ export function useOpenFollowupSession({
       if (store.getState().chat.activeSlot !== slotKey) {
         try {
           await dispatch(switchSlot(slotKey)).unwrap()
-        } catch {
-          throw new Error(fail.notOpened)
+        } catch (e) {
+          // eslint-disable-next-line no-console -- keeps the whole rejection, which the card text shortens to its message
+          console.warn('[followup] start: session not opened', e)
+          throw new Error(withReason(errMessage(e), fail.notOpened))
         }
       }
       if (store.getState().chat.activeSlot !== slotKey) throw new Error(fail.notFocused)
@@ -372,10 +395,11 @@ export function useOpenFollowupSession({
     // `isolated` sends the prompt verbatim and leaves every composer alone (the
     // origin's draft, files and quote are not this turn's), the same mode an app
     // launch uses. The card owns the failure report, so the send posts no page
-    // notice of its own.
+    // notice of its own. The person did not type the prompt, so it goes out as
+    // context.
     let undelivered: 'refused' | 'indeterminate' | undefined
     let refusalReason: string | undefined
-    const delivered = await send(item.prompt, slotKey, undefined, true, false, (kind, reason) => { undelivered = kind; refusalReason = reason })
+    const delivered = await send(item.prompt, slotKey, undefined, true, false, (kind, reason) => { undelivered = kind; refusalReason = reason }, undefined, undefined, 'software')
     // The server's own reason (a Shared Crew limit, a policy refusal) goes
     // before the card's recovery text, so the person learns why it was refused
     // and not only that it was (`withReason`, shared with the discussion card).

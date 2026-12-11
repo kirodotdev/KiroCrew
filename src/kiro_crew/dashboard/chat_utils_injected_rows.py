@@ -11,11 +11,16 @@ patch; this module never imports it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from enum import Enum
 from typing import Any
 
-from kiro_crew.dashboard.slot_queue_repository import ATTACHMENT_META_KEYS, source_channels_of
+from kiro_crew.dashboard.slot_queue_repository import (
+    ATTACHMENT_META_KEYS,
+    PUT_BACK_KEY,
+    source_channels_of,
+)
 from kiro_crew.dashboard.state import (
     BUSY_RECOVERY_PREFIX,
     COMPACTION_RECOVERY_PREFIX,
@@ -171,6 +176,22 @@ _ACTIVITY_NO_REPLY_CONTINUE_MSG = (
     "answer now from what is there. Do NOT restart the request, and do NOT "
     "re-run any tool or step that already completed."
 )
+#: The same continuation for a turn whose ``nothing_to_do`` was REFUSED because
+#: a person opened it. The refusal does not end the turn, so it reaches this
+#: rung like any reply-less turn, and the generic body above does not say why
+#: the turn looks unanswered: a model told only "answer now" calls the refused
+#: quiet end again, the recovery turn ends silent too, and the slot settles as
+#: interrupted. The body names the refusal and asks for the one line of text it
+#: was owed. Same marker, same card, for the reason given below.
+_QUIET_END_REFUSED_CONTINUE_MSG = (
+    f"{EMPTY_RESPONSE_RECOVERY_PREFIX}\n"
+    "Your previous turn ended without a closing reply. Its nothing_to_do call "
+    "was not applied: a person opened this turn, so it owes them a reply in "
+    "text. Everything above already happened and its results are in the "
+    "conversation: answer now in text, even one line, from what is there. Do "
+    "NOT call nothing_to_do again, do NOT restart the request, and do NOT "
+    "re-run any tool or step that already completed."
+)
 #: Shares :data:`EMPTY_RESPONSE_RECOVERY_PREFIX` with
 #: :data:`_EMPTY_AUTO_CONTINUE_MSG` rather than minting a marker of its own. The
 #: marker is what ``RecoveryCard.tsx`` classifies a transcript row by, and both
@@ -208,6 +229,7 @@ _SYNTHETIC_RECOVERY_MSGS = (
     _POSTTOKEN_RECOVER_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
+    _QUIET_END_REFUSED_CONTINUE_MSG,
     _PROMISE_ONLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
 )
@@ -264,12 +286,37 @@ SPEC_HOOKS_NOTICE_KIND = "spec_hooks"
 
 #: ``meta.spec_hooks_notice`` of the one :data:`SPEC_HOOKS_NOTICE_KIND` row that
 #: says nothing runs the agent spec's hooks on this backend. The dashboard offers
-#: a Dismiss link on this row alone and hides it by this value, so dismissing it
-#: hides no other notice of the kind (``website/src/pages/chat/SpecHooksNotice.tsx``).
+#: a Dismiss link on this row and hides it by this value, so its dismiss hides no
+#: other notice of the kind (``website/src/pages/chat/SpecHooksNotice.tsx``).
 #: A row that names a ``preToolUse`` hook does not carry it, because such a hook
 #: is there to refuse calls. It changes only what the dashboard draws: which
 #: hooks run is decided elsewhere.
 SPEC_HOOKS_RUN_NOWHERE_NOTICE = "run_nowhere"
+
+#: ``meta.spec_hooks_notice`` of the row that says a folder's own
+#: ``.kiro/hooks/*.json`` files do not run. It rides with
+#: ``meta.project_hook_files_mark``, a hash of the folder and the files' names,
+#: and the dashboard's Dismiss hides every row with that mark: the notice shows
+#: again in another folder or once a file is added, removed or renamed. Names
+#: only, so a file whose content changes stays hidden. It changes only what the
+#: dashboard draws (``website/src/pages/chat/SpecHooksNotice.tsx``).
+SPEC_HOOKS_PROJECT_HOOK_FILES_NOTICE = "project_hook_files"
+
+
+def project_hook_files_notice_meta(project_dir: str, names: list[str]) -> dict[str, str]:
+    """The meta of the hook-files notice row for *project_dir*'s hook file *names*.
+
+    ``project_hook_files_mark`` is also the chat's once-shown mark
+    (``turn_spec_hooks._project_hook_files_notice_is_new``), so one value says both
+    "this chat showed it" and "the user dismissed it here".
+    """
+    mark = hashlib.sha256(json.dumps([project_dir, names]).encode()).hexdigest()[:16]
+    return {
+        "kind": SPEC_HOOKS_NOTICE_KIND,
+        "spec_hooks_notice": SPEC_HOOKS_PROJECT_HOOK_FILES_NOTICE,
+        "project_hook_files_mark": mark,
+    }
+
 
 #: ``meta.kind`` of the session-start notice that says Crew's tools are off in
 #: this session because a settings file Crew does not govern holds its path.
@@ -315,6 +362,12 @@ AUTH_REQUIRED_KIND = "auth_required"
 #: runs on kiro-cli's own sign-in: the frontend shows the setup gate's two kiro-cli
 #: sign-in commands, read from the prerequisite status, instead of Crew's card.
 KIRO_CLI_SIGN_IN_KIND = "kiro_cli_sign_in"
+
+#: Row-level kind for the same signed-out turn on any other harness (Claude Code,
+#: Codex, Pi, ...), whose fix is that harness's own sign-in. The row keeps the
+#: harness's own remedy as its prose and gets no card of its own; the kind lets a
+#: consumer tell a sign-in stop from other errors without matching words.
+SIGN_IN_REQUIRED_KIND = "sign_in_required"
 
 #: Row-level kind for the terminal `error` row a SPENT PLAN ALLOWANCE produces
 #: ("The monthly usage limit has been reached"). Like the two above, no
@@ -407,7 +460,7 @@ MCP_APP_MESSAGE_KIND = "mcp_app_message"
 RESOURCE_WAKE_KIND = "resource_wake"
 
 #: A runner notice re-routed into a crew member's own next turn — today the
-#: automation arm/revision/stop refusal (``session_directive_apply``). A member
+#: automation arm/revision/stop or person-only refusal (``session_directive_apply``). A member
 #: DM draws messages only and never replays a ``notice`` row to the model, so a
 #: refused directive there would reach neither the person nor the crewmate; this
 #: kind delivers it as an ``inject`` row the crewmate's turn carries. System
@@ -465,11 +518,10 @@ def app_inject_row(label: str) -> tuple[str, str, dict]:
 
     Both delivery paths (direct dispatch in ``handlers/mcp_apps.py`` and the
     queue drain in ``chat_runner.py``) call this, so the row cannot diverge
-    between them. ``cls`` is a plain CSS class — NEVER a JSON payload: a JSON
-    ``cls`` makes ``_prepare_messages`` replace the stored meta with the
-    cls-derived dict on the HTTP rebuild path, silently dropping
-    ``injectKind`` and with it the row's collapse/fold exemptions. The label
-    travels in ``meta`` only, and is never re-derived from the banner text.
+    between them. ``cls`` is a plain CSS class and the identity (``injectKind``,
+    the label) lives in ``meta``, which the HTTP rebuild sends for an
+    ``inject`` row merged over any ``cls`` meta. The label travels in
+    ``meta`` only, and is never re-derived from the banner text.
     """
     return "inject", "msg msg-inject", {"injectKind": "mcp_app", "appLabel": label}
 
@@ -608,6 +660,24 @@ STEER_POSSIBLY_DELIVERED_NOTE = (
 #: message behind them would leave the person unable to talk to their session.
 COMPOSER_SEND_META = "composer_send"
 
+#: Queue-entry and row meta key: the text is not the person's (a gateway prompt),
+#: so the drain runs it with ``_text_injected`` and a picture it names stays a
+#: path. A recovery requeue carries it on, and so does the record Resume resends a
+#: failed turn from (``turn_failures._unsent_resend``); the row the drain writes
+#: keeps it for a regenerate of that row, and an edit that changes the text drops
+#: it. Like ``EXPANSIONS_OFF_META_KEY`` it only takes something away, so the
+#: durable queue keeps it across a restart, where the entry loses its kind.
+TEXT_INJECTED_META_KEY = "textInjected"
+
+#: Queue-entry meta key: the words typed beside an @mention whose prompt body is
+#: context (a package's prompt), as a string. A recovery requeue of
+#: such a turn writes it, because the entry's expanded text does not identify
+#: where the typed words start. The drain runs the entry with
+#: ``_typed_beside_mention``, so the body goes out as context and only those
+#: trailing words as the person's. An edit drops it: the edited text is the
+#: editor's own.
+MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
+
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's
 #: ``meta.nudge`` (``{"cycle", "loop_id"}``). The drain writes the entry as a
@@ -691,8 +761,53 @@ def teardown_hold_active(state, slot) -> bool:
     return not _slot_has_pending_interaction(state, slot)
 
 
-def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
+#: Set on every entry queued when a turn hit a signed-out CLI, by that turn.
+SIGNOUT_RETAINED_KEY = "_signout_retained"
+
+
+def mark_signout_retained(slot) -> None:
+    """Mark what is queued as held by the sign-in failure the calling turn just hit."""
+    for item in slot._queue:
+        item[SIGNOUT_RETAINED_KEY] = True
+
+
+def signout_held(slot) -> bool:
+    """Whether *slot*'s queue holds entries a sign-in failure marked."""
+    return bool(slot._last_turn_auth_required) and any(
+        item.get(SIGNOUT_RETAINED_KEY) for item in slot._queue
+    )
+
+
+def persons_send(item: dict) -> bool:
+    return bool(
+        not item.get("kind")
+        and item.get("_directive_user_origin") is True
+        and _stamped_turn_actor(item) in ("", "user")
+    )
+
+
+def _resumes_signout(item: dict) -> bool:
+    return persons_send(item) and not item.get(SIGNOUT_RETAINED_KEY)
+
+
+def signout_gate(slot, message: str) -> bool:
+    """Whether *message* waits behind sign-in-held prompts; only a no-model command does not."""
+    words = message.split()
+    return signout_held(slot) and not (words and words[0] in {"/usage", "/context", "/help"})
+
+
+def signout_hold_active(slot) -> bool:
+    """Whether a sign-in failure still holds the queue, until a person's send queues after it."""
+    if not slot._last_turn_auth_required:
+        return False
+    return not any(_resumes_signout(item) for item in slot._queue)
+
+
+def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) -> tuple:
     """Drain the queue: merge non-cron messages or pop the first one.
+
+    A put-back group drains whole even with merging off, unless one card of it
+    was *selected* to run: that card runs alone.
 
     A merge run stops at a system injection, at an attachment-bearing entry
     (see :func:`carries_attachments`), at a possibly-delivered steer
@@ -702,13 +817,21 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
     changes, so an app's queued send never folds into the user's own words, and
     where the stamped source channels change, so a turn admission refuses for one
     channel never carries another message with it, and where the channel challenge
-    mark changes (``channel_prompt``), so a typed message keeps its echo; an
-    entry that starts no run
-    pops alone.
+    mark changes (``channel_prompt``), so a typed message keeps its echo, and
+    where the expansions-off mark changes, so a typed message keeps its
+    expansions, and where the injected-text mark (:data:`TEXT_INJECTED_META_KEY`)
+    changes, so a typed message keeps its pictures, and where the Slack sender
+    (``slack.sender_label``) changes, so each person's words run under their own
+    name; an entry that starts no run pops alone.
     """
-    if merge_enabled and len(slot._queue) > 1:
+    group = not selected and slot._queue and slot._queue[0].get(PUT_BACK_KEY)
+    if len(slot._queue) > 1 and (merge_enabled or group):
         # Local: a module-level import would serve the name through the chat_utils facade.
         from kiro_crew.dashboard.channel_prompt import entry_prompt_on_channel
+
+        # circular import: chat_delivery imports chat_utils, which loads this module.
+        from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
+        from kiro_crew.slack.sender_label import label_of
 
         to_merge: list[dict] = []
         for item in list(slot._queue):
@@ -724,6 +847,9 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
                 or (item.get("meta") or {}).get("decisions_strip")
             ):
                 break
+            # A put-back group drains as the run it was, under its one row.
+            if to_merge and item.get(PUT_BACK_KEY) != to_merge[0].get(PUT_BACK_KEY):
+                break
             if to_merge and _stamped_turn_actor(item) != _stamped_turn_actor(to_merge[0]):
                 break
             # Admission judges a turn by every source channel its entries carry,
@@ -733,6 +859,21 @@ def _dequeue_next_message(slot, merge_enabled: bool) -> tuple:
                 break
             # Words already in the linked thread skip its echo; typed words keep it.
             if to_merge and entry_prompt_on_channel(item) != entry_prompt_on_channel(to_merge[0]):
+                break
+            # A tap's label keeps its mentions as text; typed words still expand.
+            if to_merge and ((item.get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True) != (
+                (to_merge[0].get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True
+            ):
+                break
+            # A turn tells the agent one Slack sender, so another person's words
+            # start their own turn.
+            if to_merge and label_of(item) != label_of(to_merge[0]):
+                break
+            # Text the person did not type goes out as context; typed words keep
+            # the pictures they name, so the two never share a turn.
+            if to_merge and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (
+                (to_merge[0].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
+            ):
                 break
             to_merge.append(item)
         if len(to_merge) > 1:

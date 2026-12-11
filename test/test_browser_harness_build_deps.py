@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew.browser_harness import build_deps, install
 
@@ -146,10 +150,26 @@ def test_include_path_variables_pillows_build_reads_count(tmp_path: Path) -> Non
     assert _missing(tmp_path, {}) == ["zlib.h", "jpeglib.h"]
 
 
+@pytest.fixture
+def flag_dir_root() -> Iterator[Path]:
+    """A root for directories named in a glued ``-I``; on POSIX its path holds no whitespace.
+
+    Pillow reads a glued ``-I`` value up to the first whitespace and has no way to quote
+    one, so a directory under a ``tmp_path`` holding a space cannot be named that way.
+    The suite's short temp root sits under ``/tmp`` on POSIX, whatever ``TMPDIR`` names.
+    """
+    with tempfile.TemporaryDirectory(
+        prefix=SHORT_TMP_PREFIX + "pillow-", dir=short_tmp_base()
+    ) as root:
+        yield Path(root)
+
+
 @pytest.mark.parametrize("var", ["CFLAGS", "CPPFLAGS", "LDFLAGS"])
-def test_a_glued_dash_i_in_the_flags_pillow_reads_counts(tmp_path: Path, var: str) -> None:
-    zlib = _dir_with(tmp_path, "z", "zlib.h")
-    jpeg = _dir_with(tmp_path, "j", "jpeglib.h")
+def test_a_glued_dash_i_in_the_flags_pillow_reads_counts(
+    tmp_path: Path, flag_dir_root: Path, var: str
+) -> None:
+    zlib = _dir_with(flag_dir_root, "z", "zlib.h")
+    jpeg = _dir_with(flag_dir_root, "j", "jpeglib.h")
     assert _missing(tmp_path, {var: f"-O2 -I{zlib} -g -I{jpeg}"}) == []
 
 
@@ -183,8 +203,9 @@ def test_the_compiler_the_build_would_use_counts(tmp_path: Path) -> None:
     host = _host(tmp_path, "zlib.h", "jpeglib.h")
     gcc10 = tmp_path / "gcc10-gcc"
     gcc10.write_text("", encoding="utf-8")
-    # ``$CC`` is split the POSIX shell way, which eats a Windows path's backslashes.
-    by_path = {**host, "env": {"CC": f"{gcc10.as_posix()} -pthread"}}
+    # ``$CC`` is split the POSIX shell way, which eats a Windows path's backslashes and
+    # ends an unquoted word at a space, so the path goes in with forward slashes, quoted.
+    by_path = {**host, "env": {"CC": f"{shlex.quote(gcc10.as_posix())} -pthread"}}
     assert (
         build_deps.missing_build_deps(system="linux", glibc=_OLD, which=_tools(), **by_path) == []
     )

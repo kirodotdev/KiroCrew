@@ -2,7 +2,8 @@
 
 import pytest
 
-from kiro_crew.terminal_safe import normalize_for_scanning, safe_terminal_line
+from conftest import assert_rejected_without_backtracking
+from kiro_crew.terminal_safe import _TERMINAL_CTRL_RE, normalize_for_scanning, safe_terminal_line
 
 
 def test_removes_osc_broad_csi_two_byte_escape_and_controls() -> None:
@@ -360,3 +361,49 @@ def test_an_ordinary_path_is_untouched_by_the_surrogate_rule() -> None:
     """The rule must not reach text that decodes, which is nearly every real path."""
     for value in ("/var/lib/kirocrew/live_target.json", "C:\\Users\\me\\cloud.json", "é-ok"):
         assert safe_terminal_line(value) == value
+
+
+@pytest.mark.parametrize(
+    ("value", "stripped"),
+    [
+        ("a\x1b]0;title\x07b", "ab"),
+        ("a\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\b", "alinkb"),
+        ("a\x1b]0;no end", "a0;no end"),
+        ("a\x1b]0;cut\x1b[31mred", "a0;cutred"),
+        ("a\x1b]\x1b]\x1b]b", "ab"),
+        ("a\x1b]0;x\x1bb", "a0;x"),
+        ("a\x1b[31;1mb", "ab"),
+        ("a\x1b[>1;2mb", "ab"),
+        ("a\x1b[ qb", "ab"),
+        ("a\x1b[12", "a12"),
+        ("a\x1bMb", "ab"),
+        ("a\x1b(Bb", "ab"),
+        ("a\x1b", "a"),
+        ("a\x00b\x07c\x7fd\x9be", "abcde"),
+        ("a\nb\tc", "a\nb\tc"),
+        ("a\ud800b", "ab"),
+        ("\x1b\\", ""),
+    ],
+)
+def test_the_escape_pattern_strips_exactly_what_it_always_has(value: str, stripped: str) -> None:
+    assert _TERMINAL_CTRL_RE.sub("", value) == stripped
+
+
+@pytest.mark.parametrize(
+    "build_pump",
+    [
+        lambda n: "\x1b]" * n,
+        lambda n: "\x1b]" + "0;" * n,
+        lambda n: ("\x1b]a" * n),
+    ],
+    ids=["repeated-osc-heads", "one-unterminated-osc", "unterminated-osc-runs"],
+)
+def test_the_escape_pattern_strips_an_osc_pump_in_linear_time(build_pump) -> None:
+    def strip(text: str) -> None:
+        _TERMINAL_CTRL_RE.sub("", text)
+
+    assert_rejected_without_backtracking(strip, build_pump)
+
+
+def test_a_million_unterminated_osc_heads_strip_to_nothing() -> None:
+    assert _TERMINAL_CTRL_RE.sub("", "\x1b]" * 1_000_000) == ""

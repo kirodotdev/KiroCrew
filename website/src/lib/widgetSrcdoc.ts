@@ -42,9 +42,11 @@
 
 import { parseCssColor, relativeLuminance } from './iconContrast'
 import { TAILWIND_RUNTIME_PATH as TAILWIND_RUNTIME_PATH_ROOT } from './vendorPaths'
-import { BASE_PATH, withBase } from './basePath'
-/** The runtime's served path under this build's base (the bare path in the stock build). */
-const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT)
+import { frameDocumentBase, withBase } from './basePath'
+/** The runtime's served path under this build's base (the bare path in the stock
+ *  build). Never the relayed pane's base: this path is written into the frame
+ *  document, which must not carry the pane capability (frameDocumentBase). */
+const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT, frameDocumentBase())
 import { sanitizeCssValue } from './cssSanitize'
 import { SWIPE_GESTURE_IDLE_MS } from './trackpadGesture'
 import { HEIGHT_REPORTER_BODY } from './widgetHeightReporter'
@@ -580,7 +582,9 @@ const EXTERNAL_LINK_TARGET_SHIM_BODY = `(function(){
  * after a real click in this frame, once per click.
  *
  *   - A middle-click on a web link is handled the same way (it asks for a new
- *     tab whatever the target).
+ *     tab whatever the target). A middle or modified click is posted with
+ *     `tab: true`, so the host opens it in a new tab even when it names a page
+ *     of the dashboard, which a plain click opens in place.
  *   - A click on a link that would open a window (`target="_blank"` or any other
  *     target but `_self`) or that would navigate this frame to another site (a
  *     bare absolute `http(s)` link) is cancelled here and, when its href is an
@@ -646,8 +650,12 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
     if (u.origin !== o || u.pathname.slice(0, 2) === '//') return null;
     return u.pathname + u.search + u.hash;
   }
-  function post(url){
-    try { P.postMessage({ type: T, url: url }, '*'); } catch (_) {}
+  // tab: the click asked for a new tab (middle or modified), so the host does not
+  // open a dashboard page in place for it.
+  function post(url, tab){
+    var m = { type: T, url: url };
+    if (tab) m.tab = true;
+    try { P.postMessage(m, '*'); } catch (_) {}
   }
   function ask(raw){
     var url = web(raw);
@@ -702,14 +710,14 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
     window.addEventListener(e.type, function(ev){
       if (ev !== e || e.defaultPrevented) return;
       e.preventDefault();
-      if (p.url) post(p.url);
+      if (p.url) post(p.url, true);
     }, { once: true });
   }
   window.addEventListener('click', function(e){
     var p = planOf(e, false);
     if (!p) return;
     if (p.bare) { p.a.setAttribute('target', '_blank'); p.a.setAttribute('rel', 'noopener noreferrer'); }
-    decide(e, p, e.ctrlKey || e.metaKey || e.shiftKey);
+    decide(e, p, e.ctrlKey || e.metaKey || e.shiftKey || e.altKey);
   }, true);
   // Hover shows where a link goes, as in a session: a web link without a title
   // gets its resolved URL as one. Some hosts (the desktop app) show no status
@@ -813,7 +821,7 @@ const POPOUT_LINK_BRIDGE_BODY = `(function(){
  * button's localized *label*, in which `%HOST%` stands for the link's host, and
  * the *origin* and *base* of the dashboard that builds the tab. No widget
  * content. */
-export function popoutLinkBridgeScript(label: string, origin: string = window.location.origin, base: string = BASE_PATH): string {
+export function popoutLinkBridgeScript(label: string, origin: string = window.location.origin, base: string = frameDocumentBase()): string {
   const literal = (s: string) => JSON.stringify(s).replace(/</g, '\\u003c')
   return `var LABEL = ${literal(label)}, ORIGIN = ${literal(origin)}, BASE = ${literal(base)};\n${POPOUT_LINK_BRIDGE_BODY}`
 }
@@ -1247,10 +1255,9 @@ function buildThemeCss(vars: Record<string, string>, mode: 'dark' | 'light'): st
  *
  * NOT a requirement of adopting untrusted HTML — the opposite. Adopting via
  * createContextualFragment leaves scripts inert, and calling this is an explicit
- * decision to make them live. The Meetings sketch frame used to call it and
- * deliberately does NOT any more: model script in that frame was a BLOCKING
- * DNS-prefetch exfiltration channel, and it strips scripts instead (see
- * apps/meetings/lib/sketchSrcdoc.ts). Do not "restore" that call. */
+ * decision to make them live. A frame that draws model markup without needing its
+ * script strips the scripts instead, as the Meetings app's sketch frame does: model
+ * script there is a BLOCKING DNS-prefetch exfiltration channel. */
 /**
  * The live values of `THEME_VAR_NAMES`, read off the document root.
  *

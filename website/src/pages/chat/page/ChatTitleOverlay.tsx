@@ -1,6 +1,6 @@
 import { forwardRef, type ComponentPropsWithoutRef, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { CrewWorkerBreadcrumb } from '../../../components/crew/CrewWorkerBreadcrumb'
-import { Undo2, ExternalLink, Columns2 } from 'lucide-react'
+import { Undo2, ExternalLink, Columns2, Search } from 'lucide-react'
 import type { SidePanelDock } from '../../../hooks/useSidePanelDock'
 import type { SplitDir } from '../../../hooks/useSessionGrid'
 import type { AppDispatch } from '../../../store'
@@ -23,6 +23,8 @@ import { useLabelTip } from '../../../components/InstantTip'
 import { i18nT } from '../../../i18n/t'
 import { uiLocation } from '../../../uiLocations/uiLocation'
 import { crewRootOf, mateRootOf } from '../../../lib/crewMode'
+import { platformShortcut } from '../../../utils/platform'
+import { historySearchHint } from '../../../components/chatHistorySearch/searchShortcut'
 
 interface ChatTitleOverlayProps {
   embedMode?: 'chat' | 'sessions'
@@ -51,6 +53,7 @@ interface ChatTitleOverlayProps {
   currentSlot: ChatSlot | undefined
   /** CSS variables for the session colour band; absent for an uncoloured session. */
   headerColorStyle?: Record<string, string>
+  headerBand?: boolean
   effectiveMode: string | undefined
   title: string
   activeIsSplitAnchor: boolean
@@ -71,6 +74,8 @@ interface ChatTitleOverlayProps {
   mobileSessionsToggle: JSX.Element
   onPromote: () => void
   promoting: boolean
+  /** Opens this chat's history search (`useMessageSearch`). */
+  onOpenSearch: () => void
 }
 
 /**
@@ -79,13 +84,14 @@ interface ChatTitleOverlayProps {
  * holds back for about a second. The tip's state lives in this component, so
  * it mounts and unmounts with the control: the pop-out and side-panel toggles
  * each go away under the pointer when pressed, and a tip held above them
- * would paint again, stale, when the control came back.
+ * would paint again, stale, when the control came back. `tip` replaces the
+ * label in the bubble when it says more (Search names its shortcut).
  */
 // Forwards its ref so a `uiLocation` marker spread on it registers the real
 // control, as it did when the call sites rendered `Clickable` directly.
-const TipClickable = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof Clickable> & { 'aria-label': string }>(
-  function TipClickable({ children, ...props }, ref) {
-    const tip = useLabelTip(props['aria-label'])
+const TipClickable = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof Clickable> & { 'aria-label': string; tip?: string }>(
+  function TipClickable({ children, tip: tipText, ...props }, ref) {
+    const tip = useLabelTip(tipText ?? props['aria-label'])
     return (
       <Clickable ref={ref} {...props} {...tip.handlers}>
         {children}
@@ -100,15 +106,29 @@ const TipClickable = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof 
  */
 export default function ChatTitleOverlay({
   embedMode, popout, activeSlot, dispatch, filteredSlots, isMobile, titleInTopbar, activityOpen, setActionError, showActionError, onPinCollapsedHeight, pinCardRef, pinExpanded, pinFoldRef, pinned,
-  scrollToPinnedPrompt, scrollTranscriptBy, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, effectiveMode, title,
+  scrollToPinnedPrompt, scrollTranscriptBy, setPinExpanded, activePoppedOut, focusActivePopout, openActivePopout, returnSelfToMain, splitFeatureEnabled, currentSlot, headerColorStyle, headerBand = true, effectiveMode, title,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarPinned, sidebarAutoHidden, sidebarPinned, sidePanelDock, splitAnchorForActive, toggleAct, openSidebar, sidebarOnScreen,
-  sidebarOpen, sidePanelWantsMount, mobileNewSessionItem, mobileSessionsToggle, onPromote, promoting,
+  sidebarOpen, sidePanelWantsMount, mobileNewSessionItem, mobileSessionsToggle, onPromote, promoting, onOpenSearch,
 }: ChatTitleOverlayProps) {
   const currentCrewRoot = crewRootOf(currentSlot)
   // A crewmate's session, which its Bot's Sessions tab lists: the same
   // breadcrumb, back to the mate.
   const currentMateRoot = currentCrewRoot ? '' : mateRootOf(currentSlot)
   const breadcrumbRoot = currentCrewRoot || currentMateRoot
+  const searchHint = historySearchHint()
+  // The chat's history search, the shortcut's visible way in.
+  const searchButton = (
+    <TipClickable
+      className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 text-muted hover:text-text pointer-events-auto"
+      onClick={onOpenSearch}
+      aria-label={i18nT('components.chatHistorySearch.open')}
+      aria-keyshortcuts={searchHint.keyshortcuts}
+      tip={searchHint.tip}
+      data-testid="chat-header-search"
+    >
+      <Search size={15} />
+    </TipClickable>
+  )
   return (
     <>
       {/* Claude-style title row — absolute overlay, solid top fading to transparent.
@@ -142,6 +162,8 @@ export default function ChatTitleOverlay({
           <div className={`relative pr-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : 'pl-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
             {/* Keyed by member: a reopen-failed notice belongs to the member it was about. */}
             <CrewWorkerBreadcrumb key={currentSlot.key} root={breadcrumbRoot} worker={currentSlot} mate={!!currentMateRoot} />
+            {/* A phone has Search in the shell bar's ⋯ menu (MobileTopBar). */}
+            {!isMobile && <span className="ml-1.5 flex shrink-0">{searchButton}</span>}
             {/* The panel's open control, which the title row carries and the
                 breadcrumb replaces: with the panel closed, one click brings the
                 Workers list back beside the worker. */}
@@ -158,7 +180,7 @@ export default function ChatTitleOverlay({
           </div>
         )}
         {!titleInTopbar && !breadcrumbRoot && (
-        <div style={headerColorStyle} className={`@container/chathead relative pr-1.5 pt-[9px] pb-2 flex items-center gap-2 bg-bg pointer-events-none ${headerColorStyle ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : isMobile ? (embedMode === 'chat' ? 'pl-4' : 'pl-3') : 'pl-5'}`}>
+        <div style={headerColorStyle} className={`@container/chathead relative pr-1.5 pt-[9px] pb-2 flex items-center gap-2 bg-bg pointer-events-none ${headerColorStyle && headerBand ? 'chat-header-colored' : ''} transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : isMobile ? (embedMode === 'chat' ? 'pl-4' : 'pl-3') : 'pl-5'}`}>
           {/* Divider between toggle and title — ALWAYS mounted and
               absolute (zero width, no flex-gap participation) so it can
               never change the row's layout; it rides the row (title
@@ -197,6 +219,10 @@ export default function ChatTitleOverlay({
             promoting={promoting}
             newSessionHere={embedMode !== 'chat' && isMobile ? mobileNewSessionItem : undefined}
             onSplitDown={!embedMode && splitFeatureEnabled && activeSlot && !(splitAnchorForActive && !activeIsSplitAnchor) ? () => enterSplit(activeSlot, 'down') : undefined}
+            // The trailing group already holds its peers (pop-out, panel
+            // opener, split view), so Search is this menu's first row. A
+            // phone has it in the shell bar's ⋯ menu (MobileTopBar).
+            onOpenSearch={!isMobile ? onOpenSearch : undefined}
           />
           </div>
           {/* Shared with every split-view pane header (#9727). The editor
@@ -212,9 +238,16 @@ export default function ChatTitleOverlay({
             />
           )}
           </div>
-        {currentSlot?.code_channel && <CodeChannelBadge info={currentSlot.code_channel} variant="header" />}
-        <SlackThreadLink slot={currentSlot} />
         <ChatHeaderChips slotKey={activeSlot} />
+        {/* The session's Slack link sits right before Pop out (Return in a
+            pop-out window), the other link-out: its box grows into the free
+            space and shrinks like the title, so a short row truncates the
+            chip, never the controls. Empty, it is hidden and the controls'
+            ml-auto takes the space. */}
+        <div className="flex min-w-0 grow items-center justify-end empty:hidden">
+          {currentSlot?.code_channel && <CodeChannelBadge info={currentSlot.code_channel} variant="header" />}
+          <SlackThreadLink slot={currentSlot} />
+        </div>
         {/* Trailing controls grouped under a single ml-auto so multiple
             right-aligned items don't each absorb free space (two ml-auto
             siblings split the gap, parking the split icon mid-header). */}
@@ -266,7 +299,7 @@ export default function ChatTitleOverlay({
           <Columns2 size={13} /> {i18nT('pages.chatPage.in_split')}
         </Clickable>
         ) : (
-          <Clickable className="opacity-40 hover:opacity-100 transition-opacity cursor-pointer pointer-events-auto" onClick={() => enterSplit(activeSlot)} title={i18nT('pages.chatPage.split_view_d')} aria-label={i18nT('pages.chatPage.enter_split_view')}>
+          <Clickable className="opacity-40 hover:opacity-100 transition-opacity cursor-pointer pointer-events-auto" onClick={() => enterSplit(activeSlot)} title={i18nT('pages.chatPage.split_view_d', { shortcut: platformShortcut('Cmd+D') })} aria-label={i18nT('pages.chatPage.enter_split_view')}>
           <Columns2 size={14} />
         </Clickable>
         ))}
@@ -295,6 +328,8 @@ export default function ChatTitleOverlay({
             fullText={pinned.full}
             images={pinned.images}
             bodyBeyondPreview={pinned.bodyBeyondPreview}
+            meta={pinned.meta}
+            slotKey={activeSlot || undefined}
             pushUp={pinned.push}
             liveH={pinned.liveH}
             maxH={pinned.maxH}

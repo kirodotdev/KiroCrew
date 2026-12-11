@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, Copy, Download, Archive, X, RefreshCw, Link2, ArrowUpRight, Tag } from 'lucide-react'
 import { Card, Btn, Badge, ContentSkeleton } from '../../components/ui'
@@ -92,11 +93,14 @@ function TagEditor({ itemId, currentTags }: { itemId: string; currentTags: strin
   // The Edit button that opens the field. Closing the field unmounts whatever
   // had focus in it (the input, or its Save or Cancel button), and a browser
   // then drops focus to document.body, so every close hands focus back here
-  // once the button has remounted (the pattern in MeetingTitle). The field has
-  // no blur handler, so there is no pointer-blur path to exclude.
+  // once the button has remounted. The field has no blur handler, so there is no
+  // pointer-blur path to exclude.
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const close = () => {
-    setEditing(false)
+    // Commit the close now: a save closes from its PATCH callback, outside any
+    // event, and a frame that ran before React's own commit would still find
+    // the field focused and skip the hand-off below.
+    flushSync(() => setEditing(false))
     // A closed editor has no save to explain, so its failure goes with it.
     saveMutation.reset()
     // Only take back focus the unmount dropped: a save can resolve after the
@@ -170,8 +174,8 @@ function isMarkdownContent(item: KnowledgeItem): boolean {
 export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: string; onBack: () => void; onEntityClick?: (name: string) => void }) {
   const queryClient = useQueryClient()
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
-  // The delete can finish after this view moved to another item or unmounted;
-  // only the view still showing the deleted item navigates back.
+  // The archive or delete can finish after this view moved to another item or
+  // unmounted; only the view still showing that item navigates back.
   const currentItemIdRef = useRef<string | null>(itemId)
   useEffect(() => {
     currentItemIdRef.current = itemId
@@ -196,10 +200,10 @@ export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: 
     onError: (_err, _vars, ctx) => {
       ctx?.prev.forEach(([key, data]) => queryClient.setQueryData(key, data))
     },
-    onSuccess: () => {
+    onSuccess: (_data, { id }) => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
-      queryClient.invalidateQueries({ queryKey: ['knowledge-item', itemId] })
-      onBack()
+      queryClient.invalidateQueries({ queryKey: ['knowledge-item', id] })
+      if (currentItemIdRef.current === id) onBack()
     },
   })
 
@@ -217,6 +221,8 @@ export default function DetailView({ itemId, onBack, onEntityClick }: { itemId: 
     onSuccess: (_data, id) => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // The Sources rows' item counts come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       if (currentItemIdRef.current === id) onBack()
     },
   })

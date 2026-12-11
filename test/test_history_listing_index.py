@@ -437,6 +437,32 @@ def test_a_scan_error_in_a_names_pass_keeps_the_rows_and_retries(indexed, monkey
     _assert_same(log)
 
 
+def test_the_status_listing_is_incomplete_until_a_failed_names_pass_succeeds(
+    indexed, monkeypatch
+) -> None:
+    log, d = indexed.log, indexed.dir
+    assert log.list_sessions_status() == (ConversationLog(base_dir=d).list_sessions(), True)
+    log.append("dashboard:chat-8-8", "user", "a new chat")
+    failed = _fail_scandir_once(monkeypatch, d)
+    assert log.list_sessions_status() == ([], False)
+    assert failed
+    assert log.list_sessions_status() == (ConversationLog(base_dir=d).list_sessions(), True)
+
+
+def test_over_a_bound_the_status_listing_is_the_direct_scan(indexed, monkeypatch) -> None:
+    log, d = indexed.log, indexed.dir
+    monkeypatch.setattr(history_listing_index, "MAX_ROWS", 1)
+    scan = ConversationLog(base_dir=d)._catalog_projection.list_sessions_status
+    with patch.object(
+        log._catalog_projection,
+        "list_sessions_status",
+        wraps=log._catalog_projection.list_sessions_status,
+    ) as direct:
+        assert log.list_sessions_status() == scan()
+    assert direct.call_count == 1
+    assert indexed.index._built is False
+
+
 def test_a_missing_directory_empties_the_index(indexed) -> None:
     assert indexed.log.list_sessions_indexed()
     indexed.dir.rename(indexed.dir.with_name("moved"))
@@ -981,3 +1007,55 @@ def test_a_listing_after_an_in_process_write_reads_one_row_at_any_size(
     assert len(env.log.list_sessions()) == files
 
     assert (indexed_rows, len(rows.calls)) == (1, files)
+
+
+def _closed_at_of(log: ConversationLog, key: str) -> object:
+    row = next(r for r in log.list_sessions_indexed() if r["key"] == key)
+    return row.get("closed_at", "absent")
+
+
+def test_a_closed_row_carries_its_close_time_and_loses_it_on_a_resume(indexed) -> None:
+    """``closed_at`` rides the row only while the line says ``closed``, on the index too."""
+    log = indexed.log
+    assert _closed_at_of(log, "dashboard_chat-1-1") == "absent"
+    log.update_metadata("dashboard:chat-1-1", {"closed": True, "closed_at": 1_700_000_500.5})
+    assert _closed_at_of(log, "dashboard_chat-1-1") == 1_700_000_500.5
+    _assert_same(log)
+    # A resume clears the flag: the row of a session open again carries no close time.
+    log.clear_closed("dashboard:chat-1-1")
+    assert _closed_at_of(log, "dashboard_chat-1-1") == "absent"
+    _assert_same(log)
+
+
+def test_a_close_time_with_no_closed_flag_is_not_on_the_row(indexed) -> None:
+    # ``dashboard_chat-4-4`` carries a ``closed_at`` and no ``closed`` flag.
+    assert _closed_at_of(indexed.log, "dashboard_chat-4-4") == "absent"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-01-02T00:00:00",
+        "soon",
+        True,
+        None,
+        [1],
+        "nan",
+        pytest.param(10**400, id="int-past-float-range"),
+    ],
+)
+def test_a_close_time_that_is_not_a_number_is_absent(tmp_path, value) -> None:
+    d = tmp_path / "sessions"
+    d.mkdir()
+    line = {**_META, "title": "T", "closed": True, "closed_at": value}
+    _write(d / "dashboard_chat-1-1.jsonl", [line], _stamp(1))
+    log = ConversationLog(base_dir=d)
+    assert "closed_at" not in log.list_sessions()[0]
+
+
+def test_a_numeric_string_close_time_reads_as_epoch_seconds(tmp_path) -> None:
+    d = tmp_path / "sessions"
+    d.mkdir()
+    line = {**_META, "title": "T", "closed": True, "closed_at": "1700000000"}
+    _write(d / "dashboard_chat-1-1.jsonl", [line], _stamp(1))
+    assert ConversationLog(base_dir=d).list_sessions()[0]["closed_at"] == 1_700_000_000.0

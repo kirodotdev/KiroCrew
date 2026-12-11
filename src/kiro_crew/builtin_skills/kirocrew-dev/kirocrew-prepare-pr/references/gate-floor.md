@@ -91,6 +91,25 @@ with Playwright's own message naming the exact `apt-get install` line. The
 one-time host setup: on a fresh Linux host run
 `sudo npx playwright install --with-deps chromium` once, alongside `npm ci`.
 
+## A package with its own lockfile needs its own install
+
+`npm --prefix website run test:electron` runs `npm test` in `website/electron`,
+which locks its own dependencies in `website/electron/package-lock.json`, and its
+specs `require("electron")`. `npm ci` in `website/` does not install that folder.
+CI's Electron jobs run `npm ci` there before `npm test`, so a floor carrying only
+the npm script fails every fresh worktree with `Cannot find module 'electron'`.
+
+`setup[]` therefore runs that install, from the lockfile and with CI's
+`ELECTRON_SKIP_BINARY_DOWNLOAD=1`, but only when `website/electron` has no
+`node_modules` yet. `npm ci` deletes an existing `node_modules` first, and a
+developer's own install there is something they rely on (constraint 2), so it is
+left alone.
+
+A gate run without `setup[]` (by hand, or by a runner that reads only `gates[]`) does
+not install anything either, since gates are pure checks. Instead the suite's
+preload, `website/electron/test/_preload.cjs`, exits 2 before any spec loads when a
+package `website/electron/package.json` declares is missing, and names the install.
+
 ## For a pinned external tool, run it ephemerally rather than installing it
 
 `uv tool run --from "cfn-lint==1.22.3" cfn-lint …` fetches CI's exact version,
@@ -107,7 +126,8 @@ Both obvious alternatives fail one of the three constraints:
 They are not always the same check, and the difference is usually invisible from
 the script name. The `Bundle Size Gate` is the live example: `npm run build`
 deliberately writes no `dist/bundle-report.json`, so CI runs
-`vite build --mode analyze` FIRST and only then `scripts/check-bundle-size.mjs`.
+`npm run gen:ui:auto` (the auto stamp manifest the build reads), then
+`vite build --mode analyze`, and only then `scripts/check-bundle-size.mjs`.
 Reproduce the gate with `npm run build` alone and the checker exits 2 on a missing
 report — a floor entry built from the convenience script would be enforced in
 appearance only, which is strictly worse than a missing gate because nobody goes
@@ -135,6 +155,18 @@ vite. A missing install then fails with `Cannot find module` naming the path.
 Run `npm ci` in `website/` before `setup[]`: the Playwright step stops there
 when the install is missing.
 
+## An install older than the lockfile fails as if the branch broke it
+
+A worktree reused across rebases keeps the `website/node_modules` it was installed
+with. Once main adds or bumps a package, every website gate fails on an import that
+install cannot resolve, in files the branch never touched. So the first website gate
+is `scripts/check_website_install.py`. It compares the `node_modules/.package-lock.json`
+npm wrote with `website/package-lock.json`, package by package and version by version,
+and exits 2 naming the difference and `npm ci`. A locked optional package npm skipped
+on this platform is not a difference. `scripts/local-gate.py` runs the same check
+before it plans any frontend run. The check is a gate, not a setup step, so a runner
+that reads only `gates[]` still gets it, and it installs nothing.
+
 ## A diff-scoped gate without its base ref is a no-op that always passes
 
 Worse than a missing gate, because it looks enforced. `check_brand_name.py`
@@ -143,7 +175,7 @@ compare against a base when `I18N_BASE_REF` is set.
 
 Worse still, an *unresolvable* base fails **open** if the substitution is inlined.
 The profile resolves it first and short-circuits — `BASE="$(git merge-base HEAD
-origin/main)" && BRAND_BASE_REF="$BASE" …` — which returns nonzero when the base
+refs/remotes/origin/main)" && BRAND_BASE_REF="$BASE" …` — which returns nonzero when the base
 cannot be resolved instead of silently reporting nothing.
 
 When adding any gate: supply its base ref, make an unresolvable base fail closed,
@@ -184,7 +216,12 @@ so with one xdist worker per core, starving every other session on a shared box.
 `scripts/run_scoped_tests.py` therefore never escalates to a full suite on its
 own. For the surface it is asked about it runs the union of: test files in the
 diff; `test_<module>.py` / `test_<module>_*.py` (vitest: `<Stem>.*.test.ts`) for
-each changed module; test files that textually reference a changed file; and,
+each changed module; test files that textually reference a changed file (a vitest
+spec reaches a changed Python file only through its path, never its bare name);
+backend test files that reference a facade offering names from a changed module (an import
+flake8 keeps although unused or one listed in `__all__`, an owner-keyed name table
+such as `_EXPORTS_BY_OWNER`, or a mirror or compose facade over it) and name one of
+them; and,
 when the OTHER surface changed, the cross-surface set `ci-surface-tests.py`
 computes for CI (its `--summary` flag prints the current size). From the backend
 union it then subtracts the `test/` files this platform does not collect
@@ -211,6 +248,27 @@ through xdist's own knob keeps those and adds the gate's cap on top. A human who
 wants the machine saturated runs a bare `python -m pytest` and gets the budget's
 default.
 `scripts/local-gate.py` is the same selection for both surfaces in one command.
+Its `--tree-scans` flag adds a pre-push tier: when the diff touches anything outside
+`website/`, every backend test that scans a whole tree (a ratchet or import-boundary
+guard, found by `run_scoped_tests.tree_scan_targets` from how the test reads the
+tree) runs too, because such a guard fails on files it never names. Some of those
+guards read the whole checkout or the test trees, not only `src/`, so a test-only
+diff can fail one as a source change can. A change under `test/` also runs the
+gates CI's leaf-test lane runs beside a test edit (`leaf_test_scope.gates_for`, the
+list `leaf_test_scope.py --gates` prints for a leaf diff). It costs minutes, so run
+it before a push rather than on every inner-loop pass. The floor's backend
+gate passes the same flag (`run_scoped_tests.py --surface backend --tree-scans`;
+both read the tier from `run_scoped_tests.tree_scan_tier`), because the floor is
+the run before a push: a guard it skips fails the branch in CI after every gate
+passed, as `test_channel_turn_structure.py`'s pinned interface does on a new
+import into the gateway facade.
+For a change under `website/` the same flag adds every frontend spec that lists a
+directory (node's fs directory readers, a glob, `import.meta.glob`, or a `website/`
+module that uses one, found by `run_scoped_tests.frontend_tree_scan_targets`). Such a spec
+reads files it never names: `settingsConfigKey.test.ts` holds every `.tsx` under
+`website/src` to a baseline and imports none of them, so a panel-only diff never
+selects it. The floor's frontend gate passes the flag too
+(`run_scoped_tests.py --surface frontend --tree-scans`).
 `scripts/leaf_test_scope.py` is unchanged in contract: CI consumes its verdict to
 skip the matrix, so it must stay SOUND and its escalations still mean "CI runs
 the full suite" — which is exactly where the full suite belongs.
@@ -278,8 +336,8 @@ any future import-graph work will meet the same ones:
 ### Rules this section leaves behind
 
 **Roots and paths are read, never transcribed, and every hardcoded path is
-asserted to exist.** `ALWAYS_ON` carried such an assertion from the start; the
-broad-impact prefixes did not, and one of them — `website/src/test/setup` —
+asserted to exist.** The broad-impact path prefixes once had no such assertion,
+and one of them — `website/src/test/setup` —
 resolved to nothing at all, so the real vitest setup graph (`integration/setup.ts`
 per `vite.config.ts`, plus the global MSW handlers in `integration/mocks/server.ts`
 that every integration spec inherits without naming) was never treated as
@@ -306,12 +364,26 @@ cross-surface path runs only vitest, so **jscpd and the Electron specs are
 explicit floor entries**. Without them they would disappear from the floor as a
 side effect of a speed change.
 
+## A partial check beside a scan no workstation can run
+
+CI's `Internal Content Scan` judges a change's added lines against a ruleset kept
+outside this repository and fetched with credentials only CI holds
+(`docs/system-specs/oss-fork-boundaries.md`), so no floor entry reproduces it. The
+floor carries `scripts/check_home_folder_names.py` beside it, which refuses one shape
+on the lines a change adds: a home folder named after a person, under `/home`,
+`/Users` or a drive's `\Users`, its name two or more capitalised words. It is
+**partial**, and every verdict it prints says so: its pass is not a prediction of the
+scan's verdict, which stays CI's. A one-word home folder name, this repository's usual
+placeholder in tests, passes: refusing it would stop many ordinary test changes over a
+path no reader mistakes for a person's.
+
 ## Checks with no local entry point
 
 Deliberately absent from the floor, because nothing local reproduces them: the
-`Automated Rule Check` greps, the inclusive-language scan, and the
-conventional-commit **PR-title** check. They are named here so their absence is a
-decision on the record rather than an omission.
+`Automated Rule Check` greps, the inclusive-language scan, the conventional-commit
+**PR-title** check, and the `Internal Content Scan`, which the home-folder check above
+sits beside without copying. They are named here so their absence is a decision on
+the record rather than an omission.
 
 `check_per_file_coverage.py` is a partial member of this class. Its **self-test**
 is a floor gate, because the gate's own decision logic is exactly what a local

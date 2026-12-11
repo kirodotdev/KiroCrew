@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { AcceptedWork, CapacityResponse, PresenceEntry, SharedDecision } from '../../../api/sharedCrew'
@@ -7,6 +7,8 @@ import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import UserMessage from '../UserMessage'
 import { QueuedSendLabel, queuedChatTurn } from './QueuedSendLabel'
 import { SessionCollabStrip } from './SessionCollabStrip'
+import { SendRaceNotice } from './SendRaceNotice'
+import { resetSendRaceForTests, setSendRaceNotice } from '../../../api/sendRace'
 import { sharedCrewInUse } from '../closedOutsideHere'
 import { sharedCrewKeys } from '../../../hooks/sharedCrew/sharedCrewSocket'
 import { PresenceChips, SessionPresence } from './PresenceChips'
@@ -109,7 +111,26 @@ describe('above the composer', () => {
     const failed = which === 'presence' ? api.sharedCrewPresence : which === 'decisions' ? api.sharedCrewDecisions : api.sharedCrewTypingLease
     vi.mocked(failed).mockRejectedValue(new Error(`${which} read failed`))
     mount(<SessionCollabStrip sessionKey="s1" />)
-    expect(await screen.findByTestId('session-collab-error')).toHaveTextContent(`${which} read failed`)
+    expect(await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })).toHaveTextContent(`${which} read failed`)
+  })
+
+  // The composer dock floats over the transcript: a surface with no pane of its
+  // own lets the text scrolled under the dock show through its words.
+  it('draws the session-state failure on the dock glass', async () => {
+    vi.mocked(api.sharedCrewPresence).mockRejectedValue(new Error('presence read failed'))
+    mount(<SessionCollabStrip sessionKey="s1" />)
+    const notice = await screen.findByTestId('session-collab-error', {}, { timeout: CHAIN_TIMEOUT_MS })
+    expect(notice.parentElement).toHaveClass('liquid-glass', 'glass-thick')
+    // Red text on a red-mixed pane falls below AA in some dark palettes.
+    expect(notice.parentElement).not.toHaveClass('glass-danger')
+  })
+
+  it('draws the lost send race on the dock glass', () => {
+    onTestFinished(resetSendRaceForTests)
+    const winner = { revision: 4, principal: person('p_alice', 'alice'), message_id: 'm-alice', accepted_at: 1 }
+    setSendRaceNotice('s1', { error: 'someone else sent first', code: 'send_race', session_key: 's1', current_revision: 4, winner })
+    mount(<SendRaceNotice sessionKey="s1" onSendNow={vi.fn()} />)
+    expect(screen.getByTestId('send-race-notice')).toHaveClass('liquid-glass', 'glass-thick')
   })
 })
 
@@ -138,8 +159,17 @@ describe('queued send on its bubble', () => {
     workRead.mockResolvedValue({ items: [work({ reason: 'principal_active_limit' })] } as never)
     mount(<QueuedSendLabel slotKey="s1" />)
     expect(await screen.findByText('Queued')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByText('Queued').closest('[title]')?.getAttribute('title')).toBe('Waiting on your limit'))
+    await waitFor(() => expect(screen.getByTestId('queued-send-why')).toHaveTextContent('Your limit: 2 of 2 running'))
     expect(screen.getByRole('button', { name: 'Cancel this queued message' })).toBeInTheDocument()
+  })
+
+  it('says nothing more than Queued when the reason is not known', async () => {
+    workRead.mockResolvedValue({ items: [work({ reason: null })] } as never)
+    vi.mocked(api.sharedCrewCapacity).mockResolvedValue(null as never)
+    mount(<QueuedSendLabel slotKey="s1" />)
+    expect(await screen.findByText('Queued')).toBeInTheDocument()
+    await waitFor(() => expect(api.sharedCrewCapacity).toHaveBeenCalled())
+    expect(screen.queryByTestId('queued-send-why')).toBeNull()
   })
 
   it.each(['running', 'cancelling', 'completed', 'failed'] as const)('shows nothing for %s work', async (state) => {
@@ -341,9 +371,12 @@ describe('shared decisions', () => {
     expect(resolvedByLine(decision('resolved', 'approved'))).toBe('Bob approved')
     expect(resolvedByLine(decision('resolved', 'rejected'))).toBe('Bob rejected')
     expect(resolvedByLine(question('resolved', 'answered'))).toBe('Bob answered')
-    expect(resolvedByLine(decision('resolved', 'approved'), 'p_b')).toBe('You approved')
-    expect(resolvedByLine(decision('resolved', 'rejected'), 'p_b')).toBe('You rejected')
-    expect(resolvedByLine(question('resolved', 'answered'), 'p_b')).toBe('You answered')
+    // The viewer is named by every id the server lists for them, not only the first.
+    const viewer = ['p_b_local', 'p_b']
+    expect(resolvedByLine(decision('resolved', 'approved'), viewer)).toBe('You approved')
+    expect(resolvedByLine(decision('resolved', 'rejected'), viewer)).toBe('You rejected')
+    expect(resolvedByLine(question('resolved', 'answered'), viewer)).toBe('You answered')
+    expect(resolvedByLine(decision('resolved', 'approved'), ['p_b_local'])).toBe('Bob approved')
   })
 
   it('reads a lost race as the winning decision, not a failure', () => {
@@ -360,7 +393,7 @@ describe('shared decisions', () => {
 
   it.each(['local-app', 'local-startup'])('never names the local token subject %s', (name) => {
     expect(resolvedByLine(byLocal(name))).toBe('Crew owner approved')
-    expect(resolvedByLine(byLocal(name), 'p_local')).toBe('You approved')
+    expect(resolvedByLine(byLocal(name), ['p_local'])).toBe('You approved')
   })
 
   it('names a teammate whose display name looks like the local token', () => {
@@ -390,7 +423,7 @@ describe('overload copy', () => {
 
   it('falls back to the reason when no capacity is known', () => {
     expect(queuedReason('crew_queue_full', null)).toBe('Waiting on the Crew limit')
-    expect(queuedReason(null, null)).toBe('Waiting')
+    expect(queuedReason(null, null)).toBeNull()
   })
 })
 

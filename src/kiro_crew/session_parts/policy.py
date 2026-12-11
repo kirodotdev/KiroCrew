@@ -103,7 +103,11 @@ POOL_DECISIONS: frozenset[str] = frozenset(
         "bypass_backend_override",
         "bypass_effort",
         "bypass_crew_oauth_bridge",
+        "bypass_subagent_mcp",
+        "bypass_parent_denies",
+        "bypass_session_masks",
         "bypass_model_at_launch",
+        "bypass_required_run",
         "disabled",
         "other",
     }
@@ -404,6 +408,7 @@ def _session_model(
                 crew_backend=(
                     crewmate_backend_pin(cfg, session_key) if backend_override is None else None
                 ),
+                required_pick=None,
             )
         crew_name = _resolve_allocation_crew_identity(cfg, agent, crew_agent)
         if crew_name and crew_name in cfg.agents:

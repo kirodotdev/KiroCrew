@@ -1,10 +1,11 @@
 """Crewmate-owned agent config -- the eager copy of RFC *mate-owned-agent-config*.
 
 The file is a custom-agent JSON in the ``~/.kiro/agents/`` format, kept in the
-Crew-owned ``~/.kiro/mates/agents/<id>.json`` (:func:`kiro_crew.config.paths.mate_agents_dir`),
-which resolution reads and the agent picker does not. It is written EAGERLY at
-creation (RFC §5.4): the source agent copied once, its prompt inlined so no
-``file://`` link survives, written atomically at ``0o600``. A stamp, not a parent.
+Crew-owned ``~/.kiro/mates/agents/<id>.json`` (:func:`kiro_crew.config.paths.mate_agents_dir`,
+named by :func:`mate_config_path`), which resolution reads and the agent picker
+does not. It is written EAGERLY at creation (RFC §5.4): the source agent copied
+once, its prompt inlined so no ``file://`` link survives, written atomically at
+``0o600``. A stamp, not a parent.
 Crewmate data (``member_id``, workspace, store, avatar, model) stays on the
 ``agents.<name>`` binding in ``config.json``.
 """
@@ -22,6 +23,7 @@ from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config import paths as paths_mod
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.user_json import copy_json_document
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,21 @@ logger = logging.getLogger(__name__)
 
 class MateConfigError(Exception):
     """A crewmate config file could not be written from its source agent."""
+
+
+def _refuse_unsafe_name(mate_id: str) -> None:
+    """Refuse *mate_id* when it is not exactly one path component.
+
+    The id is joined into ``mates/agents/<id>.json``, and missing folders are created,
+    so a name such as ``../x`` or ``a/b`` would write outside that folder.
+    """
+    from kiro_crew.members import is_single_path_component
+
+    if not is_single_path_component(mate_id):
+        raise MateConfigError(
+            f"{str(mate_id)[:40]!r} is not a single path component, so no Bot may own a "
+            "file by that name; rename the Bot"
+        )
 
 
 def _refuse_service_name(mate_id: str) -> None:
@@ -85,9 +102,54 @@ def start_template_refusal(kiro_agent: str, key: str) -> str:
     return MATE_TEMPLATE_UNSUPPORTED
 
 
+#: The mark a Bot file's name carries when its id would name a Windows device.
+_DEVICE_ESCAPE = "_"
+
+
+def _names_a_device(name: str) -> bool:
+    """Whether Windows reads a file named *name* (any extension) as a device."""
+    return name.split(".", 1)[0].rstrip(" ").casefold() in WINDOWS_DEVICE_STEMS
+
+
+def mate_config_path_in(folder: Path, mate_id: str) -> Path:
+    """:func:`mate_config_path` with the Bot folder *folder*."""
+    if not _names_a_device(mate_id.lstrip(_DEVICE_ESCAPE)):
+        return folder / f"{mate_id}.json"
+    if not mate_id.startswith(_DEVICE_ESCAPE):
+        bare = folder / f"{mate_id}.json"
+        if bare.is_file():
+            return bare
+    return folder / f"{_DEVICE_ESCAPE}{mate_id}.json"
+
+
 def mate_config_path(mate_id: str) -> Path:
-    """The crewmate's own custom-agent file, existing or not."""
-    return paths_mod.mate_agents_dir() / f"{mate_id}.json"
+    """The crewmate's own custom-agent file, existing or not.
+
+    ``mates/agents/<id>.json``, except when the id, less any leading ``_``,
+    starts with a Windows device name (``CON``, ``NUL``, ``COM1`` ... before the
+    first dot, any case; ``constants.WINDOWS_DEVICE_STEMS``). Windows opens the
+    device for such a name in every folder, so the file takes one more leading
+    ``_``: ``Nul`` is ``_Nul.json`` and ``_nul`` is ``__nul.json``. The rule is
+    the same on every platform, so a Bot folder copied between machines keeps
+    working, and no two ids share a file. A file an earlier build wrote under
+    the bare device name (off Windows only) keeps that name while it exists.
+    :func:`mate_id_of_file` maps a file name back to its id.
+    """
+    return mate_config_path_in(paths_mod.mate_agents_dir(), mate_id)
+
+
+def mate_id_of_file(path: Path) -> str:
+    """The id of the Bot whose own file *path* is, by its name; ``""`` when none.
+
+    The inverse of :func:`mate_config_path`, for a reader that lists the Bot
+    folder. ``""`` for an escaped name while a bare file an earlier build wrote
+    still holds its id. Any other name is its own stem.
+    """
+    stem = path.stem
+    if not stem.startswith(_DEVICE_ESCAPE) or not _names_a_device(stem.lstrip(_DEVICE_ESCAPE)):
+        return stem
+    mate_id = stem[len(_DEVICE_ESCAPE) :]
+    return mate_id if mate_config_path_in(path.parent, mate_id).stem == stem else ""
 
 
 def has_mate_config(mate_id: str) -> bool:
@@ -205,9 +267,14 @@ def _resolved_source_spec(source_agent: str) -> dict[str, Any]:
     return spec
 
 
-def write_mate_config(mate_id: str) -> Path:
+def write_mate_config(mate_id: str, *, unbound: bool = False) -> Path:
     """Write *mate_id*'s crewmate file as the RFC §5.4 minimal file: its identity
     and empty additions.
+
+    With *unbound* (a create that writes the file before it publishes the
+    binding), a binding of that name already in ``config.json`` refuses the
+    write with :class:`~kiro_crew.memory_stores.MemberAlreadyExists`, so the
+    create that lost the race leaves the winner's file as it is.
 
     The worker base (``kirocrew-mate-worker``) and the chat conductor
     (``kirocrew-mate-conductor``) are source-defined, so a new mate gets its
@@ -229,7 +296,7 @@ def write_mate_config(mate_id: str) -> Path:
         "skills": [],
         "resources": [],
     }
-    path = write_mate_spec(mate_id, spec)
+    path = write_mate_spec(mate_id, spec, unbound=unbound)
     logger.info("wrote minimal Bot config %s", path)
     return path
 
@@ -350,17 +417,123 @@ def _refuse_foreign_file(mate_id: str, owners: dict[str, str]) -> None:
         )
 
 
-def write_mate_spec(mate_id: str, spec: dict[str, Any]) -> Path:
+def _refuse_bound_name(mate_id: str) -> None:
+    """Refuse when ``config.json`` on disk already binds *mate_id*. Under the owner lock.
+
+    Every other create publishes its binding before it writes the Bot's file
+    (:func:`adopt_own_file`), and that write waits on this lock, so a file
+    holding another Bot's additions always has its binding on disk by now.
+    """
+    from kiro_crew.memory_stores import MemberAlreadyExists
+
+    if _is_bound(mate_id):
+        raise MemberAlreadyExists(f"Bot {mate_id!r} was created concurrently; reload the roster")
+
+
+def _is_bound(mate_id: str) -> bool:
+    """Whether ``config.json`` or ``config.local.json`` on disk binds *mate_id*.
+
+    Fails closed: a roster that cannot be read may hold this Bot, so it raises
+    the refusal the memory provisioning gives that roster
+    (:class:`~kiro_crew.memory_stores.UnknownMemoryStore`).
+    """
+    from kiro_crew.config.loader import (
+        ConfigReadError,
+        config_local_path,
+        config_path,
+        read_config_for_update,
+    )
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    for path in (config_path(), config_local_path()):
+        try:
+            agents = read_config_for_update(path).get("agents", {})
+        except ConfigReadError as exc:
+            raise UnknownMemoryStore("agent or memory store configuration is unreadable") from exc
+        if not isinstance(agents, dict):
+            raise UnknownMemoryStore("agent or memory store configuration is unreadable")
+        if mate_id in agents:
+            return True
+    return False
+
+
+def capture_mate_config(mate_id: str) -> dict[str, Any]:
+    """What a create may change for *mate_id*, read under the owner lock.
+
+    The file's bytes (``None`` when absent), its owner entry (``None`` when
+    absent) and whether the dispatch snapshot names it, for
+    :func:`restore_mate_config`. Raises :class:`MateConfigError` when it cannot read.
+    """
+    from kiro_crew.config import loader_snapshots
+
+    path = mate_config_path(mate_id)
+    try:
+        with _owners_lock():
+            return {
+                "bytes": path.read_bytes() if path.is_file() else None,
+                "owner": _read_owners().get(mate_id),
+                "published": mate_id in loader_snapshots._MATERIALIZED_MATE_ONLY,
+            }
+    except OSError as exc:
+        raise MateConfigError(
+            f"could not read Bot config for {mate_id!r} at {path}: {exc}"
+        ) from exc
+
+
+def restore_mate_config(mate_id: str, prior: dict[str, Any]) -> None:
+    """Put *mate_id*'s file, owner entry and snapshot entry back as *prior* found them.
+
+    For a create whose binding did not land, whichever step failed: each part is
+    compared with *prior* and rewritten only when it differs, so a step that
+    never ran changes nothing. Under the owner lock; nothing changes when
+    ``config.json`` binds the name by now (another create won it) or cannot be
+    read, or another instance owns the file. Best effort: a failure is logged,
+    and the create's own refusal stands.
+    """
+    from kiro_crew.config import loader_snapshots
+    from kiro_crew.config.loader import publish_mate_agents, retract_mate_agent
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    path, old = mate_config_path(mate_id), prior["bytes"]
+    try:
+        with _owners_lock():
+            owners = _read_owners()
+            if owners.get(mate_id) not in (None, _this_home()) or _is_bound(mate_id):
+                return
+            if old is None:
+                path.unlink(missing_ok=True)
+            elif not path.is_file() or path.read_bytes() != old:
+                atomic_write(path, old, fsync=True, mode=0o600)
+            if owners.get(mate_id) != prior["owner"]:
+                if prior["owner"] is None:
+                    owners.pop(mate_id, None)
+                else:
+                    owners[mate_id] = prior["owner"]
+                atomic_write(
+                    _owners_path(), json.dumps(owners, indent=2, sort_keys=True) + "\n", mode=0o600
+                )
+            published = mate_id in loader_snapshots._MATERIALIZED_MATE_ONLY
+            if published and not prior["published"]:
+                retract_mate_agent(mate_id)
+            elif prior["published"] and not published:
+                publish_mate_agents([mate_id])
+    except (OSError, MateConfigError, UnknownMemoryStore) as exc:
+        logger.warning("could not restore the Bot file %r: %s", mate_id, exc)
+
+
+def write_mate_spec(mate_id: str, spec: dict[str, Any], *, unbound: bool = False) -> Path:
     """Write *spec* as *mate_id*'s crewmate file and publish it to the dispatch snapshot.
 
     The one writer of every creation path. Publishing in the same call puts the
     next chat on the conductor (:func:`kiro_crew.mate_worker.is_mate_owned_agent`
     reads the snapshot). Atomic at ``0o600``; refuses another instance's file
-    (:func:`_refuse_foreign_file`).
+    (:func:`_refuse_foreign_file`), and with *unbound* refuses a name
+    ``config.json`` already binds (:func:`write_mate_config`).
     """
     from kiro_crew.config.loader import publish_mate_agents
     from kiro_crew.mate_worker import drop_partial_platform_servers
 
+    _refuse_unsafe_name(mate_id)
     _refuse_service_name(mate_id)
     # A platform server comes from the gateway; an entry that only switches one
     # on or off would be a server with no transport in this file.
@@ -374,6 +547,8 @@ def write_mate_spec(mate_id: str, spec: dict[str, Any]) -> Path:
         with _owners_lock():
             owners = _read_owners()
             _refuse_foreign_file(mate_id, owners)
+            if unbound:
+                _refuse_bound_name(mate_id)
             atomic_write(path, json.dumps(spec, indent=2), fsync=True, mode=0o600)
             if owners.get(mate_id) != _this_home():
                 owners[mate_id] = _this_home()
