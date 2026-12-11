@@ -271,7 +271,14 @@ class TestBuildSeatbeltProfile:
         and shows the rename then succeeds, so the first case does not pass by accident.
         Only a temporary HOME is used.
         """
-        if sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"):
+        if sys.platform != "darwin":
+            pytest.skip("needs macOS sandbox-exec")
+        # On a GitHub macOS runner a missing or refused sandbox-exec fails the test, so a
+        # green shard means the kernel ran it and not that it was skipped.
+        on_ci = os.environ.get("GITHUB_ACTIONS") == "true"
+        if not os.path.exists("/usr/bin/sandbox-exec"):
+            if on_ci:
+                pytest.fail("the macOS runner has no /usr/bin/sandbox-exec")
             pytest.skip("needs macOS sandbox-exec")
         probe = subprocess.run(
             ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
@@ -279,6 +286,8 @@ class TestBuildSeatbeltProfile:
             check=False,
         )
         if probe.returncode != 0:
+            if on_ci:
+                pytest.fail(f"sandbox-exec cannot apply a profile on the runner: {probe.stderr!r}")
             pytest.skip("already inside a sandbox: sandbox_apply is refused")
         # Seatbelt matches the resolved path, and macOS temp dirs sit behind a symlink.
         home = (tmp_path / "home").resolve()
