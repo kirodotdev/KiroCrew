@@ -413,6 +413,8 @@ describe('Select all on a clicked memory\'s card', () => {
     expect(isRest(g, 'aa') && isRest(g, 'bb') && isRest(g, 'dd') && isRest(g, 'ee')).toBe(true)
     expect(isDim(g, 'cc') && isDim(g, 'ff')).toBe(true)
     expect(screen.queryByTestId('memory-graph-selection-dim')).toBeNull()
+    // The opened memory is in the pick with every memory it reaches: its lines stay lit.
+    expect(linesOf(g).find(l => l.key === pair('aa', 'dd'))?.width).toBe(CLICKED_LINK.width)
   })
 
   it('stays when the card closes or another memory opens, and clears as a box does', async () => {

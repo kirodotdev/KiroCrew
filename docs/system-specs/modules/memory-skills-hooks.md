@@ -2832,7 +2832,8 @@ at most 69 links on one memory, 19 at p99), and while no search is lit (one dim 
 pick (`GraphIdPick` beside the box's `GraphBoxPick`, `GraphPick` in `memoryJump.ts`), with the chip's count
 and actions and no count request; Copy to sends its records as `items`, Show in Memories as `refs`. The
 canvas paints the pick's ids (they keep their colour, the rest stays dim) whether or not a card is open,
-and while it stands an opened memory dims nothing on top and lights no line of its own. It clears as a box does (`clearSelection`: the
+and while it stands an opened memory dims nothing on top and lights its own lines only when every
+memory they reach is in the pick. It clears as a box does (`clearSelection`: the
 chip's ×, Escape, a new box, a kind change, a new search, Copy to, a new build), never on closing the card
 or opening another memory; a forget drops the gone memory from it. On a phone the press closes the sheet.
 Once the view settles it draws at most 6,000 links, the closest

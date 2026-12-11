@@ -37,9 +37,10 @@ export function useClickFocus({ openedId, dim, pick, rowOf, nameDot, focus, repa
   const kept = useMemo(() => (openedId ? keptIds(openedId, connected) : null), [openedId, connected])
   const painted = useRef(false)
   useEffect(() => {
-    // A standing pick alone shapes the canvas: an opened memory lights no line of its own,
-    // so no bright line ends on a memory the pick dims.
-    focus.current = pick ? { id: '', connected: [], kept: pick, dim: true, pick: true }
+    // A standing pick shapes the canvas. An opened memory lights its lines only when it and
+    // every memory they reach are in the pick, so no bright line ends on a memory it dims.
+    const lights = !!openedId && !!pick?.has(openedId) && connected.every(c => pick.has(c.id))
+    focus.current = pick ? { id: lights ? openedId : '', connected: lights ? connected : [], kept: pick, dim: true, pick: true }
       : openedId && kept ? { id: openedId, connected, kept, dim } : null
     // Nothing opened before or now: the canvas has nothing to change.
     if (!focus.current && !painted.current) return
