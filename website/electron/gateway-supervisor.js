@@ -310,6 +310,7 @@ function createGatewaySupervisor({
     isTrustedWindowsGatewayCommand,
     posixDescendantPids,
     winListenPids,
+    winListenPidsRetrying,
     lsofListenPids,
     lsofHoldsFile,
     psCommand,
@@ -570,11 +571,12 @@ function createGatewaySupervisor({
   }
 
   // `holders`, when given, receives what a "foreign" verdict found (see
-  // classifyPortOwner).
+  // classifyPortOwner). The restart hand-over and the host-capability IPC gate
+  // refuse an "unknown" owner, so one failed netstat run must not decide it.
   function probeGatewayPortOwner(probePort, { holders = null } = {}) {
     if (IS_WIN) {
       return classifyPortOwner(probePort, {
-        getListenPids: winListenPids,
+        getListenPids: winListenPidsRetrying,
         getCommand: (p) => windowsProcessCommand(p, { execFileFn: execFile }),
         isKirocrew: isTrustedWindowsGatewayCommand,
         isOwnChild: (pid) => Boolean(gatewayProcess) && gatewayProcess.exitCode === null
