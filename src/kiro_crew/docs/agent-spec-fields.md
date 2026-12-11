@@ -1371,17 +1371,6 @@ unless your own `allowedTools` names the server (and, on KAS, no wildcard does).
 your own servers, not the deferral of Crew's. Claude Code and Codex add none, for
 the reason they add no app server.
 
-On KAS the tools of `kirocrew-core` and `kirocrew-cron` are deferred: the model
-sees them in the loader's
-catalogue and loads one the first time it calls it, as on Crew's default agent,
-so they no longer ride in every request. Only an entry Crew added counts (the
-managed launch, byte for byte); a server your `mcpServers` declares is yours. On an
-agent that does not grant `tool_search`, a tool of an added server you name one by
-one, such as `@kirocrew-core/skill_search`,
-stays direct (a whole-server `@kirocrew-core` is deferred, whoever wrote it). `spawn_run`, `spawn_sub_agents`, `spawn_status` and `mcp_server_wait` of an added `kirocrew-core` stay direct too, also when your `tools` is `"*"` or `@builtin` (which grant the loader), so the agent sees it can start sub-agents without loading a tool first; a tool your `excludedTools` names stays unavailable. Every other tool your spec grants,
-your own servers' included, stays as written. A backend that does not read
-KAS's `neverDefer` list sends them as before.
-
 On KAS with Tool Search on, an agent whose `tools` does not grant `tool_search`
 defers its MCP tools too: KAS gives every session its own loader (`load_resource`,
 `tool_load`, `tool_call`) whatever `tools` names, so the model can still load and
@@ -1394,6 +1383,17 @@ or their tags `read`, `@builtin`, `@mcp-disclosure`, such as `read`, `@builtin` 
 `ASBX_KIRO_MANDATORY_MCPS`, when your `permissions` deny the `mcp` (or `all`)
 capability, or when Crew cannot tell that the engine gives the loader
 (`acp/kas_engine_loader.py`).
+
+On KAS the tools of `kirocrew-core` and `kirocrew-cron` are deferred: the model
+sees them in the loader's
+catalogue and loads one the first time it calls it, as on Crew's default agent,
+so they no longer ride in every request. Only an entry Crew added counts (the
+managed launch, byte for byte); a server your `mcpServers` declares is yours. On an
+agent that does not grant `tool_search`, a tool of an added server you name one by
+one, such as `@kirocrew-core/skill_search`,
+stays direct (a whole-server `@kirocrew-core` is deferred, whoever wrote it). `spawn_run`, `spawn_sub_agents`, `spawn_status` and `mcp_server_wait` of an added `kirocrew-core` stay direct too, also when your `tools` is `"*"` or `@builtin` (which grant the loader), so the agent sees it can start sub-agents without loading a tool first; a tool your `excludedTools` names stays unavailable. Every other tool your spec grants,
+your own servers' included, stays as written. A backend that does not read
+KAS's `neverDefer` list sends them as before.
 Crew's own specs, Bot service agents, an app's agents (their
 containment is the app framework's), project-checkout specs and Crew's derived
 copies are left alone. Templates with a saved capability record, under any name,

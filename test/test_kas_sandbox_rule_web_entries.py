@@ -339,7 +339,7 @@ def _kas_runtime(monkeypatch, policy: str):
 
     harness = rt._harness
     monkeypatch.setattr(rt, "_send_and_await", send)
-    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda agent, agents: None)
+    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda *_a: None)
     monkeypatch.setattr(harness, "session_extras", extras)
     monkeypatch.setattr(harness, "bundle_engine_version", "0.66.145")
     # The array as Crew's own composition leaves it: its stubs and a user's server.

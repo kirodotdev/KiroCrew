@@ -127,9 +127,16 @@ def denies_mcp(spec: object) -> bool:
     return False
 
 
+def _entry_defers(excluded: object, entry: object) -> bool:
+    """The one test for an agent entry, at spawn and at session start alike: its
+    ``excludedTools`` (as KAS receives it) leaves the loader, and its
+    ``permissions`` deny no MCP call by capability (:func:`denies_mcp`)."""
+    return kas_engine_loader_survives(excluded) and not denies_mcp(entry)
+
+
 def spec_keeps_engine_loader(spec: object) -> bool:
-    """Whether a user-level *spec* leaves KAS's loader tools once projected."""
-    return isinstance(spec, dict) and kas_engine_loader_survives(kas_exclusions(spec))
+    """Whether a user-level *spec*, once projected, passes :func:`_entry_defers`."""
+    return isinstance(spec, dict) and _entry_defers(kas_exclusions(spec), spec)
 
 
 def targets_keep_engine_loader(agent: str | None, spec: dict[str, Any], work_dir: Any) -> bool:
@@ -174,7 +181,6 @@ def defers_behind_engine_loader(
         and engine_gives_loader(harness)
         and operator_mandatory_mcps() is None
         and spec_keeps_engine_loader(spec)
-        and not denies_mcp(spec)
         and targets_keep_engine_loader(agent, spec, work_dir)
     )
 
@@ -234,6 +240,7 @@ def session_reaches_deferred_tools(
     kas_agents: Iterable[Any],
     harness: object,
     never_defer: Iterable[str] = (),
+    session_key: str = "",
 ) -> bool:
     """Whether a session can load what a deferring KAS process defers.
 
@@ -244,7 +251,7 @@ def session_reaches_deferred_tools(
     ``excludedTools`` is already KAS's), none of them denies MCP by capability, and
     what this session must keep loaded is on the process's *never_defer* list: its
     one-by-one picks and the tools Crew holds names for of each Connection server
-    it reaches (:func:`_session_keeps`). ``neverDefer`` was set at spawn from another
+    this session's projection bridged (:func:`_session_keeps`). ``neverDefer`` was set at spawn from another
     spec, or from this one before it changed, so a session that needs more is
     refused and gets a runtime of its own. Blocking when the session reaches a
     Connection server: reads the probe cache.
@@ -257,21 +264,20 @@ def session_reaches_deferred_tools(
         return True
     if not (own and engine_gives_loader(harness) and operator_mandatory_mcps() is None):
         return False
-    if not all(
-        kas_engine_loader_survives(a.get("excludedTools")) and not denies_mcp(a) for a in entries
-    ):
+    if not all(_entry_defers(a.get("excludedTools"), a) for a in entries):
         return False
     listed = {i for i in never_defer if isinstance(i, str)}
-    return all(_session_keeps(a) <= listed for a in own)
+    return all(_session_keeps(a, session_key) <= listed for a in own)
 
 
-def _session_keeps(entry: dict[str, Any]) -> set[str]:
+def _session_keeps(entry: dict[str, Any], session_key: str) -> set[str]:
     """The ids a session of projected *entry* needs on ``neverDefer``: its one-by-one
     picks, and every tool Crew holds a name for of a server it reaches that a
-    Connection bridge serves (``crew_oauth_proxy.serves_connection``, registered by
-    this session's projection). A Connection server Crew holds no names for cannot be
-    listed at spawn either, so it adds nothing here."""
-    from kiro_crew.connections.crew_oauth_proxy import serves_connection  # noqa: PLC0415
+    Connection bridge serves for THIS session (``crew_oauth_proxy.is_connection_server``,
+    registered by its projection; another session's bridge of the same name is not
+    this one's). A Connection server Crew holds no names for cannot be listed at
+    spawn either, so it adds nothing here."""
+    from kiro_crew.connections.crew_oauth_proxy import is_connection_server  # noqa: PLC0415
 
     keeps = set(one_by_one_ids(entry))
     servers = entry.get("mcpServers")
@@ -280,7 +286,9 @@ def _session_keeps(entry: dict[str, Any]) -> set[str]:
     for ref in tools if isinstance(tools, list) else ():
         if isinstance(ref, str) and ref.startswith("@") and "/" not in ref:
             names.add(ref[1:])
-    bridged = {n for n in names if isinstance(n, str) and n and serves_connection(n)}
+    bridged = {
+        n for n in names if isinstance(n, str) and n and is_connection_server(session_key, n)
+    }
     if bridged:
         from kiro_crew.acp.runtime_spawn_launch import _known_server_tool_names  # noqa: PLC0415
 

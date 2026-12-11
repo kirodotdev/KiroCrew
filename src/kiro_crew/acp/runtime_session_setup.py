@@ -450,7 +450,9 @@ def _ensure_unbound_session_workspace(path: str | Path | None) -> None:
         logger.debug("session cwd check failed for %s", candidate, exc_info=True)
 
 
-def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agents: Any) -> None:
+def _refuse_if_loader_unreachable(
+    self: AcpRuntime, active_agent: str, kas_agents: Any, session_key: str = ""
+) -> None:
     """Refuse a session whose projected spec cannot load what this process defers.
 
     The Tool Search setting is process-wide on a wire-settings host: it was
@@ -474,9 +476,8 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     # every sub-agent registered beside it (``kas_engine_loader``), on the engine
     # this process's spawn placed.
     harness = getattr(self, "_harness_resolved", None)
-    if session_reaches_deferred_tools(
-        active_agent, kas_agents, harness, wire.get("neverDefer", ())
-    ):
+    never_defer = wire.get("neverDefer", ())
+    if session_reaches_deferred_tools(active_agent, kas_agents, harness, never_defer, session_key):
         return
     raise AcpToolSurfaceBindingError(
         f"agent {active_agent!r} cannot reach every MCP tool this process "
@@ -637,7 +638,7 @@ async def _kas_custom_agents(
     # Judged HERE, on the payload, so every path that builds one -- session/new
     # and session/load alike -- is covered, and a host that builds none (kiro:
     # ``custom_agents`` is None) never reaches the check.
-    self._refuse_if_loader_unreachable(agent, extras.custom_agents)
+    self._refuse_if_loader_unreachable(agent, extras.custom_agents, session_key)
     if extras.custom_agents is not None and not remote:
         # Read from the engine the harness spawned; kiro builds no payload and skips it.
         hoist = kas_engine_features.engine_reads_session_mcp_timeout(self._harness)

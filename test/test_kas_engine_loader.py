@@ -215,6 +215,13 @@ class TestSubAgentTargets:
         self._patch(monkeypatch, {"helper": {"tools": ["@srv"], "excludedTools": ["@builtin"]}})
         assert kas_engine_loader.targets_keep_engine_loader("a", self._spec(), None) is False
 
+    def test_a_target_that_denies_mcp_keeps_every_tool_loaded(self, monkeypatch):
+        """The session check judges every registered entry's ``permissions`` too, so
+        the spawn must, or the founder's own session is refused on every runtime."""
+        deny = [{"capability": "mcp", "match": ["srv/delete_*"], "effect": "deny"}]
+        self._patch(monkeypatch, {"helper": {"tools": ["@srv"], "permissions": deny}})
+        assert kas_engine_loader.targets_keep_engine_loader("a", self._spec(), None) is False
+
     def test_an_unreadable_target_keeps_every_tool_loaded(self, monkeypatch):
         self._patch(monkeypatch, {"helper": None})
         assert kas_engine_loader.targets_keep_engine_loader("a", self._spec(), None) is False
@@ -224,8 +231,10 @@ class TestHandshake:
     """The ``initialize`` request for a spec that names no loader, on KAS."""
 
     @pytest.fixture(autouse=True)
-    def _no_operator_list(self, monkeypatch):
-        monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
+    def _no_operator_list(self, _floor_monkeypatch):
+        """A host that exports the operator list would decide these tests; the ones
+        about it set it themselves."""
+        _floor_monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
 
     def _wire(
         self, monkeypatch, spec, *, engine="0.66.157-node22.23.4", enabled=True, agent="my-agent"
@@ -328,8 +337,10 @@ class TestSessionRefusal:
     ON = {"toolSearch": {"enabled": True, "minPct": 5, "minTokens": 50_000}}
 
     @pytest.fixture(autouse=True)
-    def _no_operator_list(self, monkeypatch):
-        monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
+    def _no_operator_list(self, _floor_monkeypatch):
+        """A host that exports the operator list would decide these tests; the ones
+        about it set it themselves."""
+        _floor_monkeypatch.delenv(MANDATORY_MCPS_ENV, raising=False)
 
     def _rt(self, engine, never_defer=None):
         rt = object.__new__(AcpRuntime)
@@ -388,14 +399,19 @@ class TestSessionRefusal:
         from kiro_crew.connections import crew_oauth_proxy
 
         monkeypatch.setattr(
-            crew_oauth_proxy, "serves_connection", lambda server: server == "linear"
+            crew_oauth_proxy,
+            "is_connection_server",
+            lambda session_key, server: (session_key, server) == ("s1", "linear"),
         )
         monkeypatch.setattr(runtime_spawn_launch, "_known_server_tool_names", _TOOLS.get)
         entry = {"id": "worker", "tools": ["@srv", "@linear"], "mcpServers": {"linear": {}}}
+        refuse = AcpRuntime._refuse_if_loader_unreachable
         with pytest.raises(AcpToolSurfaceBindingError):
-            self._rt("0.66.157", [])._refuse_if_loader_unreachable("worker", [entry])
+            refuse(self._rt("0.66.157", []), "worker", [entry], "s1")
         both = ["linear::get_issue", "linear::list_issues"]
-        assert self._rt("0.66.157", both)._refuse_if_loader_unreachable("worker", [entry]) is None
+        assert refuse(self._rt("0.66.157", both), "worker", [entry], "s1") is None
+        # Another session's bridge of the same name is not this session's Connection.
+        assert refuse(self._rt("0.66.157", []), "worker", [entry], "s2") is None
 
     def test_a_session_that_denies_mcp_by_capability_is_refused(self):
         entry = {

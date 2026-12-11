@@ -261,7 +261,7 @@ async def test_the_request_of_an_all_tools_agent_puts_the_waited_server_first(
     harness = rt._harness
     monkeypatch.setattr(harness, "session_extras", _fake_extras)
     monkeypatch.setattr(harness, "bundle_engine_version", "0.66.117")
-    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda agent, agents: None)
+    monkeypatch.setattr(rt, "_refuse_if_loader_unreachable", lambda *_a: None)
 
     if resume:
         await rt.load_session("", "sid-kas-load", cwd="/work", agent="kirocrew")

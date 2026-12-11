@@ -177,7 +177,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "5ceead74864e",
         "runtime_spawn_launch",
     ),
-    "_refuse_if_loader_unreachable": ("function", False, "246551d1efff", "runtime_session_setup"),
+    "_refuse_if_loader_unreachable": ("function", False, "9556c54b235b", "runtime_session_setup"),
     "_refuse_if_view_superseded": ("function", False, "eabe9032415b", "runtime_mode_activation"),
     "_refuse_if_view_unverified": ("function", False, "e68a5cae7047", "runtime_mode_activation"),
     "_refuse_write_if_dead": ("function", False, "b60c5fea256e", "runtime_wire"),

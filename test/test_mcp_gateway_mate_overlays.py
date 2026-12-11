@@ -529,7 +529,7 @@ class TestTheKasWorkerStubSetIsOneLookup:
             _harness=_Harness(),
             _work_dir=None,
             _mcp_gateway_overlay=None,
-            _refuse_if_loader_unreachable=lambda agent, custom: None,
+            _refuse_if_loader_unreachable=lambda *_a: None,
         )
         await setup_mod._kas_custom_agents(fake, "a", session_key="chat-1")
         await setup_mod._kas_custom_agents(
