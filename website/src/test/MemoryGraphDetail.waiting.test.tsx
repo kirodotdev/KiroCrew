@@ -70,12 +70,41 @@ describe('a waiting card whose record ref arrives after it mounted', () => {
     expect(screen.queryByTestId('memory-graph-detail-pending')).toBeNull()
   })
 
-  it('reads it when nothing is cached, on a phone in the same sheet', async () => {
+  it('shows the record once a read after an error succeeds (an invalidation reads it again)', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    onTestFinished(() => client.clear())
+    const card = (nodeRef: string) => <QueryClientProvider client={client}><MemoryGraphDetail store="member-a" record={{ kind: 'directive', id: 'bb' }} nodeRef={nodeRef} label="a title" phone={false} onClose={() => {}} /></QueryClientProvider>
+    const view = render(card(''))
+    // A refusal the read does not retry, so its error shows at once.
+    vi.mocked(api.memoryRecords).mockRejectedValue(Object.assign(new Error('busy'), { status: 409 }))
+    view.rerender(card('bb00000000'))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-detail-pending')).toBeNull())
+    vi.mocked(api.memoryRecords).mockResolvedValue({ entries: [RECORD], total: 1, has_more: false } as never)
+    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-records', 'member-a'] }) })
+    await screen.findByTestId('memory-record-detail')
+  })
+
+  // Without a cached answer the new key reads by itself: this pins one read, and one sheet.
+  it('reads it once when nothing is cached, on a phone in the same sheet', async () => {
     await refArrives(true, null)
     const sheet = screen.getByRole('dialog')
     await waitFor(() => expect(within(sheet).queryByTestId('memory-graph-detail-pending')).toBeNull())
     expect(api.memoryRecords).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('dialog')).toBe(sheet)
+  })
+
+  it('never shows the cached answer while the new read runs', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    onTestFinished(() => client.clear())
+    client.setQueryData(['memory-records', 'member-a', 'graph-detail', 'bb00000000'], { entries: [RECORD], total: 1, has_more: false })
+    const card = (nodeRef: string) => <QueryClientProvider client={client}><MemoryGraphDetail store="member-a" record={{ kind: 'directive', id: 'bb' }} nodeRef={nodeRef} label="a title" phone={false} onClose={() => {}} /></QueryClientProvider>
+    const view = render(card(''))
+    // The beforeEach read never answers.
+    view.rerender(card('bb00000000'))
+    await waitFor(() => expect(api.memoryRecords).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    expect(screen.getByTestId('memory-graph-detail-pending')).toBeTruthy()
+    expect(screen.queryByTestId('memory-record-detail')).toBeNull()
   })
 
   it('closes when the read finds the memory gone, whatever the cache held', async () => {

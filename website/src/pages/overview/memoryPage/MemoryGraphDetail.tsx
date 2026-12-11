@@ -68,26 +68,26 @@ export function MemoryGraphDetail({ store, record, nodeRef, label, topic, relate
   // earlier open would otherwise be taken without a read. The card stays mounted for it, so a
   // phone keeps one sheet. Read once: a read already under way for this ref is the read.
   const lastRef = useRef(nodeRef)
-  /** Whether the ref has changed since the mount: from then on only a read made for the
-   *  current ref (`confirmed`) shows its record. */
-  const movedRef = useRef(false)
-  const [confirmed, setConfirmed] = useState<string | null>(null)
+  const recordKey = ['memory-records', store, 'graph-detail', nodeRef]
+  const updates = () => client.getQueryState(recordKey)?.dataUpdateCount ?? 0
+  /** The last ref that arrived on the mounted card, with how many answers its query held then:
+   *  from then on only an answer stored after it shows (any later one: the read started here,
+   *  or one after an error, an invalidation or a focus); one cached before never does. */
+  const [arrival, setArrival] = useState<{ ref: string; updates: number } | null>(null)
   const { refetch } = read
   useEffect(() => {
     const arrived = nodeRef !== lastRef.current
     lastRef.current = nodeRef
     if (!arrived) return
-    movedRef.current = true
-    setConfirmed(null)
-    if (!nodeRef) return
-    let live = true
+    setArrival({ ref: nodeRef, updates: updates() })
     // `cancelRefetch: false`: a read the new key started already is joined, not asked twice.
-    void refetch({ cancelRefetch: false }).then(r => { if (live && !r.error) setConfirmed(nodeRef) })
-    return () => { live = false }
+    if (nodeRef) void refetch({ cancelRefetch: false })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `updates` reads the query of this nodeRef
   }, [nodeRef, refetch])
   // The exact record, read for this open: a cached answer from an earlier open
   // shows nothing until the read made now confirms it is still there.
-  const checked = (movedRef.current ? confirmed === nodeRef : read.isFetchedAfterMount) ? read.data : undefined
+  const fresh = arrival ? arrival.ref === nodeRef && updates() > arrival.updates : read.isFetchedAfterMount
+  const checked = fresh ? read.data : undefined
   const row = checked?.entries.find(r => r.kind === record.kind && r.id === record.id) ?? null
   const [feedback, setFeedback] = useState('')
   // The Memories list's reads, not the graph's: a forget already took the dot
