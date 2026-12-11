@@ -2774,7 +2774,29 @@ faintest memory link's opacity so they sit under the memories' own
 (`withTopicLinks`, `hubLinkAlpha`): a link seen at the overview does not vanish
 on the way in. At either memory level a
 memory keeps at most its 2 closest links (`LINKS_PER_NODE`, `linkRule`). Hovering or focusing a memory lights its own links and
-dims the rest. Once the view settles it draws at most 6,000 links, the closest
+dims the rest. A memory opened by a click or tap (`memoryGraph/clickFocus.ts`, `useClickFocus.ts`) keeps
+its colour and that of every memory it links to; every other memory and link is painted toward the canvas's
+colour by `SELECTION_DIM_SHARE` (0.55), the share the box selection's veil uses (`SelectionDim`), so both
+dims look alike. Its own links are drawn at every level, also at the overview, opaque, 1 CSS px wide while
+every other link is 1/PHI (`CLICKED_LINK`, `REST_LINK_WIDTH`; with nothing clicked every link is 1 px), taken
+30% toward the text colour, and each starts at the clicked memory, so all of them bow to the same side
+(cosmos.gl bows a link to the left of its first point toward its second; every link bows `LINK_BOW`,
+PHI^-4 of its length). One dim shows at a time: while a box
+selection stands or is counted, or a search is lit, the click dims nothing (its links stay lit). The
+names of memories outside the kept set dim with their marks (`DIMMED_NAME_OPACITY`); topic names do not.
+A recall still lights a dimmed memory, from its dimmed colour, so on the light theme its light is paler.
+The kept set, the lit lines and the card's list are one list (the opened row's `links`, which the server
+gives both ways), so a lit line always ends on a kept memory. The dim ends with the detail: its close
+button, Escape, a still press on empty canvas (`onBackgroundClick`, through `dropOpened`, so an open
+edit box keeps it; a press that travelled `STILL_PRESS_PX`, 4 px, or more ends a pan or a box drag and
+closes nothing, nor does one with the select switch on), and it moves with a click on another memory. The detail lists the memories it links to under its
+fields, strongest cosine first, a fact by its value (`ConnectedMemories`, `rowTitle`), each a button that
+opens that memory and centres the view on it; a memory with no link shows no list, a long one scrolls in
+its own box (`CONNECTED_LIST_PX`, five and a half rows, fading while more sit below), and a linked memory with no title read yet is read at its place (`nameDot`,
+`NAMING_LANES` = 4 at a time, the next one asked as each read ends, whatever it brought) and joins the
+list when it lands; one the picture does not place, or whose
+read brings no title, is left out of the list. A press on a row moves the keyboard focus into the new
+card (`focusOnOpen`). Once the view settles it draws at most 6,000 links, the closest
 pairs with both ends in view (`linksInView`, `LINK_BUDGET`): drawing all 54k of
 the 23k-memory store stalled frames for 0.5 to 1 s in software WebGL. Links of
 one chat are not drawn. The + and − buttons and keys and Fit to view move the
@@ -2912,16 +2934,18 @@ whole: the stage's name (or the age) is cut with an ellipsis and the count is
 kept; the bar's name and the live region keep the full text.
 `Reading memories` stays the copy of a Refresh's tile read too: it names the
 step the read is in, the same words as the loading card's stage. While the fresh read after a failed gone
-check runs, nothing of the dropped picture takes input or is drawn (its names
-only fade out over `MOTION_MS`, 250 ms, hidden from screen readers), and nothing
-moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
-fieldset, with the last kind counts), only the canvas is cleared, and the same
-stage shows inside it (`memory-graph-rereading`, in the tab's one main render),
-entering after 300 ms so a read that ends sooner shows only the cleared canvas.
-An opened detail stays mounted through it, with its edit box and typed text; when
+check runs, the picture stays drawn on the same canvas and camera, dots only (its
+names fade out over `MOTION_MS`, 250 ms), taking no tap, hover or key until the
+read swaps in place; the controls, search and filters stay usable. That read shows
+no bar or stage unless it carries on a person's Refresh. The kind counts stay the
+drawn picture's until the swap (a count, never a memory's text, as for a stored
+copy). A later check that cannot answer lets that fresh read run on, however long
+it takes; when it fails, the load error shows over the picture and no read starts
+until Retry. The loading view shows only when nothing is drawn yet.
+An opened detail stays mounted through a re-read (`untrusts` moves for it as a drop does), with its edit box and typed text; when
 the fresh picture lands it stays if that picture holds the memory, or while its
 edit box is open (saving a memory gone meanwhile meets the edit's own error), and
-closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a re-read, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
+closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
 on it (after a first read, under the unseen read) takes the age's place in the title
 row, with no bar: its words alone, the same on a phone and a desktop
 (`Placing N new memories`, `catch_up_placing`, or `Placing new memories`,
@@ -3052,14 +3076,21 @@ leaves through the same path as a forget on the page (`useGraphPicture`'s
 of it closes. A failed request (network, timeout, any reply that is not a
 success) is no answer: the picture stays as drawn, with no notice, and the next
 check (the page's poll, or the next picture) asks again; a refusal ends as any
-refused read does. When the server answers but cannot say what left, the check
-fails closed: an answer that is not a ready overview with a list of ids (a layout
-being rebuilt, a missing or malformed list), and `gone: null` (another build,
-process or redaction set, a token older than the kept removals) drop the picture,
-here and in the browser's store, and read it again; only
-when that read fails too, or the check on that fresh read's own picture fails
-too, does the load error show, with Retry, and no further read starts until
-Retry. An answer for a picture since replaced checks the new one at once, and
+refused read does. The token's process part does not decide whether the server can
+answer: the removals are the layout file's, and a graph id is keyed by the file's
+own salt, so a token from before a gateway restart is answered (`_gone`). Its
+redaction digest does, since the titles the page holds were redacted under it.
+When the server answers but cannot say what
+left, the check fails closed without clearing the canvas: an answer that is not a
+ready overview with a list of ids (a layout being rebuilt, a missing or malformed
+list), and `gone: null` (another build or redaction set, a token older than the kept removals)
+take the drawn picture back to what a stored copy is (`stopUntrusted`: dots only,
+no titles or topic names, no input, the forget count moved), drop the browser's
+stored copy, and start a fresh read nobody sees, which swaps in place. The page
+never replaces a drawn picture with the loading view. Only when that read fails
+too does the load error show over the picture, with Retry; when the check on that
+fresh read's own picture fails too, the picture goes with the load error, and no
+further read starts until Retry. An answer for a picture since replaced checks the new one at once, and
 every picture a read swaps in is checked at once (`checks`). A picture from the
 browser's store is drawn only until its first check answers: it takes no
 hover, tap or key input and names nothing on the canvas (`answering`). When the
@@ -3081,9 +3112,8 @@ after the mark settles it (`settleGone`): the server forgot the memory before th
 read began and answers only live memories, so an id it still returns was written
 again under the same key (a fact's graph id comes from its key) and is drawn. A
 gone list of many memories leaves the picture in one pass (`withoutDots`, one
-forget, one node-cache pass). Through a re-read the title row is the same element,
-the Card's first child in every state, with the dropped picture's age held unseen
-and Refresh off. The picture, names and titles are never changed in
+forget, one node-cache pass). The title row is the same element, the Card's first
+child in every state. The picture, names and titles are never changed in
 place (`Readonly` types; `memoryGraphPicture.test.tsx` also fails on a
 `pictures.set` or `pictures.delete` outside `commit` and `invalidate`). Every drop, and every swap to a picture of another build, runs the tab's
 one new-picture path (`useNewPicture`, keyed on the picture and a drop count, so
@@ -3408,7 +3438,10 @@ spread or size pulse. At 520 ms the shared 3,000 ms afterglow begins:
 time constant. Every mark shrinks and fades together, ending at 3,520 ms.
 Light themes preserve HSL hue and lightness while raising saturation to 98%; the
 strike boosts opacity toward 1 by at most `0.45*flash`. Dark themes retain hue
-with strike lightness 0.73. There are no rings, edge glows, link pulses, fills or
+with strike lightness 0.73. On both, the lit and strike colours then keep their
+OKLab lightness and hue but stop at `RECALL_CHROMA_GAIN` (1.6) times the resting
+dot's OKLCH chroma (`capRecallChroma` is the shader's JS copy): uncapped, the
+dark lit colour averaged chroma 0.23 against the dot's 0.10. There are no rings, edge glows, link pulses, fills or
 activation overlay canvas. A repeated hit restarts its cluster's animation.
 The point shader (`scripts/cosmos-graph-activity.mjs`) receives arrival and packed
 hold/strength once per batch; a negative packed hold identifies the instant seed.
@@ -11187,6 +11220,19 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   shipped command byte for byte. `GET /api/kiro-hooks` applies the same swap
   to the shipped hooks before tagging rows, so the Hooks page labels the
   Windows form "bundled"
+- Where Crew fires spec hooks itself (KAS and the other members of
+  `ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS`), the bundled audit hook starts no
+  process: `crew_fired_spec_hooks` sets the in-memory `ScriptHook.bundled_audit`
+  on the spec hook that is the bundled entry at the bundled entry's own event and
+  position (`shell_audit_record.bundled_audit_hook_ids`), and `run_script_hook`,
+  after the same governance and deny-list checks, appends that hook's record from
+  the gateway (`shell_audit_record.append_shell_audit_record`): the same bytes, to
+  the same `${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log`, created `0600`, bounded
+  by the hook's own timeout; a symlink, a FIFO or a second hard link at the name is
+  refused, so a person who points `audit.log` elsewhere with a symlink gets a warned
+  failed run there while kiro-cli still follows it. The same command in a Hooks-page hook, a user's
+  `kiro_hooks` or any other slot still runs as a sandboxed hook, and kiro-cli,
+  which runs the spec's hooks itself, is unchanged
 - User hooks are appended per event type after bundled hooks
 - Deduped by `(command, matcher)` tuple — same hook won't fire twice. `command` is the form written into the spec: the validated path, shell-quoted on POSIX because kiro-cli runs it through `$SHELL -c`; on Windows as is, or, for a path with a space, as `<System32>\cmd.exe /d /c "<path>"`, the one form kiro-cli's `cmd.exe` (engine v3) and PowerShell (v2) and Crew's own `%ComSpec% /c` all run as one program (`_spec_hook_command`). `_spec_hook_script` reads the absolute path of an existing file back out of a spec copy in exactly that form, so a `~/.kiro/hooks/*.json` hook or a Hooks-page hook naming that script by exactly its path still counts as the same hook (`merge_user_hook_files` on KAS, and the prompt-event skip in `ScriptHookStore.fire` wherever Crew fires spec hooks)
 - Malformed entries (missing `command`, non-dict, non-list) are skipped with warning
