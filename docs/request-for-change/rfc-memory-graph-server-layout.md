@@ -523,4 +523,10 @@ decisions were made while building it, in
   - a clicked memory's own lines grow out of it to the memories they join, all
     at once, on the curve and time the phone's sidebar opens with (owner
     decision 2026-12-11); with reduced motion they are there at once.
+  - on a phone, a tapped memory first shows only a small card in the box the
+    search and kind controls hold above the canvas: its kind, its topic and
+    its text cut at three lines, with Details opening the full sheet and a
+    close. The canvas keeps its size and stays in sight, so the memory's lines
+    can be seen growing (owner decision 2026-12-11). A wide screen keeps its
+    side panel.
 - **Later, in their own changes:** group-by, colour-by and density contours.

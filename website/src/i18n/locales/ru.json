@@ -22410,6 +22410,7 @@
     "graph_changed": "Граф изменился после выделения этой области. Выдели её заново.",
     "graph_selected": "Выбрано: {{formatted}}",
     "graph_found": "Найдено: {{formatted}}",
+    "graph_details": "Подробнее",
     "show_in_memories": "Показать в памяти",
     "filters_width": "Ширина панели фильтров",
     "select": "Выбрать",
