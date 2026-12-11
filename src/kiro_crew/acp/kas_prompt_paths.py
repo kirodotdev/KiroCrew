@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
@@ -31,7 +32,7 @@ _PROMPT_ONLY_HOME_SECRETS = (".config/gh",)
 #: (``gh help environment``): ``GH_CONFIG_DIR``, ``$XDG_CONFIG_HOME/gh`` and, on
 #: Windows, ``%APPDATA%\\GitHub CLI``. Each one whose variable holds an absolute
 #: path is fenced like ``~/.config/gh``.
-_GH_CONFIG_ENV = (("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh"), ("APPDATA", "GitHub CLI"))
+GH_CONFIG_ENV = (("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh"), ("APPDATA", "GitHub CLI"))
 
 #: Data-home leaves the prompt read refuses, also outside ``is_sensitive_path``.
 #: The receipt-only HMAC key is ``apps.install_receipt._SECRET_FILE``; the
@@ -65,9 +66,9 @@ def _anchors(paths: list[Path]) -> set[str]:
     return out
 
 
-def _gh_config_dirs() -> list[Path]:
-    """The gh config folders :data:`_GH_CONFIG_ENV` names in this environment."""
-    named = ((os.environ.get(var, ""), leaf) for var, leaf in _GH_CONFIG_ENV)
+def env_named_dirs(rows: Iterable[tuple[str, str]]) -> list[Path]:
+    """The ``<variable>/<leaf>`` folders of *rows* whose variable holds an absolute path."""
+    named = ((os.environ.get(var, ""), leaf) for var, leaf in rows)
     return [Path(value, leaf) for value, leaf in named if os.path.isabs(value)]
 
 
@@ -127,7 +128,7 @@ def is_unsafe_prompt_path(path: Path) -> bool:
     its target. Blocks the credential and governance locations
     ``is_sensitive_path`` knows, the pseudo-filesystems, the prompt-only
     credential stores in :data:`_PROMPT_ONLY_HOME_SECRETS` and
-    :data:`_GH_CONFIG_ENV`, and the data-home receipt key and session-token
+    :data:`GH_CONFIG_ENV`, and the data-home receipt key and session-token
     mappings.
 
     The first check is :func:`_is_sensitive`.
@@ -137,7 +138,7 @@ def is_unsafe_prompt_path(path: Path) -> bool:
     folded = path.as_posix().casefold()
     roots = [Path(r) for r in _PSEUDO_FS_ROOTS]
     roots += [Path.home() / rel for rel in _PROMPT_ONLY_HOME_SECRETS]
-    roots += _gh_config_dirs()
+    roots += env_named_dirs(GH_CONFIG_ENV)
     if any(_under(folded, anchor) for anchor in _anchors(roots)):
         return True
     return _is_data_home_secret(folded)

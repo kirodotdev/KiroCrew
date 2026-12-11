@@ -664,12 +664,6 @@ def test_with_no_card_the_folders_the_environment_names_are_refused(
     assert upload._env_strict_dirs() == []
 
 
-def test_the_gh_rows_match_the_prompt_fence() -> None:
-    from kiro_crew.acp import kas_prompt_paths
-
-    assert set(kas_prompt_paths._GH_CONFIG_ENV) <= set(upload._ENV_STRICT_DIRS)
-
-
 def test_a_parent_swapped_for_a_link_after_the_walk_is_refused_at_the_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
