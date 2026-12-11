@@ -1384,6 +1384,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "computer_use/policy.py",
         "computer_use/render.py",
         "computer_use/tools.py",
+        # The desktop check runs the same pass on an app's desktop-supplied name and the
+        # driver's sentence as it builds the check's detail, which setup stores in its
+        # record and the setup document shows the owner; it writes and sends nothing.
+        "computer_use/desktop_check.py",
         # redact_via_context helpers: the CredentialPolicy seam and its callers.
         # Each redacts a value bound for an audit record or a log tail, and the
         # user-facing surfaces that consume them are registered sinks in security_posture_sinks_*.py.

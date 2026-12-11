@@ -523,7 +523,7 @@ describe('ComputerUseSetupDialog', () => {
     expect(screen.queryByText(/X11 or Wayland|Windows desktop/)).not.toBeInTheDocument()
   })
 
-  describe('on the built-in driver, which runs no desktop check yet', () => {
+  describe('on the built-in macOS and Windows drivers, which run no desktop check yet', () => {
     const NATIVE_DOC = (platform: 'macos' | 'windows') => ({ ...PLATFORM_DOC[platform], driver: { kind: 'native' as const, version: '', healthy: false } })
     const railOf = () =>
       Array.from(screen.getByTestId('cu-setup-steps').querySelectorAll('li')).map(li => [li.getAttribute('data-step'), li.getAttribute('data-status')])
@@ -573,6 +573,112 @@ describe('ComputerUseSetupDialog', () => {
     })
   })
 
+  describe('on the built-in Linux driver, which runs a desktop check', () => {
+    const LINUX_NATIVE = { ...PLATFORM_DOC.linux, driver: { kind: 'native' as const, version: '', healthy: false } }
+    const VERIFY_FAILED = { code: 'verify_failed' as const, message: "the accessibility tree of 'gedit' could not be read", recoverable: true }
+
+    it('asks for the check, worded for the built-in driver, and runs it', async () => {
+      runAction.mockResolvedValue(setupDoc('ready', { ...LINUX_NATIVE, steps: [{ id: 'verify', status: 'done' }, { id: 'ready', status: 'done' }] }))
+      renderDialog(
+        setupDoc('not_configured', {
+          ...LINUX_NATIVE,
+          steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+        }),
+      )
+      expect(await view()).toBe('verify')
+      const body = screen.getByTestId('cu-verify-body')
+      expect(body).toHaveTextContent(/one window it may use/i)
+      expect(body).toHaveTextContent(/never kept/i)
+      expect(body).toHaveTextContent(/On a Wayland desktop it takes no picture/i)
+      fireEvent.click(screen.getByRole('button', { name: /run check/i }))
+      await waitFor(() => expect(runAction).toHaveBeenCalledWith('verify'))
+      await waitFor(() => expect(screen.getByTestId('cu-setup-dialog')).toHaveAttribute('data-view', 'ready'))
+    })
+
+    it('keeps the open-source wording for the open-source driver', async () => {
+      renderDialog(
+        setupDoc('not_configured', {
+          ...PLATFORM_DOC.linux,
+          steps: [
+            { id: 'install', status: 'done' },
+            { id: 'session', status: 'done' },
+            { id: 'verify', status: 'current' },
+            { id: 'ready', status: 'pending' },
+          ],
+        }),
+      )
+      expect(await view()).toBe('verify')
+      expect(screen.getByTestId('cu-verify-body')).not.toHaveTextContent(/Wayland|may use/i)
+    })
+
+    it('offers Check again and no Reset after a failed check', async () => {
+      renderDialog(
+        setupDoc('error', {
+          ...LINUX_NATIVE,
+          problem: VERIFY_FAILED,
+          steps: [{ id: 'verify', status: 'failed' }, { id: 'ready', status: 'pending' }],
+        }),
+      )
+      expect(await view()).toBe('error')
+      expect(screen.getByText(/could not be read/)).toBeInTheDocument()
+      // Reset removes the open-source driver's install, which the built-in driver has none of.
+      expect(screen.queryByTestId('cu-reset')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: /check again/i }))
+      await waitFor(() => expect(runAction).toHaveBeenCalledWith('verify'))
+    })
+
+    it('still offers Reset on the open-source driver', async () => {
+      renderDialog(setupDoc('error', { ...PLATFORM_DOC.linux, problem: VERIFY_FAILED }))
+      expect(await view()).toBe('error')
+      expect(screen.getByTestId('cu-reset')).toBeInTheDocument()
+    })
+
+    // A Wayland desktop whose compositor was not read: no record could name it, so
+    // the backend runs no check there and the document asks for none.
+    const UNNAMED = {
+      code: 'unnamed_desktop',
+      message: 'Kiro Crew could not read which compositor runs this Wayland desktop, so it cannot keep a desktop check for it',
+      recoverable: true,
+    }
+    const UNNAMED_DOC = {
+      ...LINUX_NATIVE,
+      session: { kind: 'wayland' as const, detail: 'Wayland session' },
+      problem: UNNAMED,
+      user_action: UNNAMED.message,
+      steps: [{ id: 'verify' as const, status: 'failed' as const }, { id: 'ready' as const, status: 'pending' as const }],
+    }
+
+    it('offers no Run check where no check can be kept, and Check again only re-reads', async () => {
+      renderDialog(setupDoc('error', UNNAMED_DOC))
+      expect(await view()).toBe('error')
+      expect(screen.getByText(/could not read which compositor/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /run check/i })).not.toBeInTheDocument()
+      const reads = getSetup.mock.calls.length
+      fireEvent.click(screen.getByRole('button', { name: /check again/i }))
+      await waitFor(() => expect(getSetup.mock.calls.length).toBeGreaterThan(reads))
+      expect(runAction).not.toHaveBeenCalled()
+    })
+
+    it('offers no Run check on the card where no check can be kept', async () => {
+      getSetup.mockResolvedValue(setupDoc('error', UNNAMED_DOC))
+      renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
+      expect(await screen.findByTestId('cu-status-diagnostics')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /run check/i })).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ['ready', null],
+      ['error', VERIFY_FAILED],
+    ] as const)('offers Run check on the card when %s', async (state, problem) => {
+      getSetup.mockResolvedValue(setupDoc(state, { ...LINUX_NATIVE, problem }))
+      renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
+      fireEvent.click(await screen.findByRole('button', { name: /run check/i }))
+      await waitFor(() => expect(runAction).toHaveBeenCalledWith('verify'))
+      // The built-in driver has nothing to restart.
+      expect(screen.queryByRole('button', { name: /restart driver/i })).not.toBeInTheDocument()
+    })
+  })
+
   it('shows the Wayland screen-sharing note and the backend limitations', async () => {
     renderDialog(
       setupDoc('validating', {
@@ -586,6 +692,25 @@ describe('ComputerUseSetupDialog', () => {
     expect(within(facts).getByText(/approve screen sharing/i)).toBeInTheDocument()
     expect(within(facts).getByText('Pointer moves are not available on this compositor.')).toBeInTheDocument()
     expect(within(facts).getByText(/GNOME Shell/)).toBeInTheDocument()
+  })
+
+  it('never tells a built-in driver user on Wayland to approve screen sharing', async () => {
+    const limit = "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window."
+    renderDialog(
+      setupDoc('ready', {
+        platform: 'linux',
+        driver: { kind: 'native', version: '', healthy: false },
+        session: { kind: 'wayland', detail: 'Wayland session' },
+        capabilities: { screenshot: false, background_input: false, foreground_input: false, window_capture: false },
+        limitations: [limit],
+      }),
+    )
+    await view()
+    const facts = screen.getByTestId('cu-setup-desktop')
+    // The driver's own limitation says it, once; no note above it repeats it.
+    expect(within(facts).getAllByText(/never captures a window/i)).toHaveLength(1)
+    expect(within(facts).getByText(limit)).toBeInTheDocument()
+    expect(within(facts).queryByText(/screen sharing/i)).not.toBeInTheDocument()
   })
 
   it('marks the current step for assistive technology', async () => {

@@ -55,14 +55,20 @@ class SessionInfo:
     atspi: str = ATSPI_NOT_APPLICABLE
     capabilities: Mapping[str, bool] = field(default_factory=dict)
     limitations: tuple[str, ...] = ()
+    #: What a recorded desktop check is keyed by (``check_record``), as ``(name,
+    #: value)`` pairs. Empty where the driver runs no desktop check: macOS, Windows,
+    #: every session a driver cannot use, and a Wayland desktop whose compositor's
+    #: name was not read.
+    check_identity: tuple[tuple[str, str], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"kind": self.kind, "detail": self.detail}
 
 
-def _caps(
+def capability_flags(
     *, tree: bool, shot: bool, background: bool, foreground: bool, window: bool
 ) -> dict[str, bool]:
+    """The five capabilities a session claims, each named, as the setup document shows them."""
     return {
         "observe_tree": tree,
         "screenshot": shot,
@@ -72,7 +78,7 @@ def _caps(
     }
 
 
-NO_CAPS = _caps(tree=False, shot=False, background=False, foreground=False, window=False)
+NO_CAPS = capability_flags(tree=False, shot=False, background=False, foreground=False, window=False)
 
 
 @dataclass(frozen=True)
@@ -85,6 +91,39 @@ class EnvFacts:
     wayland: bool
     #: The ``COMPOSITOR_*`` of a Wayland session, or ``""`` outside one.
     compositor: str
+    #: Why the display a search found for an environment with none was not used
+    #: (:class:`DiscoveredEnv`), or ``""``.
+    display_refused: str = ""
+    #: The search found no X display, and its /proc scan stopped at a bound first.
+    display_search_cut: bool = False
+    #: The search found a display but no file holding its cookie, and stopped at a
+    #: bound first, so the cookie may be in a file it never read.
+    cookie_search_cut: bool = False
+
+
+class DiscoveredEnv(dict):  # type: ignore[type-arg]
+    """An environment a display search left with no display, and why it used none.
+
+    ``x11_discovery.session_env`` returns one when every display it found was refused,
+    so the refusal can name that instead of an unset ``DISPLAY``, and when its /proc
+    scan stopped at a bound before any X display was found (*search_cut*), beside a
+    compositor it found or not. It also returns one holding the display it found
+    when the search for that display's cookie stopped at a bound
+    (*cookie_search_cut*). Any other mapping is read as one that says nothing more.
+    """
+
+    def __init__(
+        self,
+        env: Mapping[str, str],
+        display_refused: str,
+        *,
+        search_cut: bool = False,
+        cookie_search_cut: bool = False,
+    ) -> None:
+        super().__init__(env)
+        self.display_refused = display_refused
+        self.search_cut = search_cut
+        self.cookie_search_cut = cookie_search_cut
 
 
 def _compositor(env: Mapping[str, str]) -> str:
@@ -119,6 +158,9 @@ def env_facts(env: Mapping[str, str]) -> EnvFacts:
         display=env.get("DISPLAY", ""),
         wayland=wayland,
         compositor=_compositor(env) if wayland else "",
+        display_refused=env.display_refused if isinstance(env, DiscoveredEnv) else "",
+        display_search_cut=isinstance(env, DiscoveredEnv) and env.search_cut,
+        cookie_search_cut=isinstance(env, DiscoveredEnv) and env.cookie_search_cut,
     )
 
 
@@ -145,7 +187,9 @@ def detect_windows(session_id: "int | None" = None) -> SessionInfo:
             kind=KIND_WINDOWS_INTERACTIVE,
             detail=f"interactive Windows session {sid}",
             supported=True,
-            capabilities=_caps(tree=True, shot=True, background=True, foreground=True, window=True),
+            capabilities=capability_flags(
+                tree=True, shot=True, background=True, foreground=True, window=True
+            ),
             limitations=(LIMIT_WINDOWS_BACKGROUND_SURFACES,),
         )
     if sid == 0:
@@ -177,7 +221,9 @@ def detect_macos(console_uid: "int | None" = None) -> SessionInfo:
         kind=KIND_AQUA,
         detail="macOS desktop session",
         supported=True,
-        capabilities=_caps(tree=True, shot=True, background=True, foreground=True, window=True),
+        capabilities=capability_flags(
+            tree=True, shot=True, background=True, foreground=True, window=True
+        ),
     )
 
 
@@ -216,8 +262,10 @@ __all__ = [
     "KIND_X11",
     "LIMIT_WINDOWS_BACKGROUND_SURFACES",
     "NO_CAPS",
+    "DiscoveredEnv",
     "EnvFacts",
     "SessionInfo",
+    "capability_flags",
     "detect",
     "detect_macos",
     "detect_windows",

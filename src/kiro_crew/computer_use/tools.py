@@ -745,9 +745,12 @@ def _run(
         # identity at all", dropping rows there is nothing to show for. Both are kept
         # in this
         # order so reintroducing a disclosure ceiling is a one-function change.
+        listed, said = svc.list_apps_noted()
+        # A driver's sentence, so it passes the egress redaction like any other.
+        note = policy.redact_result(said) if said else ""
         visible = tuple(
             ref
-            for ref in svc.list_apps()
+            for ref in listed
             if policy.check_app(ref, cfg, verify_anchor=verify_anchor) is None
             and gate.app_is_disclosable(
                 bundle_id=ref.bundle_id,
@@ -757,7 +760,7 @@ def _run(
                 app=app,
             )
         )
-        return _render_apps(visible, session_key=session_key, agent=agent, app=app)
+        return _render_apps(visible, session_key=session_key, agent=agent, app=app, note=note)
 
     assert target is not None  # every remaining tool is app-scoped (step 2)
 
@@ -1240,8 +1243,14 @@ def _strip_desktop_detail(text: str) -> str:
     return _QUOTED_RUN_RE.sub(GOVERNED_VALUE_PLACEHOLDER, text)
 
 
-def _render_apps(apps: Sequence[AppRef], *, session_key: str, agent: str, app: str) -> str:
-    """Shape and render the application list through the observation ceiling."""
+def _render_apps(
+    apps: Sequence[AppRef], *, session_key: str, agent: str, app: str, note: str = ""
+) -> str:
+    """Shape and render the application list through the observation ceiling.
+
+    *note* is the driver's own sentence that the listing is incomplete, carried as
+    one of the list's notes.
+    """
     payload = {
         gate.PAYLOAD_APPS: tuple(
             {
@@ -1252,7 +1261,7 @@ def _render_apps(apps: Sequence[AppRef], *, session_key: str, agent: str, app: s
             }
             for ref in apps
         ),
-        gate.PAYLOAD_NOTES: (),
+        gate.PAYLOAD_NOTES: (note,) if note else (),
     }
     shaped = gate.apply_observation_ceiling(payload, session_key=session_key, agent=agent, app=app)
     rebuilt = tuple(

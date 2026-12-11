@@ -13,7 +13,7 @@
       "healthy": false,
       "installed": false,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
       "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
@@ -62,7 +62,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
       "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
@@ -111,7 +111,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [],
     "platform": "linux",
@@ -162,7 +162,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
       "GNOME on Wayland: only apps running under XWayland are visible; native Wayland windows are not listed or captured",
@@ -215,7 +215,9 @@
       "kind": "native",
       "version": ""
     },
-    "limitations": [],
+    "limitations": [
+      "key presses, and typing into controls that cannot take text directly, go to the focused window, so they move keyboard focus into the app first and leave it there; a click or drag with the global method, which the agent has to name, moves the real pointer"
+    ],
     "platform": "linux",
     "problem": null,
     "progress": {
@@ -225,18 +227,18 @@
       "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "linux/native/desktop/installed": {
     "blocked": "",
@@ -254,7 +256,9 @@
       "kind": "native",
       "version": ""
     },
-    "limitations": [],
+    "limitations": [
+      "key presses, and typing into controls that cannot take text directly, go to the focused window, so they move keyboard focus into the app first and leave it there; a click or drag with the global method, which the agent has to name, moves the real pointer"
+    ],
     "platform": "linux",
     "problem": null,
     "progress": {
@@ -264,18 +268,18 @@
       "detail": "X11 display :97 (Fake X Server)",
       "kind": "x11"
     },
-    "state": "ready",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "done"
+        "status": "pending"
       }
     ],
-    "user_action": ""
+    "user_action": "Run the desktop check."
   },
   "linux/native/none/installed": {
     "blocked": "",
@@ -311,7 +315,7 @@
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "pending"
       },
       {
         "id": "ready",
@@ -325,7 +329,7 @@
     "capabilities": {
       "background_input": false,
       "foreground_input": false,
-      "observe_tree": false,
+      "observe_tree": true,
       "screenshot": false,
       "window_capture": false
     },
@@ -336,13 +340,11 @@
       "kind": "native",
       "version": ""
     },
-    "limitations": [],
+    "limitations": [
+      "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or clicks at a point and never captures a window. If DISPLAY :0 is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland for input. Set the driver to auto to use the open-source driver, which captures Xwayland apps."
+    ],
     "platform": "linux",
-    "problem": {
-      "code": "unsupported_session",
-      "message": "Kiro Crew's built-in Linux driver needs an X11 desktop session, and this is a Wayland session. Log in with an X11 session (for example \"GNOME on Xorg\" on the login screen), or set the computer-use driver to auto to use the open-source driver, which supports XWayland apps.",
-      "recoverable": false
-    },
+    "problem": null,
     "progress": {
       "last_step": "verify"
     },
@@ -350,18 +352,18 @@
       "detail": "Wayland session (DISPLAY :0)",
       "kind": "wayland"
     },
-    "state": "unsupported",
+    "state": "not_configured",
     "steps": [
       {
         "id": "verify",
-        "status": "not_applicable"
+        "status": "current"
       },
       {
         "id": "ready",
-        "status": "failed"
+        "status": "pending"
       }
     ],
-    "user_action": "Kiro Crew's built-in Linux driver needs an X11 desktop session, and this is a Wayland session. Log in with an X11 session (for example \"GNOME on Xorg\" on the login screen), or set the computer-use driver to auto to use the open-source driver, which supports XWayland apps."
+    "user_action": "Run the desktop check."
   },
   "linux/upstream/desktop/clean": {
     "blocked": "",
@@ -377,7 +379,7 @@
       "healthy": false,
       "installed": false,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
       "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
@@ -426,7 +428,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
       "key presses and coordinate clicks or drags in the background need write access to /dev/uinput; without it they are refused, and only element actions (click by element_index, type, set value, scroll) run in the background"
@@ -475,7 +477,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [],
     "platform": "linux",
@@ -526,7 +528,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
       "GNOME on Wayland: only apps running under XWayland are visible; native Wayland windows are not listed or captured",
@@ -1122,7 +1124,7 @@
       "healthy": false,
       "installed": false,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [],
     "platform": "unknown",
@@ -1173,7 +1175,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [],
     "platform": "unknown",
@@ -1466,7 +1468,7 @@
       "healthy": false,
       "installed": false,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
       "background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead"
@@ -1515,7 +1517,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [
       "background clicks on some surfaces (browsers, GTK, WPF text) are refused; the model must address the control by element instead"
@@ -1564,7 +1566,7 @@
       "healthy": true,
       "installed": true,
       "kind": "upstream",
-      "version": "0.47.8"
+      "version": "<pin.DRIVER_VERSION>"
     },
     "limitations": [],
     "platform": "windows",
