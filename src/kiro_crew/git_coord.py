@@ -289,6 +289,45 @@ async def revert_step(run: Project) -> None:
             return
 
 
+async def _changed_names(run: Project, revision: str) -> set[str]:
+    """The paths ``git diff`` lists between ``revision`` and the run's worktree."""
+    # surrogateescape: the names are compared, and "replace" would fold two names that
+    # differ only in bytes that are not UTF-8 into one.
+    out = await _git(
+        run.work_dir, "diff", "--name-only", "-z", revision, "--", errors="surrogateescape"
+    )
+    return {name for name in out.split("\0") if name}
+
+
+async def _files_changed_base(run: Project) -> str:
+    """The revision the Files Changed section is measured from.
+
+    The base branch itself while its tip is part of the run's history. Once the base
+    branch holds commits the run lacks, a diff against its tip lists their files as the
+    run's changes, so the last commit both histories share is used, but only when the
+    base branch still holds the commit the run started from and the shared commit lists
+    strictly fewer files than the tip does. After the user amends or rebases that commit
+    away, the shared commit lies below it: a diff from there adds the replaced commit's
+    files and hides a change the run made to them, so the tip stays.
+    """
+    base = run.base_branch
+    try:
+        await _git(run.work_dir, "merge-base", "--is-ancestor", base, "HEAD")
+        return base
+    except RuntimeError:
+        pass  # the base branch holds commits the run lacks, or the two share nothing
+    # The run started from the parent of its first step commit, or from HEAD before one.
+    start = f"{run.commit_hashes[0]}^" if run.commit_hashes else "HEAD"
+    try:
+        await _git(run.work_dir, "merge-base", "--is-ancestor", start, base)
+        shared = (await _git(run.work_dir, "merge-base", base, "HEAD")).strip()
+    except RuntimeError:
+        return base
+    if shared and await _changed_names(run, shared) < await _changed_names(run, base):
+        return shared
+    return base
+
+
 async def get_state_summary(run: Project) -> str:
     """Build context from git log + diff stat. Empty when git-disabled."""
     if not _git_runs_in_own_worktree(run):
@@ -302,7 +341,8 @@ async def get_state_summary(run: Project) -> str:
             f"{run.base_branch}..HEAD",
             errors="replace",
         )
-        stat = await _git(run.work_dir, "diff", "--stat", run.base_branch, "--", errors="replace")
+        since = await _files_changed_base(run)
+        stat = await _git(run.work_dir, "diff", "--stat", since, "--", errors="replace")
     except Exception:
         return ""
     parts = []
