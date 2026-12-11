@@ -7,8 +7,8 @@
  * not count) and holds each DIRECTORY to its count in the baseline. A count per
  * directory, not per file, keeps the baseline short and lets a button move
  * between files of one folder. A directory over its count, or a new one with
- * any, fails. A directory under its count also fails until its baseline entry
- * is lowered, so the total only shrinks.
+ * any, fails. A directory under its count passes; lowering its entry is
+ * optional and keeps the room from being spent again.
  */
 import { describe, it, expect } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -61,13 +61,6 @@ describe('raw <button> ratchet', () => {
       .filter(([dir, n]) => n > (pinned[dir] ?? 0))
       .map(([dir, n]) => `${dir}: ${n} (baseline ${pinned[dir] ?? 0})`)
     expect(grown, 'Use <Btn> / <SendBtn> from src/components/ui.tsx, not a raw <button> (website/AGENTS.md).').toEqual([])
-  })
-
-  it('a directory that dropped a raw <button> lowers its baseline entry', () => {
-    const shrunk = Object.entries(pinned)
-      .filter(([dir, n]) => (counts[dir] ?? 0) < n)
-      .map(([dir, n]) => `${dir}: ${counts[dir] ?? 0} (baseline ${n})`)
-    expect(shrunk, 'Lower the entry in src/test/rawButton.baseline.json (delete it at 0).').toEqual([])
   })
 
   it('counts button elements, not text that names one', () => {

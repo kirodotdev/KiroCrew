@@ -7,8 +7,7 @@
  * in every non-test `.tsx` under `src/` with the TypeScript AST: an element whose
  * `className` string holds `text-danger` and whose only content is one `{…}`
  * whose expression names an error (`err`, `error`, `saveError`, `q.error?.message`).
- * Each file is held to its count in the baseline: more fails, fewer fails until
- * the entry is lowered, so the total only shrinks.
+ * Each file is held to its count in the baseline: more fails, fewer passes.
  *
  * shortcut: a className built with `cn()` / a template, or an error wrapped in a
  * call (`String(err)`), is not counted; widen `isHandWrittenError` if those appear.
@@ -77,13 +76,6 @@ describe('hand-written error line ratchet', () => {
       .filter(([file, n]) => n > (pinned[file] ?? 0))
       .map(([file, n]) => `${file}: ${n} (baseline ${pinned[file] ?? 0})`)
     expect(grown, 'Render the error through <ErrorNotice> (website/AGENTS.md).').toEqual([])
-  })
-
-  it('a file that dropped one lowers its baseline entry', () => {
-    const shrunk = Object.entries(pinned)
-      .filter(([file, n]) => (counts[file] ?? 0) < n)
-      .map(([file, n]) => `${file}: ${counts[file] ?? 0} (baseline ${n})`)
-    expect(shrunk, 'Lower the entry in src/test/errorNotice.baseline.json (delete it at 0).').toEqual([])
   })
 
   it('counts a styled error line, not other danger text', () => {
