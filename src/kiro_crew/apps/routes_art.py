@@ -564,6 +564,7 @@ async def _fetch_git_blob(
                 credential_target=credential_target,
                 clone_env=clone_env,
                 sandbox_mode=clone_mode,
+                index_originated=not owner_designated,
             )
             if fetch_error is not None:
                 logger.debug(

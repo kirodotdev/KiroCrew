@@ -298,6 +298,7 @@ async def _capture_fetch_branch_envs(
         [],
         clone_env={"HOME": str(tmp_path / "gateway-home")},
         sandbox_mode="strict",
+        index_originated=False,
         **fetch_kwargs,
     )
     assert result is None, result
@@ -308,7 +309,7 @@ async def _capture_fetch_branch_envs(
             assert argv[_git_subcommand_index(argv)] == "fetch", argv
             # The network step reads none of the user's git CONFIG: system and
             # global config are disabled through these keys, independent of HOME. The
-            # fetch here is owner-designated (index_originated defaults False), so it
+            # fetch here is owner-designated (index_originated=False), so it
             # KEEPS the gateway's HOME -- its credential store and .netrc still work;
             # an index-originated fetch would get an empty HOME instead.
             assert env.get("GIT_CONFIG_GLOBAL") == os.devnull, "network step cuts global config"

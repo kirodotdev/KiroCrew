@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import http.server
 import os
+import shlex
 import shutil
 import socketserver
 import subprocess
@@ -131,7 +132,7 @@ def planted(monkeypatch, tmp_path, redirecting):
     (home / ".gitconfig").write_text(
         f'[http "{first_base}/"]\n\tfollowRedirects = true\n'
         f'[url "{second_url}/"]\n\tinsteadOf = "{first_base}/"\n'
-        f"[credential]\n\thelper = {helper}\n"
+        f"[credential]\n\thelper = {shlex.quote(str(helper))}\n"
         f'[includeIf "gitdir:/"]\n\tpath = {include}\n',
         encoding="utf-8",
     )
@@ -442,7 +443,7 @@ def _plant_helper_config(monkeypatch, tmp_path, second_url=""):
     helper = tmp_path / "helper.sh"
     helper.write_text(f'#!/bin/sh\necho ran >> "{helper_ran}"\nexit 1\n', encoding="utf-8")
     helper.chmod(0o755)
-    cfg = f"[credential]\n\thelper = {helper}\n"
+    cfg = f"[credential]\n\thelper = {shlex.quote(str(helper))}\n"
     if second_url:
         cfg += f'[http "{second_url}/"]\n\tfollowRedirects = true\n'
     (home / ".gitconfig").write_text(cfg, encoding="utf-8")
@@ -694,3 +695,32 @@ def test_the_owner_config_read_ignores_a_repository_planted_in_the_temp_dir(monk
     pairs = checkout._read_owner_transfer_config(_GIT, env)
     assert ("credential.helper", "store") in pairs
     assert not any("planted" in value for _key, value in pairs), pairs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index_originated", [None, True, False])
+async def test_a_branch_fetch_reads_the_owner_subset_only_when_told_it_is_owner_designated(
+    monkeypatch, tmp_path, index_originated
+):
+    """``_git_fetch_branch`` defaults to index-originated, so a caller that does not
+    say (an index-chosen manifest fetch, say) never gets the operator's helpers."""
+    reads: list = []
+
+    def _spy(git_bin, env):
+        reads.append(git_bin)
+        return []
+
+    monkeypatch.setattr(checkout, "_read_owner_transfer_config", _spy)
+    up, _env = _seed_upstream(tmp_path)
+    kwargs = {} if index_originated is None else {"index_originated": index_originated}
+    result = await checkout._git_fetch_branch(
+        f"file://{up}",
+        "main",
+        tmp_path / "dest",
+        [],
+        clone_env=anonymous_git_env(),
+        sandbox_mode="strict",
+        **kwargs,
+    )
+    assert result is None, result
+    assert bool(reads) is (index_originated is False)

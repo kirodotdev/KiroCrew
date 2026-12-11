@@ -1208,6 +1208,7 @@ async def _fetch_owner_tier_store_assets(entry: dict[str, Any], registry_name: s
             sandbox_mode=sandbox_mode,
             mask_local_git_config=True,
             forward_ssh_auth_sock=True,
+            index_originated=False,
         )
         if err is not None:
             logger.info(

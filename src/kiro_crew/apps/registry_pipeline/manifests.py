@@ -311,6 +311,7 @@ async def _fetch_app_manifest(
                 sandbox_mode=sandbox_mode,
                 forward_ssh_auth_sock=owner_designated,
                 gh_path=gh_path,
+                index_originated=not owner_designated,
             )
             if err is not None:
                 logger.debug(
@@ -337,6 +338,7 @@ async def _fetch_app_manifest(
                 clone_env=clone_env,
                 sandbox_mode=sandbox_mode,
                 gh_path=gh_path,
+                index_originated=not owner_designated,
             )
             if err is not None:
                 logger.debug(

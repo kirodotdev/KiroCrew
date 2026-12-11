@@ -399,6 +399,7 @@ async def _fetch_external_registry_index(
                 clone_env=minimal_env(),
                 sandbox_mode=await asyncio.to_thread(_context_clone_sandbox_mode, git_url),
                 gh_path=gh_path,
+                index_originated=False,
             )
             if err is not None:
                 _sel_outcome("failed")

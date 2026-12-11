@@ -469,19 +469,20 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
         except Exception:  # noqa: BLE001 - a read failure just yields no subset
             return None
 
-    # Each read names its scope (``--system`` then ``--global``, git's own order),
-    # so no repository config is ever read: a ``.git`` an agent planted in the temp
+    # Each read names its scope (``--system`` then ``--global``, git's own order)
+    # with ``--includes``, so a value an included file sets still counts while no
+    # repository config is ever read: a ``.git`` an agent planted in the temp
     # directory, or above it, cannot add a helper or a CA to the owner's transfer.
     scopes = ("--system", "--global")
     tls: dict[str, str] = {}
     for scope in scopes:
         for key in _OWNER_TLS_CONFIG_KEYS:
-            proc = _config(scope, "--get", key)
+            proc = _config(scope, "--includes", "--get", key)
             if proc is not None and proc.returncode == 0 and proc.stdout.strip():
                 tls[key] = proc.stdout.strip()
     pairs: list[tuple[str, str]] = list(tls.items())
     for scope in scopes:
-        proc = _config(scope, "-z", "--get-regexp", r"^credential\.")
+        proc = _config(scope, "--includes", "-z", "--get-regexp", r"^credential\.")
         if proc is None or proc.returncode != 0:
             continue
         for record in proc.stdout.split("\0"):
@@ -644,7 +645,7 @@ async def _git_fetch_ref(
     sandbox_mode: str,
     mask_local_git_config: bool = False,
     forward_ssh_auth_sock: bool = False,
-    index_originated: bool = False,
+    index_originated: bool = True,
     gh_path: str = "",
 ) -> dict[str, Any] | None:
     """Materialise *dest* from one remote ref. Returns None on success.
@@ -688,7 +689,9 @@ async def _git_fetch_ref(
 
     *index_originated* says the caller runs this fetch credential-free in the
     strict sandbox for an install (see :func:`_git_clone_or_pull`), so an ssh host
-    name that did not resolve is reported as :data:`_STRICT_SSH_ROUTE_CODE`.
+    name that did not resolve is reported as :data:`_STRICT_SSH_ROUTE_CODE`. It
+    defaults to ``True`` so a caller that does not say gets no owner config subset
+    and an isolated HOME; an owner-designated caller passes ``False``.
 
     *gh_path* is a validated ``gh`` binary from :func:`_gh_access`. When set, the
     network step alone signs in through it (:func:`_gh_credential_env`). It keeps
@@ -798,13 +801,6 @@ async def _git_fetch_ref(
             )
             if gh_path:
                 process_env = _gh_credential_env(process_env, gh_path)
-                # Keep whatever explicit gh config dir ``_gh_credential_env``
-                # supplied; only resolve the default when none was given, since the
-                # isolated HOME below would otherwise hide ``~/.config/gh`` (the
-                # sandbox lifts that exact path back in via ``visible`` above).
-                process_env.setdefault(
-                    "GH_CONFIG_DIR", os.path.join(str(Path.home()), ".config", "gh")
-                )
         elif mask_local_git_config:
             # Prewarm only. The local steps (init, checkout, branch) need no
             # credential helper, so they run with system and global git config
@@ -1063,7 +1059,7 @@ async def _git_fetch_commit(
     clone_env: dict[str, str],
     sandbox_mode: str,
     forward_ssh_auth_sock: bool = False,
-    index_originated: bool = False,
+    index_originated: bool = True,
     gh_path: str = "",
 ) -> dict[str, Any] | None:
     """Materialise *dest* at exactly *commit*. Returns None on success.
@@ -1096,6 +1092,7 @@ async def _git_fetch_branch(
     sandbox_mode: str,
     mask_local_git_config: bool = False,
     forward_ssh_auth_sock: bool = False,
+    index_originated: bool = True,
     gh_path: str = "",
 ) -> dict[str, Any] | None:
     """Fetch and check out *branch* without exposing credentials to checkout.
@@ -1103,7 +1100,8 @@ async def _git_fetch_branch(
     *mask_local_git_config* is forwarded to :func:`_git_fetch_ref`; see there. It
     is for the pre-install store-art prewarm only and stays off for installs.
     *forward_ssh_auth_sock* is forwarded the same way and reaches the network step
-    only; a caller sets it when the owner designated *git_url*.
+    only; a caller sets it when the owner designated *git_url*. *index_originated*
+    is forwarded too; an owner-designated caller passes ``False``.
     """
     return await _git_fetch_ref(
         git_url,
@@ -1116,6 +1114,7 @@ async def _git_fetch_branch(
         sandbox_mode=sandbox_mode,
         mask_local_git_config=mask_local_git_config,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
+        index_originated=index_originated,
         gh_path=gh_path,
     )
 
@@ -1509,6 +1508,7 @@ async def _git_clone_or_pull(
                 credential_target=credential_target,
                 clone_env=clone_env,
                 sandbox_mode=sandbox_mode,
+                index_originated=index_originated,
                 gh_path=gh_path,
             )
             if result is not None:

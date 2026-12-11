@@ -425,7 +425,8 @@ class TestGitFetchAndPullFailClosed:
         async def _spawn(*argv, **kwargs):
             spawned.append(tuple(argv))
             # argv[0] is the validated ABSOLUTE git, so match on its basename.
-            norm = (os.path.basename(argv[0]), *argv[1:]) if argv else argv
+            name = os.path.splitext(os.path.basename(argv[0]))[0] if argv else ""
+            norm = (name, *argv[1:]) if argv else argv
             for prefix, make in plan:
                 if norm[: len(prefix)] == prefix:
                     return make(argv, kwargs)
