@@ -2583,8 +2583,12 @@ Security properties:
   person's chat that trusts all tools or that YOLO reaches (`docs/decisions/2026-12-07-browser-steps-need-no-card-under-yolo-or-trust-all-tools.md`), and
   `js` also in the current tab of a site that chat holds an `act` grant for, never
   in a Dashboard card's turn (`docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`). The op route opens
-  that card itself, an Allow / Deny agent ask bound to the call's digest and spent
-  by one run (`dashboard/handlers/browser_card_ask.py`), because the default spec's
+  that ask itself, on the chat's own live browser view: Allow once, Trust the
+  site (only where an `act` grant already covers the step), Deny, with no answer
+  box, pressed only on the owner-only `/api/browser/ask/answer` route (the
+  internal secret the agent's tool holds is refused), bound to the call's digest
+  and spent by one run (`dashboard/handlers/browser_card_ask.py`,
+  `browser_step_ask.py`), because the default spec's
   `@kirocrew-core` grant in `allowedTools` means the host raises no permission
   request for a `browser` call. For `cdp` and `http_get` no site grant, trust-reads,
   trusted pattern or app `browserSites` grant answers it, and only those exceptions
@@ -7740,7 +7744,8 @@ API instead of importing dashboard runner internals or fabricating a
 `Running: ...` title.
 
 **A browser site grant** (`browser_host_trust.py`). The `browser` tool's card
-(and, for an `upload`, the op route's own in-band card, under the same eligibility:
+(and, for an `upload` or a current-tab `js`, the Trust button of the step ask on
+the chat's live browser view, under the same eligibility:
 no Dashboard card's turn, no operator `confirm_tools` pattern naming the tool, and
 the grant stored only after the step ran on that host, past the tab's re-check;
 `browser_card_ask`)

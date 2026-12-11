@@ -1383,12 +1383,6 @@ async def run_browser_op(
         return _held(request, hub, key, op, interrupted=False)
     from kiro_crew.dashboard.handlers import browser_card_ask
 
-    # An upload or js a person's act grant on this host covers runs with no card; the
-    # host goes down to the op, which re-reads the bound tab before the op runs.
-    granted_host = (
-        "" if approval else browser_card_ask.site_grant_host(state, session_key, op, args, request)
-    )
-    ctx.upload_grant_host = granted_host if op == "upload" else ""
     # The caller as the tool gate names it: an agent- or app-bound profile narrows too.
     slot = (getattr(state, "_slots", None) or {}).get(key)
     ctx.read_allowed = functools.partial(
@@ -1397,37 +1391,20 @@ async def run_browser_op(
         str(getattr(slot, "agent", "") or ""),
         str(getattr(slot, "_app", "") or ""),
     )
-    # Read before the gate spends the answer: an Allow sends the files its card listed.
-    listed = browser_card_ask.approved_upload(state, approval) if approval else None
-    trusted_host = (
-        browser_card_ask.approved_trust_host(state, session_key, op, args, approval)
-        if approval
-        else ""
+    # Whether the step runs now and under which re-check, or the ask it waits on.
+    decided = await browser_card_ask.decide(
+        state, session_key, op, args, approval, ctx.read_allowed, request
     )
-    carded = (
-        None
-        if granted_host
-        else await browser_card_ask.gate(
-            state, session_key, op, args, approval, ctx.read_allowed, request
-        )
-    )
-    if carded is None and trusted_host:
-        # The person trusted the site the card named: the op re-reads the bound tab
-        # against it first, and an upload again after staging, so a tab that moved
-        # while the card waited or the files were staged gets nothing.
-        granted_host = trusted_host
-        ctx.upload_grant_host = trusted_host if op == "upload" else ""
-    if carded is None and op == "upload" and approval:
-        if listed is None:
-            carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
-        ctx.upload_groups = listed
-    # With no card (an act grant, or the chat's trust or YOLO), an upload still sends
-    # nothing the strict sandbox hides from the agent: that file goes on the card.
-    ctx.upload_strict = op == "upload" and not approval and carded is None
-    if carded is not None:
-        code = str(carded.get("code") or "")
+    granted_host = decided.recheck_host
+    ctx.upload_grant_host = granted_host if op == "upload" else ""
+    ctx.upload_groups = decided.groups
+    # With no ask (a site grant, or the chat's trust or YOLO), an upload still sends
+    # nothing the strict sandbox hides from the agent: that file is asked about.
+    ctx.upload_strict = op == "upload" and not approval and decided.answer is None
+    if decided.answer is not None:
+        code = str(decided.answer.get("code") or "")
         _audit(request, "pending" if code == "needs_approval" else "denied", code)
-        return carded, 200
+        return decided.answer, 200
     try:
         await asyncio.wait_for(_OP_LOCK.acquire(), timeout=LOCK_WAIT_S)
     except asyncio.TimeoutError:
@@ -1476,18 +1453,19 @@ async def run_browser_op(
         return _held(request, hub, key, op, interrupted=True)
     assert isinstance(result, dict)
     if (
-        carded is None
-        and trusted_host
+        decided.grant_after
         and result.get("ok") is True
         # The popup recovery answers ok for an op that never finished in the popup.
         and not result.get("popup_closed")
     ):
-        # The step ran on the host the card named, past the tab's re-check (and an
-        # upload's second one after staging): only now does the person's site-grant
-        # answer become a grant for the session. Any refusal or error stores none.
-        browser_card_ask.grant_site(state, session_key, trusted_host)
+        # The step ran on the site the person trusted, past its re-check: only now
+        # does the Trust answer become a grant for the session. A refusal stores none.
+        if browser_card_ask.grant_site(state, session_key, decided.grant_after):
+            from kiro_crew.dashboard.handlers import browser_step_ask
+
+            browser_step_ask.settle_covered(session_key, decided.grant_after)
     if ctx.upload_strict and result.get("code") == "needs_card":
-        # The grant does not cover a strict-hidden path: the person's card does.
+        # The grant does not cover a strict-hidden path: the person's ask does.
         carded = await browser_card_ask.open_card(
             state, session_key, op, args, ctx.read_allowed, hidden=True
         )

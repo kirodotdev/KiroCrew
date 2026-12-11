@@ -22,6 +22,7 @@ import { BrowserLiveHandbackBar } from './BrowserLiveHandback'
 import { BrowserLiveLoopLine } from './BrowserLiveLoop'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
 import { useQuickAsk } from './quickAsk/useQuickAsk'
+import { StepApprovalSlot } from './stepApproval/StepApprovalPanel'
 
 /**
  * The three faces of BrowserLiveCard. Each is the INSIDE of the card's one
@@ -294,6 +295,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
       </div>
 
       {(!inControl || quick.scoped) && quick.askSlot}
+      <StepApprovalSlot sessionKey={turn.sessionKey} approval={turn.approval} lapsed={turn.approvalLapsed} inControl={inControl} />
 
       {inControl && !quick.scoped && (
         <BrowserLiveHandbackBar sessionKey={turn.sessionKey} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={onRelease} />

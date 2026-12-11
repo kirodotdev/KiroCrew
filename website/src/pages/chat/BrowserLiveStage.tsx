@@ -24,6 +24,7 @@ import type { BrowserHandbackSaid } from '../../api/client/browserLive'
 import { ReplayStepList, ReplayTimeline, replayKeyAction, useReplayPlayer } from './BrowserLiveTimeline'
 import { QuickAskZoom } from './quickAsk/QuickAskParts'
 import { useQuickAsk } from './quickAsk/useQuickAsk'
+import { StepApprovalSlot } from './stepApproval/StepApprovalPanel'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
 
 /**
@@ -343,6 +344,7 @@ export default function BrowserLiveStage({ sessionKey, stage, active, sessionTit
           </div>
 
           {mode === 'live' && (!inControl || quick.scoped) && quick.askSlot}
+          {mode === 'live' && turn && <StepApprovalSlot sessionKey={sessionKey} approval={turn.approval} lapsed={turn.approvalLapsed} inControl={inControl} />}
           <VaultUnsavedNotice sessionKey={sessionKey} />
           {inControl && !quick.scoped && mode === 'live' && turn && (
             <BrowserLiveHandbackBar key={turn.turnId} sessionKey={sessionKey} turnId={turn.turnId} offered={turn.handbackOptions} onHandBack={release} className="shrink-0" />

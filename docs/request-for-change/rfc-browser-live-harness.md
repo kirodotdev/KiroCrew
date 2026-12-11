@@ -103,9 +103,10 @@ The problems that follow:
 - **Harness's own runner and MCP server.** Its `run.py` and its MCP server
   stay unreachable. The agent gets the tool's ops and nothing else. Since
   2026-11-19 those ops include Harness's own `js`, `cdp` and `http_get` helpers,
-  each asking a person on a card every call (the owner's decision,
+  each asking a person before it runs (the owner's decision,
   `docs/decisions/2026-11-19-the-browser-tool-runs-harness-js-cdp-and-http-get.md`,
-  reversing this non-goal's earlier "stay unreachable" for those three).
+  reversing this non-goal's earlier "stay unreachable" for those three), on the
+  live view (section 4b).
 - **Replacing the Playwright library.** The E2E suite and the recording skills
   keep using it. Only the `playwright-cli` agent path goes.
 - **A password manager.** The sheet does not read or fill a saved password.
@@ -201,6 +202,47 @@ confirm before a purchase. The person sees a sheet in the chat:
 - **Iframes.** A field inside a same-site or cross-origin frame (an embedded
   sign-in form) can be bound and filled. A see-through frame over a decoy is
   refused.
+
+### 4b. Steps that ask on the live view
+
+`js`, `cdp`, `http_get` and `upload` need the person's yes unless the chat
+trusts all tools, YOLO reaches it, or a site grant covers the step. That yes came
+from a borrowed question card in the transcript, with Allow and Deny, an answer
+box nothing was designed to read, and a Trust choice on `upload` only. A Slack
+report (2026-12-10) showed the cost: a bot uploaded a banner per event in a
+background chat, every upload raised a card the person did not see, the cards
+ended, and an approval typed into one was read as a refusal. The owner decision
+2026-12-11: no borrowed question card, no step that depends on typed words.
+
+**The surface.** The ask is a step on the chat's live browser card, under the
+picture (and in the big view): what the step does, the whole call as text, and
+buttons: **Allow once**, **Deny**, and **Trust <site> for this session** where a
+site grant already covers the step (an `upload`, a `js` in the current tab).
+There is no answer box. The answer goes to the owner-only
+`POST /api/browser/ask/answer`; the agent's tool holds only the internal secret,
+which that route refuses. The tool parks on `POST /api/browser/ask/poll` and
+posts the call again once it is answered; the route runs it only for that
+session and call digest, once.
+
+**Leaving.** A step waits 30 minutes, the agent question's window, whether or
+not any window shows the chat. It ends when the person presses a button, when
+they send a chat message instead (the step does not run and the agent reads the
+message), when the tool stops waiting, or when the browsing turn ends. After the
+window it leaves one line on the view. While the person holds the browser it
+folds to one line and keeps waiting. Several waiting steps show one at a time;
+Trust answers every waiting step that offers the same site.
+
+**From another chat.** While a step waits, the chat's row shows that it waits
+for the person and one `system.approval` bell note links to it; the bell sends it
+to a subscribed phone too. Both clear when the step settles. A channel session
+or a Crew Mode worker has no view to show the step on and is refused, as before,
+and so is a step whose view reaches no open dashboard window: nobody can answer it.
+
+**The number.** In the reporter's flow (three uploads in a background chat,
+then a `js` and an `http_get` on the same site), the asks the person must
+answer do not change here (two with Trust on the first upload, five without);
+what changes is how many end unanswered. Measured on a test gateway: see the
+pull request's Real-machine verification.
 
 ### 5. Replay
 

@@ -281,6 +281,13 @@ def test_a_browser_ask_counts_only_while_parked(hub: lh.LiveHub, make_ask, expec
     assert full_chat_waits.needs_full_chat(_state(), SLOT) is expected
 
 
+@pytest.mark.parametrize(("outcome", "expected"), [("", True), ("denied", False)])
+def test_a_browser_step_counts_while_it_waits(hub: lh.LiveHub, outcome: str, expected) -> None:
+    hub._session(SLOT).approvals.append(SimpleNamespace(outcome=outcome))
+
+    assert full_chat_waits.needs_full_chat(_state(), SLOT) is expected
+
+
 def test_each_source_alone_sets_the_flag(hub: lh.LiveHub) -> None:
     state = _state()
     assert full_chat_waits.needs_full_chat(state, SLOT) is False

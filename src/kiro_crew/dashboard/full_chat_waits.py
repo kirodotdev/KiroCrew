@@ -1,7 +1,7 @@
 """The slot list's ``needs_full_chat``: a session waits on something ChatEmbed cannot draw.
 
 That is a change card the person can still act on, a live guide offer, or a browser
-``ask`` parked on the live card. Each is read from the store that owns it, never from
+``ask`` or browser step (``browser_harness.step_approval``) waiting on the live card. Each is read from the store that owns it, never from
 transcript rows, which are agent-writable. The read runs on every slots frame, so it
 does no disk work: the change-card store is loaded at gateway start.
 
@@ -37,12 +37,16 @@ def _readers() -> tuple[Callable[..., Any], Callable[..., Any], Any]:
 
 
 def _parked_browser_ask(slot_key: str) -> bool:
-    """An ask bound on *slot_key*'s live card, with no outcome, before its deadline.
+    """A step waiting on *slot_key*'s live card, or an ask bound there with no outcome,
+    before its deadline.
 
     The deadline is checked here because the hub settles a lapsed ask only on its
     tool's next poll, and a tool cut off mid-run never polls again.
     """
     sess = _readers()[2].get_live_hub().get(slot_key)
+    if sess is not None and any(not step.outcome for step in sess.approvals):
+        # A step waiting for Allow, Trust or Deny: its own timer settles it.
+        return True
     ask = getattr(sess, "ask", None) if sess is not None else None
     if ask is None or ask.outcome:
         return False

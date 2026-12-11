@@ -39,6 +39,7 @@ import type { BrowserHandbackSaid } from '../api/client/browserLive'
 import type { BrowserInputEvent } from './useBrowserLive.input'
 import { FrameRing, decodeBrowserFrame, type DecodedBrowserFrame } from './useBrowserLive.frame'
 import { readQuickAsk, type QuickAsk, type QuickAskAction, type QuickAskAnswer, type QuickAskValues, type QuickAskVaultChoice } from '../pages/chat/quickAsk/types'
+import { readLapsed, readStepApproval, type StepAction, type StepApproval, type StepOp } from '../pages/chat/stepApproval/types'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type BrowserLiveState = 'waiting_allow' | 'live' | 'in_control' | 'done' | 'login_needed' | 'error'
@@ -103,6 +104,10 @@ export interface BrowserLiveEvent {
   handback_options?: string[]
   /** The quick ask the agent's browser is waiting on, or null once there is none. */
   ask?: QuickAsk | null
+  /** The oldest browser step waiting for the person's yes, or null once none waits. */
+  approval?: StepApproval | null
+  /** The op of a step that ran out unanswered, or null. */
+  approval_lapsed?: StepOp | null
   /** When the turn began and ended on the gateway's clock (epoch ms; 0: not yet). */
   started_at_ms?: number
   ended_at_ms?: number
@@ -151,6 +156,10 @@ export interface BrowserLiveTurn {
   handbackOptions: string[]
   /** The quick ask waiting for the person (see `pages/chat/quickAsk`), else null. */
   ask: QuickAsk | null
+  /** The browser step waiting for the person's yes (see `pages/chat/stepApproval`), else null. */
+  approval: StepApproval | null
+  /** The op of a step whose window ran out unanswered, else null. */
+  approvalLapsed: StepOp | null
 }
 
 interface SessionRecord {
@@ -293,6 +302,8 @@ export function readBrowserLiveEvent(raw: unknown): BrowserLiveEvent | null {
     loop: d.loop === undefined ? undefined : readLoop(d.loop),
     handback_options: d.handback_options === undefined ? undefined : readOptions(d.handback_options),
     ask: d.ask === undefined ? undefined : readQuickAsk(d.ask),
+    approval: d.approval === undefined ? undefined : readStepApproval(d.approval),
+    approval_lapsed: d.approval_lapsed === undefined ? undefined : readLapsed(d.approval_lapsed),
     started_at_ms: epochMs(d.started_at_ms),
     ended_at_ms: epochMs(d.ended_at_ms),
   }
@@ -353,6 +364,7 @@ class BrowserLiveStore {
     reopen: (k: string, turnId: string) => api.browserLiveReopen(k, turnId) as Promise<unknown>,
     close: (k: string) => api.browserLiveClose(k) as Promise<unknown>,
     answer: (body: Parameters<typeof api.browserAskAnswer>[0]) => api.browserAskAnswer(body) as Promise<unknown>,
+    answerStep: (body: Parameters<typeof api.browserStepAnswer>[0]) => api.browserStepAnswer(body) as Promise<unknown>,
     /**
      * A hand-back note no agent op took, sent as the person's message to the slot.
      * Same flags as the composer it replaces (`useChatPaneSend`): `responsive`, so a
@@ -470,6 +482,8 @@ class BrowserLiveStore {
       handbackOptions: ev.handback_options ?? prev?.handbackOptions ?? [],
       // An ended turn has nothing left to answer.
       ask: isEnded(ev.state) ? null : ev.ask !== undefined ? ev.ask : prev?.ask ?? null,
+      approval: isEnded(ev.state) ? null : ev.approval !== undefined ? ev.approval : prev?.approval ?? null,
+      approvalLapsed: isEnded(ev.state) ? null : ev.approval_lapsed !== undefined ? ev.approval_lapsed : prev?.approvalLapsed ?? null,
     }
     s.turns.set(next.turnId, next)
     this.endHandBackSpell(ev.session_key, s.current, next)
@@ -897,6 +911,37 @@ class BrowserLiveStore {
       }
       return { ok: false, error: code || 'send_failed' }
     }
+  }
+
+  /**
+   * Answer a browser step with one of its three buttons. A refusal resolves with
+   * the gateway's `error` code (or `send_failed`), never throws.
+   */
+  async answerStep(sessionKey: string, stepId: string, action: StepAction): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const r = (await this.writes.answerStep({ session_key: sessionKey, ask_id: stepId, action }) ?? {}) as { ok?: unknown }
+      return r.ok === true ? { ok: true } : { ok: false, error: 'send_failed' }
+    } catch (e) {
+      const body = (e as { body?: unknown } | null)?.body
+      let code = ''
+      if (typeof body === 'string' && body) {
+        try {
+          const parsed = JSON.parse(body) as { error?: unknown }
+          code = typeof parsed.error === 'string' ? parsed.error : ''
+        } catch { /* not JSON */ }
+      }
+      return { ok: false, error: code || 'send_failed' }
+    }
+  }
+
+  /**
+   * The person sent a chat message while a browser step waited on this chat's view:
+   * end every waiting step unrun, so the agent reads the message. Sends nothing
+   * when no step waits. Best effort: a step left waiting still has its buttons.
+   */
+  releaseStepsAfterSend(sessionKey: string, reason: 'composer' | 'queued'): void {
+    if (!this.sessions.get(sessionKey)?.current?.approval) return
+    void this.writes.answerStep({ session_key: sessionKey, action: 'chat_reply', reason }).catch(() => undefined)
   }
 
   /** Fold a reopened view back to its done line (the server's event does the folding). */

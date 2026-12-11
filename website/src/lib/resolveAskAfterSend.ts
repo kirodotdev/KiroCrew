@@ -1,4 +1,5 @@
 import { api, ApiError } from '../api/client'
+import { browserLiveStore } from '../hooks/useBrowserLive'
 import { store } from '../store'
 import { markQuestionSettled, resolveQuestionCard, setQuestionNotice, setQuestionRequestInFlight, shouldResolveAskOnSend, isAnsweredQuestionEnding } from '../store/chatSlice'
 import type { ChatState } from '../store/chatSlice'
@@ -57,6 +58,9 @@ export async function resolveAskAfterSend(
   errorSlot?: string | null,
   getState: GetChatState = store.getState,
 ): Promise<boolean> {
+  // A browser step waiting on this chat's live view ends unrun the same way, so
+  // the agent reads the message instead of waiting out the step's window.
+  if (errorSlot && (accepted?.ok || accepted?.queued)) browserLiveStore.releaseStepsAfterSend(errorSlot, accepted.queued ? 'queued' : 'composer')
   if (!shouldResolveAskOnSend(accepted, askAtSend)) return false
   const askId = askAtSend as string
   const releaseReason = accepted?.queued ? 'queued' : 'composer'

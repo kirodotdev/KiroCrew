@@ -122,6 +122,8 @@ async def test_steps_build_the_strip_and_each_change_publishes_one_event(hub) ->
         "loop": None,
         "handback_options": [],
         "ask": None,
+        "approval": None,
+        "approval_lapsed": "",
     }
 
 

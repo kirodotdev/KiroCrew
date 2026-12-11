@@ -9,7 +9,10 @@ Three legs, three trust classes:
 * ``POST /api/browser/ask/poll`` (internal secret, strict path) -- the parked
   tool's poll. Answers ``{done, outcome}``: an outcome WORD, never a value.
 * ``POST /api/browser/ask/answer`` (dashboard OWNER only, the internal secret
-  refused, like the takeover routes) -- the card's answer. Body capped at
+  refused, like the takeover routes) -- the card's answer. The same two routes
+  carry a step waiting on the view (``browser_step_ask``): its parked poll (which
+  may withdraw it), the person's Allow once, Trust or Deny, and ``chat_reply``,
+  which ends the waiting steps when the person sent a chat message instead. Body capped at
   ``ANSWER_BODY_MAX``, each value at ``VALUE_MAX``. A fill re-checks the binding
   and writes in the gateway; the values go nowhere else: not to a log, the SEL,
   the replay, the card's state or the agent. A credentials answer may instead name a login the card offered
@@ -226,6 +229,15 @@ async def api_browser_ask_poll(request: web.Request) -> web.Response:
     denied = await browse_refusal(session_key=body["session_key"], audit=False)
     if denied is not None:
         return denied
+    from kiro_crew.dashboard.handlers import browser_step_ask
+
+    step = browser_step_ask.find(body["session_key"], body.get("ask_id"))
+    if step is not None and step.caller == body["session_key"]:
+        # A step waiting on the view (``js``, ``cdp``, ``http_get``, ``upload``).
+        withdraw = body.get("withdraw") is True
+        return web.json_response(
+            await browser_step_ask.poll(body["session_key"], step, withdraw=withdraw)
+        )
     hub = get_live_hub()
     key = live_session_key(body["session_key"])
     sess = hub.get(key)
@@ -276,6 +288,19 @@ async def api_browser_ask_answer(request: web.Request) -> web.Response:
             return _fail(413, "too_large")
         return _fail(400, "bad_action")
     key = _owned_session_key(request, body)
+    from kiro_crew.dashboard.handlers import browser_step_ask
+
+    if key is not None and body.get("action") == "chat_reply":
+        # The person sent a chat message while steps waited: each ends unrun.
+        reason = body.get("reason")
+        return _ok(ended=browser_step_ask.release_for_chat(key, str(reason or "")))
+    step = browser_step_ask.find(key, body.get("ask_id")) if key else None
+    if key is not None and step is not None:
+        # Allow once, Trust the site, or Deny, pressed on the view.
+        error = browser_step_ask.answer(key, step, str(body.get("action") or ""))
+        return (
+            _fail(409 if error == "stale" else 400, error) if error else _ok(outcome=step.outcome)
+        )
     hub = get_live_hub()
     sess = hub.get(key) if key else None
     ask = sess.ask if sess is not None else None

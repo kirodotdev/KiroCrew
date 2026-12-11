@@ -66,7 +66,7 @@ from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     schemas,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage, format_ask_answers
+from kiro_crew.validation import TextWithImage
 
 logger = logging.getLogger(__name__)
 
@@ -918,7 +918,7 @@ def _card_wait(
     session_header: str,
     timeout_s: float,
 ) -> "_CardWait | None":
-    """A ``js``, ``cdp`` or ``http_get`` the gateway put on a card: the wait, else None."""
+    """A ``js``, ``cdp``, ``http_get`` or ``upload`` the gateway put on the view: the wait, else None."""
     if status != 200 or not isinstance(payload, dict) or payload.get("code") != "needs_approval":
         return None
     ask_id = payload.get("ask_id")
@@ -935,13 +935,13 @@ def _card_wait(
 
 
 class _CardWait(DeferredTool):
-    """The parked ``js``, ``cdp`` or ``http_get`` while the user decides on its card.
+    """The parked ``js``, ``cdp``, ``http_get`` or ``upload`` while the user decides.
 
-    The card is a blocking agent ask the op route opened
-    (``dashboard/handlers/browser_card_ask.py``); this polls it on the agent-ask
-    wait route, one slice per step as ``ask_question`` does. Once it is answered
-    the call is posted again with ``approval``, and the route runs it only on an
-    Allow for this very call. Any other ending runs nothing.
+    The gateway put the step on the chat's browser view
+    (``dashboard/handlers/browser_step_ask.py``); this polls it on the browser ask
+    poll route, one slice per step. Once it is answered Allow or Trust the call is
+    posted again with ``approval``, and the route runs it only for this very call.
+    Any other ending runs nothing.
     """
 
     phase = "waiting_for_answer"
@@ -974,12 +974,12 @@ class _CardWait(DeferredTool):
     def cancel(self) -> None:
         try:
             mcp_core._post(
-                f"/api/agent-ask/{self.ask_id}/withdraw",
-                {},
+                ASK_POLL_PATH,
+                {"session_key": self.body_key, "ask_id": self.ask_id, "withdraw": True},
                 session_key=self.session_header,
                 timeout=5.0,
             )
-        except Exception:  # noqa: BLE001 - best effort; the ask expires on its own
+        except Exception:  # noqa: BLE001 - best effort; the turn's end drops the step too
             pass
 
     def step(self) -> str | None:
@@ -992,29 +992,29 @@ class _CardWait(DeferredTool):
             )
         except Exception:  # noqa: BLE001 - keepalive is best-effort
             pass
-        reply = mcp_core._post(
-            f"/api/agent-ask/{self.ask_id}/wait",
-            {},
-            timeout=ASK_WAIT_SLICE_SECS + 15,
-            session_key=self.session_header,
+        status, payload = _post_ask_poll(
+            self.body_key, self.ask_id, self.session_header, budgets.ASK_CALL_TIMEOUT_S
         )
-        answered = reply.get("status") if isinstance(reply, dict) else None
-        if answered == "pending":
-            self.errors = 0
-            self.next_due = mcp_core.time.monotonic()
-            return None
-        if not answered:
+        if _policy_denied(payload):
+            return _POLICY_DENIED_TEXT
+        if status != 200 or not isinstance(payload, dict):
             self.errors += 1
             if self.errors >= _CARD_WAIT_MAX_ERRORS:
-                return _error_text("not_allowed", "the card was withdrawn before the user answered")
+                return _error_text("not_allowed", "the ask was withdrawn before the user answered")
             self.next_due = mcp_core.time.monotonic() + 2
             return None
-        if answered in _CHAT_REPLY_TEXT:
-            # A reply typed in chat retires the card (``resolveAskAfterSend``) and is
-            # not a Deny: only Allow on the card runs the step, so it is not run.
-            return f"The browser {self.op} was not run. " + _CHAT_REPLY_TEXT[answered]
-        if answered != "answered":
-            return _error_text("not_allowed", f"the user's card ended unanswered ({answered})")
+        self.errors = 0
+        if payload.get("done") is not True:
+            self.next_due = mcp_core.time.monotonic()
+            return None
+        outcome = str(payload.get("outcome") or "")
+        if outcome in _CHAT_REPLY_TEXT:
+            # A chat message ends the step unrun and is not a Deny.
+            return f"The browser {self.op} was not run. " + _CHAT_REPLY_TEXT[outcome]
+        if outcome == "denied":
+            return _error_text("not_allowed", "the user denied this step, so it was not run")
+        if outcome not in ("allowed", "trusted"):
+            return _error_text("not_allowed", f"the user's ask ended unanswered ({outcome})")
         status, payload = _post_command(
             self.body_key,
             self.op,
@@ -1023,14 +1023,6 @@ class _CardWait(DeferredTool):
             self.timeout_s,
             approval=self.ask_id,
         )
-        typed = _typed_answer(status, payload)
-        if typed is not None:
-            # The route refused the step: words typed in the card's answer box are not
-            # a choice. The agent gets the person's words instead of a plain Deny.
-            return (
-                f"The browser {self.op} was not run. {_TYPED_ANSWER_TEXT}\n"
-                + format_ask_answers([(f"Browser {self.op}", typed)])
-            )
         text = _settle(self.op, status, payload)
         if text is None:
             return (
@@ -1043,41 +1035,21 @@ class _CardWait(DeferredTool):
 #: Failed wait round-trips (gateway restarting) before the parked call gives up.
 _CARD_WAIT_MAX_ERRORS = 6
 
-#: What the agent is told when the user replied in chat instead of on the card, by
-#: the reason the card was retired with (``composer``: the message comes next;
-#: ``queued``: it arrives once this turn ends).
+#: What the agent is told when the user sent a chat message instead of answering the
+#: step, by how it ended (``composer``: the message comes next; ``queued``: it
+#: arrives once this turn ends).
 _CHAT_REPLY_TEXT = {
     "composer": (
-        "The user replied in chat instead of answering the step's card. Their message follows "
-        "as the next user message: read it, and if they want the step, call it again so "
-        "they can press Allow on the new card."
+        "The user replied in chat instead of answering the step on the browser view. Their "
+        "message follows as the next user message: read it, and if they want the step, call "
+        "it again so they can allow it."
     ),
     "queued": (
-        "The user replied in chat instead of answering the step's card. Their message is queued "
-        "and arrives once this turn ends: finish what you can without the step, then read "
-        "it, and if they want the step, call it again so they can press Allow."
+        "The user replied in chat instead of answering the step on the browser view. Their "
+        "message is queued and arrives once this turn ends: finish what you can without the "
+        "step, then read it, and if they want the step, call it again so they can allow it."
     ),
 }
-
-#: What the agent is told when the user typed an answer in the card's own answer box
-#: instead of picking one of its choices. Their words follow it.
-_TYPED_ANSWER_TEXT = (
-    "The user typed an answer on the step's card instead of picking a choice. Typed words "
-    "never run a step or trust a site: read their answer below, and if they want the step, "
-    "call it again so they can press Allow on the new card."
-)
-
-
-def _typed_answer(status: int | None, payload: Any) -> str | None:
-    """The person's words when the route refused the step as a typed card answer.
-
-    ``browser_card_ask.take_approval`` answers ``typed_answer`` with the words in
-    ``answer`` when the card's answer is none of its choices.
-    """
-    if status != 200 or not isinstance(payload, dict) or payload.get("code") != "typed_answer":
-        return None
-    words = payload.get("answer")
-    return words if isinstance(words, str) and words.strip() else None
 
 
 def _options_arg(raw: Any) -> list[str]:

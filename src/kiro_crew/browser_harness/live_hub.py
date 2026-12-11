@@ -236,6 +236,10 @@ class LiveSession:
     handback_options: list[str] = field(default_factory=list)
     #: The pending quick ask (``browser_harness.quick_ask.QuickAsk``), or ``None``.
     ask: Any = None
+    #: Steps waiting for a person's yes (``browser_harness.step_approval``), oldest first.
+    approvals: list[Any] = field(default_factory=list)
+    #: The op of the last step whose window ran out unanswered, until another opens.
+    approval_lapsed: str = ""
     #: A scoped takeover's rect (x, y, w, h) in viewport CSS pixels: while set, card
     #: input outside it is dropped (:meth:`LiveHub.input_event`). Cleared on release.
     input_rect: tuple[float, float, float, float] | None = None
@@ -350,11 +354,19 @@ def live_event(sess: LiveSession) -> dict[str, Any]:
         "loop": dict(sess.loop) if sess.loop is not None else None,
         "handback_options": list(sess.handback_options),
         "ask": sess.ask.wire() if sess.ask is not None and not sess.ask.outcome else None,
+        "approval": _approval_wire(sess),
+        "approval_lapsed": sess.approval_lapsed,
         "started_at_ms": int(sess.started_ms),
         "ended_at_ms": int(sess.ended_ms),
         # Only once something aimed: older readers see the fields they always had.
         **({"aim": dict(sess.aim)} if sess.aim is not None else {}),
     }
+
+
+def _approval_wire(sess: LiveSession) -> dict[str, Any] | None:
+    """The oldest step still waiting for a person, with its place among them, or ``None``."""
+    waiting = [a for a in sess.approvals if not a.outcome]
+    return waiting[0].wire(1, len(waiting)) if waiting else None
 
 
 def redact_wire(value: Any) -> Any:
@@ -721,6 +733,12 @@ class LiveHub:
             # The turn is over: nobody is left to read the answer.
             sess.ask.settle("cancelled")
             sess.ask = None
+            self._ask_moved(sess.session_key)
+        for approval in sess.approvals:
+            approval.settle("cancelled")
+        sess.approval_lapsed = ""
+        if sess.approvals:
+            sess.approvals.clear()
             self._ask_moved(sess.session_key)
         sess.input_rect = None
         sess.fold_on_release = False
@@ -1388,12 +1406,15 @@ class LiveHub:
         sess.handback_options = options
         self._emit(sess)
 
-    async def ask_changed(self, session_key: str) -> None:
-        """Publish the card's ``ask`` field after a quick ask was set, moved or ended."""
+    async def ask_changed(self, session_key: str) -> int:
+        """Publish the card's ``ask`` field after a quick ask was set, moved or ended.
+
+        Returns how many owner windows the event reached (``0`` with no publisher).
+        """
         sess = self._sessions.get(session_key)
-        if sess is not None:
-            await self._emit_now(sess)
+        reached = await self._emit_now(sess) if sess is not None else 0
         self._ask_moved(session_key)
+        return reached
 
     def _record_handback(self, sess: LiveSession, note: str, choice: str) -> None:
         rec = self.recorder
@@ -1656,14 +1677,17 @@ class LiveHub:
                 logger.debug("browser_live snapshot skipped a session", exc_info=True)
         return out
 
-    async def _emit_now(self, sess: LiveSession) -> None:
+    async def _emit_now(self, sess: LiveSession) -> int:
+        """Publish *sess*'s card now; how many owner windows it reached."""
         publish = self._publish
         if publish is None or not self._publishable(sess):
-            return
+            return 0
         try:
-            await publish(LIVE_EVENT, redact_wire(live_event(sess)))
+            reached = await publish(LIVE_EVENT, redact_wire(live_event(sess)))
         except Exception:
             logger.debug("browser_live publish failed", exc_info=True)
+            return 0
+        return reached if isinstance(reached, int) and not isinstance(reached, bool) else 0
 
     def _emit(self, sess: LiveSession) -> None:
         """Publish from a sync caller: scheduled on the running loop, dropped without one."""

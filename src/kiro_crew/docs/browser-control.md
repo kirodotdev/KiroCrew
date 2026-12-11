@@ -148,14 +148,14 @@ page costs the report and never the step: the step's own result stands, with a
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
-It asks you on its own card in the chat with **Allow** and **Deny** that lists
-every entry, marking a folder or a pattern, even on the default agent, unless you
-trust all tools or YOLO is on. To skip that card on one site, pick "Trust <site>
-for this chat: read, click, type, upload and run scripts" on the upload card
-itself, or "Trust reading, clicking, typing and uploading on" that site from the
-**Trust** menu of an approval card when your agent asks before each step (see
-"Trust one site" below). Both store the same grant for the session; uploads
-there then run without a card while the tab stays on that site.
+It asks you on the browser view in the chat (see "Steps that ask you" below),
+listing every entry and marking a folder or a pattern, even on the default
+agent, unless you trust all tools or YOLO is on. To stop the asks on one site,
+press "Trust <site> for this session" there, or pick "Trust reading, clicking,
+typing and uploading on" that site from the **Trust** menu of an approval card
+when your agent asks before each step (see "Trust one site" below). Both store
+the same grant for the session; uploads there then run without asking while the
+tab stays on that site.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
 `~/.kube`) still asks. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside
@@ -194,15 +194,28 @@ agent can run the browser engine's own three tools: `js` runs a piece of
 JavaScript in its tab and returns the value, `cdp` sends one Chrome DevTools
 Protocol command to its tab and returns the answer, and `http_get` fetches a
 public web address as plain HTTP, without the browser's cookies, and returns the
-page (a redirect comes back as its new address, which takes another step). Each one asks you on its own card in the chat with
-**Allow** and **Deny**, even on the default agent, which runs other browser steps
-without asking. All three run without a card when you trust all tools or YOLO
+page (a redirect comes back as its new address, which takes another step). Each one asks you on the browser view in the chat,
+even on the default agent, which runs other browser steps without asking. All three run without asking when you trust all tools or YOLO
 is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
-and `js` also runs without a card in the agent's current tab on a site you trusted
+and `js` also runs without asking in the agent's current tab on a site you trusted
 for reading, clicking, typing and uploading; a page that tells the agent to run a
-script or a DevTools command can then make it run one without asking. One Allow runs that one step. With no dashboard window open to
-answer it, the step is not run. The card says what the step can do:
-`cdp` can read every site's cookies and control every tab. They work only on the agent's own tabs: naming one of your tabs is
+script or a DevTools command can then make it run one without asking. One Allow once runs that one step. The view says what the step can do:
+`cdp` can reach other sites and tabs.
+
+**Steps that ask you.** A step that needs your yes waits under the live browser
+picture in the chat (and in the big view), showing the whole call and the
+buttons **Allow once** and **Deny**, plus **Trust <site> for this session** on an
+upload or a script in the agent's current tab. There is no box to type an
+answer in. If you send a chat message instead, the step does not run and the
+agent reads your message. A step waits 30 minutes, whether or not you are
+looking at that chat; while it waits, the chat's row shows that it waits for you
+and the bell (and your phone, if you turned on notifications) links to it.
+Several waiting steps show one at a time; trusting the site answers every one
+waiting that offers it. Trust is not offered for a file in a folder the sandbox
+hides, when your operator's settings ask before each browser step, or for a step
+a Dashboard card started. With no dashboard chat to show the step (a channel, a
+Crew Mode worker), or no dashboard window open at all, the step is not run; it
+is not run either while the live browser view is turned off. They work only on the agent's own tabs: naming one of your tabs is
 refused, and a DevTools command that would hand the browser a file on your computer is
 refused too (use `upload`). `iframe_target` finds an embedded frame from another site inside the
 agent's tab, so `js` can run in it. The security log records which one ran, the DevTools command's name or
