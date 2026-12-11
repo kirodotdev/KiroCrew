@@ -96,6 +96,8 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
             body: i18nT('hooks.useWebSocket.approval_waiting', { name: data.content || i18nT('hooks.useWebSocket.unknown') }),
             silent: true,
             tag: `kirocrew-approval:${data.slot}:${requestId}`,
+            // The click opens the session waiting on the prompt.
+            data: { slot: data.slot },
           })
         }
       }
