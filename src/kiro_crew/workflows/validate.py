@@ -500,8 +500,9 @@ class ValidationResult:
     ok: bool
     errors: list[str] = field(default_factory=list)
     meta: dict[str, Any] | None = None
-    # The compile-stage subset of ``errors``. A run refuses them like any error;
-    # a save path keeps saving such a script, as it did before ``validate``
+    # The subset of ``errors`` that only stops a run: compile-stage errors and
+    # module-level ``class`` statements. A run refuses them like any error; a
+    # save path keeps saving such a script, as it did before ``validate``
     # reported them, and returns them as warnings.
     compile_errors: list[str] = field(default_factory=list)
 
@@ -680,6 +681,23 @@ def _check_undefined_names(source: str, errors: list[str]) -> None:
             f"undefined name '{name}' — not available in the workflow sandbox "
             f"(only ctx, safe builtins, and module-level helpers are; no imports)"
         )
+
+
+def _class_statement_errors(tree: ast.Module) -> list[str]:
+    """One error per module-level ``class`` statement, in source order.
+
+    A ``class`` statement compiles, and building the class at run time calls the
+    ``__build_class__`` builtin, which is not in ``SAFE_BUILTINS``. At module level
+    the statement always runs, so such a script passes every other check and then
+    raises ``NameError`` at ``exec``. One inside a function or a branch fails only
+    when that path runs, and is not reported.
+    """
+    return [
+        f"class statement '{node.name}' at line {node.lineno} — not available in the "
+        f"workflow sandbox (it cannot build a class; use a dict or a function)"
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+    ]
 
 
 def _is_ctx_call(node: ast.AST, methods: frozenset[str]) -> str | None:
@@ -905,7 +923,11 @@ def validate(source: str, *, max_bytes: int = MAX_SCRIPT_BYTES) -> ValidationRes
             compile(tree, "<workflow>", "exec")
         except SyntaxError as exc:
             compile_errors.append(f"syntax error: {exc}")
-            errors.extend(compile_errors)
+        # A module-level ``class`` statement compiles and then always fails at
+        # ``exec`` (no ``__build_class__`` in the sandbox). It is kept with the
+        # compile-stage errors: a run refuses the script, a save path keeps saving it.
+        compile_errors.extend(_class_statement_errors(tree))
+        errors.extend(compile_errors)
     except RecursionError:
         # Every walk above recurses with the tree's depth; a script deep enough
         # to exhaust the stack is refused, not surfaced as a server error.
