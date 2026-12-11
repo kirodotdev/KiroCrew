@@ -509,9 +509,7 @@ def test_a_restore_that_changes_crons_is_refused_while_the_gateway_runs(
     assert "kirocrew stop" in capsys.readouterr().out
 
 
-def test_a_gateway_that_serves_no_port_still_refuses_a_crons_restore(
-    tmp_path, monkeypatch, capsys
-):
+def test_a_gateway_that_serves_no_port_still_refuses_a_crons_restore(tmp_path, monkeypatch, capsys):
     """A Slack-only gateway answers no port probe, but it holds the home's instance lock."""
     from kiro_crew.gateway_lock import GatewayLock
 
@@ -577,12 +575,13 @@ def test_an_unreadable_live_script_refuses_the_restore_by_name(tmp_path, monkeyp
 
 @pytest.mark.parametrize(
     "crons",
-    ["absent", pytest.param("broken-link", marks=requires_symlinks),
-     pytest.param("looping-link", marks=requires_symlinks)],
+    [
+        "absent",
+        pytest.param("broken-link", marks=requires_symlinks),
+        pytest.param("looping-link", marks=requires_symlinks),
+    ],
 )
-def test_an_app_job_is_exempt_only_when_crons_is_absent_or_resolvable(
-    tmp_path, monkeypatch, crons
-):
+def test_an_app_job_is_exempt_only_when_crons_is_absent_or_resolvable(tmp_path, monkeypatch, crons):
     from types import SimpleNamespace
 
     from kiro_crew.snapshot_cron_scripts import _runs_its_own_app_script
@@ -695,7 +694,9 @@ def test_an_app_folder_linked_into_crons_is_not_exempt(tmp_path, monkeypatch):
     (dst / "apps").mkdir()
     (dst / "apps" / "x").symlink_to(dst / "crons", target_is_directory=True)
     spec = f"{dst / 'apps' / 'x' / 'digest.py'}:run"
-    CronService(base_dir=dst).add_job("app-job", "", every_secs=600, script=spec, created_by="app:x")
+    CronService(base_dir=dst).add_job(
+        "app-job", "", every_secs=600, script=spec, created_by="app:x"
+    )
 
     assert _restore(bundle, "replace") == 0
 
