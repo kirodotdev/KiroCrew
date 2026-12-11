@@ -33,6 +33,16 @@ function srcdocDocument(app: string, entry: string): string {
   return execFileSync(PYTHON, ['-c', program, app, entry], { encoding: 'utf8' })
 }
 
+/** The `script-src` hash of the inline module the frame runs from the app module at *file*. */
+function moduleHash(file: string): string {
+  const program = [
+    'import sys, pathlib',
+    'from kiro_crew.apps import frame_script_hashes as f',
+    'sys.stdout.write(f.app_module_hash(pathlib.Path(sys.argv[1]).read_bytes()))',
+  ].join('\n')
+  return execFileSync(PYTHON, ['-c', program, file], { encoding: 'utf8' }).trim()
+}
+
 /** True for a request the card frame made itself (no cookie reaches the proxy). */
 function fromCardFrame(page: Page, request: Request): boolean {
   try {
@@ -64,6 +74,20 @@ async function setUp(page: Page, opts: { app: string; fixture: string; proxy: bo
     if (proxy && fromCardFrame(page, route.request())) return route.fulfill(LOGIN_PAGE)
     return route.fulfill({ status: 404, body: '' })
   })
+  // The fallback frame runs the module inline, and the dashboard's script-src names
+  // the hash of each enabled app's module (apps/frame_script_hashes.py). This app is
+  // stubbed in rather than installed, so the shell's header gets the one hash the
+  // gateway would have published for it.
+  if (proxy) {
+    const hash = moduleHash(join(HERE, 'fixtures', fixture, 'ui', 'lp.mjs'))
+    await page.route('**/', async (route) => {
+      if (route.request().resourceType() !== 'document') return route.fallback()
+      const response = await route.fetch()
+      const headers = response.headers()
+      const policy = (headers['content-security-policy'] ?? '').replace(/script-src /, `script-src ${hash} `)
+      return route.fulfill({ response, headers: { ...headers, 'content-security-policy': policy } })
+    })
+  }
   await page.route(`**/apps/${app}/ui/lp.mjs`, (route) => {
     if (proxy && fromCardFrame(page, route.request())) return route.fulfill(LOGIN_PAGE)
     return route.fulfill({

@@ -180,11 +180,13 @@ def _apply_security_headers(
        ``immutable`` instead (see ``_IMMUTABLE_PATH_PREFIXES``).
     2. Content-Security-Policy — defense-in-depth against XSS. Primary XSS
        protection is rehypeSanitize (strips script/iframe/form/foreignObject
-       at HAST level before rendering). CSP allows ``'unsafe-inline'``
-       because widget iframes (blob: sandbox) inherit parent CSP per W3C
-       spec — inline scripts in widgets need it. Widget isolation is
-       enforced by ``sandbox="allow-scripts"`` (no parent DOM access) +
-       widget-level CSP meta (connect-src 'none'). When the instances
+       at HAST level before rendering). ``script-src`` allows no inline
+       script except by hash: the inline scripts of the page itself, which
+       its handler stores on the response under ``INLINE_SCRIPT_HASHES``,
+       and the scripts an app frame's srcdoc fallback runs
+       (``apps/frame_script_hashes.py``). A frame the shell builds in the
+       browser inherits this policy, so widgets and MCP Apps load from
+       ``/sandbox-doc/``, whose responses carry their own. When the instances
        feature is enabled, ``frame-src`` is extended with a loopback
        wildcard so dynamically-connected tunnel ports can be framed.
     3. Permissions-Policy — required by Chrome 143+ to permit
@@ -258,9 +260,17 @@ def _apply_security_headers(
         and is_pane_relay_bypass(request)
         and "Content-Security-Policy" in resp.headers
     )
+    from kiro_crew.apps.frame_script_hashes import frame_script_src_extra
+    from kiro_crew.dashboard.inline_script_hashes import INLINE_SCRIPT_HASHES
+
+    # The page's own inline scripts by hash, then the app-frame fallback's: a cached
+    # string, republished with the frame origins (apps/frame_script_hashes.py).
+    script_src_extra = "".join(f" {h}" for h in resp.get(INLINE_SCRIPT_HASHES, ()))
+    script_src_extra += frame_script_src_extra()
     resp.headers.setdefault(
         "Content-Security-Policy",
         _BASE_CSP.format(
+            script_src_extra=script_src_extra,
             connect_src_extra=_LOOPBACK_FRAME_SRC + APP_WEB_ORIGIN_CSP_SOURCE,
             frame_src_extra=frame_src_extra,
             frame_ancestors=frame_ancestors,

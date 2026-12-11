@@ -389,6 +389,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
     _forget_app_auto_update_state,
     _forget_app_start,
     _forget_crew_api_stops_in_memory,
+    _forget_frame_script_hashes,
     _forget_hook_load_backoff,
     _forget_hook_reconciler_stop,
     _forget_host_exec_grant_cards,

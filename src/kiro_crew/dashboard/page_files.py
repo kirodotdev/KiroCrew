@@ -21,6 +21,7 @@ from aiohttp import web
 from kiro_crew import served_dist
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.dist_file_response import DistFileResponse
+from kiro_crew.dashboard.inline_script_hashes import INLINE_SCRIPT_HASHES, inline_script_hashes
 from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.executors import discovery_executor
 
@@ -127,8 +128,17 @@ async def index(request: web.Request) -> web.Response:
     # (DNS, etc.) depends on. The mtime cache still serves repeat requests
     # without a read.
     loop = asyncio.get_running_loop()
-    html = await loop.run_in_executor(discovery_executor(), _resolve_index_html)
-    return web.Response(text=html, content_type="text/html")
+    html, hashes = await loop.run_in_executor(discovery_executor(), _resolve_shell)
+    resp = web.Response(text=html, content_type="text/html")
+    # The policy names the shell's inline scripts by hash, computed from this text.
+    resp[INLINE_SCRIPT_HASHES] = hashes
+    return resp
+
+
+def _resolve_shell() -> tuple[str, tuple[str, ...]]:
+    """The shell HTML and the hashes of its inline scripts (cached per text)."""
+    html = _resolve_index_html()
+    return html, inline_script_hashes(html)
 
 
 async def logo(request: web.Request) -> web.StreamResponse:
