@@ -21880,6 +21880,7 @@
     "graph_changed": "O grafo mudou depois que você desenhou este retângulo. Desenhe-o novamente.",
     "graph_selected": "{{formatted}} selecionados",
     "graph_found": "{{formatted}} encontrados",
+    "graph_details": "Detalhes",
     "show_in_memories": "Ver em Memórias",
     "filters_width": "Largura dos filtros",
     "select": "Selecionar",

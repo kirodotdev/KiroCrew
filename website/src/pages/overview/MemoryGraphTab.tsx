@@ -135,6 +135,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const jump = useJumpToMemories()
   /** The memory a tap or Enter opened, shown over the graph (MemoryGraphDetail). */
   const [opened, setOpened] = useState<(Pick<GraphNodeRow, 'id' | 'ref' | 'record' | 'cluster' | 'label'> & { at?: string }) | null>(null)
+  /** The controls' box, which a phone's small card for the opened memory covers; and whether it does now. */
+  const [peekHost, setPeekHost] = useState<HTMLDivElement | null>(null)
+  const [peeking, setPeeking] = useState(false)
   /** The opened memory's focus on the canvas (clickFocus), set with `opened`; null while none is open. */
   const clickRef = useRef<ClickFocus | null>(null)
   /** Its lines growing out of it on the open (linkGrow); the patched line shader reads it each draw. */
@@ -1791,7 +1794,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // which every state's layout holds in place (`anchorDetail`). A re-read, a failed
   // read, an empty store or a dropped picture moves that element; nothing remounts.
   // One mount per open (keyed by the memory), so every open reads that memory again.
-  const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} label={opened.label} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone}
+  const detail = opened && <MemoryGraphDetail key={opened.id} store={store} record={opened.record} nodeRef={opened.ref} label={opened.label} topic={topicLine(openedNow(opened)?.cluster ?? Number.NaN)} phone={phone} peekHost={peekHost} onPeek={setPeeking}
     related={connected.rows.length ? <ConnectedMemories rows={connected.rows} onPick={pickConnected} onSelectAll={selectAllPick(opened) ? selectAll : undefined} /> : undefined} focusOnOpen={pickedFromList.current === opened.id}
     top={columnPx > 0 ? 12 + columnPx + 8 : undefined}
     onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}
@@ -1826,7 +1829,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const keptFree = (size: { width: number; height: number }) => Math.max(CONTROLS_BOX(size, touch).height, touchSelect ? size.height - SELECT_HINT_BOX(size, touch).y : 0)
   return withDetail(<Card className="mb-0 max-w-none">
     {title}
-    {controls(counts, { hidden: held })}
+    {/* Held in place unseen under a phone's small card: the typed search and the kind stay as they were. */}
+    <div ref={setPeekHost} className="relative mb-3">{controls(counts, { hidden: held || peeking })}</div>
     <div ref={wrapRef} className="relative">
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's own keyboard surface (arrows move between memories, Enter opens one), like CanvasEditor's */}
       <div key="canvas" ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
