@@ -12,6 +12,7 @@ These drive the real ``_run_chat`` through ``turn_harness.run_turn`` on a worker
 slot whose Bot thread exists, and count the reports the turn end records for that
 Bot (``mate_thread_wakes._pending``). The Bot thread is held by a person's Stop,
 so the report waits there instead of starting a hidden turn the harness would cut.
+The last test reads the live browser card a wake's turn opened: its end folds it.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from turn_harness import SlotSpec, TurnContext, TurnScript, run_turn
 
 from kiro_crew import members as members_mod
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
+from kiro_crew.browser_harness import live_hub
 from kiro_crew.dashboard import mate_thread_wakes
 from kiro_crew.dashboard.state import MONITOR_WAKE_PREFIX
 from kiro_crew.monitoring.completion import MonitorCompletionHook
@@ -126,3 +128,28 @@ async def test_a_depth_one_turn_without_a_monitor_hook_still_reports_nothing():
         slot=SlotSpec(key=WORKER),
     )
     assert _reports(states[0]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("wake", "folded"), [(True, True), (False, False)], ids=["wake", "nested"])
+async def test_a_monitor_wake_turn_that_browsed_folds_its_live_browser_card(
+    monkeypatch, wake, folded
+):
+    # The turn's first ``browser`` op opens the card (``handlers/browser_ops``);
+    # the wake's end is the turn's end, a nested depth-1 exit is not.
+    monkeypatch.setattr(live_hub, "_HUB", None)
+
+    def _browsing(ctx: TurnContext) -> None:
+        live_hub.get_live_hub().turn_started(ctx.slot.key, "turn-1")
+
+    await run_turn(
+        TurnScript(
+            message=WAKE if wake else "hello",
+            user_row=not wake,
+            events=_ANSWERED,
+            setup=_browsing,
+            run_kwargs=_monitor_wake_kwargs() if wake else {"_prompt_depth": 1},
+        ),
+        slot=SlotSpec(key=WORKER),
+    )
+    assert live_hub.get_live_hub().get(WORKER).ended is folded
