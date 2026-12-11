@@ -506,12 +506,13 @@ def _read_owner_transfer_config(
     Read with the validated git in the operator's NORMAL env (*clone_env*, which
     keeps the global config in scope), naming the ``--system`` and ``--global``
     scopes on every read so no repository's local config is ever read. The
-    subset is deliberately narrow: the credential helpers an owner configured
-    (``credential.helper`` and per-URL ``credential.<url>.helper`` / ``.username``,
-    plus ``credential.useHttpPath`` so a path-scoped helper still gets the path)
-    the host's TLS and proxy (``http.sslCAInfo`` / ``sslCAPath`` / ``sslBackend`` /
-    ``sslVerify`` / ``sslCert`` / ``sslKey`` / ``proxy``) as they apply to
-    *git_url* (``--get-urlmatch``).
+    subset is deliberately narrow: every ``credential.*`` key an owner configured
+    (``credential.helper``, the per-URL ``credential.<url>.*`` forms, and a
+    helper's own settings such as Git Credential Manager's
+    ``credential.credentialStore``; none of them changes which host the
+    transfer connects to), and the host's TLS and proxy (``http.sslCAInfo`` /
+    ``sslCAPath`` / ``sslBackend`` / ``sslVerify`` / ``sslCert`` / ``sslKey`` /
+    ``proxy``) as they apply to *git_url* (``--get-urlmatch``).
     NOTHING else -- no ``http.<url>.followRedirects``, ``url.<x>.insteadOf`` or
     ``include`` / ``includeIf`` of its own -- so a redirect, an
     insteadOf rewrite or an include can never reach the transfer. Best-effort:
@@ -579,10 +580,7 @@ def _read_owner_transfer_config(
         for record in proc.stdout.split("\0"):
             if not record:
                 continue
-            key, value = _config_record(record)
-            low = key.lower()
-            if low == "credential.helper" or low.endswith((".helper", ".username", ".usehttppath")):
-                pairs.append((key, value))
+            pairs.append(_config_record(record))
     return pairs
 
 

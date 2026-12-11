@@ -552,6 +552,53 @@ async def test_credential_store_is_read_only_for_an_owner_designated_transfer(
         assert sent, "owner-designated transfer did not authenticate from credential.helper=store"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the planted credential helper is a /bin/sh script"
+)
+@pytest.mark.parametrize("index_originated", [False, True], ids=["owner", "index"])
+@pytest.mark.asyncio
+async def test_a_url_scoped_helper_gets_its_credential_store_setting(
+    auth_recorder, monkeypatch, tmp_path, index_originated
+):
+    """A Git Credential Manager style setup: a URL-scoped ``credential.<url>.helper``
+    that answers only when it can read ``credential.credentialStore``. The owner
+    transfer carries both keys, so the helper signs in; the index transfer carries
+    neither, so no credential is ever sent. The sandbox is passed through for the
+    reason given in the credential store test above."""
+    url, auths = auth_recorder
+    _passthrough_sandbox(monkeypatch, checkout)
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    helper = tmp_path / "gcm-like.sh"
+    store_read = f"{shlex.quote(_GIT)} config --get credential.credentialStore"
+    helper.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = get ] || exit 0\n'
+        f'[ "$({store_read})" = plaintext ] || exit 0\n'
+        "printf 'username=user\\npassword=pw\\n'\n",
+        encoding="utf-8",
+    )
+    helper.chmod(0o755)
+    origin = url.split("/owner/", 1)[0]
+    (home / ".gitconfig").write_text(
+        "[credential]\n\tcredentialStore = plaintext\n"
+        f'[credential "{origin}"]\n\thelper = {shlex.quote(str(helper))}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setattr(checkout, "is_clone_host_trusted", lambda u: True, raising=False)
+    monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: _GIT)
+    await registry._git_clone_or_pull(
+        url, "main", tmp_path / "demo", [], index_originated=index_originated
+    )
+    sent = [a for a in auths if a and a.lower().startswith("basic ")]
+    if index_originated:
+        assert not sent, "index-originated transfer ran the owner's credential helper"
+    else:
+        assert sent, "owner transfer did not pass credential.credentialStore to its helper"
+
+
 # --- gh config dir, trusted git, CLI parity ---
 
 
