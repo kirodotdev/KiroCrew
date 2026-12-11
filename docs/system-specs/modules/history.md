@@ -854,9 +854,11 @@ composer's "Continue a previous chat" suggestions
 `utils/sessionDisplayTitle.ts`. Only the shown label changes. Each surface's
 search reads the same fields as before, a pick or click opens the key, and
 resume, open and copy send the key with the same payload title as before. Session
-search still ranks an untitled row by its key, and its highlights index the
-shown label. Where nothing else on the row tells untitled sessions apart, the
-key leads the row's second line, never its name: a session search hit with no
+search still ranks an untitled row that holds a message by its key, and its
+highlights index the shown label; a never-used session (titled only by its key and
+with no message, by the one test Older Sessions shares) is not a hit for any query, `title:`
+included, and is left out of the word weights. Where nothing else on the row tells
+untitled sessions apart, the key leads the row's second line, never its name: a session search hit with no
 body snippet (the query highlighted there) and a "Continue a previous chat"
 suggestion (beside its date).
 
