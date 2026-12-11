@@ -111,7 +111,7 @@ ALLOWED_WHILE_CLOSED: dict[str, frozenset[str]] = {
 #: Static bundle prefixes served while the gate is closed (GET/HEAD only).
 ALLOWED_PREFIXES_WHILE_CLOSED: tuple[str, ...] = ("/assets/", "/fonts/")
 
-_PWA_ICON_RE = re.compile(r"^/icon-\d+\.png$")
+_PWA_ICON_RE = re.compile(r"^/icon-\d+\.png\Z")
 
 ERROR_CODE = GATE_CLOSED_CODE
 
@@ -125,7 +125,7 @@ def allowed_while_closed(method: str, path: str) -> bool:
         return method in methods
     if method not in _GET:
         return False
-    return path.startswith(ALLOWED_PREFIXES_WHILE_CLOSED) or bool(_PWA_ICON_RE.match(path))
+    return path.startswith(ALLOWED_PREFIXES_WHILE_CLOSED) or bool(_PWA_ICON_RE.fullmatch(path))
 
 
 def _is_websocket_upgrade(request: web.Request) -> bool:
