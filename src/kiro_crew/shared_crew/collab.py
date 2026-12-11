@@ -59,6 +59,9 @@ SERVER_FRAMES = frozenset(
 #: WebSocket frame ``type`` the client sends to report its own activity. The
 #: server ignores any principal in it and stamps the connection's actor.
 FRAME_ACTIVITY = "shared_crew.activity"
+#: WebSocket frame ``type`` a page sends to hold or clear a draft it keeps for a
+#: session it is not showing: ``session_key`` and ``draft`` (``open`` or ``empty``).
+FRAME_KEPT_DRAFT = "shared_crew.kept_draft"
 
 #: Seconds a presence entry lives without a refresh.
 PRESENCE_TTL_SECONDS = 30

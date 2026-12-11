@@ -79,6 +79,7 @@ import EmbedQuestionCard, { useEmbedPendingQuestion } from './EmbedQuestionCard'
 import ChatFooter from '../pages/chat/ChatFooter'
 import { deriveFollowUpOptions } from './protocol'
 import { useComposerDraft } from './useComposerDraft'
+import { useEmbedDraftPresence } from './draftReport'
 import { useStopPress, type StopPhase } from '../chat-core/stop/useStopPress'
 import { sendEmbedStop } from './embedStopTransport'
 import { StopControls } from '../components/chat-input/StopControls'
@@ -970,7 +971,10 @@ function ChatEmbed({
    *  as the first edit after a slot switch, which it would otherwise take for
    *  the parent restoring that slot's draft (`useUndoHistory`). */
   const draftFromUserRef = useRef(false)
-  const setDraftFromUser = useCallback((value: string) => { draftFromUserRef.current = true; setDraft(value) }, [setDraft])
+  // Only the person's own edits (this, the editor's `onEdit` and a recovered
+  // send) say they are drafting: a slot switch restores a draft too.
+  const noteDraftEdit = useEmbedDraftPresence(slotKey, hostActive, draft)
+  const setDraftFromUser = useCallback((value: string) => { draftFromUserRef.current = true; noteDraftEdit(); setDraft(value) }, [setDraft, noteDraftEdit])
   const { pickers, onFileSelect: onPickedFile, removeFile: removeChip, anchorRef: pickerAnchorRef } = useEmbedPickers({
     api, appName, slotKey, agent, draft, setDraft: setDraftFromUser, textareaRef, stage: attachments.stage, removeFile,
   })
@@ -1217,8 +1221,9 @@ function ChatEmbed({
     // render that would refresh the ref has not happened yet.
     draftRef.current = after
     setDraft(after)
+    noteDraftEdit()
     return { text: carried ? carried.text : text, before, after }
-  }, [setDraft, carryPastes])
+  }, [setDraft, carryPastes, noteDraftEdit])
 
   /** Show a receipt's outcome on THIS embed: its own tail record appended
    *  (never replacing another send's), and the handed-back text merged into
@@ -1914,7 +1919,7 @@ function ChatEmbed({
               aria-label={i18nT('appSdk.chatEmbed.chat_message')}
               aria-describedby={pasteEditor.pastePreviewPanelId ?? undefined}
               className={`relative block w-full min-h-[38px] resize-none overflow-y-auto [scrollbar-gutter:stable] ${EMBED_EDITOR_TYPO} bg-transparent border-border rounded-md text-text outline-hidden focus-visible:border-accent transition-colors`}
-              onEdit={(value, caret) => { draftFromUserRef.current = true; openPickersForText(value, value.slice(0, caret)) }}
+              onEdit={(value, caret) => { draftFromUserRef.current = true; noteDraftEdit(); openPickersForText(value, value.slice(0, caret)) }}
               onKeyDown={e => {
                 // Tells the list continuation which keydown made the next line
                 // break, so an IME's commit Enter does not start a list item.

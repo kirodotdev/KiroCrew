@@ -277,5 +277,8 @@
  * nothing at that level.
  * Level 84 adds the `chat.turn.completed` WebSocket frame, `{slot, turn, result}`, once for
  * each turn that started in a chat the app sees, after the turn's reply is in the chat.
+ * Level 85 adds `useDraftReport`: the page reports drafts it keeps for other sessions,
+ * with no idle lapse, so an app send with `hold_for_draft` waits; and `ChatEmbed`
+ * reports its own composer's draft the way the chat page does.
  */
-export const APP_SDK_LEVEL = 84
+export const APP_SDK_LEVEL = 85

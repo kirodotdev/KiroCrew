@@ -402,3 +402,11 @@ export interface SharedCrewActivityFrame {
    *  waits. A content-free flag: the draft itself never leaves the tab. */
   draft?: 'empty' | 'open'
 }
+
+/** A draft a page keeps for a session it is not showing: held until `empty` or
+ *  until the socket closes. Content-free, like the activity frame. */
+export interface SharedCrewKeptDraftFrame {
+  type: 'shared_crew.kept_draft'
+  session_key: string
+  draft: 'empty' | 'open'
+}

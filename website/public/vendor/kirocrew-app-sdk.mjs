@@ -34,6 +34,8 @@ export const {
   useKeepAlive,
   // Mark a declared control a guide may point at (level 80).
   useGuideTarget,
+  // Hold an app send that waits for drafts while the page keeps one (level 85).
+  useDraftReport,
   // The live view of the app's own slot, take over and hand back, coordinates (level 11).
   BrowserView, useBrowserView, useBrowserCoords,
   // The dashboard's project file tree, behind the app's declared tree read (level 19).

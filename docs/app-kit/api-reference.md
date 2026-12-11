@@ -1473,6 +1473,44 @@ You may call it from several components. The page stays while any of them passes
   `useAppInfo().active` to hold back anything else of yours that touches the page
   around it.
 
+## Drafts
+
+An app send to `POST /api/chat` that sets `"hold_for_draft": true` is answered
+`409 {"code": "owner_drafting", "retry_after"}` while a person has an open draft in that
+session, and nothing is queued; retry after `retry_after` seconds. Without the field a
+send is never held.
+
+`ChatEmbed` reports its own composer for its `slotKey`, as the chat page does: open from
+the person's first edit until the draft is sent or emptied, and for at most 60 seconds
+after the last key press. It reports only while your page is shown. You write no code
+for it.
+
+`useDraftReport()` is for drafts your page keeps for sessions whose embed is not
+mounted, such as a queue of cards that each keep an unsent reply. It needs
+`APP_SDK_LEVEL >= 85` and no `permissions.api` entry.
+
+```tsx
+import { useEffect } from 'react'
+import * as sdk from '@kirocrew/app-sdk'
+
+const reportDraft = sdk.useDraftReport?.()
+const hasDraft = keptText.trim() !== ''
+useEffect(() => {
+  if (!reportDraft || !hasDraft) return
+  reportDraft(sessionKey, true)
+  return () => reportDraft(sessionKey, false)
+}, [reportDraft, sessionKey, hasDraft])
+```
+
+- Call it from an effect or an event handler, never while rendering: a render that
+  never commits would leave its hold with nothing to clear it.
+- A session you report open stays open, with no idle lapse, until you report it
+  `false`, the component that called the hook unmounts, or the tab's connection to the
+  Gateway closes. A reconnect reports it again.
+- You may hold several sessions at once, up to 64 per tab; a session the Gateway does
+  not have open is ignored.
+- Only the session key and the open flag leave the browser, never the draft.
+
 ## Session Title Ready
 
 A [`contributes.sessionCreateItems`](manifest-reference.md) row whose route answers
@@ -4447,6 +4485,8 @@ kills the child's process group once the child exits, so nothing it left running
 outlives the call;
 and level 84 adds the `chat.turn.completed` [WebSocket](#websocket-events) frame, sent
 once for every turn that started in a chat your app sees;
+and level 85 adds the page SDK's [`useDraftReport`](#drafts), and `ChatEmbed` reports
+its composer's draft;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
