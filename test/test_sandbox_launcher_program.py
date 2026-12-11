@@ -89,8 +89,9 @@ def payload(**overrides: Any) -> dict[str, Any]:
         "strict_host_key_opt": "",
         "stand_in_roots": [],
     }
-    # Emitted only when the operator configured the read-only layer.
-    optional = {"operator_readonly_dirs", "operator_writable_dirs"}
+    # Emitted only when the operator configured the read-only layer, or the plan has an
+    # optional seal.
+    optional = {"operator_readonly_dirs", "operator_writable_dirs", "optional_seals"}
     unknown = set(overrides) - set(base) - optional
     assert not unknown, f"not a payload key: {sorted(unknown)}"
     base.update(overrides)

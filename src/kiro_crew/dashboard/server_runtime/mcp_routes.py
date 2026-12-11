@@ -145,12 +145,15 @@ def _register_mcp_routes(app: web.Application) -> None:
     """Register API routes used by MCP tools (spawn, lessons, crons, etc.)."""
     # Both entrypoints register this table, so both start reading the conductor mode
     # pause file off-loop at startup; the hook returns at once.
-    from kiro_crew import crew_pause, mcp_listing_gateway
+    from kiro_crew import crew_pause, kiro_files_helper, mcp_listing_gateway
 
     app.on_startup.append(crew_pause.startup_preload)
     # The same shape: the listing relay's code stamp is read off-loop at startup, and
     # until it is in, a server that asks builds its own list.
     app.on_startup.append(mcp_listing_gateway.startup_stamp)
+    # The Kiro Files credential helper's argv (no credential) is published off-loop at
+    # startup, so a local Kiro Files client finds it (``kiro_files_helper``).
+    app.on_startup.append(kiro_files_helper.startup_publish)
     app.router.add_post("/api/spawn", handlers.api_spawn)
     app.router.add_post("/api/spawn/lost", handlers.api_spawn_lost)
     app.router.add_post("/api/spawn/mark-collected", handlers.api_spawn_mark_collected)
@@ -239,6 +242,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
+    # The Kiro Files credential helper's gateway leg: strict internal, no app claim.
+    # It answers a Files session minted from the gateway's Kiro sign-in, never the token.
+    app.router.add_post(
+        "/api/kiro-files/session", _deferred("kiro_files_session", "api_kiro_files_session")
+    )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface

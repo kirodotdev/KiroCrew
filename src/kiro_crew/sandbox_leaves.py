@@ -971,7 +971,20 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # absent until the first spawn prepares a view, and a link at the name would seal
     # the referent and leave the name replaceable.
     "skill-projection",
+    # The Kiro Files credential helper's argv (``kiro_files_helper``). A local Kiro Files
+    # client runs the command it names, outside any sandbox, on every sign-in, so a
+    # sandboxed process that could write it would choose a command run unsandboxed. The
+    # gateway is its only writer, at each start. The one FILE, not ``kiro-files``: the
+    # rest of that directory belongs to the Kiro Files client and its MCP server.
+    "kiro-files/credential-helper.json",
 )
+
+#: The :data:`_CREW_READONLY_LEAVES` whose Linux seal a spawn runs without, with a
+#: launcher warning, when it cannot be set up (the file is replaced or removed while the
+#: sandbox starts), instead of refusing the spawn. Only a file sealed for a program
+#: OUTSIDE the sandbox belongs here: before its seal existed every spawn ran without it,
+#: so a spawn refused for it would be worse than that. Never a governance ceiling.
+_CREW_OPTIONAL_SEAL_LEAVES: tuple[str, ...] = ("kiro-files/credential-helper.json",)
 
 #: Crew-home leaves that MUST stay read-write for a sandboxed process. Every entry is
 #: a deliberate exception a reviewer should re-check, not an oversight.
@@ -1318,6 +1331,9 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # mapping, answered by the read-only seal. Off the read-gate floor, so the mask
     # never covered it.
     "skill-projection",
+    # An interpreter path and a data-home path, no credential. Its risk is the write,
+    # answered by the read-only seal above.
+    "kiro-files/credential-helper.json",
 )
 
 

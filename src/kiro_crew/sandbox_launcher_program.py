@@ -160,6 +160,9 @@ class Launch:
         #: payload when no spawn asked for one, which seals none.
         self.readonly_windows = frozenset(plan.get("readonly_windows", ()))
         self.readonly_dirs = plan["readonly_dirs"]
+        #: The :attr:`readonly_dirs` a spawn runs without when their seal cannot be set
+        #: up, rather than refusing. Absent from the payload when the plan has none.
+        self.optional_seals = frozenset(plan.get("optional_seals", ()))
         self.parent_pins = plan["parent_pins"]
         #: The ``apps/<app>`` folder of each credential-masking app, pinned after every mask.
         self.mask_parent_pins = plan["mask_parent_pins"]
