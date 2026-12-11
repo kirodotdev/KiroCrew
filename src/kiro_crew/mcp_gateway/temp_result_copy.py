@@ -186,9 +186,10 @@ def _open_spill_dir() -> _Dest:
     except OSError as exc:
         raise _Refused(f"the spill folder is not a plain folder ({exc.strerror})") from exc
     try:
-        if os.fstat(fd).st_uid != os.getuid():
+        if os.fstat(fd).st_uid != platform_compat.effective_uid():
             raise _Refused("the spill folder belongs to another account")
-        os.fchmod(fd, 0o700)
+        # Owner-only: the folder holds tool results, which may carry secrets.
+        os.fchmod(fd, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions  # noqa: E501  # fmt: skip
     except BaseException:
         os.close(fd)
         raise
