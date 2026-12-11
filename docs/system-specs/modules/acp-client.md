@@ -2067,7 +2067,11 @@ cannot render (a non-primitive property, an enum of non-strings, more than
 `PROPERTIES_MAX` fields, a URL that is not http(s), no session, a numeric bound past the
 float range, an offered choice longer than `STRING_VALUE_MAX_CHARS` — a choice is sent back
 verbatim as the answer, so it is refused rather than cut) raises
-`ElicitationParseError`. `validate_form_content` checks a person's answers against
+`ElicitationParseError`. A `message` that is not a string is refused, and so is a form
+with no message; a URL ask whose `message` is absent, `null` or blank is read as an empty
+message and still put to the person, since its card names the server, the link's host and
+the link (MCP makes the field required, but a server or a gateway in front of one may
+leave it out). `validate_form_content` checks a person's answers against
 the requested fields — type, `required`, `enum` membership, and `minItems` /
 `maxItems` on a multi-select — and raises `ElicitationContentError` on a value the
 schema refuses, so a server never receives content its own schema would reject.
