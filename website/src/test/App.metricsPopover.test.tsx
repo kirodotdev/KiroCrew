@@ -438,6 +438,8 @@ describe('top-bar metrics control — collapsed band opens a popover', () => {
     await screen.findByRole('tooltip', { name: /System metrics/ })
     expect(screen.queryByTestId('topbar-metrics-error')).toBeNull()
     fireEvent.mouseLeave(btn)
+    // Closed first, so the last hover opens the card again and renders at the new clock.
+    await waitFor(() => expect(screen.queryByRole('tooltip', { name: /System metrics/ })).toBeNull())
 
     // The second missed poll in a row; once the run is 90 s old the notice shows.
     now.mockReturnValue(1_120_000)
