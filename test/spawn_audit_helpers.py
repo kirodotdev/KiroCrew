@@ -103,6 +103,9 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # it is not a child spawn (the helper it hands off to is audited apart).
         "cli_desktop_update.py::apply_after_stop",
         "cli_desktop_update.py::update_desktop_install",
+        # asyncio.run drives the owner's `security ssh-ports` keystone write in-process;
+        # it is not a child spawn.
+        "cli_security_ssh_ports.py::_write",
         # asyncio.run drives the CLI loop in-process; it is not a child spawn.
         "remote_session/client.py::main",
         "remote_session/worker.py::main",

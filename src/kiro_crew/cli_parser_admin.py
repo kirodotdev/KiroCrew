@@ -162,6 +162,15 @@ def register_security_parser(sub: _Commands) -> None:
     sec_sub = sec_parser.add_subparsers(dest="sec_action")
     sec_sub.add_parser("audit", help="Scan conversation history for suspicious tool usage")
     sec_sub.add_parser("deny-list", help="Show active deny patterns")
+    ports_parser = sec_sub.add_parser(
+        "ssh-ports",
+        help="List the loopback ports that are tunnels to other machines (owner only)",
+    )
+    ports_sub = ports_parser.add_subparsers(dest="ssh_ports_action")
+    ports_sub.add_parser("list", help="Show the listed ports")
+    for _verb, _what in (("add", "List"), ("remove", "Stop listing")):
+        _p = ports_sub.add_parser(_verb, help=f"{_what} a loopback tunnel port")
+        _p.add_argument("port", help="Port number, 1-65535, not 22")
     sel_parser = sec_sub.add_parser("events", help="Show recent security event log entries")
     sel_parser.add_argument(
         "-n",
