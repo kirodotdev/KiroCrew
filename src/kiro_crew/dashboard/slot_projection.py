@@ -429,11 +429,44 @@ class SlotProjection:
         # the pane would stay idle -- no Stop, and Resume offered on a reply
         # still being written.
         turn_pin = _running_turn_pin(slot)
-        turn_identity: dict[str, object] = (
-            {}
-            if in_flight and not slot.turn_running
-            else {"turn": slot._turn_generation, "turn_gen": chunk_generation()}
-        )
+        turn_identity: dict[str, object] = {}
+        if in_flight and not slot.turn_running:
+            # New dashboards need to distinguish a known pre-dispatch boundary
+            # from an older gateway that exposes no visible-turn identity at
+            # all. Without the sentinel, a cold mount falls back to transcript
+            # opener changes and can create one tip scope for this reservation
+            # and another for the real turn.
+            turn_identity["turn_lineage_pending"] = True
+            if slot.running:
+                # A local reservation has not assigned its task yet. The task
+                # setter advances the raw generation exactly once before the
+                # model turn can be admitted, so this is the inclusive lower
+                # bound for the visible lineage that satisfies the reservation.
+                # A linked-session lease has no local generation and therefore
+                # deliberately retains only the unordered sentinel above.
+                turn_identity["turn_lineage_pending_gen"] = chunk_generation()
+                turn_identity["turn_lineage_pending_turn"] = slot._turn_generation + 1
+        else:
+            turn_identity = {
+                "turn": slot._turn_generation,
+                "turn_gen": chunk_generation(),
+            }
+            # ``slot.task`` also holds SDK validation reservations and queue
+            # drain helpers. They bump the raw fencing generation but have not
+            # admitted a model turn, so publishing them as a visible lineage
+            # would open one optional-UI scope before the real turn and another
+            # when it lands. At rest the completed lineage remains the baseline;
+            # while running, only the admitted turn's marker may publish it.
+            if not slot.turn_running or slot._turn_in_flight_generation == slot._turn_generation:
+                turn_identity["turn_lineage"] = slot._turn_lineage_generation()
+            else:
+                turn_identity["turn_lineage_pending"] = True
+                # Validation/drain tasks have already advanced the raw
+                # generation. Admission may keep this generation or skip past
+                # it (for example when an SDK validation task is replaced), so
+                # publish the current value as an inclusive lower bound.
+                turn_identity["turn_lineage_pending_gen"] = turn_identity["turn_gen"]
+                turn_identity["turn_lineage_pending_turn"] = slot._turn_generation
         # At rest, the newest durable row that is not a boot's Trust row: the list
         # orders the chat by this, and that row is nobody's turn. A chat whose only
         # rows are a boot's (Trust picked before its first message) is ordered by

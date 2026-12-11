@@ -63,7 +63,10 @@ def test_a_reserved_turn_names_no_turn_and_no_run_fields_yet() -> None:
 
     row = slot.to_dict()
 
-    assert "turn" not in row and "turn_gen" not in row
+    assert "turn" not in row and "turn_gen" not in row and "turn_lineage" not in row
+    assert row["turn_lineage_pending"] is True
+    assert row["turn_lineage_pending_gen"]
+    assert row["turn_lineage_pending_turn"] == 4
     assert row["run_started_ts"] is None
     assert row["turn_project"] is None
     assert row["wake_starting"] is False
@@ -78,6 +81,8 @@ def test_the_restart_shape_still_reads_interrupted() -> None:
     assert row["running"] is False
     assert row["interrupted"] is True
     assert row["turn"] == 3 and row["turn_gen"]
+    assert row["turn_lineage"] == 3
+    assert "turn_lineage_pending" not in row
 
 
 def test_the_row_flips_to_interrupted_once_the_reservation_is_dropped_without_a_task() -> None:
@@ -95,13 +100,77 @@ def test_a_running_task_reads_as_before() -> None:
     task = MagicMock()
     task.done.return_value = False
     slot.task = task
+    slot._turn_in_flight_generation = slot._turn_generation
 
     row = slot.to_dict()
 
     assert row["running"] is True
     assert row["interrupted"] is False
     assert row["turn"] == 4 and row["turn_gen"]
+    assert row["turn_lineage"] == 4
+    assert "turn_lineage_pending" not in row
     assert row["run_started_ts"] is not None
+
+
+def test_a_validation_task_does_not_publish_a_visible_turn_lineage() -> None:
+    """The app SDK reserves an idle slot by assigning its validation task, then
+    replaces it with the real turn. Both assignments bump the raw fencing
+    generation, but only the admitted model turn is a visible turn boundary."""
+    slot = _slot_with_trailing_user_row()
+    reservation = MagicMock()
+    reservation.done.return_value = False
+    slot.task = reservation
+
+    reserved = slot.to_dict()
+
+    assert reserved["turn"] == 4 and reserved["turn_gen"]
+    assert "turn_lineage" not in reserved
+    assert reserved["turn_lineage_pending"] is True
+    assert reserved["turn_lineage_pending_gen"] == reserved["turn_gen"]
+    assert reserved["turn_lineage_pending_turn"] == 4
+
+    slot._turn_in_flight_generation = slot._turn_generation
+
+    admitted = slot.to_dict()
+    assert admitted["turn_lineage"] == 4
+    assert "turn_lineage_pending" not in admitted
+
+
+def test_projection_keeps_raw_turn_fencing_separate_from_visible_lineage() -> None:
+    slot = _slot_with_trailing_user_row()
+    slot._turn_generation = 8
+    slot._turn_lineage = (8, 6)
+
+    row = slot.to_dict()
+
+    assert row["turn"] == 8
+    assert row["turn_lineage"] == 6
+
+
+def test_an_own_recovery_publishes_its_raw_generation_as_the_pending_floor() -> None:
+    """A recovery task advances raw fencing while retaining its predecessor's
+    visible lineage. The pending lower bound must therefore stay above that
+    lineage so the client does not mistake recovery for a new visible turn."""
+    slot = _slot_with_trailing_user_row()
+    slot._turn_generation = 7
+    slot._turn_lineage = (7, 6)
+    recovery = MagicMock()
+    recovery.done.return_value = False
+    slot.task = recovery
+    slot._turn_lineage = (slot._turn_generation, 6)
+
+    row = slot.to_dict()
+
+    assert row["turn"] == 8
+    assert row["turn_lineage_pending"] is True
+    assert row["turn_lineage_pending_gen"] == row["turn_gen"]
+    assert row["turn_lineage_pending_turn"] == 8
+    assert "turn_lineage" not in row
+
+    slot._turn_in_flight_generation = slot._turn_generation
+    admitted = slot.to_dict()
+    assert admitted["turn_lineage"] == 6
+    assert "turn_lineage_pending" not in admitted
 
 
 def test_a_linked_channel_turn_reads_as_before() -> None:
@@ -114,7 +183,10 @@ def test_a_linked_channel_turn_reads_as_before() -> None:
     assert slot.linked_turn_running is True
     assert row["running"] is True
     assert row["interrupted"] is False
-    assert "turn" not in row and "turn_gen" not in row
+    assert "turn" not in row and "turn_gen" not in row and "turn_lineage" not in row
+    assert row["turn_lineage_pending"] is True
+    assert "turn_lineage_pending_gen" not in row
+    assert "turn_lineage_pending_turn" not in row
 
 
 def test_turn_in_flight_is_the_slots_own_running_rule_or_the_linked_lease() -> None:

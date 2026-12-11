@@ -3,7 +3,7 @@
  * ThinkingTip.tsx). Loaded with ThinkingTip.tsx, after the first paint, so it
  * stays out of the dashboard's first load.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { motion } from 'framer-motion'
 import { X } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -41,8 +41,16 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
   // wraps or ends in an ellipsis there. A tip that does not fit is not shown
   // (and not counted as shown) until a wider screen makes room.
   const phone = useIsMobile()
-  const [fits, setFits] = useState(!phone)
-  useEffect(() => { if (!phone || fits) onShown() }, [onShown, tip.id, phone, fits])
+  const [phoneFit, setPhoneFit] = useState({
+    tipId: tip.id,
+    phone,
+    fits: !phone,
+  })
+  // A form or tip change invalidates the old phone measurement immediately.
+  // In particular, desktop → phone must not reuse desktop's optimistic `true`
+  // for one layout pass and claim a tip that the phone will hide as too long.
+  const fits = !phone
+    || (phoneFit.phone && phoneFit.tipId === tip.id && phoneFit.fits)
   // Desktop: the row wraps (ChatFooter), so a tip too long for the space after
   // "Thinking..." drops to its own line and wraps there.
   const ref = useRef<HTMLDivElement>(null)
@@ -55,9 +63,15 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
     const measure = phone
       ? () => {
           const content = contentRef.current
-          setFits(!!content && content.offsetWidth <= el.clientWidth)
+          const next = !!content && content.offsetWidth <= el.clientWidth
+          setPhoneFit(cur => cur.phone && cur.tipId === tip.id && cur.fits === next
+            ? cur
+            : { tipId: tip.id, phone: true, fits: next })
         }
       : () => {
+          setPhoneFit(cur => !cur.phone && cur.tipId === tip.id && cur.fits
+            ? cur
+            : { tipId: tip.id, phone: false, fits: true })
           const status = el.previousElementSibling as HTMLElement | null
           setOwnLine(!!status && el.offsetTop > status.offsetTop + status.offsetHeight / 2)
         }
@@ -67,6 +81,12 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
     ro.observe(row)
     return () => ro.disconnect()
   }, [tip.id, phone])
+  // `useLayoutEffect` lets a losing arbitration candidate disappear before
+  // paint. On phones it runs only after a current measurement says the whole
+  // row fits, so an invisible measurement row never reserves the turn.
+  useLayoutEffect(() => {
+    if (!phone || fits) onShown()
+  }, [onShown, tip.id, phone, fits])
   const text = (
     <span className={phone ? 'whitespace-nowrap' : 'min-w-0 break-words'} data-testid="thinking-tip-text">
       <span className="text-accent" data-testid="thinking-tip-label">{i18nT('components.markdownPanel.tip')}</span>{' '}

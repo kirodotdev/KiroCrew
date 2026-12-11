@@ -5,6 +5,7 @@ Kiro Crew surfaces a compact feature tip above the chat composer while a turn is
 ## How It Works
 
 - The client waits 10 seconds into a running turn before requesting a tip and shows at most one tip per turn.
+- The thinking-row and composer placements share one turn-level claim. Whichever has an eligible tip first owns that turn; dismissing or temporarily hiding it does not bring the other placement forward until the next turn.
 - A tip is an in-flow card in the composer's width wrapper: it takes real layout space and pushes the conversation upward instead of covering chat content.
 - Tips do not fetch or display in temporary sessions, split view, or the embedded sessions view, and they yield to functional above-composer surfaces such as question cards, queued messages, folder suggestions, and active subagent or workflow progress.
 - Candidates include hand-authored actionable tips, generated tips, and a catalog fallback built from allowlisted feature docs. A background model call uses the local context to generate candidates; selection blends random exploration with weighted, newer-biased selection.
@@ -22,6 +23,7 @@ While a turn runs, the "Thinking…" line can also show one short tip about a da
 - On a phone (a window under 768 px wide) the tip sits on its own line under "Thinking…". It shows only when it fits on that one line; a longer tip is not shown. Tips for desktop-only controls (Split View, the Terminal rail, Focus mode) never show on a phone. The Focus mode tip does not show on a touch screen at any width either, because Focus mode is not offered there.
 - Hover the tip and click its X to dismiss it for good. The Feature Tips switch turns these off too.
 - Showing or dismissing one does not start the card's cadence gate.
+- While this placement owns a turn, the composer tip stays hidden and records no `shown` feedback. The reverse is also true when the composer tip wins first.
 
 ## Controls
 

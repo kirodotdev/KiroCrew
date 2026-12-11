@@ -285,6 +285,17 @@ export interface ChatDonePayload extends TurnIdentityFields {
 }
 
 export interface ChatSlot extends TurnIdentityFields {
+  /** User-visible turn generation. Unlike `turn`, this stays fixed across an
+   *  automatic recovery retry owned by the same turn. Absent on older gateways. */
+  turn_lineage?: number
+  /** A task/reservation is in flight, but no visible model turn has been
+   *  admitted yet. Prevents opener-only fallback on new gateways. */
+  turn_lineage_pending?: boolean
+  /** Process generation for an ordered local pending boundary. Absent when
+   *  the in-flight work belongs only to a linked session. */
+  turn_lineage_pending_gen?: string
+  /** Inclusive minimum visible lineage that satisfies the pending boundary. */
+  turn_lineage_pending_turn?: number
   /** Which namespace `agent` was chosen in: a configured member, a shared
    *  provider template, or "" when the choice was made by name alone or came
    *  back from history. Display provenance for the picker's selected row; the

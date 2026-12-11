@@ -255,6 +255,7 @@ def caller(monkeypatch):
     )
     monkeypatch.setattr(route_mod, "_backend", lambda backend: backend or "kas")
     monkeypatch.setattr(route_mod, "_spec_agent", lambda name, _project: name)
+    _gateway(monkeypatch)
     # No skill anywhere, so a query's answer is its servers alone; a test of the
     # skill half sets its own.
     monkeypatch.setattr(route_mod, "_worker_skill_keys", lambda *_a: (set(), set()))

@@ -227,6 +227,18 @@ async def _begin_local_turn_marker(
     # and the restore would judge the previous turn's tail instead. With the
     # copy on the metadata line the restore puts the row back first.
     slot._turn_in_flight_prompt = _local_turn_opening_row(slot, opener)
+    # Task publication happens before this marker is current, so its leading
+    # slots push can only advertise a pre-dispatch boundary. Publish again now
+    # that the user-visible lineage is authoritative. The slots broadcaster
+    # coalesces bursts and re-serializes on its trailing edge, so this is cheap
+    # when admission follows task publication immediately and decisive when the
+    # leading edge already reached the dashboard.
+    # Publication is advisory: a malformed projection in another slot must not
+    # refuse this turn after its marker has become authoritative. The suspended
+    # flush preserves the immediate snapshot while using the broadcaster's
+    # established non-aborting failure path.
+    with state.suspend_slots_push():
+        state.push_slots_update()
     await _turn_admitted(slot, slot._turn_in_flight_prompt)
     log = state.conversation_log
     if log is None:

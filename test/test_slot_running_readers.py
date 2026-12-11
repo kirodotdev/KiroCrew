@@ -349,7 +349,6 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A restored note hold is flushed only while no turn executes:
                 # the caller's own reservation must not hold the note back.
                 ("slot_buffers.py", "flush_restored_hold"),
-                ("slot_projection.py", "SlotProjection.to_dict"),
                 # The running turn's project names only a turn that has claimed
                 # its session; a reservation has none yet.
                 ("slot_projection.py", "_running_turn_pin"),
@@ -375,6 +374,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),
                 ("session_activity.py", "session_activity_for_key"),
+                # The slot projection publishes both the executing turn and a
+                # local reservation's pending lineage boundary.
+                ("slot_projection.py", "SlotProjection.to_dict"),
                 # The side panel's steer into a Crew Mode worker: a RUNNING turn takes
                 # it as a steer, and only an unreserved slot has its queued text
                 # started now, the composer's own two questions.

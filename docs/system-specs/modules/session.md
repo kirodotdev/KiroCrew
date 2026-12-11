@@ -92,8 +92,17 @@ Stop still rejects it: only a user row clears the tool log, so a turn the
 gateway starts with an `inject`, `subagent` or `nudge` row would otherwise
 show that call running again. The slots row and terminal
 `chat_done` carry the slot's monotonic `_turn_generation` as `turn` together
-with the process-local `chunk_generation()` as `turn_gen`. While a turn is in
-flight the row also carries `run_started_ts`, the epoch second
+with the process-local `chunk_generation()` as `turn_gen`. The slots row also
+carries `turn_lineage`, the user-visible turn number that stays fixed across
+automatic recovery owned by the same request. A running task or reservation
+that has not admitted a model turn carries `turn_lineage_pending: true` instead.
+A local pending boundary also carries `turn_lineage_pending_gen` and the
+inclusive `turn_lineage_pending_turn` floor; linked-session-only work has no
+local generation and keeps the unordered boolean alone. The admission marker
+publishes another slots update once the lineage becomes authoritative, so a
+client can distinguish the sole admitted turn from a stale predecessor without
+inferring a visible turn from the transcript opener. While a turn is in flight
+the row also carries `run_started_ts`, the epoch second
 (`run_clock.wall_now()`, read with the `_run_started_at` stamp the run's final
 `chat_done` measures `run_seconds` from) that the chat's running-turn clock
 (`TurnClock.tsx`) counts up from, once the turn has run past

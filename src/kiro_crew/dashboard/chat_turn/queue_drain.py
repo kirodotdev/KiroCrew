@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard.channel_prompt import PROMPT_ON_CHANNEL_META_KEY, batch_prompt_on_channel
 from kiro_crew.dashboard.chat_delivery import (
     BACKGROUND_START_TASKS,
+    DRAINED_QUEUE_ID_META_KEY,
     EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
     SOUND_AUTOMATION_META_KEY,
@@ -1188,6 +1189,21 @@ async def _start_next_queued_turn(
         slot._pending_synthesis = False
         slot._synthesis_rechecks = 0
 
+    # One durable identity for this drain, not one identity per queue card.
+    # With merging enabled the client receives one pop per consumed entry but
+    # hydration later replaces those temporary rows with one persisted row. The
+    # last entry is the live transcript's latest opener, so every pop and the
+    # persisted row use its id.
+    _drain_writes_row = (
+        not _drains_as_user or responsive_chat.reusable_row(slot, consumed, next_msg) is not None
+    )
+    _last_queue_id = consumed[-1].get("id") if consumed else None
+    _drained_queue_id = (
+        _last_queue_id
+        if not _drain_writes_row and isinstance(_last_queue_id, str) and _last_queue_id
+        else None
+    )
+
     for item in consumed:
         content, _ = redact_exfiltration_urls(item["content"])
         content, _ = redact_credentials(content)
@@ -1214,16 +1230,10 @@ async def _start_next_queued_turn(
             # write uses, so the client cannot drift from the server (an
             # EDITED cron card whose text lacks the cron prefix drains as
             # a real user row, and this flag correctly says "rebuild").
-            "drain_writes_row": is_cron
-            or is_subagent
-            or is_recovery
-            or is_app_message
-            or is_resource_wake
-            or is_automation_notice
-            or is_automation_steer
-            or is_gateway_prompt
-            or responsive_chat.reusable_row(slot, consumed, next_msg) is not None,
+            "drain_writes_row": _drain_writes_row,
         }
+        if _drained_queue_id is not None:
+            _pop["drained_queue_id"] = _drained_queue_id
         # The client rebuilds the drained entry as a user row from this frame
         # alone (no `chat_message` echo follows for a user row), so the lists
         # AND the quote ride it: without the quote the rebuilt row shows the
@@ -1596,6 +1606,11 @@ async def _start_next_queued_turn(
         # This is a loss-of-provenance marker, never authority recovered from disk.
         # Persist it on the row so auto-titling and refresh rebase both exclude it.
         _drained_meta[RESTORED_TURN_META_KEY] = True
+    if row_role == "user" and _drained_queue_id is not None:
+        # The queue-pop reducer writes this same canonical id onto every live
+        # row in the batch. Persist it so hydration cannot turn the same running
+        # turn into a fresh tip-arbitration scope when timestamps and mids change.
+        _drained_meta[DRAINED_QUEUE_ID_META_KEY] = _drained_queue_id
     current_row = responsive_chat.reusable_row(slot, consumed, next_msg)
     if current_row is None:
         if is_automation_steer:
