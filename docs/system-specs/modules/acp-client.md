@@ -7772,7 +7772,11 @@ same offer test `permission_value_for` uses (`offers_config_value`). Tests:
 ### Codex MCP result envelopes
 
 The parser extracts `rawOutput.result.content` text from successful Codex MCP
-results before session-directive decoding. Call identity and raw arguments stay
+results before session-directive decoding. In the shared parser
+(`_build_tool_result_event`), a result whose `content` is only images, there or
+in kiro-cli's `rawOutput.items[].Json`, shows no output: the images are the
+model's to see, so their base64 is not serialised for the row, the redactor or
+the hook copy. Call identity and raw arguments stay
 on the native MCP call, including calls issued through `functions.exec`. A
 result wrapper is not an identity source. The session consumer binds fallback
 delivery to the identified tool's arguments and the requesting session/turn.
