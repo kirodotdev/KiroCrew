@@ -895,11 +895,6 @@ async def _end_turn_tail(
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
         slot._turn_row = None
-        # The live browser card's turn ends with the agent's: the screencast
-        # stops, the input lock opens and the card folds to its done line. The
-        # turn was opened by the first ``browser`` op (``handlers/browser_ops``),
-        # so a turn that never browsed has no session here and this is a no-op.
-        _end_browser_live_turn(slot)
     # The owner mark is cleared on EVERY exit, the handed-off depth-1 exit
     # included: a `/prompts get` hand-off ends the turn from the nested frame
     # (the outermost frame runs no tail), and a mark that survived it would be
@@ -933,6 +928,11 @@ async def _end_turn_tail(
     # A monitor wake ends its turn too, once it reached the provider: a wake its
     # gates refused ran nothing and must not replace a report already pending.
     if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
+        # The live browser card's turn ends with the agent's: the screencast
+        # stops, the input lock opens and the card folds to its done line. The
+        # turn was opened by the first ``browser`` op (``handlers/browser_ops``),
+        # so a turn that never browsed has no session here and this is a no-op.
+        _end_browser_live_turn(slot)
         slot._turn_wrote_text = False
         # A crewmate's worker reports back to the crewmate's thread on its own.
         _note_mate_wakes(
