@@ -934,6 +934,14 @@ def adopt_restored_record(app: str, bundle_record: Path, live_record: Path) -> b
         raise OSError(f"the bundle's credential-masks record for {app} does not read cleanly")
     if not incoming:
         return False
+    try:
+        live_st = os.lstat(live_record)
+    except FileNotFoundError:
+        live_st = None
+    if live_st is not None and not stat.S_ISREG(live_st.st_mode):
+        # A directory or link at the record's name is listed as neither an app nor a
+        # record (`_installed_manifests`), so it fences nothing: the data must not land.
+        raise OSError(f"{live_record.name} here is not a regular file")
     live, clean = _read_declaration(live_record, app)
     if not clean:
         # A record that does not read cleanly fences the app's whole data folder; a list

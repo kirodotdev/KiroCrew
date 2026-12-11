@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Iterator
 
-from kiro_crew import memory_record_metadata
+from kiro_crew import memory_record_metadata, platform_compat
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import config_dir
 from kiro_crew.memory import INDEX_DB_FILE
@@ -1189,7 +1189,7 @@ def redact_bundle_for_egress(stage: Path) -> RedactionReport:
     from kiro_crew.snapshot import APPS_DIR  # noqa: PLC0415
 
     apps = stage / APPS_DIR
-    if apps.is_dir() and not apps.is_symlink():
+    if apps.is_dir() and not platform_compat.is_link_or_junction(apps):
         shutil.rmtree(apps)
         report.dropped.append(f"{APPS_DIR}/")
     # Directory members carry names too, and the archive stores them. A directory holding

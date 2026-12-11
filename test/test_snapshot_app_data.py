@@ -540,6 +540,17 @@ def test_a_bundle_directory_mask_absorbs_the_entries_it_covers_before_the_cap(
     assert record["credentialMasks"] == ["secrets/"]
 
 
+def test_a_live_masks_record_that_is_not_a_file_refuses_the_restore(tmp_path, monkeypatch):
+    """A directory at the record's name fences nothing here, so the data must not land."""
+    bundle = _bundle_with_masks(tmp_path, monkeypatch)
+    dst = _home(tmp_path, monkeypatch, "target")
+    (dst / _MASKS_RECORD).mkdir(parents=True)
+
+    assert _restore(bundle, "replace", "app-data") == 1
+
+    assert not (dst / "apps" / "tracker" / "data").exists()
+
+
 def test_a_restore_without_app_data_installs_no_masks_record(tmp_path, monkeypatch):
     bundle = _bundle_with_masks(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "target")
