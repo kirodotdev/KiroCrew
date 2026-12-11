@@ -157,9 +157,11 @@ async def test_a_step_before_any_tab_still_gets_a_card_to_sit_on() -> None:
     assert step_id and lh.live_event(hub.get(KEY))["approval"]["id"] == step_id  # type: ignore[arg-type]
 
 
-async def test_a_step_replaces_a_chrome_allow_sheet_the_card_still_shows() -> None:
+@pytest.mark.parametrize("before", [lh.STATE_WAITING_ALLOW, lh.STATE_ERROR, lh.STATE_DONE])
+async def test_a_step_puts_a_card_that_would_drop_it_back_live(before: str) -> None:
+    # A Chrome Allow sheet already answered, or a card a failed start ended.
     hub = lh.get_live_hub()
-    hub._session(KEY).state = lh.STATE_WAITING_ALLOW
+    hub._session(KEY).state = before
     hub.bind(_one_window, None)
     step_id = await steps.open_step(_Marks(), SESSION, KEY, "http_get", b"d", "http_get https://a/")
     session = hub.get(KEY)
@@ -184,3 +186,24 @@ async def test_no_window_refuses_the_step_and_sends_no_note(
     assert await steps.open_step(_Marks(), SESSION, KEY, "cdp", b"d", "cdp Page.reload {}") == ""
     assert notes == []
     assert lh.live_event(hub.get(KEY))["approval"] is None  # type: ignore[arg-type]
+
+
+async def test_a_step_answered_while_its_view_goes_out_sends_no_note(
+    _floor_monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    notes: list[str] = []
+    _floor_monkeypatch.setattr(
+        browser_step_notice, "step_waiting", lambda _s, _k, step_id, _t: notes.append(step_id)
+    )
+    hub = lh.get_live_hub()
+
+    async def _denied_elsewhere(_event: str, _data: Any) -> int:
+        # Another window presses Deny before this publication returns.
+        for step in list(hub._session(KEY).approvals):
+            step.settle(sa.DENIED)
+        return 1
+
+    hub._session(KEY).state = "live"
+    hub.bind(_denied_elsewhere, None)
+    step_id = await steps.open_step(_Marks(), SESSION, KEY, "cdp", b"d", "cdp Page.reload {}")
+    assert step_id and notes == []

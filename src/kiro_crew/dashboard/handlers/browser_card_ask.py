@@ -309,6 +309,11 @@ async def open_card(
             return preview
         groups = preview
         shown += "\n" + await asyncio.to_thread(upload.card_summary, preview[0])
+        # A listed file in a folder the strict sandbox hides is the person's to see
+        # on this step alone: no Trust offer, so no other step's grant answers it.
+        hidden = hidden or await asyncio.to_thread(
+            lambda: any(upload._strict_hidden(src) for g in preview[0] for src, _rel in g.files)
+        )
     from kiro_crew.dashboard.handlers.ask_question import (
         _crew_worker_refusal,
         _slot_key_from_session,

@@ -145,14 +145,16 @@ async def open_step(
         _publish(key)
 
     step.on_settle = _settled
-    from kiro_crew.browser_harness.live_hub import STATE_LIVE, STATE_WAITING_ALLOW
+    from kiro_crew.browser_harness import live_hub as lh
 
-    if sess.state in ("", STATE_WAITING_ALLOW):
-        # A step before the turn opened any tab (an ``http_get`` first) still needs a
-        # card to sit on, the live view's "waiting for the first frame" picture. The
+    if sess.state in ("", lh.STATE_WAITING_ALLOW, lh.STATE_ERROR, lh.STATE_DONE):
+        # The step needs a card that shows it. One before the turn opened any tab (an
+        # ``http_get`` first) sits on the "waiting for the first frame" picture. The
         # browser is connected by now, so a Chrome Allow sheet the card still shows
-        # was already answered: the view the step sits on replaces it.
-        sess.state = STATE_LIVE
+        # was answered, and an ended card (a start that failed, then a reconnect)
+        # is live again: the view drops a step from an ended card. A held browser
+        # keeps its state, and the step folds under it.
+        sess.state = lh.STATE_LIVE
     step.timer = asyncio.get_running_loop().call_later(WINDOW_S, _expire, key, step)
     sess.approvals.append(step)
     sess.approval_lapsed = ""
@@ -166,6 +168,11 @@ async def open_step(
         _audit(_OPEN_OP, "no_window", op)
         await get_live_hub().ask_changed(key)
         return ""
+    if step.outcome:
+        # Answered from another window while the view was still going out: its
+        # settle already ran, so a waiting note now would never be cleared.
+        _audit(_OPEN_OP, step.outcome, op)
+        return step.id
     slot = (getattr(state, "_slots", None) or {}).get(slot_key)
     browser_step_notice.step_waiting(
         state, slot_key, step.id, str(getattr(slot, "display_title", "") or "")

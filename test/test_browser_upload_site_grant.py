@@ -352,6 +352,24 @@ async def test_the_upload_card_offers_the_trust_menus_site_grant(
 
 
 @pytest.mark.asyncio
+async def test_an_upload_that_lists_a_strict_hidden_file_offers_no_trust(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No grant yet, so the card opens at once with the file listed. A Trust here
+    # would let another step's grant answer it (``settle_covered``) unseen.
+    sup = _Supervisor()
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _person()
+    _on_page("https://app.yodeck.com/media")
+    args = {"ref": "e4", "path": [_UPLOAD["path"], _HIDDEN]}
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state)
+    assert answer["code"] == "needs_approval"
+    step = state.opened[-1]
+    assert step.trust_host == "" and step.no_trust == "hidden" and step.hidden
+
+
+@pytest.mark.asyncio
 async def test_choosing_it_runs_the_step_and_stores_the_trust_menus_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
