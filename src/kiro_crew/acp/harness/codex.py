@@ -177,11 +177,13 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_RESUME,
     METHOD_SESSION_UPDATE,
 )
+from kiro_crew.agent_sdk import codex_transcripts
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_PLAN_CHECKLIST
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
-from kiro_crew.providers.mirrors.codex import drop_unadvertised_transports
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.providers.mirrors.codex import codex_name, drop_unadvertised_transports
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
 
 __all__ = ["PROTOCOL_VERSION_CODEX", "CodexHarness"]
@@ -326,6 +328,49 @@ def _read_codex_helper_disable_overrides(
     for config_file in (codex_home / "config.toml", *_codex_project_config_files(work_dir)):
         overrides.update(_read_codex_mcp_disable_overrides(config_file))
     return overrides
+
+
+def drop_config_transport_clashes(
+    servers: list[dict[str, Any]], env_overrides: Mapping[str, str] | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(kept, left_out)``: *servers* split on each element whose name the user's
+    codex ``config.toml`` defines with the other transport, unless Kiro Crew serves
+    that server itself.
+
+    codex merges a session element into the ``config.toml`` entry of the same
+    name key by key. A stdio element over a ``url`` entry, or an http one over a
+    ``command`` entry, gives one entry with both keys, and codex then fails the
+    whole session start (``url is not supported for stdio``). Crew asks codex-acp
+    to keep same-name elements (``DISABLE_MCP_CONFIG_FILTERING``), so such an
+    element is left out here. A Kiro Crew server (``KIROCREW_BIN_MCP_SERVERS``) is
+    always kept, so no entry of the file takes its name's place. A project's
+    ``.codex/config.toml`` is not read. Read at every session start, as codex
+    reads its config. *env_overrides* is the runtime's ``extra_env``
+    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
+    """
+    root = codex_transcripts.codex_home(env_overrides)
+    if root is None or not servers:
+        return servers, []
+    configured = _read_codex_mcp_disable_overrides(root / "config.toml")
+    kept: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
+    for element in servers:
+        name = codex_name(str(element.get("name") or ""))
+        key = "command" if str(element.get("type") or "stdio") == "stdio" else "url"
+        entry = configured.get(name)
+        if entry is None or key in entry or name in KIROCREW_BIN_MCP_SERVERS:
+            kept.append(element)
+            continue
+        left_out.append(element)
+        logger.warning(
+            "codex session MCP: not mounting server %r -- codex's config.toml defines it "
+            "with %r and this element has %r, which codex would merge into one entry and "
+            "refuse, failing the whole session. Rename one of them to mount both",
+            name,
+            "url" if key == "command" else "command",
+            key,
+        )
+    return kept, left_out
 
 
 def _spawn_spec_is_toolless(agent: str, work_dir: str | Path | None) -> bool:

@@ -735,7 +735,6 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             await _end_evicted_shell(request.app, ending, max_sessions)
 
         if existing:
-            # Reconnect to existing PTY.
             replaced = await _replace_terminal_ws(existing, ws)
             if not replaced:
                 _sel().log_api_access(

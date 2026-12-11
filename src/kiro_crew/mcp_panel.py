@@ -770,9 +770,20 @@ def _render_fields(payload: dict[str, Any]) -> str:
             if not isinstance(row, dict):
                 continue
             times = "once" if row.get("count") == 1 else f"{row.get('count')} times"
-            fix = row.get("use_instead")
-            tail = f" -- use `{fix}` instead" if fix else f" -- {row.get('reason')}"
-            lines.append(f"  {times}: {row.get('code')} on `{row.get('field')}`{tail}")
+            fix, field, reason = row.get("use_instead"), row.get("field"), row.get("reason")
+            # A NAME mistake is corrected by another field. A VALUE mistake is
+            # corrected by a later write to the same one, so its lesson is the reason.
+            if fix and fix != field:
+                tail = f" -- use `{fix}` instead"
+            elif fix:
+                tail = (
+                    f" -- {reason} (a later write fixed it)"
+                    if reason
+                    else " -- a later write fixed it"
+                )
+            else:
+                tail = f" -- {reason}"
+            lines.append(f"  {times}: {row.get('code')} on `{field}`{tail}")
     elif isinstance(template, dict):
         lines.append("")
         lines.append("Your mistake book is empty: no write of yours has been refused.")

@@ -30,7 +30,6 @@ const UPDATE_HANDLERS = [
   'ipcMain.handle("update:install"',
   'ipcMain.handle("update:set-channel"',
   'ipcMain.handle("update:set-auto-download"',
-  'ipcMain.handle("update:set-reminders"',
 ];
 
 test("every update:* IPC handler registers before the awaited gateway boot", () => {
@@ -71,23 +70,23 @@ test("every update:* IPC handler registers before the awaited gateway boot", () 
   }
 });
 
-// The product default remains in main.js while updater wiring belongs to the
-// registrar. Losing either silently reverts installs to notify-only because
+// The registrar hands initAutoUpdate the overnight switch, which is ON when
+// nothing is stored. Losing it silently reverts installs to notify-only because
 // auto-update's own unwired default is deliberately false.
-test("ipc-registrar wires the auto-download preference into initAutoUpdate", () => {
+test("ipc-registrar wires the overnight switch in as the auto-download preference", () => {
   assert.match(
     REGISTRAR_SOURCE,
-    /getAutoDownloadPreference:\s*\(\)\s*=>\s*\n?\s*store\.get\("autoDownloadUpdates",\s*true\)\s*!==\s*false/,
-    "ipc-registrar.js no longer hands initAutoUpdate the auto-download preference. The module defaults it to FALSE, so without this line every desktop install silently drops to notify-only.",
+    /getAutoDownloadPreference:\s*\(\)\s*=>\s*preferenceGate\.allowed\(\)/,
+    "ipc-registrar.js no longer hands initAutoUpdate the overnight switch (read through its preference gate). The module defaults it to FALSE, so without this line every desktop install silently drops to notify-only.",
   );
 });
 
-test("auto-download is ON by default in the store defaults", () => {
-  assert.match(
-    MAIN_SOURCE,
-    /autoDownloadUpdates:\s*true/,
-    "autoDownloadUpdates is no longer defaulted true in the electron-store defaults — desktop auto-update is off by default again.",
-  );
+// Owner ruling 2026-12-08: an old OFF of the app's own auto-download switch
+// does not carry over. Nothing in the shell may read the old key any more.
+test("the old autoDownloadUpdates key is neither defaulted nor read", () => {
+  for (const [name, source] of [["main.js", MAIN_SOURCE], ["ipc-registrar.js", REGISTRAR_SOURCE]]) {
+    assert.doesNotMatch(source, /autoDownloadUpdates["']?\s*[:,]/, `${name} still uses autoDownloadUpdates`);
+  }
 });
 
 test("initAutoUpdate is owned by the registrar composed before gateway boot", () => {
@@ -110,7 +109,7 @@ test("the updater block does not depend on gateway boot completing", () => {
   // updater registration depend on gateway state and violate boot ordering.
   assert.match(
     REGISTRAR_SOURCE,
-    /stopGateway:\s*\(\)\s*=>\s*gateway\.stopForUpdate\(\)/,
+    /stopGateway:\s*\(\)\s*=>\s*gateway\.stopForUpdate\(\{ restart: isRelaunching\(\) \}\)/,
     "stopGateway is no longer passed as a lazy callback — updater registration may now depend on gateway state",
   );
 });

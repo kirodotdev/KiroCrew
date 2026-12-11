@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 
-import { ACTIVITY_GLSL, INK_GLSL, SET_LINK_COLORS_NOW, SET_POINT_ACTIVITY, SEARCH_GLSL, addGraphActivity, cosmosGraphActivityPlugin } from '../../scripts/cosmos-graph-activity.mjs'
+import { ACTIVITY_GLSL, INK_GLSL, LINK_GROW_GLSL, SET_LINK_COLORS_NOW, SET_POINT_ACTIVITY, SEARCH_GLSL, addGraphActivity, cosmosGraphActivityPlugin } from '../../scripts/cosmos-graph-activity.mjs'
 import { roundMarks } from '../../scripts/cosmos-rounded-marks.mjs'
 
 const COSMOS = path.resolve(__dirname, '../../node_modules/@cosmos.gl/graph/dist/index.js')
@@ -198,5 +198,21 @@ describe('lit marks in cosmos.gl point shader', () => {
     const plugin = cosmosGraphActivityPlugin()
     expect(plugin.transform('x', '/repo/node_modules/other/dist/index.js')).toBeNull()
     expect(() => plugin.transform('x', '/repo/node_modules/@cosmos.gl/graph/dist/index.js')).toThrow()
+  })
+})
+
+describe('a clicked memory\'s lines grow in cosmos.gl\'s line shader', () => {
+  it('scales the curve parameter of lines from the clicked point, and reads the growth in every line draw', () => {
+    const out = addGraphActivity(roundMarks(readFileSync(COSMOS, 'utf8')))
+    expect(out.split(LINK_GROW_GLSL)).toHaveLength(2)
+    // Only lines from its first own line on: a topic link it is the hub of comes before them.
+    expect(LINK_GROW_GLSL).toContain('linkIndices >= kcGrow.w && all(equal(pointA, kcGrow.xy)) ? kcGrow.z : 1.0')
+    expect(LINK_GROW_GLSL).toContain('float t = position.x * kcG;')
+    expect(out).not.toContain('  float t = position.x;\n')
+    expect(out).toContain('  float pixelRatio;\n  vec4 kcGrow;\n} drawLine;')
+    expect(out).toContain('uniform vec4 kcGrow;')
+    // The defaults, the picking pass and the drawn pass each send it.
+    expect(out.split('.kcGrow.uniform(')).toHaveLength(4)
+    expect(addGraphActivity(out)).toBe(out)
   })
 })

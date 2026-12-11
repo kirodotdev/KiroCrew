@@ -236,24 +236,24 @@ def _nearest_existing(path: Path) -> Path:
 
 
 def _linux_mount_type(path: Path) -> str | None:
+    from kiro_crew.sandbox_launcher_program import _unescape_mount_point
+
     try:
         target = os.path.realpath(_nearest_existing(path))
-        lines = Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines()
+        table = Path("/proc/mounts").read_bytes()
     except OSError:
         return None
     best: tuple[int, str] | None = None
-    for line in lines:
-        parts = line.split()
+    # Fields end at one space and lines at LF: the kernel escapes both in a mount point.
+    for line in table.split(b"\n"):
+        parts = line.split(b" ")
         if len(parts) < 3:
             continue
-        mount = parts[1].replace("\\040", " ")
+        mount = os.fsdecode(_unescape_mount_point(parts[1]) if b"\\" in parts[1] else parts[1])
         if target == mount or target.startswith(mount.rstrip("/") + "/") or mount == "/":
-            # ``>=`` so that, among mounts sharing the longest matching point,
-            # the LAST wins: /proc/mounts lists an over-mount after the mount it
-            # covers, so the last same-length entry is the one visible at that
-            # path (a tmpfs over an ext4 /tmp reads as tmpfs).
+            # ``>=``: an over-mount is listed after the mount it covers, so the last one wins.
             if best is None or len(mount) >= best[0]:
-                best = (len(mount), parts[2])
+                best = (len(mount), os.fsdecode(parts[2]))
     return best[1] if best else None
 
 

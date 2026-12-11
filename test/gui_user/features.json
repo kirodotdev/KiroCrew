@@ -1830,10 +1830,10 @@
     {
       "id": "shell-update-overlay-and-pill",
       "feature": "topbar",
-      "title": "Update available shows the update dialog, the top-bar pill and the About entry",
-      "user_story": "As a user, I want clear update progress, so that I know when the gateway is restarting.",
+      "title": "Update available shows the top-bar pill and the About entry, and opens no dialog",
+      "user_story": "As a user, I want to see an update is out without anything popping up, so that my work is not interrupted.",
       "start_url": "/chat",
-      "entry_path": "Staged update > on load the 'Update available' dialog (UpdateFoundModal) names the version > close it (×) > UpdatePill 'Update available' in the topbar > Settings > About shows the version",
+      "entry_path": "Staged update > on load no update dialog opens > UpdatePill 'Update available' in the topbar > Settings > About shows the version",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -1842,11 +1842,10 @@
       },
       "runnable": "nightly",
       "estimated_steps": 3,
-      "rationale": "Read-only once staged: the dialog, the pill and the About entry render from the staged check offline in Chromium, and the lane never arms the update.",
+      "rationale": "Read-only once staged: the pill and the About entry render from the staged check offline in Chromium, and the lane never arms the update.",
       "source": [
         "website/src/App.tsx",
         "website/src/components/UpdatePill.tsx",
-        "website/src/components/UpdateFoundModal.tsx",
         "src/kiro_crew/platform/update_provider.py"
       ],
       "priority": "P2",

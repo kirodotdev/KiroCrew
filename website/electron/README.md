@@ -101,7 +101,7 @@ Three rules keep this layout safe to change:
 
 - Consumers require only the facades, except the update owners `main.js`
   (`gateway-probe.js`, `install-splash.js`) and `ipc-registrar.js`
-  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `found-notice.js`) require directly. Their export names, factory options,
+  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `overnight.js`) require directly. Their export names, factory options,
   returned object shapes and module-scope constants are the contract. Many tests
   also read source text, so a pinned construct moves only together with its pin,
   and the pin reads the file that defines it: the facade for most, a runtime

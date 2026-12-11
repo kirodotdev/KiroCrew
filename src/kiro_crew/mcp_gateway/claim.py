@@ -285,10 +285,13 @@ async def send_claim(
     gatewayd that accepts connections but stalls on responding can never hold
     a claim task past the budget.
 
-    Best-effort by design: a missing socket, dead gatewayd, or timeout logs
-    at warning and returns False — the stub-side recaller poll remains as the
-    fallback repair path, and a claim retry happens naturally on the next
-    rekey.
+    Best-effort by design: a missing socket, dead gatewayd, timeout, or a
+    claim pool that cannot run the build (the host refused it a thread,
+    ``RuntimeError`` or ``MemoryError``, or it refuses new work after shutdown
+    at exit) logs at warning and returns False rather than raising into the
+    session start that awaits the claim — the stub-side recaller poll remains
+    as the fallback repair path, and a claim retry happens naturally on the
+    next rekey.
     """
     try:
         return await asyncio.wait_for(
@@ -304,7 +307,7 @@ async def send_claim(
             ),
             timeout=_CLAIM_TIMEOUT_SECS,
         )
-    except (OSError, asyncio.TimeoutError, ValueError) as exc:
+    except (OSError, asyncio.TimeoutError, ValueError, RuntimeError, MemoryError) as exc:
         logger.warning(
             "claim-push failed (recaller fallback still applies): pid=%d " "session_key=%s: %s",
             pid,
@@ -665,9 +668,21 @@ async def send_agent_binding(
 
         backend = acp_backend if isinstance(acp_backend, str) else ""
         # Off the loop: the tier read can touch the governance profile.
-        if await asyncio.get_running_loop().run_in_executor(
-            await warm_claim_pool(), runtime_confined, backend, sandbox_mode
-        ):
+        try:
+            confined_now = await asyncio.get_running_loop().run_in_executor(
+                await warm_claim_pool(), runtime_confined, backend, sandbox_mode
+            )
+        except (RuntimeError, MemoryError) as exc:
+            # The claim pool could not run the read (the host refused it a thread, or
+            # it refuses new work after shutdown at exit). Read it on the loop's default
+            # executor instead; a tier neither can read counts as confined, as
+            # runtime_confined answers for an unreadable one.
+            logger.warning("agent binding: claim pool cannot read the tier: pid=%d: %s", pid, exc)
+            try:
+                confined_now = await asyncio.to_thread(runtime_confined, backend, sandbox_mode)
+            except (RuntimeError, MemoryError):
+                confined_now = True
+        if confined_now:
             _CONFINED_BINDINGS.add(stub_session_token)
         else:
             # Confinement belongs to a process: a token kept across a respawn into

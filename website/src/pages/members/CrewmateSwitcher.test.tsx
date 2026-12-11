@@ -125,6 +125,31 @@ describe('CrewmateSwitcher roster action', () => {
     const list = await open()
     expect(within(list).queryByTestId('crewmate-switcher-roster')).toBeNull()
   })
+
+  it('offers "Always keep it open" under the roster action, and closes the list on pick', async () => {
+    const onShowRoster = vi.fn()
+    const onKeepRosterOpen = vi.fn()
+    render(
+      <CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={onShowRoster} onKeepRosterOpen={onKeepRosterOpen} />,
+    )
+    const list = await open()
+    const link = within(list).getByTestId('crewmate-switcher-keep-roster-open')
+    expect(link).toHaveTextContent('Always keep it open')
+    // It follows the action it qualifies.
+    expect(within(list).getByTestId('crewmate-switcher-roster').nextElementSibling).toBe(link)
+    fireEvent.click(link)
+    expect(onKeepRosterOpen).toHaveBeenCalledTimes(1)
+    expect(onShowRoster).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull())
+  })
+
+  it('draws no "Always keep it open" without its handler, or without the roster action', async () => {
+    const { unmount } = render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    expect(within(await open()).queryByTestId('crewmate-switcher-keep-roster-open')).toBeNull()
+    unmount()
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onCreate={vi.fn()} onKeepRosterOpen={vi.fn()} />)
+    expect(within(await open()).queryByTestId('crewmate-switcher-keep-roster-open')).toBeNull()
+  })
 })
 
 describe('CrewmateSwitcher open list', () => {
@@ -344,6 +369,24 @@ describe('CrewmateSwitcher live signals', () => {
     const fixer = options(list)[3]
     const marks = within(fixer).getAllByRole('img').map((el) => el.getAttribute('data-testid'))
     expect(marks).toEqual(['crewmate-switcher-row-needs-you-dot', 'crewmate-switcher-row-unread-dot'])
+  })
+
+  it('a read row keeps the unread dot’s box, so the preview width does not change when the dot comes and goes', async () => {
+    // jsdom has no layout, so this pins the structure: a read row holds an
+    // empty, hidden box with the dot's size classes in the dot's place.
+    setup({ signals: signalsBy({ fixer: { unread: true } }) })
+    const list = await open()
+    const [, , radar, fixer] = options(list)
+    const space = within(radar).getByTestId('crewmate-switcher-row-unread-space')
+    expect(space).toHaveAttribute('aria-hidden', 'true')
+    expect(space).toBeEmptyDOMElement()
+    const dot = within(fixer).getByTestId('crewmate-switcher-row-unread-dot')
+    for (const cls of ['w-2', 'h-2', 'shrink-0']) {
+      expect(space).toHaveClass(cls)
+      expect(dot).toHaveClass(cls)
+    }
+    expect(within(fixer).queryByTestId('crewmate-switcher-row-unread-space')).toBeNull()
+    expect(radar).not.toHaveAccessibleName(/Unread/)
   })
 
   it('a mate with a goal carries the named goal mark on its name line; on watch is spoken, not written', async () => {

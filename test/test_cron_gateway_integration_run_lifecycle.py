@@ -630,11 +630,40 @@ class TestCronPoolQueueWait:
         try:
             gw = _make_gw()
             captured_cb = None
+            # The gate runs for real; only its verdict is observed. The 2s budget
+            # is the gate's, so the steps AFTER it (admission, tab pre-create) are
+            # passed straight through: their host-paced latency is not under test
+            # and on a loaded shard alone outran the 2s.
+            verdicts: list = []
+            real_gate = ex.run_in_cron_gate_pool
+
+            async def _observed_gate(func, *args, timeout):
+                try:
+                    verdict = await real_gate(func, *args, timeout=timeout)
+                except BaseException as exc:
+                    verdicts.append(exc)
+                    raise
+                verdicts.append(verdict)
+                return verdict
+
+            async def _admitted(_job, dispatch):
+                return await dispatch
+
+            # Reaching the session is the dispatch this test is about; the LLM
+            # turn after it is not, so the run ends there instead of racing the
+            # 2s budget through context assembly and streaming.
+            class _DispatchReached(Exception):
+                pass
+
+            gw.sessions.get_or_create.side_effect = _DispatchReached("dispatch reached")
 
             with (
                 patch("kiro_crew.slack.gateway.CronService") as mock_cron_cls,
                 patch("kiro_crew.mcp_cron._vet_cron_capability_governance", return_value=None),
                 patch("kiro_crew.slack.gateway.sel"),
+                patch("kiro_crew.slack.gateway.run_in_cron_gate_pool", _observed_gate),
+                patch("kiro_crew.slack.gateway._pre_create_cron_slot", AsyncMock()),
+                patch("kiro_crew.shared_crew.admission_entry.admitted_cron_dispatch", _admitted),
             ):
 
                 def capture_cron(on_job=None, **kw):
@@ -666,6 +695,11 @@ class TestCronPoolQueueWait:
                 svc = CronService(base_dir=tmp_path, on_job=captured_cb)
                 await svc._execute_with_timeout(job)
 
+            assert len(verdicts) == 1, verdicts
+            assert not isinstance(
+                verdicts[0], BaseException
+            ), f"the fire-time gate was starved behind the cron pool: {verdicts[0]!r}"
+            assert not (job.last_error or "").startswith("fire-time gate"), job.last_error
             assert gw.sessions.get_or_create.called, (
                 "the fire-time gate wait consumed the message job's whole execution "
                 "budget: it was killed before its own dispatch was reached"

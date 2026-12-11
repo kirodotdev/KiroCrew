@@ -528,6 +528,7 @@ Reads this install's usage store directly; no running gateway is needed.
 Examples:
   kirocrew usage                     # spend per day, last 7 days
   kirocrew usage --by model          # the same window, one row per model
+  kirocrew usage --by effort         # one row per reasoning effort the turns asked for
   kirocrew usage --since 2026-11-01  # from that local day through today
   kirocrew usage --days 1 --json     # today, as one JSON document
 """,
@@ -548,7 +549,7 @@ Examples:
     )
     usage_parser.add_argument(
         "--by",
-        choices=("model", "agent", "channel", "session"),
+        choices=("model", "agent", "channel", "session", "effort"),
         default=None,
         help="Group the window's totals by this field instead of by day",
     )

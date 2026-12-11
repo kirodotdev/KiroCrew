@@ -159,7 +159,7 @@ Emitted for every agent:
 |---|---|
 | `kirocrew-core` | `spawn_run`, `learn_add`, artifacts, knowledge, monitoring — the bulk of the product |
 | `kirocrew-cron` | every scheduled job (`cron_add` and the whole cron surface) |
-| `kirocrew-computer` | desktop automation on supported macOS and Windows hosts (left out of the spec until Computer Use is turned on; once it is, filtered like the rest) |
+| `kirocrew-computer` | desktop automation on supported macOS, Windows and Linux hosts (left out of the spec until Computer Use is turned on; once it is, filtered like the rest) |
 | `kirocrew-guide` | the platform guide set: where-is answers (`find_ui`), the packaged docs (`search_docs`), dashboard guides and change cards |
 | `kirocrew-mate` | a Bot's tools over its own record (name, description, face; goal and tools asked through a change card) |
 

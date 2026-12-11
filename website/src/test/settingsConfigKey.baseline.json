@@ -3,7 +3,6 @@
   "src/components/OnboardingFlow.tsx": 1,
   "src/pages/connections/OAuthAppPanel.tsx": 1,
   "src/pages/developer/DebugToolsTab.tsx": 2,
-  "src/pages/settings/AboutPanelUpdateSwitches.tsx": 1,
   "src/pages/settings/AppSessionMuteSection.tsx": 1,
   "src/pages/settings/BotChannelPanel.tsx": 7,
   "src/pages/settings/BrowserLiveSection.tsx": 1,

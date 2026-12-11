@@ -137,7 +137,7 @@ Channel-neutral inbound/outbound contract. A new channel = implement this interf
 - **Lifecycle (default no-op, override as needed)**: `connect()` (lazy-import client libs HERE), `maintain()` (poll/heartbeat), `disconnect()`.
 - **Inbound adapter (abstract)**: `receive(raw_envelope)` (ack → filter → authorize → normalize → dispatch) and `authorize(msg) -> bool`. `authorize` MUST be **deny-by-default** — an unconfigured transport authorizes nobody.
 - **Outbound authorization**: `may_send_to(conversation_id, thread_id=None, *, principal="") -> bool` re-decides recipient authorization for a **proactive** send. `authorize` gates a turn the user drove; this gates the messages nobody asked for (a cron result, a compaction notice, a subagent completion), which resolve their destination from a *persisted* `ChannelLink`. A link records a conversation but **does not re-check the roster that admitted it**, so without this a recipient removed from a channel's allow-list kept receiving proactive traffic after a restart: the roster changed and nothing re-read it. Only the transport can answer, because the roster holds principals while the link holds a conversation id and whether those are the same string is a per-platform fact. `principal` carries the peer's platform id when the session key names one, or — when the key names nobody — the peer the gateway admitted on the link (`ChannelLink.principal`), handed in only when the row's gateway-minted admission verifies (`ChannelLink.admission`, § Proactive sends) and the transport's own record of the conversation (`direct_peer_of`, below), if it has one, agrees; that is what lets a transport with an opaque conversation id (Discord, Webex) reach its roster at all. Empty means nothing names a single person the gateway or the transport can vouch for (a room route, a unified bucket bound in-channel, an unsigned or rewritten row), NOT that nobody is authorized. MUST stay **synchronous and in-memory**, because it runs on every proactive send: a network round trip there is unbounded work on the send path, and a check that can time out is a check that fails open under load. See § Proactive sends for where it is enforced and which channels answer how.
-- **Resume-target authorization**: `may_resume_from(conversation_id, thread_id=None) -> bool` applies target- and roster-specific ownership after `supports_session_resume` proves the transport has a correct inbound resolver. The default follows the capability. Telegram narrows it to exactly one configured operator's private DM, so a multi-user allow-list can still receive an outbound dashboard mirror without granting either user inbound control of that dashboard session. The dashboard asks this once after resolving the configured target and threads the answer unchanged through both its occupancy precheck and binding write. It is synchronous and in-memory for the same reason as `may_send_to`.
+- **Resume-target authorization**: `may_resume_from(conversation_id, thread_id=None) -> bool` applies target- and roster-specific ownership after `supports_session_resume` proves the transport has a correct inbound resolver. The default follows the capability. Telegram narrows it to exactly one configured operator's private DM, so a multi-user allow-list can still receive an outbound dashboard mirror without granting either user inbound control of that dashboard session. Discord narrows it to the owner's own DM (`discord.owner_id`, else the only allowed user id), placed by the client's DM pairing (`direct_peer_of`): a tie to an allowed thread or to another allowed user's DM stays outbound only. The dashboard asks this once after resolving the configured target and threads the answer unchanged through both its occupancy precheck and binding write. It is synchronous and in-memory for the same reason as `may_send_to`.
 - **Mirror picture send**: `outbound_image_limits(conversation_id, thread_id=None) -> ExtractLimits | None` and `send_outbound_image(conversation_id, file, *, thread_id=None) -> bool`, read only by the dashboard → channel reply mirror (`chat_turn.recipient._cross_surface_images`, see [session](session.md) § cross-surface Delivery). A channel answers its OWN renderer's budgets where its renderer would upload a picture to that conversation, and `None` where it would not; the send is the call its renderer makes, on bytes extraction already validated. Defaults `None` / `False`, so a channel that declares nothing has its pictures named rather than its paths printed. Async, because Webex asks the platform whether a room is 1:1.
 - **DM peer attestation**: `direct_peer_of(conversation_id) -> str` names the ONE human in a conversation when the transport can attest **from its own state** that it is a 1:1 direct conversation and whose — the DM it opened for that person (`resolve_conversation`) or one an authorized message arrived from — and answers `""` for a room, a thread, a group, an id this process never placed, or a transport that keeps no such record. Default `""`, which is the fail-closed answer: a transport that does not override it confirms nothing. Its reader is the per-send recipient leg of the cross-surface send ladder (`chat_turn/recipient._recipient_principal`, § Proactive sends), as defense in depth over the gateway-admitted record: a persisted mirror `ChannelLink` records a conversation id and, when its writer could name one, the peer it was admitted for (`ChannelLink.principal`) under a MAC only the gateway can mint (`ChannelLink.admission`), and the ladder hands `may_send_to` that peer only when the MAC verifies AND this hook, if it names anyone for the conversation, names the same person. The hook names the peer and decides nothing about authorization; the roster does. Its second reader is session control's owner-DM predicate (`session_control.owner_dm_refusal`, see [session-control](session-control.md)), which places a dashboard tab's mirror as the owner's own DM by comparing the answer against the roster's sole `user:` target itself, and refuses on `""` (`MIRROR_PEER_NOT_ON_RECORD`) where the recipient leg lets the verified record stand. Discord answers from the `create_dm_channel` / inbound-DM / button-press pairing its client records (`cached_dm_recipient`, the same record the mid-send re-check decides on, so a DM opened before a restart reads `""` until re-opened or written into — which the ladder treats as no contradiction of the admitted record, so the recipient leg admits the mirror across a restart; only the REST ladder's own mid-send re-check, which reads the pairing alone, can still refuse a send that WAITS before the pairing is re-learned). Telegram answers the `chat_id` itself for an allow-listed user, since a private `chat_id` IS the `user_id` — but only when that allow-listed id parses as an integer greater than zero: the roster is operator-edited text and a group or supergroup `chat_id` is negative, so a negative, zero or non-numeric entry pasted into the user allow-list reads `""` rather than turning a group into the owner's DM; its `may_send_to` decides a DM from the conversation id alone, so no attestation changes the recipient leg's answer there. Synchronous and in-memory like the two hooks above, because it runs inside gates that must not suspend.
 
@@ -464,7 +464,7 @@ Four modes (constants, mirroring the native Slack + dashboard ladder):
 Two injected predicates take precedence over the ladder (both checked per permission request, and both auto-approve immediately — no buttons, no decider wait):
 
 - `auto_approve_tool: (permission_event) -> bool` — hook-driven auto-approve (e.g. `spawn_run` via the context builder's `auto_approve_subagent_spawn` hook). The predicate receives the whole PERMISSION EVENT — never just the title, which is model-authored — and keys on canonical identity only (`hooks.event_is_spawn_run`: `tool_name` == `spawn_run` with the `mcp_identity_trusted` provenance flag, served by `CORE_MCP_SERVER`; no title fallback — an event without canonical identity falls to the ladder below). Reason logged as `hook_auto_approve`.
-- `auto_approve_session: () -> bool` — honors the auto-approve grant without the driver importing any channel module. Reason logged as `session_trust`. **Every shipped channel passes it**, and for a decider-less one it is the ONLY rung. Webex, WeCom, iLink (weixin), iMessage, Discord, Teams and Feishu pass the same `() -> safety_override().is_active()`, the ONE process-global grant the dashboard toggle drives. Telegram passes `safety_override().is_active() or is_session_trusted(session_key)`, because it offers a Trust button and so needs the per-session grant as well; the grant it reads is the SHARED `messaging/session_trust` one, which is the distinction that matters here. Slack is the outlier, passing a narrower channel-local `is_slack_session_trusted`. WhatsApp passes its decider's `trusted`, which reads only the session's own approval policy (`auto`) and not the process-global grant. **A new channel should follow the seven, not Slack or WhatsApp.** A channel-local trusted set is a SECOND grant: its own lifetime, its own audit trail, and its own way to disagree with the dashboard about whether auto-approve is on — and "is YOLO on?" has to have one answer. Omitting the keyword entirely is not a neutral default either: it makes arming YOLO from the dashboard INERT on that channel, so an unattended run still stops on every tool prompt with nobody there to answer, which is how Discord shipped until it was enrolled.
+- `auto_approve_session: () -> bool` — honors the auto-approve grant without the driver importing any channel module. Reason logged as `session_trust`. **Every shipped channel passes it**, and for a decider-less one it is the ONLY rung. Webex, WeCom, iLink (weixin), iMessage, Discord, Teams and Feishu pass the same `() -> safety_override().is_active()`, the ONE process-global grant the dashboard toggle drives. Telegram passes `safety_override().is_active() or is_session_trusted(session_key)`, because it offers a Trust button and so needs the per-session grant as well; the grant it reads is the SHARED `messaging/session_trust` one, which is the distinction that matters here. Slack is the outlier, passing a narrower channel-local `is_slack_session_trusted`. WhatsApp passes its decider's `trusted`, which reads only the session's own approval policy (`auto`) and not the process-global grant. On Telegram, Teams and Webex the predicate, and the `spawn_run` hook predicate, are passed only for a turn whose sender is the channel's owner (`messaging.commands.is_channel_owner`; on the shared pipeline through `ChannelTurn.honor_auto_approve`), so a non-owner's turn has neither rung. That removes only the grants: under `auto` or `trust` the approval mode still approves the non-owner's tools, and under `interactive` the ladder alone decides, which for a non-owner ends in a deny. **A new channel should follow the seven, not Slack or WhatsApp.** A channel-local trusted set is a SECOND grant: its own lifetime, its own audit trail, and its own way to disagree with the dashboard about whether auto-approve is on — and "is YOLO on?" has to have one answer. Omitting the keyword entirely is not a neutral default either: it makes arming YOLO from the dashboard INERT on that channel, so an unattended run still stops on every tool prompt with nobody there to answer, which is how Discord shipped until it was enrolled.
 
 **A held call skips every auto-approve rung.** Before the gate's `"auto_approve"` verdict or either predicate above is honoured, the driver collects the call's held reasons: a held Bot limit (`mate_held_rules.held_for`) and a call only a person may approve (`person_ask.held_phrases`: an organisation's `ask` on a KAS call, which is a web call under the policy record or KAS's consent mark and any other KAS call under KAS's consent mark, or a call of the AWS access tool). A held call is never auto-approved and never approved by the `auto` mode; the approval prompt renders whatever the mode, and `_approve` asks the `decider` under `mate_held_rules.held_call`, so a decider that would answer on its own (YOLO, an `auto_approve_sources` entry, slot trust) asks a person instead. With no decider a held call is denied.
 
@@ -515,11 +515,11 @@ enough, so the card body also carries `messaging.commands.YOLO_SCOPE_NOTE` — t
 sentence naming what the grant covers, shared with the reply `/yolo on` returns so a
 pre-press affordance and the confirmation cannot describe different scopes.
 
-**Only the owner answers an approval.** On Telegram, Teams and Webex an Approve,
-Trust or typed approve from an allow-listed sender who is not the channel's owner
-(`messaging.commands.is_channel_owner`) is read as a Deny, so a sender never
-approves their own tool call. Telegram also posts no approval prompt into a turn
-that sender started; with no decider the request is denied.
+**Only the owner answers an approval.** On Telegram, Teams, Webex and Discord an
+Approve, Trust or typed approve from an allow-listed sender who is not the channel's
+owner (`messaging.commands.is_channel_owner`) is read as a Deny, so a sender never
+approves their own tool call. Telegram and Discord also post no approval prompt into
+a turn that sender started; with no decider the request is denied.
 "Auto-approve" on a button inside one chat otherwise reads as scoped to that chat.
 Expiry, renewal, the duration and the SEL row all belong to the shared helper, which
 is the point — a channel-local store would have had to reimplement every one of them.
@@ -869,7 +869,7 @@ Its contract:
 - **Real fence grammar.** An opener is ≤3 spaces of indent plus a run of ≥3 backticks or tildes (a backtick fence's info string may not contain a backtick); a closer is a run of the SAME character at least as long with nothing else on the line. Fence content is **opaque**, so a ``` line inside a ````diff block is content — the backtick-parity counters in the per-channel splitters get exactly this wrong and invert their open/closed state for the rest of the message.
 - **Language-tag carry.** A cut inside a fence seals the chunk with a synthetic closer (same char, matching length) and reopens the next chunk with the original opener line, info string and indent included. The closer's cost is budgeted while inside a fence, so sealing can never push a chunk over — except after a whole-line placement, which deliberately does not reserve it (see Budget above).
 - **Prefix stability (the streaming contract).** Without a `redactor`, or with one and `stable=True`, splitting is greedy left-to-right and every cut depends only on the text BEFORE it, so re-splitting a longer prefix of the same stream reproduces every chunk except the last one byte-for-byte. A streaming caller sends sealed chunks as they appear and keeps only the final chunk as a live buffer. This outranks cut-quality heuristics: a nicer cut point that has to peek at the line after the cut is not allowed. With a `redactor` and the default `stable=False`, the budget search reads the whole body and so is NOT prefix-stable (text arriving later can move a boundary); streaming callers therefore pass `stable=True`.
-- **Cut preference.** Outside a fence: paragraph break if one sits at least halfway into the budget, else the last line break if it sits at least a quarter in, else a hard cut filling the budget (Discord's `limit//2` / `limit//4` ladder). Inside a fence: line boundaries only, hard-cutting a line only when it cannot fit a chunk at all. A hard cut splits one line across a chunk boundary, so **both** halves start a rendered line and the cut is pulled back until neither invents a fence: the prefix must leave the fence state untouched, and the remainder must not begin with indent or a fence character (judged by its first character alone — parsing a remainder that is still arriving would move an already-sealed cut). A clean cut also keeps every visible character whole: it never lands before a mark of any kind (combining, spacing or enclosing, so a Thai or Devanagari vowel sign, a variation selector and a keycap included), a zero-width joiner, a skin tone or a tag character, after a joiner, or after an odd run of regional indicators, so a flag, a ZWJ emoji or an accented letter never shows broken on both sides of the seam (`messaging.graphemes.joins_previous`, the rule the iMessage, notification, title and computer-use cutters already use). Outside a fence, a cut that would end inside a Markdown link (`[label`, between `]` and `(`, or `[label](url`) moves back to the link's `[` when the chunk keeps at least a quarter of the budget and the cut there is clean in the same sense, so neither half of a link posted as its own message is dead text; it reads only the text before the cut and the one character after it, so prefix stability holds, and an escaped `\[`, an image `![`, a bracket inside a code span, a line that may open a fence and a link that starts near the chunk's start or is longer than a chunk keep the cut at the budget. A fragment where every candidate lands inside a run admits no such cut, and the residue policy has two tiers: the line is placed **whole**, in a chunk holding it and nothing else, whenever the **line itself** is no longer than the caller's full `limit` — measured on the line alone, so the chunk carries its fence scaffolding on top of `limit` rather than cutting the line to make room (see Budget above); only a logical line longer than `limit`, undeliverable whole at any budget the caller allows, falls back to the widest prefix-clean cut, where the deferred remainder can still read as a delimiter. That last case is documented degradation in the same regime as an under-sized budget, and it now requires a single unbreakable line longer than the whole limit — not merely a no-clean-cut fragment that outgrew the current chunk, and not one whose fence scaffolding pushed the scaffolded sum over. The whole-line placement is reached by sealing the buffered chunk first, and that seal is keyed on cut cleanliness alone, never on the line's length: a seal driven by a line still arriving would move once the rest of it landed, rewriting a chunk already sent.
+- **Cut preference.** Outside a fence: paragraph break if one sits at least halfway into the budget, else the last line break if it sits at least a quarter in, else a hard cut filling the budget (Discord's `limit//2` / `limit//4` ladder). Inside a fence: line boundaries only, hard-cutting a line only when it cannot fit a chunk at all. A hard cut splits one line across a chunk boundary, so **both** halves start a rendered line and the cut is pulled back until neither invents a fence: the prefix must leave the fence state untouched, and the remainder must not begin with indent or a fence character (judged by its first character alone — parsing a remainder that is still arriving would move an already-sealed cut). A clean cut also keeps every visible character whole: it never lands before a mark of any kind (combining, spacing or enclosing, so a Thai or Devanagari vowel sign, a variation selector and a keycap included), a zero-width joiner, a skin tone or a tag character, after a joiner, or after an odd run of regional indicators, so a flag, a ZWJ emoji or an accented letter never shows broken on both sides of the seam (`messaging.graphemes.joins_previous`, the rule the iMessage, notification, title and computer-use cutters already use). Outside a fence, a cut that would end inside a Markdown link (`[label`, between `]` and `(`, or `[label](url`) moves back to the link's `[` when the chunk keeps at least a quarter of the budget and the cut there is clean in the same sense, so neither half of a link posted as its own message is dead text; it reads only the text before the cut and the one character after it, so prefix stability holds, and an escaped `\[`, an image `![`, a bracket inside a code span, a line that may open a fence and a link that starts near the chunk's start or is longer than a chunk keep the cut at the budget. A cut inside a bare url, which every platform links by itself (`https://`, `http://` or `www.` not continuing a word), moves back the same way to the url's first character (to the `<` of an angle autolink, and also for a cut inside the scheme itself, judged by the one character after the cut; a scheme after a url character such as `/`, `=` or `.` belongs to the url already open, and a url ends at its first non-ASCII character), under the same quarter floor, code-span and cleanliness guards, because the head left behind would be a working link to the wrong page; the url of a Markdown link is left to the link rule. A fragment where every candidate lands inside a run admits no such cut, and the residue policy has two tiers: the line is placed **whole**, in a chunk holding it and nothing else, whenever the **line itself** is no longer than the caller's full `limit` — measured on the line alone, so the chunk carries its fence scaffolding on top of `limit` rather than cutting the line to make room (see Budget above); only a logical line longer than `limit`, undeliverable whole at any budget the caller allows, falls back to the widest prefix-clean cut, where the deferred remainder can still read as a delimiter. That last case is documented degradation in the same regime as an under-sized budget, and it now requires a single unbreakable line longer than the whole limit — not merely a no-clean-cut fragment that outgrew the current chunk, and not one whose fence scaffolding pushed the scaffolded sum over. The whole-line placement is reached by sealing the buffered chunk first, and that seal is keyed on cut cleanliness alone, never on the line's length: a seal driven by a line still arriving would move once the rest of it landed, rewriting a chunk already sent.
 - **Whitespace.** Leading whitespace is never stripped (stripping it silently re-indents split code). Trailing whitespace is trimmed only when sealing outside a fence, where it cannot be content.
 - **Tables.** A trailing pipe-bearing line is pushed to the next chunk when an earlier cut is nearby, which keeps a header row with its separator row; otherwise table lines are plain lines. Full table conversion stays with the per-channel renderers.
 - **Termination.** Pathological input — a single unbreakable 10k-char line, a 5000-backtick run, a budget too small to hold a line's own fence scaffolding — terminates, at worst emitting over-budget chunks rather than spinning. Whole-line placement seals progress by consuming the line; the dirty-cut fallback keeps a width of at least one character. The **final** chunk of an unclosed fence is left open on purpose: callers own final presentation, and a streaming caller still holds it as a live buffer.
@@ -900,7 +900,7 @@ Its contract:
 
 `test/test_outbound_files.py` pins each contract item above. Discord, Teams, Slack, Telegram, Webex, WeCom, WhatsApp, Feishu and Weixin are routed onto it (`files_outbound=True`; see Discord's upload half below, "Teams' file halves", WeCom's outbound media, the Feishu channel section and Weixin's outbound pictures); iMessage keeps `files_outbound=False` and prints paths. An adopter may be NARROWER than this module — Teams accepts only the raster subtypes it can render inline — but the one contract item it may not restate is the refusal: a reference this module accepted and the channel then cannot send must still be reported, and the path must still be visible.
 
-`iter_local_refs(text) -> list[LocalRef]` is the scan both consumers share — every complete reference decidable from the text alone (inline-code and fenced ones, malformed markup and remote/`data:` destinations already excluded). Which destinations those are is `is_remote_destination(dest)`, shared with `image_artifacts` so the two directions cannot disagree about one string: `//host/share/...` is BOTH a protocol-relative URL and, on Windows, the only spelling of a UNC path a markdown destination can carry, which is what a roaming profile's data home produces for its own stored attachments. It is treated as local exactly where `hooks.unc_probe_allowed` — the lexical allowlist the filesystem gate in `local_destination` already applies — admits it, and stays remote everywhere else, POSIX included. `open_ref_start(text)` reports where markup OPENS and never closes, and `protected_ref_spans(text)` is the union of the two: the single answer to "where is image markup", used by the rotation guard and by `hide_local_refs(text) -> str`, the text-only cut a streaming channel uses to keep markup off live frames. An unterminated opener owns the rest of the text, because a buffer chunked while the reply is still arriving legitimately ends mid-markup — protecting only complete references is what lets a cut bisect `![alt](` and lose the attachment. `hide_local_refs` is deliberately more permissive than `extract_local_refs`: a reference it hides but extraction then rejects reappears in the sealed message, which is the safe direction; the reverse would flash a path and vanish.
+`iter_local_refs(text) -> list[LocalRef]` is the scan both consumers share — every complete reference decidable from the text alone (inline-code and fenced ones, malformed markup and remote/`data:` destinations already excluded). Which destinations those are is `is_remote_destination(dest)`, shared with `image_artifacts` so the two directions cannot disagree about one string: `//host/share/...` is BOTH a protocol-relative URL and, on Windows, the only spelling of a UNC path a markdown destination can carry, which is what a roaming profile's data home produces for its own stored attachments. It is treated as local exactly where `hooks.unc_probe_allowed` — the lexical allowlist the filesystem gate in `local_destination` already applies — admits it, and stays remote everywhere else, POSIX included. `open_ref_start(text)` reports where markup OPENS and never closes, and `protected_ref_spans(text)` is the union of the two: the single answer to "where is image markup", used by the rotation guard and by `hide_local_refs(text) -> str`, the text-only cut a streaming channel uses to keep markup off live frames. An unterminated opener owns the rest of the text, because a buffer chunked while the reply is still arriving legitimately ends mid-markup — protecting only complete references is what lets a cut bisect `![alt](` and lose the attachment. `hide_local_refs` is deliberately more permissive than `extract_local_refs`: a reference it hides but extraction then rejects reappears in the sealed message, which is the safe direction; the reverse would flash a path and vanish. `hide_complete_local_refs(text) -> str` cuts only the complete references, for a finished reply that frames hid that way: nothing more arrives, so an opener that never closed (`news![1]`) stays as written, as it does for extraction.
 
 ### Discord's upload half (`discord/`)
 
@@ -1098,7 +1098,7 @@ Gateway shutdown runs channel teardown and `SessionManager.close_all()` concurre
 
 **The store.** One JSONL file, `<data_home>/inbound-spool/refused.jsonl`. A COUNT cap (`SPOOL_MAX_ENTRIES`, newest wins) and an AGE horizon (`SPOOL_MAX_AGE_SECS`) in one primitive — nothing else in the tree combined the two; both are applied on write and again on read. Per-entry text cap with visible truncation. Dedupe on the platform `message_id` ONLY: a body digest would collapse two identical messages on a channel with no id, which is data loss (repeating yourself is ordinary), so an identity-less entry is appended, never matched. The refusal write runs off-loop in `asyncio.to_thread` (it takes a file lock and does disk I/O, and a replay worker may hold the lock) and is wrapped in `asyncio.shield`: the handler that reached the refusal is a task `close_all` is about to cancel, and a bare `await` there would be a cancellation point that orphans the write. With the shield the caller is cancelled and the write is not. Shielded writers stay in a process registry counted by the updater census and drained before re-exec. After that drain the updater commits a yield-free restart fence: later refused callbacks write the same bounded record synchronously, so no new asynchronous writer can open between the final snapshot and `exec`. Slack Socket Mode reserves at the envelope boundary before ACK; a paused envelope is left unacknowledged for Slack to retry on the replacement gateway. An executor already shut down (`RuntimeError`) falls back to the same inline write. The whole read-modify-write is serialized by `platform_compat.file_lock` on a dedicated lock file (the spool itself is replaced by rename, so a lock on the old inode would not exclude a writer that opened the new one). **Not for a restricted session**: Slack uses `_is_slack_restricted(session_key)`. Telegram, Discord, and Teams pass a lazy restriction resolver to `admit_inbound_callback`: it runs only after reservation refusal, resolves the channel's full resume decision, and checks the native, resumed, expected, observed, and adopted session keys with the same predicate that gates durable-history writes. The upstream client handler task remains in `_handler_tasks` throughout those routing awaits, so restart cannot overtake the decision. Teams also carries the final answer as `ChannelTurn.inbound_restricted`, covering a shutdown-gate refusal after callback admission succeeded. An incognito or temporary conversation therefore skips both spool sites and persists nothing; the message degrades to the pre-feature loss. A read failure raises `SpoolUnreadable` rather than reading as empty, because every writer rewrites from what it read and the reader unlinks an empty file. Never raises to the caller: a write failure at shutdown degrades to the pre-feature loss; a read failure at boot leaves the file for the next start.
 
-**The notice pass is AT-LEAST-ONCE, one entry at a time.** `replay_spooled` runs as a detached boot task after the transports are up (`GatewayOrchestrator._replay_spooled_inbound`; `_shutdown` cancels it with a one-second budget). For each entry, oldest first: `peek_next` returns it WITHOUT removing it; the `channels` governance ceiling is asked through `vet_and_audit("channels", channel_type, tool_name="inbound_spool.notice", fail_closed=True)`, the same audited seam every other proactive-send site uses, and a denied channel is HELD (not dropped: the route is not revoked, the channel is governed off, and the horizon bounds it); `may_send_to(conversation_id, thread_id, principal=)` is re-decided (a spooled entry is not a standing grant; a transport with no gate, or one that raises, is read as revoked). **The principal is normally passed for a DM route only.** Slack is the sole sender-owned threaded route: it has no separate thread roster, so its pass-local replay adapter resolves the channel's home workspace, receives the stored owner id, rechecks the current owner roster, and still posts in the original Slack thread. Discord threads and Telegram Topics remain authorized by their thread route alone: Discord's `may_send_to` falls from a thread not in `_allowed_threads` to `principal in _allowed` on the assumption that a thread route names no principal, and a spooled thread entry does name one (the sender), so passing it there would let a still-allowed sender authorize a notice into a thread revoked while the gateway was down; a revoked route is DROPPED and removed with no notice; otherwise `send_message` posts `RESTART_NOTICE` quoting the entry (through `display_safe_for`, so a quoted broadcast mention cannot fire; sized to `capabilities.max_message_chars` with a VISIBLE truncation mark, because the prefix can push a message that fit on the way in over the cap and a transport that slices and still returns an id would otherwise confirm a silently cut notice) and names any dropped attachments; `remove_entry` runs only AFTER the send is confirmed. Confirmation is `messaging.transport.delivery_confirmed` (the shared predicate: a non-empty message id, or any return at all on a transport whose `capabilities.returns_message_id` is `False`, i.e. WeCom, Feishu and iMessage, which return `""` on success and raise on failure). An UNCONFIRMED send (a raise, an empty id) leaves the entry on disk for the next start and the loop moves on, so one dead route cannot park the queue. **Once per entry per pass**: an entry the pass attempted and left on disk (unconfirmed, or noticed but `remove_entry` returned `False`) is never handed back to that pass, so an unwritable spool costs one notice per entry rather than `SPOOL_MAX_ENTRIES` per entry; an entry that was removed is not remembered, so an identical id-less twin sharing its `trace_id` is still noticed in the same pass. An entry whose channel is not connected THIS run is never touched (a startup blip is not the operator disabling the channel); the age horizon still bounds it. This direction is safe precisely because the only action is a notice: a crash between the send and the removal costs one repeated line, never a repeated side effect, which is the opposite of the tradeoff a re-dispatch would have to make. Removal is by ONE occurrence of the entry's `trace_id` and is always the atomic replace (never a bare unlink, which fails routinely on Windows under an AV handle and would re-notice the entry on every start).
+**The notice pass is AT-LEAST-ONCE, one entry at a time.** `replay_spooled` runs as a detached boot task after the transports are up (`GatewayOrchestrator._replay_spooled_inbound`; `_shutdown` cancels it with a one-second budget). WhatsApp's and WeCom's `connect()` only start connecting (WeCom's schedules its long connection), so each client is owed the pass once more on its first connection after the transports started (`messaging.spool_notice_after_connect.NoticeAfterConnect`, fed by `maybe_start_whatsapp`'s `_on_state`, which hops onto the loop, and `maybe_start_wecom`'s `_on_status`, already on it). The debt is paid only by a pass that ran with the connection up the whole time: a drop while it runs may have failed its sends, so the next connection runs it again (at once, if the client reconnected before that pass ended), and after a paid pass a reconnect runs nothing, so a sender is not noticed again on every reconnect. No pass is scheduled while the gateway is stopping (`shutdown_event` is set; `_shutdown` has already cancelled the pass), while turn admission is closed for an update pause (the update resume runs its own pass on reopening), or for a connection that lands while the channels are still starting (the boot pass runs after it). Without this every notice of the boot pass on those two channels fails on the client that is not up yet and is kept for a start that repeats the order. For each entry, oldest first: `peek_next` returns it WITHOUT removing it; the `channels` governance ceiling is asked through `vet_and_audit("channels", channel_type, tool_name="inbound_spool.notice", fail_closed=True)`, the same audited seam every other proactive-send site uses, and a denied channel is HELD (not dropped: the route is not revoked, the channel is governed off, and the horizon bounds it); `may_send_to(conversation_id, thread_id, principal=)` is re-decided (a spooled entry is not a standing grant; a transport with no gate, or one that raises, is read as revoked). **The principal is normally passed for a DM route only.** Slack is the sole sender-owned threaded route: it has no separate thread roster, so its pass-local replay adapter resolves the channel's home workspace, receives the stored owner id, rechecks the current owner roster, and still posts in the original Slack thread. Discord threads and Telegram Topics remain authorized by their thread route alone: Discord's `may_send_to` falls from a thread not in `_allowed_threads` to `principal in _allowed` on the assumption that a thread route names no principal, and a spooled thread entry does name one (the sender), so passing it there would let a still-allowed sender authorize a notice into a thread revoked while the gateway was down; a revoked route is DROPPED and removed with no notice; otherwise `send_message` posts `RESTART_NOTICE` quoting the entry (through `display_safe_for`, so a quoted broadcast mention cannot fire; sized to `capabilities.max_message_chars` with a VISIBLE truncation mark, because the prefix can push a message that fit on the way in over the cap and a transport that slices and still returns an id would otherwise confirm a silently cut notice) and names any dropped attachments; `remove_entry` runs only AFTER the send is confirmed. Confirmation is `messaging.transport.delivery_confirmed` (the shared predicate: a non-empty message id, or any return at all on a transport whose `capabilities.returns_message_id` is `False`, i.e. WeCom, Feishu and iMessage, which return `""` on success and raise on failure). An UNCONFIRMED send (a raise, an empty id) leaves the entry on disk for the next start and the loop moves on, so one dead route cannot park the queue. **Once per entry per pass**: an entry the pass attempted and left on disk (unconfirmed, or noticed but `remove_entry` returned `False`) is never handed back to that pass, so an unwritable spool costs one notice per entry rather than `SPOOL_MAX_ENTRIES` per entry; an entry that was removed is not remembered, so an identical id-less twin sharing its `trace_id` is still noticed in the same pass. An entry whose channel is not connected THIS run is never touched (a startup blip is not the operator disabling the channel); the age horizon still bounds it. This direction is safe precisely because the only action is a notice: a crash between the send and the removal costs one repeated line, never a repeated side effect, which is the opposite of the tradeoff a re-dispatch would have to make. Removal is by ONE occurrence of the entry's `trace_id` and is always the atomic replace (never a bare unlink, which fails routinely on Windows under an AV handle and would re-notice the entry on every start).
 
 **Adopted:** Slack, Teams, Webex, WeCom, iMessage, Feishu, Telegram, Discord (with the thread), Weixin, and WhatsApp DMs. WhatsApp group routes remain outside this notice design; re-dispatch and WhatsApp group routes are not planned.
 
@@ -1413,7 +1413,11 @@ sound and deliberately out of scope here.
 differ by two channels.** `channel_type` names a conversation -- the calling session's, or an
 explicit `target_id` -- and infers no recipient. A channel `session` infers one via
 `_owner_dm_target`, whose safety claim is that the agent can only reach somebody the
-USER configured. The inference itself is `messaging.transport.sole_direct_target`
+USER configured. The rule is `messaging.transport.owner_direct_target`: a channel
+with an explicit owner setting the way Slack has `owner_id` (Discord's
+`discord.owner_id`, through `MessagingTransport.explicit_owner_target`) names that
+owner, only as one of its own configured, available `user:` targets; every other
+channel infers it with `sole_direct_target`
 (exactly one configured `user:` target among `configured_targets()`, named only
 while it is available, else nobody: an unavailable one still counts, so who has
 written to the bot never decides who the owner is),
@@ -1950,6 +1954,10 @@ opening the dashboard:
   to the DM. Selection replaces that mirror transactionally so the first click is
   sufficient; a live inbound owner or a selected session active on another channel
   is never displaced. A failed claim restores the outbound mirror.
+- Telegram and Teams pass a live `still_owner` check to the shared controller:
+  an owner change during a history read prevents posting the picker or committing
+  the binding. Teams also rechecks before each replayed transcript message;
+  Telegram does not replay transcripts.
 - Session-scoped commands (`/stop`, `/compact`, `/model`, `/title`, `/spawn`,
   `/task`, and privacy modifiers) use the resolved dashboard key. `/link` also
   resolves first, but refuses while a resumed session owns the conversation and
@@ -1989,8 +1997,9 @@ opening the dashboard:
   binding on press. `/new`, `/unlink`, an agent switch, or any rebind invalidates the
   old picker before `session/set_model`; only a native picker stores the route-level
   preference used by later Telegram generations.
-- Listing and selection are limited to exactly one configured operator in a private
-  DM. Dashboard-created Telegram links apply the same rule through
+- Listing and selection are limited to the channel owner in a private DM:
+  `telegram.owner_user_id` while it is allow-listed, else the only allowed user id
+  (`messaging.commands.channel_owner`, the owner approvals use). Dashboard-created Telegram links apply the same rule through
   `may_resume_from`: with several allowed users they remain outbound-only. The
   dispatcher rechecks ownership on every inbound route and callback, so a binding
   written under an earlier single-owner configuration cannot survive a roster
@@ -2263,13 +2272,20 @@ The remaining channels (WeCom, Weixin, Feishu) implement `_handle_busy` as
 one-shot notice, or ask the user to resend when steer is unavailable. They have
 no receipt and no drain because their reply is bound to the inbound request, so a
 hold-then-deliver follow-up turn could not be acknowledged and delivered reliably
-later.
+later. Feishu never steers into a compaction, whose prompt answers nothing a steer
+could join: `_handle_compact` and `_maybe_notice`'s hard-threshold compaction keep
+the key in `_compacting` until they end, and `compaction_in_flight` reports Crew's
+automatic compaction; while either holds the key, a message gets the resend reply.
 
 WeCom keeps that posture even though it CAN now push proactively: a held message
 would still have to be answered against a request that was already answered, so a
 `/queue` directive there is refused with a resend prompt rather than silently
 steered — merging text the user asked to keep separate is the one outcome worse
-than refusing.
+than refusing. WeCom also never steers into a compaction, whose prompt answers
+nothing a steer could join: `_handle_compact` and `_maybe_notice`'s hard-threshold
+compaction keep the key in `_compacting` until they end, and `compaction_in_flight`
+reports Crew's automatic compaction; while either holds the key, a message gets the
+resend reply.
 
 ### `steer` (the default): fold into the running turn
 
@@ -2309,6 +2325,12 @@ Two preconditions gate the steer, and both matter:
   turn from one that just ended. Steering an already-ended prompt is silently
   swallowed, which would leave the user with an acknowledgement and no answer.
 
+Telegram, Teams and Webex steer only the channel owner's mid-turn message
+(`is_channel_owner`). The running turn can hold the owner's grants, so a message
+folded into it would ride them; any other sender's message takes the queue path
+and runs as that sender's own turn, where the grants do not apply. With no owner
+resolvable (several allow-listed identities and no owner field), nobody steers.
+
 Telegram also steers only into a turn that answers in the message's own chat.
 Under `dm_scope = "unified"` several people's DMs share one key, so the running
 turn can be someone else's. `_run_turn` records its chat in `_turn_chats` for as
@@ -2333,6 +2355,10 @@ join. `_handle_compact` keeps its key in `_compacting` from `try_acquire` until 
 automatic compaction; while either holds the key, a message takes the queue path and
 is answered once the compaction gives the session back.
 
+Teams applies the same rule with its own `_compacting`, which holds the key for as
+long as `_handle_compact` holds the session and while the hard-threshold compaction in
+`_maybe_notice` runs.
+
 Discord applies the same rule with `_turn_channels`, the channel and provider a
 turn records once it holds the session (in its `prepare` hook) and only that turn
 removes. It is not the published renderer: that is built before the acquire, so a
@@ -2352,6 +2378,11 @@ whether its turn is still answering (its renderer started and not finished; Feis
 renderer records no start, so its token is only "not finished"); once it is not,
 the record counts as none, and another channel's turn that took the key in between
 is not steered into from the old place.
+
+Webex never steers into a compaction either. `_compact_provider`, which runs both its
+`/compact` and the hard-threshold compaction in `_maybe_notice`, keeps the key in
+`_compacting` until the compaction ends, and `compaction_in_flight` reports Crew's
+automatic compaction; while either holds the key, `_handle_busy` takes the queue path.
 
 On a successful steer the user's own message gets an emoji **reaction** as the
 delivery receipt (`setMessageReaction` on Telegram, `add_reaction` on Discord;
@@ -2941,6 +2972,17 @@ All of that, including both reply strings, is
 surface, owner, deliver)`; a dispatcher supplies the session key, its bound
 `ReceiptSurface`, the caller's owner token and a `deliver` that sends one reply
 to the caller's own address and hands back what landed.
+
+**A Stop before the prompt reads as stopping.** Weixin, Feishu and iMessage pick
+their own reply from what the cancel returns, and WhatsApp from `stop_turn`'s
+outcome. A `no_turn` (`idle` from `stop_turn`) on a session that is still held gets
+the stopping reply, as on the channels that answer every held session that way:
+the usual holder is a turn still building its prompt, which the recorded Stop ends
+unprompted (`ChannelTurns`). Only a released session reads nothing-running. A
+session held with no provider turn for another reason reads as stopping too,
+though the Stop may end nothing there: a manual `/compact` waiting for its result,
+a turn whose reply is still being delivered, or a turn already past the pipeline's
+last Stop look whose prompt is about to go out.
 
 **The queue drop is the CALLER's, not the session's.** Under `unified` one queue
 holds several principals, so `clear_queue` takes an ownership predicate over an
@@ -3660,7 +3702,11 @@ default install no Slack session was ever LLM-titled.
   sees its `TimeoutError` up to `_CANCEL_GRACE_SECS` (10s) later and the cut turn's
   credits still land under `bg:{source}_auto_title` (acp-client.md,
   "Turn-boundary loss diagnostics"). `get_lock()` serializes the shared background
-  session and rebinds per event loop.
+  session and rebinds per event loop. The prompt is self-contained, so the turn
+  passes `fresh_conversation=True`: where the provider swaps conversations in
+  place it neither resends `_bg`'s earlier turns nor leaves its own for the next
+  caller; elsewhere `_bg` recycles as before (history.md, the dedupe and merge
+  judges).
 - **Each side of the exchange is wrapped as data.** `build_title_prompt` puts the
   user and assistant text in `<conv-{token}-user>` / `<conv-{token}-assistant>`
   tags, with a fresh `secrets.token_hex(8)` per call, and the instruction says the
@@ -4497,8 +4543,9 @@ control.
   answer bubble, which is edited in place for the whole turn and would overwrite it.
   Reasoning that arrives mid-turn first seals the answer already streamed into the
   live bubble, so the note reads below a finished answer segment and the next text
-  starts a fresh message below it; reasoning with no answer text yet posts at the
-  end of the turn without sealing. Off, reasoning is never even accumulated. Either way the
+  starts a fresh message below it (a live bubble that shows only the `🔧 {tool}…`
+  line has nothing to seal, so the note replaces that line in place); reasoning with
+  no answer text yet posts at the end of the turn without sealing. Off, reasoning is never even accumulated. Either way the
   ladder still moves on reasoning, because the reaction reports what the agent is
   doing regardless of whether the words are shown.
 
@@ -4536,8 +4583,9 @@ skipped rather than sent, because Discord rejects the ENTIRE array on one bad
 row. `gateway.py` fires it as a background task rather than awaiting it: the
 product is discoverability alone, the gateway boot path must not grow an awaited
 network step, and the `!` text commands are the floor if it fails. For the same
-reason, when `discord.allowed_user_ids` holds exactly one user, `gateway.py`
-re-opens that owner's DM in the background once READY (`_reopen_owner_dm`, the
+reason, when Discord names an owner (`discord.owner_id`, else the only entry in
+`discord.allowed_user_ids`), `gateway.py` re-opens that owner's DM in the
+background once READY (`_reopen_owner_dm`, the
 same `create_dm_channel` call the dashboard's connect row makes): the DM-channel
 to user pairing lives only in the client's memory, and without it a session
 mirrored to the owner's DM before a restart is refused by the owner-DM check
@@ -4777,7 +4825,15 @@ An inbound resume binding lives on the bound session's `session_map.json` row. A
 
 **Store.** `$KIROCREW_HOME/trust/<channel>_resume_expectations.json` (`store_filename("discord")` here) holds channel-id → `{key, title, version, retired}` rows under agent-blocked `trust/`, with an owner-only directory and `restrict_to_owner` file write because modes do not protect files on Windows. `retired` defaults false when loading an older row. Every filesystem step, including `config_dir()`, runs in a worker; an `asyncio.Lock` serializes read-modify-write without spanning Discord I/O.
 
-**Refuse before route.** `DiscordSessionResume.route` returns one `RoutingDecision` containing either the session key or a refusal. Plain turns and session-targeting commands use that decision once; drained turns keep their enqueue-time native decision. `!new`/`!unlink` release every exact-channel binding, `!sessions`/`!help` remain reachable for recovery, and tool approval dispatches no turn while retaining its nonce-keyed visible failure path. Four states run: no owner/no record; no owner/retired record; one owner/no record (bootstrap); one matching owner/active record. Four refuse: active record without owner (lost link, retire after notice), any owner different from the active record or present beside a retired record (announce and adopt after delivery), multiple owners, or a resolution that keeps changing. The owner it refuses against is the third copy of `discord.allowed_user_ids`: `DiscordDispatcher.reconfigure` calls `DiscordSessionResume.reconfigure(self._allowed)` on every reload, re-deriving `owner_id` by the same one-identity rule as construction, so an operator who adds a second identity loses `!sessions` on that reload rather than at the next restart (the Telegram sibling does the same).
+**Refuse before route.** `DiscordSessionResume.route` returns one `RoutingDecision` containing either the session key or a refusal. Plain turns and session-targeting commands use that decision once; drained turns keep their enqueue-time native decision. `!new`/`!unlink` release every exact-channel binding, `!sessions`/`!help` remain reachable for recovery, and tool approval dispatches no turn while retaining its nonce-keyed visible failure path. Four states run: no owner/no record; no owner/retired record; one owner/no record (bootstrap); one matching owner/active record. Four refuse: active record without owner (lost link, retire after notice), any owner different from the active record or present beside a retired record (announce and adopt after delivery), multiple owners, or a resolution that keeps changing. The owner it refuses against is the third copy of `discord.allowed_user_ids`: `DiscordDispatcher.reconfigure` calls `DiscordSessionResume.reconfigure(self._allowed, owner_id)` on every reload, re-deriving `owner_id` from `discord.owner_id` and the roster, so an operator who adds a second identity without naming an owner loses `!sessions` on that reload rather than at the next restart (the Telegram sibling does the same). `route(channel_id, user_id)` runs a tied conversation for the owner alone: for anyone else, a live or ambiguous binding, or any decision that says something, becomes one generic refusal that names no session, and a settlement the binder owes stays owed for the owner. In an allowed thread a non-owner's mid-turn message is queued and runs as their own turn, never steered: the running turn may be the owner's, with the owner's grants.
+
+**Owner routing refusals are audited.** Discord, Teams and Telegram each emit
+one denied SEL API-access event for an owner-only route refusal, including both
+live or ambiguous bindings and non-empty decisions from the expectation store.
+The operation is `<channel>.session_resume_route` and the source is the channel.
+The caller is the sender's id (a string for Telegram), or Teams' first non-empty
+attested identity, falling back to `unknown`. No session key or title is logged;
+an owner route emits no denied event.
 
 **`!bot` is a picker over Bots' own threads.** `DiscordSessionResume.show_bot_picker` offers each LIVE member thread on the dashboard (`slot_ownership.is_member_thread`, labelled with the thread's title, which is the Bot's name), filtered by an optional name, through the same `SessionResumeController.show_picker` (its `choices` argument replaces the history search) and the same `choose` commit: owner-only, DM-only, one signed mirror row with `accepts_inbound`, the same replay. A name that matches exactly one Bot is committed at once as the owner's press on the picker it just posted. A dormant thread is not offered: the Bots page (`POST /api/members/{slug}/thread`) stays the only route that mints or reopens one, re-checking its binding, and a Bot's session-control and ledger calls resolve through that live slot. Once bound, a Discord message runs on the thread's own key, so its gates judge the thread as the owner-DM mirrored shape, and the dashboard-only tools (cards, guides, `kirocrew-mate`) still refuse it: the slot runs no dashboard turn (`no_dashboard_turn`). Pinned in `test/test_discord_bot_command.py` and `test/test_member_thread_owner_dm_link.py`.
 
@@ -5365,21 +5421,46 @@ same split Slack's owner-only `!yolo` already draws
 ([slack-gateway](slack-gateway.md), control messages): the process-global
 `safety_override` grant (`/yolo`, the same one the dashboard toggle and the CLI
 drive; Teams' Approve + auto-approve button arms it too), and the answer to an
-approval prompt. On Telegram, Teams and Webex the owner is the identity the
-channel's owner field names (`telegram.owner_user_id`, `teams.owner_id`,
-`webex.owner_email`), else the single allow-listed identity, else nobody
-(`messaging.commands.is_channel_owner`). Anyone else's `/yolo on|off|renew` is
+approval prompt. On Telegram, Teams, Webex and Discord the owner is the identity
+the channel's owner field names (`telegram.owner_user_id`, `teams.owner_id`,
+`webex.owner_email`, `discord.owner_id`), else the single allow-listed identity,
+else nobody (`messaging.commands.is_channel_owner`). Discord has no `!yolo`; there
+the rule covers the approval answer and the grants below. Anyone else's `/yolo on|off|renew` is
 refused and audited, the status stays readable, and their Approve, Trust or typed
 approve is read as a Deny. One person with two addresses sets the owner field to
-the address they use, to keep `/yolo` and approvals from chat; with two addresses
-and no owner field, the dashboard toggle still drives the grant. Webex still runs
+the address they use, to keep `/yolo` and approvals from chat. The grants follow
+the same owner: the `/yolo` grant, a trusted session and the `spawn_run` hook
+approve only an owner's tool calls (`ChannelTurn.honor_auto_approve`, Discord's
+`ChannelTurns.answer(honor_auto_approve=)`, and the Telegram turn engine's own owner
+check), so with two addresses and no owner field
+nobody is the owner and those grants approve nothing on that channel. The owner
+check removes only those grants, never the configured approval mode: under
+`auto` or `trust` (`agent.approval_mode` defaults to `auto`) the driver's ladder
+still approves every allow-listed sender's tool calls, owner or not. Under
+`interactive` a non-owner's call meets the ladder alone: Teams and Webex post the
+approval prompt, which only the owner may answer, and deny it when it times out;
+Telegram and Discord build no decider for a non-owner, so they show no prompt and
+deny at once. With no owner named that is every sender, which is deliberate: each is one
+of several allow-listed people, and a grant that reached them all is the hole
+this rule closes. Set the owner field to use `/yolo` or Trust on such a channel.
+Webex still runs
 its own `/yolo` ladder with this owner check rather than the shared
 `run_yolo_command`. `/kirocrew dashboard` stays open to every authorized sender: the
 link carries the owner's own session only for the owner, and the command refuses
 outside a direct room so a presigned link is never posted where a space can read
 it. Both commands SEL-audit the sender's email. Finer per-sender capability limits
 belong in the governance profiles that already gate every channel, not in one
-dispatcher.
+dispatcher. WeChat's `/dashboard` (Weixin, `WeixinDispatcher._handle_dashboard`)
+follows the same link rule with `weixin.owner_user_id` as its owner field, also
+without the single-allow-listed-id fallback: only a sender on
+`weixin.allowed_user_ids` gets a link (a sender admitted only by `dm_policy="open"`,
+`WeixinTransport.is_guest`, is refused before any token is minted), the link must be
+opened within the link window (`LINK_WINDOW_SECS`) and the session it opens lasts
+`DEFAULT_DASHBOARD_TTL_SECS` because `match_command` matches the whole message and
+so takes no duration, every issuance is a `weixin.dashboard_token` SEL row (a
+refusal is a `denied` row of the same operation), and a
+listed sender who is not the owner is told the link opens their own session.
+WeChat has no `/yolo` and no approval prompt, so it reads no `is_channel_owner`.
 
 The ROOM gate is separate from the sender gate, and a group message must clear
 BOTH. A direct room is always permitted. A group space is permitted only when
@@ -5491,7 +5572,8 @@ QR sign-in run it in
 channel clients' own requests and WebSockets check their
 destination against `NO_PROXY` through `kiro_crew.http_proxy.proxy_for_url`
 (environment only, so it is cheap on the event loop) and go direct to a host listed
-there. WeCom's media download (`wecom.media.download_media`, handed
+there; for any other host, a proxy whose scheme is not HTTP or HTTPS raises the
+credential-redacted `ProxyUnavailable` instead of connecting around it. WeCom's media download (`wecom.media.download_media`, handed
 `WeComClient.proxy` by the attachment ingest) checks the media URL the same way and
 fetches a `NO_PROXY` host on its address-pinned session. The dashboard's Discord and
 Webex credential checks and the Discord intent probe check their one URL the same
@@ -5910,6 +5992,14 @@ channel side, since the `ChannelTurn` looked correct. The field is optional and
 defaults to `None`, so every channel that offers no in-channel toggle is unchanged
 and the grant is simply not consulted. It is forwarded as the CALLABLE: a grant
 that lapses mid-turn stops auto-approving the rest of that turn.
+`ChannelTurn.honor_auto_approve` (default `True`) gates it per sender: a channel
+that sets it `False` for a sender it admits but does not treat as its owner (Teams
+and Webex, from `_is_owner`) gets neither `auto_approve_session` nor the
+`spawn_run` hook predicate forwarded, so only the approval ladder decides. The
+flag does not touch the approval mode: under `auto` or `trust` the ladder still
+approves the tool, and under `interactive` the tool waits on the decider (a Teams
+or Webex prompt only the owner may answer) and a turn with no decider denies it.
+`tool_gate` still runs either way.
 
 **Table rendering converts a SLICE, never the whole answer.** `_carried` /
 `_sent_abs` are offsets into `text()`, and a table conversion changes the string's
@@ -5979,7 +6069,13 @@ frame can be resolved by another's ACK), while `aibot_send_msg` mints its own
 unique `req_id` and its verdict is exact. A refused tail chunk is therefore
 reported with its position rather than assumed delivered. This matters because
 `drive_turn` persists the full text, so a silent truncation would leave history and
-delivery disagreeing about what the user was told.
+delivery disagreeing about what the user was told. A rotation (below) that freezes a bubble inside a fenced code block opens the
+continuation with that fence's own opener line, read by `rebalance_fenced_cuts` from the
+answer up to the cut (a cut inside a line judged with that line whole once it ends, so a
+cut through the opener line still reopens and one through the closer line does not), on every live frame and on the `on_done` split alike, so the code
+after the cut stays code and the block's own closer does not open a block that swallows
+the rest of the answer. The opener is display only: it is added after the seam grade, the
+live frame's budget pays for it, and the bubble offsets never count it.
 
 **A credential may not straddle a bubble ROTATION seam either.** An answer that
 outruns a bubble's ~10-minute lifetime is rotated: the current bubble is SEALED
@@ -6345,7 +6441,10 @@ earlier single 20 MiB ceiling that every type shared.
   dashboard state BEFORE opening the WS (so the first transition cannot be
   missed), and the reconnect loop reports transitions — healthy once a
   connection is up + subscribed; not-healthy with a reason on connect
-  failure, an immediate server close (bad credentials), or a server kick.
+  failure, an immediate server close (bad credentials), a server kick, or
+  a clean close after a healthy run (reported before the reconnect, whose
+  healthy report would otherwise be deduped and hide the drop; that report
+  then clears the dedupe, so a failed reconnect still shows its own reason).
   This callback is the compensating control for skipping save-time
   credential verification: bad credentials surface on the badge within
   seconds of the gateway starting, not silently never. `connect_error`
@@ -6486,9 +6585,12 @@ so an over-budget activity delivers its head instead of dying as a Connector 413
 
 **Proxy.** The token request, the Connector send and the dashboard's credential
 check (`_validate_teams_app_credentials` in `dashboard/messaging_api/teams_settings.py`)
-each pass `proxy=kiro_crew.http_proxy.resolve_proxy(url)`, so all three take one
-route: the HTTPS (else HTTP) proxy that `urllib.request.getproxies()` reports, unless
-the host is bypassed, and direct when none is set. The sessions keep
+each pass `proxy=kiro_crew.http_proxy.resolve_proxy(url)`, so all
+three use the environment's HTTPS, HTTP or ALL route, else, when no proxy
+variable is set, the Windows/macOS system route, unless the destination is
+bypassed; a lone `NO_PROXY` keeps them direct. No configured route is direct;
+a configured unsupported scheme fails through the caller's existing transport
+contract instead of routing around it. The sessions keep
 aiohttp's default `trust_env=False`, so `~/.netrc` is never read. Attachment downloads are excluded on purpose. They dial the address
 `_VettedResolver` pinned after the SSRF vet, and a proxy would resolve the host
 itself, so that pin would never be consulted.
@@ -6546,7 +6648,7 @@ Two paths besides an ordinary message keep that map honest, one per direction:
 AAD object id, since activities carry that more reliably); an empty allow-list
 authorizes nobody. `TeamsTransport.reconfigure` adopts a reloaded roster and
 updates all THREE copies from one applier — the transport's own set, the
-dispatcher's, and `TeamsSessionResume`, whose `owner_id` is re-derived — because a
+dispatcher's, and `TeamsSessionResume`, which also takes `teams.owner_id` — because a
 roster that lives in three places and is refreshed in one is a roster with two
 stale copies. **Personal-scope only, fail closed:** any non-`personal`
 conversation type is denied and audited BEFORE authorization, because a reply in a
@@ -6575,12 +6677,17 @@ whose `Action.Submit` returns as an ordinary message activity, so it needs no `i
 handler — plus its own display redaction and command spellings. Three properties are
 Teams-specific and load-bearing:
 
-- **Owner-only, and STRICTER than Discord's rule.** Discord requires exactly one
-  configured user id. Teams' allow-list routinely holds several people, and a dashboard
-  session is the operator's whole working transcript, so listing is refused unless
-  `teams.allowed_emails` holds exactly one identity. With more than one it refuses
-  everybody rather than picking the first entry — the same premise that scopes nothing
-  else on that list to one person.
+- **Owner-only, the owner approvals use.** Teams' allow-list routinely holds several
+  people, and a dashboard session is the operator's whole working transcript, so only
+  the owner lists and binds: `teams.owner_id` when it is set, matched on every form
+  Teams attests for the sender, else the only identity on `teams.allowed_emails`
+  (`messaging.commands.is_channel_owner`). At least one attested identity must still
+  be on the live allow-list, even when a different attested form matches the named
+  owner (for example, admission by AAD id and ownership by UPN). With several and
+  none named it refuses everybody rather than picking the first entry.
+  `TeamsSessionResume.route` takes the sender's identities too, so a
+  conversation bound while someone else was the owner stops routing into the
+  dashboard session at its next message, with one generic refusal.
 - **The submit carries an INDEX, never a session key.** A key in the payload would be an
   instruction to bind whatever the sender named; an index is resolved against the list
   this process actually offered, so a forged or replayed press can only ever miss. The
@@ -7151,6 +7258,11 @@ text=...)` check runs after callback admission and receives the text only when
 that parser reads it as `stop`, so a bare `/stop` keeps the pure-cancel exemption
 on a channel governance has denied.
 
+iMessage never steers into a compaction, whose prompt answers nothing a steer could
+join: `_handle_compact` and `_maybe_notice`'s hard-threshold compaction keep the key
+in `_compacting` until they end, and `compaction_in_flight` reports Crew's automatic
+compaction; while either holds the key, a message gets the resend reply.
+
 **Topology: v1 requires the gateway to run ON the Messages host,** and refuses
 to start elsewhere. A gateway running remotely could point `cli_path` at a
 transparent stdio wrapper and would appear to work — it can read chats and
@@ -7329,9 +7441,14 @@ neonize's own example edits once per character); and past the window the server
 refuses, so the bubble seals instead of silently dropping progress. A turn that
 ends while that flush is inside a send waits for the send rather than cancelling
 it: a cancelled await cannot recall a message the platform already holds, and the
-final pass would then open the reply a second time. An unprompted
-group turn never streams, because it may still choose silence and a streamed
-prefix cannot be unsent.
+final pass would then open the reply a second time. The finished reply keeps the
+words after an image opener that never closed, which every frame hid, and leaves
+each message already sent as it was: when that text would move a boundary under
+one, it starts a line of its own, which no inline markup crosses, and the reply is
+still converted and screened whole; if a construct across lines would still move
+one, the reply ends as the frames left it.
+An unprompted group turn never streams, because it may still choose silence and a
+streamed prefix cannot be unsent.
 
 **Media.** Inbound images, stickers, voice notes, audio and documents go through
 `whatsapp/media.py` (which decides what arrived, from the protobuf alone) and
@@ -7765,6 +7882,13 @@ silence, and a muted conversation is one the operator switched off. The
 awaiting-compact flag records that the nudge WAS SENT, so it is set only when one
 goes out: setting it while suppressed would spend the single nudge a conversation
 gets on a message nobody read. `/compact` and a fresh generation both clear it.
+
+WhatsApp never steers into a compaction, whose prompt answers nothing a steer could
+join. `_compacting` holds the session key while `_handle_compact` holds the session
+and while the hard-threshold compaction in `_maybe_notice` runs, and
+`compaction_in_flight` reports Crew's automatic compaction; while either holds the
+key, a follow-up gets `BUSY_NOTE` and is sent again, because this channel queues
+nothing.
 
 **`/compact` compacts, and its receipt describes what already happened.** It runs
 in place under atomic `try_acquire` (compacting while a turn is mutating the same

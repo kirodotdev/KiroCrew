@@ -81,7 +81,6 @@ import io
 import logging
 import os
 import socket
-import ssl
 import stat
 import time
 import urllib.error
@@ -92,7 +91,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew._ssl_compat import _ssl_context_has_ca_trust
+from kiro_crew._ssl_compat import _ssl_context_has_ca_trust, ssl
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, replace_with_retry
 
 logger = logging.getLogger(__name__)

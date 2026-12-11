@@ -85,6 +85,9 @@ READONLY_REASONS: dict[str, str] = {
     # Sign-ins, credentials and governance.
     # The browser spec keeps the live view's password cover on, with no control.
     "browser.live.mask_passwords": WHY_SIGN_IN,
+    # On, pages in Kiro's Chromium reach private-network addresses; its switch is
+    # Settings -> Security -> Browser.
+    "browser.local_network_access": WHY_REACH,
     "agent.kas_api_key_sign_in": WHY_SIGN_IN,
     "agent.kas_refuse_plain_http_mcp_headers": WHY_SIGN_IN,
     # Which credential Crew's engine runs on (machine mode reads a host token file).

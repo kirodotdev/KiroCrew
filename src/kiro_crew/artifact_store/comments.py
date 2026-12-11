@@ -68,6 +68,11 @@ def filter_comments_for_forward(
     return [c for c in comments if root_of(c).status != "resolved"]
 
 
+def _thread_key(c: ArtifactComment) -> str:
+    """The id of the root of *c*'s thread: its ``thread_id``, or its own id when empty."""
+    return c.thread_id or c.id
+
+
 def prune_oldest_threads(
     comments: _List[ArtifactComment], *, keep_id: str, cap: int
 ) -> _List[ArtifactComment]:
@@ -77,32 +82,21 @@ def prune_oldest_threads(
     Threads are ranked by their root's list position (append order == age),
     oldest first; the thread containing ``keep_id`` is never dropped.
     """
-
-    # Map each comment to its thread key (root id). A root's thread_id is its
-    # own id (or empty -> itself); a reply carries the root's id.
-    def thread_key(c: ArtifactComment) -> str:
-        return c.thread_id or c.id
-
-    keep_thread = next((thread_key(c) for c in comments if c.id == keep_id), keep_id)
-    # Oldest-first order of thread keys by first appearance.
-    order: _List[str] = []
-    for c in comments:
-        k = thread_key(c)
-        if k not in order:
-            order.append(k)
+    keep_thread = next((_thread_key(c) for c in comments if c.id == keep_id), keep_id)
+    oldest_first = list(dict.fromkeys(_thread_key(c) for c in comments))
     drop: set[str] = set()
     remaining = len(comments)
-    for k in order:
+    for k in oldest_first:
         if remaining <= cap:
             break
         if k == keep_thread:
             continue
-        members = sum(1 for c in comments if thread_key(c) == k)
+        members = sum(1 for c in comments if _thread_key(c) == k)
         drop.add(k)
         remaining -= members
     if not drop:
         return comments
-    return [c for c in comments if thread_key(c) not in drop]
+    return [c for c in comments if _thread_key(c) not in drop]
 
 
 def oldest_own_unit(
@@ -117,17 +111,13 @@ def oldest_own_unit(
     thread holding anyone else's reply is not the app's to remove. Ranked by list
     position (append order is age); the comment *keep_id* is never chosen.
     """
-
-    def thread_key(c: ArtifactComment) -> str:
-        return c.thread_id or c.id
-
     for c in comments:
         if c.id == keep_id or c.created_by_grant != grant:
             continue
-        is_root = not c.parent_id or thread_key(c) == c.id
+        is_root = not c.parent_id or _thread_key(c) == c.id
         if not is_root:
             return {c.id}
-        members = [m for m in comments if m.id != c.id and thread_key(m) == c.id]
+        members = [m for m in comments if m.id != c.id and _thread_key(m) == c.id]
         if all(m.created_by_grant == grant and m.id != keep_id for m in members):
             return {c.id, *(m.id for m in members)}
     return None

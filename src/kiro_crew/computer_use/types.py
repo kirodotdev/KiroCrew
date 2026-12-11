@@ -593,10 +593,13 @@ TRUNCATED_WINDOW_NOTE = (
 #: capture; these are what happened when one was attempted. On Windows a
 #: swapchain window (WindowsTerminal measured) hands ``PrintWindow`` a uniform
 #: frame the blank gate drops and a minimized window has no pixels; on every
-#: platform a native call, the encoder or the spool can fail.
+#: platform a native call, the encoder or the spool can fail. On X11 a window
+#: another one overlaps is not captured, because GetImage returns whatever is
+#: drawn on top.
 OMITTED_BLANK_FRAME = "blank_frame"
 OMITTED_MINIMIZED = "minimized"
 OMITTED_CAPTURE_FAILED = "capture_failed"
+OMITTED_OBSCURED = "obscured"
 #: Each note says the tree is complete, which holds by construction: a truncated
 #: walk renders ``TRUNCATED_WINDOW_NOTE`` instead. The blank-frame note states
 #: only what the gate measured (a frame with no distinct pixels): the same frame
@@ -612,10 +615,15 @@ MINIMIZED_WINDOW_NOTE = (
     "capture; the tree above is complete."
 )
 CAPTURE_FAILED_NOTE = "Screenshot capture failed; the tree above is complete."
+OBSCURED_WINDOW_NOTE = (
+    "Screenshot unavailable: another window covers part of this one, and X11 "
+    "would return that window's pixels instead; the tree above is complete."
+)
 IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_BLANK_FRAME: BLANK_FRAME_NOTE,
     OMITTED_MINIMIZED: MINIMIZED_WINDOW_NOTE,
     OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
+    OMITTED_OBSCURED: OBSCURED_WINDOW_NOTE,
 }
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
 #: say so reads as complete: a model shown an empty list told the user nothing was

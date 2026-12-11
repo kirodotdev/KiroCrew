@@ -417,6 +417,29 @@ def test_the_fix_link_names_a_place_or_nothing(monkeypatch):
     assert cat.fix_link("its feature is off") == ""
 
 
+def test_a_closed_feature_gate_links_the_settings_row_that_opens_it(monkeypatch):
+    """Each managed server with a ``spec_gate`` names a Settings row, and the fix link
+    for a server that gate withholds opens that row."""
+    from kiro_crew import agent
+    from kiro_crew.dashboard import change_cards
+
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.KiroCrewConfig.load",
+        lambda: SimpleNamespace(dashboard=SimpleNamespace(url="https://crew.example/")),
+    )
+    routes = {e["id"]: e.get("route") for e in change_cards.settings_registry()}
+    gated = {n: s for n, s in agent._MANAGED_MCP_SERVERS.items() if "spec_gate" in s}
+    assert gated
+    for name, spec in gated.items():
+        route = routes[spec["spec_gate_setting"]]
+        assert route.startswith("/settings/"), name
+        assert cat.fix_link("its feature is off", name) == f"https://crew.example{route}"
+    assert cat.fix_link("its feature is off", "kirocrew-computer") == (
+        "https://crew.example/settings/computer-use?highlight=computer-use.enable-computer-use"
+    )
+    assert cat.fix_link("its feature is off", "outlook") == ""
+
+
 def test_a_bare_host_port_dashboard_url_still_gives_a_link_that_opens(monkeypatch):
     monkeypatch.setattr(
         "kiro_crew.config.loader.KiroCrewConfig.load",
@@ -522,7 +545,9 @@ def _with_outlook(monkeypatch):
     spec["tools"].append("@outlook")
     spec["mcpServers"]["outlook"] = {"command": "outlook-mcp"}
     monkeypatch.setattr(cat, "worker_spec", lambda _m: json.loads(json.dumps(spec)))
-    monkeypatch.setattr(cat, "fix_link", lambda how: "https://crew.example/fix")
+    monkeypatch.setattr(
+        cat, "fix_link", lambda how, server="": f"https://crew.example/fix/{server}"
+    )
 
 
 def test_find_capabilities_marks_a_server_a_live_worker_cannot_use(
@@ -536,7 +561,7 @@ def test_find_capabilities_marks_a_server_a_live_worker_cannot_use(
     assert status == 200, body
     rows = {s["name"]: s for s in body["worker"]["servers"]}
     assert rows["outlook"]["unusable_in"] == {"chat-w1": "kept out by your MCP registry"}
-    assert rows["outlook"]["fix"] == "https://crew.example/fix"
+    assert rows["outlook"]["fix"] == "https://crew.example/fix/outlook"
     assert "unusable_in" not in rows["jira"]
 
 
@@ -567,7 +592,7 @@ def test_the_preview_off_lookup_says_how_many_were_left_out(crewmate, monkeypatc
 
 
 def test_two_workers_reasons_and_fixes_are_all_given(monkeypatch):
-    monkeypatch.setattr(cat, "fix_link", lambda how: f"https://crew.example/{len(how)}")
+    monkeypatch.setattr(cat, "fix_link", lambda how, server="": f"https://crew.example/{len(how)}")
     sessions = {"w2": "switched off", "w1": "kept out by your MCP registry", "w3": "switched off"}
     assert cat.joined_how(sessions) == "kept out by your MCP registry; switched off"
     assert cat.fix_links(sessions) == "https://crew.example/29\nhttps://crew.example/12"
@@ -614,7 +639,7 @@ def test_asking_for_a_withheld_server_says_why_and_where_to_fix_it(
         "(kept out by your MCP registry). Asking for it again changes nothing. "
         "Tell the user why, and the fix."
     )
-    assert body["remediation"] == "https://crew.example/fix"
+    assert body["remediation"] == "https://crew.example/fix/outlook"
     assert proposed == []
 
 

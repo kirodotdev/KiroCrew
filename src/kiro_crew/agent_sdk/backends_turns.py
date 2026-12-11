@@ -150,7 +150,9 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``later`` priority), and Crew's reject is the adapter's ``reject`` option, a
 # ``deny`` without ``interrupt`` that does not end the turn. So unlike codex a
 # denial drops nothing, and the steer is reported consumed when the turn ends
-# with ``end_turn``; a cancelled or failed turn queues it. claude runs one adapter per
+# with ``end_turn``; a failed turn queues it, and a cancelled turn queues every
+# steer except the ones a model cycle had already started on, which claude keeps
+# (``acp.steering_wire.ClaudeSteerRuns``). claude runs one adapter per
 # session, so ``AcpClient`` speaks the request for it, and only when the handshake
 # advertised it. A LIVE capture against claude-agent-acp 0.113.0, driven through
 # ``AcpClient``: ``test/fixtures/acp_frames/claude/steering-live.jsonl``. A steer sent

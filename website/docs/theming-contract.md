@@ -619,13 +619,16 @@ The literal checker below covers what those rules do not read: `#hex` /
 
 ```bash
 npm run lint:theme-colors          # report raw literals in src/ (exit 0)
-node scripts/check-theme-colors.mjs --strict   # exit 1 if any (future ratchet)
+node scripts/check-theme-colors.mjs --strict   # exit 1 if any
+node scripts/check-theme-colors.mjs --json     # {file: literal lines}
 ```
 
 The checker excludes the files where a raw literal is legitimate
 (`src/hooks/useTheme.tsx`, `src/components/themeEditor.tsx`, `src/index.css` and
 the partials it imports from `src/styles/`,
 `src/lib/cssSanitize.ts`, `src/utils/sessionColors.ts`), plus tests, generated
-code, and type declarations. It is **advisory** (the existing tree has legitimate
-literals in themes, icons and palettes) and is **not** wired into the blocking CI
-gate; `--strict` becomes a CI gate once the baseline is burned down.
+code, and type declarations. Its report is advisory (the existing tree has
+legitimate literals in themes, icons and palettes). The blocking half is
+`src/test/themeColorsRatchet.test.ts`: it holds each file to its count in
+`src/test/themeColors.baseline.json`, so a new literal fails and a removed one
+lowers the entry. `--strict` becomes a CI gate once the baseline is burned down.

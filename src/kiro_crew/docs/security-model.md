@@ -90,8 +90,9 @@ and it is derived from the **actual command**, not the title the model gave it.
 
 Approval — or its absence — never routes a deny through on its own. The deny and
 governance checks run first, so neither a trust decision, a YOLO grant nor the
-`auto` default can pass a blocked action. The one way past a denied-command rule
-is your own click on its override card, described next.
+`auto` default can pass a blocked action. The way past a denied-command rule is
+its override card, described next: your own click answers it, and so do YOLO and
+"Trust all tools" for most rules.
 
 ### Denied-command rules
 
@@ -110,11 +111,26 @@ session** and **Deny**. An allow runs the gate again with only that one rule
 waived, so any other rule the command breaks still refuses it, and each waiver
 is written to the audit log (the call is refused if that write fails). "Allow
 for this session" keeps the waiver in memory for that chat only; it ends with
-the chat or a gateway restart and never changes your saved rule settings. Only
-the owner's own click on the dashboard answers the card: a trust rule, a YOLO
-grant and the `auto` default never do, and a chat started by an app, a cron
-job or a messaging channel gets no card; neither does a chat on any other
-harness. Some refusals are never offered for a waiver: the self-protection and
+the chat or a gateway restart and never changes your saved rule settings. Your
+own click on the dashboard answers the card. When YOLO reaches the chat, or you
+turned on **Trust all tools** for it, no card is shown on a turn you sent: each
+refused call is allowed once, every time, with the same second check and audit
+entry, which names the grant, and a line in the chat says which rule stepped
+aside. Nothing is kept for the session, so turning the grant off stops it at
+once. Only a Trust you turned on yourself counts here: one an app, a cron or a
+teammate turned on, or one restored after a restart, still auto-approves
+ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. Under every grant
+a few rules the maintainer chose still wait for your click: wiping the disk or your home folder (`rm -rf /`, `rm -rf ~`,
+`mkfs`, `dd` onto a device), any push the protected-branch rules refuse, and a
+reverse shell. A chat started by an app, a cron job or a messaging channel gets
+no card; neither does a chat on any other harness.
+
+The same two grants also answer an MCP server's confirm-only question (one that
+only asks "Approve?", with nothing to fill in) with no card, when it belongs to a
+call the agent made itself and the grant approved; a line in the chat shows what
+was confirmed. A question that asks you to type or
+pick something, a sign-in link, and a question from a sub-agent's call still wait
+for you. Some refusals are never offered for a waiver: the self-protection and
 credential-exfiltration rules, a push whose target the protected-branch check
 cannot read, the command-nesting depth cap, any rule a governance policy pins,
 and any rule your edition's security overlay adds.
@@ -392,8 +408,9 @@ that should drive the host-versus-container decision at the end.
 - **A denied-command rule can be waived by its owner.** Where the override card
   is offered, it lets you allow one refused call, or that rule for the rest of a
   chat, with your own dashboard click. The refusals listed above as never
-  offered keep their refusal, and no automatic approval answers the card, but
-  every other rule is only as firm as the person clicking.
+  offered keep their refusal. YOLO and "Trust all tools" answer the card for
+  every rule except the few held for your click, so with either grant on, those
+  other rules no longer stop a command the agent decides to run.
 
 - **On Windows and on macOS's delegated path, Kiro Crew's own credential masks
   do not apply.** When isolation is delegated to kiro-cli's built-in sandbox,

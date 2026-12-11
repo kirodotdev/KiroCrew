@@ -206,6 +206,19 @@ export function pluginRefusalCopy(p: CloudPreflight): PluginRefusalCopy | null {
 /** A shell line that runs `sudo` as a command, not merely names it. */
 const RUNS_SUDO = /(^|[\s;&|(])sudo\s/
 
+/** The plugin row's sentence for an installed plugin the gateway's aws and ssh
+ *  children still do not find by name: where it is, the folder left off their PATH
+ *  and why (the check's English reason). Null when the gateway reported no such
+ *  folder. The row keeps its installed state: Launch reads the same flag as before. */
+export function pluginLeftOffSentence(p: CloudPreflight): string | null {
+  if (!p.session_manager_plugin || !p.session_manager_plugin_left_off_folder) return null
+  return i18nT('pages.settings.remoteCrewPanel.plugin_left_off', {
+    path: p.session_manager_plugin_left_off_path ?? '',
+    folder: p.session_manager_plugin_left_off_folder,
+    reason: p.session_manager_plugin_left_off_reason ?? '',
+  })
+}
+
 /** The plugin row's next step for a plugin that is simply not installed, or
  *  null when it is installed or refused (refusals have pluginRefusalCopy). Says
  *  that a sudo install needs admin rights and what to ask an administrator for,

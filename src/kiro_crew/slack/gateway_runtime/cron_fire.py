@@ -376,7 +376,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         _defer_cron_before_dispatch(job, expired.remedy)
         told = await self._alert_cron_failure(job, expired.remedy, awaiting_sign_in=True)
         # A one-shot is retried on every timer pass while it waits, so only the
-        # pass that told its owner writes a history row. A recurring job writes
+        # pass that opened the wait writes a history row (it told its owner, or
+        # told nobody because the owner turned the notice off). A recurring job writes
         # one for each slot it was held at, as a run at that slot would.
         job.quiet_run = job.schedule.kind == "at" and not told
         return True

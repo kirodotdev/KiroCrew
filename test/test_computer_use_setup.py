@@ -255,6 +255,7 @@ _NATIVE_HOSTS = [
     pytest.param(PLATFORM_MACOS, "native", AQUA, id="macos-native"),
     pytest.param(PLATFORM_WINDOWS, "auto", session_mod.detect_windows(1), id="windows-auto"),
     pytest.param(PLATFORM_WINDOWS, "native", session_mod.detect_windows(1), id="windows-native"),
+    pytest.param(PLATFORM_LINUX, "native", X11, id="linux-native"),
 ]
 
 
@@ -304,9 +305,19 @@ class TestNativeRunsNoCheckYet:
                 id="windows-session0",
             ),
             pytest.param(
-                dict(platform=PLATFORM_LINUX, choice="native"),
+                dict(
+                    platform=PLATFORM_LINUX,
+                    choice="native",
+                    session=session_mod.SessionInfo(
+                        kind=session_mod.KIND_WAYLAND,
+                        detail="Wayland session",
+                        supported=False,
+                        capabilities=dict(session_mod.NO_CAPS),
+                        limitations=("this is a Wayland session",),
+                    ),
+                ),
                 setup.UNSUPPORTED,
-                id="linux-native",
+                id="linux-native-wayland",
             ),
             pytest.param(dict(platform="unknown"), setup.UNSUPPORTED, id="unknown-os"),
         ],
@@ -500,15 +511,15 @@ class TestActions:
         monkeypatch.setattr(setup, "_keystone", lambda: keystone)
         monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
         monkeypatch.setattr(session_mod, "detect", lambda: _SESSION_FOR[platform])
+        from kiro_crew.computer_use import linux_session
+
+        monkeypatch.setattr(linux_session, "setup_session_info", lambda: _SESSION_FOR[platform])
         doc = setup.run_setup_action(action, installed_home)
         assert built == [] and fake.calls == [] and fake.restarted == 0 and resets == []
         assert setup.load_progress(installed_home) == {}
         assert doc["driver"]["kind"] == "native"
         assert _steps(doc)["verify"] == setup.STEP_NA
-        if platform == PLATFORM_LINUX:
-            assert doc["problem"]["code"] == setup.PROBLEM_NO_NATIVE_DRIVER
-        else:
-            assert doc["problem"] is None
+        assert doc["problem"] is None
 
     def test_restart_driver_restarts_it(self, installed) -> None:  # type: ignore[no-untyped-def]
         installed_home, fake = installed
@@ -670,8 +681,8 @@ _SESSION_FOR = {PLATFORM_LINUX: X11, PLATFORM_MACOS: AQUA, PLATFORM_WINDOWS: _WI
 @pytest.mark.parametrize(
     ("platform", "choice", "kind", "state"),
     [
-        # Linux has no native driver: choosing it must never read as working.
-        (PLATFORM_LINUX, "native", "native", setup.UNSUPPORTED),
+        # Linux native reports its own session.
+        (PLATFORM_LINUX, "native", "native", setup.READY),
         (PLATFORM_LINUX, "auto", "upstream", setup.READY),
         (PLATFORM_LINUX, "upstream", "upstream", setup.READY),
         (PLATFORM_MACOS, "native", "native", setup.READY),
@@ -702,18 +713,26 @@ def test_every_platform_and_driver_pair_reports_what_the_backend_can_do(
         assert doc["user_action"]
 
 
-def test_linux_native_names_the_switch_to_the_upstream_driver() -> None:
-    doc = _status(platform=PLATFORM_LINUX, choice="native")
+def test_linux_native_reports_its_session() -> None:
+    wayland = session_mod.SessionInfo(
+        kind=session_mod.KIND_WAYLAND,
+        detail="Wayland session",
+        supported=False,
+        capabilities=dict(session_mod.NO_CAPS),
+        limitations=("this is a Wayland session",),
+    )
+    doc = _status(platform=PLATFORM_LINUX, choice="native", session=wayland)
     assert doc["state"] == setup.UNSUPPORTED
-    assert "no native Linux driver" in doc["user_action"]
+    assert doc["problem"]["code"] == setup.PROBLEM_UNSUPPORTED_SESSION
+    assert doc["user_action"] == "this is a Wayland session"
     assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
 
 
 # ── the problem field: failure reasons travel there, never in ``limitations`` ──
 
 _FAILURE_CASES = {
-    "linux_native": (
-        dict(platform=PLATFORM_LINUX, choice="native"),
+    "unknown_native": (
+        dict(platform="unknown", choice="native"),
         setup.UNSUPPORTED,
         setup.PROBLEM_NO_NATIVE_DRIVER,
         False,

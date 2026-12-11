@@ -971,9 +971,9 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
             # running — the same killpg constraint that deferred the reset
             # applies to it.
             schedule_eager_spawn(state, slot, start_priority=owner_start_priority(request))
-            # _consume_pending_reset only spends the flag on a real teardown, so
-            # an arm that races a cold start stays queued for the next consume
-            # rather than clobbering a correct session.
+            # _consume_pending_reset spends the flag on a real teardown, or with
+            # none once the session runs in the new project, so an arm that races
+            # a cold start in the old one stays queued for the next consume.
             if arm_reset:
                 from kiro_crew.dashboard.transcript_binding import arm_project_reset
 

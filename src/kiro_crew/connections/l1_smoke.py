@@ -39,7 +39,7 @@ from yarl import URL
 from kiro_crew.connections.registry import Provider, get_all_registry_providers
 from kiro_crew.connections.tool_aliases import normalized_endpoint
 from kiro_crew.dashboard.urls import is_loopback
-from kiro_crew.http_proxy import resolve_proxy
+from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 from kiro_crew.mcp_discovery import (
     MCP_CLIENT_PROTOCOL_VERSION,
     McpServerInfo,
@@ -198,7 +198,10 @@ def _smoke_proxy(url: str) -> URL | None:
     """Keep local endpoints direct and omit proxy credentials from configuration errors."""
     if is_loopback(URL(url).host or ""):
         return None
-    proxy = resolve_proxy(url)
+    try:
+        proxy = resolve_proxy(url)
+    except ProxyUnavailable as exc:
+        raise ValueError(str(exc)) from None
     if proxy is None:
         return None
     try:

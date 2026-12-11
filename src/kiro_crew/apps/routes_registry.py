@@ -29,6 +29,8 @@ from kiro_crew.apps.official_category_order import forget_cache as forget_catego
 from kiro_crew.apps.official_category_order import load_category_order
 from kiro_crew.apps.official_editorial import forget_cache as forget_editorial_cache
 from kiro_crew.apps.official_editorial import load_sections
+from kiro_crew.apps.official_usage_scores import forget_cache as forget_usage_scores_cache
+from kiro_crew.apps.official_usage_scores import load_usage_scores
 from kiro_crew.apps.registry import (
     _REGISTRY_TRUST_TIERS,
     _TRUST_INDEX,
@@ -52,6 +54,8 @@ from kiro_crew.apps.routes_install import _resync_app_crons_after_update
 from kiro_crew.apps.routes_lifecycle import (
     _announce_app_ui_changed,
     _app_may_run_after_install,
+    _get_app_or_refuse,
+    _record_damaged_error,
     _register_app_off_loop,
     _reinstall_from_registry,
     _rerun_on_enable_after_update,
@@ -155,15 +159,17 @@ async def handle_registry(request: web.Request) -> web.Response:
         logger.warning("ignoring the registries' fetch status", exc_info=True)
         registry_status = []
     # Published rail order and layout ride along on the response the store already
-    # makes, rather than endpoints the page would have to wait on separately. They
-    # are two documents with two caches, loaded CONCURRENTLY: each cold-cache load
-    # does network I/O, and paying two fetch timeouts in series would delay the
-    # whole store response. Both are presentation, so a failure degrades to the
+    # makes, rather than endpoints the page would have to wait on separately; so
+    # do the usage scores. They are separate documents with separate caches, loaded
+    # CONCURRENTLY: each cold-cache load does network I/O, and paying the fetch
+    # timeouts in series would delay the whole store response. All are
+    # presentation, so a failure degrades to the
     # client's own defaults per document and must never 500 the store -- the same
     # contract the catalog annotation keeps.
-    order_result, sections_result = await asyncio.gather(
+    order_result, sections_result, scores_result = await asyncio.gather(
         asyncio.to_thread(load_category_order),
         asyncio.to_thread(load_sections),
+        asyncio.to_thread(load_usage_scores),
         return_exceptions=True,
     )
     if isinstance(order_result, BaseException):
@@ -176,6 +182,11 @@ async def handle_registry(request: web.Request) -> web.Response:
         sections: list = []
     else:
         sections = sections_result
+    if isinstance(scores_result, BaseException):
+        logger.warning("ignoring the published usage scores", exc_info=scores_result)
+        usage_scores: dict = {}
+    else:
+        usage_scores = scores_result
     return web.json_response(
         {
             "apps": apps,
@@ -185,6 +196,7 @@ async def handle_registry(request: web.Request) -> web.Response:
             "serverPlatform": get_server_platform(),
             "categoryOrder": category_order,
             "editorialSections": sections,
+            "usageScores": usage_scores,
         }
     )
 
@@ -353,12 +365,13 @@ async def handle_registry_refresh(request: web.Request) -> web.Response:
         denied = await require_owner_dashboard_request(request, "app_store.refresh")
         if denied is not None:
             return denied
-    # Off the event loop like every other disk touch on these routes; three
-    # unlinks gathered because none depends on another.
+    # Off the event loop like every other disk touch on these routes; the
+    # unlinks are gathered because none depends on another.
     await asyncio.gather(
         asyncio.to_thread(official_catalog.forget_cache),
         asyncio.to_thread(forget_category_order_cache),
         asyncio.to_thread(forget_editorial_cache),
+        asyncio.to_thread(forget_usage_scores_cache),
     )
     return web.json_response({"ok": True})
 
@@ -436,7 +449,7 @@ async def handle_registry_install(request: web.Request) -> web.Response:
         # Read before the install writes the app: an app already installed makes
         # this install an update, which takes the app down to replace its files and
         # whose rewritten crons must reach the scheduler.
-        prior = await asyncio.to_thread(get_app, name)
+        prior = await _get_app_or_refuse(name)
         was_installed = prior is not None
         before = await permissions_waiting_note.snapshot(name)
         if was_installed:
@@ -638,8 +651,14 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     async def _locked_install() -> dict[str, Any]:
         nonlocal reach_open_chats, app_updated, was_update, before
         async with app_lifecycle_lock(name):
-            # Read before the install, as in handle_registry_install.
-            prior = await asyncio.to_thread(get_app, name)
+            # Read before the install, as in handle_registry_install. Local: the
+            # error would otherwise become a name the routes facade serves.
+            from kiro_crew.apps.manager import InstalledRecordShapeError
+
+            try:
+                prior = await asyncio.to_thread(get_app, name)
+            except InstalledRecordShapeError as exc:
+                return {"ok": False, "name": name, **_record_damaged_error(name, exc)}
             was_installed = prior is not None
             before = await permissions_waiting_note.snapshot(name)
             if was_installed:

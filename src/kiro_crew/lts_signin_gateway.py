@@ -1,12 +1,18 @@
-"""LTS sign-in-only gateway: a signed-out first run gets a sign-in screen.
+"""LTS sign-in-only gateway: a signed-out or lapsed start gets a sign-in screen.
 
 Design: ``docs/request-for-change/rfc-crew-lts-edition.md``, section
-"LTS gate". When an LTS build's rules could not load and the only
-reason is that nobody is signed in, the gateway does not exit at once. It serves a
-small app on 127.0.0.1 that holds only the sign-in screen and the sign-in API and
+"LTS gate". When an LTS gateway start finds nobody signed in, or a sign-in that has
+lapsed (expired and cannot be renewed), the gateway does not exit at once. It serves
+a small app on 127.0.0.1 that holds only the sign-in screen and the sign-in API and
 waits for a sign-in. Then it ends the sign-in page's session and exits 0, telling
 the user to start Kiro Crew again; the next start loads the rules with that
 sign-in. No gateway starts in the sign-in process, so nothing hands a port over.
+
+The desktop app (:data:`DESKTOP_GATEWAY_ENV`) gets the same screen in its own
+window: the app also listens on ``::1``, publishes a listener credential for each
+address the way the dashboard does, and serves ``/api/token/local``, so the window
+mints its token as it does for the dashboard. After a sign-in it exits
+:data:`SIGNED_IN_RESTART_EXIT_CODE`, and the desktop app starts the gateway again.
 
 The app composes no platform and starts no agent, cron, channel or session: it is
 a separate aiohttp application, not the dashboard with a gate closed. Its routes
@@ -54,6 +60,10 @@ ALLOWED_ROUTES: dict[str, frozenset[str]] = {
     "/api/live": _GET,
     # Tells the SPA to show the sign-in screen (``lts_sign_in_only``).
     "/api/kiro-prerequisite": _GET,
+    # The desktop window's token mint: loopback, the listener credential and a
+    # host-process check (``core_local_token``). Answers 503 off the desktop app,
+    # where no credential is published.
+    "/api/token/local": _GET,
     # Crew's own organisation sign-in (Identity Center device code). Sign-out and
     # the browser-redirect flow, which serves only personal accounts, are not offered.
     "/api/kas-login": _GET,
@@ -98,46 +108,63 @@ def signed_in() -> bool:
     """Whether a sign-in the rules fetch can use exists now.
 
     Reads the one LTS sign-in (:func:`kiro_crew.lts_sign_in.select`),
-    the same answer the boot login check and the rules fetch read. Only its "no
-    sign-in" refusal is "signed out": an unreadable vault, a lapsed sign-in or one
-    with no profile counts as signed in, so it errors and exits as before instead of
-    showing a sign-in screen that cannot fix it.
+    the same answer the boot login check and the rules fetch read. "Signed out" is
+    its "no sign-in" refusal, and a stored sign-in that has lapsed (expired and
+    cannot be renewed): signing in again fixes both. An unreadable vault, one with
+    no profile or two accounts count as signed in, so they error and exit as before
+    instead of showing a sign-in screen that cannot fix them. A sign-in that can
+    still renew is signed in; the rules fetch renews it.
     """
     from kiro_crew import lts_sign_in as sign_in
 
     try:
-        sign_in.select()
+        chosen = sign_in.select()
     except sign_in.SignInError as exc:
         return exc.cause != sign_in.CAUSE_NO_SIGN_IN
     except Exception:
         logger.debug("sign-in check failed; treated as signed in", exc_info=True)
-    return True
+        return True
+    return chosen.problem is None
 
 
-#: Set by the desktop app on the gateway it spawns. Its window has no way yet to
-#: mint a token from the sign-in app, so a desktop start still exits and shows the
-#: refusal in its start-failure window.
+#: Set by the desktop app on the gateway it spawns: the sign-in screen opens in its
+#: window, and a sign-in ends with :data:`SIGNED_IN_RESTART_EXIT_CODE`.
 DESKTOP_GATEWAY_ENV = "KIROCREW_DESKTOP_GATEWAY"
 
+#: The desktop gateway's exit after a sign-in on its sign-in screen: the desktop
+#: app starts it again (``website/electron/gateway-supervisor.js``, same value).
+SIGNED_IN_RESTART_EXIT_CODE = 79
 
-def applies(exc: BaseException) -> bool:
-    """Whether the boot failure *exc* should get the sign-in screen, not an exit.
 
-    Only when the failure itself is the missing sign-in (its recorded cause) AND
-    nobody is signed in now. Any other composition failure exits as before.
+def _desktop() -> bool:
+    return bool(os.environ.get(DESKTOP_GATEWAY_ENV))
+
+
+def applies(exc: BaseException | None) -> bool:
+    """Whether this LTS gateway start should get the sign-in screen, not an exit.
+
+    *exc* is the boot failure, or ``None`` when the rules loaded (from the cache,
+    say) and the start would next refuse at its sign-in check. A failure applies
+    only when its recorded cause is about the sign-in; any other composition
+    failure exits as before. Either way the screen opens only when nobody is
+    signed in now, or the sign-in has lapsed (:func:`signed_in`).
     """
     from kiro_crew import lts_sign_in as sign_in
     from kiro_crew.platform.context import PlatformCompositionError
 
-    if not edition.is_lts() or not isinstance(exc, PlatformCompositionError):
+    if not edition.is_lts():
+        return False
+    if exc is not None and not isinstance(exc, PlatformCompositionError):
         return False
     # A process inside a Crew agent sandbox never serves a gateway of its own.
-    if os.environ.get("KIROCREW_SANDBOX_ACTIVE") or os.environ.get(DESKTOP_GATEWAY_ENV):
+    if os.environ.get("KIROCREW_SANDBOX_ACTIVE"):
         return False
-    from kiro_crew.platform.enterprise_policy_fetch import last_failure_cause
+    if exc is not None:
+        from kiro_crew.platform.enterprise_policy_fetch import last_failure_cause
 
-    if last_failure_cause(str(exc)) != sign_in.CAUSE_NO_SIGN_IN:
-        return False
+        cause = last_failure_cause(str(exc))
+        if cause not in (sign_in.CAUSE_NO_SIGN_IN, sign_in.CAUSE_SIGN_IN_UNUSABLE):
+            return False
     return not signed_in()
 
 
@@ -180,6 +207,18 @@ _START_ARGS_KEY = "lts_start_args"
 _SIGNED_IN_KEY = "lts_signed_in"
 #: App key: an :class:`asyncio.Event` set once the page has read "signed in".
 _SEEN_KEY = "lts_signed_in_seen"
+#: App key: the stored sign-in had lapsed when the app started.
+_LAPSED_KEY = "lts_sign_in_lapsed"
+
+
+def lapsed() -> bool:
+    """Whether a sign-in is stored but has lapsed (expired and cannot be renewed)."""
+    from kiro_crew import lts_sign_in as sign_in
+
+    try:
+        return sign_in.select().problem is not None
+    except Exception:  # noqa: BLE001 - no sign-in, or unreadable: not a lapsed one
+        return False
 
 
 async def _prerequisite_status(request: web.Request) -> web.Response:
@@ -189,12 +228,16 @@ async def _prerequisite_status(request: web.Request) -> web.Response:
     page tells the user to start Kiro Crew again, and marks that it was read.
     """
     signed = request.app[_SIGNED_IN_KEY].is_set()
-    extra: dict[str, str] = {}
+    extra: dict[str, Any] = {}
     if signed:
         request.app[_SEEN_KEY].set()
-        # The command that starts Kiro Crew again, for the page to show with a
-        # copy button: the sign-in app is gone by the time the user acts.
-        extra["lts_start_command"] = start_command(request.app.get(_START_ARGS_KEY, ()))
+        if _desktop():
+            # The desktop app starts the gateway again itself: nothing to run.
+            extra["lts_restarting"] = True
+        else:
+            # The command that starts Kiro Crew again, for the page to show with a
+            # copy button: the sign-in app is gone by the time the user acts.
+            extra["lts_start_command"] = start_command(request.app.get(_START_ARGS_KEY, ()))
     return web.json_response(
         {
             **extra,
@@ -205,6 +248,9 @@ async def _prerequisite_status(request: web.Request) -> web.Response:
             "setup_allowed": True,
             "lts_login_required": True,
             "lts_sign_in_only": True,
+            # A lapsed sign-in is still stored, so the sign-in API reads as signed
+            # in: the page opens its form over it instead of waiting.
+            "lts_sign_in_lapsed": request.app.get(_LAPSED_KEY, False),
             "lts_signed_in_restart": signed,
         }
     )
@@ -242,6 +288,7 @@ async def build_app(port: int, owner_id: str) -> web.Application:
     # middleware and static helpers read at request time.
     from kiro_crew.dashboard import handlers
     from kiro_crew.dashboard import server as facade
+    from kiro_crew.dashboard.boot_id import BOOT_BOUND_LOCAL_MINTS_KEY
     from kiro_crew.dashboard.token_auth import token_auth_middleware
     from kiro_crew.dashboard.token_auth_tokens import warm_auth_singletons
     from kiro_crew.dashboard.urls import build_allowed_origins
@@ -255,6 +302,8 @@ async def build_app(port: int, owner_id: str) -> web.Application:
     app["allowed_origins"] = build_allowed_origins(port, True)
     app["local_only"] = True
     app["port"] = port
+    # Every token ``/api/token/local`` mints here ends with this process, like the link.
+    app[BOOT_BOUND_LOCAL_MINTS_KEY] = True
     await warm_auth_singletons()
     await warm_sel_singleton()
     caller = "dashboard_user"
@@ -272,6 +321,7 @@ async def build_app(port: int, owner_id: str) -> web.Application:
     app.router.add_get("/api/health", handlers.api_health)
     app.router.add_get("/api/live", handlers.api_live)
     app.router.add_get("/api/kiro-prerequisite", _prerequisite_status)
+    app.router.add_get("/api/token/local", handlers.api_token_local)
     for path, name in _KAS_ROUTES.items():
         add = app.router.add_get if ALLOWED_ROUTES[path] == _GET else app.router.add_post
         add(path, _kas_handler(name))
@@ -318,6 +368,7 @@ async def serve_until_signed_in(
     from kiro_crew.dashboard.boot_id import current_boot_id
     from kiro_crew.dashboard.urls import build_dashboard_url
     from kiro_crew.frontend import ensure_dev_dist_symlink
+    from kiro_crew.instances import run_marker
 
     # A source tree serves its built frontend only once it is staged; the normal
     # gateway does this in ``_gateway``, which does not run here.
@@ -328,17 +379,27 @@ async def serve_until_signed_in(
     # so no other local process can share the port and take the token below.
     sock = await asyncio.to_thread(facade._bind_once, BIND_HOST, port)
     port = sock.getsockname()[1]
+    desktop = _desktop()
     try:
         app = await build_app(port, owner_id)
         signed, seen = app[_SIGNED_IN_KEY], app[_SEEN_KEY]
         app[_START_ARGS_KEY] = start_args
+        app[_LAPSED_KEY] = await asyncio.to_thread(lapsed)
+        if desktop:
+            # The credential the desktop window mints its token with; held in
+            # memory and published per listener below, as the dashboard does.
+            app["local_secret"] = os.urandom(16).hex()
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
     except BaseException:
         sock.close()
         raise
+    listeners: Any = None
     try:
-        await web.SockSite(runner, sock).start()
+        primary = web.SockSite(runner, sock)
+        await primary.start()
+        if desktop:
+            listeners = await _publish_desktop_listeners(runner, primary, port, app["local_secret"])
 
         def link() -> str:
             # Bound to this process (the ``boot`` claim, carried into the session
@@ -356,14 +417,28 @@ async def serve_until_signed_in(
         # A link is accepted only within ``LINK_WINDOW_SECS``. Someone who opens it
         # later (``--no-open``, a headless start) gets the next one printed here.
         renew_every = max(tokens.LINK_WINDOW_SECS - _LINK_MARGIN_SECS, 0.0)
-        url = link()
         renew_at = time.monotonic() + renew_every
-        print(f"Sign in to Kiro to start Kiro Crew: {url}", flush=True)
-        if not no_open:
-            threading.Thread(target=_open_browser, args=(url,), daemon=True).start()
+        # The desktop window mints its own token only when a credential covers
+        # both loopback families ``localhost`` reaches.
+        window_mints = desktop and {BIND_HOST, "::1"} <= run_marker.published_listeners(port)
+        if window_mints:
+            # No link goes to the desktop app's log.
+            print("Sign in to Kiro in the Kiro Crew window to start Kiro Crew.", flush=True)
+        else:
+            url = link()
+            print(f"Sign in to Kiro to start Kiro Crew: {url}", flush=True)
+            # A desktop window that cannot mint asks for a token; the browser
+            # opens the screen instead, and the app restarts after the sign-in.
+            if not no_open or desktop:
+                threading.Thread(target=_open_browser, args=(url,), daemon=True).start()
         while not await asyncio.to_thread(signed_in):
             await asyncio.sleep(_WATCH_INTERVAL_SECS)
-            if time.monotonic() >= renew_at:
+            if listeners is not None and facade.shutdown_event.is_set():
+                # A listener guard asked for the listener-lost exit: a listener
+                # is gone for good, or a sidecar could not be withdrawn.
+                guard = getattr(listeners, "_listener_guard", None)
+                raise SystemExit(getattr(guard, "exit_code", 0) or facade.LISTENER_LOST_EXIT_CODE)
+            if not window_mints and time.monotonic() >= renew_at:
                 url, renew_at = link(), time.monotonic() + renew_every
                 print(f"The last sign-in link is about to expire. New link: {url}", flush=True)
         # Only a sign-in the next start can use is published as success: a lapsed,
@@ -377,24 +452,91 @@ async def serve_until_signed_in(
             await asyncio.wait_for(seen.wait(), _SEEN_WAIT_SECS)
         await asyncio.sleep(_DRAIN_SECS)
     finally:
+        if listeners is not None:
+            # Secondary first: the reverse of arming, so each guard restores the
+            # loop handler it displaced.
+            for attr in ("_secondary_listener_guard", "_listener_guard"):
+                guard = getattr(listeners, attr, None)
+                if guard is not None:
+                    guard.stop()
+            # The credential goes before the listeners: a reader must only find
+            # one for an address this process still holds.
+            for which in tuple(getattr(listeners, "_listener_sidecars", {})):
+                await asyncio.to_thread(facade._withdraw_listener_sidecar, listeners, which)
         # The site owns *sock*: stopping it closes the socket. Closing again is a no-op.
         await runner.cleanup()
         sock.close()
     return port
 
 
+async def _publish_desktop_listeners(
+    runner: web.AppRunner, primary: web.SockSite, port: int, secret: str
+) -> Any:
+    """Also listen on ``::1`` and publish *secret* for each address held, as the dashboard does.
+
+    The desktop window dials ``localhost``, which names both loopback families, and
+    mints its token only when this process published a credential for each
+    (``website/electron/local-token.js``). Without ``::1`` (no IPv6 here, or the
+    address is taken) the window finds no credential and asks for a token, the same
+    fail-closed answer the dashboard gives.
+
+    Everything here is the dashboard's own listener code, on a state of its own:
+    the second listener (``_start_secondary_loopback_site``), one sidecar per
+    address (``_note_listener_sidecar``, ``_republish_listener_sidecar``), and on
+    Windows its guards (``_arm_listener_guard``, ``_arm_secondary_listener_guard``),
+    which withdraw a lost listener's sidecar, write it again after a rebind, and
+    ask for the listener-lost exit when a sidecar cannot be withdrawn, with
+    ``_listener_closed_before_arming`` and ``_reconcile_listener_publication``
+    for a listener that closes while a sidecar is being written. The caller reads
+    the exit request off ``shutdown_event``. Raises ``OSError`` when the primary
+    listener closed before its guard was armed. Returns the state.
+    """
+    from kiro_crew.dashboard import server as facade
+
+    # The attributes these helpers read off a ``DashboardState``, and nothing else.
+    state: Any = SimpleNamespace(_background_tasks=set())
+    # Each guard is armed right after its listener starts, nothing is published
+    # for a listener already closed, and every claim is reconciled against its
+    # live socket once recorded.
+    facade._arm_listener_guard(state, runner, primary)
+    secondary = await facade._start_secondary_loopback_site(runner, port, BIND_HOST)
+    if secondary is not None:
+        # Armed before any publication await, while its socket is live: a guard
+        # reads the endpoint it rebinds from that socket.
+        facade._arm_secondary_listener_guard(state, runner, secondary, port)
+    if facade._listener_closed_before_arming(state):
+        for attr in ("_secondary_listener_guard", "_listener_guard"):
+            if getattr(state, attr, None) is not None:
+                getattr(state, attr).stop()
+        raise OSError("the sign-in screen's listener closed during startup")
+    second_guard = getattr(state, "_secondary_listener_guard", None)
+    if second_guard is not None and not second_guard.listener_open():
+        # Closed already: publish nothing for it, so the window falls back to the link.
+        second_guard.stop()
+        state._secondary_listener_guard = secondary = None
+    facade._note_listener_sidecar(state, "primary", port, BIND_HOST, secret)
+    await asyncio.to_thread(facade._republish_listener_sidecar, state, "primary")
+    facade._reconcile_listener_publication(state, "primary", port, BIND_HOST)
+    if secondary is not None:
+        facade._note_listener_sidecar(state, "secondary", port, secondary.address, secret)
+        await asyncio.to_thread(facade._republish_listener_sidecar, state, "secondary")
+        facade._reconcile_listener_publication(state, "secondary", port, secondary.address)
+    return state
+
+
 def sign_in_then_exit(
-    exc: BaseException,
+    exc: BaseException | None,
     *,
     port: int,
     owner_id: str,
     no_open: bool,
     start_args: tuple[str, ...] = (),
 ) -> None:
-    """Show the sign-in screen for *exc* if it applies; after a sign-in, exit 0.
+    """Show the sign-in screen if it applies (:func:`applies`); after a sign-in, exit 0.
 
-    Returns, having done nothing, when *exc* is not a signed-out LTS boot.
-    Otherwise it never returns. After a usable sign-in it exits 0, so the next
+    Returns, having done nothing, when this is not a signed-out or lapsed LTS start.
+    Otherwise it never returns. After a usable sign-in it exits 0 (the desktop
+    app's gateway: :data:`SIGNED_IN_RESTART_EXIT_CODE`), so the next
     start loads the rules with that sign-in; no gateway starts in this process,
     and the sign-in page's session (bound to this process) ends with it.
     """
@@ -421,5 +563,9 @@ def sign_in_then_exit(
             f"the sign-in screen could not open on {BIND_HOST}:{port} ({detail})",
             "Free the port or pass `--port`, then start Kiro Crew again.",
         )
+    if _desktop():
+        # The desktop app reads this exit as "start me again" and reconnects its window.
+        print("Signed in. The Kiro Crew app starts Kiro Crew again.", flush=True)
+        raise SystemExit(SIGNED_IN_RESTART_EXIT_CODE)
     print(f"Signed in. Start Kiro Crew again: {start_command(start_args)}", flush=True)
     raise SystemExit(0)

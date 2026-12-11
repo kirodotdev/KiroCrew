@@ -462,9 +462,14 @@ finishes after its caller was cancelled is released there: the `Confined` fds
 closed, the folder removed.
 `workspace_tools` starts each command in a session of its own, which the group
 stop does not reach. It runs unchanged from every other remote workspace: its
-SIGTERM retirement unwinds a running command (`_unwind`, coreutils `timeout`
-signalling the command's group), and whatever is left in the sandbox ends with
-the tool server's own PID namespace. Pinned by
+SIGTERM retirement unwinds a running command (`_unwind`). When a `run_command` is
+unwound (retired on any host, or timed out on a host without `timeout` such as
+stock macOS), it signals its own group (`_stop_group`: TERM, then KILL to whatever
+is left of the group after the grace, even when the shell itself exited on TERM),
+so a background job it started does not outlive it. The guest file cannot import
+`platform_compat_kill`, so that one `os.killpg` site is a maintainer-accepted
+entry in `test_kill_chokepoint_ratchet.py`. Whatever is left in the sandbox ends
+with the tool server's own PID namespace. Pinned by
 `test_connected_computers_broker.py`.
 
 A connected-computer workspace attachment that fails or is cancelled closes all
@@ -1289,7 +1294,8 @@ equal text. HEAD blobs are streamed with at most
 `MAX_READ_BYTES + 1` bytes retained; reaching that bound stops the read, and a
 timeout keeps the same 30-second cleanup as the other Git reads. Every Git read
 runs under coreutils `timeout`, as `run_command` does, so the stop reaches the
-read's whole process group; the guest itself calls no kill primitive. The status
+read's whole process group; a Git read never signals the group itself (only an
+unwound `run_command` does). The status
 and history reads are streamed to the same bound, so one huge commit subject or
 untracked list is never buffered whole. When `timeout` is present but `git` is
 not, the read still reports "git is not installed".
@@ -2370,7 +2376,10 @@ dispatch and the work ledger on a default install. Both creation and resume use
 this projection. The Codex harness sets
 `DISABLE_MCP_CONFIG_FILTERING=true`: codex-acp otherwise drops a session entry
 when global Codex configuration declares the same name, leaving an unbound
-server in place of the verified mount. Spec-selected launchers
+server in place of the verified mount. A Kiro Crew server is never left out for
+a same-named `config.toml` entry; only another server whose name that file
+defines with the other transport is (`drop_config_transport_clashes`).
+Spec-selected launchers
 never receive that identity. Disabled, ungranted and per-tool-restricted dashboard
 and work-ledger servers remain withheld, and so does a work ledger an `excludedTools`
 entry may reach, since this array cannot apply one. A granted dashboard broker stub is also

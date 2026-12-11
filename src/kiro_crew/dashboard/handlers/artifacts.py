@@ -251,6 +251,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.handlers.artifacts_parts.session_documents import (  # noqa: F401
         _collect_session_docs,
         _collision_report,
+        _is_own_strict_realpath,
         _materialize_and_pin,
         _PinnedSourcePaths,
         _recorded_doc_identities,
@@ -331,6 +332,8 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.publish_provider import list_providers  # noqa: F401
     from kiro_crew.security import _B64_CHUNK_RE  # noqa: F401
     from kiro_crew.security import _HARD_CREDENTIAL_RE  # noqa: F401
+    from kiro_crew.security import gate_expands_spelling  # noqa: F401
+    from kiro_crew.security import is_sensitive_canonical_path  # noqa: F401
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401

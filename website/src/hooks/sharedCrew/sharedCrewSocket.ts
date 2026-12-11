@@ -14,6 +14,7 @@ import { noteSendRevision, sendStateQueryKey } from '../../api/sendRace'
 import type { Activity, MemoryChange, SendState, SharedCrewActivityFrame, SharedCrewServerFrame, TypingLease } from '../../api/sharedCrew'
 import { requestRefresh } from '../../lib/pollRule'
 import { SHARED_CREW_MODE_KEY, mergeDecision, mergeWork, type DecisionsResponse, type PresenceResponse, type WorkListResponse } from '../../api/sharedCrewUi'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 export const sharedCrewKeys = {
   all: ['shared-crew'] as const,
@@ -147,6 +148,7 @@ let sender: Sender | null = null
 export function setSharedCrewSender(next: Sender | null): void {
   sender = next
 }
+registerModuleStateReset(() => setSharedCrewSender(null))
 
 /**
  * Report this tab's activity in one session. The frame names no principal and

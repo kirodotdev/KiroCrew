@@ -152,6 +152,18 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     params: { section: 'safety' },
     configKey: 'mcp.honour_auto_approve',
   },
+  // The local-network switch (SecurityPanelBrowser.tsx) lives in the `browser`
+  // rail section; without `section=browser` the deep link mounts nothing.
+  {
+    id: 'security.let-the-agent-s-browser-reach-your-local-network',
+    labelKey: 'pages.settings.securityPanel.browserSection.local_network_label',
+    descriptionKey: 'pages.settings.securityPanel.browserSection.local_network_desc',
+    tab: 'security',
+    type: 'toggle',
+    occurrence: 1,
+    params: { section: 'browser' },
+    configKey: 'browser.local_network_access',
+  },
   // The review cards for settings files edited outside the dashboard
   // (SecurityPanelConfigPending.tsx). They render in the Security sub-nav's banner,
   // above every section, so any section mounts them: `posture` is the one a bare

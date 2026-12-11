@@ -43,6 +43,9 @@ HOST_REJECT_REASON_OPENER = "Not the user:"
 _RULE_LINE = "Blocked by a test rule: run pytest with -o addopts="
 #: A synthetic secret the redactor masks: it must never reach the engine's reason.
 _SECRET = aws_secret(seed=23)
+#: What the steered notice says of a bare reject's tool result, and must not say
+#: of one that carries Crew's reason.
+_GENERIC_CLAIM = "is generic and wrong about who denied it"
 
 
 def _event(*, takes: bool, request_id: str = "req-1") -> AcpEvent:
@@ -189,6 +192,9 @@ async def test_an_expired_approval_sends_the_host_reason_and_not_as_a_person(mon
     reason = reject.args[1]
     assert reason.startswith(HOST_REJECT_REASON_OPENER)
     assert "its approval prompt expired unanswered" in reason
+    # The notice steered before it does not call that tool result generic.
+    notices = [call.args[0] for call in record.calls("steer")]
+    assert notices and all(_GENERIC_CLAIM not in notice for notice in notices)
     # Not the branch that treats a sent reason as someone else's words.
     assert forgotten == []
     # No card, transcript row, broadcast or audit field shows it.
@@ -225,9 +231,71 @@ async def test_a_handle_refusal_carries_the_reason_on_kas_only(backend):
     handle._permission_options[7] = {"once": "accept", "reject": "reject"}
     event = dataclasses.replace(_event(takes=True), request_id=7)
     await handle._reject_with_host_notice(event, _RULE_LINE, cause=DENY_CAUSE_POLICY)
-    sent = json.loads(proc.stdin.write.call_args.args[0].decode())["result"]
+    frames = [json.loads(call.args[0].decode()) for call in proc.stdin.write.call_args_list]
+    sent = frames[-1]["result"]
     assert sent["outcome"] == {"outcome": "selected", "optionId": "reject"}
+    # The steered notice (on a backend that takes one) agrees with that reject.
+    notices = [f["params"]["message"] for f in frames if f.get("method") == "_session/steer"]
     if backend == ACP_BACKEND_KAS:
         assert sent["_meta"]["kiro"]["rejectionReason"].startswith(HOST_REJECT_REASON_OPENER)
+        assert notices and all(_GENERIC_CLAIM not in n for n in notices)
     else:
         assert "_meta" not in sent
+
+
+# ── The steered notice: no "generic" claim when the reason went out ──
+
+
+@pytest.mark.parametrize("reason_sent", [True, False])
+def test_the_notice_calls_the_tool_result_generic_only_when_it_is(reason_sent):
+    notice = deny_notice.build_refusal_steer_notice(
+        "pytest -q", _RULE_LINE, reason_sent=reason_sent
+    )
+    if reason_sent:
+        assert _GENERIC_CLAIM not in notice
+        assert deny_notice.RESULT_CARRIES_REASON_NOTE in notice
+    else:
+        assert f'{_GENERIC_CLAIM} — on kiro-cli it reads "User denied tool execution"' in notice
+        assert deny_notice.RESULT_CARRIES_REASON_NOTE not in notice
+
+
+class _SteerClient(_Client):
+    def __init__(self) -> None:
+        super().__init__()
+        self.steers: list[str] = []
+
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
+        self.steers.append(message)
+        return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("takes", [True, False])
+async def test_a_hook_block_notice_matches_the_reject_it_precedes(monkeypatch, takes):
+    monkeypatch.setattr(deny_chokepoints, "sel", lambda: MagicMock(), raising=False)
+    client = _SteerClient()
+    await deny_chokepoints._reject_hook_blocked(
+        client,
+        _Slot(),
+        _event(takes=takes),
+        session_key="s",
+        pre_hook_results=[f"BLOCKED:rule:{_RULE_LINE}"],
+        refusal_reasons=[],
+        refusal_notices=[],
+    )
+    [notice] = client.steers
+    [(_, kwargs)] = client.rejects
+    assert bool(kwargs) is takes
+    assert (_GENERIC_CLAIM in notice) is not takes
+
+
+@pytest.mark.asyncio
+async def test_a_host_steer_passes_on_that_the_reason_went_out(monkeypatch):
+    from kiro_crew.llm_helpers_parts import tool_approval
+
+    client = _SteerClient()
+    await tool_approval._steer_host_deny(
+        client, _event(takes=True), _RULE_LINE, cause=DENY_CAUSE_POLICY, reason_sent=True
+    )
+    [notice] = client.steers
+    assert _GENERIC_CLAIM not in notice

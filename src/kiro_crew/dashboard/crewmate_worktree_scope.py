@@ -724,6 +724,254 @@ def _release_worker(
     return move
 
 
+def remove_for_deleted_bot(
+    log: Any,
+    name: str,
+    config: Any,
+    live: frozenset[str] | None,
+    open_transcripts: frozenset[str] = frozenset(),
+) -> tuple[list[str], list[str]] | None:
+    """Remove deleted Bot *name*'s worktrees, saving its closed workers' projects first. Blocking.
+
+    A worker whose session left the slot map without a close cleanup (an idle
+    archive) still has its saved project in its own folder. Before anything is
+    removed, that project is rewritten to the same folder in the repository's
+    checkout with the guarded write a close uses (:func:`_move_to_checkout`), so a
+    resumed transcript opens the checkout instead of a deleted folder. A worker
+    whose project cannot be moved (a person's pick, a folder only its branch has)
+    keeps its worktrees, as the *live* workers do. A closed session whose saved
+    project is in the Bot's shared worktree is moved the same way
+    (:func:`_save_shared_projects`); *open_transcripts* are the transcript keys and
+    stems every open slot could be reading
+    (:func:`~kiro_crew.dashboard.handlers.sessions._open_slot_transcript_keys`).
+    A worktree the removal keeps gets its saved project back, as after a close.
+    *live* ``None`` (a process with no slot map, the CLI) moves nothing: every worker's own folder stays, and so does every shared worktree a
+    session's saved project names. Returns what
+    :func:`~kiro_crew.crewmate_worktree.remove_for_member` returns.
+    """
+    from kiro_crew import crewmate_worktree as cw
+    from kiro_crew.dashboard.chat_utils_slots import _history_key_for
+    from kiro_crew.members import member_slug
+    from kiro_crew.platform_compat_links import is_link_or_junction
+
+    keep = set(live or ())
+    moves: list[tuple[str, str, tuple[str, str]]] = []
+    sample = cw.worker_folder_for(name, config, "w")
+    workers = os.path.dirname(sample) if sample and log is not None else ""
+    open_folders = {cw._name(key) for key in live or ()}
+    try:
+        entries = sorted(os.scandir(workers), key=lambda e: e.name) if workers else []
+    except OSError:
+        entries = []  # the removal cannot list them either, so it removes none
+    for entry in entries if live is not None else ():
+        if (
+            entry.name in open_folders
+            or is_link_or_junction(entry.path)
+            or not os.path.isdir(entry.path)
+        ):
+            continue
+        # shortcut: the transcript is found as the dashboard key of the folder name,
+        # which is the slot key for every key
+        # :func:`~kiro_crew.crewmate_worktree._name` keeps as it is. A cleaned key, or a
+        # worker whose transcript lives under another key (a channel-bound slot),
+        # finds no saved project and its folder goes as before; record the transcript
+        # key with the worktree facts if such a worker ever needs its project saved.
+        history_key = _history_key_for(entry.name)
+        try:
+            meta, readable = _metadata_status(log, history_key)
+        except Exception:  # noqa: BLE001 - a project that cannot be read keeps its folder
+            meta, readable = {}, False
+        if not readable:
+            logger.warning("worker %s: its saved project was not read; kept", entry.name)
+            keep.add(entry.name)
+            continue
+        saved = meta.get("project")
+        saved = saved if isinstance(saved, str) else ""
+        may_remove, move = _move_to_checkout(log, entry.name, history_key, saved, entry.path)
+        if not may_remove:
+            keep.add(entry.name)
+        elif move is not None:
+            moves.append((history_key, entry.path, move))
+    keep_shared: set[str] = set()
+    if workers:
+        open_keys = open_transcripts | {_history_key_for(key) for key in live or ()}
+        slug = member_slug(name, config)
+        keep_shared = _save_shared_projects(
+            log, os.path.dirname(workers), slug, open_keys, live is not None, moves
+        )
+    trees = cw.remove_for_member(
+        name,
+        config,
+        None if live is None else frozenset(keep),
+        keep_shared=frozenset(keep_shared),
+    )
+    for history_key, own, (saved, checkout) in moves:
+        kept = _kept_worktree_holding(saved, own)
+        if kept is None:
+            continue
+        try:
+            log.update_metadata_if(
+                history_key,
+                {"project": saved if os.path.isdir(saved) else kept, _MOVED_FROM_REPO: ""},
+                lambda meta, at=checkout: meta.get("project") == at
+                and not meta.get("project_picked"),
+            )
+        except Exception:  # noqa: BLE001 - the checkout path it names still opens
+            logger.warning("worker %s: its saved project was not restored", own, exc_info=True)
+    return trees
+
+
+def _may_be_bots_worker(row: dict, slug: str) -> bool:
+    """Whether the listed transcript *row* may be a worker of the Bot *slug*, from the row alone.
+
+    Only a session on the worker agent is ever scoped into a Bot's worktree
+    (:func:`_worker_crewmate`), and the listing carries the agent and the slot key
+    that created the session. A worker another Bot's thread created is not this
+    Bot's; one with no creator, or created by a key that names no Bot's thread
+    (another worker, a cron), may be. The creator's Bot is the slug its slot key
+    names (:func:`~kiro_crew.members.slug_from_dm_slot_key`), so a thread on a
+    memory store counts as its Bot's. A row with no agent may be too: a first
+    line that cannot be read lists none, so it is read again.
+    """
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.members import slug_from_dm_slot_key
+
+    agent = row.get("agent")
+    if not agent:
+        return True
+    if agent != MATE_WORKER_AGENT:
+        return False
+    creator = str(row.get("created_by") or "").removeprefix("dashboard:")
+    creator_slug = slug_from_dm_slot_key(creator)
+    return creator_slug is None or creator_slug == slug
+
+
+def _save_shared_projects(
+    log: Any,
+    root: str,
+    slug: str,
+    open_keys: frozenset[str],
+    may_move: bool,
+    moves: list[tuple[str, str, tuple[str, str]]],
+) -> set[str]:
+    """Move the saved projects in the shared worktrees under *root* to the checkout. Blocking.
+
+    *root* is Bot *slug*'s worktrees folder. The transcripts the listing says may
+    be the Bot's workers (:func:`_may_be_bots_worker`) are read; each whose saved
+    project sits in one of its shared worktrees (not under ``workers/``) is moved
+    with :func:`_move_to_checkout`, and each move is added to *moves*. Returns the
+    real paths of the shared worktrees that must stay: one a person's pick, an
+    open session (*open_keys*) or an unmovable project names, every one a project
+    names when moving is not allowed (*may_move* false: no slot map to tell an
+    open session from a closed one), and all of them when the sessions cannot be
+    listed or such a transcript cannot be read yet, since a project in them is
+    then not known. A closed transcript whose first line is damaged for good
+    holds no project (:func:`_first_line_is_corrupt`) and keeps nothing; an open
+    one may still be working in a shared worktree, so it keeps them all. A saved
+    project holding a NUL byte names no folder, so it is logged and keeps nothing.
+    """
+    from kiro_crew import crewmate_worktree as cw
+    from kiro_crew.history_files import transcript_stem, transcript_stems
+    from kiro_crew.platform_compat_links import is_link_or_junction
+
+    try:
+        shared = {
+            os.path.realpath(entry.path)
+            for entry in os.scandir(root)
+            if entry.name != cw.WORKERS_DIR
+            and not is_link_or_junction(entry.path)
+            and entry.is_dir(follow_symlinks=False)
+        }
+    except OSError:
+        return set()  # the removal cannot list them either, so it removes none
+    if not shared:
+        return set()
+    listing = getattr(log, "list_sessions_status", None)
+    try:
+        rows, complete = listing() if listing is not None else ([], False)
+    except Exception:  # noqa: BLE001 - an unlisted project keeps the shared worktrees
+        rows, complete = [], False
+    if not complete:
+        logger.warning("Bot worktrees %s: sessions not all listed; shared worktrees kept", root)
+        return shared
+    # The listing names each transcript by its file stem, so the open sessions are
+    # compared as every stem their transcript could have.
+    open_stems = {stem for key in open_keys for stem in transcript_stems(key)}
+    # The listing keeps a resume round-trip's stacked ``dashboard_dashboard_<name>``
+    # stem, so a row is also compared in the log's canonical form.
+    canonical = getattr(log, "_canonical_key", None) or (lambda stem: stem)
+    candidates = {
+        row["key"]
+        for row in rows
+        if isinstance(row.get("key"), str) and _may_be_bots_worker(row, slug)
+    }
+    keep: set[str] = set()
+    for key in sorted(candidates):
+        try:
+            meta, readable = _metadata_status(log, key)
+        except Exception:  # noqa: BLE001 - a project that cannot be read keeps them
+            meta, readable = {}, False
+        stem = transcript_stem(key)
+        is_open = stem in open_stems or canonical(stem) in open_stems
+        if not readable:
+            if not is_open and _first_line_is_corrupt(log, key):
+                # A resume reads its project from that line alone, so it has none.
+                logger.warning("session %s: its first line is damaged; it holds no project", key)
+                continue
+            logger.warning("session %s: its saved project was not read; shared worktrees kept", key)
+            return shared
+        saved = meta.get("project")
+        saved = saved if isinstance(saved, str) else ""
+        try:
+            real = os.path.realpath(saved) if saved else ""
+        except ValueError:
+            # A NUL byte: the path names no file, so no shared worktree either.
+            logger.warning("session %s: its saved project names no folder; skipped", key)
+            continue
+        tree = next((t for t in shared if real and cw._contains(t, real)), None)
+        if tree is None:
+            continue
+        if not may_move or is_open:
+            keep.add(tree)
+            continue
+        may_remove, move = _move_to_checkout(log, key, key, saved, root)
+        if not may_remove:
+            keep.add(tree)
+        elif move is not None:
+            moves.append((key, root, move))
+    return keep
+
+
+def _first_line_is_corrupt(log: Any, history_key: str) -> bool:
+    """Whether *history_key*'s first line is damaged for good, not read in flight. Blocking.
+
+    Asked only after a status read found it unreadable. A second read that finds
+    it readable means the file changed between the two reads, which counts as in
+    flight, as it does for the log's writers.
+    """
+    from kiro_crew.history_metadata_line import METADATA_LINE_CORRUPT
+
+    state = getattr(log, "metadata_line_state", None)
+    try:
+        return state is not None and state(history_key) == METADATA_LINE_CORRUPT
+    except Exception:  # noqa: BLE001 - a line that cannot be told apart keeps them
+        return False
+
+
+def _metadata_status(log: Any, history_key: str) -> tuple[dict, bool]:
+    """*history_key*'s metadata and whether its transcript could be read.
+
+    The conversation log answers a transcript that stays unreadable after its
+    retries with empty metadata, so only its status read tells that apart from a
+    transcript with no saved project.
+    """
+    status = getattr(log, "get_metadata_status", None)
+    if status is not None:
+        meta, readable = status(history_key)
+        return meta or {}, bool(readable)
+    return log.get_metadata(history_key) or {}, True
+
+
 def _kept_worktree_holding(saved: str, own: str | None) -> str | None:
     """The worktree in the worker folder *own* that holds *saved* and still stands, else ``None``.
 

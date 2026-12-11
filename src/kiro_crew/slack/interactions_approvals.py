@@ -355,7 +355,9 @@ async def _handle_review_approve(payload: dict, action: dict) -> None:
         try:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
-                    response_url, proxy=resolve_proxy(response_url), json={"delete_original": True}
+                    response_url,
+                    proxy=resolve_proxy(response_url),
+                    json={"delete_original": True},
                 )
         except Exception:
             logger.debug("Failed to delete review ephemeral", exc_info=True)
@@ -408,7 +410,9 @@ async def _handle_review_edit(payload: dict, action: dict) -> None:
         try:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
-                    response_url, proxy=resolve_proxy(response_url), json={"delete_original": True}
+                    response_url,
+                    proxy=resolve_proxy(response_url),
+                    json={"delete_original": True},
                 )
         except Exception:
             logger.debug("Failed to delete review ephemeral", exc_info=True)
@@ -453,7 +457,9 @@ async def _handle_review_cancel(payload: dict, action: dict) -> None:
         try:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
-                    response_url, proxy=resolve_proxy(response_url), json={"delete_original": True}
+                    response_url,
+                    proxy=resolve_proxy(response_url),
+                    json={"delete_original": True},
                 )
         except Exception:
             logger.debug("Failed to delete review ephemeral", exc_info=True)
@@ -581,7 +587,9 @@ async def _handle_review_revise(payload: dict, action: dict) -> None:
         try:
             async with aiohttp.ClientSession() as sess:
                 await sess.post(
-                    response_url, proxy=resolve_proxy(response_url), json={"delete_original": True}
+                    response_url,
+                    proxy=resolve_proxy(response_url),
+                    json={"delete_original": True},
                 )
         except Exception:
             logger.debug("Failed to delete review ephemeral", exc_info=True)

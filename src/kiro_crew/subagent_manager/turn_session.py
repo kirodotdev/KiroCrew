@@ -357,12 +357,12 @@ async def start_kwargs(
     # the parent has no live provider or spawned without scratch. Also the
     # signal that skips the warm pool, whose mounts were fixed at pre-spawn.
     if info.parent_session_key:
-        resolve_scratch = getattr(self._manager._sessions, "parent_work_scratch_dir", None)
-        shared_scratch = (
-            resolve_scratch(info.parent_session_key) if resolve_scratch is not None else None
-        )
+        from kiro_crew.session_allocation_parts.companions import parent_scratch
+
+        shared_scratch = await parent_scratch(self._manager._sessions, info.parent_session_key)
         if shared_scratch is not None:
             extra_kwargs["shared_scratch"] = shared_scratch
+        extra_kwargs["scratch_parent"] = info.parent_session_key
     return extra_kwargs, plan
 
 

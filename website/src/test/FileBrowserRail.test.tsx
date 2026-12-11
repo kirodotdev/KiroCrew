@@ -655,7 +655,7 @@ describe('FileBrowserRail refresh', () => {
     const { qc } = mount()
     await waitFor(() =>
       expect(qc.getQueryState(['project-tree', DIR])?.status).toBe('error'))
-    expect(await screen.findByText("Couldn't load the file tree — Refresh to retry")).toBeInTheDocument()
+    expect(await screen.findByText('Loading the file tree timed out. A git repository or a smaller folder loads faster — Refresh to retry')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Retry/ })).not.toBeInTheDocument()
 
     const refresh = screen.getByLabelText('Refresh')
@@ -840,9 +840,9 @@ describe('FileBrowserRail resize grip', () => {
 })
 
   it.each([
-    ['a deadline', 'TimeoutError'],
-    ['any other failure', 'Error'],
-  ])('names the TREE, and Refresh as its remedy, when the bounded tree read fails with %s', async (_label, name) => {
+    ['a deadline', 'TimeoutError', 'Loading the file tree timed out. A git repository or a smaller folder loads faster'],
+    ['any other failure', 'Error', "Couldn't load the file tree"],
+  ])('names the TREE, and Refresh as its remedy, when the bounded tree read fails with %s', async (_label, name, copy) => {
     // Without this the rejected read painted an empty tree, which a reader takes as
     // "this project has no files" rather than as a gateway that never answered.
     H.api.projectTree.mockReset().mockRejectedValue(
@@ -854,12 +854,12 @@ describe('FileBrowserRail resize grip', () => {
     // header Refresh refetches this key, so the suffix FolderPanel's sibling arm carries is
     // as truthful here. Without it the icon-only Refresh above was the undiscoverable fix.
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent("Couldn't load the file tree — Refresh to retry")
+    expect(alert).toHaveTextContent(`${copy} — Refresh to retry`)
     expect(alert).not.toHaveTextContent(/Folder listing/)
   })
 
 describe('FileBrowserRail tree notice by mode', () => {
-  const TREE_NOTICE = "Couldn't load the file tree — Refresh to retry"
+  const TREE_NOTICE = 'Loading the file tree timed out. A git repository or a smaller folder loads faster — Refresh to retry'
   const treeFailed = (qc: QueryClient) =>
     waitFor(() => expect(qc.getQueryState(['project-tree', DIR])?.status).toBe('error'))
 
@@ -986,7 +986,7 @@ describe('FileBrowserRail tree notice by cause', () => {
 
   it.each([
     ['a deadline', Object.assign(new Error('slow'), { name: 'TimeoutError' }),
-      "Couldn't load the file tree", true],
+      'Loading the file tree timed out. A git repository or a smaller folder loads faster', true],
     ['a codeless failure', new Error('boom'), "Couldn't load the file tree", true],
     ['a refusal', new ApiError(403, 'no', JSON.stringify({ code: 'access_denied' })),
       'No access to this folder', false],

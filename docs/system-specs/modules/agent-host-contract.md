@@ -92,7 +92,7 @@ MCP tools.
 | **goose** | `ACP_BACKEND_GOOSE = "goose"` — the `goose` binary, which serves ACP itself as `goose acp`. Selectable on a public build; one component to install, no Node floor, and its tool permissions are routed by a mode Crew seeds into the child's environment and reads back off the session response itself, on the restore path as well as the new one (§7). |
 | **DeepSeek** | `ACP_BACKEND_DEEPSEEK = "deepseek"` — the `dsh` binary booting its shipped `acp` profile as `dsh --profile acp`. KNOWN and **selectable** on a public build: it has an install probe, and its tool calls reach Crew's permission gate through the gate plugin Crew composes into it with a per-launch patch (§7). |
 | **Copilot** | `ACP_BACKEND_COPILOT = "copilot"` — GitHub Copilot CLI, which serves ACP itself as `copilot --acp --stdio`. Selectable on a public build; one component to install (`@github/copilot`), and its tool permissions are routed by the `allow_all` session config option Crew writes `off` on every `session/new` and `session/load`, the mechanism Codex has, held there by a prompt slash-command allowlist and a mid-session tripwire (`agent_sdk/backends_routing.py`). |
-| **Antigravity** | `ACP_BACKEND_ANTIGRAVITY = "antigravity"` — Google Antigravity ACP `1.4.4`, the standalone two-file runtime (`agy_acp_server` plus `localharness_external`). Selectable on a public build; its tool permissions are routed by the `mode` session config option Crew writes `default` on every `session/new` and `session/load`, with `auto_edit` and `yolo` forbidden, and any call but a read-only built-in reported `completed` without a permission request ends the session after it ran (`AcpClient._tripwire_pi_gate`, armed at spawn; the one exception is the step that writes a new file Crew allowed under its separate `Run create_file?` ask, `acp/antigravity_new_file_ask.py`; the read-only built-ins are its `HARNESS_UNASKED_TOOL_IDS` row in `acp/harness_tool_names.py`, the mode routing is in `agent_sdk/backends_routing.py`). |
+| **Antigravity** | `ACP_BACKEND_ANTIGRAVITY = "antigravity"` — Google Antigravity ACP `1.4.4` or `1.5.2`, the standalone two-file runtime (`agy_acp_server` plus `localharness_external`). Selectable on a public build; its tool permissions are routed by the `mode` session config option Crew writes `default` on every `session/new` and `session/load`, with every other mode (`auto_edit` and `yolo` among them) stopping the session, and any call but a read-only built-in reported `completed` without a permission request ends the session after it ran (`AcpClient._tripwire_pi_gate`, armed at spawn; the one exception is the step that writes a new file Crew allowed under its separate `Run create_file?` ask, `acp/antigravity_new_file_ask.py`; the read-only built-ins are its `HARNESS_UNASKED_TOOL_IDS` row in `acp/harness_tool_names.py`, the mode routing is in `agent_sdk/backends_routing.py`). |
 
 ## 1. Agent definition and layout
 
@@ -192,7 +192,9 @@ codex decodes them, UTF-8 with an optional BOM, and read through
 another process holds the file is retried within that function's bounded
 budget before the file counts as unreadable and the override is dropped
 (`_read_codex_mcp_disable_overrides`). A mounted server takes the place of a
-`config.toml` server with the same name (`DISABLE_MCP_CONFIG_FILTERING`).
+`config.toml` server with the same name (`DISABLE_MCP_CONFIG_FILTERING`); one the
+user's `config.toml` defines with the other transport is left out instead, unless
+it is a Kiro Crew server (`drop_config_transport_clashes`).
 codex-acp 2.7.x and older drop that override for a session that mounts servers,
 so there codex still starts the `config.toml` servers beside them
 (`acp/harness/codex.py`, the `CODEX_CONFIG` residuals). From

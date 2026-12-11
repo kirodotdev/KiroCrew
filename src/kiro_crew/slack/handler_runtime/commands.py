@@ -642,7 +642,7 @@ async def _bang_agent(
             outcome="agent_reset",
             metadata={"user": user_id, "channel": channel},
         )
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
         await slack.post_message(channel, "🔄 Reset to default agent.", reply_ts)
         return ""
     resolved = await asyncio.to_thread(
@@ -667,7 +667,7 @@ async def _bang_agent(
         outcome="agent_switch",
         metadata={"agent": resolved, "user": user_id, "channel": channel},
     )
-    await sessions.remove(session_key)
+    await sessions.remove(session_key, forget_unused_start=True)
     await slack.post_message(channel, f"🔄 Switched to agent: *{resolved}*", reply_ts)
     return ""
 
@@ -905,7 +905,7 @@ async def _bang_thread_agent(
             outcome="agent_reset",
             metadata={"user": user_id, "channel": channel, "scope": "thread"},
         )
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
         await slack.post_message(
             channel,
             "🔄 Thread agent reset." if held else thread_override_slots.unheld_reset_text("agent"),
@@ -1022,7 +1022,7 @@ async def _bang_thread_agent(
         outcome="agent_switch",
         metadata={"agent": resolved, "user": user_id, "channel": channel, "scope": "thread"},
     )
-    await sessions.remove(session_key)
+    await sessions.remove(session_key, forget_unused_start=True)
     if bot:
         shown = await asyncio.to_thread(bot_label, resolved)
         await slack.post_message(
@@ -1338,7 +1338,7 @@ async def _bang_project(
             outcome="project_cleared",
             metadata={"user": user_id, "channel": channel},
         )
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
         await slack.post_message(
             channel,
             (
@@ -1426,7 +1426,7 @@ async def _bang_project(
         outcome="project_set",
         metadata={"user": user_id, "channel": channel, "project": resolved},
     )
-    await sessions.remove(session_key)
+    await sessions.remove(session_key, forget_unused_start=True)
     # Discover project-local agents: a directory listing of the checkout,
     # so off the loop like the metadata write above.
     project_agents = await asyncio.to_thread(

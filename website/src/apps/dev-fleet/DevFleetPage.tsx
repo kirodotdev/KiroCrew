@@ -30,6 +30,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import * as api from './devFleetApi'
 import { ApiError, api as gatewayApi } from '../../api/client'
 import { restartExhaustedNotice } from '../../utils/backendStatus'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 import { i18nT } from '../../i18n/t'
 import { compareText, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
@@ -65,12 +66,20 @@ const _actionErrorListeners = new Set<(msg: string) => void>()
 // is still on the page when they come back, not only in the notification bell.
 let _lastActionError: string | null = null
 
-/** Test seam: the latest-error slot and dismissal receipt are module/browser state. */
+let _toastSeq = 1
+
+/**
+ * Test seam: the latest-error slot, the toast counter, the bound dispatch and the
+ * dismissal receipt are module/browser state. The two listener sets are not: each
+ * mounted page removes its own listener when it unmounts.
+ */
 export function __resetDevFleetNoticesForTests(): void {
   _lastActionError = null
+  _toastSeq = 1
+  _dispatch = null
   persistDismissedUndoKey(null)
 }
-let _toastSeq = 1
+registerModuleStateReset(__resetDevFleetNoticesForTests)
 
 function notify(msg: string, opts?: { type?: 'success' | 'error' | 'info' }) {
   const t: Toast = { id: _toastSeq++, msg, type: opts?.type || 'info' }

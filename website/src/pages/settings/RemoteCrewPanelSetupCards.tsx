@@ -19,7 +19,7 @@ import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
 import {
-  awsCliRefusalCopy, awsCliRefusalReport, awsCredentialCauseCopy, credentialHelperMissingSentence, envCredentialsSentence, pluginMissingSteps, pluginRefusalCopy, pluginRefusalReport,
+  awsCliRefusalCopy, awsCliRefusalReport, awsCredentialCauseCopy, credentialHelperMissingSentence, envCredentialsSentence, pluginLeftOffSentence, pluginMissingSteps, pluginRefusalCopy, pluginRefusalReport,
 } from './remoteCrewPluginRefusal'
 import { PRICE_REGION, PRICING_CALCULATOR_URL, SIZE_TIERS, X86_TIERS, type SizeTier } from './remoteCrewPanelModel'
 import { PrereqRow, SizeCard } from './RemoteCrewPanelLaunch'
@@ -72,6 +72,7 @@ export function PrereqCard({
   // same refused file back, so the plugin row says why it was refused instead.
   const pluginRefusal = preflight ? pluginRefusalCopy(preflight) : null
   const pluginMissing = preflight ? pluginMissingSteps(preflight) : null
+  const pluginLeftOff = preflight ? pluginLeftOffSentence(preflight) : null
   // The same for an `aws` CLI the gateway found and refused: the credentials row
   // says why, instead of the CLI's "not found" error and its install link.
   const cliRefusal = preflight ? awsCliRefusalCopy(preflight) : null
@@ -234,9 +235,10 @@ export function PrereqCard({
           <PrereqRow
             ok={preflight.session_manager_plugin}
             stale={checkStale}
+            attention={pluginLeftOff !== null}
             title={i18nT('pages.settings.remoteCrewPanel.plugin')}
             detail={preflight.session_manager_plugin
-              ? i18nT('pages.settings.remoteCrewPanel.plugin_ok')
+              ? pluginLeftOff ?? i18nT('pages.settings.remoteCrewPanel.plugin_ok')
               : i18nT('pages.settings.remoteCrewPanel.plugin_missing')}
             failure={pluginRefusal?.failure}
             failureDetail={pluginRefusal?.failureDetail}

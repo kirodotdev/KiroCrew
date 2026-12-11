@@ -209,8 +209,9 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     riskNote: () => createElement(HookRiskNote),
     resultLink: { to: '/hooks', label: () => i18nT('pages.hooksPage.hooks') },
     reasonLabel: () => i18nT('components.changeCards.reason_why'),
-    // The bot's own words, then what the system says happens when the hook matches.
-    leadFields: ['hook_does', 'hook_effect'],
+    // The bot's own words, what the system says happens when the hook matches, then
+    // the line the agent reads when the hook stops a step.
+    leadFields: ['hook_does', 'hook_effect', 'hook_block_message'],
     Body: NoBody, Option: HookScopeOptions,
   },
 }

@@ -59,6 +59,7 @@ import {
 
 import { i18nT } from '../i18n/t'
 import type { ThemeLoaderIconName } from '../themeLoaderIcons'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type ModePreference = 'dark' | 'light' | 'system' | 'schedule'
 export type ResolvedMode = 'dark' | 'light'
@@ -590,6 +591,16 @@ export function registerTheme(entries: ThemeEntry[]): void {
 export function getRegisteredThemes(): readonly ThemeEntry[] {
   return REGISTERED_THEMES
 }
+
+/** The themes an edition registered when its modules loaded: what the first
+ *  reset sees, since a test file imports every module before its first test. */
+let loadedThemes: ThemeEntry[] | null = null
+/** Test seam: back to the themes registered at load, dropping any a test added. */
+function __resetRegisteredThemesForTests(): void {
+  loadedThemes ??= [...REGISTERED_THEMES]
+  REGISTERED_THEMES.splice(0, REGISTERED_THEMES.length, ...loadedThemes)
+}
+registerModuleStateReset(__resetRegisteredThemesForTests)
 
 const SYNC_EVENT = 'mc-theme-sync'
 export const CUSTOM_THEMES_CHANGED_EVENT = 'mc-custom-themes-changed'

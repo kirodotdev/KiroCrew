@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import subagent_persistence as persistence
@@ -11,6 +12,10 @@ from ._component import ManagerComponent
 #: to leave the parent's process before answering ``conversation_busy``: the
 #: run's turn cancel and its ``session/close`` are each bounded at 5 s.
 _SHARED_CLOSE_WAIT_SECS = 15.0
+
+#: Where a pid's start time is read (``_is_orphan_process``); absent, no
+#: recorded pid can be told apart from a later process that reused it.
+_PROC_ROOT = Path("/proc")
 
 
 def _run_silent(original, recorded) -> bool:
@@ -282,6 +287,41 @@ class ContinuationCoordinator(ManagerComponent):
         ]
         if pending:
             await asyncio.wait(pending, timeout=_TEARDOWN_KILL_TIMEOUT)
+
+    def _leaked_process_holding(self, conv_key: str) -> str | None:
+        """The run on *conv_key* whose tombstone says its process outlived its kill and still runs.
+
+        ``_kill_unconfirmed`` holds the conversation only in the gateway run whose
+        kill failed; after a restart the record of that is the tombstone's
+        ``leaked_process`` mark (:func:`list_leaked_processes`), which this reads.
+        The recorded process holds the conversation while its pid is alive and not
+        shown to be a later process: the start-time check the startup sweep uses
+        (``_is_orphan_process``), so a reused pid frees it. Without ``/proc`` that
+        check cannot tell the two apart, so a live pid holds; the startup sweep
+        drops such a mark. A mark that names no pid holds nothing, and with
+        ``/proc`` neither does one with no usable time the pid was recorded at.
+        Reads the disk: callers run it off the loop.
+        """
+        verifiable = _PROC_ROOT.is_dir()
+        for state in self._persistence.list_leaked_processes():
+            run_id = str(state.get("id") or "")
+            own_key = f"subagent:{run_id}"
+            if not run_id or conv_key not in (
+                str(state.get("conversation_key") or own_key),
+                own_key,
+            ):
+                continue
+            pid = state.get("pid")
+            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                continue
+            if not self._manager._is_pid_alive(pid):
+                continue
+            recorded_at = state.get("pid_recorded_at", state.get("started", 0))
+            if isinstance(recorded_at, bool) or not isinstance(recorded_at, (int, float)):
+                recorded_at = 0.0
+            if not verifiable or self._manager._is_orphan_process(pid, recorded_at):
+                return run_id
+        return None
 
     async def _await_shared_close(self, conv_key: str) -> SubagentInfo | None:
         """Wait, bounded, for a finished run's shared session to leave its parent's process.
@@ -697,6 +737,13 @@ class ContinuationCoordinator(ManagerComponent):
                     f"conversation_busy: run {queued} is in flight on this "
                     "conversation — use spawn_steer to inject into it, or wait "
                     "for its completion event"
+                )
+        if not busy_error:
+            leaked = await asyncio.to_thread(self._leaked_process_holding, busy_key)
+            if leaked:
+                busy_error = (
+                    f"conversation_busy: run {leaked}'s process was not confirmed "
+                    "stopped and may still hold this conversation — retry shortly"
                 )
         if busy_error:
             return SubagentInfo(

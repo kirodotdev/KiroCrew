@@ -72,6 +72,29 @@ class TestUxLensZeroIsIdenticalInBothLanes:
             assert "is NOT a design decision and is itself a finding" in flat, name
 
 
+class TestUxErrorRuleAsksForTheNextStepFirst:
+    """Both UX lanes judge an error line by its first sentence: what to do next.
+
+    A rule that asks for "what happened" first yields lines that spend their
+    opening on a cause the screen already shows, joined by ", so".
+    """
+
+    def test_both_lanes_carry_the_same_error_rule(self) -> None:
+        for name in UX_LANES:
+            flat = _flat(_workflow(name))
+            assert "Errors: what happened + what to do next" not in flat, name
+            assert "Its first sentence says what to do next" in flat, name
+            assert 'The "X, so Y" shape, a cause clause then ", so" and a result' in flat, name
+            assert 'A prefix that carries nothing ("Action failed:", "Error:")' in flat, name
+            assert "Restating what the screen already shows" in flat, name
+            assert "When the reader can do nothing, one plain sentence says so" in flat, name
+            # The reason comes before the bullets: the lane weighs a case the
+            # bullets do not name by it.
+            assert "a person who sees an error is already annoyed" in flat, name
+            assert "A state the person fixes by turning something on" in flat, name
+            assert "website/src/i18n/noSoErrorCopy.test.ts" in flat, name
+
+
 class TestUxScopeGateSurvivesAWideDiff:
     """Run the UI-detection shell from both UX lanes against a wide diff.
 

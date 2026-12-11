@@ -81,9 +81,11 @@ HEALTH_STALE_CADENCE_MULTIPLE = 3.0
 #: floor owns memory for subagent starts.
 HOST_ONLY_SIGNALS = frozenset({SIGNAL_LOOP_LAG, SIGNAL_MEMORY})
 
-#: Signals individually sufficient for a SPAWN-GATE decrease. Everything else
-#: needs corroboration (>= 2 distinct signals in one sample). Nothing is
-#: sufficient alone for the execution cap: it needs two distinct work signals
+#: Signals individually sufficient for :attr:`PressureReport.corroborated`, the
+#: evidence that retires slow start. Everything else needs corroboration (>= 2
+#: distinct signals in one sample). Neither cap's decrease reads it: the spawn
+#: gate uses :data:`GATE_SUFFICIENT_ALONE`, and nothing is sufficient alone for
+#: the execution cap, which needs two distinct work signals
 #: (:attr:`PressureReport.exec_corroborated`).
 SUFFICIENT_ALONE = HOST_ONLY_SIGNALS
 
@@ -254,8 +256,8 @@ class Sample:
     #: same effective cap on its own, so "a slot is in use at the cap" is a
     #: per-point question: the progress probe reads this, not ``running``, so a
     #: long in-flight run buys an exploratory slot only once one point's own
-    #: running fills the cap. Defaults to ``running`` for samples built before
-    #: the lane was folded in.
+    #: running fills the cap. A negative value (not measured per point) falls
+    #: back to ``running``.
     saturating: int = -1
     #: The largest demand (running + queued) at a SINGLE admission point, not
     #: the sum across points. The earn gate reads this for its pressure test,
@@ -263,8 +265,8 @@ class Sample:
     #: carries cap-deep demand -- two manager plus two lane runs at cap 4 is
     #: neither point saturated. A deep queue at one point is still demand, so a
     #: slow-start increase earned by a completion with running below the cap
-    #: holds. Defaults to ``demand`` for samples built before the lane folded
-    #: in.
+    #: holds. A negative value (not measured per point) falls back to
+    #: ``demand``.
     saturating_demand: int = -1
     active_sessions: int = -1
     cron_queue_depth: int = -1
@@ -299,15 +301,15 @@ class PressureReport:
     """What one sample says about the host."""
 
     signals: frozenset[str]
-    #: Enough evidence to decrease the SPAWN GATE: a signal from
-    #: SUFFICIENT_ALONE, or >= 2 distinct signals in the same sample.
+    #: A signal from SUFFICIENT_ALONE, or >= 2 distinct signals in the same
+    #: sample. It retires slow start; neither cap's decrease reads it.
     corroborated: bool
-    #: Memory below critical or loop lag beyond the severe line. Pauses the
-    #: spawn gate only.
+    #: Memory below critical or loop lag beyond the severe line. The spawn gate
+    #: pauses on :attr:`gate_severe`, which loop lag never sets.
     severe: bool
     #: Nothing fired AND the hysteresis "increase" side holds (lag well below
     #: the decrease line, memory above the pressure line). The spawn gate's
-    #: increase test.
+    #: increase test is :attr:`gate_clear_for_increase`, which ignores loop lag.
     clear_for_increase: bool
     #: Provider scopes throttled in this sample. Reported, not a host signal.
     throttled_providers: frozenset[str]

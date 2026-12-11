@@ -829,7 +829,7 @@ def _session_meta_row(log: ConversationLog, request_app: str, key: str) -> dict 
     ``dashboard:`` key. A cron tab's name maps to the session it shows: the
     job's ``cron-<job>`` to ``cron:<job>`` and a run's own ``cron-<job>-<run>``
     (:func:`~kiro_crew.session_surface.cron_tab_name`) to ``cron:<job>:<run>``,
-    matched on a minted job id as :func:`slot_transcript_key` matches it, so a
+    both through :func:`slot_transcript_key`, which matches a minted job id, so a
     tab merely named ``cron-foo-bar`` keeps its own transcript. Each spelling is
     checked directly, with no directory
     scan: a stat and the cached first line, plus, for a transcript with no
@@ -841,13 +841,9 @@ def _session_meta_row(log: ConversationLog, request_app: str, key: str) -> dict 
     them. Blocking file IO; call it off the event loop. A lock timeout raises
     ``HistoryLockTimeout``.
     """
-    from kiro_crew.dashboard.chat_utils import _cron_job_id, slot_transcript_key
+    from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
-    prefix, _, rest = key.partition("-")
-    job, _, run = rest.partition("-")
-    job_id = _cron_job_id(f"{prefix}-{job}")
-    run_key = (f"cron:{job_id}:{run}",) if job_id and run else ()
-    for candidate in dict.fromkeys((key, slot_transcript_key(key), *run_key)):
+    for candidate in dict.fromkeys((key, slot_transcript_key(key))):
         if not log.has_log(candidate):
             continue
         if not request_app:

@@ -2,15 +2,25 @@
  * WidgetFrame — renders <mcwidget> HTML content in a sandboxed iframe.
  * Ported from the KiroCrew website/src/components/WidgetFrame.tsx.
  *
- * Security: iframe uses sandbox="allow-scripts" with srcdoc (null origin).
- * The LLM content cannot access parent DOM, cookies, or localStorage.
+ * Security: iframe uses sandbox="allow-scripts" (null origin). The LLM content
+ * cannot access parent DOM, cookies, or localStorage.
+ *
+ * The document is minted to a single-use `/sandbox-doc/` URL (useSandboxDoc),
+ * the way the dashboard's widget frame loads, not set as `srcdoc`. A `srcdoc`
+ * document inherits this window's script policy, which still allows inline
+ * script; a fetched one runs only under its own `<meta>` policy and the URL's
+ * sandbox header.
  */
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { api } from '../mochiApi'
 import { buildSrcdoc, readThemeVars } from '../../../../lib/widgetSrcdoc'
+import { useSandboxDoc } from '../../../../hooks/useSandboxDoc'
+import { useFrameSrc } from '../../../../hooks/useFrameSrc'
+import { useFrameAliveRecovery } from '../../../../hooks/useFrameAliveRecovery'
 
+import ErrorNotice from '../../../../components/ErrorNotice'
 import { i18nT } from '../../../../i18n/t'
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowUpRight, RotateCw } from 'lucide-react'
 const MIN_HEIGHT = 60
 const MAX_HEIGHT = 600
 
@@ -51,9 +61,17 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({ html, title = 'Widget'
       // sandbox="allow-scripts" with no allow-popups, so a target="_blank"
       // rewrite would be a blocked popup, not an external open.
       rewriteBareLinks: false,
+      // Answers the host's ping, so a reload onto the spent url is re-minted.
+      aliveReply: true,
     }),
     [html],
   )
+  const { url, failed: mintFailed, pending: mintPending, retry: retryMint } = useSandboxDoc(srcdoc)
+  // Later documents replace the first in place (hooks/useFrameSrc.ts).
+  const frameSrc = useFrameSrc(iframeRef, url)
+  // The browser can reload this frame by itself onto its spent url: re-mint when
+  // the document stops answering (the sandbox grants scripts).
+  useFrameAliveRecovery(iframeRef, url, true, retryMint)
 
   useEffect(() => {
     const handler = (e: MessageEvent) => {
@@ -91,9 +109,32 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({ html, title = 'Widget'
           aria-label={i18nT('apps.mochi.widget.open_in_browser')}
         ><ArrowUpRight size={11} /></button>
       </div>
-      <iframe
+      {/* A refused mint. Inline variant inside an inline-styled wrapper, as the
+          panel's other notices do: this window loads no Tailwind, so the colour
+          and size come from the wrapper by inheritance. */}
+      {mintFailed && <div style={{
+        display: 'flex', alignItems: 'center', gap: 12,
+        padding: '8px 12px', fontSize: 12,
+      }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--danger)' }}>
+          {/* No hand-off: this widget renders inside the Mochi chat panel, whose
+              composer text and pending attachments live only in ChatPanel's local
+              state, and the hand-off navigates away and would discard that
+              unsent draft. */}
+          <ErrorNotice variant="inline" message={i18nT('components.widgetFrame.could_not_render')} />
+        </span>
+        <button type="button" onClick={retryMint} disabled={mintPending} style={{
+          display: 'inline-flex', alignItems: 'center', gap: 4,
+          background: 'none', border: '1px solid var(--border)', borderRadius: 4,
+          color: 'var(--text)', fontSize: 12, padding: '2px 8px',
+          cursor: mintPending ? 'default' : 'pointer',
+        }}><RotateCw size={12} aria-hidden />{i18nT('components.widgetFrame.retry')}</button>
+      </div>}
+      {/* While the URL is in flight, hold the box so the row does not jump. */}
+      {!url && !mintFailed && <div aria-hidden style={{ height }} />}
+      {url && <iframe
         ref={iframeRef}
-        srcDoc={srcdoc}
+        src={frameSrc}
         sandbox="allow-scripts"
         // NO clipboard-write delegation here, deliberately. These frames host
         // agent-generated HTML whose scripts run on load, so a delegated
@@ -111,13 +152,11 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({ html, title = 'Widget'
           // dashboard WidgetFrame): an engine can lay this document out, run its
           // scripts and report a correct height while never rasterizing it,
           // which presents as an empty box rather than an error. Promoting the
-          // frame to its own layer is the one remedy that needs no timing. This
-          // frame builds its document inline (srcDoc, outside the sandbox-doc
-          // mint), so it was left out when the mint's consumers were promoted.
+          // frame to its own layer is the one remedy that needs no timing.
           transform: 'translateZ(0)',
         }}
         title={title}
-      />
+      />}
     </div>
   )
 }

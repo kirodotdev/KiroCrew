@@ -529,6 +529,7 @@ class ChannelTurns:
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
         quick_prompts: bool = True,
+        honor_auto_approve: bool = True,
     ) -> TurnOutcome:
         """Answer *text* from *asker*, rendering into *renderer*.
 
@@ -542,6 +543,8 @@ class ChannelTurns:
         *text*: a turn Kiro Crew generated names the words its sender wrote.
         *quick_prompts* off sends a leading quick-prompt token as written: a
         tapped chat option passes it, because the model wrote that label.
+        *honor_auto_approve* is :attr:`ChannelTurn.honor_auto_approve`: off for a
+        sender the channel admits but does not treat as its owner.
 
         Every classified ending returns a :class:`TurnOutcome`. Once the turn body
         is entered only ``CancelledError`` propagates, after the turn is finalized --
@@ -582,6 +585,7 @@ class ChannelTurns:
             monitor=monitor,
             skill_trigger_text=skill_trigger_text,
             quick_prompts=quick_prompts,
+            honor_auto_approve=honor_auto_approve,
         )
 
     def _opens_crew_log(self, asker: Asker) -> bool:
@@ -815,6 +819,15 @@ class ChannelTurns:
         provider: Any = None
         is_new = False
         resumed = False
+        # Whether THIS MESSAGE opened the conversation, from the first acquire;
+        # bound before the try because the failure handler records it too.
+        # A replay reacquires after a reset and may read ``is_new=True`` for a
+        # conversation that has existed for hours; that attempt-local value is
+        # right for building the replay's context (the fresh runtime needs the
+        # session-start injection again) and wrong for the post-turn
+        # bookkeeping, which would then re-run the new-conversation work --
+        # title, dashboard surfacing -- over an existing conversation.
+        turn_is_new: bool | None = None
         memory_store: Any = None
         claimed = False
         # Whether a re-projection left this turn holding the replay gap.
@@ -985,14 +998,6 @@ class ChannelTurns:
             # key, and a replay would run the retired prompt and post its reply after
             # the fresh-conversation acknowledgement.
             conv_gen_at_entry: int | None = None
-            # Whether THIS MESSAGE opened the conversation, from the first acquire.
-            # A replay reacquires after a reset and may read ``is_new=True`` for a
-            # conversation that has existed for hours; that attempt-local value is
-            # right for building the replay's context (the fresh runtime needs the
-            # session-start injection again) and wrong for the post-turn
-            # bookkeeping, which would then re-run the new-conversation work --
-            # title, dashboard surfacing -- over an existing conversation.
-            turn_is_new: bool | None = None
             cancelled_preamble: str | None = None
             replaying = False
             # One per inbound message, so a replay below does not run
@@ -1703,6 +1708,9 @@ class ChannelTurns:
                 # raised -- text the renderer was already handed and the user already
                 # saw. Guarded like every other bookkeeping step: a record failure
                 # must not mask the turn's error or reach the finally un-released.
+                # ``is_new`` is the answered record's: a first message that failed
+                # still opened the conversation, and the next message on the session
+                # it kept is not new, so this record is the one that titles it.
                 if self._record is not None and asker.addressed:
                     try:
                         await self._record(
@@ -1712,7 +1720,7 @@ class ChannelTurns:
                                 agent,
                                 prompt,
                                 getattr(driver, "partial_text", "") or "",
-                                False,
+                                bool(turn_is_new) and not asker.resumed,
                                 error=exc,
                             )
                         )

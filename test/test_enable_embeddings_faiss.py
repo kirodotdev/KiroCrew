@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -78,6 +79,13 @@ def _pin_active_embedder():
     embedder.dim = 1024
     with patch(f"{_MOD}.get_shared_embedder", return_value=embedder):
         yield embedder
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_named_stores():
+    """Keep setup off the process-wide named-store cache: it binds what it finds there."""
+    with patch("kiro_crew.context.cached_vector_store_entries", return_value=()):
+        yield
 
 
 def _common_patches(cfg_path, faiss_available=False, proc_rc=0, proc_stderr=b"",
@@ -341,6 +349,91 @@ class TestLoadFaissIndexCalled:
         assert data["memory"]["embedding_provider"] == "llama_cpp"
         assert data["memory"]["embedding_dim"] == 1024
         assert data["memory"]["migrated"] is True
+
+
+class TestNamedStoresBoundAtSetup:
+    """Setup binds the named stores that were opened while the model file was missing."""
+
+    @pytest.mark.asyncio
+    async def test_a_named_store_with_only_its_factory_is_bound(self, tmp_path: Path) -> None:
+        cfg_path = tmp_path / "kirocrew.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        patches, store, proc, mgr = _common_patches(cfg_path, faiss_available=True)
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        already_bound = lambda text: [0.2]  # noqa: E731
+        waiting = SimpleNamespace(embed_fn=None, embed_fn_factory=object())
+        bound = SimpleNamespace(embed_fn=already_bound, embed_fn_factory=object())
+        switched_off = SimpleNamespace(embed_fn=None, embed_fn_factory=None)
+        cached = (("waiting", waiting), ("bound", bound), ("off", switched_off))
+
+        with (
+            patches["mgr"],
+            patches["model_present"],
+            patches["cfg_load"],
+            patches["cfg_path"],
+            patches["subprocess"],
+            patches["faiss"],
+            patches["store"],
+            patches["wrap_argv"],
+            patch(f"{_MOD}.make_sync_embed_fn", return_value=fake_embed_fn),
+            patch("kiro_crew.context.cached_vector_store_entries", return_value=cached),
+        ):
+            async with TestClient(TestServer(_make_app())) as c:
+                resp = await c.post("/api/memory/enable-embeddings")
+                assert resp.status == 200
+
+        assert store.embed_fn is fake_embed_fn
+        assert waiting.embed_fn is fake_embed_fn
+        # A store something else bound keeps its function; one with no factory stays off.
+        assert bound.embed_fn is already_bound
+        assert switched_off.embed_fn is None
+
+    @pytest.mark.asyncio
+    async def test_a_download_that_setup_started_binds_the_open_stores_when_it_lands(
+        self, tmp_path: Path
+    ) -> None:
+        """The page only polls after it starts a download, so the landing itself binds."""
+        cfg_path = tmp_path / "kirocrew.json"
+        cfg_path.write_text("{}", encoding="utf-8")
+        patches, store, proc, mgr = _common_patches(cfg_path, model_present=False)
+        landed = asyncio.Event()
+
+        async def ensure_model(attempts: int) -> bool:
+            await landed.wait()
+            return True
+
+        mgr.ensure_model = ensure_model
+        fake_embed_fn = lambda text: [0.1]  # noqa: E731
+        global_store = SimpleNamespace(embed_fn=None, embed_fn_factory=object())
+        waiting = SimpleNamespace(embed_fn=None, embed_fn_factory=object())
+        app = _make_app()
+        app["state"].context_builder.memory.vector_store = global_store
+
+        try:
+            with (
+                patches["mgr"],
+                patches["model_present"],
+                patches["cfg_load"],
+                patches["cfg_path"],
+                patch(f"{_MOD}.make_sync_embed_fn", return_value=fake_embed_fn),
+                patch(
+                    "kiro_crew.context.cached_vector_store_entries",
+                    return_value=(("waiting", waiting),),
+                ),
+            ):
+                async with TestClient(TestServer(app)) as c:
+                    resp = await c.post("/api/memory/enable-embeddings")
+                    assert resp.status == 200
+                    assert (await resp.json())["status"] == "downloading"
+                    assert global_store.embed_fn is None
+                    assert waiting.embed_fn is None
+                    landed.set()
+                    await asyncio.sleep(0)  # one loop turn finishes the download task
+                    await asyncio.sleep(0)  # the next runs its done-callbacks
+                    assert global_store.embed_fn is fake_embed_fn
+                    assert waiting.embed_fn is fake_embed_fn
+        finally:
+            landed.set()
 
 
 class TestPersistedEmbeddingDim:

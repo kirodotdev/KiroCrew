@@ -34,7 +34,13 @@ from apps_routes_coverage_helpers import (
 )
 
 import kiro_crew.apps.routes as routes_mod
-from kiro_crew.apps.manager import AppResult, disable_app, enable_app, register_external_app
+from kiro_crew.apps.manager import (
+    AppResult,
+    app_dir,
+    disable_app,
+    enable_app,
+    register_external_app,
+)
 from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.testing.synthetic_credentials import github_classic
 
@@ -378,6 +384,95 @@ class TestUpdateApp:
             resp = await client.post(f"/api/apps/{APP}/update", json={})
             assert resp.status == 400
         assert calls == ["stop", "deregister (agents kept)"], calls
+
+    @pytest.mark.asyncio
+    async def test_a_folder_update_over_a_git_checkout_refuses_before_anything_stops(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An app folder turned into a git checkout keeps its files and the app keeps running.
+
+        The real copy runs here, so without the refusal the checkout's link file and
+        the files only it has are replaced by the source's. Once the `.git` entry is
+        gone, the same update copies the source.
+        """
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path)
+        folder = app_dir(APP)
+        (folder / ".git").write_text("gitdir: ../checkout/.git/worktrees/app\n", encoding="utf-8")
+        (folder / "src").mkdir()
+        (folder / "src" / "current.py").write_text("VERSION = 2\n", encoding="utf-8")
+        before = {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        calls: list[str] = []
+
+        async def _stop_retained(app_name: str, *, bounded: bool) -> bool:
+            calls.append("stop startup hooks")
+            return True
+
+        monkeypatch.setattr(routes_mod, "stop_retained_startup_hooks", _stop_retained)
+        monkeypatch.setattr(routes_mod, "deregister_app", _deregister_into(calls))
+        monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: calls.append("stop"))
+        monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: calls.append("start"))
+
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(f"/api/apps/{APP}/update", json={})
+            data = await resp.json()
+            assert resp.status == 409, data
+            assert data["code"] == "app_update_git_checkout"
+            assert str(folder) in data["error"]
+            assert calls == []
+            after = {
+                p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()
+            }
+            assert after == before
+
+            (folder / ".git").unlink()
+            resp = await client.post(f"/api/apps/{APP}/update", json={})
+            assert resp.status == 200, await resp.text()
+        assert not (folder / "src" / "current.py").exists()
+        assert calls[:3] == ["stop startup hooks", "stop", "deregister (agents kept)"], calls
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stream", [False, True], ids=["install", "install-stream"])
+    async def test_a_registry_install_over_a_git_checkout_refuses_before_any_clone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: bool
+    ) -> None:
+        # The detail page's Update and Discover reinstall the app from the registry:
+        # nothing is resolved, cloned or taken down, and the checkout stays whole.
+        from kiro_crew.apps.registry_pipeline import install as install_mod
+
+        _setup_env(tmp_path, monkeypatch)
+        _install(tmp_path)
+        enable_app(APP)
+        (app_dir(APP) / ".git").mkdir()
+        calls: list[str] = []
+
+        def _no(*_a: Any, **_k: Any) -> Any:
+            calls.append("resolve or clone")
+            raise AssertionError("a git checkout must not be replaced")
+
+        monkeypatch.setattr(install_mod, "_resolve_install_entry", _no)
+        monkeypatch.setattr(install_mod, "_clone_build_app", _no)
+        monkeypatch.setattr(routes_mod, "deregister_app", lambda n, **_: calls.append("deregister"))
+        monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: calls.append("stop"))
+
+        path = "/api/apps/registry/install-stream" if stream else "/api/apps/registry/install"
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            resp = await client.post(path, json={"name": APP})
+            text = await resp.text()
+        if stream:
+            done = [
+                json.loads(line[len("data: ") :])
+                for block in text.split("\n\n")
+                if "event: done" in block
+                for line in block.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert done and done[-1].get("code") == "app_update_git_checkout", text
+        else:
+            assert resp.status == 400, text
+            assert json.loads(text)["code"] == "app_update_git_checkout"
+        assert calls == [], calls
+        assert (app_dir(APP) / ".git").is_dir()
 
     @pytest.mark.asyncio
     async def test_registry_update_refuses_before_stopping_while_startup_hook_runs(

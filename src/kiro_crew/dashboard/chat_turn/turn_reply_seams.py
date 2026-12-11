@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         _last_reply_row,
         _persist_abnormal_turn_usage,
         _session_selected_auto,
+        _turn_effort,
         turn_stats_meta,
     )
 
@@ -236,6 +237,7 @@ async def _record_abnormal_turn_usage(
         since=turn._turn_stats0,
         usage=_usage,
         delivered=turn._saw_text_chunk,
+        reasoning_effort=_turn_effort(turn),
     ):
         turn._turn_usage_persisted = True
 
@@ -887,7 +889,6 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # member_message_notes publishes under.
             publisher_session=slot.key or None,
             i18n={"id": note},
-            # A chat that failed still interrupts under Do Not Disturb.
             dnd_exempt=True,
         )
         # One stacked bell row per session, not one per death.

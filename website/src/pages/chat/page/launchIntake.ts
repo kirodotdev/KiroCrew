@@ -19,9 +19,9 @@ import { uniqueNotificationTs } from './notificationTs'
 
 /**
  * How text reaches the composer from outside a keystroke: the Redux
- * `pendingInput` hand-off (the Projects page, the command palette, a follow-up
- * card), a popout's `?prefill=` fallback URL, an error surface's "Ask the
- * agent" hand-off, an app's launch intent, the auto-send those arm, and a
+ * `pendingInput` hand-off (the command palette, a follow-up card), a popout's
+ * `?prefill=` fallback URL, an error surface's "Ask the agent" hand-off, an
+ * app's launch intent, the auto-send those arm, and a
  * widget action's prefill. Only an explicit request
  * (`?autoSend=1`, a signed token, an app launch) ever sends; everything else
  * seeds the composer for the user to review.
@@ -67,7 +67,7 @@ export function usePendingInputIntake({
   setInput,
   raisePrefillHint,
 }: PendingInputIntakeOptions) {
-  // Consume pendingInput from Redux (e.g. from "Chat" button on Projects page)
+  // Consume pendingInput from Redux (e.g. from the command palette)
   useEffect(() => {
     if (pendingInput) {
       dispatch(setPendingInput(null))

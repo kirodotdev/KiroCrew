@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import re
 import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -102,6 +103,12 @@ def fact_counts(facts: int, gated: int) -> dict:
             {"shadow": {"pref": {"facts": 3, "gated": 2}, "user": {"facts": 1, "gated": 1}}},
             4,
             3,
+        ),
+        (
+            "pref_kind_routing",
+            {"shadow": {"pref": {"facts": 5, "state": 3}, "user": {"facts": 2, "state": 1}}},
+            7,
+            4,
         ),
         (
             "member_lesson_dedup",
@@ -370,8 +377,10 @@ def test_meta_prefixes_match_the_owning_modules() -> None:
     owners = {
         "lesson_tier_policy": "memory_tier_policy",
         "fact_origin_gate": "memory_fact_origin_gate",
+        "pref_kind_routing": "memory_pref_kind_routing",
         "member_lesson_dedup": "memory_lesson_dedup",
         "dream": "memory_dream",
+        "lesson_triggers": "lesson_triggers_runtime",
     }
     sources = {s.name: s.source for s in msr.STAGES if s.name not in msr._RECEIPT_STAGES}
     assert set(sources) == set(owners)
@@ -405,7 +414,8 @@ def test_missing_sources_print_no_data(home: Path, capsys) -> None:
 def test_a_stage_without_a_shadow_mode_is_not_listed(home: Path, capsys, gone) -> None:
     _config(home, **{gone: "shadow"})
     assert gone not in msr.STAGE_NAMES
-    assert gone not in _run(capsys)
+    # As a whole name: pref_kind_routing is listed and contains kind_routing.
+    assert re.search(rf"(?<![a-z_]){gone}\b", _run(capsys)) is None
 
 
 def test_unreadable_sources_are_no_data(home: Path, capsys) -> None:
@@ -421,8 +431,8 @@ def test_unreadable_sources_are_no_data(home: Path, capsys) -> None:
 
 def test_json_shape(home: Path, capsys) -> None:
     data = json.loads(_run(capsys, json=True))
-    assert set(data) == {"store", "since", "bar", "outcomes", "stages"}
-    assert data["bar"] == {"days": 14, "sessions": 200, "miss": 0.01}
+    assert set(data) == {"store", "since", "trace_start", "bar", "outcomes", "stages"}
+    assert data["bar"] == {"days": 14, "sessions": 200, "miss": 0.01, "used_rank": 2}
     assert data["outcomes"] == {"recall": 0, "learn_add": 0}
     assert [c["stage"] for c in data["stages"]] == msr.card_names()
     assert set(data["stages"][0]) == {
@@ -630,6 +640,16 @@ def _write_per_turn(home: Path, *, recall_session: str, turn_store: str = "") ->
         )
         ir.write_line(line)
 
+    # The trace version's first outcome line opens the window the day before.
+    ir.write_line(
+        ir.build_outcome_line(
+            ir.RECALL,
+            session_key="opener",
+            store="",
+            ids=["project.unrelated"],
+            now=at(date(2026, 10, 31), 8),
+        )
+    )
     for n in range(200):
         receipts = {ir.LESSONS: {"ids": ctrl, "omitted": 0}}
         day = _PER_TURN_DAYS[n % len(_PER_TURN_DAYS)]

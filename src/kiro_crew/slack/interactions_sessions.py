@@ -547,7 +547,7 @@ async def _handle_session_end(
                 )
         # Soft-remove: kill process but preserve session_map for future resume
         try:
-            await _orch.sessions.remove(key_to_remove)
+            await _orch.sessions.remove(key_to_remove, forget_unused_start=True)
         except Exception:
             logger.debug("session end remove failed for %s", key_to_remove, exc_info=True)
 

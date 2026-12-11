@@ -1135,6 +1135,10 @@ class CronService:
                         # Reset the counter too, or the next failure would
                         # re-auto-pause at once (as record_success does).
                         job.consecutive_failures = 0
+                        # And the dedup anchor, or the alert the pausing run sent
+                        # would mute the first alert of the new streak.
+                        job.last_failure_hash = ""
+                        job.last_failure_at = 0.0
                         # A user resume that lifts an auto-pause restores execute
                         # permission — audit it like the auto-pause transition.
                         job._audit_pause_change("auto_pause_cleared")

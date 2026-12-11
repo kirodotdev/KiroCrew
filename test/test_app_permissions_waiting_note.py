@@ -132,7 +132,10 @@ async def test_an_update_holding_back_an_api_entry_rings_one_note(tmp_path, app_
 
     (note,) = _notes(state)
     assert note["source"] == "system"
-    assert note["priority"] == "default"
+    from kiro_crew.notifications.bus import SYSTEM_CHANNELS
+
+    # The channel's default: passive, so no app update pops up.
+    assert note["priority"] == SYSTEM_CHANNELS["system.apps"] == "passive"
     assert note["url"] == f"/apps/detail/{APP}"
     assert note["title"] == f"{APP} has new permissions waiting"
     assert "review and approve them on the app's page" in note["body"]
