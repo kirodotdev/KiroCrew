@@ -1,4 +1,4 @@
-+2215
++2219
 A control operator glued before an assignment (true;T=token; kirocrew $T) hid the
 assignment from the credential-mint resolver, because shlex keeps it in one token
 that does not begin with an assignment, so the glued line was allowed while its
