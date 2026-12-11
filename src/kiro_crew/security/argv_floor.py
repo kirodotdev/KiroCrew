@@ -74,6 +74,7 @@ logger = logging.getLogger(__name__)
 # in the owner modules below, and a write through this module (a patch) reaches every
 # module holding the name (:mod:`kiro_crew._facade_mirror`). Owners never import this
 # module. New work goes to the owner of its family:
+#   ``argv_floor_self_python`` -- which Python programs on stdin only store or print
 #   ``argv_floor_self`` -- the product's own subcommand floors and the credential-mint
 #   predicates
 #   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
@@ -97,6 +98,7 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_git`` -- release detection and the protected-branch push target
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
+    "kiro_crew.security.argv_floor_self_python",
     "kiro_crew.security.argv_floor_self",
     "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
@@ -320,12 +322,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ENV_ASSIGN_PREFIX_RE,
         _HEREDOC_DATA_PROGRAMS,
         _HEREDOC_OPENER_RE,
-        _PYTHON_ACCEPTED_NAMES,
-        _PYTHON_BODY_NODE_CAP,
-        _PYTHON_INERT_CALL_NAMES,
-        _PYTHON_INERT_CTORS,
         _PYTHON_INERT_OPTIONS,
-        _PYTHON_WRITE_METHODS,
         _RAW_ASSIGNMENT_RE,
         _SELF_CLOUD_DESTRUCTIVE_VERBS,
         _SELF_FLOOR_MACHINERY_RE,
@@ -333,18 +330,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SELF_FLOOR_QUOTE_JUNK_RE,
         _SELF_IMPORT_RE,
         _SELF_MODULE_SPELLINGS,
+        _TIMEOUT_DURATION_RE,
         _VALUE_REWRITE_RE,
         _any_decorated_heredoc_tag,
-        _assign_target_rebinds,
-        _ast_arg_is_constant,
-        _ast_call_is_inert,
-        _ast_expr_is_inert,
         _bare_kill_raw_bodies,
         _echo_output_words,
         _echo_placements,
         _for_list_directory_globs,
         _heredoc_data_view,
-        _import_rebinds_accepted_name,
         _is_credential_mint,
         _is_dev_mode_out_of_root_confirm,
         _is_kill_by_name_program,
@@ -368,7 +361,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _operands_lead_with,
         _powershell_assignment,
         _powershell_tokens,
-        _python_body_is_data,
+        _python_stdin_program,
         _quoted_assignment_scripts,
         _self_cli_operands,
         _self_floor_can_fire,
@@ -382,6 +375,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SelfModuleScan,
         _shell_payload_sources,
         _static_substitution_output,
+    )
+    from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
+        _PYTHON_ACCEPTED_NAMES,
+        _PYTHON_BODY_NODE_CAP,
+        _PYTHON_INERT_CALL_NAMES,
+        _PYTHON_INERT_CTORS,
+        _PYTHON_WRITE_METHODS,
+        _assign_target_rebinds,
+        _ast_arg_is_constant,
+        _ast_call_is_inert,
+        _ast_expr_is_inert,
+        _import_rebinds_accepted_name,
+        _python_body_is_data,
     )
     from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
         _AMBIGUOUS_SHORTS,
