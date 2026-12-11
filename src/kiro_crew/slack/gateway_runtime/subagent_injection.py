@@ -209,9 +209,8 @@ def _settle_inline(
     settle their children on a tab that shows the parent
     (``_settle_collected_on_slot``): a completion of theirs already queued there
     is removed, never played as a second turn. A relayed mark (``_inline_relay``)
-    is revoked even when the turn landed, unless kiro-cli reported that call, in
-    the parent's own session, completed with the reply
-    (``kiro_crew.spawn_call_receipts``).
+    is revoked even when the turn landed, unless kiro-cli reported, in the parent's
+    own session, a completed call with the reply (``kiro_crew.spawn_call_receipts``).
     """
     from kiro_crew import spawn_call_receipts
 
@@ -226,8 +225,8 @@ def _settle_inline(
         for aid, record in records.items()
         if isinstance(relay := getattr(record, "_inline_relay", None), tuple)
     }
-    reports = spawn_call_receipts.take({key for key, _ in relays.values()})
-    revoked = {aid for aid, (key, digest) in relays.items() if reports.get(key) != digest}
+    reported = spawn_call_receipts.take(set(relays.values()))
+    revoked = {aid for aid, key in relays.items() if key not in reported}
     confirmed: dict[str, set[str]] = {}
     for aid, record in records.items():
         record._inline_relay = None

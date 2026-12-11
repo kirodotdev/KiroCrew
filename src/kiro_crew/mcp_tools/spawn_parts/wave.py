@@ -24,7 +24,7 @@ from typing import Any
 from kiro_crew import mcp_core
 from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVERIFIED_MODEL_NOTE
 from kiro_crew.context_management import COMPLETION_KEEP_DEFAULT_CHARS
-from kiro_crew.mcp_caller import current_tool_call_id, heartbeat_fields
+from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DEFERRED_STEP_WORKERS, DeferredTool
 from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note
 from kiro_crew.platform import redact_via_context as redact
@@ -687,6 +687,7 @@ class _SubAgentsStep(DeferredTool):
                 _block_of[aid] = len(sa_results)
                 failure = {
                     "agent": label,
+                    "id": aid,
                     "status": "error",
                     "error": redact(sa_st["error"]),
                     "text": self._inline_result(
@@ -701,6 +702,7 @@ class _SubAgentsStep(DeferredTool):
                 )
                 record: dict[str, Any] = {
                     "agent": label,
+                    "id": aid,
                     "status": "completed",
                     "text": result_text,
                 }
@@ -817,19 +819,15 @@ class _SubAgentsStep(DeferredTool):
 
     def on_relayed(self, text: str) -> None:
         # A pooled backend's whole write reached the MCP broker, not kiro-cli. The
-        # mark says so (``relayed_ids`` with the call's harness ``toolCallId``, from
-        # the gateway-authored caller block, and the digest of the text written,
-        # never ``written``): the gateway holds it under the spawning attempt and
-        # confirms it only when that attempt landed and kiro-cli reported this
-        # very call completed with the same text. A call with no ``toolCallId``
-        # marks nothing.
+        # mark says so (``relayed_ids`` and the digest of the text written, never
+        # ``written``): the gateway holds it under the spawning attempt and confirms
+        # it only when that attempt landed and kiro-cli reported, in the parent's
+        # session, a completed call with the same text. The text names each child
+        # by its run id, so no other call's reply has that digest.
         ids, self._answered_ids = self._answered_ids, []
-        tool_call_id = current_tool_call_id()
-        if not ids or not self.parent_session or not tool_call_id:
+        if not ids or not self.parent_session:
             return
-        post_mark_collected(
-            ids, self.parent_session, tool="spawn_sub_agents", relayed=(tool_call_id, text)
-        )
+        post_mark_collected(ids, self.parent_session, tool="spawn_sub_agents", relayed=text)
 
     def _mark_collected(self, ids: list[str]) -> None:
         """Tell the gateway these children's results were returned inline.

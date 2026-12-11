@@ -35,16 +35,16 @@ def post_mark_collected(
     parent_session: str,
     *,
     tool: str,
-    relayed: tuple[str, str] | None = None,
+    relayed: str | None = None,
 ) -> None:
     """Tell the gateway the parent now holds these children's results.
 
-    With ``relayed`` (the call's harness ``toolCallId`` and the text written) the
-    reply went into the MCP broker from a pooled backend, not into kiro-cli's pipe.
-    The mark then names the children as ``relayed_ids``, never ``ids``, with that
-    ``toolCallId`` and the text's digest, so a gateway that reads only ``ids``
-    refuses it, and this one confirms it only on the parent turn's own outcome. It
-    is sent once: that backend's dispatch thread answers every session's calls.
+    With ``relayed`` (the text written) the reply went into the MCP broker from a
+    pooled backend, not into kiro-cli's pipe. The mark then names the children as
+    ``relayed_ids``, never ``ids``, with the text's digest, so a gateway that reads
+    only ``ids`` refuses it, and this one confirms it only on the parent turn's own
+    outcome. It is sent once: that backend's dispatch thread answers every
+    session's calls.
 
     A written mark's transport failure leaves the outcome unknown, so it is sent
     once more; a repeat of a mark that landed changes nothing. A definite refusal
@@ -53,8 +53,7 @@ def post_mark_collected(
     body: dict[str, Any] = {"parent_session": parent_session}
     timeouts = MARK_TIMEOUTS
     if relayed is not None:
-        tool_call_id, text = relayed
-        body.update(relayed_ids=ids, tool_call_id=tool_call_id, digest=reply_digest(text))
+        body.update(relayed_ids=ids, digest=reply_digest(relayed))
         timeouts = MARK_TIMEOUTS[:1]
     else:
         body.update(ids=ids, written=True)

@@ -5047,43 +5047,41 @@ when the parent's own call already returned every member it carries:
   gateway applies every rule below to that mark too, so a read in a later turn
   than the one that spawned the run flags nothing and its completion is still
   delivered.
-- **A brokered reply is confirmed by kiro-cli's report of that call.** On a
+- **A brokered reply is confirmed by kiro-cli's report of that reply.** On a
   pooled backend, `spawn_sub_agents.on_relayed` POSTs `mark-collected` once (one
   5 s timeout per network attempt, a refused connection retried after a short
   backoff; it runs on the
   dispatch thread that answers every session of that backend), with the members
   as `relayed_ids` (never `ids`, so a gateway that honours any `ids` mark answers
-  it `400 ids_required`), the call's harness ACP `tool_call_id` (kiro-cli's
-  `_meta.progressToken`, which the gateway puts in the call's caller block) and
-  the SHA-256 `digest` of the text the frame carried. A call with no
-  `tool_call_id` sends no mark, and the reply text is the same as on the direct
-  path. The gateway refuses a relayed mark whose `tool_call_id` is not printable
-  ASCII without spaces, at most 128 characters, or whose `digest` is not 64
-  lowercase hex characters (`400 invalid_relayed_mark`). It holds one only for a
+  it `400 ids_required`) and the SHA-256 `digest` of the text the frame carried.
+  Each result record of the reply names its child by run id (`id`, on the direct
+  path too), so the digest names that call alone: two calls whose children return
+  the same text send different replies. The gateway refuses a relayed mark whose
+  `digest` is not 64 lowercase hex characters (`400 invalid_relayed_mark`). It holds one only for a
   parent whose provider's capabilities say `reports_spawn_call_receipts`
   (`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`: kiro-cli), under the spawning attempt like
-  a written one, keeping on the record (`_inline_relay`) the call's key in the
-  parent's ACP session (`(provider.session_id, tool_call_id)`) and
-  the digest; for any other parent it flags nothing, so those completions are
+  a written one, keeping on the record (`_inline_relay`) the parent's ACP
+  session (`provider.session_id`) and the digest; for any other parent it flags nothing, so those completions are
   delivered as before. A written mark already held for the child in that attempt
   stays as it is. On a frame that names a kiro-cli session itself (never a
   native child's or a sessionless one), the shared ACP parser
-  (`parse_session_update`) reports each terminal `tool_call_update` of a call
+  (`parse_session_update`) reports each `completed` `tool_call_update` of a call
   whose `tool_call` frame's trusted `_meta` pair names `kirocrew-core`'s
-  `spawn_sub_agents` (bare or server-qualified) to `spawn_call_receipts`, under
-  that session's scope and the call's `toolCallId`: for `completed`, the digest
-  of its raw MCP result text (`rawOutput.items[].Json`, before redaction and the
-  display cut); for any other ending, nothing. A second report that differs
-  voids the first until the entry is dropped. Reports are process-wide, at most
-  1,024, each `toolCallId` one a relayed mark can name, the oldest dropped
-  first. When the attempt ends, its release (`_settle_inline`) takes the report
-  of each call its relayed marks name: a landed attempt confirms a relayed mark
-  only when the report's digest equals the mark's, and otherwise revokes it, as
-  a turn that did not land would. So a reply the broker changed (a spill cuts a
+  `spawn_sub_agents` (bare or server-qualified) to `spawn_call_receipts`: the
+  session's scope and the digest of its raw MCP result text
+  (`rawOutput.items[].Json`, before redaction and the display cut). Any other
+  ending reports nothing, and a second report of the same call (`toolCallId`)
+  that differs voids it. Reports are process-wide, at most 1,024, the oldest
+  dropped first. The call is not matched by its ACP `toolCallId`: kiro-cli (3.8.1)
+  sends the MCP request's `_meta.progressToken` as a request-scoped token
+  unrelated to that id (`1` in the observed call).
+  When the attempt ends, its release (`_settle_inline`) takes the report of each
+  reply its relayed marks name: a landed attempt confirms a relayed mark only
+  when its session reported that digest, and otherwise revokes it, as a turn
+  that did not land would. So a reply the broker changed (a spill cuts a
   long one to a prefix and a file path), a stub's error frame for a request a
   lost relay left open (`_emit_error_frames`; the model may then go on and the
-  turn land), and a reply reported in another session or for another call
-  confirm nothing, and their completions are delivered. A parked cron
+  turn land), and a reply reported in another session confirm nothing, and their completions are delivered. A parked cron
   completion is counted for the cron cleanup unless every child it carries was
   confirmed there. `spawn_status` sends no relayed mark.
 - **Only the caller's own children are marked.** `mark-collected` sets

@@ -7660,12 +7660,12 @@ the answer is written the driver runs `DeferredTool.on_answered(written)`, with
 the same identity installed: `written` is True only when `respond()` reports the
 whole frame written to the client's own pipe, and never for a pooled backend,
 whose frame lands in the broker; a pooled backend's whole write runs
-`DeferredTool.on_relayed(text)` instead, with the call's harness `toolCallId`
-installed beside its caller identity. `spawn_sub_agents` marks the children its
+`DeferredTool.on_relayed(text)` instead, with the same identity
+installed. `spawn_sub_agents` marks the children its
 reply carries collected only there, on True or as a relayed mark -- never in its
 collect step, in `on_settled`, or for an abandonment reply. A relayed mark is
-confirmed only when its attempt landed and kiro-cli reported that call, in the
-parent's own session, completed with the same reply text (the sub-agent spec's
+confirmed only when its attempt landed and kiro-cli reported, in the parent's
+own session, a completed call with the same reply text (the sub-agent spec's
 inline-collection section). For every parent that mark is held
 only under the attempt that spawned the child,
 the token `(key, task, epoch)` opened at the parent tool's spawn, done read or

@@ -20,6 +20,7 @@ def _forget_spawn_call_receipts():
         module = sys.modules.get("kiro_crew.spawn_call_receipts")
         if module is not None:
             module._receipts.clear()
+            module._calls.clear()
 
     clear()
     try:

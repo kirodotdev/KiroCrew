@@ -2,11 +2,11 @@
 
 Behind the MCP broker (``kirocrew-core`` stubbed through ``mcp_gateway.stub_servers``)
 the tool's backend is pooled: its write lands in the broker, not kiro-cli's pipe. It
-then sends a *relayed* mark (``relayed_ids``, the call's harness ``tool_call_id`` and
-the digest of the text written), held under the spawning attempt like a written one,
-for a parent on kiro-cli. That attempt's landing confirms the mark only when kiro-cli
-reported that very call, in the parent's own ACP session, completed with the same
-text (``kiro_crew.spawn_call_receipts``). A stub's error frame for a relay it lost is
+then sends a *relayed* mark (``relayed_ids`` and the digest of the text written), held
+under the spawning attempt like a written one, for a parent on kiro-cli. That
+attempt's landing confirms the mark only when kiro-cli reported, in the parent's own
+ACP session, a completed call with the same text (``kiro_crew.spawn_call_receipts``).
+The reply names each child by its run id, so two calls never share a digest. A stub's error frame for a relay it lost is
 not the reply, and a broker spill changes it, so a turn that lands on either still
 gets every completion: a duplicate, never a loss.
 
@@ -72,8 +72,10 @@ CHANNEL = CHANNEL_PARENTS[0]
 #: The parent's ACP session on its kiro-cli runtime.
 SCOPE = "kiro-session-1"
 
-#: The harness ``toolCallId`` kiro-cli sends as the call's ``_meta.progressToken``.
-TOOL_CALL = "tooluse_spawn_1"
+#: kiro-cli's ACP ``toolCallId`` for the call. kiro-cli 3.8.1 sends the MCP request's
+#: ``_meta.progressToken`` as a request-scoped token unrelated to it (``1`` in the
+#: observed call).
+TOOL_CALL = "toolu_bdrk_spawn_1"
 
 _CAPTURE = Path(__file__).parent / "fixtures/acp_frames/kiro/spec-servers-off-wire-live.jsonl"
 
@@ -100,7 +102,8 @@ class _Backend:
 
     def get(self, path: str, **_kw: Any) -> dict[str, Any]:
         aid = path.rsplit("/", 1)[1]
-        return {"done": True, "agent": aid, "result": self._result_of(aid)}
+        # The agent's name, as the gateway reports it: every child runs ``default``.
+        return {"done": True, "agent": "default", "result": self._result_of(aid)}
 
     def respond(self, written: bool = True) -> Any:
         def respond(req_id: Any, result: Any, error: dict | None = None) -> bool:
@@ -125,10 +128,9 @@ def _run_tool(
     pooled: bool,
     written: bool = True,
     result_of: Any = None,
-    tool_call: str | None = TOOL_CALL,
 ) -> _Backend:
     """One ``spawn_sub_agents`` call of ``len(ids)`` members through the real loop,
-    carrying *tool_call* as kiro-cli carries its ``toolCallId``."""
+    with a ``progressToken`` like the one kiro-cli 3.8.1 sent on the observed call."""
     if pooled:
         monkeypatch.setenv(
             install_liveness.POOLED_BACKEND_ENV, install_liveness.POOLED_BACKEND_VALUE
@@ -140,8 +142,7 @@ def _run_tool(
     monkeypatch.setattr(mcp_shared, "respond", backend.respond(written))
     call = _tools_call(1, "spawn_sub_agents")
     call["params"]["arguments"] = {"agents": [{"prompt": f"t{i}"} for i in range(len(ids))]}
-    if tool_call is not None:
-        call["params"]["_meta"] = {"progressToken": tool_call}
+    call["params"]["_meta"] = {"progressToken": "1"}
     with (
         patch.object(mcp_core, "_post", side_effect=backend.post),
         patch.object(mcp_core, "_get", side_effect=backend.get),
@@ -166,13 +167,15 @@ def _children(n: int, first: int = 0) -> list[str]:
 
 
 @pytest.mark.parametrize("pooled", [True, False], ids=["pooled", "direct"])
-def test_a_pooled_reply_is_unchanged_and_marked_relayed_with_its_call(
+def test_a_pooled_reply_is_the_direct_one_and_marked_relayed_with_its_digest(
     monkeypatch: pytest.MonkeyPatch, pooled: bool
 ) -> None:
     backend = _run_tool(monkeypatch, ["a1", "a2"], CHANNEL, pooled=pooled)
     direct = _run_tool(monkeypatch, ["a1", "a2"], CHANNEL, pooled=False)
 
-    assert backend.reply_text() == direct.reply_text(), "the reply text changed"
+    assert backend.reply_text() == direct.reply_text(), "the pooled reply differs"
+    records = [json.loads(block) for block in backend.reply_text().split("\n\n")]
+    assert [r.get("id") for r in records if r.get("status") == "completed"] == ["a1", "a2"]
     if pooled:
         from kiro_crew.spawn_call_receipts import reply_digest
 
@@ -180,7 +183,6 @@ def test_a_pooled_reply_is_unchanged_and_marked_relayed_with_its_call(
             {
                 "parent_session": CHANNEL,
                 "relayed_ids": ["a1", "a2"],
-                "tool_call_id": TOOL_CALL,
                 "digest": reply_digest(backend.reply_text()),
             }
         ]
@@ -188,20 +190,23 @@ def test_a_pooled_reply_is_unchanged_and_marked_relayed_with_its_call(
         assert backend.marks == [{"parent_session": CHANNEL, "ids": ["a1", "a2"], "written": True}]
 
 
-@pytest.mark.parametrize("case", ["torn-write", "no-tool-call-id"])
-def test_a_pooled_reply_marks_nothing_without_a_whole_write_and_a_call(
-    monkeypatch: pytest.MonkeyPatch, case: str
+def test_a_pooled_reply_marks_nothing_without_a_whole_write(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    backend = _run_tool(
-        monkeypatch,
-        ["a1", "a2"],
-        CHANNEL,
-        pooled=True,
-        written=case != "torn-write",
-        tool_call=None if case == "no-tool-call-id" else TOOL_CALL,
-    )
+    backend = _run_tool(monkeypatch, ["a1", "a2"], CHANNEL, pooled=True, written=False)
 
     assert backend.marks == []
+
+
+def test_two_calls_whose_children_return_the_same_text_have_different_digests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each record names its child, so equal results never make two replies equal."""
+    same = lambda aid: "ALPHA"  # noqa: E731 - every child answers the same
+    first = _run_tool(monkeypatch, ["a1"], CHANNEL, pooled=True, result_of=same)
+    second = _run_tool(monkeypatch, ["b1"], CHANNEL, pooled=True, result_of=same)
+
+    assert first.marks[0]["digest"] != second.marks[0]["digest"]
 
 
 def test_a_pooled_member_past_the_response_cut_is_left_for_its_completion(
@@ -281,21 +286,27 @@ def _report(
         )
 
 
-_REPLY = json.dumps({"agent": "a1", "status": "completed", "text": "done"})
+_REPLY = json.dumps({"agent": "a1", "id": "a1", "status": "completed", "text": "done"})
 _ERROR = "MCP error -32603: the relay was lost"
 
 
-def _taken() -> dict[str, str]:
+def _key(text: str = _REPLY, session: str = SCOPE) -> tuple[str, str]:
     from kiro_crew import spawn_call_receipts
 
-    return spawn_call_receipts.take([(SCOPE, TOOL_CALL)])
+    return (session, spawn_call_receipts.reply_digest(text))
 
 
-def _noted() -> dict[tuple[str, str], str]:
-    """Every report noted, under any session and any call."""
+def _taken(text: str = _REPLY) -> set[tuple[str, str]]:
     from kiro_crew import spawn_call_receipts
 
-    return dict(spawn_call_receipts._receipts)
+    return spawn_call_receipts.take([_key(text)])
+
+
+def _noted() -> set[tuple[str, str]]:
+    """Every reply noted, under any session."""
+    from kiro_crew import spawn_call_receipts
+
+    return set(spawn_call_receipts._receipts)
 
 
 @pytest.mark.parametrize(
@@ -308,7 +319,8 @@ def _noted() -> dict[tuple[str, str], str]:
         (_kiro_cli_frames(_REPLY, server="probe"), False),
         (_kiro_cli_frames(_REPLY, tool="spawn_status"), False),
         (_kiro_cli_frames(_REPLY, tool="my_app__spawn_sub_agents"), False),
-        (_kiro_cli_frames(_ERROR, display=_REPLY), False),
+        (_kiro_cli_frames(_ERROR, display=_REPLY), None),
+        (_kiro_cli_frames(_REPLY, status="failed"), False),
         (_kiro_cli_frames(_REPLY)[1:], False),
     ],
     ids=[
@@ -320,21 +332,20 @@ def _noted() -> dict[tuple[str, str], str]:
         "other-core-tool",
         "app-tool-ending-in-the-name",
         "error-result-under-matching-display",
+        "failed",
         "no-call-frame",
     ],
 )
-def test_the_handle_reports_only_a_core_spawn_calls_mcp_result(
-    frames: list[dict[str, Any]], noted: bool
+def test_the_handle_reports_only_a_core_spawn_calls_completed_mcp_result(
+    frames: list[dict[str, Any]], noted: bool | None
 ) -> None:
-    from kiro_crew import spawn_call_receipts
-
     _report(*frames)
 
-    reports = _taken()
-    if noted:
-        assert reports == {(SCOPE, TOOL_CALL): spawn_call_receipts.reply_digest(_REPLY)}
+    if noted is None:
+        # The error text is what kiro-cli received, so that is what is noted.
+        assert _noted() == {_key(_ERROR)}
     else:
-        assert spawn_call_receipts.reply_digest(_REPLY) not in reports.values()
+        assert _noted() == ({_key()} if noted else set())
 
 
 @pytest.mark.parametrize(
@@ -347,7 +358,7 @@ def test_a_frame_that_does_not_name_the_session_reports_nothing(route: str) -> N
     else:
         _report(*_kiro_cli_frames(_REPLY), session="", ownerless=route.endswith("fanned-out"))
 
-    assert _noted() == {}
+    assert _noted() == set()
 
 
 def test_another_harness_reports_nothing() -> None:
@@ -364,7 +375,7 @@ def test_another_harness_reports_nothing() -> None:
             spawn_receipts=True,
         )
 
-    assert _noted() == {}
+    assert _noted() == set()
 
 
 @pytest.mark.parametrize(
@@ -373,57 +384,56 @@ def test_another_harness_reports_nothing() -> None:
         (["completed", "completed"], True),
         (["completed", "failed"], False),
         (["failed", "completed"], False),
-        (["failed"], False),
     ],
-    ids=["same-success-twice", "success-then-failure", "failure-then-success", "failure"],
+    ids=["same-success-twice", "success-then-failure", "failure-then-success"],
 )
 def test_a_call_whose_reports_disagree_confirms_nothing(
     statuses: list[str], confirms: bool
 ) -> None:
-    from kiro_crew import spawn_call_receipts
-
     call_frame, _ = _kiro_cli_frames(_REPLY)
     _report(call_frame, *(_kiro_cli_frames(_REPLY, status=s)[1] for s in statuses))
 
-    expected = spawn_call_receipts.reply_digest(_REPLY) if confirms else ""
-    assert _taken() == {(SCOPE, TOOL_CALL): expected}
+    assert _taken() == ({_key()} if confirms else set())
+
+
+def test_a_call_that_reports_two_texts_confirms_neither() -> None:
+    other = json.dumps({"agent": "a1", "id": "a1", "status": "completed", "text": "else"})
+    call_frame, _ = _kiro_cli_frames(_REPLY)
+    _report(call_frame, _kiro_cli_frames(_REPLY)[1], _kiro_cli_frames(other)[1])
+
+    assert _noted() == set()
 
 
 def test_the_report_is_the_whole_mcp_result_past_the_display_cut() -> None:
-    from kiro_crew import spawn_call_receipts
-
-    reply = json.dumps({"agent": "a1", "text": "x" * 9000})
+    reply = json.dumps({"agent": "a1", "id": "a1", "text": "x" * 9000})
     _report(*_kiro_cli_frames(reply))
 
-    assert _taken() == {(SCOPE, TOOL_CALL): spawn_call_receipts.reply_digest(reply)}
+    assert _taken(reply) == {_key(reply)}
 
 
 def test_reports_are_bounded_and_each_is_taken_once() -> None:
     from kiro_crew import spawn_call_receipts
 
     assert spawn_call_receipts.RECEIPTS_CAP == 1024
-    digest = spawn_call_receipts.reply_digest("reply")
-    keys = [("s", f"c{i}") for i in range(spawn_call_receipts.RECEIPTS_CAP + 1)]
-    for key in keys:
-        spawn_call_receipts.note_terminal(key, digest)
+    texts = [f"reply {i}" for i in range(spawn_call_receipts.RECEIPTS_CAP + 1)]
+    for i, text in enumerate(texts):
+        spawn_call_receipts.note_terminal("s", f"c{i}", text)
+    keys = [_key(text, "s") for text in texts]
 
-    assert spawn_call_receipts.take([keys[0]]) == {}, "the oldest was kept past the cap"
-    assert spawn_call_receipts.take([keys[1], keys[-1]]) == {keys[1]: digest, keys[-1]: digest}
-    assert spawn_call_receipts.take([keys[1]]) == {}, "a report was taken twice"
-
-
-@pytest.mark.parametrize("value", ["", "a" * 129, "has space", "çall", None, 7])
-def test_a_malformed_tool_call_id_is_refused(value: Any) -> None:
-    from kiro_crew.spawn_call_receipts import valid_tool_call_id
-
-    assert valid_tool_call_id(value) is False
+    assert spawn_call_receipts.take([keys[0]]) == set(), "the oldest was kept past the cap"
+    assert spawn_call_receipts.take([keys[1], keys[-1]]) == {keys[1], keys[-1]}
+    assert spawn_call_receipts.take([keys[1]]) == set(), "a report was taken twice"
 
 
-@pytest.mark.parametrize("call", ["a" * 129, "has space", "çall"])
-def test_the_handle_notes_no_report_for_an_id_no_mark_can_name(call: str) -> None:
-    _report(*_kiro_cli_frames(_REPLY, call=call))
+@pytest.mark.parametrize(
+    ("session", "call"), [("", "c"), ("s" * 129, "c"), ("s", ""), ("s", "c" * 129)]
+)
+def test_no_reply_is_noted_under_an_id_out_of_bounds(session: str, call: str) -> None:
+    from kiro_crew import spawn_call_receipts
 
-    assert _noted() == {}
+    spawn_call_receipts.note_terminal(session, call, _REPLY)
+
+    assert _noted() == set()
 
 
 def test_the_kiro_cli_provider_names_the_session_its_handle_reports_under() -> None:
@@ -579,13 +589,14 @@ async def test_a_parent_on_another_harness_holds_no_relayed_mark(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("report", ["stub-error-frame", "failed", "other-session", "other-call"])
+@pytest.mark.parametrize("report", ["stub-error-frame", "failed", "other-session", "other-reply"])
 async def test_a_turn_that_lands_without_this_calls_reply_gets_every_completion(
     monkeypatch: pytest.MonkeyPatch, report: str
 ) -> None:
     """The relay lost the reply and the stub answered the call with an error frame,
     so the model went on and the turn landed; or kiro-cli failed the call; or the
-    reply showed up under another session or another call. Nothing is confirmed."""
+    reply showed up under another session; or the session reported another call's
+    reply. Nothing is confirmed."""
     backend = await asyncio.to_thread(_run_tool, monkeypatch, _children(4), CHANNEL, pooled=True)
     if report == "other-session":
         _report(*_reply_report(backend), session="kiro-session-2", scope="kiro-session-2")
@@ -593,7 +604,7 @@ async def test_a_turn_that_lands_without_this_calls_reply_gets_every_completion(
         "stub-error-frame": [_kiro_cli_frames(_ERROR)],
         "failed": [_kiro_cli_frames(backend.reply_text(), status="failed")],
         "other-session": [],
-        "other-call": [_reply_report(backend, call="tooluse_other")],
+        "other-reply": [_kiro_cli_frames(_REPLY, call="toolu_bdrk_other")],
     }[report]
 
     seen = await _channel_parent([backend], reports=frames)
@@ -654,21 +665,34 @@ async def test_two_calls_in_one_turn_are_confirmed_each_by_its_own_reply(
 ) -> None:
     """Only the first call's reply reached kiro-cli: only the second's children
     come back as completions."""
-    first = await asyncio.to_thread(
-        _run_tool, monkeypatch, _children(2), CHANNEL, pooled=True, tool_call="tooluse_a"
-    )
+    first = await asyncio.to_thread(_run_tool, monkeypatch, _children(2), CHANNEL, pooled=True)
     second = await asyncio.to_thread(
-        _run_tool,
-        monkeypatch,
-        _children(2, first=2),
-        CHANNEL,
-        pooled=True,
-        tool_call="tooluse_b",
+        _run_tool, monkeypatch, _children(2, first=2), CHANNEL, pooled=True
     )
 
-    seen = await _channel_parent([first, second], reports=[_reply_report(first, "tooluse_a")])
+    seen = await _channel_parent([first, second], reports=[_reply_report(first, "toolu_bdrk_a")])
 
     assert seen == {"held": _children(4), "injected": _children(2, first=2), "delivered": 4}
+
+
+@pytest.mark.asyncio
+async def test_a_reply_lost_beside_an_equal_result_is_still_delivered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two calls in one turn whose children return the same text: only the first
+    reply reached kiro-cli. Its report does not confirm the second call, whose
+    children come back as completions: a duplicate at worst, never a loss."""
+    same = lambda aid: "ALPHA"  # noqa: E731 - every child answers the same
+    first = await asyncio.to_thread(
+        _run_tool, monkeypatch, _children(1), CHANNEL, pooled=True, result_of=same
+    )
+    second = await asyncio.to_thread(
+        _run_tool, monkeypatch, _children(1, first=1), CHANNEL, pooled=True, result_of=same
+    )
+
+    seen = await _channel_parent([first, second], reports=[_reply_report(first)])
+
+    assert seen == {"held": _children(2), "injected": _children(1, first=1), "delivered": 2}
 
 
 @pytest.mark.asyncio
@@ -691,11 +715,11 @@ async def test_a_written_mark_for_the_same_child_needs_no_report(
 @pytest.mark.parametrize(
     "fields",
     [
-        {"tool_call_id": "has space", "digest": "0" * 64},
-        {"tool_call_id": TOOL_CALL, "digest": "short"},
-        {"tool_call_id": TOOL_CALL},
+        {"digest": "short"},
+        {"digest": "0" * 63 + "G"},
+        {},
     ],
-    ids=["bad-tool-call-id", "bad-digest", "no-digest"],
+    ids=["short-digest", "not-hex", "no-digest"],
 )
 async def test_a_malformed_relayed_mark_is_refused_and_holds_nothing(
     fields: dict[str, Any],
@@ -722,8 +746,7 @@ def _relayed_mark(backend: _Backend, *, reported: bool) -> Any:
         _on_kiro_cli(sessions, key)
         _poll_done(sessions, mgr, key, *ids)
         state = SimpleNamespace(subagents=mgr, sessions=sessions)
-        relay = (body["tool_call_id"], body["digest"])
-        _flag_collected_inline(state, list(body["relayed_ids"]), key, relay=relay)
+        _flag_collected_inline(state, list(body["relayed_ids"]), key, relay=body["digest"])
         if reported:
             _report(*_reply_report(backend))
 

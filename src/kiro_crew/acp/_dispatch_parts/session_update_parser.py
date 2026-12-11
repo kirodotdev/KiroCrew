@@ -65,7 +65,7 @@ from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS
 # dict it may write (the ``toolCallId -> redacted input`` map each class keeps so
 # a later tool result can recover the originating input) and two process-wide
 # records: the tool-call metrics registry (``kiro_crew.metrics.tool_calls``) and the
-# ``spawn_call_receipts`` a terminal ``spawn_sub_agents`` update notes. All redaction of
+# ``spawn_call_receipts`` a completed ``spawn_sub_agents`` update notes. All redaction of
 # LLM-influenced fields (titles, inputs, purposes, outputs) happens in this parser,
 # through the helpers in ``surfaced_text``, so tool data is never surfaced
 # unredacted. Stats and stale/stall bookkeeping stay
@@ -614,9 +614,9 @@ def parse_session_update(
     through ``AcpSessionHandle._tool_call_cache_overflow_for_wire`` -- retains as
     it always did; the bound is the KAS projection's, not a change to the
     first-class harness's construction (H13).
-    ``spawn_receipts`` is True only for frames routed to the session itself: on
-    kiro-cli they may report a ``spawn_sub_agents`` call
-    (:func:`note_spawn_call_receipt`); a child's or an ownerless frame never does.
+    ``spawn_receipts`` is True only for frames that name the session itself: on
+    kiro-cli they may report a ``spawn_sub_agents`` reply
+    (:func:`note_spawn_call_receipt`); a child's or a sessionless frame never does.
     """
     if not isinstance(update, dict):
         return []

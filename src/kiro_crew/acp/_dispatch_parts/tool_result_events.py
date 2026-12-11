@@ -604,22 +604,19 @@ def note_spawn_call_receipt(
     cache_scope: str = "",
 ) -> None:
     """Note how a ``kirocrew-core`` ``spawn_sub_agents`` call ended, under this
-    session's scope and its ``toolCallId`` (:mod:`kiro_crew.spawn_call_receipts`):
-    the digest of a ``completed`` call's MCP result text, or nothing otherwise.
+    session's scope (:mod:`kiro_crew.spawn_call_receipts`): the MCP result text of a
+    ``completed`` call, or nothing for any other ending.
 
-    A pooled ``kirocrew-core``'s relayed mark names the same ``toolCallId`` and the
-    digest of the reply it wrote, so this report is what confirms it. The call is
-    identified by the trusted ``_meta`` pair its ``tool_call`` frame cached, since
-    a result frame carries none. The text is the raw MCP result, before redaction
-    and the display cut, so its digest equals the backend's only when kiro-cli
-    received the reply unchanged.
+    A pooled ``kirocrew-core``'s relayed mark carries the digest of the reply it
+    wrote, so this report is what confirms it. The call is identified by the
+    trusted ``_meta`` pair its ``tool_call`` frame cached, since a result frame
+    carries none. The text is the raw MCP result, before redaction and the display
+    cut, so its digest equals the backend's only when kiro-cli received the reply
+    unchanged.
     """
     status = update.get("status")
     tool_call_id = update.get("toolCallId")
     if status not in TERMINAL_TOOL_STATUSES or not isinstance(tool_call_id, str):
-        return
-    if not spawn_call_receipts.valid_tool_call_id(tool_call_id):
-        # No relayed mark can name it, so nothing would take it.
         return
     key = scoped_tool_cache_key(cache_scope, tool_call_id)
     server = (mcp_server_name_cache or {}).get(key, "")
@@ -627,7 +624,4 @@ def note_spawn_call_receipt(
     if server != session_directive.CORE_MCP_SERVER or tool not in _SPAWN_SUB_AGENTS_NAMES:
         return
     text = _mcp_result_text(update) if status == "completed" else None
-    spawn_call_receipts.note_terminal(
-        (cache_scope, tool_call_id),
-        spawn_call_receipts.reply_digest(text) if text is not None else "",
-    )
+    spawn_call_receipts.note_terminal(cache_scope, tool_call_id, text)

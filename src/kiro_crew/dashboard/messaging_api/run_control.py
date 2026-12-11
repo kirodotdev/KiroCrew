@@ -566,8 +566,8 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
     Called by the spawn_sub_agents MCP tool once the reply frame carrying these
     results was written to its parent's pipe (``on_answered``, never before the
     write), with ``ids`` and ``written: true``, or, from a pooled backend, once it
-    was written into the MCP broker (``on_relayed``), with ``relayed_ids``, the
-    call's harness ``tool_call_id`` and the ``digest`` of the text written. Only such a mark
+    was written into the MCP broker (``on_relayed``), with ``relayed_ids`` and the
+    ``digest`` of the text written. Only such a mark
     flags each named child of the claimed parent ``_collected_inline``, the mark
     every completion route reads, so the subsequent _subagent_done callback skips
     the _run_chat injection (the model already processed these results as a
@@ -593,7 +593,7 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
     not_object = body_not_object_error(body)
     if not_object is not None:
         return not_object
-    from kiro_crew.spawn_call_receipts import valid_digest, valid_tool_call_id
+    from kiro_crew.spawn_call_receipts import valid_digest
 
     # A relayed mark names its children apart from ``ids``, so a gateway that
     # honours any ``ids`` mark refuses it rather than taking it as delivered.
@@ -603,13 +603,10 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "'ids' array required", "code": "ids_required"}, status=400
         )
-    relay = (body.get("tool_call_id"), body.get("digest")) if relayed_ids is not None else None
-    if relay is not None and not (valid_tool_call_id(relay[0]) and valid_digest(relay[1])):
+    relay = body.get("digest") if relayed_ids is not None else None
+    if relayed_ids is not None and not valid_digest(relay):
         return web.json_response(
-            {
-                "error": "a relayed mark needs a valid tool_call_id and digest",
-                "code": "invalid_relayed_mark",
-            },
+            {"error": "a relayed mark needs a valid digest", "code": "invalid_relayed_mark"},
             status=400,
         )
     parent_session = str(body.get("parent_session", "") or "")
@@ -625,7 +622,7 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
     # Only a mark sent after its reply frame was written changes anything, or a
     # relayed one: a caller that says neither (a kirocrew-core from before this
     # mark moved behind the write) may have marked a reply the parent never received.
-    if relay is not None:
+    if isinstance(relay, str):
         _flag_collected_inline(state, ids, parent_session, relay=relay)
     elif body.get("written") is True:
         _flag_collected_inline(state, ids, parent_session)
@@ -692,7 +689,7 @@ def _flag_collected_inline(
     ids: list[Any],
     parent_session: str,
     *,
-    relay: tuple[str, str] | None = None,
+    relay: str | None = None,
 ) -> set[str]:
     """Flag the claimed parent's OWN named children as delivered inline, and
     return the ids flagged.
@@ -710,11 +707,10 @@ def _flag_collected_inline(
     (``_seen_done_under``, stamped by ``GET /api/spawn/{id}``): a mark processed
     after its attempt ended, while no turn or a later attempt holds the permit (an
     in-claim retry, the same task's next turn, another turn, an injection or a
-    compaction), flags nothing, so the completion is delivered. A ``relay``
-    (``tool_call_id``, digest) holds them as relayed marks (``_inline_relay``: the
-    call's key in the parent's ACP session, and the digest), which that attempt's
-    landed release confirms only with kiro-cli's report of that call
-    (``_settle_inline``).
+    compaction), flags nothing, so the completion is delivered. A ``relay`` (the
+    reply's digest) holds them as relayed marks (``_inline_relay``: the parent's ACP
+    session and that digest), which that attempt's landed release confirms only
+    with kiro-cli's report of that reply in that session (``_settle_inline``).
     """
     flagged: set[str] = set()
     mgr = state.subagents
@@ -726,7 +722,7 @@ def _flag_collected_inline(
     token = state.sessions.turn_token(parent_session, open_attempt=False)
     if token is None:
         return flagged
-    held_relay: tuple[tuple[str, str], str] | None = None
+    held_relay: tuple[str, str] | None = None
     if relay is not None:
         from kiro_crew.agent_sdk.capabilities import capabilities_of
 
@@ -741,7 +737,7 @@ def _flag_collected_inline(
             or not scope
         ):
             return flagged
-        held_relay = ((scope, relay[0]), relay[1])
+        held_relay = (scope, relay)
     foreign = 0
     for aid in ids[:200]:
         if not isinstance(aid, str) or not 0 < len(aid) <= _COLLECTED_ID_MAX_LEN:

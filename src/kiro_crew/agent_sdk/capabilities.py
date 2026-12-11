@@ -421,7 +421,7 @@ class SessionCapabilities:
     inherits_kiro_default_resources: bool
 
     #: Whether the parent's ACP stream reports a stubbed ``kirocrew-core``
-    #: ``spawn_sub_agents`` call's raw MCP result under its ``toolCallId``
+    #: ``spawn_sub_agents`` call's raw MCP result in the parent's own session
     #: (:data:`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`), so ``mark-collected`` may hold
     #: a brokered reply's relayed mark until that report confirms it.
     #:

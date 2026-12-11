@@ -1137,10 +1137,9 @@ def _run_stdio_dispatch_loop(
 
     def _tell_answered(entry: _DeferredEntry, written: bool, *, relayed: str | None = None) -> None:
         """Run the call's ``on_answered``, or ``on_relayed`` with the relayed text,
-        with its identity installed: caller, tenant nonce and harness ``toolCallId``."""
+        with its identity installed."""
         set_current_caller(entry.caller_ctx)
         set_current_tenant_nonce(entry.tenant_nonce)
-        set_current_tool_call_id(entry.tool_call_id)
         try:
             if relayed is not None:
                 entry.deferred.on_relayed(relayed)
@@ -1157,7 +1156,6 @@ def _run_stdio_dispatch_loop(
         finally:
             set_current_caller(None)
             set_current_tenant_nonce("")
-            set_current_tool_call_id("")
 
     def _harvest_step(key: str, entry: _DeferredEntry) -> bool:
         """Consume a FINISHED step: answer or drop the call as its outcome and
