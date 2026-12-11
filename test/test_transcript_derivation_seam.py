@@ -115,6 +115,10 @@ PLUMBING: frozenset[tuple[str, str]] = frozenset(
         # A job tab's fresh reopen copying the rows it hides to their History chat,
         # as a fork copies them, under the same memory mode.
         ("kiro_crew/dashboard/cron_inject.py", "read_messages_chained_full"),
+        # Decision cards: whether a thread on disk holds the row answering a card, by id.
+        ("kiro_crew/dashboard/decision_cards.py", "read_newest_first"),
+        # ... and the whole chain in order, when a later transcript of it rotated.
+        ("kiro_crew/dashboard/decision_cards.py", "read_messages_chained_full"),
         # Counting the rows a tab's display floor hides; no row leaves.
         ("kiro_crew/dashboard/display_floor.py", "read_messages"),
         # Rendering the transcript's own artifacts / rows to its user.

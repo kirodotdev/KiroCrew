@@ -13619,7 +13619,9 @@
         "chat_runtime_sharing_harness_desc": "Ativado: novos chats neste harness compartilham um programa em segundo plano. Desativado: cada chat roda o seu.",
         "conductor_worker_guidance": "Orientações para workers em chats de conductor",
         "conductor_worker_guidance_desc": "Um chat de conductor segue o conductor.md em {{rulesGlobal}} (por padrão) ou {{rulesProject}} do espaço de trabalho, e pode dar a um worker notas de {{global}} (por padrão) ou {{project}} do espaço de trabalho, escolhidas por tarefa pela descrição. Os arquivos só acrescentam notas, nunca ferramentas nem acessos.",
-        "conductor_worker_guidance_doc": "Como funcionam o conductor.md e a pasta workers/"
+        "conductor_worker_guidance_doc": "Como funcionam o conductor.md e a pasta workers/",
+        "decision_cards": "Cartões de decisão",
+        "decision_cards_desc": "Um Bot pode pedir que você escolha entre até quatro respostas. O cartão espera em uma bandeja na parte de baixo do painel até você responder."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -23690,5 +23692,38 @@
       "turn_on_or_drag_screen_recording": "Ative a chave dele acima. Não aparece? Arraste-o.",
       "tile_failed": "Não foi possível carregar o ícone para arrastar"
     }
+  },
+  "decisionCards": {
+    "all_answered": "Tudo respondido",
+    "answered_elsewhere": "Este cartão já foi respondido. Veja a resposta no chat do Bot.",
+    "ask_in_chat": "Perguntar no chat",
+    "count_label": "Decisões pendentes",
+    "expand": "Mostrar decisões ({{n}} pendentes)",
+    "expired_said": "“{{title}}” de {{name}} expirou.",
+    "from_bot": "De {{name}}",
+    "gone": "O Bot retirou este cartão, ou ele expirou. Peça ao Bot no chat dele se ainda precisar.",
+    "gone_said": "{{name}} retirou “{{title}}”, ou ele foi respondido em outro lugar.",
+    "hide_page": "Ocultar detalhes",
+    "in_front": "Na frente",
+    "later": "Mais tarde",
+    "list_stale": "Esta lista pode estar desatualizada. Recarregue a página para ver os cartões mais recentes.",
+    "list_unavailable": "Não foi possível carregar seus cartões de decisão. Recarregue a página para tentar de novo.",
+    "minimize": "Minimizar decisões",
+    "not_sent": "Sua resposta não chegou ao Bot. Verifique a conexão e pressione “Enviar” de novo.",
+    "page_unavailable": "Não foi possível carregar os detalhes deste cartão. Peça ao Bot no chat dele se precisar deles.",
+    "rate_limited": "Muitas respostas foram enviadas em pouco tempo. Aguarde um momento e pressione “Enviar” de novo.",
+    "recommended": "Recomendado",
+    "region_label": "Decisões esperando por você",
+    "said_all_answered": "Tudo respondido.",
+    "said_left": "Enviado para {{name}}. Faltam {{n}}.",
+    "said_sent": "Enviado para {{name}}.",
+    "send": "Enviar",
+    "sending_answer": "Sua resposta está a caminho.",
+    "sent_to": "Enviado para {{name}}",
+    "show_page": "Mostrar detalhes",
+    "thread_busy": "O Bot ainda está trabalhando no chat dele. Aguarde a resposta dele e pressione “Enviar” de novo.",
+    "thread_waiting": "O Bot está aguardando uma aprovação ou uma pergunta no chat dele. Responda isso primeiro e pressione “Enviar” de novo.",
+    "tray_failed": "Não foi possível mostrar os cartões de decisão. Recarregue a página para tentar de novo.",
+    "wait_for_bot": "Você poderá responder quando o Bot terminar a resposta."
   }
 }

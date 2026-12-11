@@ -411,6 +411,26 @@ def test_the_server_answers_both_requests_before_its_handlers_load(
     assert handler_module not in modules
 
 
+#: What a Bot's tool list must not load or list while the ``decision_cards`` preview is
+#: off, as it is in every listing here (the child's config sets no preview).
+_DECISION_CARD_MODULES = (
+    "kiro_crew.mcp_mate_decision_cards",
+    "kiro_crew.dashboard.decision_cards",
+    "kiro_crew.dashboard.handlers.decision_cards",
+)
+_DECISION_CARD_TOOLS = {"decision_card", "decision_card_withdraw", "decision_card_list"}
+
+
+@pytest.mark.parametrize("command", ["mcp-core", "mcp-mate"])
+def test_a_tool_list_with_the_decision_cards_preview_off_loads_nothing_of_them(
+    command: str, listed: dict[str, tuple[list[dict], set[str]]]
+) -> None:
+    frames, modules = listed[command]
+    assert [m for m in _DECISION_CARD_MODULES if m in modules] == []
+    (listing,) = [frame for frame in frames if frame.get("id") == 2]
+    assert _DECISION_CARD_TOOLS.isdisjoint(t["name"] for t in listing["result"]["tools"])
+
+
 @pytest.mark.parametrize("command", sorted(PACKAGE_MODULE_CEILING))
 def test_no_expensive_graph_is_loaded_before_the_list(
     command: str, listed: dict[str, tuple[list[dict], set[str]]]

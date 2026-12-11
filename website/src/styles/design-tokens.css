@@ -309,3 +309,11 @@ html:lang(ko) {
   --wrapped-night:#0e0a1a;
   --wrapped-shadow:0 10px 30px rgba(0,0,0,.35);
 }
+
+/* The decision tray's fixed effect colours, the same on every theme: the glint of a
+   card's flight (decisionCards/tray/flightLayer.ts, tray.css) and the tint the light
+   modes' scrim mixes into --bg behind an open card (DecisionTray.tsx). */
+:root{
+  --decision-glint:#fff;
+  --decision-scrim-tint:rgba(0,0,0,.10);
+}

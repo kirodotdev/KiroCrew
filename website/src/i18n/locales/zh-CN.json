@@ -12953,7 +12953,9 @@
         "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
         "conductor_worker_guidance": "conductor 聊天的 worker 指引",
         "conductor_worker_guidance_desc": "conductor 聊天遵循 {{rulesGlobal}}（默认）或工作区 {{rulesProject}} 下的 conductor.md，并能把 {{global}}（默认）或工作区 {{project}} 下文件里的说明交给 worker，按描述为每个任务挑选。文件只添加说明，不给工具或权限。",
-        "conductor_worker_guidance_doc": "conductor.md 和 workers/ 文件夹如何工作"
+        "conductor_worker_guidance_doc": "conductor.md 和 workers/ 文件夹如何工作",
+        "decision_cards": "决定卡片",
+        "decision_cards_desc": "Bot 可以请你在最多四个答案中选一个。你回答之前，卡片会一直停在仪表板底部的托盘里。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -22636,5 +22638,38 @@
       "turn_on_or_drag_screen_recording": "开启上方它的开关。不在列表中？把它拖进去。",
       "tile_failed": "无法加载要拖动的图标"
     }
+  },
+  "decisionCards": {
+    "all_answered": "都答完了",
+    "answered_elsewhere": "这张卡片已经回答过了。答案在 Bot 的聊天里。",
+    "ask_in_chat": "去聊天里问",
+    "count_label": "等你决定",
+    "expand": "展开决定（{{n}} 件等你）",
+    "expired_said": "{{name}} 的“{{title}}”已过期。",
+    "from_bot": "来自 {{name}}",
+    "gone": "Bot 已撤回这张卡片，或者它已过期。如果还需要，请在 Bot 的聊天里问它。",
+    "gone_said": "{{name}} 收回了“{{title}}”，或者它已在别处回答。",
+    "hide_page": "隐藏详情",
+    "in_front": "正在看",
+    "later": "稍后",
+    "list_stale": "这个列表可能不是最新的。刷新页面即可看到最新的卡片。",
+    "list_unavailable": "无法加载你的决定卡片。请刷新页面再试一次。",
+    "minimize": "收起决定",
+    "not_sent": "你的回答没有送到 Bot。请检查连接，然后再按一次“发送”。",
+    "page_unavailable": "无法加载这张卡片的详情。如果需要，请在 Bot 的聊天里问它。",
+    "rate_limited": "短时间内发出的回答太多了。稍等一下，再按一次“发送”。",
+    "recommended": "推荐",
+    "region_label": "等你决定的事",
+    "said_all_answered": "都答完了。",
+    "said_left": "已发给 {{name}}，还有 {{n}} 件等你决定。",
+    "said_sent": "已发给 {{name}}。",
+    "send": "发送",
+    "sending_answer": "你的回答正在发送。",
+    "sent_to": "已发给 {{name}}",
+    "show_page": "显示详情",
+    "thread_busy": "Bot 还在它的聊天里干活。等它回复后，再按一次“发送”。",
+    "thread_waiting": "Bot 在它的聊天里等一个审批或问题的回答。先回答那个，再按一次“发送”。",
+    "tray_failed": "无法显示决定卡片。请刷新页面再试一次。",
+    "wait_for_bot": "等 Bot 回复完，你就可以回答。"
   }
 }

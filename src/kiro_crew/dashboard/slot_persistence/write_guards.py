@@ -821,11 +821,20 @@ class AppliedSwap:
     Until then ``slot.messages`` still holds the pre-swap window, so a save
     taking its snapshot in that stretch needs this record to write the window
     the swap committed.
+
+    *added* are rows the write put after the window that memory does not hold yet
+    (a decision card's answer, written before it is appended): a re-taken copy gets
+    each one, told by ``meta.mid`` (memory's own copy when it holds one). They
+    go right after *after*, the window's last row when the write copied it (first when
+    the window was empty), so a row that arrived since stays after them; at the end
+    when *after* has left the window.
     """
 
     retired: tuple[dict, ...]
     reply: dict
     swapped: dict
+    added: tuple[dict, ...] = ()
+    after: dict | None = None
 
 
 def swap_basis(slot: _ChatSlot) -> tuple[int, AppliedSwap | None]:
@@ -877,7 +886,21 @@ def apply_committed_swap(window: list[dict], swap: AppliedSwap | None) -> list[d
     if swap is None:
         return window
     retired = {id(row) for row in swap.retired}
-    return [swap.swapped if row is swap.reply else row for row in window if id(row) not in retired]
+    out = [swap.swapped if row is swap.reply else row for row in window if id(row) not in retired]
+    if not swap.added:
+        return out
+    # Memory's own copy, when the copy already holds one, goes where the write put the
+    # row too: it may have been taken mid-append, at the window's tail.
+    mids = {row_mid(row) for row in swap.added}
+    held = {row_mid(row): row for row in out if row_mid(row) in mids}
+    out = [row for row in out if row_mid(row) not in mids]
+    placed = [held.get(row_mid(row), row) for row in swap.added]
+    at = (
+        0
+        if swap.after is None
+        else next((i + 1 for i, row in enumerate(out) if row is swap.after), len(out))
+    )
+    return out[:at] + placed + out[at:]
 
 
 def read_line_for_save(

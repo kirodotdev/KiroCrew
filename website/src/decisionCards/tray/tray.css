@@ -1,0 +1,19 @@
+/* The glow over a decision card in flight (flightLayer.ts). Its colours are the
+   --fx-* set derived from the theme's accent (palette.ts), written on the layer. */
+.decision-flight-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 9;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--decision-glint) 90%, transparent), color-mix(in srgb, var(--fx-main) 85%, var(--fx-neighbour)) 60%, var(--fx-main));
+  box-shadow: 0 0 24px 6px color-mix(in srgb, var(--fx-main) 70%, transparent);
+}
+
+/* The card's one title while it opens (trayMotion.ts): its first line, --title-lh tall,
+   shows whole and its later lines at --title-rest. A mask reads only alpha, so black
+   stands for "shown" (the CuedScrollBox masks write it the same way). */
+[data-shared-title] {
+  --decision-title-fade: linear-gradient(black var(--title-lh), color-mix(in srgb, black var(--title-rest), transparent) var(--title-lh));
+}

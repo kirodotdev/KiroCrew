@@ -1,0 +1,174 @@
+/**
+ * One card of the tray: one element in every state, so the eye can follow it.
+ *
+ * At rest it is a small card in the row (its Bot riding the top-left edge, the question,
+ * the Bot's subtitle). Opened, the same element grows on its slot into the open card
+ * (`DecisionCardBody`), whose face is laid out at the open width and only scales while it
+ * grows. Answered, its content fades and the done face (`DoneFace`) takes its place.
+ * The motions themselves are the tray's (`trayMotion`, `flightLayer`); this draws the
+ * faces and hands the tray the parts it moves.
+ */
+import { useLayoutEffect, useRef } from 'react'
+import { animate } from 'framer-motion'
+import Clickable from '../../components/Clickable'
+import CrewAvatar from '../../components/CrewAvatar'
+import type { DecisionCard } from '../../api/decisionCards'
+import { DecisionCardBody } from '../DecisionCardBody'
+import { DoneFace } from './DoneFace'
+import { RIDER, SMALL_H, TICK_DELAY_MS, TICK_DRAW_MS } from './constants'
+import { doneFrame } from './doneFrame'
+
+
+export type CardStage = 'rest' | 'open' | 'done'
+
+export interface TrayCardParts {
+  slot: HTMLDivElement | null
+  card: HTMLElement | null
+  small: HTMLDivElement | null
+  large: HTMLDivElement | null
+  rider: HTMLDivElement | null
+  title: HTMLDivElement | null
+}
+
+export interface TrayCardProps {
+  card: DecisionCard
+  botName: string
+  avatar?: unknown
+  smallW: number
+  stage: CardStage
+  /** The open face is mounted (opening, open, closing or answered). */
+  showLarge: boolean
+  /** The open card's width and the most height it may take. */
+  openW: number
+  room: number
+  titleId: string
+  wait: string | null
+  done: { label: string } | null
+  /** Leaving without an answer from here (withdrawn, expired, answered elsewhere). */
+  gone?: boolean
+  reduced: boolean
+  parts: (p: TrayCardParts) => void
+  onOpen: () => void
+  onAnswer: (card: DecisionCard, answerId: string, label: string) => void
+  onAsk: () => void
+}
+
+export function TrayCard(props: TrayCardProps) {
+  const { card, botName, avatar, smallW, stage, showLarge, openW, room, titleId, wait, done, gone, reduced, parts, onOpen, onAnswer, onAsk } = props
+  const slot = useRef<HTMLDivElement>(null)
+  const el = useRef<HTMLElement>(null)
+  const small = useRef<HTMLDivElement>(null)
+  const large = useRef<HTMLDivElement>(null)
+  const rider = useRef<HTMLDivElement>(null)
+  const title = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    parts({ slot: slot.current, card: el.current, small: small.current, large: large.current, rider: rider.current, title: title.current })
+  })
+  // Answered: the open face fades out under the done face's entrance.
+  useLayoutEffect(() => {
+    const face = large.current
+    if (!face) return
+    // Only the open card takes presses: closing or answered, it is a picture.
+    face.inert = stage !== 'open'
+    if (stage !== 'done') return
+    if (reduced) {
+      face.style.opacity = '0'
+      if (title.current) title.current.style.opacity = '0'
+      return
+    }
+    // One clock for the old content going and the tick drawing in (`doneIn`).
+    const path = el.current?.querySelector('[data-testid=decision-done-tick] path')
+    const total = TICK_DELAY_MS + TICK_DRAW_MS
+    // Timed from Send itself, not from the first frame the animation gets: the two must
+    // not drift apart by the frame it waits for.
+    const t0 = performance.now()
+    const a = animate(0, 1, {
+      duration: total / 1000,
+      ease: 'linear',
+      onUpdate: () => {
+        // One clock and one condition for both (`doneFrame`): the content goes on the frame the
+        // tick shows, so no frame between the two shows an empty card.
+        const f = doneFrame(performance.now() - t0)
+        face.style.opacity = String(f.content)
+        if (title.current) title.current.style.opacity = face.style.opacity
+        if (!path) return
+        path.setAttribute('stroke-dashoffset', String(f.tick - 1))
+        path.setAttribute('opacity', f.tickShown ? '1' : '0')
+      },
+    })
+    return () => a.stop()
+  }, [stage, reduced, showLarge])
+  const open = stage !== 'rest'
+  return (
+    <div ref={slot} data-testid="decision-card-slot" data-card-id={card.card_id} data-w={smallW} data-gone={gone || undefined} {...(gone ? { inert: '', 'aria-hidden': true } as React.HTMLAttributes<HTMLDivElement> : {})} className="flex-none snap-start" style={{ width: smallW, height: SMALL_H }}>
+      <article
+        ref={el}
+        aria-label={card.title}
+        data-testid="decision-card"
+        data-card-id={card.card_id}
+        data-stage={stage}
+        tabIndex={-1}
+        // Its own stacking context: a resting card's rider never paints over the open card
+        // or out from under the row's edge fades.
+        className="relative isolate w-full h-full outline-none"
+      >
+        <div
+          aria-hidden
+          className={`absolute inset-0 bg-card ${open ? 'rounded-[14px] shadow-[0_0_0_1px_var(--border),0_14px_36px_rgba(0,0,0,.18)]' : 'rounded-[12px] shadow-[0_0_0_1px_var(--border),0_2px_6px_rgba(0,0,0,.06)]'}`}
+        />
+        <div
+          ref={rider}
+          aria-hidden
+          data-testid="decision-card-rider"
+          className="absolute z-[3] pointer-events-none"
+          style={{ left: RIDER.left, top: RIDER.top, width: RIDER.size, height: RIDER.size }}
+        >
+          <CrewAvatar seed={botName} avatar={avatar} size={RIDER.openSize} className="w-full h-full" />
+        </div>
+        <div className={`absolute inset-0 overflow-hidden ${open ? 'rounded-[14px]' : 'rounded-[12px]'}`}>
+          <Clickable
+            ref={small}
+            aria-expanded={stage === 'open'}
+            aria-label={card.title}
+            aria-hidden={open || undefined}
+            data-testid="decision-card-small"
+            onClick={onOpen}
+            className="absolute inset-0 flex flex-col gap-[5px] px-[10px] pt-[20px] pb-[7px] text-left text-card-fg rounded-[12px] focus-visible:outline-2 focus-visible:outline-accent"
+            tabIndex={open ? -1 : undefined}
+            style={open ? { pointerEvents: 'none' } : undefined}
+          >
+            {/* Holds the title's place; the title a person sees is the shared one below. */}
+            <span data-title-slot="" className="text-[12px] font-semibold leading-[1.2] truncate opacity-0">{card.title}</span>
+            {card.subtitle && <span className="text-[10.5px] leading-[1.3] text-muted line-clamp-3 break-words">{card.subtitle}</span>}
+          </Clickable>
+          {showLarge && (
+            <div
+              ref={large}
+              data-testid="decision-card-open"
+              className="absolute left-0 bottom-0 flex flex-col origin-bottom-left"
+              // Opacity and scale belong to the motion (`trayMotion`), never to a render.
+              style={{ width: openW, maxHeight: room }}
+            >
+              {/* A replacement question under the same card id (a new `open_id`) starts with
+                  nothing picked, so Send never carries a pick made for the question before it. */}
+              <DecisionCardBody key={card.open_id ?? ''} card={card} botName={botName} titleId={titleId} wait={wait} onAnswer={onAnswer} onAsk={onAsk} />
+            </div>
+          )}
+          {/* The card's one title, in every state: it moves between the small title's
+              place and the open heading's (`trayMotion`), so it never steps. */}
+          <div
+            ref={title}
+            aria-hidden
+            data-testid="decision-card-shared-title"
+            data-shared-title=""
+            // The resting place is in classes, so the motion's inline values clear back to it.
+            className="absolute z-[1] left-[10px] right-[10px] top-[20px] text-[12px] leading-[1.2] whitespace-nowrap text-ellipsis pointer-events-none font-semibold text-card-fg overflow-hidden break-words"
+          >
+            {card.title}
+          </div>
+          {stage === 'done' && done && <DoneFace answer={done.label} botName={botName} reduced={reduced} />}
+        </div>
+      </article>
+    </div>
+  )
+}

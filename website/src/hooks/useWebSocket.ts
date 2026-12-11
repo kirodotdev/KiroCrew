@@ -25,6 +25,7 @@ import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import { coordinatorDenyOverrideMeta } from '../api/client/approvals'
+import { applyDecisionCardsFrame, DECISION_CARDS_WS_EVENT } from '../api/decisionCards'
 import type { Notification, TodoList, McpSessionReport, SubagentToolCallRecord } from '../types'
 import { i18nT } from '../i18n/t'
 import { CONFIG_PENDING_QUERY_KEY } from '../pages/settings/configPendingQuery'
@@ -385,6 +386,12 @@ export function useWebSocket() {
             // Owner-only frame naming ONE tab; that tab answers with ids and
             // enum states only, every other tab ignores it.
             handleGuideObserveFrame(data)
+            break
+          }
+          case DECISION_CARDS_WS_EVENT: {
+            // Owner-only frame carrying the whole open list; the dock also re-reads
+            // it on reconnect (frames are one-shot). Sent only with the preview on.
+            applyDecisionCardsFrame(queryClient, data)
             break
           }
           case 'card_update': {
