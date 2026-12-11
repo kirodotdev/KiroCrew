@@ -2805,17 +2805,15 @@ read-your-writes should add it deliberately, with its own tests.
   asked as `commands:<command>` for the row's inner `commands` list
   (`_command_refusal`): the list names whole command strings, matched by the
   `exact` matcher (`governance_parts.matching._match_exact`), where the item is
-  the string `/bin/sh -c` runs. They match as written, or after one split that
-  both sides go through (`matching._split_program`): the program ends at the
-  first space, tab or newline, or after the closing quote of a program that
-  opens with `"`, and the arguments after it must be equal byte for byte. Only
-  the program is ever rewritten. On POSIX its one rewrite is a leading bare `~`
-  (`~` or `~/...`), which `/bin/sh` turns into the home folder
-  (`matching._home`), read on both sides, so `~/a` in either meets `<home>/a`
-  in the other. On Windows, where `cmd /c` expands no `~`, only the list's `~`
-  (`~/` or `~\`) is the home folder, and both programs are spelled with `\`
-  (`PureWindowsPath`, inside the quotes of a quoted one); case is left as
-  written on every system. `~user`, `$HOME`, `%VAR%` and a quoted
+  the string the hook's shell runs. No side is ever respelled: separators, case,
+  quotes and arguments are compared as written. The one rewrite is a leading
+  `~` (`matching._expand_home`, home folder from `matching._home`): the list
+  entry's own, and on POSIX the hook's too, since `/bin/sh` reads it the same
+  way, a bare `~` word (`~`, `~/...`, `~ ...`), so `~/a` in either meets
+  `<home>/a` in the other. On Windows only the entry's `~/` or `~\` is
+  rewritten, the `~` replaced by the home folder and the separator kept,
+  because `cmd /c` expands no `~`; write a Windows entry exactly as the hook's
+  command is written. `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
   another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The
