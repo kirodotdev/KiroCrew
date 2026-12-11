@@ -137,6 +137,8 @@ class TestAcpClientCapture:
                 "failures": {},
                 "restart_to_load": [],
                 "reload_pending": [],
+                "withheld": {},
+                "withheld_omitted": 0,
                 "sign_in_suspected": [],
             }
         )

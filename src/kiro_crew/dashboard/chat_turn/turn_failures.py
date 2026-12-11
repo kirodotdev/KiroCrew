@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.dashboard.chat_delivery import attachment_meta
 from kiro_crew.dashboard.chat_utils import (
+    ERROR_KIND_META_KEY,
     MODEL_UNAVAILABLE_KIND,
+    THROTTLE_ERROR_KIND,
     TRANSIENT_RETRY_KIND,
     payload_for_replay,
 )
@@ -478,6 +480,17 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             # as a host with no backend, so a non-owner reads one plain line.
             _card_text = host_sandbox_row_text(_card_text)
             _unentitled_meta = {**(_unentitled_meta or {}), **host_sandbox_row_meta(_host_refusal)}
+        # The transport's tag of the error the card holds, never the prose, and only on
+        # the plain card that ends a prompt's spent retries: a card with a kind or notice
+        # of its own already says what ended the turn, a Stop ended it on purpose, and
+        # an agent-started turn retries nothing and has no row of its own.
+        if (
+            _unentitled_meta is None
+            and getattr(exc, "throttle", None) is True
+            and not turn._agent_started
+            and not _stop_pressed(turn)
+        ):
+            _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
         slot.append(
             "error",
             _card_text,
@@ -701,6 +714,7 @@ def _chat_harness_name(session_key: str) -> str:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - the row must still be written
         logger.debug("Reading %s's harness failed", session_key, exc_info=True)

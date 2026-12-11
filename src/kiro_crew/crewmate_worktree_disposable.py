@@ -1,0 +1,488 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Whether a Bot worker's own worktree can be removed without losing anything.
+
+:func:`is_provably_disposable` is what a worker's close and the Bot's deletion
+(:mod:`kiro_crew.crewmate_worktree`) ask before ``git worktree remove`` runs on
+a worker's own worktree. It keeps the worktree for anything the removal would
+lose that ``git worktree remove`` does not itself refuse for: what ``status``
+lists, a change a config or an index flag hides from it, what the worktree's own
+git folder holds, a submodule folder's files, a commit only that git folder
+reaches. Anything it cannot read keeps the worktree too. Every function here
+blocks; callers run them off the event loop.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import stat
+import tempfile
+
+from kiro_crew.platform_compat_links import is_link_or_junction
+from kiro_crew.subprocess_utf8 import utf8_path_stdout
+
+#: ``-c`` overrides for every git read in :func:`is_provably_disposable`: a command-line
+#: ``-c`` beats repository and user config, so neither can hide a worktree's state
+#: (untracked files, a stale untracked cache, a modification the stat check skips, an
+#: untracked file folded onto a tracked one differing only in case; on a
+#: case-insensitive filesystem the override can only make status list more, which
+#: keeps the worktree). An executable-bit change is shown by :data:`_KEEP_FILE_MODE`.
+_SHOW_ALL_STATE = (
+    "-c",
+    "status.showUntrackedFiles=all",
+    "-c",
+    "core.untrackedCache=false",
+    "-c",
+    "core.ignoreStat=false",
+    "-c",
+    "core.checkStat=default",
+    "-c",
+    "core.trustctime=true",
+    "-c",
+    "diff.ignoreSubmodules=all",
+    "-c",
+    "core.ignoreCase=false",
+)
+#: Added to the status read only where the worktree's own filesystem keeps the
+#: executable bit (:func:`_exec_bit_kept`). Where it keeps none (FAT, exFAT, a WSL ``/mnt/c`` mount,
+#: Windows) every file reads as executable, or none does, so git turns ``core.fileMode``
+#: off at clone, and forcing it on would list every tracked file as changed.
+_KEEP_FILE_MODE = ("-c", "core.fileMode=true")
+#: A gitlink's mode in ``ls-files -s``: a submodule.
+_GITLINK_MODE = "160000"
+
+
+def is_provably_disposable(
+    wt, repo: str, dest: str, own_branch: str | None, *, own_locks: tuple[str, ...] = ()
+) -> tuple[bool, str]:
+    """Whether removing the worktree *dest* of *repo* provably loses nothing, and if not, why.
+
+    The check a Bot worker's own worktree gets: its close and the Bot's deletion
+    both ask it. Removable only when ALL hold, each status read with
+    :data:`_SHOW_ALL_STATE`: git lists *dest* as a worktree of *repo*, not locked,
+    on a branch (a detached HEAD's commits may be on no branch) that is
+    *own_branch* unless that is ``None``; the repository names no checkout filter;
+    its own git folder holds only entries known to be safe
+    (:func:`_git_folder_keep_reason`); no submodule
+    folder holds anything and no gitlink is staged at another commit
+    (:func:`_submodule_keep_reason`, read before ``status`` so no submodule's
+    own commands run); no commit is reached only by this worktree's own ``HEAD``
+    reflog or per-worktree refs (:func:`_commit_keep_reason`); ``status`` lists
+    nothing at all, untracked and ignored files included, never entering a
+    submodule, and opens every folder; and no tracked file flagged
+    assume-unchanged or skip-worktree is edited or deleted (:func:`_flagged_changes`);
+    and it has no settings of its own, sparse checkout among them
+    (:func:`_worktree_settings_keep_reason`). Ignored files keep it: a ``.env`` or a notes file
+    is ignored as often as build output is, and only a person can tell them apart.
+    Anything else, a read that fails or times out included, is a reason to keep
+    it. A lock whose reason is one of *own_locks* (the gateway's own, which it lays
+    and lifts itself) is no reason to keep it, nor is the ``locked`` file it writes in the git
+    folder. Never raises.
+    """
+    try:
+        why = _keep_reason(wt, repo, dest, own_branch, own_locks)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot finish proves nothing
+        why = f"it could not be checked ({type(exc).__name__})"
+    return not why, why
+
+
+def _keep_reason(
+    wt, repo: str, dest: str, own_branch: str | None, own_locks: tuple[str, ...] = ()
+) -> str:
+    entry = _worktree_entry(wt, repo, dest)
+    if entry is None:
+        return "git does not list it as a worktree of its repository"
+    if "locked" in entry and entry["locked"] not in own_locks:
+        return "it is locked"
+    branch = entry.get("branch", "").removeprefix("refs/heads/")
+    if not branch:
+        return "its HEAD is detached"
+    if own_branch is not None and branch != own_branch:
+        return f"it is on {branch!r}, not {own_branch!r}"
+    if wt._checkout_filter(dest):
+        return "the repository configures a checkout filter"
+    folder = _own_git_folder(wt, dest)
+    if not folder:
+        return "git could not read its state"
+    if why := _git_folder_keep_reason(folder, also_safe=("locked",) if "locked" in entry else ()):
+        return why
+    if why := _worktree_settings_keep_reason(wt, repo, dest, folder):
+        return why
+    if why := _submodule_keep_reason(wt, dest):
+        return why
+    if why := _commit_keep_reason(wt, repo, dest):
+        return why
+    # Asked of the checkout, not of its git folder: that one sits with the
+    # repository, which can be on another mount than the worktree. A probe that
+    # cannot run keeps the worktree: an executable-bit change the repository hides
+    # with core.fileMode=false would otherwise read as clean and be removed.
+    exec_bit_kept = _exec_bit_kept(dest)
+    if exec_bit_kept is None:
+        return "could not check whether its filesystem keeps the executable bit"
+    status = wt._run_git(
+        [
+            *_SHOW_ALL_STATE,
+            *(_KEEP_FILE_MODE if exec_bit_kept else ()),
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--ignore-submodules=all",
+        ],
+        dest,
+        env=wt._c_locale_env(),
+    )
+    if status.returncode != 0:
+        return "git could not read its status"
+    # A folder git cannot open is only warned about, exit 0, and never listed.
+    if _UNREADABLE_FOLDER in (status.stderr or ""):
+        return "it holds a folder git cannot read"
+    if listed := [line[3:] for line in status.stdout.split("\0") if line]:
+        return f"it holds changed, untracked or ignored files ({_first(listed)})"
+    if flagged := _flagged_changes(wt, dest):
+        return f"it holds files flagged assume-unchanged or skip-worktree ({flagged})"
+    return ""
+
+
+#: What ``git status`` writes to stderr for a folder it cannot open. Git words that
+#: warning in the user's language, so the status that reads it runs in the C locale.
+_UNREADABLE_FOLDER = "could not open directory"
+#: The files a worktree's own git folder holds that lose nothing once ``status`` is
+#: clean, measured on git 2.50.1: a fresh worktree leaves ``HEAD``, ``ORIG_HEAD``,
+#: ``commondir``, ``gitdir``, ``index``, ``logs/HEAD`` and an empty ``refs/``; a
+#: commit, checkout, fetch, pull, reset and gc add ``COMMIT_EDITMSG`` and
+#: ``FETCH_HEAD``; sparse checkout adds ``config.worktree`` and ``info/sparse-checkout``,
+#: which :func:`_worktree_settings_keep_reason` reads. ``refs/`` and ``logs/refs/`` hold the per-worktree refs and their reflogs, which
+#: :func:`_commit_keep_reason` reads. Anything else, a paused operation's state
+#: (``rebase-apply``, ``MERGE_HEAD``, ``sequencer``, ``BISECT_LOG``) or a file a later
+#: git adds, keeps the worktree: what is not known to be safe is kept.
+_SAFE_GIT_FILES = frozenset(
+    {
+        "HEAD",
+        "ORIG_HEAD",
+        "index",
+        "commondir",
+        "gitdir",
+        "COMMIT_EDITMSG",
+        "FETCH_HEAD",
+        "config.worktree",
+        os.path.join("logs", "HEAD"),
+        os.path.join("info", "sparse-checkout"),
+    }
+)
+#: Folders of a worktree's own git folder whose whole content is read elsewhere.
+_SAFE_GIT_TREES = ("refs", os.path.join("logs", "refs"))
+
+
+def _own_git_folder(wt, dest: str) -> str:
+    """The worktree *dest*'s own git folder (removed with it), ``""`` when git names none or a link."""
+    gitdir = wt._run_git(["rev-parse", "--absolute-git-dir"], dest)
+    folder = gitdir.stdout.strip() if gitdir.returncode == 0 else ""
+    if not folder or os.path.islink(folder) or not os.path.isdir(folder):
+        return ""
+    return folder
+
+
+def _git_folder_keep_reason(folder: str, also_safe: tuple[str, ...] = ()) -> str:
+    """Why a worktree's own git *folder* keeps it, ``""`` when it holds only safe entries.
+
+    *also_safe* names more entries that are safe here. Links are never followed, and
+    an entry that cannot be listed keeps it.
+    """
+    from kiro_crew.crewmate_worktree import _contains  # circular: it imports this module
+
+    try:
+        for current, dirs, files in os.walk(folder, followlinks=False, onerror=_raise):
+            rel = os.path.relpath(current, folder)
+            if rel != "." and any(_contains(t, rel) for t in _SAFE_GIT_TREES):
+                # A ref write git did not finish leaves its ``.lock``, which no ref
+                # read lists, and it may be the only record of its commit.
+                if unfinished := next((name for name in files if name.endswith(".lock")), ""):
+                    entry = os.path.normpath(os.path.join(rel, unfinished))
+                    return f"its own git folder holds {entry}, a ref write git did not finish"
+                continue
+            for name in files + [d for d in dirs if is_link_or_junction(os.path.join(current, d))]:
+                entry = os.path.normpath(os.path.join(rel, name))
+                if entry not in _SAFE_GIT_FILES and entry not in also_safe:
+                    return f"its own git folder holds {entry}, not known to be safe to remove"
+    except OSError:
+        return "its own git folder could not be read"
+    return ""
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
+#: Refs git keeps per worktree, removed with it.
+_PER_WORKTREE_REFS = ("refs/worktree", "refs/bisect", "refs/rewritten")
+
+
+def _commit_keep_reason(wt, repo: str, dest: str) -> str:
+    """Why a commit keeps the worktree *dest* of *repo*, ``""`` when none does.
+
+    The worktree's own ``HEAD`` reflog, its per-worktree refs and their reflogs go
+    with it, so a commit only they reach (made on a detached HEAD and left, kept by
+    a ``refs/worktree/`` or ``refs/bisect/`` ref, or one such a ref pointed at
+    before it moved) would be lost. What survives is
+    every shared ref and reflog plus the main checkout's ``HEAD``, read from
+    *repo* with ``--single-worktree``. Branches and stashes are shared refs.
+    shortcut: the commits go on one command line, so a reflog past the
+    argument-size limit fails the read and keeps the worktree; pass them on
+    stdin if that ever happens.
+    """
+    refs = wt._run_git(
+        ["for-each-ref", "--format=%(objectname) %(refname)", *_PER_WORKTREE_REFS], dest
+    )
+    if refs.returncode != 0:
+        return "git could not read its history"
+    listed = [line.split(" ", 1) for line in refs.stdout.splitlines() if " " in line]
+    reached = {tip for tip, _name in listed}
+    # Each per-worktree ref's own reflog goes with the worktree too, so a commit a
+    # ref pointed at before it moved is as much the worktree's as HEAD's history.
+    for ref in ("HEAD", *(name for _tip, name in listed)):
+        reflog = wt._run_git(["reflog", "show", "--format=%H", ref], dest)
+        if reflog.returncode != 0:
+            return "git could not read its history"
+        reached.update(reflog.stdout.split())
+    # ``%H`` is each entry's new endpoint only. The old one is the commit an entry
+    # moved away from, and once the entry that made it is expired it is the only
+    # record left (a detached commit, the reflog expired, then a checkout).
+    from kiro_crew.crewmate_worktree_history import history_commits
+
+    both = history_commits(wt, dest)
+    if both is None:
+        return "git could not read its history"
+    reached.update(both)
+    commits = sorted(reached)
+    if not commits:
+        return ""
+    lost = wt._run_git(
+        ["rev-list", "-n", "1", *commits, "--not", "--single-worktree", "--all", "--reflog"], repo
+    )
+    if lost.returncode != 0:
+        return "git could not read its history"
+    if commit := lost.stdout.strip():
+        return f"it holds a commit no shared branch, tag or reflog keeps ({commit[:12]})"
+    return ""
+
+
+def _submodule_keep_reason(wt, dest: str) -> str:
+    """Why a submodule of the worktree *dest* keeps it, ``""`` when none does.
+
+    Read before any ``status``, which would otherwise enter a submodule and run
+    that submodule's own configured commands. A submodule folder holding
+    anything keeps it: a checked-out submodule (a ``.git`` there) or files
+    written into an empty one, which ``status`` never lists and ``git worktree
+    remove`` deletes. So does a gitlink whose staged commit differs from
+    ``HEAD``'s, which ``status --ignore-submodules=all`` does not show. An empty
+    or missing folder, as ``git worktree add`` leaves every submodule, holds
+    nothing.
+    """
+    index = wt._run_git(["ls-files", "-z", "-s"], dest, stdout_decoder=utf8_path_stdout)
+    if index.returncode != 0:
+        return "git could not read its index"
+    staged = _gitlinks(index.stdout, 1)
+    if not staged:
+        return ""
+    root = os.fsencode(dest)
+    for path in staged:
+        if _holds_anything(os.path.join(root, _path_bytes(path))):
+            return f"it holds files in a submodule folder ({_shown(path)})"
+    tree = wt._run_git(
+        ["--literal-pathspecs", "ls-tree", "-r", "-z", "HEAD", "--", *staged],
+        dest,
+        stdout_decoder=utf8_path_stdout,
+    )
+    if tree.returncode != 0:
+        return "git could not read its HEAD tree"
+    committed = _gitlinks(tree.stdout, 2)
+    for path, sha in staged.items():
+        if committed.get(path) != sha:
+            return f"it holds a staged submodule change ({_shown(path)})"
+    return ""
+
+
+def _gitlinks(listing: str, commit_field: int) -> dict[str, str]:
+    """``{path: commit}`` of the gitlinks in a ``-z`` listing whose entries are
+    ``<fields>\\t<path>`` with the commit at *commit_field*: 1 for ``ls-files -s``
+    (``mode commit stage``), 2 for ``ls-tree`` (``mode type commit``)."""
+    found: dict[str, str] = {}
+    for entry in listing.split("\0"):
+        if entry[:6] == _GITLINK_MODE:
+            fields, _, path = entry.partition("\t")
+            found[path] = fields.split()[commit_field]
+    return found
+
+
+def _holds_anything(folder: bytes) -> bool:
+    """Whether *folder* holds an entry; a folder that cannot be read, or a symlink
+    or junction standing in for it, counts as holding one.
+
+    A missing folder holds nothing. ``status`` never lists what sits in a
+    submodule's folder, so this is the only check that sees it. A link is never
+    followed: a worker that points a submodule's folder at a masked path would
+    otherwise have the gateway read the target, and leak through the keep/remove
+    outcome whether it holds anything.
+    """
+    try:
+        if is_link_or_junction(os.fsdecode(folder)):
+            return True
+        with os.scandir(folder) as entries:
+            return next(entries, None) is not None
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _path_bytes(path: str) -> bytes:
+    return path.encode("utf-8", "surrogateescape")
+
+
+def _shown(path: str) -> str:
+    """*path* safe for a log line: a byte that is not UTF-8 shows as U+FFFD."""
+    return _path_bytes(path).decode("utf-8", "replace")
+
+
+def _worktree_entry(wt, repo: str, dest: str) -> dict[str, str] | None:
+    """The ``worktree list --porcelain`` fields of *dest* in *repo*, else ``None``.
+
+    Read through ``wt._worktree_records``, which also reads a git older than 2.36
+    that refuses ``-z``. Raises :class:`RuntimeError` when git cannot list them,
+    which is not the same as *dest* being absent from the list.
+    """
+    records = wt._worktree_records(repo)
+    if isinstance(records, str):
+        raise RuntimeError(records)
+    want = wt._norm_path(dest)
+    for record in records:
+        fields = {key: value for key, _, value in (field.partition(" ") for field in record)}
+        if wt._norm_path(fields.get("worktree", "")) == want:
+            return fields
+    return None
+
+
+def _first(paths: list[str]) -> str:
+    """The first five of *paths*, and how many more, for a log line."""
+    return ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+
+def _flagged_changes(wt, path: str) -> str:
+    """The first flagged tracked files of the worktree at *path* whose change git hides.
+
+    ``""`` when there is none, ``"unknown"`` when git cannot say.
+
+    Flagged means assume-unchanged (``ls-files -v`` tags it in lowercase) or
+    skip-worktree (``S``), which ``git status`` and ``git worktree remove`` both
+    skip. A flagged file counts present or absent: an absent one is a deletion
+    ``status`` hides. A sparse checkout, whose patterns leave flagged files out by
+    design, never gets here (:func:`_worktree_settings_keep_reason` keeps it). A
+    name shows U+FFFD for a byte that is not UTF-8.
+    """
+    proc = wt._run_git(["ls-files", "-z", "-v"], path, stdout_decoder=utf8_path_stdout)
+    if proc.returncode != 0:
+        return "unknown"
+    found = [
+        entry[2:] for entry in proc.stdout.split("\0") if entry[:1] == "S" or entry[:1].islower()
+    ]
+    shown = ", ".join(found[:5]).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return shown + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+
+
+#: The ``config.worktree`` entries ``git sparse-checkout disable`` leaves behind,
+#: which hold no setting of the worktree's own.
+_SPARSE_OFF_SETTINGS = frozenset(
+    {"core.sparsecheckout=false", "core.sparsecheckoutcone=false", "index.sparse=false"}
+)
+
+
+#: The ``config.worktree`` entries ``git worktree add`` does not copy from the checkout.
+_UNCOPIED_SETTINGS = ("core.bare=", "core.worktree=")
+
+
+def _worktree_settings_keep_reason(wt, repo: str, path: str, folder: str) -> str:
+    """Why settings of the worktree at *path* alone keep it, ``""`` when it has none.
+
+    A removal deletes its own git *folder*, and with it ``config.worktree`` (a
+    worker's own identity, say) and the sparse patterns. ``git worktree add``
+    copies both from the checkout *repo* (git 2.36 on), so what equals the
+    checkout's own comes back on a recreated worktree; any other entry, beyond
+    what turning sparse checkout off leaves, keeps it. A checkout with sparse
+    checkout on gets no close cleanup: each worktree copies its patterns, and
+    which of its files they leave out is not checked. Sparse checkout on in the
+    worktree alone keeps it too, and a read that fails keeps it.
+    """
+    if (checkout_sparse := _sparse_checkout(wt, repo)) is None:
+        return "git could not read the checkout's settings"
+    if checkout_sparse:
+        return "its repository's checkout uses sparse checkout, which gets no close cleanup"
+    own = _settings(wt, path, os.path.join(folder, "config.worktree"))
+    if own is None:
+        return "git could not read its own settings"
+    if own:
+        checkout_folder = wt._run_git(["rev-parse", "--absolute-git-dir"], repo)
+        if checkout_folder.returncode != 0:
+            return "git could not read the checkout's settings"
+        copied = _settings(
+            wt, repo, os.path.join(checkout_folder.stdout.strip(), "config.worktree")
+        )
+        if copied is None:
+            return "git could not read the checkout's settings"
+        copied = {entry for entry in copied if not entry.startswith(_UNCOPIED_SETTINGS)}
+        if own - copied - _SPARSE_OFF_SETTINGS:
+            return "it has settings of its own (config.worktree)"
+    worktree_sparse = _sparse_checkout(wt, path)
+    if worktree_sparse is None:
+        return "git could not read its own settings"
+    if worktree_sparse:
+        return "it has sparse-checkout patterns of its own"
+    return ""
+
+
+def _settings(wt, cwd: str, config_file: str) -> set[str] | None:
+    """The ``key=value`` entries of *config_file*, empty when it is absent, None when unreadable."""
+    if not os.path.lexists(config_file):
+        return set()
+    proc = wt._run_git(["config", "--file", config_file, "--null", "--list"], cwd)
+    if proc.returncode != 0:
+        return None
+    return {entry.replace("\n", "=", 1) for entry in proc.stdout.split("\0") if entry}
+
+
+def _sparse_checkout(wt, cwd: str) -> bool | None:
+    """Whether sparse checkout is on where *cwd* is, None when git cannot say."""
+    proc = wt._run_git(["config", "--type=bool", "--get", "core.sparseCheckout"], cwd)
+    if proc.returncode not in (0, 1):
+        return None
+    return proc.stdout.strip() == "true"
+
+
+def _exec_bit_kept(folder: str) -> bool | None:
+    """Whether the filesystem holding *folder* keeps a file's executable bit.
+
+    Asked as git asks it before it sets ``core.fileMode`` at clone: the bit is
+    flipped on a scratch file made in *folder* and read back. ``True`` where the
+    flip takes, ``False`` where it is proven not to (the mode does not change),
+    and ``None`` where the probe itself could not run (the scratch file cannot be
+    made or changed). A caller treats ``None`` as a reason to keep the worktree:
+    it cannot prove the filesystem ignores the bit, so dropping the
+    ``core.fileMode=true`` override could hide an executable-bit change and lose
+    it on removal. The file is gone before this returns, so nothing that lists
+    *folder* afterwards sees it.
+    """
+    scratch = ""
+    try:
+        handle, scratch = tempfile.mkstemp(prefix=".mode-probe-", dir=folder)
+        os.close(handle)
+        before = os.lstat(scratch).st_mode
+        os.chmod(scratch, before ^ stat.S_IXUSR)
+        return os.lstat(scratch).st_mode != before
+    except OSError:
+        return None
+    finally:
+        if scratch:
+            with contextlib.suppress(OSError):
+                os.unlink(scratch)

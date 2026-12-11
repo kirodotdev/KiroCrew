@@ -269,14 +269,28 @@ def normalize_name(value: object) -> str | None:
     return name or None
 
 
+#: The name Agent Plugins 1.1.0 gives the hooks configuration (§7.3.1).
+ROOT_HOOKS_FILE = "hooks.json"
+
+
 def _copy_package(src: Path, dest: Path, report: ConversionReport) -> None:
     """Copy the regular files of *src* into *dest*; links are never followed.
 
-    A ``.git`` or ``node_modules`` folder is skipped at any depth.
+    A ``.git`` or ``node_modules`` folder is skipped at any depth. A root
+    ``hooks.json``, file or folder, is left out and noted: the output targets
+    1.0.0, which has no hooks, and Agent Plugins 1.1.0 gives that name to hooks,
+    so KAS rejects a 1.0.0 plugin that holds one. Hooks are not converted (they
+    are named in ``not_converted`` when the client manifest declares them).
     """
     budget = _CopyBudget()
     for dirpath, dirnames, filenames in os.walk(src, followlinks=False):
         rel_dir = os.path.relpath(dirpath, src)
+        if rel_dir == "." and ROOT_HOOKS_FILE in (*dirnames, *filenames):
+            report.notes.append(
+                f"the package's own {ROOT_HOOKS_FILE} was left out: a 1.0.0 plugin cannot carry one"
+            )
+            dirnames[:] = [d for d in dirnames if d != ROOT_HOOKS_FILE]
+            filenames = [f for f in filenames if f != ROOT_HOOKS_FILE]
         keep = []
         for d in sorted(dirnames):
             if d in _SKIP_DIRS:

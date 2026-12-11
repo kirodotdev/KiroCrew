@@ -151,6 +151,10 @@ class OutputEvent:
     # tool_call / tool_title: the whole (redacted) command when ``title`` is its
     # raw fallback cut to one line, ``""`` when ``title`` is a derived action.
     raw_title: str = ""
+    # text_chunk: this text is only the adapter's control notices (claude's
+    # "Compacting..."), not the model's answer. Renderers show it as usual;
+    # the compaction replay guard does not count it as output.
+    control_notice: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1060,6 +1064,20 @@ class Renderer(ABC):
         """
         if text:
             await self.on_text_chunk(text)
+
+    async def retract_text(self) -> None:
+        """Take back the text this turn has written: its attempt is being replayed.
+
+        The shared pipeline calls this right before it replays a turn that a
+        transient compaction failure abandoned, into this same renderer. It
+        replays only when everything that attempt wrote was adapter control
+        notices (``OutputEvent.control_notice``: "Compacting...", "Compacting
+        failed: ..."), so the text taken back is those notices, which would
+        otherwise sit above the replay's answer. The default keeps it; a renderer
+        that buffers the forming reply, or shows it live, drops it here and keeps
+        whatever it has already made final.
+        """
+        return None
 
     @abstractmethod
     async def on_thinking(self, text: str) -> None:

@@ -262,7 +262,10 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``_normalize_search_path`` and ``_search_deny_target`` take a keyword-only
 #: ``trim=True`` (the search-target tier also judges the root untrimmed), so their
 #: callers fit too.
-_BASE_SHAPE_DIGEST = "3b57ca70e7b06c224f60be7cae80a1725a97db1f2da177cd2a3d4c23a97487ad"
+#: ``stat_identity`` and ``safe_read_file_bytes_with_identity`` take a keyword-only
+#: ``canonical_gate=False`` (the dashboard chat-document save's inline gate), so their
+#: callers fit too.
+_BASE_SHAPE_DIGEST = "88e41d2df193d19e7ac93edd022935b3028f2d4ad747cc8300bef7c955c2ff9b"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in

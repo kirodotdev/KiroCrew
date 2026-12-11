@@ -16,6 +16,10 @@ import type { ReactNode } from 'react'
  * Picking a row is never the same as USING the agent. `onSelect` opens the
  * detail; the detail's own button writes the config. That is why the radio is
  * checked by `selected` and not by which agent is configured.
+ *
+ * The outline rounds its rows with `overflow-clip`, not `overflow-hidden`: a
+ * hidden box is a scroll container, which cuts the scroll margin a notice in
+ * the detail asks for (RevealOnShow) down to what fits inside this row.
  */
 export function AgentPickerRow({
   id,
@@ -55,7 +59,7 @@ export function AgentPickerRow({
   const showDetail = selected && children != null && children !== false
   return (
     <div
-      className={`overflow-hidden rounded-lg border transition-colors has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-[var(--accent)] ${
+      className={`overflow-clip rounded-lg border transition-colors has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-[var(--accent)] ${
         selected ? 'border-accent/60' : 'border-border'
       }`}
     >

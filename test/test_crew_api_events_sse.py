@@ -150,7 +150,7 @@ def _log(client) -> event_records.EventLog:
 
 
 async def _no_stream_open(client) -> bool:
-    return _log(client).waits == 0 and not _log(client)._waiting
+    return _log(client).waits == {} and not _log(client)._waiting
 
 
 # ── the frames ───────────────────────────────────────────────────────────────
@@ -323,9 +323,9 @@ async def test_an_event_written_between_the_first_read_and_the_first_wait_is_sen
     read = events._read
     first = True
 
-    def _read_then_write(store: Any, cid: str, since: Any, limit: int) -> Any:
+    def _read_then_write(store: Any, cid: str, since: Any, limit: int, caller: Any) -> Any:
         nonlocal first
-        page = read(store, cid, since, limit)
+        page = read(store, cid, since, limit, caller)
         if first:
             first = False
             # Written after the stream read its first page, before it waits.
@@ -477,7 +477,7 @@ async def test_streams_and_waiting_requests_share_one_ceiling(client, monkeypatc
             headers=AS_OWNER,
         )
     )
-    await async_wait_until(lambda: log.waits == 2)
+    await async_wait_until(lambda: log.waits == {"owner": 2})
     response, body = await _refused(client, conversation, since=4)
     error = _refusal(response, body, 429, "concurrency_limit")
     assert (error["limit"], response.headers["Retry-After"]) == ("event_streams", "1")
@@ -489,7 +489,7 @@ async def test_streams_and_waiting_requests_share_one_ceiling(client, monkeypatc
     answered = await finished(waiting, what="the waiting request")
     assert answered.status == 200
     assert len(await stream.events(4)) == 4
-    assert log.waits == 1
+    assert log.waits == {"owner": 1}
     await events.close_event_waits(client.app)
     await stream.ended()
     await async_wait_until(lambda: _no_stream_open(client))
@@ -661,4 +661,4 @@ async def test_only_the_machine_owner_opens_a_stream(client, monkeypatch, caller
         headers={**caller, **SSE, "Last-Event-ID": "1"},
     )
     _refusal(response, await response.json(), 403, "owner_only")
-    assert store.events.waits == 0
+    assert store.events.waits == {}

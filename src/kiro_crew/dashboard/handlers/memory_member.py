@@ -251,7 +251,7 @@ async def _record_recall_outcome(
     from kiro_crew import memory_shadow_trace as trace
 
     try:
-        ids = trace.recall_ids(payload, lessons)
+        ids, lesson_count, fact_ranks = trace.recall_ranks(payload, lessons)
         if not ids or not trace.observing():
             return
         mode = await resolve_session_memory_mode(state, session)
@@ -262,7 +262,13 @@ async def _record_recall_outcome(
             return
         injection_receipts.schedule_write(
             injection_receipts.build_outcome_line(
-                injection_receipts.RECALL, session_key=session, store=store, ids=ids
+                injection_receipts.RECALL,
+                session_key=session,
+                store=store,
+                ids=ids,
+                # The lessons lead; the report ranks the lesson and fact blocks apart.
+                lessons=lesson_count,
+                fact_ranks=fact_ranks,
             )
         )
     except Exception:  # noqa: BLE001 -- an observation must never fail the recall
@@ -429,7 +435,11 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                 return refusal
         key = request.headers.get("X-Session-Key", "")
         refusal = await _recognize_session(
-            state, key, "memory.recall", blocks_persisted_mode=_is_temporary_transcript
+            state,
+            key,
+            "memory.recall",
+            blocks_persisted_mode=_is_temporary_transcript,
+            memory_route=True,
         )
         if refusal is not None:
             return refusal

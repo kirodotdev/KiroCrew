@@ -80,6 +80,7 @@ async def _run(
     monkeypatch.setattr("kiro_crew.webex.transport_dispatch.drive_turn", _fake_drive)
     cfg = _cfg()
     cfg.webex.allowed_emails = [_U1, _U2]
+    cfg.webex.owner_email = _U1  # only the owner's message steers
     cfg.messaging.dm_scope = scope
     d = _dispatcher(sessions, FakeCtx(), client, cfg=cfg)
     d._drain_queue = _noop  # type: ignore[method-assign]

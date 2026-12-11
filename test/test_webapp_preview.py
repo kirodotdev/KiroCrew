@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -42,6 +43,16 @@ def env(tmp_path: Path, monkeypatch):
     # delegates to so the publish path and the preview cannot disagree about
     # what is servable. Patch the roots where that check reads them.
     monkeypatch.setattr(deploy_handlers, "_allowed_local_roots", lambda: [ws.resolve()])
+
+    async def _not_framable(_url: str) -> bool:
+        return False
+
+    # A mint miss probes the deployed site's public URL for framability. The
+    # artifacts here carry the placeholder https://d1.cloudfront.net/terrace/, so the
+    # real probe would look that host up and send it a HEAD. The stand-in answers
+    # "not framable", as a failed probe does; test_remote_framable_header_logic
+    # covers the probe itself.
+    monkeypatch.setattr(wp, "_remote_framable", _not_framable)
     return store, app_dir
 
 
@@ -260,6 +271,27 @@ class TestRound2Fixes:
         _mk_webapp(store, bare, slug="bare-app")
         resp = await wp.api_artifact_app_preview(_req({"slug": "bare-app"}))
         assert _body(resp)["available"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_mint_miss_makes_no_name_lookup(self, env, tmp_path, monkeypatch) -> None:
+        looked_up: list[object] = []
+        real_getaddrinfo = socket.getaddrinfo
+
+        def _spy(host, *args, **kwargs):
+            looked_up.append(host)
+            return real_getaddrinfo(host, *args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", _spy)
+        store, _ = env
+        bare = tmp_path / "workspace" / "bare"
+        bare.mkdir(parents=True)
+        (bare / "index.html").write_text("<html>bare</html>")
+        _mk_webapp(store, bare, slug="bare-app")
+
+        resp = await wp.api_artifact_app_preview(_req({"slug": "bare-app"}))
+
+        assert _body(resp) == {"available": False, "remote_framable": False}
+        assert looked_up == []
 
     @pytest.mark.asyncio
     async def test_egress_pinned_csp_and_cors(self, env) -> None:

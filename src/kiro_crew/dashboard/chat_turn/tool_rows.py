@@ -535,7 +535,6 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     _activity_after_terminal = turn._activity_after_terminal
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
-    _deferred_cut_text = turn._deferred_cut_text
     _mirror_active_task = turn._mirror_active_task
     _mirror_active_task_title = turn._mirror_active_task_title
     _mirror_chan = turn._mirror_chan
@@ -614,8 +613,7 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     if not in_tool_group and turn.assistant_text:
         _open_construct = open_construct_at_end(turn.assistant_text)
         if _open_construct:
-            _deferred_cut_text = turn.assistant_text
-            turn._deferred_cut_text = _deferred_cut_text
+            turn._deferred_cut_text = turn.assistant_text
             logger.debug(
                 "segment cut deferred on %s — %s still open",
                 slot.key,

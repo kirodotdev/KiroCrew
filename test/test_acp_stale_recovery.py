@@ -113,11 +113,15 @@ async def _drain(handle: AcpSessionHandle, req_id: int, timeout: float) -> list:
 
 
 @pytest.mark.asyncio
-async def test_co_tenant_runtime_activity_does_not_defer_stale_probe():
+async def test_co_tenant_runtime_activity_does_not_defer_stale_probe(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """A silent mid-think turn is probed even while a co-tenant keeps the shared
     runtime's activity clock fresh on every read: the runtime clock is
     process-wide, so it says nothing about THIS session's turn."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     handle = _make_handle(fresh_activity=True)
+    handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
 
     await _drain(handle, req_id=1, timeout=0.2)  # flake-ok: turn budget past 50ms window
 
@@ -168,12 +172,16 @@ async def test_own_keepalive_defers_stale_probe():
 
 
 @pytest.mark.asyncio
-async def test_genuine_stale_probes_via_cancel():
+async def test_genuine_stale_probes_via_cancel(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """Silence on BOTH clocks trips the stale guard (UNKNOWN verdict past the
     stale window), which PROBES via session/cancel (sets _stale_probe) rather
     than blindly ending the turn."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     # _last_activity is old and never refreshes → genuinely silent everywhere.
     handle = _make_handle(last_activity=time.monotonic() - 10.0)
+    handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
 
     await _drain(handle, req_id=1, timeout=0.2)
 
@@ -828,7 +836,10 @@ async def test_platform_limited_model_wait_gets_extended_window():
 
 
 @pytest.mark.asyncio
-async def test_platform_limited_model_wait_probes_past_the_extended_window():
+async def test_platform_limited_model_wait_probes_past_the_extended_window(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         stale_window_secs=999.0,
@@ -836,7 +847,7 @@ async def test_platform_limited_model_wait_probes_past_the_extended_window():
         tool_stall_hard_cap_secs=999.0,
     )
     handle = _make_handle(last_activity=time.monotonic() - 100.0, watchdog=wd)
-    handle._queue = _SilentQueue()  # type: ignore[assignment]
+    handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
     handle._oracle.check_model_wait = lambda pid: (
         "unknown",
         "platform_limited: backend subtree flat (cpu +0ns (darwin cpu-only))",
@@ -849,9 +860,12 @@ async def test_platform_limited_model_wait_probes_past_the_extended_window():
 
 
 @pytest.mark.asyncio
-async def test_dead_model_wait_probes_immediately():
+async def test_dead_model_wait_probes_immediately(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """A DEAD model-wait verdict after an own frame (no backend socket, flat counters:
     the done-but-lost-frame wedge) probes without waiting for the stale window."""
+    manual_clock.install(monkeypatch, session_handle_dispatch)
     wd = WatchdogSettings(
         check_after_secs=0.01,
         stale_window_secs=999.0,
@@ -859,7 +873,7 @@ async def test_dead_model_wait_probes_immediately():
         tool_stall_hard_cap_secs=999.0,
     )
     handle = _make_handle(last_activity=time.monotonic() - 100.0, watchdog=wd)
-    handle._queue = _SilentQueueWithBacklog()  # type: ignore[assignment]
+    handle._queue = _SilentQueue(clock=manual_clock)  # type: ignore[assignment]
     handle._queue.put_nowait(_thought_frame())
     handle._oracle.check_model_wait = lambda pid: (
         "dead",
@@ -1781,43 +1795,59 @@ def _thought_frame(sid: str = "sA") -> JsonRpcMessage:
     )
 
 
-async def _silent_after_a_thought(req_id: int, sid: str = "sA") -> AcpSessionHandle:
-    """A turn that reads one thought frame and then nothing, past the stale window."""
+async def _silent_after_a_thought(
+    req_id: int, clock: ManualClock, monkeypatch: pytest.MonkeyPatch, sid: str = "sA"
+) -> AcpSessionHandle:
+    """A turn that reads one thought frame and then nothing, past the stale window.
+
+    The turn runs on ``clock``: its budget and the stale window count the silent
+    queue's polls, so the watchdog ticks the same number of times on any runner.
+    """
+    clock.install(monkeypatch, session_handle_dispatch)
     handle = _make_handle(last_activity=time.monotonic() - 10.0)
     handle._runtime.acp_backend = "claude"
     handle._stale_eligible = False  # nothing has armed the gate yet
+    handle._queue = _SilentQueue(clock=clock)  # type: ignore[assignment]
     handle._queue.put_nowait(_thought_frame(sid))
     await _drain(handle, req_id=req_id, timeout=0.3)  # flake-ok: turn budget, not a wait
     return handle
 
 
 @pytest.mark.asyncio
-async def test_an_agent_started_turn_silent_after_a_thought_is_probed_by_the_stale_gate():
+async def test_an_agent_started_turn_silent_after_a_thought_is_probed_by_the_stale_gate(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """claude-agent-acp sends no closing usage_update for a cycle no assistant
     message set usage for, so only the stale gate can end that cycle."""
     from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
 
-    handle = await _silent_after_a_thought(AGENT_STARTED_REQUEST_ID)
+    handle = await _silent_after_a_thought(AGENT_STARTED_REQUEST_ID, manual_clock, monkeypatch)
 
     assert handle._stale_probe is True
     assert handle._runtime.send_notification.await_args.args[0] == "session/cancel"
 
 
 @pytest.mark.asyncio
-async def test_a_user_turn_silent_after_a_thought_is_not_probed_by_the_stale_gate():
+async def test_a_user_turn_silent_after_a_thought_is_not_probed_by_the_stale_gate(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """A prompt still ends on its response; a thought alone does not arm its gate."""
-    handle = await _silent_after_a_thought(1)
+    handle = await _silent_after_a_thought(1, manual_clock, monkeypatch)
 
     assert handle._stale_probe is False
     handle._runtime.send_notification.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_a_childs_thought_does_not_arm_the_agent_started_turns_stale_gate():
+async def test_a_childs_thought_does_not_arm_the_agent_started_turns_stale_gate(
+    manual_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+):
     """A native child's frames are its own work, judged by the tool watchdog."""
     from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
 
-    handle = await _silent_after_a_thought(AGENT_STARTED_REQUEST_ID, sid="child-1")
+    handle = await _silent_after_a_thought(
+        AGENT_STARTED_REQUEST_ID, manual_clock, monkeypatch, sid="child-1"
+    )
 
     assert handle._stale_probe is False
     handle._runtime.send_notification.assert_not_awaited()

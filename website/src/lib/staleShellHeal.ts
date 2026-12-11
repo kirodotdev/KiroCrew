@@ -18,6 +18,7 @@
 // automatic reload per window per interval, so a misbehaving server can never
 // put the page into a reload loop.
 
+import { runningEntryScript } from './preloadReloadBudget'
 import { reloadKeepingSafe } from './safeReload'
 
 /** Minimum spacing between automatic heal reloads for one tab. */
@@ -79,7 +80,7 @@ let bootProbe: 'waiting' | 'before-socket' | 'socket-seen' = 'waiting'
 
 function probeShell(): void {
   if (bootProbe === 'waiting') bootProbe = 'before-socket'
-  const running = document.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]')?.src ?? null
+  const running = runningEntryScript()
   void healIfStale({
     runningEntry: running,
     fetchShell: () => fetch('/index.html', { cache: 'no-store' }),

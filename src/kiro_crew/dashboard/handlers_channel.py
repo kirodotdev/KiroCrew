@@ -595,6 +595,21 @@ async def api_channel_approve_agent(request: web.Request) -> web.Response:
     action = body.get("action", "rejected")  # approved|rejected|trust|trust_command|trust_base
     if action not in ("approved", "rejected", "trust", "trust_command", "trust_base"):
         return web.json_response({"error": "invalid action"}, status=400)
+    # A relayed pane answers one call at a time: a standing grant would outlive
+    # its capability (instance_pane_marker.refuses_standing_approval).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        STANDING_APPROVAL_REFUSED,
+        refuses_standing_approval,
+    )
+
+    if refuses_standing_approval(request, action):
+        return web.json_response(
+            {
+                "error": "a relayed pane can only approve or reject this one call",
+                "code": STANDING_APPROVAL_REFUSED,
+            },
+            status=403,
+        )
     if agent._approval_future and not agent._approval_future.done():
         if action in ("trust_command", "trust_base"):
             # Per-command grant scoped to THIS agent, derived SERVER-SIDE

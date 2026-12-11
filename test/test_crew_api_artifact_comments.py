@@ -579,6 +579,46 @@ async def test_a_reply_under_a_root_the_app_cannot_read_is_not_listed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replies", [1, 5])
+@pytest.mark.parametrize("status", ["resolved", "review"])
+async def test_every_reply_reads_its_threads_status_once_the_root_changes(
+    library, store, clock, replies, status
+) -> None:
+    """The sidebar resolves or reviews a thread on its root."""
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    _note(library, made, "root", author="me", body="the user's note")
+    _note(library, made, "other", author="me", body="another thread")
+    for n in range(replies):
+        await _post(_app_post(made, store, tokens, {"text": f"r{n}", "parent_id": "root"}))
+    library.store.update_comment(made, "root", status=status)
+    for request in (_app_get(made, store, tokens), _request("GET", _path(made))):
+        code, body = await _get(request)
+        assert code == 200
+        read = {c["id"]: c["status"] for c in body["data"]}
+        assert read.pop("other") == "open"
+        assert len(read) == replies + 1
+        assert set(read.values()) == {status}
+
+
+@pytest.mark.asyncio
+async def test_a_reply_written_while_resolved_reads_open_once_the_thread_reopens(
+    library, store, clock
+) -> None:
+    tokens = kit._grant(store, clock, scope=BOTH)
+    made = await _made_by(store, tokens)
+    _note(library, made, "root", author="me", body="the user's note", status="resolved")
+    reply = (await _post(_app_post(made, store, tokens, {"text": "late", "parent_id": "root"})))[1]
+    assert reply["status"] == "resolved"
+    library.store.update_comment(made, "root", status="open")
+    status, body = await _get(_app_get(made, store, tokens))
+    assert (status, [(c["id"], c["status"]) for c in body["data"]]) == (
+        200,
+        [("root", "open"), (reply["id"], "open")],
+    )
+
+
+@pytest.mark.asyncio
 async def test_the_owner_reads_every_comment_with_who_wrote_it(library, store, clock) -> None:
     tokens = kit._grant(store, clock, scope=BOTH)
     made = await _made_by(store, tokens)

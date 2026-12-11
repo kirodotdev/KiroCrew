@@ -112,10 +112,17 @@ _FEATURES = frozenset(
         "kirocrew.app.opened",
         "kirocrew.app.foreground_time",
         "kirocrew.channel.message.received",
+        # One per admitted dashboard chat turn; `mode` is a tuple-backed enum
+        # of the approval-mode ids with `other` as the remainder.
+        "kirocrew.approval_mode.turns",
         "kirocrew.ui.control.clicked",
         # First run, one count per finished step (metrics/feature_usage.py):
         # `step` and `action` are tuple-backed enums with `other` as the remainder.
         "kirocrew.onboarding.step",
+        # Feature days (feature_days.py): at most one point per home, per feature,
+        # per local day of use. `feature`, `use`, `age` and `days_28` are closed
+        # lists with `other` as the remainder (feature_days.closed_point_attrs).
+        "kirocrew.feature.used",
     }
 )
 
@@ -206,21 +213,18 @@ PRODUCT_METRICS: "frozenset[str]" = (
     | _CHAT_RUNTIME_SHARE
 )
 
-#: Names held back from EVERY network destination until a privacy review signs
-#: off what their points add up to. A PENDING name below only stays out of the
+#: Names held back from EVERY network destination until a privacy sign-off
+#: clears what their points add up to. A PENDING name below only stays out of the
 #: product allowlist, so a destination with no ``allow`` would still send it; a
 #: held name is dropped for each destination ``provider._build_otlp_reader``
 #: builds, whatever its ``allow`` says (none, a preset, or a list that names it),
 #: by ``destination_filter.hold_back``. Only the local sink records it. Lifting a
-#: hold is removing the name here, in the reviewed change that records the
-#: sign-off (and adding it to PRODUCT_METRICS, if it is to reach product
-#: destinations at all).
+#: hold is removing the name here, in the pull request that records the sign-off:
+#: a maintainer's decision on that pull request (and adding it to
+#: PRODUCT_METRICS, if it is to reach product destinations at all).
 #:
-#:   kirocrew.feature.used -- each point says which feature one home used on
-#:     which local day, how old the home is and on how many of the last 28 days it
-#:     used it: a per-home calendar of use that no other series makes
-#:     (``kiro_crew.feature_days``).
-HELD_FROM_EXPORT: "frozenset[str]" = frozenset({"kirocrew.feature.used"})
+#: Empty today: with nothing held, ``hold_back`` returns each exporter unwrapped.
+HELD_FROM_EXPORT: "frozenset[str]" = frozenset()
 
 # PENDING -- reviewed for export but NOT exportable yet. Each one joins
 # PRODUCT_METRICS in the change that clears its reason, not before.

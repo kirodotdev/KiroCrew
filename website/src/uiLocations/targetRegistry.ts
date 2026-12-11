@@ -8,8 +8,9 @@
  * guide anchor (`guideAnchor(name)`), a picker item (`guidePick(name)`, with
  * `guidePickAlias(name)` for the name the gateway knows it by), the
  * container that belongs to one item (`guidePickOf(name)`), an item's own
- * pick control (`guidePickControl(kind)`) and a removal's final control
- * (`guideConfirm()`). Each of those helpers returns the
+ * pick control (`guidePickControl(kind)`), a removal's final control
+ * (`guideConfirm()`), and an app page's root and the controls the app declared
+ * (`appRoot`, `appTarget`: `guide/appTargets.ts`). Each of those helpers returns the
  * debug attribute AND a React callback ref; only the ref writes here. Any
  * other DOM (an SVG artifact, a markdown reply, a file preview) can copy the
  * attribute strings, but it cannot run a ref, so a resolver that reads only
@@ -22,7 +23,7 @@
 import type { MutableRefObject, Ref, RefCallback } from 'react'
 
 /** The identities an element can be registered under. */
-export type TargetKind = 'location' | 'auto' | 'target' | 'anchor' | 'pick' | 'pickAlias' | 'pickOf' | 'pickControl' | 'confirm'
+export type TargetKind = 'location' | 'auto' | 'target' | 'anchor' | 'pick' | 'pickAlias' | 'pickOf' | 'pickControl' | 'confirm' | 'appRoot' | 'appTarget'
 
 type Meta = Partial<Record<TargetKind, string>>
 

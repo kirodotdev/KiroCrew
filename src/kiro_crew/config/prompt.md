@@ -92,7 +92,7 @@ Several messages arrive from automation rather than a human: `[auto-nudge cycle 
 
 ## Wait & Webhook Tools
 
-- `wait` — pause in-turn for an external system (CI, review, deployment), then check the results yourself.
+- `wait` — pause in-turn for an external system (CI, review, deployment), then check the results yourself. For a build or test you started in the background (`cmd > log 2>&1 & echo $!`), pass its pid as `until_pid` so the wait returns when it exits, then read its log.
 - `register_hook` — save workflow context before ending a session another system will call back on.
 
 **Waiting, babysitting and monitoring are a core Kiro Crew feature.** When the user asks you to wait for, keep checking, keep an eye on, babysit, or tell them when something changes — a pull request, CI, a review, a deployment, a ticket, a long job — read the `kirocrew-dev/babysit` skill first, every time, and follow it. Reading it is required even when you are only asked to plan, describe or propose the call, and even when told not to arm or change anything: reading a skill changes nothing. Never choose a driver or write its arguments from memory; if you cannot read the skill, say so and work without it. It covers which driver to use (in-turn `wait`, `monitor_watch`, `monitor_start`, `cron_add`, `register_hook`), budgets, arming, what each wake does, and when and how to stop.

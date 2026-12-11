@@ -721,7 +721,7 @@ class OrphanStallMonitor(ManagerComponent):
                 )
                 if outcome == "unverified":
                     # The pid is live but cannot be shown to be the run's (no
-                    # /proc, or a /proc entry newer than the recorded spawn).
+                    # /proc, or a process started after the recorded spawn).
                     # Nothing was signalled, and the next start would read the
                     # same answer, so the flag goes -- but the log says a
                     # process may still be running rather than that none is.
@@ -776,8 +776,8 @@ class OrphanStallMonitor(ManagerComponent):
         Returns the audited outcome -- ``killed``, ``refused`` or ``failed`` --
         ``unverified`` when the recorded pid is running but cannot be shown to be
         the run's (``_is_orphan_process`` is False: no ``/proc`` on this
-        platform, a ``/proc`` entry newer than the recorded spawn, or a recycled
-        pid), so nothing was signalled, or None when the recorded pid is not
+        platform, an unreadable start time, or a process started after the
+        recorded spawn: a recycled pid), so nothing was signalled, or None when the recorded pid is not
         running, so there was nothing to end.
         """
         # Imported HERE, not at this module's top, and structurally required

@@ -29,10 +29,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
-from kiro_crew.env import mcp_runtime_path, pinned_gateway_spec_path, resolve_krb5_ccname
+from kiro_crew.env import (
+    hand_registered_path_dirs,
+    mcp_runtime_path,
+    pinned_gateway_spec_path,
+    resolve_krb5_ccname,
+)
 from kiro_crew.jsonl_util import rotate_jsonl_at
 from kiro_crew.mcp_gateway import agent_socket, backend_record, transport
 from kiro_crew.mcp_gateway.folder_scope import shared_crew_off
@@ -641,8 +646,8 @@ class GatewayManager:
         # Same code, but folding launch approvals against another gateway PATH
         # part (a package installer moved PATH across an in-place restart): its
         # checks would refuse every launch this gateway approves.
-        ours = pinned_gateway_spec_path()
-        return ours is not None and pong.get("gateway_path") != ours
+        ours, launch = pinned_gateway_spec_path(), opt2_pycache.launch_drifted(pong)
+        return launch or (ours is not None and pong.get("gateway_path") != ours)
 
     async def _repair_or_adopt(
         self, missing: list[str], stale_code: bool = False, orphaned: bool = False
@@ -896,6 +901,7 @@ class GatewayManager:
         # daemon folds it out of launch approvals as the rewriter does
         # (``hashing.gateway_path``). Computed before PATH is rewritten below.
         env[GATEWAY_PATH_ENV] = await asyncio.to_thread(gateway_path)
+        hand_registered_path_dirs(env)  # gatewayd composes no platform of its own
         # Repair the Kerberos ccache pointer for pooled MCP backends so a
         # long-lived background daemon's forked children inherit a usable
         # ticket for any credential-gated MCP server. Off the loop: it stats

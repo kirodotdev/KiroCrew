@@ -8,7 +8,6 @@ every free-text field and metadata key is redacted before the reader sees the ro
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,6 +21,7 @@ from test_shared_crew_teammate_owner_access import _fresh, _request  # noqa: F40
 from token_auth_helpers import clear_nonces  # noqa: F401
 
 from kiro_crew.dashboard.handlers import core_security, sel_failures
+from kiro_crew.sel import SelVerification
 
 pytestmark = pytest.mark.usefixtures("host_isolation")
 
@@ -30,9 +30,7 @@ def _fake_log() -> MagicMock:
     log = MagicMock()
     log.recent.return_value = []
     log.dropped_events = 0
-    log.verify_integrity.return_value = SimpleNamespace(
-        total=0, valid=0, history_verifiable=True, reason=""
-    )
+    log.verify_integrity.return_value = SelVerification(0, 0, True, "")
     return log
 
 

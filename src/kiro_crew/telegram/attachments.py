@@ -47,7 +47,8 @@ __all__ = [
 _BOT_API_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 #: Extensions for the mimetypes Telegram delivers WITHOUT a ``file_name`` --
-#: voice notes and video_notes carry only ``file_id`` + ``mime_type``. Pinned
+#: voice notes carry only ``file_id`` + ``mime_type``, and a video_note carries no
+#: ``mime_type`` either, so ``_build_inbound`` supplies ``video/mp4``. Pinned
 #: rather than left to ``mimetypes.guess_extension`` because that maps
 #: ``audio/ogg`` to ``.oga``, which some transcription backends reject.
 _MIME_EXT_OVERRIDES = {
@@ -95,11 +96,9 @@ def _to_attachment(raw: Any) -> Attachment:
     if isinstance(file_name, str) and file_name:
         name = file_name
     else:
-        # Voice notes and video_notes have NO file_name. A literal "file"
-        # fallback gave the downloaded temp file a ".file" suffix, and the
-        # transcription backend keys off the extension -- so the voice memo was
-        # downloaded, handed over, and then rejected as an unknown format.
-        # Derive the extension from mime_type instead.
+        # Voice notes and video_notes have NO file_name. The transcription
+        # backend keys off the extension, so a bare "file" fallback name would
+        # be rejected as an unknown format; derive the extension from mime_type.
         name = f"file{_ext_for_mime(mimetype)}"
     file_id = raw.get("file_id")
     url = file_id if isinstance(file_id, str) else ""

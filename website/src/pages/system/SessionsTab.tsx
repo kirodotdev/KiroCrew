@@ -34,7 +34,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import InfoTip from '../../components/InfoTip'
 import { SettingRef } from '../../components/settingRef/SettingRef'
 import SegmentedControl, { type Segment } from '../../components/SegmentedControl'
-import { fmtNumber, fmtPercent } from '../../i18n/format'
+import { fmtList, fmtNumber, fmtPercent } from '../../i18n/format'
 import { MemoryBreakdownButton } from './MemoryBreakdown'
 import {
   buildTree,
@@ -822,6 +822,25 @@ export default function SessionsTab({ planeStateRef }: Props) {
                                   }
                                   return i18nT('pages.sessionsTab.created_by', { name })
                                 })()}
+                              </span>
+                            )}
+                            {/* The servers this runtime's harness starts from its own
+                                config (Codex's config.toml) beside Crew's, as visible
+                                text for the same reason as the line above. The row's
+                                memory and process figures already count them. */}
+                            {!grouped && (r.configMcp?.length ?? 0) > 0 && (
+                              <span className="block whitespace-normal break-words leading-tight text-[10.5px] text-muted cursor-default">
+                                {i18nT('pages.sessionsTab.config_mcp', {
+                                  names: fmtList(
+                                    [
+                                      ...(r.configMcp ?? []),
+                                      ...((r.configMcpMore ?? 0) > 0
+                                        ? [i18nT('pages.sessionsTab.config_mcp_more', { count: r.configMcpMore })]
+                                        : []),
+                                    ],
+                                    { type: 'unit' },
+                                  ),
+                                })}
                               </span>
                             )}
                           </span>

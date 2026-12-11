@@ -174,6 +174,94 @@ class TestCreditsAndElapsedKeys:
         assert "credits" not in final and "credits" not in chunk
 
 
+_USAGE_KEYS = ("costUsd", "inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens")
+
+
+class TestCostAndTokenKeys:
+    """``costUsd`` and the four token counts sit flat beside ``credits``. Each
+    key is present only above zero; absent means "not reported", not zero."""
+
+    def test_single_carries_the_cost_and_every_token_count(self) -> None:
+        m = single_completion_meta(
+            agent_id="a1",
+            outcome=OUTCOME_OK,
+            cost_usd=0.1134567,
+            input_tokens=1200,
+            output_tokens=340,
+            cached_read_tokens=5000,
+            cached_write_tokens=70,
+        )
+        assert [m[key] for key in _USAGE_KEYS] == [0.1134567, 1200, 340, 5000, 70]
+        assert all(type(m[key]) is int for key in _USAGE_KEYS[1:])
+
+    def test_a_cost_without_tokens_adds_the_cost_alone(self) -> None:
+        m = single_completion_meta(agent_id="a1", outcome=OUTCOME_OK, cost_usd=0.11)
+        assert [key for key in _USAGE_KEYS if key in m] == ["costUsd"]
+
+    def test_tokens_without_a_cost_add_no_cost_key(self) -> None:
+        m = single_completion_meta(
+            agent_id="a1", outcome=OUTCOME_OK, cost_usd=0.0, input_tokens=9, output_tokens=4
+        )
+        assert [key for key in _USAGE_KEYS if key in m] == ["inputTokens", "outputTokens"]
+
+    def test_a_zero_token_count_is_omitted_beside_positive_ones(self) -> None:
+        m = single_completion_meta(
+            agent_id="a1",
+            outcome=OUTCOME_OK,
+            input_tokens=9,
+            output_tokens=4,
+            cached_read_tokens=0,
+            cached_write_tokens=2,
+        )
+        assert "cachedReadTokens" not in m
+        assert (m["inputTokens"], m["outputTokens"], m["cachedWriteTokens"]) == (9, 4, 2)
+
+    def test_a_credit_billed_run_with_no_tokens_reads_as_before(self) -> None:
+        # kiro-cli: every token field and the dollar cost are zero.
+        m = single_completion_meta(
+            agent_id="a1",
+            outcome=OUTCOME_OK,
+            credits=3.25,
+            elapsed=12.4,
+            cost_usd=0.0,
+            input_tokens=0,
+            output_tokens=0,
+            cached_read_tokens=0,
+            cached_write_tokens=0,
+        )
+        assert m == single_completion_meta(
+            agent_id="a1", outcome=OUTCOME_OK, credits=3.25, elapsed=12.4
+        )
+        assert not any(key in m for key in _USAGE_KEYS)
+
+    @pytest.mark.parametrize(
+        "bad", [None, -1, -0.5, 0, True, float("nan"), float("inf"), "12", 12.0, 12.5]
+    )
+    def test_a_token_count_that_is_not_a_positive_integer_is_omitted(self, bad: object) -> None:
+        m = single_completion_meta(
+            agent_id="a1",
+            outcome=OUTCOME_OK,
+            input_tokens=bad,  # type: ignore[arg-type]
+            output_tokens=3,
+        )
+        assert "inputTokens" not in m and m["outputTokens"] == 3
+
+    @pytest.mark.parametrize("bad", [None, -0.01, 0.0, True, float("nan"), float("inf"), "0.11"])
+    def test_a_cost_that_is_not_a_known_positive_number_is_omitted(self, bad: object) -> None:
+        m = single_completion_meta(
+            agent_id="a1",
+            outcome=OUTCOME_OK,
+            cost_usd=bad,  # type: ignore[arg-type]
+            output_tokens=3,
+        )
+        assert "costUsd" not in m and m["outputTokens"] == 3
+
+    def test_a_wave_chunk_carries_no_cost_or_token_keys(self) -> None:
+        final = wave_final_meta(chunk=1, chunks=1, ok=1, failed=0, stopped=0, total=1, credits=1.0)
+        chunk = wave_chunk_meta(chunk=1, chunks=2, delivered=1, total=2, running=1, credits=1.0)
+        assert not any(key in final or key in chunk for key in _USAGE_KEYS)
+
+
 class TestDrainStampsMetaOntoRow:
     @pytest.mark.asyncio
     async def test_single_completion_meta_lands_on_the_subagent_row(self, tmp_path) -> None:

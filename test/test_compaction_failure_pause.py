@@ -26,6 +26,7 @@ from kiro_crew.messaging.queue_drain import (
 )
 from kiro_crew.session import SessionManager
 from kiro_crew.session_compaction import COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS
+from kiro_crew.session_map import COMPACTED_FLAG, SessionMap
 from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
 
@@ -411,6 +412,9 @@ async def test_a_kept_session_rearms_the_startup_context_only_without_a_status(s
 
     assert result == "failed"
     assert mgr._sessions[key] is session
+    # The kept session's mark is on disk too, so a restart still owes it.
+    assert (SessionMap().get_flag(key, COMPACTED_FLAG) is True) is rearmed
+    session.needs_context_reinjection = False  # what a restart leaves
     assert mgr.consume_needs_reinjection(key) is rearmed
     order.remove("fail-start")
     await mgr.close_all()

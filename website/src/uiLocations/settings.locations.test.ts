@@ -58,6 +58,26 @@ describe('settings area locations', () => {
     })
   }
 
+  it('takes the Summarize now guide to the global store, even from a bot store', async () => {
+    const { GUIDE_PLANS } = await import('./guidePlans.gen')
+    const { alreadyAt } = await import('../guide/guideActions')
+    for (const id of ['memory.summarize-now', 'memory.settings-tab']) {
+      const placements = GUIDE_PLANS[id].placements
+      expect(placements.length, id).toBeGreaterThan(0)
+      for (const { route } of placements) {
+        // A bot store (`?store=<bot>`) draws a page without the button: the guide navigates away from it.
+        expect(alreadyAt(route!, { pathname: '/settings/memory', search: '?store=helper' }), id).toBe(false)
+        expect(alreadyAt(route!, { pathname: '/settings/memory', search: '' }), id).toBe(false)
+        // Already on the global store: it stays.
+        expect(alreadyAt(route!, { pathname: '/settings/memory', search: '?store=default' }), id).toBe(true)
+      }
+    }
+    // ...and `store=default` is the global store, the one that draws the button.
+    const memoryTab = src('../pages/overview/MemoryTab.tsx')
+    expect(memoryTab).toContain("selectedStore === 'default' ? '' : selectedStore")
+    expect(memoryTab).toContain("uiLocation('memory.summarize-now')")
+  })
+
   it('finds the memory page as its own Settings entry, not an Overview card', () => {
     const tab = byId.get('settings.tab.memory')
     expect(tab?.placements.map(p => p.route)).toEqual(['/settings/memory'])

@@ -248,7 +248,14 @@ paths:
         `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant''s
         clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A
         revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends
-        an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.'
+        an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.
+
+
+        Entitlement amendment, 2026-12-07, proposed. For a grant made through local authorization the body may also
+        hold `entitlements`, the grant''s new full list, which may only drop entitlements it holds; naming another
+        is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the
+        app''s tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it
+        unlocks stays on the grant.'
       requestBody:
         required: true
         content:
@@ -558,7 +565,8 @@ paths:
         '400':
           description: 'invalid_request: a malformed body or field, or bots of an approval that are not a subset of
             the requested Bots or name a Bot this Kiro Crew does not have. invalid_scope: the scopes of an approval are
-            empty, repeat a scope, or name a scope the app did not ask for'
+            empty, repeat a scope, or name a scope the app did not ask for, or give a scope without the entitlement
+            it needs (proposed amendment, 2026-12-07)'
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -614,6 +622,18 @@ paths:
                       message: this request was already answered
                       param: null
                       request_id: req_01JBXQ4K7Y2M
+        '422':
+          description: 'entitlement_not_requested: the entitlements of an approval name one the app did not ask for,
+            or repeat one; nothing is recorded (proposed amendment, 2026-12-07)'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
@@ -1274,6 +1294,14 @@ components:
             the product keeps elsewhere. The request must fit aiohttp's 8190-byte request line.
             The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives
             400 invalid_request, and the owner gives a shorter list.
+        requested_entitlements:
+          type: array
+          items:
+            $ref: ./components.yaml#/components/schemas/Entitlement
+          description: The entitlements the app asked for in the space-separated entitlements parameter of GET
+            /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together
+            with it, and memory.global and quota.elevated are refused when asked, with error=invalid_scope on the
+            redirect (proposed amendment, 2026-12-07).
         created_at:
           $ref: ./components.yaml#/components/schemas/Timestamp
         expires_at:
@@ -1300,6 +1328,12 @@ components:
           items:
             type: string
           description: Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)
+        granted_entitlements:
+          type: array
+          items:
+            $ref: ./components.yaml#/components/schemas/Entitlement
+          description: Only when approved; the entitlements the owner gave, which may be none (proposed amendment,
+            2026-12-07).
         scope_notices:
           type: object
           additionalProperties:
@@ -1385,6 +1419,15 @@ components:
           - none
           description: 'Only with approve: the memory setting of a grant that is given bots:chat. Left out: read.
             Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).'
+        entitlements:
+          type: array
+          items:
+            $ref: ./components.yaml#/components/schemas/Entitlement
+          description: 'Only with approve: the entitlements to give, a subset of requested_entitlements with no
+            repeat. Left out: none, because an entitlement is never given by default. One the app did not ask for is
+            422 entitlement_not_requested. A scope that needs an entitlement is given only with it: scopes naming
+            one without it is 400 invalid_scope, and scopes left out leaves out each such scope whose entitlement is
+            not given (proposed amendment, 2026-12-07).'
         chat_titles:
           type: boolean
           description: 'Only with approve: whether a grant that is given chats:list lists titles. Left out: true. Kept
@@ -1607,8 +1650,9 @@ components:
           items:
             $ref: ./components.yaml#/components/schemas/Entitlement
           description: The entitlements on the app's registration record (read only). An app registered with Kiro
-            gets them through publication review (a restricted entitlement needs one more request with a reason);
-            for a local-development app the owner grants them on this crew.
+            gets them through publication review (a restricted entitlement needs one more request with a reason).
+            For a grant made through local authorization they are those the owner gave in the decision and has not
+            taken back with PATCH (proposed amendment, 2026-12-07).
         ent_mode:
           enum:
           - reviewed
@@ -1766,6 +1810,14 @@ components:
         notify_per_hour:
           type: integer
           minimum: 0
+        entitlements:
+          type: array
+          items:
+            $ref: ./components.yaml#/components/schemas/Entitlement
+          description: 'The new full list; it may only drop entitlements the grant holds. Naming one the grant does
+            not hold is 422 entitlement_not_held, and the grant is not changed. Dropping one keeps the scope it
+            unlocks: the app''s next call that needs it is 403 entitlement_required (proposed amendment,
+            2026-12-07).'
         bots:
           type: object
           additionalProperties: false

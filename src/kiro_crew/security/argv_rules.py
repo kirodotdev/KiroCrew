@@ -28,7 +28,7 @@ from collections.abc import Callable
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import rm_floor as _rm
 from . import shell_normalizer as _shell
-from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES
+from .denied_rules import _SHELL_TITLE_PREFIX, BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES
 from .shell_normalizer import _strip_win_program_suffix
 
 #: Programs that run another command from their arguments, as
@@ -849,7 +849,9 @@ _COULD_NAME = {program: _could_name(program) for program, _ in _PREDICATES.value
 
 #: rule id -> catalog pattern, for every rule matched here.
 ARGV_RULE_BY_ID: dict[str, str] = {
-    rule.id: rule.pattern for rule in BUILTIN_DENIED_RULES if rule.id in _PREDICATES
+    rule.id: rule.pattern
+    for rule in (*BUILTIN_DENIED_RULES, *PIN_ONLY_DENIED_RULES)
+    if rule.id in _PREDICATES
 }
 #: The catalog patterns the regex tier must NOT run (this module enforces them).
 ARGV_RULE_PATTERNS: frozenset[str] = frozenset(ARGV_RULE_BY_ID.values())

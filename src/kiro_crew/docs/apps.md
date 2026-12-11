@@ -17,7 +17,7 @@ Two main pages, one set of data:
 
 | Page | Route | What it is for |
 |---|---|---|
-| **Discover** | `/apps` | The storefront: featured collections, a category rail, and every app the catalog offers. Install from here. |
+| **Discover** | `/apps` | The storefront: featured collections, a category rail, and every app the catalog offers. Install from here. The All apps list sorts by **Recommended** (the apps people open and keep most, with two picks to explore among the first ten that change each day) unless you pick **Name**, **Category** or **Recently updated** (newest update first, apps with no update date last); under Recommended a search lists its matches by name. |
 | **Library** | `/apps/library` | Your installed apps as an icon grid: enabled apps first, disabled ones in their own section below. Click a tile to open the app; its ⋯ menu holds the actions that apply to it in its current state. |
 | Detail | `/apps/detail/:name` | One app's description, screenshots, highlights, publisher and version. On the desktop app, another program can open it with `kirocrew://apps/detail/<name>`; the link shows the page and nothing more. |
 | Updates | `/apps/-/updates` | Every pending update in one worklist, with **Update All**; below it, enabled apps with permissions waiting for approval. |
@@ -30,6 +30,11 @@ catalog alone carries is not on it until the fetch succeeds again. Library is
 unaffected: it reads your own machine, so everything installed is still listed.
 **Sources** (the gear in the Discover header) is where you add an organization's own
 registry, or install a local directory from a path.
+
+Installing or updating an App Store app needs git on this machine. Without it, the
+install or update stops before it starts and leaves the app as it was: the page says
+git is missing, links to a git download for your system, and offers **Retry**. On
+Windows, Retry also finds a Git for Windows you install after the gateway started.
 
 Library's header has a **Discover apps** button that opens Discover. To take the
 Discover row off the left rail, turn off **Show Discover in the sidebar** in

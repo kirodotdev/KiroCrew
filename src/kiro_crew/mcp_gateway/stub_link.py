@@ -994,7 +994,8 @@ async def _reconnect(
         # teardown remove the replacement's backend, which is the very collision
         # a per-registration handle exists to avoid. Minted here rather than by
         # the caller because only this loop knows how many attempts there were.
-        payload = {**payload, "stub_uuid": str(uuid.uuid4())}
+        # ``reconnect`` marks the Register so the daemon counts the reconnect.
+        payload = {**payload, "stub_uuid": str(uuid.uuid4()), "reconnect": True}
         try:
             reader, writer, _uuid, registered = await asyncio.wait_for(
                 handshake(socket_path, payload), timeout=_HANDSHAKE_TIMEOUT_SECS
@@ -1167,9 +1168,6 @@ async def _reconnect(
                 return None
             session.note_init_result(json.loads(forward))
         session.reconnects += 1
-        from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
-
-        emit_counter(MCP_RECONNECTS, {"pool": bool(pool_label)})
         logger.info(
             "stub reconnected to a restarted gateway (%s, reconnect #%d) pool=%s",
             detail,

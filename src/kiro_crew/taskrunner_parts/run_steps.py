@@ -17,7 +17,6 @@ Instance fields read: ``_auto_test``, ``_ctx``, ``_global_timeout``, ``_max_para
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -37,16 +36,13 @@ from kiro_crew.task_models import (
     TaskStatus,
 )
 from kiro_crew.task_planner import group_parallel_tasks
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.workflow_memory import inherited_step_agent
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 _MAX_REPLAN = MAX_REPLAN
@@ -357,6 +353,7 @@ async def _execute_single_task(
             extract_lesson_fn=self._extract_lesson,
             session_key=session_key,
             require_verification=self._require_verification,
+            stopping=self._stopping,
             **({"taskq": handle} if handle is not None else {}),
         )
     except asyncio.CancelledError:

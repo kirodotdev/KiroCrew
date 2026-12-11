@@ -37,6 +37,7 @@ from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
+    from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.subagent import SubagentDelivery
@@ -71,6 +72,7 @@ class _ChatSlot:
         "trigger_skills",
         "context_withheld",
         "app_agent_owner",
+        "reply_language",
         "session_title_notice",
         "_model_withheld",
         "_model_withheld_for",
@@ -125,6 +127,7 @@ class _ChatSlot:
         "_rejection_reasons",
         "_trust_held",
         "_trust_card_scoped",
+        "_trust_owner_set",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -143,8 +146,11 @@ class _ChatSlot:
         "_title_task",
         "_fork_title_spent",
         "_summary_in_flight",
+        "_summary_pass_owed",
         "_summary_turn_mark",
+        "_summary_turn_generation",
         "_detail_render_lock",
+        "_live_thinking",
         "_last_stop_reason",
         "_created_by",
         "_attribution",
@@ -197,6 +203,7 @@ class _ChatSlot:
         "_stop_escalated_card_id",
         "_pending_reset_history_key",
         "_pending_reset_clears_cwd",
+        "_pending_reset_project_only",
         "_pending_discard_conversation_key",
         "_pending_discard_from_wake",
         "_pending_discard_drops_plan",
@@ -358,6 +365,7 @@ class _ChatSlot:
         "_turn_in_flight_prompt",
         "_restored_turn_marker",
         "_active_turn_session_key",
+        "_active_turn_history_key",
         "_responsive",
         "_side",
         "_acp_client",
@@ -469,6 +477,7 @@ class _ChatSlot:
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
     app_agent_owner: str
+    reply_language: str
     session_title_notice: dict[str, str] | None
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -500,8 +509,11 @@ class _ChatSlot:
     _title_retry_pending: bool
     _fork_title_spent: bool
     _summary_in_flight: bool
+    _summary_pass_owed: bool
     _detail_render_lock: asyncio.Lock
+    _live_thinking: LiveThinking
     _summary_turn_mark: int
+    _summary_turn_generation: int
     _last_stop_reason: str
     _created_by: str
     _attribution: Any
@@ -539,6 +551,7 @@ class _ChatSlot:
     _project_hooks_last_shown: dict[str, Any]
     _pending_reset_history_key: str | None
     _pending_reset_clears_cwd: bool
+    _pending_reset_project_only: bool
     _pending_discard_conversation_key: str | None
     _pending_discard_from_wake: bool
     _pending_discard_drops_plan: bool
@@ -629,6 +642,7 @@ class _ChatSlot:
     _rejection_reasons: dict[str, tuple[asyncio.Future[str], str]]
     _trust_held: bool
     _trust_card_scoped: bool
+    _trust_owner_set: bool
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -691,6 +705,7 @@ class _ChatSlot:
     _file_changes_flush: asyncio.Future[None] | None
     linked_session_key: str
     _active_turn_session_key: str
+    _active_turn_history_key: str
     _responsive: Any
     _side: SideState | None
     _acp_client: None

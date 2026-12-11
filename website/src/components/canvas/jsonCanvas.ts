@@ -32,7 +32,7 @@
 import { readDefaults } from './canvasDefaults'
 import { toHex } from './colorMath'
 import {
-  CANVAS_KIND, CANVAS_SCHEMA, DEFAULT_SIZE, SWATCH_STYLE, SWATCHES, alignOf, fontSizeOf, lookOf, emphasisOf, newId, textStyleOf, toSwatch,
+  CANVAS_KIND, CANVAS_SCHEMA, DEFAULT_SIZE, SWATCH_STYLE, SWATCHES, alignOf, valignOf, fontSizeOf, lookOf, emphasisOf, newId, textStyleOf, toSwatch,
   type Canvas, type Connector, type ConnectorArrows, type ConnectorLine, type ConnectorSide, type Pt, type Shape, type ShapeKind, type Swatch,
 } from './canvasModel'
 
@@ -129,10 +129,12 @@ function readShape(o: Obj, id: string): Shape {
     text,
     color,
     ...(o.locked === true ? { locked: true } : {}),
+    ...(typeof o.shadow === 'boolean' && kind !== 'section' && kind !== 'text' ? { shadow: o.shadow } : {}),
     ...look,
     ...(kind === 'text' ? textStyleOf(o) : {}),
     ...(kind === 'section' ? {} : emphasisOf(o)),
     ...alignOf(kind, o.align),
+    ...valignOf(kind, o.valign),
     ...fontSizeOf(kind, o.fontSize),
   }
 }
@@ -295,6 +297,7 @@ function writeShape(s: Shape): Obj {
     ...(s.border ? { border: s.border } : {}),
     ...(s.borderColor ? { borderColor: s.borderColor } : {}),
     ...(s.borderHex ? { borderHex: s.borderHex } : {}),
+    ...(s.shadow !== undefined ? { shadow: s.shadow } : {}),
     ...(s.ink ? { ink: s.ink } : {}),
     ...(s.inkHex ? { inkHex: s.inkHex } : {}),
     ...(s.fontSize !== undefined ? { fontSize: s.fontSize } : {}),
@@ -303,6 +306,7 @@ function writeShape(s: Shape): Obj {
     ...(s.underline ? { underline: true } : {}),
     ...(s.strike ? { strike: true } : {}),
     ...(s.align ? { align: s.align } : {}),
+    ...valignOf(s.kind, s.valign),
     ...(s.locked ? { locked: true } : {}),
   }
 }

@@ -513,7 +513,7 @@ class Ref:
     to_seq: int | None = None
 
     def __post_init__(self) -> None:
-        if self.unit not in KINDS:
+        if not isinstance(self.unit, str) or self.unit not in KINDS:
             raise CrewLogError(
                 f"ref unit must be one of {sorted(KINDS)}: {self.unit!r}",
                 code=CODE_BAD_REF,

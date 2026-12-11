@@ -19,7 +19,6 @@ Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_sessions``,
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,6 +33,7 @@ from kiro_crew.task_reporter import (
     load_checkpoint,
     save_progress,
 )
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_inputs import (
     _UNATTENDED_SOURCES,
     _decompose_yaml_with_audit,
@@ -54,10 +54,6 @@ if TYPE_CHECKING:
 _NO_PLAN = "Failed to decompose spec into tasks"
 
 
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
-
-
 def _observe_background_completion(task: asyncio.Task[None]) -> None:
     """Retrieve failures even after bookkeeping drops the task; awaiting still raises."""
     if not task.cancelled():
@@ -68,6 +64,8 @@ def _observe_background_completion(task: asyncio.Task[None]) -> None:
 
 
 _MAX_CONCURRENT_TASKS = 3  # max simultaneous task runs
+#: Finished runs other than cron runs that a start keeps; it prunes the older ones.
+_FINISHED_RUNS_KEPT = 10
 
 
 def _admission_closed(self: TaskRunner) -> bool:
@@ -381,7 +379,6 @@ async def start_background(
     get lessons and project context only. *memory_default* marks a run the
     model's ``task_run`` started without naming it: agent.subagent_memory decides.
     """
-    requested_id = task_id  # the pruning loops below rebind ``task_id``
     execution = await capture_admission_execution(
         self._ctx,
         session_key,
@@ -429,28 +426,26 @@ async def start_background(
             )
 
         completed = [
-            task_id
-            for task_id, run in self._runs.items()
+            done_id
+            for done_id, run in self._runs.items()
             if run.status in ("completed", "failed", "cancelled")
         ]
-        # Always purge completed cron runs; keep last 10 others.
-        cron_done = [task_id for task_id in completed if self._runs[task_id].source == "cron"]
-        for task_id in cron_done:
-            self._runs.pop(task_id, None)
-            self._stall_cancelled_ids.discard(task_id)
-            self._run_session_keys.pop(task_id, None)
-        other_done = [task_id for task_id in completed if task_id in self._runs]
-        for task_id in other_done[:-10]:
-            self._runs.pop(task_id, None)
-            self._stall_cancelled_ids.discard(task_id)
-            self._run_session_keys.pop(task_id, None)
+        # Finished cron runs are always purged.
+        cron_done = [done_id for done_id in completed if self._runs[done_id].source == "cron"]
+        for done_id in cron_done:
+            self._runs.pop(done_id, None)
+            self._stall_cancelled_ids.discard(done_id)
+            self._run_session_keys.pop(done_id, None)
+        other_done = [done_id for done_id in completed if done_id in self._runs]
+        for done_id in other_done[:-_FINISHED_RUNS_KEPT]:
+            self._runs.pop(done_id, None)
+            self._stall_cancelled_ids.discard(done_id)
+            self._run_session_keys.pop(done_id, None)
 
-        if not requested_id:
+        if not task_id:
             task_id = mint_task_id(self, spec_path)
-        elif _task_id_taken(self, requested_id):
-            raise ValueError(f"task id {requested_id} is already in use")
-        else:
-            task_id = requested_id
+        elif _task_id_taken(self, task_id):
+            raise ValueError(f"task id {task_id} is already in use")
         self._start_ids_in_flight.add(task_id)
 
         try:

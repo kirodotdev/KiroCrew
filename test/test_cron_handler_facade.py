@@ -80,6 +80,7 @@ _MEMBER_SCOPED = frozenset(
         "api_lessons",
         "api_lessons_create",
         "api_lessons_delete",
+        "api_lessons_trigger",
         "api_lessons_update",
     }
 )
@@ -111,6 +112,7 @@ _ROUTES = frozenset(
         "api_lessons",
         "api_lessons_create",
         "api_lessons_delete",
+        "api_lessons_trigger",
         "api_lessons_update",
     }
 )

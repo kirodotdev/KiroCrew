@@ -157,6 +157,34 @@ class GatewayLifecycleProvider(Protocol):
         """
         ...
 
+    def overnight_target(self) -> str:
+        """The version a restart now would bring in through this edition's launcher, or "".
+
+        Read by the overnight update (``kiro_crew.update_overnight``) off the event
+        loop. Answer a version only when ``restart_launcher()`` really starts it;
+        never install anything here. "" leaves the decision to the core (a staged
+        managed venv build). An error reads as "".
+        """
+        ...
+
+    def overnight_supported(self) -> bool:
+        """True when this edition's own restart path can bring an update in overnight here.
+
+        Read off the event loop for the Update overnight switch: where it is
+        True the switch stays usable even when the core's own effect is only to
+        notify (a policy provider). Cheap; installs nothing. An error reads as False.
+        """
+        ...
+
+    def overnight_busy(self) -> str:
+        """A reason the gateway is not idle that its own census cannot see, or "".
+
+        For work outside the gateway (a terminal chat, say); while it is non-empty
+        the overnight update keeps its short grace going, then restarts anyway.
+        An error reads as "". It is called on the event loop, so it must not block.
+        """
+        ...
+
 
 class AgentRuntime(Protocol):
     """The agent runtime: managed MCP servers, first-run setup, repositories worked in place."""
@@ -204,6 +232,48 @@ class AgentRuntime(Protocol):
         ``PlatformCompositionError`` propagates out of ``ensure``. Public
         Default ``False``: every repository gets a Bot worktree. v1 addition
         (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+    def worker_worktree_subpath(self, repo: str) -> "tuple[str, ...] | None":
+        """Where each worker's OWN worktree of *repo* goes, or ``None`` for the Bot's shared one.
+
+        WIRED: ``crewmate_worktree.ensure`` asks this with the real path of the
+        repository's checkout root, for a worker turn, before it makes a worktree.
+        ``None`` (the Default): the Bot's one worktree of *repo*, shared by its
+        workers. A tuple of one to three plain folder names: each worker gets its
+        own worktree at ``<Bot worktrees>/workers/<worker>/<names...>``, on the
+        branch ``<prefix><slug>/<worker>/<repo>``, removed when that worker's
+        session is closed. The folders above the last name are made for it and
+        belong to the edition's layout (a build workspace root, for example). Any
+        other answer is ``None`` with a warning. ``make_run_worktree``
+        (``spawn_run`` ``isolate: "worktree"``) asks it too and refuses a
+        repository it lays out, since the run's folder beside the checkout has no
+        such layout. Asked off the event loop. Read
+        through ``safe_context_call``: a runtime without it, or one that raises,
+        answers ``None``. v1 addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+    def prepare_worktree(self, repo: str, path: str) -> None:
+        """Set up the worktree the gateway just added at *path*, before a worker runs there.
+
+        WIRED: ``crewmate_worktree.ensure``, once, right after ``git worktree add``
+        of *repo* succeeds, for the shared and the per-worker layout alike. A raise
+        undoes the add (folder, registration, and a branch the add cut) and the
+        worker gets no worktree of *repo*. Called off the event loop. A runtime
+        without the method skips it. Default: nothing. v1 addition.
+        """
+        ...
+
+    def release_worktree(self, repo: str, path: str) -> None:
+        """Tidy up after the gateway removed the worktree of *repo* at *path*.
+
+        WIRED: every ``git worktree remove`` the gateway itself runs on a Bot's
+        worktree (a worker's session closed, the Bot removed), after it succeeds.
+        A worktree kept because it is dirty is not released. A raise is logged and
+        changes nothing else. Called off the event loop. A runtime without the
+        method skips it. Default: nothing. v1 addition.
         """
         ...
 
@@ -1238,6 +1308,11 @@ BUILTIN_PROVISIONER_ID = "aws_ec2"
 # one import path: ``interfaces_runtime`` (runtime-service / frontend) and
 # ``interfaces_structural`` (install / structural, and the feature apps).
 from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-exported
+    DECISION_MODEL_FIRST,
+    DECISION_MODEL_HIDDEN,
+    DECISION_MODEL_LAST,
+    DECISION_MODEL_OFFERED,
+    DECISION_MODEL_UNAVAILABLE,
     PROVIDER_ACTION_LOGIN,
     AcceptanceCheckProvider,
     AudioChunk,
@@ -1246,6 +1321,11 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     CloudInstancePolicy,
     CloudInstancePolicyProvider,
     DashboardContributor,
+    DecisionCall,
+    DecisionModelEntry,
+    DecisionModelOffer,
+    DecisionModelRegistry,
+    DecisionRefused,
     FeedbackTrackerProvider,
     JailProvider,
     MobileConnectMethod,

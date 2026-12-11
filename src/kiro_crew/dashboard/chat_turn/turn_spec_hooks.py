@@ -9,9 +9,13 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_files import is_kirocrew_default_agent
+from kiro_crew.agent_files import is_kirocrew_default_agent, is_owned_agent_name
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
-from kiro_crew.agent_sdk.kas_engine import discards_mcp_oauth, sends_mcp_client_secret
+from kiro_crew.agent_sdk.kas_engine import (
+    discards_mcp_oauth,
+    oauth_version_features,
+    sends_mcp_client_secret,
+)
 from kiro_crew.agent_sdk.kas_telemetry_notice import notice_gets_row
 from kiro_crew.agent_sdk.spec_hooks import (
     _MAX_SPEC_HOOKS,
@@ -300,6 +304,8 @@ async def _prepare_spec_hooks(
                 # takes the secret through `setClientSecret`.
                 withholds_oauth_secret=on_kas,
                 sends_oauth_secret=on_kas and sends_mcp_client_secret(client),
+                # A block that keeps only an `oauth.mode` reaches an engine whose version takes it.
+                oauth_features=oauth_version_features(client) if on_kas else frozenset(),
                 # The session and app the KAS projection judged `trustedAgents` for.
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
@@ -555,7 +561,14 @@ async def _surface_kas_project_hooks(
         logger.debug("could not check %r's folder hooks for the notice", agent, exc_info=True)
         return
     state_ = found.state
-    now = (state_, found.path, found.blocked_path, found.blocked_reason, found.hooks)
+    now = (
+        state_,
+        found.path,
+        found.blocked_path,
+        found.blocked_reason,
+        found.hooks,
+        found.fingerprint,
+    )
     shown = getattr(slot, "_project_hooks_last_shown", None)
     if not isinstance(shown, dict):
         shown = {}
@@ -616,6 +629,9 @@ async def _surface_kas_project_hooks(
             # Read-only list for the row's "Show commands": redacted like the
             # row's text, cut to a bounded size.
             "project_hooks_commands": _project_hook_rows(found.hooks),
+            # The folder's hooks as of the read this row was drawn from: Turn on sends
+            # it back, and the gateway saves nothing when they changed by then.
+            "project_hooks_fingerprint": found.fingerprint,
             # The same notice for the state a successful click leads to, so the
             # card never reads "off" next to "Saved".
             "project_hooks_saved_text": _redact_display_text(
@@ -957,11 +973,13 @@ async def _notice_unread_steering(
     Only a custom agent: Crew's steering load serves the default agent alone. On
     Claude Code, Codex, OpenCode and Pi it sends the default agent's entries and steering trees
     itself, and elsewhere folder steering or member essentials can carry them, so
-    a row there could claim a loss that did not happen. Best-effort: a spec that
-    cannot be read renders no row rather than failing the turn.
+    a row there could claim a loss that did not happen. An agent Crew writes itself
+    (the team lead, the conductors) is not custom either: its spec is regenerated on
+    every boot, so the person reading the row could not act on it. Best-effort: a
+    spec that cannot be read renders no row rather than failing the turn.
     """
     agent = session_agent(client, agent)
-    if not agent or is_kirocrew_default_agent(agent):
+    if not agent or is_kirocrew_default_agent(agent) or is_owned_agent_name(agent):
         return
     project = spec_project_dir(client)
     try:
@@ -1218,8 +1236,11 @@ async def _fire(
                 # A policy refused the hook, so it never ran: a gate with no
                 # verdict, which blocks, a spec hook's as much as a Hooks-page
                 # hook's. Log the refusal itself, so it does not read like a hook
-                # that asked to block.
-                injected.append(f"BLOCKED:{r.hook_name}:{r.failure_detail}")
+                # that asked to block. A PreToolUse marker names the gateway (``system``):
+                # the policy is the cause, so the notice names the rule and keeps its
+                # remediation (``_pre_tool_block_hook_name``). Other events keep the name.
+                who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
+                injected.append(f"BLOCKED:{who}:{r.failure_detail}")
                 logger.warning(
                     "Hook %s refused by policy: %s",
                     r.hook_name,

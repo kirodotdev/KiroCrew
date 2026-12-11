@@ -26,9 +26,12 @@ setup dialog walks you through what this computer needs, one step at a time:
 3. **The desktop session check**, with the open-source driver on Windows and
    Linux. On macOS the built-in driver needs no setup step; its two privacy
    permissions show on the Setup card (see [macOS](#macos)).
-4. **Verify.** Kiro Crew lists your windows, reads one window's controls and
-   takes one picture. The check never clicks or types.
-5. **Ready.** The dialog says Ready only after the check passed.
+4. **Verify**, with the open-source driver. Kiro Crew lists your windows, reads
+   one window's controls and takes one picture. The check never clicks or types.
+5. **Ready.** With the open-source driver, the dialog says Ready only after the
+   check passed. With the built-in driver, Ready means Computer Use is on and
+   Kiro Crew runs in a desktop session it supports. On macOS its two permissions
+   show on the Setup card. No desktop check runs yet.
 
 The dialog keeps its place on the gateway, so you can close it at any point and
 pick up where you left off. If an agent's computer-use call was refused because
@@ -47,8 +50,9 @@ of the page. Nothing else turns it on or off, and an agent cannot.
 ## The driver
 
 Kiro Crew has two drivers: the **built-in driver** (its own, on macOS and
-Windows) and the **open-source driver** (the MIT-licensed cua-driver project). On
-Linux it uses the open-source driver. On Windows it uses the built-in driver
+Windows, and on Linux when you choose it) and the **open-source driver** (the
+MIT-licensed cua-driver project). On Linux it uses the open-source driver by
+default. On Windows it uses the built-in driver
 unless you set `"driver": "upstream"` in `computer_use.json` in Kiro Crew's data
 folder; the setup dialog then installs the open-source driver. On macOS Kiro Crew
 uses the built-in driver; the open-source driver is not offered on macOS yet, and choosing it there
@@ -82,12 +86,18 @@ macOS delivers a click to the target application alone, so your own pointer does
 not move and you can keep working while the agent drives another window. One
 route deliberately warps the real cursor, for a click that has to be physically
 real. The agent has to name that route explicitly, it is never chosen
-automatically, and it should warn you first.
+automatically, and it should warn you first. When the agent types into the app
+you have in front, your keyboard focus moves to the field it typed into. In both
+cases the cursor or focus stays where the action left it, and the tool result
+says so. When macOS cannot tell whether that app is the one in front, the result
+says your focus may have moved.
 
 ## Windows
 
-Windows has no permission screen for this. Setup installs the driver when needed,
-checks that Kiro Crew runs in your signed-in desktop session, then verifies.
+Windows has no permission screen for this. With the built-in driver, setup only
+checks that Kiro Crew runs in your signed-in desktop session; no desktop check
+runs yet. With the open-source driver, setup installs it when needed, checks the
+session, then verifies.
 
 With the open-source driver, clicks, typing and scrolling are delivered to the
 window in the background, so your pointer does not move. Some windows (browsers,
@@ -98,8 +108,9 @@ instead: input sent that way could land in a window kept on top, Kiro Crew's own
 included.
 
 Kiro Crew's own Windows driver has no per-process input delivery: a keystroke
-takes your keyboard focus and a coordinate click **moves your real cursor**, and
-the agent is required to tell you rather than succeed silently.
+takes your keyboard focus and a coordinate click **moves your real cursor**. Both
+stay where the action left them. The tool result says so every time, and the
+audit log records each cursor move.
 
 ## Linux
 
@@ -116,6 +127,49 @@ need a virtual input device (write access to `/dev/uinput`); when it is missing
 they are refused by name rather than faked, and the agent can click the control
 itself instead (a drag has no such route). The Setup card lists what is not available on
 your desktop.
+
+### The built-in Linux driver
+
+Kiro Crew also has its own Linux driver. It is off unless you choose it: set
+`"driver": "native"` in `computer_use.json` in Kiro Crew's data folder. The
+setting `auto` keeps the open-source driver.
+
+The built-in driver works only on an X11 desktop session. On a Wayland desktop,
+including apps that run under XWayland, it refuses every call and says why; use
+the open-source driver there. It also needs the accessibility (AT-SPI) bus.
+
+- Reading an app's controls, clicking a button, typing into a text field and
+  setting a value go through the accessibility bus. Your pointer does not
+  move. Typing replaces selected text, as a key press would. If the app then
+  takes only part of the text, or none of it, the result says how many selected
+  characters were removed. The removed text is not put back.
+- Clicking a text field gives it keyboard focus, which can bring its window to
+  the front, and the result says so.
+- A click or drag at a point is posted to the app's own window, so your
+  pointer does not move. X11 cannot confirm a posted click arrived, and many
+  apps (GTK and Qt among them) ignore posted clicks.
+- A key press, and typing into a control that cannot take text directly, give
+  the app keyboard focus first, and the result says so, even when the call
+  then fails.
+- Giving a text field focus leaves its caret and any selected text as they
+  were, so the next key does not replace what it holds; a field that selects
+  all its text on focus and will not undo it gets no keys.
+- A key such as `@` is pressed as your keyboard layout types it. One your
+  layout reaches only with AltGr is refused, and nothing is sent.
+- Keys and `global` clicks are refused while another program holds the
+  keyboard or the pointer, such as a password prompt, a screen locker or an
+  open menu.
+- The `global` click method moves your real pointer, and the result says so,
+  even when the click fails after the pointer moved. The agent has to name it.
+- A screenshot is taken only when no other window covers the app's window,
+  including the app's own dialogs and menus and a window of another program
+  embedded in it.
+- A text field Kiro Crew cannot prove is not a password field (GTK 4 and Qt
+  apps, among others) is treated as one: it is not typed into, a click on it
+  by its element is refused, and the window is not captured.
+- A Flatpak app's controls cannot be read, because it reaches the
+  accessibility bus through a proxy. Clicks at a point still work.
+- A scaled desktop (a scale factor above 1) is not supported yet.
 
 If the driver cannot be used at all, every computer-use tool returns a "not
 supported on this platform" refusal that says why.
@@ -134,6 +188,16 @@ driver to **auto** or **native**.
 **The driver is not answering.** Choose **Restart driver** on the dialog or the
 Setup card. If it keeps happening, include the **Diagnostics** list when you
 report it.
+
+**An app stopped responding while the agent used it.** A computer-use action
+into that app can wait for it, and on Windows for as long as the app does not
+answer. At most four actions run at once. With four stuck, the agent's next
+actions wait behind them, and after 90 seconds each one reports that the gateway
+is not reachable. Closing chats is not held up. When Kiro Crew stops, an action
+still waiting its turn is not started: the agent is told that Kiro Crew is stopping
+and nothing was sent. Stopping waits only for the actions already running, and for
+at most ten seconds. Close the app, or force it to quit, and computer use answers
+again.
 
 **The driver download failed.** Nothing was installed. A network that blocks
 GitHub downloads stops the install: allow `github.com` and
@@ -158,6 +222,10 @@ graphical session, so it sees `DISPLAY` or `WAYLAND_DISPLAY` and the
 accessibility bus. A gateway started over SSH or from a system service has
 neither.
 
+**The built-in Linux driver says this is a Wayland session.** Log in with an X11
+session (on the login screen, pick one such as "GNOME on Xorg"), or set the
+driver back to `auto`.
+
 **Setup keeps failing.** **Reset setup** removes the driver Kiro Crew installed
 and starts the walk over. It does not remove any permission you granted.
 
@@ -169,6 +237,33 @@ and starts the walk over. It does not remove any permission you granted.
   Driving it would let the agent change its own security settings, including this
   one. On macOS the refusal covers every window of the dashboard's process, not
   just the visible one, and the refusal names the target so it is clear why.
+- **Apps are started by name only.** The agent can launch an app by the name the
+  system shows for it, such as Calculator. A path or a web address is refused on
+  every platform, before anything is looked up. A command line is never run
+  either: it matches no installed app's name, so nothing starts.
+- **An allowed-apps list matches installed programs.** When `allowed_apps` is not
+  empty, an entry on Windows covers a window only when the program file Windows
+  reports for it is under Program Files, System32, directly in the Windows folder
+  or in the Store package folder, the path to it goes through no link, and your
+  Windows account cannot change it or any folder that holds it, up to that install
+  folder. A folder your account owns, or could rename or give new permissions,
+  counts as one it can change, and so does one whose permissions cannot be checked.
+  Where Windows does not let your account read a folder's permissions, as with the
+  Store package folder, Kiro Crew asks Windows directly whether your account could
+  change it, without changing anything. A
+  per-user install, a copy in another folder or on another drive, a gateway running
+  with administrator rights or as 32-bit Python on 64-bit Windows, and the
+  downloaded driver are refused with a reason that says what to do: install the app
+  for all users, fix the permissions of the folder the reason names, restore the
+  default permissions of the system program that shows a window such as Settings,
+  start the app from its install folder rather than through a link, run the gateway
+  as a standard user on 64-bit Python, use the built-in driver, or empty
+  `allowed_apps` and block apps with `extra_denied_apps` instead. Under a non-empty
+  list the downloaded driver on Windows starts no app. When the built-in driver
+  cannot load, the refusal says so rather than suggesting another driver. On a
+  32-bit gateway on 64-bit Windows, windows of packaged apps such as Settings are
+  listed under their host's name rather than their title, whatever the list holds.
+  On macOS and Linux an entry still matches the app's name for now.
 
 ## How it drives a window
 

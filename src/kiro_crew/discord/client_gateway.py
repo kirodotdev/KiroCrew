@@ -289,7 +289,10 @@ async def _gateway_loop(self: DiscordClient) -> None:
             logger.warning("Discord gateway resume keeps failing; identifying fresh")
             self._session_id = ""
             self._seq = None
-        delay = min(1.0 * (2 ** (attempt - 1)), 60.0) + random.random()
+        # The exponent is capped before the power is taken: past 1,024 failures
+        # ``2 ** (attempt - 1)`` does not fit a float, and the OverflowError
+        # would end this loop.
+        delay = min(1.0 * (2 ** min(attempt - 1, 16)), 60.0) + random.random()
         logger.warning("Discord gateway disconnected (%s), reconnect in %.1fs", reason, delay)
         await asyncio.sleep(delay)
 
@@ -330,6 +333,16 @@ async def _run_connection(self: DiscordClient) -> None:
                     await self._handle_frame(ws, frame)
             finally:
                 self._ws = None
+                # A close another task started (the heartbeat's 4000) only marks the
+                # socket closing; leaving the ``async with`` would then send aiohttp's
+                # default 1000 first, which ends the Discord session. Send the resume
+                # code from here. ``close()`` and ``reconnect()`` stop the heartbeat
+                # before they close, so their deliberate 1000 is left alone.
+                if self._hb_task is not None and not self._closed and not ws.closed:
+                    try:
+                        await ws.close(code=_RESUME_CLOSE_CODE)
+                    except Exception:
+                        logger.debug("Discord gateway: resume close failed", exc_info=True)
         # Clean close only: classify the close code (4004 etc. surfaces
         # via ws.close_code). An exception path skips this block and gets
         # its log line from the gateway loop's reconnect handler instead.

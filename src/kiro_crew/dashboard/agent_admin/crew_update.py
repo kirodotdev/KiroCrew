@@ -458,7 +458,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             )
     harness_changed = False
     harness_refreshed = False
-    from kiro_crew.dashboard.bot_chat_follow import clear_tab_on_line, follow_bot_save, follow_mark
+    from kiro_crew.dashboard.bot_chat_follow import (
+        clear_tab_on_line,
+        follow_bot_save,
+        follow_mark,
+        follow_reload,
+    )
 
     # Before the write: the config watcher sees it too, and a follow it makes after
     # this mark means the chat is already on the saved value.
@@ -1014,6 +1019,8 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             async def _reload(index: int) -> web.Response | None:
                 if index == len(order):
                     await _persist()
+                    # The respawn below starts on the saved effort: no follow restarts it.
+                    follow_reload(state, name, agent)
                     await _refresh_session_defaults(request, name)
                     for s in slots:
                         # The chat's own picks were made for the old harness.

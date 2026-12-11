@@ -33,7 +33,6 @@ from kiro_crew.acp import runtime_wire as _rt_wire
 from kiro_crew.acp.client import CLIENT_NAME
 from kiro_crew.acp.frame_payload_sharing import RepeatedPayloads
 from kiro_crew.acp.harness import HarnessAdapter, harness_for
-from kiro_crew.acp.harness.kas_cloud import KasCloudSandboxHarness
 from kiro_crew.acp.kas_mcp_lazy_sign_in import LazySignInFlows
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_session_report import McpSessionReport
@@ -42,6 +41,8 @@ from kiro_crew.acp.runtime_process_tree import EMPTY_WALK_RETRY_DELAY, ChildReco
 from kiro_crew.acp.runtime_start import _INIT_NOTIFICATION_BUFFER_LIMIT, StartCollector
 from kiro_crew.acp.runtime_wire import _PendingRequests
 from kiro_crew.acp.types import ACP_BACKEND_KIRO, JsonRpcMessage, backends_retired_by_host_logout
+from kiro_crew.acp.workflow_sink import WorkflowFrameSink
+from kiro_crew.acp.workflow_sink import sink_for as workflow_sink_for
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 from kiro_crew.validation import MODEL_ID_RE
 
@@ -225,6 +226,8 @@ class AcpRuntime:
     send_error = _rt_wire.send_error
     _one_at_a_time_ahead = _rt_wire._one_at_a_time_ahead
     _send_and_await = _rt_wire._send_and_await
+    set_workflow_sink = _rt_wire.set_workflow_sink
+    extension_request = _rt_wire.extension_request
     # Alive, busy, dead or due to recycle: ``kiro_crew.acp.runtime_liveness``.
     is_alive = _rt_liveness.is_alive
     stdin_reader_may_live = _rt_liveness.stdin_reader_may_live
@@ -292,8 +295,6 @@ class AcpRuntime:
     _write_remote_token = _rt_remote._write_remote_token
     _remote_session_servers = _rt_remote._remote_session_servers
     _remote_workspace_agents = _rt_remote._remote_workspace_agents
-    set_cloud_sandbox = _rt_remote.set_cloud_sandbox
-    hold_cloud_resume = _rt_remote.hold_cloud_resume
 
     #: See ``__init__``. Set on the class too, so a runtime built without
     #: ``__init__`` (a test double, a restored instance) reads as having none.
@@ -883,6 +884,10 @@ class AcpRuntime:
         self._announced_children: dict[str, str] = {}
         # Announcements refused at that cap since the map was last emptied.
         self._announced_overflow: int = 0
+        # The router that owns a harness-native workflow engine's frames
+        # (kiro_crew.acp.workflow_sink). None on a backend without one, which
+        # keeps the demux below byte-identical to a runtime that never had one.
+        self._workflow_sink: WorkflowFrameSink | None = workflow_sink_for(self, acp_backend)
         # How many ids the LAST roster named past NATIVE_CHILD_ROSTER_CAP.
         # Non-zero means an announced child may be unrecognisable here, so a
         # permission request for an unknown session is audited under
@@ -968,10 +973,6 @@ class AcpRuntime:
         return self._pid
 
     @property
-    def is_cloud_sandbox(self) -> bool:
-        return isinstance(self._harness_resolved, KasCloudSandboxHarness)
-
-    @property
     def _unclaimed_new_sessions(self) -> set[str]:
         """Ids a ``session/new`` answered that no caller holds a handle for yet.
 
@@ -992,10 +993,12 @@ class AcpRuntime:
 
         Such a session may still own processes in the harness tree, so
         ``session_tenancy`` proves nothing while any is listed. Only a success
-        reply removes an id: one that timed out, was refused or went out as a
-        notification stays, so this runtime gives no cleanup targets for the rest
-        of its life. A success reply is taken as the host's word that the session
-        and its processes are gone. Created on first use, like the set above.
+        reply removes an id, including a KAS delete's answer that arrives after the
+        wait ended (``_LATE_ANSWER_METHODS``). An id whose teardown was refused, went
+        out as a notification, or timed out and was never answered stays, so this
+        runtime gives no cleanup targets for the rest of its life. A success reply is
+        taken as the host's word that the session and its processes are gone.
+        Created on first use, like the set above.
         """
         found = self.__dict__.get("_unconfirmed_teardown_ids")
         if found is None:
@@ -1041,6 +1044,22 @@ class AcpRuntime:
         session id. Liveness is asked separately (:meth:`is_alive`).
         """
         return self._process_instance if self._process is not None else ""
+
+    @property
+    def config_mcp_server_names(self) -> tuple[str, ...]:
+        """The MCP servers this runtime's harness starts from its own config, by name.
+
+        The harness's answer for the last spawn
+        (:attr:`HarnessAdapter.config_mcp_server_names`); the Sessions tab names
+        them on this runtime's row.
+        """
+        return self._harness.config_mcp_server_names
+
+    @property
+    def config_mcp_servers_unnamed(self) -> int:
+        """How many more such servers the last spawn starts than
+        :attr:`config_mcp_server_names` names (its bound left them out)."""
+        return self._harness.config_mcp_servers_unnamed
 
     @property
     def acp_backend(self) -> str:

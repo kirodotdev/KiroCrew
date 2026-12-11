@@ -1379,7 +1379,7 @@ export default function WebhooksPage() {
         />
       )}
 
-      <main className={`flex-1 min-w-0 min-h-0 flex-col bg-bg ${mobileRailOpen ? 'hidden' : 'flex'}`}>
+      <div className={`flex-1 min-w-0 min-h-0 flex-col bg-bg ${mobileRailOpen ? 'hidden' : 'flex'}`}>
         <div className="h-[46px] shrink-0 flex items-center gap-2 px-4 border-b border-border bg-bg-accent">
           {/* Just the selected entity. PageHeader carries "Webhooks" directly
               above this bar, so a "Webhooks /" prefix here printed the word
@@ -1486,7 +1486,7 @@ export default function WebhooksPage() {
                 ? contextPane
                 : pane === 'run' ? runPane : activityEmptyPane}
         </div>
-      </main>
+      </div>
       </div>
     </div>
   )

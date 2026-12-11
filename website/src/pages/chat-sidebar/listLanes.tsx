@@ -28,6 +28,7 @@ import { PinnedSessionDivider, dateSegment } from './chrome'
 import type { LaneRows } from './laneRows'
 import type { FolderBlocks } from './folderBlocks'
 import type { SidebarScope } from './scope'
+import { noSessionsMatchText } from './searchScope'
 import { KindSectionHeader, sectionHeaders, sectionRankOf, sectionRows } from './kindSections'
 
 /** Move only the visual SESSION preview away from a pointer-owned destination
@@ -83,7 +84,8 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
     renderOlderSessionsHint, renderSessionRow, renderStaleSection, reportDndActive, rootFolderIds,
     rootFolders, rowAnimEnabled, searchHeader, searchLaneActive, searchRanked, setLaneScrollEl, shownCrewGroups, shownCrewRowCount,
     sidebarRows, slotFilter, slotFolders, sortKey, splitStale, staleExpanded, startsAutomaticSection,
-    subagentApprovalCounts, unfiledAboveFolders, ungroupedSlots, unreadSet, visibleRootFolders, pinnedBandCaption } = shell
+    subagentApprovalCounts, unfiledAboveFolders, ungroupedSlots, unreadSet, visibleRootFolders, pinnedBandCaption, searchScope } = shell
+  const noMatchText = noSessionsMatchText(searchScope)
   // True while actively dragging a session that currently lives in a folder.
   // Used to reveal the empty-state drop placeholder inside the "No folder"
   // group so there's always a reachable ungroup target.
@@ -363,7 +365,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
               })
             })()}
             {flatSlots.length === 0 && shownCrewRowCount === 0 && (
-              <div className="px-3 py-4 text-[12px] text-muted">{i18nT('pages.chatSidebar.no_sessions_match')}</div>
+              <div className="px-3 py-4 text-[12px] text-muted">{noMatchText}</div>
             )}
             {flatSlots.length > 0 && lineage != null && lineage.children.size === 0 && allHiddenFolders.length === 0 && (
               // Not an error state: the crew log may be off, or nothing has opened
@@ -479,7 +481,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 })
               })()}
               {flatSlots.length === 0 && shownCrewRowCount === 0 && (
-                <div className="px-3 py-4 text-[12px] text-muted">{i18nT(searchLaneActive && folderNameMatchIds ? 'pages.chatSidebar.no_sessions_match_folders' : 'pages.chatSidebar.no_sessions_match')}</div>
+                <div className="px-3 py-4 text-[12px] text-muted">{searchLaneActive && folderNameMatchIds ? i18nT('pages.chatSidebar.no_sessions_match_folders') : noMatchText}</div>
               )}
               {/* Flat view has no containers to anchor to — every hide, top-level
                *  or nested, collapses into this one row at the bottom of the lane. */}
@@ -574,7 +576,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                         contradiction with the roles reversed. It claims only that
                         a folder name matched; the marks say which row. */}
                     {laneSlots.length === 0 && shownCrewRowCount === 0 && listNarrowed && (
-                      <div className="px-3 py-4 text-[12px] text-muted">{i18nT(folderNameMatchIds ? 'pages.chatSidebar.no_sessions_match_folders' : 'pages.chatSidebar.no_sessions_match')}</div>
+                      <div className="px-3 py-4 text-[12px] text-muted">{folderNameMatchIds ? i18nT('pages.chatSidebar.no_sessions_match_folders') : noMatchText}</div>
                     )}
                     {/* The space below the folders fills the remaining height. The
                      *  whole empty lower area is a drop target (folderId: null), and

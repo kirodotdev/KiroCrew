@@ -73,12 +73,14 @@ describe('the memory list', () => {
   it.each([
     { q: undefined, mode: undefined }, { q: 'worktree', mode: 'words' as const }, { q: 'worktree', mode: 'meaning' as const },
   ])('sends the picked layout and search $q ($mode) with the box, including after a kind change', async ({ q, mode }) => {
-    const box = { bbox: '0,0,1,1', layout: 'L1', count: 2, kinds: ['fact', 'lesson'], q, mode }
+    const boxes: [number, number, number, number, number][] = [[0, 0, 0, 1, 1], [3, -2, -2, -1, -1]]
+    const box = { boxes, layout: 'L1', count: 2, kinds: ['fact', 'lesson'], q, mode }
     renderWithProviders(<List jump={{ refs: [], box, seq: 1 }} />)
-    await waitFor(() => expect(lastView()[1].filters).toEqual({ box: box.bbox, box_layout: 'L1', box_count: 2, box_kinds: box.kinds }))
+    await waitFor(() => expect(lastView()[1].filters).toEqual({ box: boxes, box_layout: 'L1', box_count: 2, box_kinds: box.kinds }))
     const params = memoryRecordParams(STORE, lastView()[1], 0, 50)
     expect(params.get('box_layout')).toBe('L1')
-    expect(params.get('box')).toBe(box.bbox)
+    // The boxes go in the list request's body, never the URL.
+    expect(params.has('box')).toBe(false)
     expect(params.get('q') ?? '').toBe(q ?? '')
     // The list reads the box in the mode the graph counted it in.
     expect(lastView()[4].meaning).toBe(mode === 'meaning' ? true : undefined)
@@ -103,7 +105,7 @@ describe('the memory list', () => {
 
   it('shows a stale box refusal instead of an empty list or a meaning error', async () => {
     api.memoryRecords.mockRejectedValue(new ApiError(409, 'server detail', JSON.stringify({ code: 'stale_memory_box' })))
-    renderWithProviders(<List jump={{ refs: [], box: { bbox: '0,0,1,1', layout: 'L1', count: 2 }, seq: 1 }} />)
+    renderWithProviders(<List jump={{ refs: [], box: { boxes: [[0, 0, 0, 1, 1]], layout: 'L1', count: 2 }, seq: 1 }} />)
     expect(await screen.findByText('The graph changed since this box was drawn. Draw it again.')).toBeVisible()
     expect(screen.queryByRole('list', { name: 'Memories' })).toBeNull()
     expect(screen.queryByText('No memories match your search')).toBeNull()

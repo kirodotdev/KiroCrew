@@ -126,6 +126,66 @@ async def test_get_app_not_found(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [[], None, "x", 3])
+async def test_a_record_that_is_not_an_object_gets_a_coded_refusal(tmp_path, monkeypatch, payload):
+    home = _setup_env(tmp_path, monkeypatch)
+    src = _make_app_source(tmp_path)
+    record = home / "apps" / "api-test-app" / "installed.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps(payload), encoding="utf-8")
+    before = record.read_bytes()
+    async with TestClient(TestServer(_make_app())) as client:
+        for status, resp in (
+            (409, await client.get("/api/apps/api-test-app")),
+            (400, await client.post("/api/apps/install", json={"source": str(src)})),
+            (409, await client.post("/api/apps/api-test-app/update", json={"source": str(src)})),
+        ):
+            assert resp.status == status
+            data = await resp.json()
+            assert data["code"] == "app_record_damaged"
+            assert "'api-test-app' has a damaged installed.json" in data["error"]
+    assert record.read_bytes() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [[], None, "x", 3])
+async def test_the_record_routes_refuse_a_record_that_is_not_an_object(
+    tmp_path, monkeypatch, payload
+):
+    home = _setup_env(tmp_path, monkeypatch)
+    record = home / "apps" / "api-test-app" / "installed.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps(payload), encoding="utf-8")
+    before = record.read_bytes()
+    app_path = "/api/apps/api-test-app"
+    async with TestClient(TestServer(_make_app())) as client:
+        for method, path, body in (
+            ("GET", f"{app_path}/config", None),
+            ("PUT", f"{app_path}/config", {}),
+            ("POST", f"{app_path}/enable", None),
+            ("POST", f"{app_path}/disable", None),
+            ("POST", f"{app_path}/open", None),
+            ("GET", f"{app_path}/bot-grants", None),
+            ("PUT", f"{app_path}/bot-grants", {"bots": []}),
+            ("GET", f"{app_path}/uninstall/preview", None),
+            ("POST", f"{app_path}/uninstall", None),
+            ("POST", f"{app_path}/dev", {"enabled": False}),
+            ("DELETE", f"{app_path}/migrate-cleanup", None),
+            ("POST", "/api/apps/registry/install", {"name": "api-test-app"}),
+        ):
+            resp = await client.request(method, path, json=body)
+            assert resp.status == 409, (method, path, resp.status)
+            data = await resp.json()
+            assert data["code"] == "app_record_damaged", (method, path)
+            assert "'api-test-app' has a damaged installed.json" in data["error"]
+        resp = await client.post("/api/apps/registry/install-stream", json={"name": "api-test-app"})
+        assert resp.status == 200
+        done = (await resp.text()).split("event: done\ndata: ", 1)[1].split("\n", 1)[0]
+        assert json.loads(done)["code"] == "app_record_damaged"
+    assert record.read_bytes() == before
+
+
+@pytest.mark.asyncio
 async def test_enable_disable(tmp_path, monkeypatch):
     _setup_env(tmp_path, monkeypatch)
     src = _make_app_source(tmp_path)

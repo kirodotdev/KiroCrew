@@ -1571,6 +1571,28 @@ def forget_child_origin(agent_id: str) -> "tuple[str, int]":
         return (found[0], found[1])
 
 
+def _release_landed_handle(session_id: str, landed: bool) -> None:
+    """Let go of *session_id*'s cached handle, and its write lease, once an entry LANDED.
+
+    An ``on_settled`` hook for an entry after which no session of this process serves
+    the unit: ``session/closed`` and ``session/unrestored``. Nothing happens when the
+    entry did not land, or while a turn of the session is live; ``on_session_closed``
+    says why for both. A later write to the unit opens a handle and takes the lease
+    again (:func:`_handle`).
+    """
+    if not landed:
+        return
+    tracker = _tracker_instance
+    dropped: "Any" = None
+    with _lock:
+        if tracker is not None:
+            dropped = tracker.pop_unless_live(_open, session_id)
+        else:
+            dropped = _open.pop(session_id, None)
+    if dropped is not None:
+        dropped.release_ownership()
+
+
 def _forget_session(session_id: str) -> None:
     tracker = _tracker_instance
     with _lock:
@@ -1624,6 +1646,7 @@ def on_session_closed(
     reason: str,
     *,
     on_settled: "Callable[[bool], None] | None" = None,
+    by_self: bool = False,
 ) -> None:
     """Record a session teardown and drop its cached state.
 
@@ -1663,6 +1686,11 @@ def on_session_closed(
     see :func:`awaiting_commit`. The deliberate-close path uses it so the ``removed``
     edge lands before the conductor is woken; every other caller omits it and keeps
     the fire-and-forget behaviour.
+
+    ``by_self`` adds ``"by": "self"`` when the session closed its own tab
+    (``close_target`` with the caller as the target), so a reader can tell the
+    turn that close cancelled from work another caller cut off. Unset, the entry
+    is exactly what it always was.
     """
 
     # on_settled fires BEFORE after (via _after: settle.after() then after()), and
@@ -1691,22 +1719,12 @@ def on_session_closed(
     ) -> None:
         if _existing is not None:
             _existing(landed)
-        if not landed:
-            return
-        tracker = _tracker_instance
-        dropped: "Any" = None
-        with _lock:
-            if tracker is not None:
-                dropped = tracker.pop_unless_live(_open, session_id)
-            else:
-                dropped = _open.pop(session_id, None)
-        if dropped is not None:
-            dropped.release_ownership()
+        _release_landed_handle(session_id, landed)
 
     _write(
         session_id,
         "session/closed",
-        {"reason": reason},
+        {"reason": reason, "by": "self"} if by_self else {"reason": reason},
         src=_SRC_GATEWAY,
         after=functools.partial(_forget_session, session_id),
         on_settled=_on_settled_with_release,

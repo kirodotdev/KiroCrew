@@ -50,6 +50,8 @@ def agents_dir(tmp_path, monkeypatch):
         lambda name, **kwargs: dict(managed[name]) if name in managed else None,
     )
     monkeypatch.setattr(session_mcp, "_mcp_registry_mode", lambda: False)
+    # codex's own config.toml too: the session array is checked against it.
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home-unset"))
     return d
 
 

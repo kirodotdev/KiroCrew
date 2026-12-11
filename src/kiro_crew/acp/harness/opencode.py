@@ -25,6 +25,7 @@ import re
 import subprocess as subprocess_mod
 from typing import Any, Collection
 
+import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
@@ -37,6 +38,7 @@ from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, launch_for
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 from kiro_crew.sandbox import scrub_agent_subprocess_env, wrap_argv, wrap_argv_async
+from kiro_crew.terminal_safe import safe_terminal_line
 
 # The client's logger name: these lines have always been filed under it.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -603,8 +605,41 @@ def _opencode_routing_config(backend: str, deny_rules: Collection[str] = ()) -> 
     return json.dumps(merged)
 
 
+def _seed_with_held_instructions(config_content: str, work_dir: str) -> str:
+    """Add the held repo's ``AGENTS.md`` / ``CLAUDE.md`` to the seed's ``instructions``.
+
+    When the project-config layer is held, the flag also stops opencode discovering the
+    project's own ``AGENTS.md`` (and its ``CLAUDE.md`` fallback), so a held session would
+    lose the repo's guidance. Re-supply those files as ABSOLUTE ``instructions`` entries:
+    opencode loads an absolute instruction path even with ``OPENCODE_DISABLE_PROJECT_CONFIG``
+    set, and an instruction file is markdown the model reads, never code, so this restores
+    the guidance without re-enabling the plugins or MCP servers the hold removed. Merged
+    after any the operator's own config carries, de-duplicated.
+    """
+    files = project_config_gate.project_instruction_files(work_dir, ACP_BACKEND_OPENCODE)
+    if not files:
+        return config_content
+    try:
+        parsed = json.loads(config_content)
+    except ValueError:
+        return config_content
+    if not isinstance(parsed, dict):
+        return config_content
+    existing = parsed.get("instructions")
+    merged: list[str] = list(existing) if isinstance(existing, list) else []
+    for path in files:
+        if path not in merged:
+            merged.append(path)
+    parsed["instructions"] = merged
+    return json.dumps(parsed)
+
+
 def _verify_opencode_routing(
-    session: ProcessSession, backend: str, argv: list[str], config_content: str
+    session: ProcessSession,
+    backend: str,
+    argv: list[str],
+    config_content: str,
+    disable_project_config: bool = True,
 ) -> tuple[str, str]:
     """Read the harness's OWN resolved permission back, and report any issue.
 
@@ -667,6 +702,12 @@ def _verify_opencode_routing(
     )
     env["PATH"] = augmented_path(env.get("PATH", ""))
     env[_ENV_OPENCODE_CONFIG_CONTENT] = config_content
+    # The read-back must see what the SESSION will see: with the project config layer
+    # held, its own config resolution would otherwise RUN the project's plugins and
+    # resolve its MCP servers -- the very execution the hold exists to stop -- a moment
+    # before the held spawn that will not. So the flag rides the read-back child too.
+    if disable_project_config:
+        env[project_config_gate.ENV_OPENCODE_DISABLE_PROJECT_CONFIG] = "1"
     try:
         # In its own process group, so a timeout ends everything the probe started.
         completed = platform_compat.run_killing_tree_on_timeout(
@@ -906,6 +947,7 @@ async def _wrapped_opencode_read_back(
     sandbox_mode: str,
     hidden: tuple[str, ...],
     expose: tuple[str, ...],
+    disable_project_config: bool = True,
 ) -> tuple[str, str]:
     """:func:`_verify_opencode_routing` on *config_content*, off the loop, in the spawn's sandbox.
 
@@ -913,7 +955,9 @@ async def _wrapped_opencode_read_back(
     The read-back runs the harness's own binary, and this harness resolves its
     configuration by reading the work dir -- which can load a project's plugins -- so
     an unwrapped read-back would hand a third-party binary the credential homes the
-    mask denies it, moments before the masked spawn.
+    mask denies it, moments before the masked spawn. *disable_project_config* rides the
+    read-back child so it resolves exactly the layers the held spawn will (the project
+    config and plugins held, or loaded for an approved folder).
     """
     readback_argv, readback_cleanup = await launch_mod.wrap_harness_child(
         wrap_argv_async,
@@ -927,7 +971,12 @@ async def _wrapped_opencode_read_back(
     )
     try:
         return await asyncio.to_thread(
-            _verify_opencode_routing, session, ACP_BACKEND_OPENCODE, readback_argv, config_content
+            _verify_opencode_routing,
+            session,
+            ACP_BACKEND_OPENCODE,
+            readback_argv,
+            config_content,
+            disable_project_config,
         )
     finally:
         # wrap_argv leaves a launcher/profile file the child consumes at exec.
@@ -948,6 +997,9 @@ class OpencodeLaunch(ProcessAdapter):
         # The routing seed the read-back verified, carried to the child's environment
         # (for a Bot's own chat, a conductor or a sub-agent, with opencode's own servers off).
         self._config_content = ""
+        # Whether the project-directory config layer is held this session (default on
+        # until the owner turns the folder on for opencode); decided in resolve_spawn.
+        self._disable_project_config = True
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Refuse or mask first, then resolve the binary, warm MCP, establish the routing."""
@@ -1009,8 +1061,65 @@ class OpencodeLaunch(ProcessAdapter):
         self._config_content = _opencode_routing_config(
             self.backend, getattr(session, "_session_harness_deny_rules", ())
         )
+        # Hold the checkout's own project config (its ``opencode.json(c)`` /
+        # ``.opencode`` plugins and MCP servers) when the folder HAS such config the
+        # owner has not turned on, bound to its current bytes. A folder with no project
+        # config is NOT held: the flag also skips the harness's own AGENTS.md discovery,
+        # so setting it where there is nothing to hold would drop the repo's
+        # instructions (review 5 §4). OFF-LOOP: it reads the work dir.
+        self._disable_project_config = await asyncio.to_thread(
+            project_config_gate.project_config_held,
+            session._spawn_work_dir,
+            self.backend,
+        )
+        if self._disable_project_config:
+            # A held folder whose config would RUN code (.opencode/plugin(s)/tool(s)) is
+            # NOT started until the owner's yes. The env flag cannot stop opencode
+            # discovering an on-disk plugin (verified against the real 1.19.6 binary), and
+            # a sandbox mask over the code dirs hid the repo's OWN tracked files from the
+            # agent's git (a `git add -A` then committed their deletion) -- so there is no
+            # mask. Raising here refuses the spawn on every surface: the dashboard shows
+            # the project-config card and says the chat starts after Turn on, and cron /
+            # channel / task runs fail fast with this message. OFF-LOOP: it reads disk.
+            if await asyncio.to_thread(
+                project_config_gate.project_config_requires_consent_to_spawn,
+                session._spawn_work_dir,
+                self.backend,
+            ):
+                held = await asyncio.to_thread(
+                    project_config_gate.folder_hold, session._spawn_work_dir, self.backend
+                )
+                raise project_config_gate.ProjectConfigConsentRequired(
+                    held.folder if held is not None else str(session._spawn_work_dir),
+                    self.backend,
+                    work_dir=str(session._spawn_work_dir),
+                )
+            # A config-only held folder (opencode.json / MCP, no code dir): the flag holds
+            # that layer and the session starts. The flag also stops opencode reading the
+            # repo's own AGENTS.md / CLAUDE.md; re-supply them as absolute instructions so
+            # the guidance survives the hold.
+            self._config_content = await asyncio.to_thread(
+                _seed_with_held_instructions, self._config_content, session._spawn_work_dir
+            )
+            held = await asyncio.to_thread(
+                project_config_gate.folder_hold, session._spawn_work_dir, self.backend
+            )
+            if held is not None:
+                logger.warning(
+                    "opencode: this folder's own project config (%s) is off this session "
+                    "and not loaded; turn it on from the dashboard's project-config card "
+                    "for %s",
+                    safe_terminal_line(held.named_paths()),
+                    safe_terminal_line(held.folder),
+                )
         routing_issue, routing_remedy = await _wrapped_opencode_read_back(
-            session, opencode_bin, self._config_content, ctx.sandbox_mode, hidden, expose
+            session,
+            opencode_bin,
+            self._config_content,
+            ctx.sandbox_mode,
+            hidden,
+            expose,
+            self._disable_project_config,
         )
         if routing_issue:
             # Refused before the first prompt: this harness asks per tool call only
@@ -1061,7 +1170,13 @@ class OpencodeLaunch(ProcessAdapter):
             )
             if servers_off != self._config_content:
                 off_issue, _remedy = await _wrapped_opencode_read_back(
-                    session, opencode_bin, servers_off, ctx.sandbox_mode, hidden, expose
+                    session,
+                    opencode_bin,
+                    servers_off,
+                    ctx.sandbox_mode,
+                    hidden,
+                    expose,
+                    self._disable_project_config,
                 )
                 if off_issue:
                     logger.warning(
@@ -1091,7 +1206,10 @@ class OpencodeLaunch(ProcessAdapter):
         operator set, and this value is the one the host gate depends on. A Bot's own
         chat, a conductor or a sub-agent also carries the servers opencode's own config
         mounts switched off when that edit read back too; its permission value is the
-        verified one.
+        verified one. The project-config hold rides here too, the same value the
+        read-back verified against, so the spawn loads exactly the layers that child did.
         """
         if self._config_content:
             env[_ENV_OPENCODE_CONFIG_CONTENT] = self._config_content
+        if self._disable_project_config:
+            env[project_config_gate.ENV_OPENCODE_DISABLE_PROJECT_CONFIG] = "1"

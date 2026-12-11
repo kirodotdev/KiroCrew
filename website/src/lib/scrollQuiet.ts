@@ -19,6 +19,8 @@
  * component scope. One transcript scroller exists per app instance.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** Scroller must be quiet this long before an older page may land. */
 export const OLDER_FLUSH_QUIET_MS = 160
 
@@ -40,6 +42,7 @@ export function noteUserScrollActivity(): void {
 export function resetScrollQuiet(): void {
   lastScrollActivityAt = 0
 }
+registerModuleStateReset(resetScrollQuiet)
 
 /**
  * Resolve once the scroller has been quiet for OLDER_FLUSH_QUIET_MS, or after

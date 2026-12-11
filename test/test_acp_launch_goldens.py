@@ -1328,3 +1328,26 @@ def test_the_host_token_scan_can_fail() -> None:
         "adapter = KiroHarness()\n",
     ):
         assert not _host_tokens(spelling, hosts), spelling
+
+
+def test_the_post_spawn_stop_gets_the_spawns_own_instance_token(monkeypatch, tmp_path) -> None:
+    """The token the spawn stamps on the child's environment is the one the post-spawn
+    stop vouches a reaped leader's group with."""
+    from unittest.mock import AsyncMock
+
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.constants import KIROCREW_SPAWN_INSTANCE_ENV
+
+    _launch_env(monkeypatch)
+    stop = AsyncMock()
+    monkeypatch.setattr(launch_mod, "_stop_a_child_that_mounted_a_refused_tree", stop)
+
+    def _stamp(env):
+        env[KIROCREW_SPAWN_INSTANCE_ENV] = "instance-0123"
+
+    _run_launch(
+        _FakeHost(tmp_path),
+        _request(env_after_marker=_stamp),
+        _launch_tools(_Recording(), scratch=_Scratch(None)),
+    )
+    assert stop.await_args.args[-1] == "instance-0123"

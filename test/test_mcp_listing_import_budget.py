@@ -226,8 +226,21 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``kiro_crew.lesson_tiers``, which ``validation_parts.input_bounds`` reads so a relayed list
 #: loads none of the lesson-validation chain. ``lesson_validation`` imports the leaf, so the
 #: module count rose by that one file and nothing new loads. The other servers had room.
+#: Raised by 1 for ``mcp-core`` (526 to 527): ``ComputerUseConfig`` and its parse live in
+#: the new owner ``kiro_crew.config.sections_computer_use`` instead of
+#: ``config.integration_sections``, which the config facade imports with the other
+#: sections; the module count rose by that one file and nothing new loads. The other
+#: servers had room.
+#: Raised by 1 for ``mcp-core`` (527 to 528): the ssh floor's nested readings take their
+#: words as written from the new owner ``security.argv_floor_ssh_written``
+#: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
+#: the rest of its owners; the module count rose by that one file and nothing new loads. The
+#: other servers had room.
+#: Raised by 1 for ``mcp-core`` (528 to 529): ``kiro_crew.apps.manifest_guide_targets``, the
+#: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
+#: imports beside the other block owners; it imports nothing of the package.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 526,
+    "mcp-core": 529,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

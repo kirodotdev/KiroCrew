@@ -64,7 +64,14 @@ import time
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Callable
 
+from kiro_crew import platform_compat
+from kiro_crew.kernel_oom_log import KernelOomLog, OomKill
 from kiro_crew.notifications.bus import _MAX_BODY_LEN, NotificationPayload
+from kiro_crew.notifications.memory_fall_watch import (
+    SIGNAL_FALL,
+    MemoryFallWatch,
+    linux_free_gb,
+)
 from kiro_crew.notifications.memory_sharing_hint import SharingHint, sharing_hint
 from kiro_crew.platform_compat_metrics import linux_memory_psi_full_avg10
 from kiro_crew.resource_status import (
@@ -136,8 +143,9 @@ DISK_CRITICAL_FREE_INODES = 200
 _POSTURE_RANK = {POSTURE_AMPLE: 0, POSTURE_TIGHT: 1, POSTURE_CRITICAL: 2}
 
 # While the posture STAYS tight or critical, one more wake each time free memory
-# (GB) or the worst temp root's free space (percentage points) falls this far
-# below the reading at the last posture wake (rfc-resource-control.md §4.2).
+# (GB) or the worst temp root's free space (percentage points; its free inode
+# percent when roots are short of inodes alone) falls this far below the reading
+# at the last posture wake (rfc-resource-control.md §4.2).
 # Tight spans 4 -> 2 GB and 10 -> 3% by default, so a step gives one or two extra
 # wakes inside it; under critical the fast layer acts, so a smaller step only
 # reports how deep it is.
@@ -292,14 +300,21 @@ def disk_posture(readings: "list[TempHeadroom]") -> tuple[str, str]:
     return level, "; ".join(named)
 
 
-def _read_disk_posture() -> tuple[str, str, float | None]:
-    """Measure every temp root: posture, reading and the worst free-space percent.
+def _read_disk_posture() -> tuple[str, str, float | None, str]:
+    """Measure every temp root: posture, reading, the step's figure and what it measures.
 
+    The figure a step of decline measures is the worst free share of what is short:
+    free space while any root is low on space or none is low at all, else the worst
+    free inode percent of the roots low on inodes (``"inodes"``). A tmpfs ``/tmp``
+    tight on inodes alone has space to spare, and its swings are no step.
     Blocking; runs in the probe's worker thread.
     """
     readings = [r for r in (temp_headroom(root) for root in temp_roots()) if r is not None]
+    short = [r.free_inode_pct for r in readings if r.low_inodes]
+    if short and not any(r.low_space for r in readings):
+        return (*disk_posture(readings), min(short), "inodes")
     worst = min((r.free_space_pct for r in readings), default=None)
-    return (*disk_posture(readings), worst)
+    return (*disk_posture(readings), worst, "space")
 
 
 def _out_of_view_memory_stall_us() -> int | None:
@@ -336,10 +351,35 @@ def combined_posture(status: ResourceStatus, disk: tuple[str, str]) -> tuple[str
         return None
     disk_level, disk_text = disk
     level = memory if _POSTURE_RANK[memory] >= _POSTURE_RANK[disk_level] else disk_level
-    reading = f"memory {status.available_gb:.1f} GB free"
+    # A slice-bound figure is what agents have left under their ceiling, not what the
+    # host has free: word it as the bell notes and the [RESOURCES] line do.
+    if getattr(status, "agent_ceiling", None) is None:
+        reading = f"memory {status.available_gb:.1f} GB free"
+    else:
+        reading = f"memory {status.memory_reading()}"
     if disk_text:
         reading += f"; {disk_text}"
     return level, reading
+
+
+def _memory_free(status: ResourceStatus) -> str:
+    """The words after a memory figure in a step: "free", or the ceiling it sits under.
+
+    The same phrase :meth:`ResourceStatus.memory_reading` prints for a slice-bound
+    figure; the host's own figure goes beside it through :func:`_host_beside`.
+    """
+    ceiling = getattr(status, "agent_ceiling", None)
+    if ceiling is None:
+        return "free"
+    return f"left under the {gb_text(ceiling.ceiling_gb)} GB agent memory ceiling"
+
+
+def _host_beside(status: ResourceStatus) -> str:
+    """The host's own free memory beside a slice-bound figure, as ``memory_reading`` prints it."""
+    ceiling = getattr(status, "agent_ceiling", None)
+    if ceiling is None:
+        return ""
+    return f", ~{gb_text(ceiling.host_available_gb)} GB free on the host"
 
 
 def _pull_watching_conductors() -> None:
@@ -396,8 +436,27 @@ class ResourcePressureNotifier:
         psi_fn: Callable[[], float | None] = linux_memory_psi_full_avg10,
         view_stall_fn: Callable[[], int | None] = _out_of_view_memory_stall_us,
         sharing_hint_fn: Callable[[], SharingHint | None] = sharing_hint,
+        fall_watch: bool = False,
+        oom_log_factory: Callable[[], KernelOomLog] = KernelOomLog,
     ) -> None:
         self._bus = bus
+        # The one-second free-memory watch (``memory_fall_watch``), started on the
+        # first sample once the memory guard is wired, Linux only. Off unless the
+        # gateway asks for it, so a notifier built in a test starts no thread.
+        self._fall_watch_on = fall_watch
+        self._fall_watch: MemoryFallWatch | None = None
+        # The fall rate (GB/s) the watch last signalled, consumed by the next sample.
+        self._fall_rate: float | None = None
+        self._fall_sample: asyncio.Task[None] | None = None
+        # Kernel OOM kills (``kernel_oom_log``), read on the probe thread while
+        # ``kernel_oom`` is wired and handed to it on the loop, like the slice reports.
+        self._oom_log_factory = oom_log_factory
+        self._oom_log: KernelOomLog | None = None
+        self._oom_kills: list[OomKill] = []
+        self._oom_unnamed = 0
+        # Named kills past the bound, counted so the loss is logged, never silent.
+        self._oom_dropped = 0
+        self.kernel_oom: Callable[[list[OomKill], int], object] | None = None
         self._probe = probe_fn
         self._clock = clock
         self._disk_fn = disk_fn
@@ -419,6 +478,14 @@ class ResourcePressureNotifier:
         # The disk reading taken beside the last memory probe, in the worker thread.
         self._disk: tuple[str, str] = (POSTURE_AMPLE, "")
         self._disk_free_pct: float | None = None
+        # What that percent measures: "space", or "inodes" on roots short of inodes alone.
+        self._disk_short = "space"
+        # Beside ``_worsen_ref`` (memory and free space): how its memory figure was
+        # worded, and the free inode percent an inode step is measured from. Each
+        # disk kind keeps its own reference, so a root whose space flickers across
+        # its line still adds up its inode falls.
+        self._worsen_free = "free"
+        self._worsen_inodes: float | None = None
         # The combined level last published; a change of it pulls conductors forward.
         self._posture_level: str | None = None
         self._psi_fn = psi_fn
@@ -444,6 +511,13 @@ class ResourcePressureNotifier:
         # schedules its own pass and returns at once, with that pass's task. None
         # until the gateway wires it.
         self.memory_guard: Callable[[ResourceStatus, float | None, str], object] | None = None
+        # The pre-warm trim (``dashboard.prewarm_pressure``): called on the loop with
+        # every sample, so idle pre-warmed sessions shrink with the posture between
+        # chat signals. None until the gateway wires it.
+        self.prewarm_pressure: Callable[[ResourceStatus], object] | None = None
+        # Publishes the guard's inputs for the loop watchdog's off-loop step, on the
+        # loop, every sample (``session_memory_guard_hold.publish``). None until wired.
+        self.guard_inputs: Callable[[ResourceStatus], None] | None = None
         # Free memory (GB) and worst disk free space (%) the next step is measured
         # from: the reading at the last posture wake, never raised by a recovery.
         self._worsen_ref: tuple[float, float | None] = (0.0, None)
@@ -501,6 +575,7 @@ class ResourcePressureNotifier:
           ran releases the slot so sampling resumes.
         """
         try:
+            self._start_fall_watch()
             now = self._clock()
             if now < self._next_sample or self._inflight:
                 return
@@ -524,6 +599,7 @@ class ResourcePressureNotifier:
                 if not self._probe_started:
                     self._inflight = False
                 return
+            self._deliver_kernel_oom()
             if self._slice_oom_reports or self._slice_oom_dropped:
                 # A push failure leaves its reports for the next tick and must not
                 # cost this sample its pressure check.
@@ -556,6 +632,16 @@ class ResourcePressureNotifier:
                         self._hint_inflight = False
             self.observe(status, now)
             self.observe_posture(status)
+            if self.prewarm_pressure is not None:
+                try:
+                    self.prewarm_pressure(status)
+                except Exception:
+                    logger.debug("pre-warm pressure hook failed", exc_info=True)
+            if self.guard_inputs is not None:
+                try:
+                    self.guard_inputs(status)
+                except Exception:
+                    logger.debug("memory guard inputs not published", exc_info=True)
             # While the memory cgroup is out of view the free figure does not show the
             # limit, so the stall is sampled at the heartbeat's cadence too: at 30 s a
             # stall can reach livelock between two samples.
@@ -564,9 +650,58 @@ class ResourcePressureNotifier:
                 or self._view_reading is not None
             ):
                 self._next_sample = now + FAST_SAMPLE_INTERVAL_SECS
-            self._maybe_guard(status, self.guard_trigger(status))
+            if self._fall_watch is not None:
+                self._fall_watch.thresholds = (status.pressure_gb, status.critical_gb)
+            trigger = self.guard_trigger(status)
+            psi_for_fall = self._fall_rate
+            self._fall_rate = None
+            self._maybe_guard(status, trigger, fall_rate=psi_for_fall)
         except Exception:
             logger.debug("resource-pressure sample failed", exc_info=True)
+
+    def _start_fall_watch(self) -> None:
+        """Start the free-memory watch once, on the loop, when the guard is wired."""
+        if (
+            self._fall_watch is not None
+            or not self._fall_watch_on
+            or self.memory_guard is None
+            or not platform_compat.IS_LINUX
+        ):
+            return
+        loop = asyncio.get_running_loop()
+
+        def _signal(kind: str, rate: float) -> None:
+            loop.call_soon_threadsafe(self.on_fall_signal, kind, rate)
+
+        self._fall_watch = MemoryFallWatch(_signal, read_free_gb=linux_free_gb)
+        self._fall_watch.start()
+
+    def on_fall_signal(self, kind: str, rate: float) -> None:
+        """On the loop: sample now; on a fall, hand the guard the ``fall`` trigger."""
+        if kind == SIGNAL_FALL:
+            self._fall_rate = rate
+        self._next_sample = 0.0
+        if self._fall_sample is None or self._fall_sample.done():
+            self._fall_sample = asyncio.get_running_loop().create_task(self.maybe_sample())
+
+    def _deliver_kernel_oom(self) -> None:
+        """Hand the kills the probe thread read to ``kernel_oom``. Never raises."""
+        kills, unnamed, dropped = self._oom_kills, self._oom_unnamed, self._oom_dropped
+        if not kills and not unnamed and not dropped:
+            return
+        self._oom_kills, self._oom_unnamed, self._oom_dropped = [], 0, 0
+        if dropped:
+            logger.warning(
+                "kernel OOM killer: %d earlier kill(s) were not kept, so their chats are not told",
+                dropped,
+            )
+        sink = self.kernel_oom
+        if sink is None:
+            return
+        try:
+            sink(kills, unnamed)
+        except Exception:
+            logger.warning("kernel OOM report failed", exc_info=True)
 
     def _run_probe(self) -> ResourceStatus:
         """Worker-thread wrapper: run the probe and release the in-flight slot."""
@@ -587,6 +722,22 @@ class ResourcePressureNotifier:
             # reports each kill once, and a probe that timed out leaves its
             # report here unread, so the next tick's (usually empty) result
             # must not overwrite it before the loop pushes it.
+            if self.kernel_oom is not None:
+                try:
+                    if self._oom_log is None:
+                        self._oom_log = self._oom_log_factory()
+                    kills, unnamed = self._oom_log.read_new()
+                    # Added to, never replaced, like the slice reports below; bounded,
+                    # with the overflow counted like theirs.
+                    pending = self._oom_kills + kills
+                    excess = len(pending) - MAX_PENDING_OOM_REPORTS
+                    if excess > 0:
+                        del pending[:excess]
+                        self._oom_dropped += excess
+                    self._oom_kills = pending
+                    self._oom_unnamed += unnamed
+                except Exception:
+                    logger.debug("kernel OOM read failed", exc_info=True)
             try:
                 msg = check_agents_slice_pressure()
             except Exception:
@@ -610,6 +761,7 @@ class ResourcePressureNotifier:
                 disk = self._disk_fn()
                 self._disk = (disk[0], disk[1])
                 self._disk_free_pct = disk[2] if len(disk) > 2 else None
+                self._disk_short = disk[3] if len(disk) > 3 else "space"
             except Exception:
                 logger.debug("disk posture read failed", exc_info=True)
             status = self._probe()
@@ -636,7 +788,11 @@ class ResourcePressureNotifier:
             self._inflight = False
 
     def guard_trigger(self, status: ResourceStatus) -> str | None:
-        """``"critical"``, ``"psi"``, ``"psi-cgroup"`` or None: whether the guard should run now.
+        """``"critical"``, ``"fall"``, ``"psi"``, ``"psi-cgroup"`` or None: whether the guard should run now.
+
+        ``fall`` is the free-memory watch's signal (``memory_fall_watch``) since the
+        last sample: free memory is falling fast enough to reach critical within its
+        horizon, whatever the posture reads now. Critical wins over it.
 
         Off with ``agent.resource_critical_gb = 0`` on every arm: the critical
         decision posture never occurs then, and PSI only stands in for critical,
@@ -657,6 +813,8 @@ class ResourcePressureNotifier:
         decision_posture = status.decision_posture
         if decision_posture == POSTURE_CRITICAL:
             return "critical"
+        if self._fall_rate is not None:
+            return "fall"
         if decision_posture not in (POSTURE_TIGHT, POSTURE_AMPLE):
             return None
         psi = self._psi
@@ -672,13 +830,18 @@ class ResourcePressureNotifier:
         task = self._guard_pass
         return isinstance(task, asyncio.Future) and not task.done()
 
-    def _maybe_guard(self, status: ResourceStatus, trigger: str | None) -> None:
+    def _maybe_guard(
+        self, status: ResourceStatus, trigger: str | None, *, fall_rate: float | None = None
+    ) -> None:
         """Hand the sample to the memory guard when *trigger* holds. Never raises."""
         guard = self.memory_guard
         if guard is None or trigger is None:
             return
         self._view_base = None
-        psi = self._view_share if trigger == "psi-cgroup" else self._psi
+        if trigger == "fall":
+            psi = fall_rate
+        else:
+            psi = self._view_share if trigger == "psi-cgroup" else self._psi
         try:
             self._guard_pass = guard(status, psi, trigger)
         except Exception:
@@ -747,9 +910,11 @@ class ResourcePressureNotifier:
         _current_posture = combined
         level = combined[0]
         reading = (status.available_gb, self._disk_free_pct)
+        kinds = (_memory_free(status), self._disk_short)
         previous, self._posture_level = self._posture_level, level
         if level != previous:
-            self._worsen_ref, _worsened = reading, None
+            self._set_worsen_ref(reading, kinds)
+            _worsened = None
             self._period, self._decline_count = self._period + 1, 0
             if previous is not None or level != POSTURE_AMPLE:
                 self._on_posture_change()
@@ -758,7 +923,11 @@ class ResourcePressureNotifier:
         if step is None:
             return
         moved = self._step_of_decline(
-            reading, step, (status.decision_posture == level, self._disk[0] == level)
+            reading,
+            step,
+            (status.decision_posture == level, self._disk[0] == level),
+            kinds,
+            host=_host_beside(status),
         )
         if moved is None:
             return
@@ -774,14 +943,29 @@ class ResourcePressureNotifier:
         )
         self._on_posture_change()
 
+    def _set_worsen_ref(self, reading: tuple[float, float | None], kinds: tuple[str, str]) -> None:
+        """Make *reading* the whole reference; the disk kind it does not measure has none."""
+        memory, figure = reading
+        self._worsen_ref = (memory, figure if kinds[1] == "space" else None)
+        self._worsen_inodes = figure if kinds[1] == "inodes" else None
+        self._worsen_free = kinds[0]
+
     def _step_of_decline(
         self,
         reading: tuple[float, float | None],
         step: tuple[float, float],
         binding: tuple[bool, bool],
+        kinds: tuple[str, str] = ("free", "space"),
+        host: str = "",
     ) -> str | None:
         """What fell a step below the reference, or ``None``. Moves the reference.
 
+        *kinds* words the memory figure ("free" for the host's own, the ceiling's
+        name for a slice-bound one, as :meth:`ResourceStatus.memory_reading`) and
+        names what the disk figure measures ("space" or "inodes"); a disk figure is
+        measured from the reference of its own kind only, and a "was" figure worded
+        otherwise than the current one says how it was measured. *host* is the
+        host's own figure printed beside a slice-bound current one.
         Only an axis at the current level (*binding*: memory, disk) can step: on a
         host tight on disk alone, ordinary swings of ample memory are not news. No
         reference rises between two wakes: a binding axis keeps its reference, and
@@ -789,20 +973,38 @@ class ResourcePressureNotifier:
         measured from the lowest it stood since the last wake and a recovery
         followed by a fall back is no step.
         """
-        (memory, disk), (now_memory, now_disk) = self._worsen_ref, reading
+        memory_free, disk_short = kinds
+        (memory, space), (now_memory, now_disk) = self._worsen_ref, reading
+        disk = space if disk_short == "space" else self._worsen_inodes
         moved: list[str] = []
-        new_memory = memory if binding[0] else min(memory, now_memory)
+        new_memory, new_free = memory, self._worsen_free
+        if not binding[0] and now_memory < memory:
+            new_memory, new_free = now_memory, memory_free
         if binding[0] and memory - now_memory >= step[0]:
-            moved.append(f"memory {now_memory:.1f} GB free, was {memory:.1f} GB at the last wake")
+            was = "" if self._worsen_free == memory_free else f" {self._worsen_free}"
+            moved.append(
+                f"memory {now_memory:.1f} GB {memory_free}{host}, was {memory:.1f} GB{was}"
+                " at the last wake"
+            )
         if disk is None or now_disk is None:
             new_disk = now_disk
         else:
             new_disk = disk if binding[1] else min(disk, now_disk)
         if binding[1] and disk is not None and now_disk is not None and disk - now_disk >= step[1]:
-            moved.append(f"worst temp root {now_disk:.0f}% free, was {disk:.0f}% at the last wake")
-        # A step is a posture wake: the whole reading becomes the next reference.
-        self._worsen_ref = reading if moved else (new_memory, new_disk)
-        return "; ".join(moved) if moved else None
+            free = "free" if disk_short == "space" else "inodes free"
+            moved.append(
+                f"worst temp root {now_disk:.0f}% {free}, was {disk:.0f}% at the last wake"
+            )
+        if moved:
+            # A step is a posture wake: the whole reading becomes the next reference.
+            self._set_worsen_ref(reading, kinds)
+            return "; ".join(moved)
+        if disk_short == "space":
+            space = new_disk
+        else:
+            self._worsen_inodes = new_disk
+        self._worsen_ref, self._worsen_free = (new_memory, space), new_free
+        return None
 
     # ── note builders ────────────────────────────────────────────────────
 

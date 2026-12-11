@@ -827,6 +827,7 @@ def _fold_batch(
             # again, so its savepoint is brought to the closer before the cell goes.
             projection.seal_session_folds(unit_id)
             projection.forget_session_folds(unit_id)
+            _session_published.pop((str(_paths.data_home()), unit_id), None)
 
 
 def _slot_fold_wanted(slot: str, name: str) -> bool:
@@ -860,11 +861,16 @@ def _creator_slot(slot: str) -> str:
 def _advance_session(unit_id: str) -> None:
     """Continue *unit_id*'s session folds, then publish each one that moved.
 
-    The pass is TIMED and each fold it moved is counted
+    "Moved" means its revision is above the last one this worker published for the unit,
+    whoever minted it. A reader (``read_projection``, a bus baseline, the panel route)
+    continues the same cell and mints too, and a fold it moved first is not in this
+    pass's ``changed``; publishing only ``changed`` would never send that value.
+
+    The pass is TIMED and each fold in its own ``changed`` is counted
     (``kirocrew.crew_log.fold.apply``). One pass covers every session fold of the
     unit in one walk of its file, so the duration is the pass's and is attributed
-    to each fold that moved -- there is no per-fold duration to attribute,
-    because there is no per-fold pass. A pass that moved nothing counts nothing:
+    to each fold it changed -- there is no per-fold duration to attribute,
+    because there is no per-fold pass. A pass that changed nothing counts nothing:
     it applied nothing.
     """
     projection = _projection()
@@ -883,15 +889,21 @@ def _advance_session(unit_id: str) -> None:
         # it chose, with no apply. That difference IS the failing-fold signal, and
         # it would be invisible if the start were recorded only on success.
         _close_pass(slot=False, folds=getattr(warm, "changed", ()) or (), started=started)
-    if not warm.changed:
+    key = (str(_paths.data_home()), unit_id)
+    sent = _session_published.pop(key, {})
+    # Re-inserted at the end, so the table drops the unit advanced longest ago first.
+    _session_published[key] = sent
+    while len(_session_published) > _SESSION_PUBLISHED_CAP:
+        _session_published.popitem(last=False)
+    due = [name for name, revision in warm.revisions.items() if revision > sent.get(name, 0)]
+    if not due:
         return
     # boot-path import gate: see this module's docstring and ``_projection``.
     from kiro_crew.crew_log import bus
 
-    for name in warm.changed:
+    for name in due:
         rendered = warm.projection(name)
-        if rendered.revision <= 0:  # pragma: no cover - ``changed`` only names minted ones
-            continue
+        sent[name] = rendered.revision
         bus.publish(
             bus.FOLD_ADVANCED,
             bus.FoldAdvanced(
@@ -1033,6 +1045,11 @@ _PUBLISHED_CAP = 64
 _published: "OrderedDict[tuple[str, str], tuple[int, dict[str, Any]]]" = OrderedDict()
 # Re-entrant: a subscriber that publishes the same cell on this thread must not deadlock.
 _published_lock = threading.RLock()
+
+#: The last revision :func:`_advance_session` published per session fold, keyed by
+#: ``(data home, unit)``. Fold worker thread only. Bounded LRU, dropped when the unit closes.
+_SESSION_PUBLISHED_CAP = 1024
+_session_published: "OrderedDict[tuple[str, str], dict[str, int]]" = OrderedDict()
 
 
 def _delta_event(slot: str, name: str, revision: int, value: dict[str, Any], seq: int) -> Any:
@@ -1187,9 +1204,10 @@ def _forget_published(slot: str) -> None:
 
 
 def reset_published_for_tests() -> None:
-    """Forget every recorded base."""
+    """Forget every recorded base and every published session revision."""
     with _published_lock:
         _published.clear()
+    _session_published.clear()
 
 
 def _slot_of(unit_id: str) -> str:

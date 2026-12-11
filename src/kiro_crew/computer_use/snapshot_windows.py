@@ -413,6 +413,54 @@ class SecureTargetError(ComputerUseError):
     """
 
 
+class _IndexFinder:
+    """The lookup walk's ``stop``: numbers each element as it is walked, ends at one index.
+
+    It applies :func:`build_snapshot`'s per-element rules in the same order, so its
+    count is the index the model was shown. Numbering inside the walk, rather than
+    over the finished list, is what lets the walk end at the index instead of at the
+    ceiling. The element it stops on stays owned by the walk; this only remembers it
+    and what was read off it.
+    """
+
+    def __init__(self, index: int, text_limit: int) -> None:
+        self._index = index
+        self._text_limit = text_limit
+        self._next = 0
+        #: The element numbered ``index``, or None while the walk has not reached it.
+        self.element: Any = None
+        self.role = ""
+        self.name = ""
+        self.secure = False
+
+    def __call__(self, element: Any) -> bool:
+        role = _role_for(windows_ffi.cached_prop(element, windows_ffi.UIA_ControlTypePropertyId))
+        secure = _secure_for_role(element, role)
+        name = _text(
+            windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId), self._text_limit
+        )
+        value = (
+            ""
+            if secure
+            else _text(
+                windows_ffi.cached_prop(element, windows_ffi.UIA_ValueValuePropertyId),
+                self._text_limit,
+            )
+        )
+        # ``secure=`` is REQUIRED here, not optional: this walk has to reproduce the
+        # numbering ``build_snapshot`` produced, and a secure node is kept there.
+        # Omitting it drops a node this side only, shifting every later index by one,
+        # so ``rec.index`` would resolve to a DIFFERENT control, and the role+name
+        # check in :func:`addressed` is the only thing that would notice.
+        if _is_elidable(role, name, value, secure=secure):
+            return False
+        if self._next != self._index:
+            self._next += 1
+            return False
+        self.element, self.role, self.name, self.secure = element, role, name, secure
+        return True
+
+
 @contextmanager
 def addressed(
     app: AppRef, rec: ElementRec, req: SnapshotRequest, *, for_write: bool = False
@@ -437,9 +485,16 @@ def addressed(
 
     An action cannot reuse the walk that produced the model's tree — that walk
     released every reference it returned — so reaching element 7 means REPRODUCING
-    the numbering that produced index 7. This walks with the caller's own budget for
-    exactly that reason: a different budget yields a different numbering, so element
-    7 would be a different control.
+    the numbering that produced index 7. The driver passes its ceiling node and depth
+    caps here, not the ones the model's tree was walked at, and the numbering still
+    holds: the walk is breadth-first, so a larger node or depth budget only adds nodes
+    after every node a smaller one reached, and index 7 names the same control at
+    both. The text limit must be the model's, because the name read here is compared
+    with ``rec.title`` as the model's walk clipped it.
+
+    The walk stops once it has numbered ``rec.index`` (see :class:`_IndexFinder`), so
+    the ceiling costs nothing past the addressed element: no later parent has its
+    children read, and no later node has its secure flag read live.
 
     The index is matched by **re-deriving the same elision and numbering rules**
     :func:`build_snapshot` applies, rather than by list position. A structural
@@ -454,8 +509,8 @@ def addressed(
     The role AND the name are re-derived and compared. Both are needed, and the
     reason is data loss rather than tidiness: a toolbar that swapped Save for Delete
     leaves both as ``Button`` at the same index, so a role-only check accepts Delete
-    and the action presses it. The name is what separates them, and it is already
-    computed here for the elision test.
+    and the action presses it. The name is what separates them, and the walk already
+    reads it for the elision test.
     """
     with windows_ffi.dpi_awareness_scope():
         if not windows_ffi.window_is_live(app.window_id):
@@ -464,68 +519,42 @@ def addressed(
         with windows_ffi.owned(root):
             cache = windows_ffi.create_cache_request(scope=windows_ffi.TreeScope_Children)
             with windows_ffi.owned(cache):
+                finder = _IndexFinder(rec.index, req.text_limit)
                 walk = windows_ffi.walk_bounded(
                     root,
                     cache,
                     max_nodes=req.max_nodes,
                     max_depth=req.max_depth,
                     max_children_per_node=MAX_CHILDREN_PER_NODE,
+                    stop=finder,
                 )
                 found: Any = None
                 try:
-                    index = 0
-                    for element in walk.elements:
-                        role = _role_for(
-                            windows_ffi.cached_prop(element, windows_ffi.UIA_ControlTypePropertyId)
-                        )
-                        secure = _secure_for_role(element, role)
-                        name = _text(
-                            windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId),
-                            req.text_limit,
-                        )
-                        value = (
-                            ""
-                            if secure
-                            else _text(
-                                windows_ffi.cached_prop(
-                                    element, windows_ffi.UIA_ValueValuePropertyId
-                                ),
-                                req.text_limit,
-                            )
-                        )
-                        # ``secure=`` is REQUIRED here, not optional: this walk has to
-                        # reproduce the numbering ``build_snapshot`` produced, and a
-                        # secure node is kept there. Omitting it drops a node this side
-                        # only, shifting every later index by one — so ``rec.index``
-                        # would resolve to a DIFFERENT control, and the role+name check
-                        # below is the only thing that would notice.
-                        if _is_elidable(role, name, value, secure=secure):
-                            continue
-                        if index == rec.index:
-                            if role != rec.role or name != rec.title:
-                                # Role AND name: a toolbar that swapped Save for
-                                # Delete leaves both as ``Button`` at this index, so a
-                                # role-only check would accept Delete and press it.
-                                break
-                            if for_write and secure:
-                                # Read LIVE off this element, not from ``rec``: the
-                                # field may have started masking since the model saw
-                                # it. Raised rather than yielding None so it cannot
-                                # be confused with "the element is gone".
-                                raise SecureTargetError(
-                                    _ERR_SECURE_TARGET.format(
-                                        index=rec.index,
-                                        app=app.bundle_id or app.name,
-                                        role=role,
-                                    )
+                    # Role AND name: a toolbar that swapped Save for Delete leaves both
+                    # as ``Button`` at this index, so a role-only check would accept
+                    # Delete and press it.
+                    if (
+                        finder.element is not None
+                        and finder.role == rec.role
+                        and finder.name == rec.title
+                    ):
+                        if for_write and finder.secure:
+                            # Read LIVE off this element, not from ``rec``: the field
+                            # may have started masking since the model saw it. Raised
+                            # rather than yielding None so it cannot be confused with
+                            # "the element is gone".
+                            raise SecureTargetError(
+                                _ERR_SECURE_TARGET.format(
+                                    index=rec.index,
+                                    app=app.bundle_id or app.name,
+                                    role=finder.role,
                                 )
-                            # AddRef so the yielded reference outlives the walk's
-                            # own release in the ``finally`` below. ``add_ref``
-                            # returns None, so the pointer itself is what we keep.
-                            windows_ffi.add_ref(element)
-                            found = element
-                            break
-                        index += 1
+                            )
+                        # AddRef so the yielded reference outlives the walk's own
+                        # release in the ``finally`` below. ``add_ref`` returns None,
+                        # so the pointer itself is what we keep.
+                        windows_ffi.add_ref(finder.element)
+                        found = finder.element
                     try:
                         yield found
                     finally:

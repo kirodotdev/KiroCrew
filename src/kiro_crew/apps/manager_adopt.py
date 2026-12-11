@@ -72,7 +72,8 @@ def adopt_builtin_record(
 
     Refuses (``not_builtin_owned``) a record a user installed under the name, and
     (``adoption_would_widen``, from ``update_app``) a tree whose manifest would hold
-    back a grant or add ``sessionApproval``. Nothing is mutated on a refusal.
+    back a grant outside the families E9 carries or widen session control. Nothing is
+    mutated on a refusal.
     *baseline* is the pin row's frozen copy once the wheel copy is gone, compared
     and carried in place of the record's copy and approved set, as E9 compared it.
     """

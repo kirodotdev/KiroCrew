@@ -119,6 +119,9 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * button exist to make a mid-turn dispatch visible — folding it into the steps
  * pane on the default collapseAll path would hide the one row it adds. The
  * Pause all notice (crew_paused_notice) stays visible for the same reason.
+ * memory_change: the Shared Crew notice naming who replaced a Crew preference
+ * or lesson lands mid-turn, beside the "Lesson saved" card; folded, the chat
+ * keeps the card and loses the only line that says who changed the rule.
  * agent_welcome: the agent's greeting (`welcomeMessage`) lands in the turn that
  * activated the agent, after the prompt, and is written for the user to read,
  * so it never folds with the steps.
@@ -126,7 +129,9 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * after the answer completes, so the user can fix the agent.
  * mcp_sign_in_unsupported: the session-start notice that an MCP server's sign-in
  * cannot work on this harness. It is the only sign that the server never
- * connects, so it is never folded away either.
+ * connects, so it is never folded away either. mcp_client_secret_needed and
+ * mcp_organization_sign_in_needed (`mcp_auth_blocked_notice.py`) say the same of
+ * a server that waits for a client secret or the organization sign-in.
  * project hooks row (`isProjectHooksNotice`): a folder's hooks row lands in the
  * turn before its tool rows, and its Turn on / Turn off is the only way to change
  * whether the folder's hooks run (or, blocked, why every tool call is refused),
@@ -135,8 +140,10 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
 const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
   it.msg.meta?.kind === 'crew_dispatch_notice' || it.msg.meta?.kind === 'crew_paused_notice' ||
+  it.msg.meta?.kind === 'memory_change' ||
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
+  it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||
   isProjectHooksNotice(it.msg) ||
   (it.msg.role === 'inject' && it.msg.meta?.injectKind === 'mcp_app')
 )

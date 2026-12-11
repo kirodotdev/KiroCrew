@@ -85,6 +85,25 @@ def _match_command(item: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(item, pattern)
 
 
+def _match_denied_command(item: str, pattern: str) -> bool:
+    """Keep pin-only built-ins executable in a bound profile's deny plane.
+
+    Other patterns still use fnmatch, and allow-mode matching is unchanged.
+    Imports stay local: platform composition imports security during boot.
+    """
+    from kiro_crew.security.argv_rules import argv_rule_hit
+    from kiro_crew.security.denied_rules import _rule_id_for_pattern
+    from kiro_crew.security.denied_rules_catalog import PIN_ONLY_DENIED_RULES
+
+    if isinstance(item, _UnmatchableCommand):
+        return False
+    rule_id = _rule_id_for_pattern(pattern)
+    for rule in PIN_ONLY_DENIED_RULES:
+        if rule.id == rule_id:
+            return argv_rule_hit(item, {rule.pattern}) is not None
+    return _match_command(item, pattern)
+
+
 def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
     """Glob match for filesystem paths, expanding ``~`` / ``$HOME``.
 
@@ -342,6 +361,7 @@ _DEFAULT_MATCHER = "identifier"
 # The strategy a DENY pattern is matched with, where it differs from ``_MATCHERS``.
 # A deny may match more widely than an allow, since a wider deny only fails closed.
 _DENY_MATCHERS: Dict[str, Callable[[str, str], bool]] = {
+    "command": _match_denied_command,
     "path": _match_denied_path,
 }
 

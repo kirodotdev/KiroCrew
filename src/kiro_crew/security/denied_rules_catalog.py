@@ -1,9 +1,10 @@
 """The built-in denied-command catalog: the row type and every built-in row.
 
 Each row is a regex with a stable id (the opt-out key and the SEL audit key), a
-category for UI grouping and a human description. Rows are default-on,
-user-disableable and force-pinnable by a governance policy, so nothing that must
-always hold may live here alone. The AWS environment rows build their variable
+category for UI grouping and a human description. Default rows are user-disableable
+and force-pinnable by a governance policy; separate pin-only compatibility rows
+are inactive unless pinned. Nothing that must always hold may live here alone.
+The AWS environment rows build their variable
 selectors from one word list declared beside them, so the grep, awk/sed and
 printenv rows agree on which variable names are secret-bearing.
 
@@ -249,6 +250,21 @@ _NETCAT_EXEC_PATTERN = r"(?<![\w.-])(?<!\w=)nc\s+-e"
 # on the subprocess. ``_AWS_SECRET_VAR_NAMES`` above still denies retrieval of the
 # variables that hold a SECRET rather than a path; that set is closed and
 # enumerable, which is why a name-based rule is defensible there and not here.
+
+
+# Compatibility rows are enforced only by an explicit governance pin. Keeping
+# them separate leaves the default catalog and its golden manifest unchanged.
+PIN_ONLY_DENIED_RULES: tuple[DeniedCommandRule, ...] = (
+    DeniedCommandRule(
+        id="credential-exfil-ada-credentials-print",
+        pattern=r"ada\s+credentials\s+print",
+        category="credential-exfil",
+        description=(
+            "Blocks `ada credentials print` when pinned by governance. Other `ada` "
+            "commands are allowed."
+        ),
+    ),
+)
 
 
 BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
@@ -523,16 +539,7 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "setting that holds no secret, such as `region`, is allowed."
         ),
     ),
-    DeniedCommandRule(
-        id="credential-exfil-ada-credentials-print",
-        pattern=r"ada\s+credentials\s+print",
-        category="credential-exfil",
-        description=(
-            "Blocks `ada credentials print`, which prints AWS credentials. Other `ada` "
-            "commands are allowed."
-        ),
-    ),
-    # A speed bump like the three above. The file is named by its leaf and its
+    # A speed bump like the two above. The file is named by its leaf and its
     # name (``aws_vend.helper``), which a relocated data home keeps.
     DeniedCommandRule(
         id="credential-exfil-aws-handout-helper",

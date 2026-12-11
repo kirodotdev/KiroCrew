@@ -16,7 +16,7 @@ import ctypes
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from kiro_crew.computer_use.types import ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
@@ -622,6 +622,7 @@ def walk_bounded(
     max_nodes: int,
     max_depth: int,
     max_children_per_node: int,
+    stop: "Callable[[Any], bool] | None" = None,
 ) -> WalkResult:
     """Breadth-first walk of *root*, stopping at the caller's budgets.
 
@@ -644,6 +645,15 @@ def walk_bounded(
     park a pooled worker for minutes without any single call being slow enough to
     notice. Hitting it sets ``truncated``, because the tree really is incomplete and
     the screenshot gate must see that.
+
+    ``stop``, when given, is called on each element right after the walk appends it,
+    so it sees ``elements`` in order. A True answer ends the walk there: that element
+    stays the last one in ``elements``, the rest of its parent's children are
+    released, and ``truncated`` is set, because a stopped walk did not reach the whole
+    tree and nothing may read it as complete. The walk stays eager rather than
+    yielding as it goes, so both truncation flags are final when it returns. A
+    ``stop`` that raises has every reference the walk holds released before the
+    exception leaves, since the caller never receives them.
 
     Every returned reference is owned by the caller, who must
     :func:`release_all` both ``elements`` and any it adds. Parent handles fetched
@@ -703,6 +713,18 @@ def walk_bounded(
                     result.elements.append(child)
                     result.depths.append(depth + 1)
                     next_frontier.append(child)
+                    if stop is None:
+                        continue
+                    try:
+                        halt = stop(child)
+                    except BaseException:
+                        release_all(children[position + 1 :])
+                        release_all(result.elements)
+                        raise
+                    if halt:
+                        release_all(children[position + 1 :])
+                        result.truncated = True
+                        return result
             if result.truncated and len(result.elements) >= max_nodes:
                 break
             frontier = next_frontier

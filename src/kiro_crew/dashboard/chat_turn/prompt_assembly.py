@@ -46,10 +46,12 @@ from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
+from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -82,6 +84,7 @@ if TYPE_CHECKING:
         _spend_context_cap_seed,
         _take_context_cap_seed,
     )
+    from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
@@ -97,7 +100,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
-    from kiro_crew.dashboard.chat_turn.turn_stats import _kiro_cli_kept_the_prompt
+    from kiro_crew.dashboard.chat_turn.turn_stats import (
+        _kiro_cli_kept_the_prompt,
+        _native_session_lacks_the_prompt,
+    )
 
 
 # How long a context-bearing turn waits to ENTER the memory embed pool before it
@@ -364,10 +370,11 @@ def _resolve_prompt_mention(
 
     Returns ``(expanded_message, "ok", chip)`` if a prompt was resolved,
     ``(original_message, "blocked", "")`` if blocked by sensitive-path check,
-    ``(original_message, "too_large", "")`` if file exceeds size limit, or
-    ``(original_message, "not_found", "")`` if no match. *chip* is the
-    user-visible "Loaded prompt" line the caller is expected to surface, empty
-    unless the status is ``ok``.
+    ``(original_message, "too_large", "")`` if file exceeds size limit,
+    ``(original_message, "wrong_encoding", chip)`` if the file is saved as UTF-16
+    or UTF-32, or ``(original_message, "not_found", "")`` if no match. *chip* is
+    the user-visible line the caller is expected to surface: "Loaded prompt" for
+    ``ok``, the refusal naming the encoding for ``wrong_encoding``, else empty.
 
     A package's prompt body is context, not the person's words, so its expansion
     is a :class:`SegmentedPrompt` whose only user segment is the text typed beside
@@ -457,6 +464,12 @@ def _resolve_prompt_mention(
         # unreadable file, so a refusal reveals nothing a link's target could be
         # probed with.
         return message, "not_found", ""
+    reason = wide_bom_reason(raw)
+    if reason is not None:
+        # A saved prompt is UTF-8, as a skill or a steering file is: a UTF-16 or
+        # UTF-32 one is refused with the shared re-save reason, never decoded into
+        # the turn as NUL-filled text.
+        return message, "wrong_encoding", f"Prompt **@{match['fullName']}** blocked — {reason}."
     content = raw.decode("utf-8", errors="replace")
     # Strip display-metadata frontmatter BEFORE redaction and the char count,
     # so both the redaction pass and the user-visible "Loaded prompt … chars"
@@ -588,7 +601,9 @@ def _expand_prompt_mention(
 
     Returns ``(expanded_message, "ok")`` if a prompt was resolved,
     ``(original_message, "blocked")`` if blocked by sensitive-path check,
-    ``(original_message, "too_large")`` if file exceeds size limit, or
+    ``(original_message, "too_large")`` if file exceeds size limit,
+    ``(original_message, "wrong_encoding")`` if the file is saved as UTF-16 or
+    UTF-32 (its refusal line is surfaced here), or
     ``(original_message, "not_found")`` if no match.
 
     Local prompts resolve against THIS chat slot's project (per-slot), the same
@@ -700,6 +715,39 @@ def _expand_dollar_skills(
     )
     state.push_slots_update()
     return expanded, len(names)
+
+
+async def _turn_reply_language(turn: _ChatTurn, is_synthetic: bool) -> str:
+    """The stored reply language this turn names under Auto, or ``""``.
+
+    Only a request the chat's own person typed is judged (not a wake, a worker
+    report, a nudge, a recovery or another producer's turn), and only while the
+    slot holds no value. The result is kept on the slot, which is saved with it.
+    """
+    from kiro_crew import reply_language
+    from kiro_crew.config import load_memo
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    slot = turn.slot
+    stored = getattr(slot, "reply_language", "")
+    real_request = bool(turn._directive_user_origin and not is_synthetic and not turn._turn_actor)
+    sample = (
+        "".join(
+            text for source, text in segments_of(turn.user_typed_message) if source == SOURCE_USER
+        )
+        if real_request and not turn._text_injected and not stored
+        else None
+    )
+    try:
+        cfg = await asyncio.to_thread(
+            load_memo.memoized, "context.config", KiroCrewConfig.load, lambda c: c
+        )
+    except Exception:
+        logger.debug("config unreadable for the reply language", exc_info=True)
+        return ""
+    stored, injected = await asyncio.to_thread(reply_language.turn_language, stored, sample, cfg)
+    slot.reply_language = stored
+    return injected
 
 
 async def _turn_build_prompt(turn: _ChatTurn) -> None:
@@ -1260,6 +1308,34 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             and not _is_synthetic
             and not turn._turn_actor
         )
+        # Read by the helpers the tool gate decides by. A card's turn takes neither
+        # grant, and a reply typed in a linked channel thread is not told: the note
+        # is for a person in the dashboard chat.
+        _auto_approves = (
+            not turn._turn_actor
+            and not turn._card_origin
+            and not turn._directive_channel_origin
+            and _session_auto_approves(state, slot)
+        )
+        # Under Auto, the chat's reply language is judged once, from the first
+        # request the person typed that has enough words, and named every turn
+        # after, wakes and worker reports included (kiro_crew.reply_language).
+        _auto_reply_language = await _turn_reply_language(turn, _is_synthetic)
+        _reply_language_kwargs: dict[str, Any] = (
+            {"auto_reply_language": _auto_reply_language} if _auto_reply_language else {}
+        )
+        # A Slack message the linked-thread route handed over names its sender on
+        # its row: the turn carries the ``[CURRENT USER]`` line a Slack turn carries.
+        from kiro_crew.slack.sender_label import label_of
+
+        _slack_user = label_of(_current_replay_message)
+        _slack_user_kwargs: dict[str, Any] = (
+            {"user_display_name": _slack_user} if _slack_user else {}
+        )
+        # A Slack thread reply that names the bot nowhere and may go unanswered
+        # (``route_linked_thread``): the guidance tells the agent to judge who it is for.
+        if turn._mirror_reply_only and turn._directive_channel_origin:
+            _slack_user_kwargs["judge_reply"] = True
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1324,6 +1400,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"conductor_thread": True} if _conductor_thread else {}),
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
+                **({"auto_approves": True} if _auto_approves else {}),
+                **_reply_language_kwargs,
+                **_slack_user_kwargs,
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)
@@ -1399,6 +1478,30 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 turn.full_message = full_message
 
 
+def _copy_landed(turn: _ChatTurn) -> bool:
+    """Whether the re-injected copy this turn carried is in the conversation.
+
+    The re-arm's verdict, which also settles the persisted mark: a landed turn
+    whose completion arrived with a stop the backend keeps (``reinjection_landed``:
+    a success or a capped turn). A refusal, an error, a turn with no completion
+    and an empty response that left the prompt unanswered keep the copy owed even
+    when the dashboard counts the turn as landed. An empty verdict on a turn that
+    did work (it ran tools, thought or showed text before its last segment) is not
+    one: that copy is in the conversation, as the merge-card verdict also reads it.
+    Like that verdict, a turn whose next session will not hold its prompt (a
+    discarded conversation, a reset before a real ``end_turn``) keeps the copy owed,
+    since settling here also drops the persisted mark the next record would read.
+    A refused turn the backend did keep pays one extra copy, never a lost one.
+    """
+    if (
+        not turn._turn_landed
+        or turn._empty_verdict_left_prompt_unanswered
+        or _native_session_lacks_the_prompt(turn)
+    ):
+        return False
+    return reinjection_landed(turn._stop_reason if turn._saw_terminal_event else None)
+
+
 async def _turn_settle_debts(turn: _ChatTurn) -> None:
     """Settle the turn's prompt debts.
 
@@ -1469,8 +1572,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
                 state.sessions.mark_provider_switch_replay(session_key)
             except Exception:
                 logger.debug("re-arming replay after settlement failure failed", exc_info=True)
-    # This turn consumed the one-shot post-compaction re-injection flag but
-    # never landed, so the prompt carrying the skills index was discarded —
+    # This turn consumed the one-shot post-compaction re-injection flag but its
+    # copy did not land (_copy_landed), so the prompt carrying the skills index
+    # was discarded —
     # an early return (stale-recover / tool-stall / error re-queue), an
     # except arm, a hard CancelledError, a graceful cancel, or an empty
     # re-queue. Put the flag back here rather than at the success check in
@@ -1501,7 +1605,7 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         ),
         # A slash command's prompt is its own text, so a resume that ran one
         # delivered none of the owed blocks, landed or not.
-        landed=turn._turn_landed and not (turn._slim_resume_pending and turn.is_slash),
+        landed=_copy_landed(turn) and not (turn._slim_resume_pending and turn.is_slash),
     )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)
     if (

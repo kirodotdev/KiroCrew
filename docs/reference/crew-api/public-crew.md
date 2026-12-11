@@ -118,7 +118,7 @@ Read the app's own grant.
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with any credential the user granted it. |
 
-Any delegated credential may call it; no extra scope is needed. It keeps answering while the grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped. The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused, and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04).
+Any delegated credential may call it; no extra scope is needed. It keeps answering while the grant is paused (other operations return 403 grant_paused), so the app can tell the user why it stopped. The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused, and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the decision and has not taken back (proposed amendment, 2026-12-07).
 
 Request headers:
 

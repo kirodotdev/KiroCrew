@@ -686,6 +686,7 @@ async def test_pausing_a_grant_stops_the_turn_the_route_started_for_it(client) -
         "client_name": "Notely",
         "scopes": CHAT.split(),
         "bots": {"mode": "selected", "ids": [BOT]},
+        "entitlements": [],
         "memory": "read",
         "chat_titles": None,
         "status": "paused",

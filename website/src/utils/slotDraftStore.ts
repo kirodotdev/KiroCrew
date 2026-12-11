@@ -25,6 +25,7 @@
  */
 import { safeSetItem, safeSetSessionItem } from './safeStorage'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { registerDraftKey } from '../lib/paneDraftMirror'
 
 export interface SlotDraftStoreOpts<T> {
   /** Storage key holding the `Record<slot, T>` blob. */
@@ -75,6 +76,8 @@ export interface SlotDraftStore<T> {
 export function createSlotDraftStore<T>(opts: SlotDraftStoreOpts<T>): SlotDraftStore<T> {
   const { key, storage, ttlMs, maxEntries, maxStoreBytes, sanitize, evictAfterWrite, encode } = opts
   const tsKey = `${key}-ts`
+  // A relayed pane mirrors every draft store to its host (paneDraftMirror).
+  registerDraftKey(storage, key)
   const hasTtl = ttlMs !== undefined
 
   // evictAfterWrite keeps the caller's evicted slots on a failed write, but

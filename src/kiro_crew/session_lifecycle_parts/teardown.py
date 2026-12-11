@@ -6,7 +6,8 @@ records the session's end there, and then shuts the provider down, ends the pare
 sub-agent runs and releases its companion runtime. They differ in what survives: ``reset``
 recycles the process and keeps the conversation and its queued follow-ups, ``remove``
 keeps the session-map entry, ``discard_conversation`` drops only the native sid, and
-``destroy`` deletes the map entry. A new way to end one key's session goes here.
+``destroy`` deletes the map entry and drops what is parked for the key. A new way to
+end one key's session goes here.
 
 Instance fields written: none.
 
@@ -16,6 +17,7 @@ Instance fields read: ``_deps``, ``_owner``, ``state``.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -31,7 +33,12 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
 )
 from kiro_crew.runtime_ownership import RUNTIME_TENANCY, is_shared_chat_runtime
-from kiro_crew.session_lifecycle_parts.parked_queue import _park_queue, allocation_identity
+from kiro_crew.session_lifecycle_parts.parked_queue import (
+    _park_queue,
+    allocation_identity,
+    respawn_while_parked,
+    take_parked_queue,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.session_lifecycle import SessionLifecycleService, _SessionEntry, _TeardownScope
@@ -300,7 +307,7 @@ async def reset(
         rescued = (
             self._park_reset_queue(key, session)
             if session is not None and not ends_conversation
-            else 0
+            else ()
         )
         if session is not None:
             # Order matters: the holder is recorded BEFORE its waiters are
@@ -482,7 +489,15 @@ async def reset(
         # It starts under the popped session's own identity: a later claim
         # takes a live session as-is, so a default-agent successor would run
         # every follow-up, and every message after them, as the wrong agent.
-        task = asyncio.create_task(self._respawn_as(key, allocation_identity(owner, key, session)))
+        task = asyncio.create_task(
+            respawn_while_parked(
+                owner,
+                key,
+                rescued,
+                self._respawn_as,
+                functools.partial(allocation_identity, owner, key, session),
+            )
+        )
         owner._background_tasks.add(task)
         task.add_done_callback(owner._background_tasks.discard)
     if shutdown_error is not None:
@@ -497,7 +512,9 @@ async def reset(
     return session is not None
 
 
-def _park_reset_queue(self: SessionLifecycleService, key: str, session: _SessionEntry) -> int:
+def _park_reset_queue(
+    self: SessionLifecycleService, key: str, session: _SessionEntry
+) -> tuple[Any, ...]:
     """Park the popped *session*'s live queue entries for the key's successor.
 
     A recycling reset ends a process, not a conversation, and the queue holds
@@ -505,18 +522,18 @@ def _park_reset_queue(self: SessionLifecycleService, key: str, session: _Session
     asked to drop. Entries a mid-turn cancel marked in ``cancelled`` stay on
     the popped queue, so the teardown's unlink removes their files as before.
     Parking is bounded (``PARKED_QUEUE_MAX``); what does not fit is dropped,
-    counted and logged by ``_park_queue``. Returns how many were parked.
+    counted and logged by ``_park_queue``. Returns the entries handed to it.
     """
     cancelled = session.cancelled
     kept = tuple(entry for entry in session.queue if entry[0] not in cancelled)
     if not kept:
-        return 0
+        return ()
     wanted = {id(entry) for entry in kept}
     remaining = [entry for entry in session.queue if id(entry) not in wanted]
     session.queue.clear()
     session.queue.extend(remaining)
     _park_queue(self._owner, key, kept)
-    return len(kept)
+    return kept
 
 
 def _release_turn_ceiling(self: SessionLifecycleService, folded: str, requested: str) -> None:
@@ -764,6 +781,13 @@ async def destroy(
         # this key in, and a selection made after one would name the
         # successor's runs. The cancel itself happens after the teardown.
         teardown_children = self._snapshot_parent_children(key)
+        # What a recycling reset or a forced Stop parked for the key's successor
+        # is this conversation's queue in transit, and a destroy drops the queue:
+        # left parked, the reset's respawn or the key's next session answers it.
+        parked = take_parked_queue(key)
+        if parked:
+            # Their staged files, as the unlink below removes the popped queue's own.
+            owner.clear_queue(key, only=parked)
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
         self._suppress_replay.discard(key)

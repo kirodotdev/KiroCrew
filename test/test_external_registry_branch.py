@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -643,27 +644,25 @@ class TestDetachedHeadNeverMovedAside:
                 new=AsyncMock(return_value=origin_url),
             ),
         ):
+            pending: list[Path] = []
             err = await reg._git_clone_or_pull(
                 origin_url,
                 "v2.0.0",  # requested branch differs from the (unknown) current state
                 dest,
                 log_lines,
                 index_originated=False,
+                pending_cleanup=pending,
             )
 
-        # No error — the fall-through pull path ran instead of a destructive
-        # move-aside + re-clone.
         assert err is None
-        # No .stale-* sibling was created.
-        stale_dirs = [p for p in dest.parent.iterdir() if ".stale-" in p.name]
-        assert stale_dirs == []
-        # The original checkout (still the same directory) survived.
-        assert dest.is_dir()
-        assert (dest / ".git").is_dir()
         # A log line explains why re-convergence was skipped.
         assert any("skipping" in line and "branch re-convergence" in line for line in log_lines)
-        # The pull path actually ran (git pull spawned).
-        assert pull_calls
+        # The update re-cloned the checked URL (never a pull), and the only .stale-*
+        # sibling is the one handed to the caller's cleanup list.
+        assert not any("pull" in call for call in pull_calls)
+        assert any("clone" in call for call in pull_calls)
+        stale_dirs = [p for p in dest.parent.iterdir() if ".stale-" in p.name]
+        assert stale_dirs == pending and len(pending) == 1
 
     @pytest.mark.asyncio
     async def test_repeated_installs_detached_head_no_stale_accumulation(self, tmp_path):
@@ -688,6 +687,9 @@ class TestDetachedHeadNeverMovedAside:
             return _PullProc()
 
         for _ in range(2):
+            if not dest.exists():
+                self._make_detached_checkout(dest, origin_url)
+            pending: list[Path] = []
             log_lines: list[str] = []
             with (
                 patch("kiro_crew.apps.registry.is_clone_host_trusted", return_value=True),
@@ -711,8 +713,12 @@ class TestDetachedHeadNeverMovedAside:
                     dest,
                     log_lines,
                     index_originated=False,
+                    pending_cleanup=pending,
                 )
             assert err is None
+            # The install transaction deletes what it moved aside on success.
+            for moved in pending:
+                shutil.rmtree(moved)
 
         stale_dirs = [p for p in dest.parent.iterdir() if ".stale-" in p.name]
         assert stale_dirs == [], "detached-HEAD installs must never accumulate .stale-* dirs"

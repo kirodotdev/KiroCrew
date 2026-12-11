@@ -76,9 +76,11 @@ it off the loop:
   request, so one tool call costs exactly ONE thread hop rather than one per
   native step;
 * an async caller with no offload machinery of its own uses :func:`dispatch`,
-  which offloads onto ``subprocess_executor()`` — the same bounded pool the repo
-  reserves for calls that can block on a wedged kernel resource, which is exactly
-  what a hung target application is.
+  which offloads onto the same pool as the handler, through the same
+  :func:`~kiro_crew.computer_use.dispatch_pool.run_dispatch`. A hung target
+  application can hold only that pool's workers, never the ones the gateway's
+  teardown needs, and a call that has not started when the gateway begins to stop
+  is refused with :func:`refuse_while_stopping` instead of started.
 
 Verified safe under concurrency: four simultaneous accessibility walks on worker
 threads kept the loop responsive for 40/40 heartbeat ticks, because ctypes
@@ -92,7 +94,6 @@ can regress.
 
 from __future__ import annotations
 
-import asyncio
 import functools
 import logging
 import re
@@ -100,8 +101,19 @@ import time
 from dataclasses import replace
 from typing import Any, Mapping, Sequence
 
-from kiro_crew.computer_use import enable_state, gate, keymap, overlay, policy, render, service
+from kiro_crew.computer_use import (
+    app_identity,
+    enable_state,
+    gate,
+    keymap,
+    overlay,
+    policy,
+    render,
+    service,
+)
+from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.types import (
+    ANCHOR_LAUNCH_TARGET,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
@@ -151,7 +163,6 @@ from kiro_crew.computer_use.types import (
     SnapshotRequest,
     StaleIndex,
 )
-from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.sel import sel
 from kiro_crew.validation import (
@@ -194,8 +205,23 @@ ARG_DRAG_PATH = "path"
 # ── Result prose ──
 END_TURN_TEXT = "Released every cached window state. Call {tool} again before acting."
 ACTION_RESULT_HEADER = "{detail}\n\nRefreshed state:"
+#: Stands in for the refreshed tree when the walk after a call that already acted
+#: fails. The call's own line, with any pointer or focus note, stays above it: an
+#: ``Error:`` reply would tell the model that an action which happened did not, and a
+#: retried ``global`` click is a second real click.
+REFRESH_UNAVAILABLE = (
+    "unavailable. The line above did happen, so call computer_get_state to see its "
+    "result before acting again; repeating it would do it twice. The refresh walk "
+    "failed: {reason}"
+)
 ERR_UNKNOWN_TOOL = "unknown computer-use tool '{tool}'."
 ERR_INTERNAL = "computer use failed unexpectedly; see the gateway log for details."
+#: A call that had not started when the gateway began to stop. It reached no driver,
+#: so the model can tell the user plainly that nothing happened.
+ERR_STOPPING = (
+    "Kiro Crew is stopping, so this call was not started and nothing was sent to the "
+    "app. Try it again once Kiro Crew is running."
+)
 
 # Quoted runs inside a refusal sentence. EVERY place this package interpolates
 # desktop-derived text into a refusal wraps it in quotes — ``render.describe_record``
@@ -365,15 +391,12 @@ async def dispatch(
     future in-process surface). The gateway handler does NOT use this — it owns its
     own executor hop, so routing through here would just add a second one.
 
-    ``subprocess_executor`` rather than the default executor: it is the bounded
-    pool the repo reserves for calls that can block on a wedged kernel resource,
-    and a hung target application parking a worker for the driver's whole messaging
-    timeout is exactly that failure mode. Sharing the default pool would let one
-    wedged app starve unrelated maintenance work.
+    On computer use's own pool, not the default executor or the teardown pool: a
+    hung target application holds its worker until it answers, and on a shared pool
+    a few of those would stall unrelated work. See
+    :mod:`kiro_crew.computer_use.dispatch_pool`.
     """
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        subprocess_executor(),
+    return await run_dispatch(
         functools.partial(
             dispatch_tool,
             tool_name,
@@ -383,7 +406,18 @@ async def dispatch(
             app=app,
             approval_recorded=approval_recorded,
         ),
+        functools.partial(refuse_while_stopping, tool_name, session_key=session_key, agent=agent),
     )
+
+
+def refuse_while_stopping(tool_name: str, *, session_key: str, agent: str = "") -> str:
+    """The audited refusal for a call the gateway's stop kept from starting.
+
+    What :func:`~kiro_crew.computer_use.dispatch_pool.run_dispatch` answers in place
+    of the call. Static prose with its SEL outcome row, and no blocking work, because
+    it runs on the event loop.
+    """
+    return _static_refusal(ERR_STOPPING, session_key=session_key, agent=agent, tool_name=tool_name)
 
 
 def _dispatch(
@@ -431,6 +465,9 @@ def _dispatch(
             REFUSAL_DISABLED, session_key=session_key, agent=agent, tool_name=tool_name
         )
     cfg = enable_state.load_policy_config(state)
+    # One identity check for every ``check_app`` this call makes, so a program file is
+    # judged once per call and never from an earlier call's answer.
+    verify_anchor = svc.anchor_verifier()
 
     # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels.
     target: "AppRef | None" = None
@@ -529,7 +566,7 @@ def _dispatch(
     #     reported as such, and independently of it so the floor holds on an
     #     ungoverned host (where ``resolve(None, None, ...)`` permits everything).
     if target is not None:
-        refusal = policy.check_app(target, cfg)
+        refusal = policy.check_app(target, cfg, verify_anchor=verify_anchor)
         if refusal:
             # Through ``_refusal``, not raw: this sentence names the RESOLVED
             # bundle id / display name, which is desktop-derived text like any
@@ -555,7 +592,9 @@ def _dispatch(
             agent=agent,
             app_label="" if target is None else target.label,
         )
-    return _run(tool_name, clean, svc, target, rec, cfg, session_key, agent, app, request)
+    return _run(
+        tool_name, clean, svc, target, rec, cfg, session_key, agent, app, request, verify_anchor
+    )
 
 
 def _run(
@@ -569,6 +608,7 @@ def _run(
     agent: str,
     app: str,
     request: "ClickRequest | DragRequest | None" = None,
+    verify_anchor: "app_identity.AnchorVerifier | None" = None,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes."""
     if tool_name == TOOL_END_TURN:
@@ -606,15 +646,15 @@ def _run(
         # ``backend.run_launch``. This early check is kept as well: it refuses the
         # obvious case without touching the catalog at all.
         requested = str(clean.get(ARG_APP) or "")
-        refusal = policy.check_app(_launch_probe(requested), cfg)
+        refusal = policy.check_app(_launch_probe(requested), cfg, verify_anchor=verify_anchor)
         if refusal:
             return _refusal(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
         text, launched = svc.launch_app(
             requested,
-            permit=lambda who: _launch_refusal(who, cfg),
-            refuse_launched=lambda ref: policy.check_app(ref, cfg),
+            permit=lambda who: _launch_refusal(who, cfg, verify_anchor=verify_anchor),
+            refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
         )
         if launched is None:
             # The process started but has no window yet, so there is nothing to
@@ -637,13 +677,7 @@ def _run(
         # Snapshotting here turns "it opened" into "here is what you can click".
         # Budgets come from config: this tool takes none of its own.
         launch_req = service.snapshot_request()
-        body = _render_snapshot(
-            svc.snapshot(launched, launch_req, session_key=session_key),
-            launch_req,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-        )
+        body = _refreshed(svc, launched, launch_req, session_key=session_key, agent=agent, app=app)
         return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(text))}\n{body}"
 
     if tool_name == TOOL_LIST_APPS:
@@ -664,7 +698,7 @@ def _run(
         visible = tuple(
             ref
             for ref in svc.list_apps()
-            if policy.check_app(ref, cfg) is None
+            if policy.check_app(ref, cfg, verify_anchor=verify_anchor) is None
             and gate.app_is_disclosable(
                 bundle_id=ref.bundle_id,
                 display_name=ref.name,
@@ -734,7 +768,9 @@ def _run(
         # ``role='AXTextField'`` with ``subrole='AXSecureTextField'`` and a
         # READABLE value, so ``ElementRec.secure`` is the only reliable signal)
         # plus the sensitive-text scan.
-        refusal = policy.check_input_target(target, rec, text, cfg)
+        refusal = policy.check_input_target(
+            target, rec, text, cfg, session_key=session_key, agent=agent, app_context=app
+        )
         if refusal:
             # Through ``_refusal``: the secure-target sentence names the app and the
             # element's subrole, and the sensitive-text sentence quotes the deny
@@ -743,7 +779,7 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    detail = _perform(tool_name, clean, svc, target, rec, text, request)
+    detail = _perform(tool_name, clean, svc, target, rec, text, request, budget=req)
     # LET THE UI REPAINT before re-reading it. Without this the refresh walk can
     # observe the PRE-action tree, so the model is shown a result that looks like
     # the action did nothing and retries an action that already succeeded — a
@@ -754,9 +790,9 @@ def _run(
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
     # keeps the cache authoritative and gives the model the post-action tree in the
-    # same turn.
-    snap = svc.snapshot(target, req, session_key=session_key)
-    body = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
+    # same turn. A failed walk does not undo the action: ``_refreshed`` keeps
+    # ``detail`` and says the tree is unavailable instead.
+    body = _refreshed(svc, target, req, session_key=session_key, agent=agent, app=app)
     # ``detail`` is redacted SEPARATELY, and it has to be. The body was already
     # redacted inside ``render_tree``, but the header was concatenated after that
     # pass — and ``detail`` is not our prose: every driver confirmation interpolates
@@ -775,6 +811,41 @@ def _run(
     return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{body}"
 
 
+def _refreshed(
+    svc: service.ComputerUseService,
+    target: AppRef,
+    req: SnapshotRequest,
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+) -> str:
+    """The rendered walk after a call that already acted, or why there is none.
+
+    The call happened, so a failed walk must not turn into a refusal: that would drop
+    the call's own line and its pointer and focus notes, and tell the model to retry
+    an action that landed (a window a ``global`` click closed has nothing left to
+    walk). The pre-call cache is dropped instead, so the next indexed call has to
+    follow a fresh ``computer_get_state``. The reason quotes the desktop, so it is
+    shaped as a refusal sentence is.
+    """
+    try:
+        snap = svc.snapshot(target, req, session_key=session_key)
+    except PlatformCompositionError:
+        raise
+    except ComputerUseError as exc:
+        reason = str(exc)
+    except Exception:
+        # No label in the log: an app name is desktop text and can carry a secret.
+        logger.exception("computer-use refresh walk failed")
+        reason = ERR_INTERNAL
+    else:
+        return _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
+    svc.index.invalidate(target.window_key, session_key=session_key)
+    shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
+    return REFRESH_UNAVAILABLE.format(reason=shaped)
+
+
 def _perform(
     tool_name: str,
     clean: Mapping[str, Any],
@@ -783,8 +854,15 @@ def _perform(
     rec: "ElementRec | None",
     text: str,
     request: "ClickRequest | DragRequest | None" = None,
+    *,
+    budget: SnapshotRequest,
 ) -> str:
-    """Call the driver for one mutating verb. Returns its confirmation text."""
+    """Call the driver for one mutating verb. Returns its confirmation text.
+
+    *budget* is the walk the drift check just verified *rec* against. Every verb
+    that resolves an index gets it, so the driver's own lookup numbers the tree the
+    same way and index N stays the node the model was shown.
+    """
     if tool_name == TOOL_CLICK:
         assert isinstance(request, ClickRequest)  # built in step 3d
         # Cursor Motion: draw the visible cursor gliding to the target just before a
@@ -796,7 +874,7 @@ def _perform(
         # upstream).
         if request.moves_pointer and request.point is not None:
             overlay.show_pointer_motion(request.point[0], request.point[1], request.count)
-        return svc.click(target, rec, request)
+        return svc.click(target, rec, request, budget=budget)
     if tool_name == TOOL_DRAG:
         assert isinstance(request, DragRequest)  # built in step 3d
         # The drag's START point: the glide shows the pointer arriving where the
@@ -806,10 +884,10 @@ def _perform(
             overlay.show_pointer_motion(request.start[0], request.start[1])
         return svc.drag(target, request)
     if tool_name == TOOL_TYPE_TEXT:
-        return svc.type_text(target, rec, text)
+        return svc.type_text(target, rec, text, budget=budget)
     if tool_name == TOOL_SET_VALUE:
         assert rec is not None
-        return svc.set_value(target, rec, text)
+        return svc.set_value(target, rec, text, budget=budget)
     if tool_name == TOOL_SCROLL:
         assert rec is not None
         direction = str(clean.get(ARG_DIRECTION) or "")
@@ -819,10 +897,10 @@ def _perform(
             if isinstance(raw_pages, (int, float)) and not isinstance(raw_pages, bool)
             else DEFAULT_SCROLL_PAGES
         )
-        return svc.scroll(target, rec, direction, pages)
+        return svc.scroll(target, rec, direction, pages, budget=budget)
     if tool_name == TOOL_PERFORM_ACTION:
         assert rec is not None
-        return svc.perform_action(target, rec, str(clean.get(ARG_ACTION) or ""))
+        return svc.perform_action(target, rec, str(clean.get(ARG_ACTION) or ""), budget=budget)
     if tool_name == TOOL_PRESS_KEY:
         spec = str(clean.get(ARG_KEY) or "")
         # Parsed here, in the platform-free layer, so an unknown key is refused
@@ -836,7 +914,7 @@ def _perform(
             keymap.parse_spec(spec)
         except KeyParseError as exc:
             raise KeyParseError(f"{ERR_UNKNOWN_KEY.format(key=spec)} {exc}") from exc
-        return svc.press_key(target, rec, spec)
+        return svc.press_key(target, rec, spec, budget=budget)
     raise ComputerUseError(ERR_UNKNOWN_TOOL.format(tool=tool_name))
 
 
@@ -983,20 +1061,28 @@ def _launch_probe(name: str) -> AppRef:
     string and again for each RESOLVED identity, and those have to describe the target
     identically. If they diverged, a rule could fire on one and not the other, which is
     exactly the prefix-alias bypass the second check exists to close.
+
+    Anchored as a launch target, so an allowed-apps match on the name also asks the
+    driver, exactly as :meth:`LaunchIdentity.as_app_ref` does for the resolved names.
     """
-    return AppRef(name=name, pid=0, bundle_id=name, window_title=name)
+    return AppRef(name=name, pid=0, bundle_id=name, window_title=name, anchor=ANCHOR_LAUNCH_TARGET)
 
 
-def _launch_refusal(who: LaunchIdentity, cfg: PolicyConfig) -> str | None:
+def _launch_refusal(
+    who: LaunchIdentity,
+    cfg: PolicyConfig,
+    *,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+) -> str | None:
     """Refuse a RESOLVED launch target, or ``None`` to allow it.
 
     Handed to the driver as ``permit`` so it runs where the resolved identity is known
     and before any process exists. The reason it takes a :class:`LaunchIdentity` rather
     than a name is that the resolution produces two spellings and the policy must see
     both — see :meth:`LaunchIdentity.as_app_ref`, which puts each in the field
-    ``check_app`` reads it from.
+    ``check_app`` reads it from. *verify_anchor* is the dispatch's identity check.
     """
-    return policy.check_app(who.as_app_ref(), cfg)
+    return policy.check_app(who.as_app_ref(), cfg, verify_anchor=verify_anchor)
 
 
 def _refusal(
@@ -1049,6 +1135,17 @@ def _refusal(
     detail-dropping branch below.
     """
     _audit_refused(session_key, agent, tool_name)
+    shaped = _shape_desktop_sentence(detail, session_key=session_key, agent=agent, app=app)
+    return f"{ERROR_PREFIX}{shaped}"
+
+
+def _shape_desktop_sentence(detail: str, *, session_key: str, agent: str, app: str) -> str:
+    """Put one flat sentence quoting the desktop through the ceiling and redaction.
+
+    The two controls :func:`_refusal` documents, without its audit or its prefix, so a
+    sentence that is not a refusal (``REFRESH_UNAVAILABLE``'s reason) is shaped the
+    same way.
+    """
     if OBS_ELEMENT_VALUES not in gate.permitted_observation_channels(
         session_key=session_key, agent=agent, app=app
     ):
@@ -1061,7 +1158,7 @@ def _refusal(
         agent=agent,
         app=app,
     )
-    return f"{ERROR_PREFIX}{policy.redact_result(str(shaped.get(gate.PAYLOAD_TEXT) or ''))}"
+    return policy.redact_result(str(shaped.get(gate.PAYLOAD_TEXT) or ""))
 
 
 def _strip_desktop_detail(text: str) -> str:
@@ -1389,4 +1486,4 @@ def _audit_allowed(session_key: str, agent: str, tool_name: str, target: "AppRef
         logger.debug("computer-use allow audit failed", exc_info=True)
 
 
-__all__ = ["dispatch", "dispatch_tool"]
+__all__ = ["dispatch", "dispatch_tool", "refuse_while_stopping"]

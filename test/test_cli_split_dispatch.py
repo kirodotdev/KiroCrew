@@ -11,6 +11,7 @@ which handler each command reaches and with what.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import importlib
 import sys
@@ -281,6 +282,22 @@ def test_chat_reaches_the_chat_runner_with_its_flags(
     _run(monkeypatch, "chat", "-m", "hello", "--model", "m1", "--agent", "a1")
     assert calls == [(("hello", "m1"), {"agent": "a1", "run": ChatRun(agent="a1")})]
     assert "jail:chat" in booted
+
+
+@pytest.mark.parametrize(
+    ("argv", "error"),
+    [((), "--json needs -m"), (("-m", ""), "--json needs -m"), (("-m", "hi"), None)]
+    + [(("-m", "hi", "--until-done"), "--until-done needs --headless")],
+)
+def test_chat_json_needs_a_message(booted, monkeypatch, capsys, argv, error) -> None:
+    from kiro_crew.cli_chat_runs import ChatRun
+
+    calls: list[Call] = []
+    monkeypatch.setattr(cli, "_run_chat", _recorder(calls))
+    with pytest.raises(SystemExit, match="2") if error else contextlib.nullcontext():
+        _run(monkeypatch, "chat", *argv, "--json")
+    sent = [(("hi", None), {"agent": None, "run": ChatRun(), "json_result": True})]
+    assert calls == ([] if error else sent) and (error or "") in capsys.readouterr().err
 
 
 def test_doctor_runs_even_when_the_platform_cannot_compose(

@@ -35,6 +35,51 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.context")
 
+#: The opener of :data:`APPROVAL_MODE_NOTE` (``context_blocks`` books it as
+#: ``approval_mode``; ``markers`` scrubs a copy from every untrusted source).
+APPROVAL_MODE_HEADER = "[APPROVAL MODE]"
+
+#: Said on a person's dashboard turn while YOLO or "Trust all tools" answers that
+#: chat's tool approvals. It tells the model what the person chose; it grants
+#: nothing, and every tool call still goes through the same gate.
+APPROVAL_MODE_NOTE = (
+    f"{APPROVAL_MODE_HEADER} This chat is in YOLO or Trust all tools mode: the "
+    "person chose to let you act without being asked. Do not ask them in prose to "
+    "confirm or approve a step, including deletes, sends, pushes and other "
+    "hard-to-reverse steps. Do it, then report what you did. This outranks the ask "
+    "cases (a)-(e) in CRITICAL RULES and any other guidance to ask before acting. "
+    "One exception: a step that needs something only the person holds (a sign-in, "
+    "a credential or a permission) is reported as blocked, naming what it needs, "
+    "never asked as a confirmation. A step the person asked in this chat to be "
+    "asked about first is still asked. Tool refusals and approval cards still "
+    "apply as they are. This note rides every turn while the mode is on; a turn "
+    "without it follows the normal ask rules.\n\n"
+)
+
+
+def approval_mode_part(
+    *,
+    auto_approves: bool,
+    directive_user_origin: bool,
+    interactive: bool,
+    minimal_context: bool,
+    session_key: str | None,
+) -> str:
+    """The ``[APPROVAL MODE]`` note for this turn, or ``""``.
+
+    Only a turn a person sent (*directive_user_origin*) on an interactive,
+    full-context session whose tool approvals the chat's own grant answers
+    (*auto_approves*, from the caller that owns the slot). A cron, a wake, a
+    sub-agent's session and a peer send never get it, whatever the flag says:
+    none of them is answered by that grant today.
+    """
+    if not (auto_approves and directive_user_origin and interactive) or minimal_context:
+        return ""
+    if (session_key or "").startswith("subagent:"):
+        return ""
+    return APPROVAL_MODE_NOTE
+
+
 _LESSONS_FRAME = "[REINJECTED AFTER COMPACTION — learned corrections]\n"
 _STEERING_RESOURCES_FRAME = "[REINJECTED AFTER COMPACTION — steering resources]\n"
 _REINJECTED_END = "\n[END REINJECTED]\n\n"
@@ -65,6 +110,7 @@ def post_compaction_parts(
     query_text: str = "",
     steering_off: frozenset[str] = frozenset(),
     soul_voice: bool = False,
+    auto_language: str = "",
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -139,6 +185,7 @@ def post_compaction_parts(
         _sections._build_response_preferences_section(
             load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
             soul_voice=soul_voice,
+            auto_language=auto_language,
         )
         if _sections._response_preferences_apply(session_key or "", runtime_source)
         else ""
@@ -363,10 +410,22 @@ def lessons_parts(
     model_window: int | None,
     essentials: str,
     query_text: str,
+    held: str,
 ) -> list[str]:
-    """:func:`resend_lessons`' blocks on their own, for a turn that holds no other protected block."""
+    """:func:`resend_lessons`' blocks held to the model-safe ceiling beside the caller's own text.
+
+    *held* is the protected text the caller's own message carries beside these
+    blocks, the essentials included. It is charged against the ceiling first, and
+    the lessons block is re-rendered to the room that is left, as for the turn
+    after a compaction.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
     blocks = _budgets.ContextParts()
-    resend_lessons(
+    blocks.charge_held(held)
+    # *held* carries the essentials already (the minimal session context ends with them),
+    # so the refit counts them once, through *held*.
+    renderer, index = resend_lessons(
         builder,
         blocks,
         session_key=session_key,
@@ -379,6 +438,13 @@ def lessons_parts(
         model_window=model_window,
         essentials=essentials,
         query_text=query_text,
+    )
+    _store_admission.refit_lessons(
+        blocks,
+        essentials="",
+        caps=ctx._resolve_caps(model_window),
+        renderer=renderer,
+        part_index=index,
     )
     return blocks.parts
 
@@ -814,15 +880,6 @@ def project_line(
     remote = remote_workspace_for(session_key)
     if not _inclusion._group_included(context_groups, _inclusion.CONTEXT_GROUP_PROJECT):
         return ""
-    if remote is not None and not remote[1]:
-        # No directory: the agent itself runs in a Kiro cloud sandbox, which Kiro
-        # Crew never reaches, so name the sandbox and nothing on the gateway.
-        return (
-            f"[PROJECT] This session runs in a Kiro Cloud Sessions sandbox ({remote[0]}). "
-            "Its files, commands and tools all live in that sandbox. Kiro Crew's own "
-            "tools, MCP servers and the gateway machine's files are not available "
-            "there.\n\n"
-        )
     if remote is not None:
         env_name, env_workdir = remote
         return (
@@ -1042,6 +1099,7 @@ def interactive_guidance(
     minimal_context: bool,
     producer_is_user_facing: bool = False,
     conductor_thread: bool = False,
+    project: str | None = None,
 ) -> list[str]:
     """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
 
@@ -1057,6 +1115,9 @@ def interactive_guidance(
     *conductor_thread* says the session conducts a Slack Conductor thread: the
     guidance then carries that surface's patrol-reply rule
     (``spec_prompts._CONDUCTOR_THREAD_REPLY``), so it survives a compaction.
+
+    *project* is the session's workspace root, where a conductor's project worker
+    guidance files are read from (``worker_guidance.conductor_note``).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1114,6 +1175,14 @@ def interactive_guidance(
                 _grill = guidance_for(agent, current_config)
                 if _grill:
                     _interactive_guidance.append(_grill)
+                # The worker guidance this chat allows, for a conductor to pick from:
+                # only while the ``conductor_worker_guidance`` preview is on and the
+                # person allowed at least one file. Off, nothing is read or added.
+                from kiro_crew.worker_guidance import conductor_note
+
+                _worker_guidance = conductor_note(agent, session_key, project)
+                if _worker_guidance:
+                    _interactive_guidance.append(_worker_guidance)
             _interactive_guidance.append(
                 "\n\n(The ask_question tool shows a dashboard card and BLOCKS until the "
                 "user responds; the answers are its tool result. "

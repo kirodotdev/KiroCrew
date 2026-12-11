@@ -19,7 +19,13 @@ from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this m
     CREW_TOOLS,
     with_crew_schema,
 )
-from kiro_crew.mcp_session_once import _post_once, lost_reply_error, possible_double
+from kiro_crew.mcp_session_once import (
+    CREW_CLOSE_MAY_STILL_LAND,
+    LOST_REPLY_ATTEMPTS,
+    _post_once,
+    lost_reply_error,
+    possible_double,
+)
 from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
@@ -37,10 +43,20 @@ def _on(resp: dict[str, Any]) -> str:
 _CREW_MAY_HAVE_ACTED = frozenset({"crew_peer_interrupted", "proxy_peer_unreachable"})
 
 
-def _unknown_outcome(refused: DashboardError, verb: str, outcome: str, check: str) -> str:
-    """The reply for a crew *verb* that may still have happened, or "" for a refusal."""
+def _unknown_outcome(
+    refused: DashboardError,
+    verb: str,
+    outcome: str,
+    check: str,
+    *,
+    tries: int = LOST_REPLY_ATTEMPTS,
+) -> str:
+    """The reply for a crew *verb* that may still have happened, or "" for a refusal.
+
+    *tries* is how many posts went out, as in :func:`lost_reply_error`.
+    """
     if refused.body.get("transport_error"):
-        return lost_reply_error(verb, outcome, check, refused)
+        return lost_reply_error(verb, outcome, check, refused, tries=tries)
     if refused.code in _CREW_MAY_HAVE_ACTED:
         return (
             f"Error: the crew did not answer this {verb} ({refused.error}). The {outcome}. "
@@ -227,6 +243,15 @@ def run_crew_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
+        unknown = _unknown_outcome(
+            refused,
+            "close",
+            CREW_CLOSE_MAY_STILL_LAND,
+            "read the target with session_read_message and crew",
+            tries=1,
+        )
+        if unknown:
+            return redact(unknown)
         return redact(f"Error: could not close that crew session: {refused.error}")
     return redact(
         f"\U0001f5d1\ufe0f Closed `{resp.get('target')}` {_on(resp)}; that crew archives it "

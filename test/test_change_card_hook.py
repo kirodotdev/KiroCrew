@@ -34,6 +34,9 @@ SK = f"dashboard:{SLOT}"
 # Resolved the way the store saves a folder, so the same value holds on Windows.
 REPO = os.path.realpath("/work/repo")
 GUARD = "grep -q 'git checkout' && exit 2 || exit 0"
+BLOCK = "No git checkout here: read files with git show instead."
+# A guard that prints BLOCK to stderr before it stops a call.
+SAYS = f"""grep -q 'git checkout' && {{ echo "{BLOCK}" >&2; exit 2; }} || exit 0"""
 DOES = "Stops git checkout in /work/repo"
 
 
@@ -246,7 +249,8 @@ ASK = {
     "name": "No git checkout in the live checkout",
     "does": DOES,
     "matcher": "execute_bash",
-    "command": GUARD,
+    "command": SAYS,
+    "block_message": BLOCK,
     "reason": "I ran git checkout in the live checkout twice today.",
 }
 
@@ -301,10 +305,10 @@ def test_nothing_is_created_until_the_press_and_then_exactly_the_ticks(tmp_path,
         r = await c.post(step["path"], json=step["body"], headers=_step(live))
         assert r.status == 200, await r.text()
         (hook,) = state._hook_store.list_all()
-        assert (hook.scope_bot, hook.scope_folder, hook.command) == ("", REPO, GUARD)
-        assert hook.id in {
-            h["id"] for h in json.loads((tmp_path / "hooks.json").read_text())["hooks"]
-        }
+        assert (hook.scope_bot, hook.scope_folder, hook.command) == ("", REPO, SAYS)
+        (stored,) = json.loads((tmp_path / "hooks.json").read_text())["hooks"]
+        # The line is the card's, not the hook's: nothing new is stored.
+        assert stored["id"] == hook.id and "block_message" not in stored
         r = await c.get(f"/api/cards/agent/status?card_id={card['id']}", headers=AGENT)
         applied = await r.json()
         assert applied["status"] == "applied", applied
@@ -591,3 +595,75 @@ def test_the_card_names_a_bot_by_the_same_lookup_the_press_checks(monkeypatch):
         label = request_hook._bot_label("m-1")
         assert (label is not None) is named, (cfg, label)
         assert hooks_scripts._bot_configured("m-1") is named
+
+
+# ── block_message: the line the agent reads when the hook stops a call ──
+
+
+def test_the_card_shows_the_line_the_agent_reads_after_what_it_does():
+    preview = _preview(_params(command=SAYS, block_message=BLOCK))
+    fields = [c.get("field") for c in preview["changes"]]
+    assert "hook_effect" in fields
+    message_index = fields.index("hook_effect") + 1
+    assert fields[message_index] == "hook_block_message"
+    assert preview["changes"][message_index]["after"] == BLOCK
+    assert "block_message" not in preview["apply"][0]["body"]
+
+
+def test_a_card_raised_before_the_line_existed_still_previews_without_its_row():
+    preview = _preview(_params())
+    assert "hook_block_message" not in [c.get("field") for c in preview["changes"]]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "No git fetch here: use git show.",  # not in the command
+        "No git checkout here:\nread files with git show instead.",
+        "No git checkout\there.",
+        "No git checkout here\u200b.",
+        "",
+    ],
+)
+def test_a_line_that_is_not_one_line_of_the_command_is_refused(line):
+    command = f'echo "{line}" >&2; exit 2' if "fetch" not in line else SAYS
+    with pytest.raises(catalog.CardCatalogError):
+        catalog.validate_params(KIND, _params(command=command, block_message=line))
+
+
+def _ask(state: _State, monkeypatch, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    async def go(c):
+        r = await c.post("/api/cards/agent/request-hook", json=body, headers=AGENT)
+        return r.status, await r.json()
+
+    return _run(state, go, monkeypatch)
+
+
+def test_a_hook_request_without_the_line_raises_no_card(tmp_path, monkeypatch):
+    state = _State(tmp_path)
+    for body in (
+        {k: v for k, v in ASK.items() if k != "block_message"},
+        {**ASK, "block_message": " "},
+    ):
+        status, answer = _ask(state, monkeypatch, body)
+        assert status == 400, answer
+        assert "'block_message' is required" in answer["error"]
+        assert "what to do instead" in answer["error"]
+    assert state._change_card_store.pending(SLOT) == []
+
+
+def test_a_line_the_command_does_not_hold_raises_no_card(tmp_path, monkeypatch):
+    state = _State(tmp_path)
+    status, answer = _ask(state, monkeypatch, {**ASK, "block_message": "No git fetch here."})
+    assert status == 400, answer
+    assert "word for word" in answer["error"] and "double quotes" in answer["error"]
+    assert state._change_card_store.pending(SLOT) == []
+
+
+def test_the_tool_asks_for_the_line_and_says_what_it_is():
+    from kiro_crew.mcp_tools.catalog import server_request as catalog_tools
+
+    (tool,) = [t for t in catalog_tools.schemas() if t["name"] == "propose_hook"]
+    assert "block_message" in tool["inputSchema"]["required"]
+    assert "what to do instead" in tool["inputSchema"]["properties"]["block_message"]["description"]
+    assert "first line the command printed to stderr" in tool["description"]

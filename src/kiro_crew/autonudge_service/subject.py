@@ -207,8 +207,8 @@ def _resolve_instruction(
 
     A loop naming its pull request only as ``PR <number>`` takes the repository from
     its OWN session's log -- a full URL or ``owner/name#<number>`` with that number --
-    and when the log names none, or names two, no repository is guessed and the loop
-    keeps its timer.
+    and when the log names none, or names two, it guesses no repository; only a
+    one-entry brief can then decide the subject (:func:`infer_subject`).
 
     The log is consulted only when the subject is being DECIDED: on arm and on
     retarget, where *monitor_target* is ``None``, and only as *session_texts* the
@@ -286,7 +286,8 @@ def infer_subject(
 
     For the INSTRUCTION only, a bare ``PR <number>`` takes its repository from the
     session log via :func:`targets.resolve_bare` -- see :func:`_resolve_instruction`,
-    which also explains *monitor_target*.
+    which also explains *monitor_target*. When the log names none, or two, a single-PR
+    brief with that same number supplies it.
     """
     listed: list["targets.Target"] = []
     if str(watch or "").strip() == targets.WORK_LEDGER:
@@ -309,6 +310,13 @@ def infer_subject(
         only = listed[0]
         if not targets.names_pull_request(message):
             return only
+        if from_message is None:
+            # ``PR #42`` names its number but no repository, and the session log gave
+            # none, or two. A brief entry with that number supplies it, hostless as every
+            # bare number resolves, so a stored loop's tick re-derives this same subject.
+            bare = targets.resolve_bare(message, [only.subject])
+            if bare is not None:
+                return bare
         if from_message is not None and (
             from_message.kind,
             from_message.subject,
@@ -316,9 +324,9 @@ def infer_subject(
         ) == (only.kind, only.subject, only.host_key):
             return only
         # The instruction names a pull request, so it decides (see the docstring).
-        # ``from_message`` is ``None`` for a hostless shorthand or two subjects; the
-        # brief must not resolve an ambiguity ``targets.infer`` refuses, or the
-        # blocker would become the watched subject.
+        # ``from_message`` is ``None`` for a hostless shorthand, two subjects, or a
+        # bare number the brief's entry does not share; the brief must not resolve
+        # those, or the blocker would become the watched subject.
         logger.info(
             "AutoNudge: a judge brief and an instruction disagree about the pull "
             "request (brief names %s), so the instruction decides the watched subject",

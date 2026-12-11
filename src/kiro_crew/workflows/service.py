@@ -475,7 +475,8 @@ class WorkflowService:
         if handle is None or handle.driver == "workflow":
             return None
         next_seq = max((event.seq for event in handle.events), default=-1) + 1
-        stream = EventStream(run_id, starting_seq=next_seq)
+        phases = sum(1 for event in handle.events if event.type == "phase_started")
+        stream = EventStream(run_id, starting_seq=next_seq, starting_phase_index=phases)
         self._host_streams[run_id] = stream
         return stream
 

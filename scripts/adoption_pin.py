@@ -87,13 +87,14 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     parse_adoption_pins,
 )
 from kiro_crew.apps.core_route_grants import entry_grants_route  # noqa: E402
+from kiro_crew.apps.host_data_grants import EXPORT_SESSIONS_ATTACHMENTS  # noqa: E402
 from kiro_crew.apps.version import check_min_version  # noqa: E402
 from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54, §55). An
-#: app reads them as ``ctx.<seam>`` or feature-detects them with
+#: (app-kit-platform.md §30, §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54,
+#: §55). An app reads them as ``ctx.<seam>`` or feature-detects them with
 #: ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
@@ -127,6 +128,8 @@ _CONTEXT_SEAMS = {
     "slack": 50,
     "sealed_record": 54,
     "checkout_start_reservation": 57,
+    "seams": 66,
+    "pods": 79,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -142,12 +145,16 @@ _HOST_ROUTE_LEVELS = {
 
 #: Methods of a context seam published after the seam, with the level that publishes
 #: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a),
-#: ``ctx.aws_cli.harden_bucket`` (§51) and ``ctx.slack.link_thread`` (§57). They count
+#: ``ctx.aws_cli.harden_bucket`` (§51), ``ctx.slack.link_thread`` (§57),
+#: ``ctx.spawn.can_require`` (level 64) and ``ctx.lifecycle.request_host_exec_grant``
+#: (§40). They count
 #: where the method is read off that seam of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
     "turns.pool": 38,
     "aws_cli.harden_bucket": 51,
     "slack.link_thread": 58,
+    "spawn.can_require": 64,
+    "lifecycle.request_host_exec_grant": 74,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -283,8 +290,10 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
     host route a later level serves, at that level, ``permissions.workflows`` at
     level 35, ``permissions.members`` at level 36, ``permissions.hostData`` at level
-    39, 41 with an ``export.*`` entry, ``permissions.unattended`` at level 44,
-    ``permissions.slack`` at level 50 and ``ownerCeilings`` at level 59), the context
+    39, 41 with an ``export.*`` entry and 67 with ``export.sessions.attachments``,
+    ``permissions.unattended`` at level 44,
+    ``permissions.slack`` at level 50, ``ownerCeilings`` at level 59 and
+    ``permissions.pods`` at level 79), the context
     seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
@@ -375,9 +384,14 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.slack"] = 50
     if raw.get("ownerCeilings"):
         uses["app.json ownerCeilings"] = 59
+    if permissions.get("pods") is True:
+        uses["app.json permissions.pods"] = 79
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
-        exports = any(str(e).startswith("export.") for e in permissions["hostData"])
-        uses["app.json permissions.hostData"] = 41 if exports else 39
+        entries = {str(e) for e in permissions["hostData"]}
+        exports = any(e.startswith("export.") for e in entries)
+        uses["app.json permissions.hostData"] = (
+            67 if EXPORT_SESSIONS_ATTACHMENTS in entries else 41 if exports else 39
+        )
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)

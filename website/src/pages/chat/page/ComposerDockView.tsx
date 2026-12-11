@@ -110,6 +110,12 @@ function StableChatInput(props: React.ComponentProps<typeof ChatInput>) {
   return <ChatInput {...useStableCallbackProps(props)} value={value} />
 }
 
+/** The composer's Crew Mode chips, one element each: `memo(ChatInput)` compares
+ *  `agentBadge` by reference, so a chip built inline would re-render the whole
+ *  composer on every page render. */
+const CREW_CHIP = <CrewModeComposerChip />
+const CREW_WORKER_CHIP = <CrewModeComposerChip worker />
+
 /** The `/` menu of a composer that refuses `/fork` leaves it out. */
 const FORK_HIDDEN: readonly string[] = ['/fork']
 /** What a spent offer shows: nothing, with one identity across renders. */
@@ -805,8 +811,8 @@ export default function ComposerDockView({
               // kept one. On a crew member that is not itself a conductor its tip
               // names the role, Worker, so it does not read as a conductor.
               agentBadge={crewChipPressed ? undefined
-                : agentPickerHidden || agentPickerKept ? <CrewModeComposerChip />
-                : steerWorker !== undefined ? <CrewModeComposerChip worker /> : undefined}
+                : agentPickerHidden || agentPickerKept ? CREW_CHIP
+                : steerWorker !== undefined ? CREW_WORKER_CHIP : undefined}
               onAgentClick={provider.capabilities.agentTemplates && !agentPickerHidden && !agentSwitchLocked && steerWorker === undefined ? (rect, trigger) => { anchorAgentBtn(rect, trigger); setAgentDropdown(!agentDropdown) } : undefined}
               onModelClick={(rect, trigger, composerHadFocus) => {
                 modelPickerReturnsFocusRef.current = !!composerHadFocus

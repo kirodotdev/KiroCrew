@@ -83,12 +83,12 @@ describe('InstancesPanel', () => {
     expect(screen.getByRole('button', { name: 'Add remote crew' })).toBeInTheDocument()
   })
 
-  it('says under the SSH host field what it takes and which user to give', async () => {
+  it('says in the tip beside the SSH host field what it takes and which user to give', async () => {
     ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, instances: [], warm_set_cap: 5 })
     renderWithProviders(<InstancesPanel />)
     const input = await screen.findByPlaceholderText('host-1-alias')
-    const label = input.closest('label') as HTMLElement
-    expect(within(label).getByText(/user@host.*~\/\.ssh\/config.*ubuntu/)).toBeInTheDocument()
+    const field = input.parentElement as HTMLElement
+    expect(within(field).getByTitle(/user@host.*~\/\.ssh\/config.*ubuntu/)).toBeInTheDocument()
   })
 
   it('passes the optional remote_bin path through the Add form', async () => {

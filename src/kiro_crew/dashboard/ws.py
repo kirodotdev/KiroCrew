@@ -608,8 +608,8 @@ async def _serve_ws(
         CHECK_STATUS_TTL_SECS,
         ensure_gitlab_hosts_loaded,
         gitlab_hosts_generation,
-        is_host_owner_dashboard_request,
         is_owner_dashboard_request,
+        owner_view_for_request,
         schedule_visibility_refresh,
     )
     from kiro_crew.dashboard.source_providers.chip_refresh import schedule_tiered_check_refresh
@@ -621,11 +621,15 @@ async def _serve_ws(
     owner_request = is_owner_dashboard_request(request)
     # A Shared Crew teammate's socket gets every owner frame, but reads redacted while
     # the owner's switch is off: the owner's OFF covers what the owner alone sees.
-    owner_reader = is_host_owner_dashboard_request(request)
+    # The redaction reader: the machine owner, and not a socket the pane relay
+    # opened for a capability holder (relayed_by_pane).
+    owner_reader = owner_view_for_request(request)
     ws = LagTolerantWebSocketResponse(heartbeat=30)
     await ws.prepare(request)
     from kiro_crew.shared_crew.teammate_access import TEAMMATE_WS_FLAG
 
+    # Every later frame reads it too (redaction_audience.socket_reads_as_owner), so a
+    # relayed socket is flagged like a teammate's: it gets the owner's frames, redacted.
     ws[TEAMMATE_WS_FLAG] = owner_request and not owner_reader
 
     # Warm the self-managed GitLab allowlist BEFORE the first serialization.

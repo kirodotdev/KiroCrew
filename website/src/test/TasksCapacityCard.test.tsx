@@ -335,6 +335,16 @@ describe('TasksCapacityCard', () => {
     expect(screen.queryByRole('link', { name: 'inp-1' })).toBeNull()
   })
 
+  it('draws the degrade reason in the warn text token, which clears 4.5:1 on the light theme', async () => {
+    // The raw `--warn` colour is about 3.4:1 as 12.5px text on the card; `--warn-text` is the
+    // token made for text and equals the raw colour in the dark themes.
+    tasksSummary.mockReset()
+    tasksSummary.mockResolvedValue(summary({ degrade_reason: 'adaptive_decrease' }))
+    renderWithProviders(<TasksCapacityCard />)
+    const reason = await screen.findByTestId('tasks-capacity-degrade')
+    expect(reason.style.color).toBe('var(--warn-text)')
+  })
+
   it('reads the degrade reason out of the catalog and passes an unknown one through', async () => {
     // No lane is under a ceiling in these payloads (`lanes: {}`), so the reason
     // has no number to sit beside and the row is where it belongs.

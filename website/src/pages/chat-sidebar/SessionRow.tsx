@@ -1212,12 +1212,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // the TagPopover context). This row only supplies the one genuinely
     // surface-specific bit — Rename drives this component's inline row-edit state.
     //
-    // The menus are built once per change of what they read, not per render. A
-    // row re-renders every time its paint position moves (`orderStamp`, which
-    // drives the layout spring), so a pin or a new chat re-renders the ~45 rows
-    // below it. Building the ⋯ dropdown and the context-menu content on each of
-    // those renders costs ~200 Radix fibers per row, about 90% of a pin's
-    // render work, and none of it depends on position. An unchanged element is
+    // The menus are built once per change of what they read, not per render.
+    // Building the ⋯ dropdown and the context-menu content costs ~200 Radix
+    // fibers per row, and a row re-renders for many reasons none of them
+    // depend on (a divider moving, a status flip). An unchanged element is
     // skipped by React, and each menu still re-renders from its own store and
     // context subscriptions.
     const rowKey = s.key

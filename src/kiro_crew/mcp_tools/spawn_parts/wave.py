@@ -721,6 +721,9 @@ class _SubAgentsStep(DeferredTool):
                 stale = sa_st.get("stale_turn_end")
                 if isinstance(stale, str) and stale:
                     record["stale_turn_end"] = f"This agent {stale}"
+                downgrade = sa_st.get("served_model_downgrade")
+                if isinstance(downgrade, str) and downgrade:
+                    record["served_model_downgrade"] = f"This agent ran on {downgrade}."
                 withheld = sa_st.get("crew_tools_withheld")
                 if isinstance(withheld, str) and withheld:
                     record["crew_tools_withheld"] = f"This agent {withheld}"

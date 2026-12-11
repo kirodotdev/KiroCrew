@@ -50,7 +50,10 @@ if TYPE_CHECKING:
         _tcid_identity_key,
         _withdraw_read_path_arg,
     )
-    from kiro_crew.dashboard.chat_turn.turn_entry import _directive_producer_is_channel
+    from kiro_crew.dashboard.chat_turn.turn_entry import (
+        _directive_producer_is_channel,
+        _directive_reply_optional,
+    )
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
         _record_terminal_directive,
         _wt_maybe_cadence,
@@ -64,7 +67,6 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     _compact_after_turn_noticed = turn._compact_after_turn_noticed
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
-    _deferred_cut_text = turn._deferred_cut_text
     _dir_consumed_out = turn._dir_consumed_out
     _directive_loop_id = turn._directive_loop_id
     _directive_self_wake = turn._directive_self_wake
@@ -502,6 +504,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 producer_is_user_facing=_directive_user_origin,
                 producer_is_self_wake=_directive_self_wake,
                 producer_is_channel=_directive_producer_is_channel(turn),
+                producer_reply_optional=_directive_reply_optional(turn),
                 producer_wake_loop_id=_directive_loop_id,
                 producer_turn_actor=_turn_actor,
             )
@@ -724,6 +727,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     producer_is_user_facing=_directive_user_origin,
                     producer_is_self_wake=_directive_self_wake,
                     producer_is_channel=_directive_producer_is_channel(turn),
+                    producer_reply_optional=_directive_reply_optional(turn),
                     producer_wake_loop_id=_directive_loop_id,
                     producer_turn_actor=_turn_actor,
                 )
@@ -1011,7 +1015,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         and not _compact_after_turn_noticed
         and not is_slash
         and not turn.assistant_text
-        and not _deferred_cut_text
+        and not turn._deferred_cut_text
     ):
         # The context crossed the threshold while this turn is still
         # working. Compaction waits for the turn to end, so say so to

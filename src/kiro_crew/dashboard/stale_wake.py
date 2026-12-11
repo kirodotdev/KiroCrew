@@ -328,7 +328,9 @@ async def _wake_one(
         return False
     if goal_reminder._monitor_loop_drives(slot_key):
         return False
-    language = await asyncio.to_thread(hidden_turn_language)
+    language = await asyncio.to_thread(
+        hidden_turn_language, "", getattr(slot, "reply_language", "")
+    )
     if goal_reminder.gateway_stopping():
         return False
     again, skip = goal_reminder._idle_thread(state, slot_key, member)

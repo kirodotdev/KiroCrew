@@ -28,9 +28,11 @@ answer is VALIDATED the same way: a value that does not fit the requested schema
 raises :class:`ElicitationContentError` and nothing is sent, so a server never
 receives content its own schema would reject.
 
-An elicitation is a human-in-the-loop requirement the SERVER declared. It is
-never auto-accepted by a trust grant: trust answers Crew's own tool gate, and
-this is not that gate. With no person reachable the answer is ``decline``.
+An elicitation is a human-in-the-loop requirement the SERVER declared. The only
+grant that answers one is the dashboard's, for a confirm-only form on a turn a
+live YOLO or the chat's "Trust all tools" covers
+(``dashboard.grant_answers``); this module never accepts on its own. With no
+person reachable the answer is ``decline``.
 
 KAS's ``_kiro/userInput`` (``METHOD_KAS_USER_INPUT``) rides the same path: it is
 the MODEL's own question (KAS's ``user_input`` tool), put to the person on the

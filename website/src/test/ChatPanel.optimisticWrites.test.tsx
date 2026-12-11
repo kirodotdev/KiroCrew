@@ -45,6 +45,7 @@ vi.mock('../api/client', () => ({
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
 import { UIModeProvider } from '../hooks/useUIMode'
+import { ApiError, CONFIG_UNREADABLE_URL } from '../api/apiError'
 
 import { Provider } from 'react-redux'
 
@@ -52,10 +53,11 @@ import { Provider } from 'react-redux'
 // feature-video calls, so these renders need a store. A FRESH one per file,
 // not the app singleton: a shared store would carry `activeSlot` across suites.
 import { createTestStore } from './helpers'
+import { InAppLinksProvider } from '../components/InAppLinks'
 
 function wrap(ui: React.ReactElement, sub = 'transcript') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider>{ui}</UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider><InAppLinksProvider>{ui}</InAppLinksProvider></UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
 }
 
 function defer(mock: ReturnType<typeof vi.fn>) {
@@ -184,5 +186,23 @@ describe('ChatPanel — dashboard config through the overlay', () => {
     d1.reject(new Error('boom'))
     await waitFor(() => expect(quickSendToggle()).not.toBeChecked())
     expect(await screen.findByText(/Failed to save dashboard config/)).toBeInTheDocument()
+  })
+
+  it('a dashboard save refused because config.json does not parse says so and links the note', async () => {
+    const d1 = defer(updateDashboardConfigMock)
+    wrap(<ChatPanel />, 'composer')
+    await waitFor(() => expect(quickSendToggle()).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(quickSendToggle())
+    await waitFor(() => expect(quickSendToggle()).toBeChecked())
+
+    d1.reject(new ApiError(
+      500, 'failed to read config file',
+      JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }),
+    ))
+    await waitFor(() => expect(quickSendToggle()).not.toBeChecked())
+    expect(await screen.findByText(/Failed to save\. config\.json can't be read\./)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('target', '_blank')
+    expect(screen.queryByText(/Failed to save dashboard config/)).not.toBeInTheDocument()
   })
 })

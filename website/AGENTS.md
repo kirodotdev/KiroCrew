@@ -17,7 +17,7 @@ them.
 | themes, colors, CSS vars, stable class hooks | [theming-contract](docs/theming-contract.md) |
 | Tailwind: a new utility for a token, `src/tailwind-theme.css`, `src/index.css`'s Tailwind header, safe-area utilities | [frontend-conventions § Styling](docs/frontend-conventions.md#styling) |
 | shared components, a11y, URL sanitization, data fetching, the stack, adding a dependency | [frontend-conventions](docs/frontend-conventions.md) |
-| any user-facing string, date, number, or sort order | [i18n-catalog](docs/i18n-catalog.md) + [i18n gates](../docs/ci/i18n-gates.md) |
+| any user-facing string, date, number, or sort order | [frontend-conventions § UI copy](docs/frontend-conventions.md#ui-copy-show-dont-describe) (what to write, and what to cut) + [i18n-catalog](docs/i18n-catalog.md) + [i18n gates](../docs/ci/i18n-gates.md) |
 | `src/extensions.ts`, edition composition, registries | [extension-seams](docs/extension-seams.md) |
 | `src/api/` — `client.ts`, `api/client/*.ts`, adding an API method | [extension-seams](docs/extension-seams.md) (the transport seam and the method ratchets) |
 | a registered find_ui location: `src/uiLocations/` area descriptors, a `{...uiLocation(id)}` spread, `conditions.ts`, or anything the generated index is cut from (a registry, marker, descriptor or catalog) | [find_ui and the UI location index](../docs/architecture/mcp.md#find_ui-and-the-ui-location-index) + [Adding a UI location](../docs/architecture/mcp.md#adding-a-ui-location) — register at both sites, then run `npm run gen:ui` and commit the regenerated index, or the freshness gate fails |
@@ -40,9 +40,8 @@ copy-paste before a single test executes. Commands and layers:
 
 ## This is a public OSS fork: don't reintroduce internal couplings
 
-The public build is plain npm + Vite, `src/rum.ts` is an inert no-op stub that stays
-inert, and a downstream edition re-adds a removed surface **additively** through the
-extension seams, never by editing core. The full list — build and infra, identity and
+The public build is plain npm + Vite, and a downstream edition re-adds a removed
+surface **additively** through the extension seams, never by editing core. The full list — build and infra, identity and
 telemetry, the removed product surfaces, and the Channels / Board divergences an
 upstream sync must not restore — is
 [oss-fork-boundaries](../docs/system-specs/oss-fork-boundaries.md), gated by
@@ -70,10 +69,10 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 
 ## Rules that must not wait for a pointer
 
-- **Settings primitives: pass `configKey` on every new `SettingsToggle`/`SettingsField`**
-  that writes a config path, or the `<SettingRef configKey="...">` chip silently
-  degrades to a CLI popover even though a toggle exists. Backend drift guards catch bad
-  keys, not missing ones, so this rule is the only gate for the missing case.
+- **Settings primitives: a `SettingsToggle`/`SettingsField` that writes a config path
+  passes `configKey`**, or the `<SettingRef configKey="...">` chip silently degrades to
+  a CLI popover even though a toggle exists. `src/test/settingsConfigKey.test.ts`
+  fails a new unkeyed one.
 - **Icons: use `lucide-react`; use `className="lucide-inline"` when a glyph sits
   inline with text.** Never use an emoji or hand-rolled SVG as an icon. Size props
   are valid for standalone glyphs. Enforced by `AUTOSDE.yaml`
@@ -99,7 +98,7 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   languages; add a catalog key. CI-gated.
 - **Data fetching is React Query**, never `useState` + `useEffect`. Follow the
   existing query-key convention.
-- **Animation is Framer Motion.** Do not add new CSS `@keyframes`.
+- **Animation is Framer Motion.**
 - **A persistent element that changes form or place stays one element.** When
   a user action or a state flip minimizes, collapses, relocates or replaces
   something the user already has on screen, animate that one element between the
@@ -121,6 +120,20 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   Playwright spec that passes only on a retry is flaky: fix it, never raise `retries`.
   Detail in
   [testing § Determinism](docs/testing.md#determinism-establish-the-state-you-assert-on).
+- **UI copy shows, it does not describe.** A line of copy stays on the screen
+  only if a user would make a real mistake without it. Do not add a subtitle
+  that restates its heading or lists the controls below it, or a paragraph of
+  explanation under a toggle. Do not add a line that repeats the control's
+  state or describes internals. Optional detail goes into the row's `hint` (an
+  `InfoTip`). An error and its fix, a cost, a restart, a lock, data that leaves
+  the machine, an action that cannot be undone and copy that a decision in
+  `../docs/decisions/` pins stay visible.
+  Ask the questions in
+  [frontend-conventions § UI copy](docs/frontend-conventions.md#ui-copy-show-dont-describe)
+  for every string you add. `src/i18n/uiCopyLength.test.ts` refuses a new
+  English value over 40 words. The blocking `AUTOSDE.yaml` rule
+  `ui-copy-shows-not-describes` and the UX Review lane (lens 2) check the
+  rest.
 - **Typography:** no `text-xs`, and no text below 10px.
 - **Accessibility:** use `<Clickable>` rather than `<div onClick>`; give every
   icon-only button an `aria-label`; use `<Btn>` / `<SendBtn>` rather than a raw

@@ -32,6 +32,7 @@ from kiro_crew.slack.code_channels.workspace.diff import (
     screen_tracked,
 )
 from kiro_crew.slack.code_channels.workspace.pr import PrLookup, PullRequest
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # The board suites' fixtures (autouse ones included), bound here so they apply.
 _no_sandbox = suite._no_sandbox
@@ -64,7 +65,14 @@ def _repo_template(tmp_path_factory) -> Path:
     env = _fixture_git_env()
 
     def git(*args: str, cwd: Path) -> None:
-        subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     remote = base / "remote.git"
     git("init", "-q", "--bare", "-b", "main", str(remote), cwd=base)

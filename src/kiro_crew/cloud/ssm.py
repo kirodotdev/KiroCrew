@@ -35,7 +35,9 @@ from typing import Callable, Optional
 from kiro_crew import platform_compat
 from kiro_crew.cloud import aws
 from kiro_crew.deploy.engine import (
+    AwsToolLeftOff,
     aws_spawn_env,
+    aws_tool_left_off,
     resolve_aws_bin,
     resolve_aws_tool_bin,
     resolve_aws_tool_bin_with_refusals,
@@ -274,6 +276,39 @@ def session_manager_plugin_installed() -> bool:
     uses, so probe and spawn agree.
     """
     return shutil.which(resolve_aws_tool_bin(_SESSION_MANAGER_PLUGIN)) is not None
+
+
+def session_manager_plugin_left_off() -> Optional[AwsToolLeftOff]:
+    """The accepted plugin that the ``aws`` and ``ssh`` children cannot find by name, or None.
+
+    :func:`session_manager_plugin_installed` answers only whether the provenance check
+    accepted a file. A child looks the plugin up by name on the PATH the deploy
+    engine gives it, which leaves out a fallback dir the directory check refuses or
+    that holds another refused tool, so an accepted plugin there is still not found.
+    This reports that case and changes nothing about what is accepted, offered or
+    started: the checks that turn Launch on and start a connect read
+    :func:`session_manager_plugin_installed` as before.
+    """
+    return aws_tool_left_off(_SESSION_MANAGER_PLUGIN)
+
+
+#: What to do about a plugin whose folder is left off the child PATH: who acts and what
+#: they change, no command. Changing the folder's owner or mode is the administrator's call.
+LEFT_OFF_NEXT_STEP = (
+    "To fix it, ask the administrator of the computer that runs the gateway to stop "
+    "other accounts from changing that folder and the programs in it."
+)
+
+
+def session_manager_plugin_left_off_message(left_off: AwsToolLeftOff) -> str:
+    """The sentence for *left_off*: the administrator's step, the failure, the check's reason."""
+    return (
+        "Ask the administrator of the computer that runs the gateway to stop other accounts "
+        f"from changing the folder {left_off.directory} and the programs in it. Until then, "
+        "Session Manager connects fail: the aws and ssh programs the gateway starts never "
+        f"look in that folder for session-manager-plugin at {left_off.path}, because the "
+        f"gateway leaves it off their PATH. What the folder check found: {left_off.reason}."
+    )
 
 
 @dataclass(frozen=True)

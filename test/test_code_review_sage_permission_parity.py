@@ -20,7 +20,8 @@ The wheel ships no copy of the app, so its pin row's ``deletedCopy`` is what E9
 compares an adopted manifest with (``no_copy_baseline``). These checks read that frozen
 copy from the shipped pin table: the repository's list adopts with no widening, one
 entry, seam or chat axis more is a widening, each seam the copy declared is one a copy
-without it would refuse, and the entries reach the calls the app makes and nothing
+without it would refuse, the adoption keeps the owner's stored unattended approval and
+with none stored holds it, and the entries reach the calls the app makes and nothing
 beside them.
 
 Owning spec: docs/system-specs/modules/app-kit-platform.md, section 18g and "Permission
@@ -178,7 +179,16 @@ def test_the_catalog_holds_every_frozen_gh_command():
 
 
 def test_an_adoption_ends_with_the_seams_approved():
+    """With no approval stored, the unattended entry waits for the owner on the app's page."""
     approved = deleted_copy_baseline(_frozen()).approved
+    assert approved is not None
+    assert approved["api"] == OWN + HOST
+    assert approved["githubCli"] == GITHUB_CLI
+    assert approved["unattended"] == []
+
+
+def test_an_adoption_keeps_the_owners_stored_unattended_approval():
+    approved = deleted_copy_baseline(_frozen(), {"unattended": [UNATTENDED_ENTRY]}).approved
     assert approved is not None
     assert approved["api"] == OWN + HOST
     assert approved["githubCli"] == GITHUB_CLI

@@ -43,6 +43,7 @@ from typing import Any
 
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.session_directive import call_input_digest
+from kiro_crew.validation import sanitize_string
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +90,17 @@ _WIRE_TITLES = frozenset(
 
 
 def selector(target: Any, message: Any) -> str | None:
-    """The digest a receipt is parked and claimed under, or None for a malformed pair."""
-    if not isinstance(target, str) or not target or not isinstance(message, str):
+    """The digest a receipt is parked and claimed under, or None for a malformed pair.
+
+    Both strings are digested as the tool's schema cleans them (``sanitize_string``,
+    which ``SESSION_SEND_SCHEMA`` runs on each): the route is posted the cleaned
+    pair, while the turn reads the call's raw ``rawInput``. Cleaning is idempotent,
+    so the two sides agree for a message the model ended with a newline too.
+    """
+    if not isinstance(target, str) or not isinstance(message, str):
+        return None
+    target, message = sanitize_string(target), sanitize_string(message)
+    if not target:
         return None
     return call_input_digest(SESSION_SEND_TOOL, {"target": target, "message": message})
 

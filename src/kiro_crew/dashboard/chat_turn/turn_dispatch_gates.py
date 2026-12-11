@@ -30,7 +30,7 @@ from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.members import DM_SLOT_MODE
-from kiro_crew.metrics.feature_usage import record_context_composition
+from kiro_crew.metrics.feature_usage import record_approval_mode_turn, record_context_composition
 from kiro_crew.milestones import record_user_turn
 
 if TYPE_CHECKING:
@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.decisions_hooks import (
         _jev_route_armed,
         _route_model_for_turn,
+        _turn_approval_mode,
     )
     from kiro_crew.dashboard.chat_turn.model_fallback import _probe_fallback_restore_for_slot
     from kiro_crew.dashboard.chat_turn.prompt_assembly import (
@@ -1005,6 +1006,9 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # Memory and lesson use, for the same reason: only an admitted turn's
     # composition reached the model. An in-memory add; never raises.
     record_context_composition(slot_ctx_blocks, slot_ctx_receipts)
+    # The approval mode this turn runs under, counted here for the same reason: a
+    # refused dispatch ran under none. Memory reads and an in-memory add; never raises.
+    record_approval_mode_turn(_turn_approval_mode(turn))
     # Which lessons this composition carried, for the same reason the composition
     # is written here: only an ADMITTED turn put them in front of the model. The
     # write goes to a worker thread, so this adds no suspension point either.

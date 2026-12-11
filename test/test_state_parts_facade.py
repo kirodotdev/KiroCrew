@@ -237,14 +237,15 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, prompt: 'str', run_chat_coro: 'Callable[[DashboardState, "
         "_ChatSlot, str], Coroutine[Any, Any, None]]', state: "
         "'DashboardState', *, extra_meta: 'dict[str, Any] | None' = None, "
-        "relay_meta: 'dict[str, Any] | None' = None, gateway_prompt_kind: 'str' = "
-        "'', at_head: 'bool' = False) -> 'bool'",
+        "relay_meta: 'dict[str, Any] | None' = None, author: 'dict[str, Any] | None' = None, "
+        "gateway_prompt_kind: 'str' = '', at_head: 'bool' = False) -> 'bool'",
     ),
     "flush_deferred_notes": (
         "function",
         False,
         False,
-        "(self, *, broadcast: 'bool' = True, retain: 'bool | None' = None) -> 'int'",
+        "(self, *, markers_only: 'bool', hold_markers: 'bool' = False, broadcast: 'bool' = True, "
+        "retain: 'bool | None' = None) -> 'int'",
     ),
     "forget_session_model_state": ("function", False, False, "(self) -> 'None'"),
     "has_pending_context_seat": ("function", False, False, "(self) -> 'bool'"),
@@ -450,6 +451,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_acp_pipe_death_retries": ("value", "0"),
     "_active_fallback_model": ("value", "''"),
     "_active_turn_session_key": ("value", "''"),
+    "_active_turn_history_key": ("value", "''"),
     "_app": ("value", "''"),
     "_approval_futures": ("value", "{}"),
     "_approval_instances": ("value", "{}"),
@@ -566,6 +568,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_lazy_window": ("value", "None"),
     "_lineage_minted": ("value", "False"),
     "_linked_session_busy": ("value", "None"),
+    "_live_thinking": ("type", "kiro_crew.dashboard.live_thinking.LiveThinking"),
     "_full_chat_waits": ("value", "None"),
     "_reports_to_creator": ("value", "False"),
     "_work_aggregate": ("value", "None"),
@@ -607,6 +610,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_stream_handoffs": ("value", "{}"),
     "_pending_reset_clears_cwd": ("value", "False"),
     "_pending_reset_history_key": ("value", "None"),
+    "_pending_reset_project_only": ("value", "False"),
     "_pending_rewrite": ("value", "False"),
     "_pending_steers": ("value", "[]"),
     "_pending_subagent_failures": ("value", "[]"),
@@ -697,6 +701,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_subagent_delivery_pending": ("value", "{}"),
     "_subagents_inline_collected": ("value", "set()"),
     "_summary_in_flight": ("value", "False"),
+    "_summary_pass_owed": ("value", "False"),
+    "_summary_turn_generation": ("value", "0"),
     "_summary_turn_mark": ("value", "0"),
     "_swap_in_flight": ("value", "False"),
     "_synthesis_armers": ("value", "set()"),
@@ -726,6 +732,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_transient_5xx_retries": ("value", "0"),
     "_transient_ladder_started": ("value", "0.0"),
     "_trust_card_scoped": ("value", "False"),
+    "_trust_owner_set": ("value", "False"),
     "_trust_held": ("value", "False"),
     "_trust_reads_held": ("value", "False"),
     "_posture_inherited": ("value", "False"),
@@ -773,6 +780,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "trigger_skills": ("value", "None"),
     "context_withheld": ("value", "frozenset()"),
     "app_agent_owner": ("value", "''"),
+    "reply_language": ("value", "''"),
     "session_title_notice": ("value", "None"),
     "channel_origin": ("value", "False"),
     "color_hex": ("value", "None"),

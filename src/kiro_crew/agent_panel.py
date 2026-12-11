@@ -103,6 +103,7 @@ from typing import Any, Callable, Iterator
 from kiro_crew import conductor_board_contract, pipeline_board_contract, platform_compat
 from kiro_crew.atomic_write import atomic_write, read_json_or
 from kiro_crew.config.paths import data_home
+from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.platform_compat import release_lock, try_acquire_lock
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.validation import sanitize_string
@@ -399,7 +400,7 @@ def available_templates() -> list[str]:
                     continue
             except OSError:
                 continue
-            if TEMPLATE_ID_RE.match(entry.stem):
+            if TEMPLATE_ID_RE.fullmatch(entry.stem):
                 found.add(entry.stem)
     return sorted(found)
 
@@ -436,7 +437,7 @@ def template_for_crew(name: str) -> str:
     slug. It also matches how the crew's own record path is addressed.
     """
     candidate = _slug_candidate(name)
-    if TEMPLATE_ID_RE.match(candidate) and candidate in available_templates():
+    if TEMPLATE_ID_RE.fullmatch(candidate) and candidate in available_templates():
         return candidate
     return DEFAULT_TEMPLATE_ID
 
@@ -462,7 +463,7 @@ def resolve_template(template_id: str) -> str:
     exist, so a typo in a publish call is reported rather than rendering the
     fallback and looking like the template is broken.
     """
-    if not TEMPLATE_ID_RE.match(template_id or ""):
+    if not TEMPLATE_ID_RE.fullmatch(template_id or ""):
         raise PanelError("bad_template_id", f"invalid template id: {template_id!r}")
     for root in (override_templates_dir(), shipped_templates_dir()):
         candidate = root / f"{template_id}.html"
@@ -604,6 +605,8 @@ def _locked(lock_path: Path) -> Iterator[None]:
         deadline = time.monotonic() + _LOCK_TIMEOUT_SECS
         while not try_acquire_lock(fd, exclusive=True):
             if time.monotonic() >= deadline:
+                if try_lock_at_deadline(fd, lock_path.name, _LOCK_TIMEOUT_SECS, logger):
+                    break
                 raise OSError("panel lock is held by another process; try again")
             time.sleep(_LOCK_POLL_SECS)
         try:
@@ -780,7 +783,7 @@ def publish(
     not unique, and ``record_activity`` matches on BOTH the session and the exact
     ``member`` name for exactly this reason.
     """
-    if not TEMPLATE_ID_RE.match(template or ""):
+    if not TEMPLATE_ID_RE.fullmatch(template or ""):
         raise PanelError("bad_template_id", f"invalid template id: {template!r}")
     # SHAPE AND DEPTH BEFORE ANYTHING RECURSES.
     #
@@ -933,7 +936,7 @@ def read(slug: str) -> dict[str, Any] | None:
     raw = read_json_or(path, None, logger=logger, what="crew panel record")
     if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
         return None
-    if not TEMPLATE_ID_RE.match(str(raw.get("template", ""))):
+    if not TEMPLATE_ID_RE.fullmatch(str(raw.get("template", ""))):
         return None
     return raw
 

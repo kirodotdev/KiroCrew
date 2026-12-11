@@ -484,7 +484,7 @@ def _triggers(workflow: dict[str, Any]) -> Any:
 
 
 # PR Size is a step of the PR Policy job (pr-policy.yml), alongside PR Scope,
-# Cross-Platform Portability and Screenshot Evidence.
+# Cross-Platform Portability, Spec Touch and Screenshot Evidence.
 POLICY_WORKFLOW = "pr-policy.yml"
 SIZE_STEP = "Measure files and hours open"
 

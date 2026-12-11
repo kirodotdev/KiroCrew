@@ -54,6 +54,7 @@ from .paths_resolver import (
     _run_resolution_bounded,
     _stall_prefix,
     _trim_windows_name_ends,
+    gate_expands_spelling,
     path_resolve_executor,
 )
 
@@ -116,7 +117,7 @@ def _candidate_forms(
     spellings = _expanded_spellings(path_str)
     # A caller_canonicalised spelling is canonical too, unless expanding ~ or a variable changed it.
     if not pre_resolved:
-        pre_resolved = spellings == [path_str] and path_str == _caller_canonical.get()
+        pre_resolved = not gate_expands_spelling(path_str) and path_str == _caller_canonical.get()
     candidates: set[str] = set()
     for raw in spellings:
         candidates |= _spelling_forms(raw, base_dir, pre_resolved=pre_resolved)

@@ -270,8 +270,8 @@ full suites are CI's job and the Phase 3 poll is the authority on them.
    change or remove setup or a gate, read `references/gate-floor.md`.**
 
    - **Check exit codes, never piped output.** `cmd | tail` makes `$?` tail's status. Redirect to a file and test `$?`.
-   - The E2E, guard-caller, flake-ratchet, semgrep and file-split checks each
-     apply to some diffs: read `references/phase-2-gates.md` and run every one
+   - The E2E, UI-copy, guard-caller, flake-ratchet, semgrep and file-split
+     checks each apply to some diffs: read `references/phase-2-gates.md` and run every one
      that applies to this diff.
 
 2. **Local review — one read-only, model-pinned subagent per profile

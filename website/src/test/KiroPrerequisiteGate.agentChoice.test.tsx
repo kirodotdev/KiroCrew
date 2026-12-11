@@ -41,6 +41,13 @@ vi.mock('../api/client', async () => ({
 vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL } from '../api/apiError'
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const CONFIG = '/data/kirocrew/config.json'
+const unreadableAt = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable', path: CONFIG, line: 4, column: 3, reason: 'Expecting property name enclosed in double quotes',
+}))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
 
 describe('KiroPrerequisiteGate agent choice', () => {
@@ -279,6 +286,77 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
     // The usage reading named the old harness's login (#36156): dropped with the switch.
     expect(queryClient.getQueryData(['kiro-usage'])).toBeUndefined()
+  })
+
+  // The gate is drawn before the app, and a new tab opens the gate again, so its
+  // notices say the way forward without an in-app link (as DashboardBootstrap
+  // mounts it: outside InAppLinksProvider).
+  it.each([
+    ['config_unreadable', unreadable, "Failed to save. config.json can't be read."],
+    ['config_unreadable (at a position)', unreadableAt, `Failed to save. ${CONFIG} has a JSON error at line 4, column 3 (Expecting property name enclosed in double quotes). Fix it, then try again.`],
+    // No control on the gate opens the app without the save, so the line names no place.
+    ['file_pending_review', pendingReview, 'Failed to save. This settings file was changed outside Kiro Crew.'],
+  ] as const)('a %s refusal of Use <agent> says why, with no link the gate would cover', async (_code, refusal, sentence) => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+    })
+    vi.mocked(api.patchConfig).mockRejectedValue(refusal())
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      { outsideApp: true },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    const notice = await screen.findByTestId('other-agent-switch-error')
+    expect(notice).toHaveTextContent(sentence)
+    expect(notice).not.toHaveTextContent('Could not save the agent choice')
+    expect(notice).not.toHaveTextContent('Settings → Security')
+    expect(within(notice).queryByRole('link', { name: /Open the note in Notifications|Review the change/ })).toBeNull()
+    expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
+    // The Use button stays the retry.
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
+    // The person can close the notice; the Use button still retries.
+    fireEvent.click(within(notice).getByRole('button', { name: /dismiss|close/i }))
+    await waitFor(() => expect(screen.queryByTestId('other-agent-switch-error')).toBeNull())
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
+  })
+
+  // The agent row sits low in the panel's scroll region (1440x900: the notice
+  // landed below the fold after the press), so the notice is brought whole into
+  // view, with clear space below it past the region's fade.
+  it('brings a failed switch\u2019s notice into view with space below it', async () => {
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    try {
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+      vi.mocked(api.acpBackends).mockResolvedValue({
+        backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+      })
+      vi.mocked(api.patchConfig).mockRejectedValue(unreadableAt())
+      renderWithProviders(
+        <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+        { outsideApp: true },
+      )
+      fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+      const notice = await screen.findByTestId('other-agent-switch-error')
+      await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true))
+      const wrapper = scrolled.find(el => el.contains(notice))
+      expect(wrapper).toHaveClass('scroll-mb-12')
+      // The margin reaches the region only if no box between them is a scroll
+      // container: one that is cuts the margin to its own edge, and the notice
+      // then stops inside the fade.
+      const region = screen.getByTestId('gate-scroll-region')
+      expect(region.contains(wrapper!)).toBe(true)
+      for (let box = wrapper!.parentElement; box && box !== region; box = box.parentElement) {
+        expect(box.className).not.toMatch(/\boverflow-(?:[xy]-)?(?:hidden|auto|scroll)\b/)
+      }
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 
   it('keeps a failed switch in the row of the agent it was attempted for, naming the save as what failed', async () => {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,6 +17,9 @@ from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
 from kiro_crew.dashboard import mate_thread_wakes as wakes
 from kiro_crew.dashboard import mate_user_actions, mate_welcome
+
+#: Kept before the ``dispatched`` fixture stubs it, for the test that runs the real one.
+_REAL_HIDDEN_TURN_LANGUAGE = mate_welcome.hidden_turn_language
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +96,7 @@ def dispatched(monkeypatch):
     # The Dashboard line has its own tests below; the wake path is pinned without it.
     monkeypatch.setattr(wakes, "page_line", lambda slug: "", raising=False)
     # No configured language unless a test names one (``_language``).
-    monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda: "")
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda *a: "")
     return calls
 
 
@@ -973,7 +977,7 @@ def _language(monkeypatch, tag: str) -> list[int]:
     """Configure *tag* as the hidden-turn language; the thread idents that read it."""
     readers: list[int] = []
 
-    def read() -> str:
+    def read(*_args: str) -> str:
         readers.append(threading.get_ident())
         return tag
 
@@ -1008,6 +1012,27 @@ async def test_a_worker_report_names_the_configured_language(dispatched, monkeyp
     ((_, prompt),) = dispatched
     assert prompt == (_named(expected, tag) if tag else expected)
     assert readers and threading.get_ident() not in readers
+
+
+@pytest.mark.asyncio
+async def test_a_worker_report_names_the_threads_stored_language_under_auto(
+    dispatched, monkeypatch
+):
+    # The real reader, under an Auto config with no UI language: the thread's own
+    # judged language replaces "else English" (kiro_crew.reply_language).
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", _REAL_HIDDEN_TURN_LANGUAGE)
+    auto = SimpleNamespace(dashboard=SimpleNamespace(preferred_language="", language=""))
+    monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: auto)
+    mate, worker = _crewmate(), _worker()
+    mate.reply_language = "zh"
+    state = _State(mate, worker)
+
+    wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
+    expected = _unwrapped_report(state, mate)
+    await _settle(state)
+
+    ((_, prompt),) = dispatched
+    assert prompt == _named(expected, "zh")
 
 
 @pytest.mark.asyncio
@@ -1121,7 +1146,7 @@ async def test_a_thread_closed_during_the_language_read_gets_no_wake(
     mate, worker = _crewmate(), _worker()
     state = _State(mate, worker)
 
-    def close_during_read() -> str:
+    def close_during_read(*_args: str) -> str:
         if how == "closing":
             mate.is_closing = True
         else:

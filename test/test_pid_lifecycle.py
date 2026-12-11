@@ -1231,17 +1231,17 @@ class TestReclaimOwnsEveryHarnessItTracked:
     ) -> None:
         """An orphaned ``agy_acp_server.par`` must pass the identity check to be reaped.
 
-        The fake cmdline is the argv Crew's spawn plan passes (the absolute path, no
-        arguments). A live Antigravity ACP 1.4.4 process on Linux reads back the same
-        shape from ``/proc/<pid>/cmdline``: the runtime is a native executable, not a
-        script, so its path stays argv0 and is followed by a single NUL.
+        The fake cmdline is the argv Crew's spawn plan passes on Linux (the absolute
+        path, then ``--uid=``). A live Antigravity ACP 1.5.2 process on Linux reads back
+        the same shape from ``/proc/<pid>/cmdline``: the runtime is a native executable,
+        not a script, so its path stays argv0 and each argument ends in a NUL.
         """
         import kiro_crew.session_pid as sp
 
         monkeypatch.setattr(
             sp,
             "_pid_cmdline",
-            lambda pid, proc_root=None: b"/opt/agy/agy_acp_server.par\x00",
+            lambda pid, proc_root=None: b"/opt/agy/agy_acp_server.par\x00--uid=\x00",
         )
 
         assert sp._is_managed_agent_process(4242) is True

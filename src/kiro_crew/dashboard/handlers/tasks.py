@@ -888,7 +888,9 @@ def _summary_sync(store: Any, snapshot: Any, monitor: Any) -> dict[str, Any]:
             "queued": queued_total,
             "waiting": len(waiting_rows),
             "recovering": recovering_total,
-            "running": int(by_state.get(taskq_model.RUNNING, 0)),
+            # A ``starting`` row holds its lane slot from its claim to its first
+            # stream event, so it is counted with the rows that are running.
+            "running": sum(by_state.get(s, 0) for s in taskq_model.EXECUTING),
             "total": sum(by_state.values()),
         },
         "oldest_wait_secs": oldest,

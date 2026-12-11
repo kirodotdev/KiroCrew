@@ -5,8 +5,8 @@ leading UTF-8 BOM (Windows PowerShell ``Set-Content -Encoding UTF8``) loads like
 plain UTF-8. A file that still cannot be parsed leaves the in-memory list empty,
 so the create that follows answers 5xx and leaves the file bytes as they were,
 instead of writing a list that holds only the new row over every saved one. A
-column write re-reads ``tag_boards.json`` first when its boot load failed, so a
-file that was only held at boot works again once the hold ends.
+column write or the column list re-reads ``tag_boards.json`` first when its boot
+load failed, so a file that was only held at boot works again once the hold ends.
 """
 
 from __future__ import annotations
@@ -178,6 +178,22 @@ async def test_tag_boards_held_at_boot_then_released_keeps_columns_on_write(
         resp = await client.request(method, url, json=body)
         assert resp.status in (200, 201), await resp.text()
     assert _column_names(cfg / "tag_boards.json") == names
+
+
+@pytest.mark.asyncio
+async def test_tag_column_list_after_a_held_boot_shows_the_columns_on_disk(
+    cfg, tmp_path, monkeypatch
+) -> None:
+    (cfg / "tag_boards.json").write_text(json.dumps(_BOARDS), encoding="utf-8")
+    state = _make_state(tmp_path)
+    with monkeypatch.context() as held:
+        _fail_reads_of(held, "tag_boards.json")
+        state.load_tags()
+    async with TestClient(TestServer(_make_tags_app(state))) as client:
+        resp = await client.get("/api/chat/tag-columns")
+        assert resp.status == 200
+        listed = [c["name"] for c in await resp.json()]
+    assert listed == ["C1", "C2"], f"GET /api/chat/tag-columns listed {listed} after a held boot"
 
 
 @pytest.mark.asyncio

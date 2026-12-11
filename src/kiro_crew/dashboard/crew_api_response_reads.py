@@ -50,6 +50,8 @@ from kiro_crew.dashboard.crew_api_conversations import (
     OWNER,
     Caller,
     ConversationStore,
+    caller_of,
+    refused,
 )
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -58,7 +60,6 @@ from kiro_crew.dashboard.crew_api_errors import (
     contract_error,
     request_id_for,
 )
-from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_idempotency import ResultUnreadable
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import (
@@ -68,7 +69,6 @@ from kiro_crew.dashboard.crew_api_response_records import (
     is_response_id,
 )
 from kiro_crew.dashboard.crew_api_response_stream import encode, opening, rebuilt
-from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.openai_compat import _redact
 from kiro_crew.sel import sel
 
@@ -294,25 +294,9 @@ async def _replay(request: web.Request, frames: list[bytes]) -> web.StreamRespon
     return resp
 
 
-def _caller(request: web.Request) -> Caller:
-    """Whose turns the request may read: its app credential's grant, else the owner's."""
-    credential = request.get(CREDENTIAL_KEY)
-    return OWNER if credential is None else Caller(credential.grant_id)
-
-
-async def _refused(request: web.Request, operation: str) -> web.Response | None:
-    """The refusal of a caller that is neither the machine owner nor an app credential.
-
-    The owner gate has already judged an app credential by its route's row.
-    """
-    if request.get(CREDENTIAL_KEY) is not None:
-        return None
-    return await _host_owner_refusal(request, operation)
-
-
 async def _read(request: web.Request) -> web.StreamResponse:
     operation = OWNER_ONLY_PUBLIC_ROUTES[READ_PATH]
-    denied = await _refused(request, operation)
+    denied = await refused(request, operation)
     if denied is not None:
         return denied
     try:
@@ -334,7 +318,7 @@ async def _read(request: web.Request) -> web.StreamResponse:
         ]
 
     try:
-        built = await _find(request, operation, answer, caller=_caller(request))
+        built = await _find(request, operation, answer, caller=caller_of(request))
     except _Unreadable:
         return _unreadable(request)
     if built is None:
@@ -367,7 +351,7 @@ async def replay_turn(
 
     try:
         built = await _find(
-            request, OWNER_ONLY_PUBLIC_ROUTES[READ_PATH], answer, response_id, _caller(request)
+            request, OWNER_ONLY_PUBLIC_ROUTES[READ_PATH], answer, response_id, caller_of(request)
         )
     except _Unreadable:
         raise ResultUnreadable from None
@@ -380,7 +364,7 @@ async def replay_turn(
 
 async def _input_items(request: web.Request) -> web.Response:
     operation = OWNER_ONLY_PUBLIC_ROUTES[ITEMS_PATH]
-    denied = await _refused(request, operation)
+    denied = await refused(request, operation)
     if denied is not None:
         return denied
     try:
@@ -411,7 +395,7 @@ async def _input_items(request: web.Request) -> web.Response:
         }
 
     try:
-        built = await _find(request, operation, page_of, caller=_caller(request))
+        built = await _find(request, operation, page_of, caller=caller_of(request))
     except _Unreadable:
         return _unreadable(request)
     except _Invalid as invalid:

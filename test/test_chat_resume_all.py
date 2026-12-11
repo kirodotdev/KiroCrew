@@ -36,8 +36,10 @@ from kiro_crew.dashboard.chat_utils import (
     _MANUAL_RESUME_MSG,
     SESSION_START_FAILED_KIND,
     SYNTHETIC_RECOVERY_KIND,
+    subagent_event_slot,
 )
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
+from kiro_crew.session_surface import set_dashboard_surfaced
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 _START_TIMEOUT = "Request initialize timed out after 90s"
@@ -547,8 +549,9 @@ _COUNT_ROW_FIELDS = frozenset(
         "executor",
     }
 )
-#: Fields a fixture row names only where they are set.
-_OPTIONAL_ROW_FIELDS = frozenset({"crew_root", "cron_run_read_only"})
+#: Fields a fixture row names only where they are set. ``subagents_running_routed``
+#: is what the row SHOWS (lane, delegated pill), never what the count reads.
+_OPTIONAL_ROW_FIELDS = frozenset({"crew_root", "cron_run_read_only", "subagents_running_routed"})
 _TRANSCRIPTS = {
     "interrupted": _interrupted,
     "interrupted_long_ago": _interrupted_long_ago,
@@ -566,6 +569,8 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
     linked: set[str] = set()
     children: set[str] = set()
     building: set[str] = set()
+    running: list[SimpleNamespace] = []
+    surfaced: set[str] = set()
     for entry in entries:
         facts = entry["facts"]
         slot = state.get_or_create_slot(entry["key"])
@@ -578,6 +583,16 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
             linked.add(slot.key)
         if facts.get("subagents_running"):
             children.add(ch.effective_session_key(slot))
+        if "linked_session_key" in facts:
+            slot.linked_session_key = facts["linked_session_key"]
+            surfaced.add(facts["linked_session_key"])
+        if "run_subagent_parent" in facts:
+            # A child its cron run started: parented under the run's key, not the tab's.
+            running.append(
+                SimpleNamespace(
+                    parent_session_key=facts["run_subagent_parent"], root_session_key=""
+                )
+            )
         if facts.get("under_construction"):
             building.add(slot.key)
         if "executor" in facts:
@@ -592,7 +607,12 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
             slot._created_by = facts["created_by"]
     slot_type = type(next(iter(state._slots.values())))
     monkeypatch.setattr(slot_type, "linked_turn_running", property(lambda s: s.key in linked))
+    set_dashboard_surfaced(surfaced)
+    for parent in (agent.parent_session_key for agent in running):
+        # The routed case's precondition: the run's frames reach an open tab.
+        assert subagent_event_slot(parent) in state._slots, parent
     state.subagents = SimpleNamespace(
+        running=running,
         running_agents_for=lambda key: ["child"] if key in children else [],
         published_queued_depths=lambda: {},
         published_queued_labels=lambda: {},
@@ -600,6 +620,14 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
     state._slots_under_construction = building
 
 
+@pytest.fixture(name="surface_registry")
+def _surface_registry():
+    set_dashboard_surfaced(())
+    yield
+    set_dashboard_surfaced(())
+
+
+@pytest.mark.usefixtures("surface_registry")
 @pytest.mark.parametrize("case", _count_cases(), ids=lambda case: case["name"])
 def test_the_server_total_is_the_count_the_sidebar_reads_from_the_shared_fixture(
     case, tmp_path, dispatched, monkeypatch
@@ -632,7 +660,13 @@ def test_the_server_total_is_the_count_the_sidebar_reads_from_the_shared_fixture
         got = {field: payload[entry["key"]].get(field) for field in _COUNT_ROW_FIELDS}
         got["crew_root"] = payload[entry["key"]].get("crew_root") or None
         got["cron_run_read_only"] = payload[entry["key"]].get("cron_run_read_only")
-        assert got == {"crew_root": None, "cron_run_read_only": False, **want}, entry["key"]
+        got["subagents_running_routed"] = payload[entry["key"]].get("subagents_running_routed")
+        assert got == {
+            "crew_root": None,
+            "cron_run_read_only": False,
+            "subagents_running_routed": want["subagents_running"],
+            **want,
+        }, entry["key"]
 
     crew = case.get("crew_mode", False)
     picked = mod.collect_interrupted_idle(state, crew_mode=crew)
@@ -849,7 +883,10 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
     tmp_path, dispatched, monkeypatch
 ):
     """Loop teardown is what cancels a run: one frame marked ``cancelled`` still
-    goes out, with the slots recorded so far, and the button is free again."""
+    goes out, with the slots recorded so far, and the button is free again.
+
+    The run dispatches one chat at a time, in order, so the cancel lands while the
+    first chat's dispatch is in flight and the later ones have not queued yet."""
     state = _make_state(tmp_path)
     frames = _frames(state)
     for i in range(3):
@@ -860,8 +897,7 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
 
     async def start(_state, slot):
         entered.append(slot.key)
-        if len(entered) == 3:
-            all_in.set()
+        all_in.set()
         await hold.wait()
         return True
 
@@ -871,7 +907,7 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
         status, _body = mod.start_resume_all(state, {"app": ""})
         assert status == 202
         run, _run_id, _total = getattr(state, mod._RUN_ATTR)
-        await await_until(all_in, what="every dispatch in flight")
+        await await_until(all_in, what="the first dispatch in flight")
         run.cancel()
         with pytest.raises(asyncio.CancelledError):
             await await_until(run, what="the cancelled run finishing")
@@ -884,12 +920,14 @@ def test_a_cancelled_run_sends_one_outcome_frame_and_frees_the_button(
     assert outcome["cancelled"] is True
     assert outcome["resumed"] == [] and outcome["failed"] == []
     assert getattr(state, mod._RUN_ATTR) is None
-    # Only loop teardown cancels a run, so each slot whose dispatch was in flight
-    # keeps its queued recovery entry for the restart to reload.
+    assert entered == ["s0"]
+    # Only loop teardown cancels a run, so the slot whose dispatch was in flight
+    # keeps its queued recovery entry for the restart to reload; the later ones
+    # queued nothing and stay interrupted, with their Resume.
     assert {k: state._slots[k].queue_depth for k in ("s0", "s1", "s2")} == {
         "s0": 1,
-        "s1": 1,
-        "s2": 1,
+        "s1": 0,
+        "s2": 0,
     }
 
 

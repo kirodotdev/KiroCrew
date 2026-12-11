@@ -204,6 +204,29 @@ async def _pinned_ids_for_snapshot_async() -> set:
     return await _run_off_loop(pinned_builtin_command_ids_for_snapshot)
 
 
+def profile_only_rule_ids(rules, state) -> set[str]:
+    """Ids of built-in rules the owner turned off that stay on only through a profile pin.
+
+    *rules* are snapshot rows and *state* is ``_denied_state``'s result. The
+    snapshot locks a rule any governance profile pins (``lock_reason`` is
+    ``policy``), while the gate keeps a ceiling pin on for every session and a
+    profile pin only for sessions bound to that profile. A rule turned off
+    (``disable_all`` or its id in ``disabled_ids``), locked by policy and not a
+    ceiling pin is therefore not enforced everywhere, and is in this set.
+    """
+    from kiro_crew.security import pinned_builtin_command_ids
+
+    ceiling = pinned_builtin_command_ids()
+    disabled = set(state["disabled_ids"])
+    return {
+        rid
+        for r in rules
+        if r.get("lock_reason") == "policy"
+        and (rid := r.get("id")) not in ceiling
+        and (state["disable_all"] or rid in disabled)
+    }
+
+
 def build_denied_commands_snapshot() -> dict:
     """Compute the full snapshot returned by every endpoint.
 
@@ -239,7 +262,7 @@ def build_denied_commands_snapshot() -> dict:
     # carry source="edition" so a consumer can tell them apart, and they are
     # never pinned or floor-enforced: a governance pin resolves a pattern to a
     # rule id against the static catalog only, so a pin cannot name one.
-    catalog: list[tuple[dict, bool]] = [(r, False) for r in builtin_denied_rules()]
+    catalog: list[tuple[dict, bool]] = [(r, False) for r in builtin_denied_rules(pinned)]
     catalog += [
         (
             {
@@ -504,7 +527,11 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
 
     # Union the edition-contributed ids: a rule listed in the panel must be
     # toggleable there, or the UI offers a switch the API 404s.
-    known_ids = {r["id"] for r in builtin_denied_rules()} | {r.id for r in edition_denied_rules()}
+    # Resolve profile pins off-loop once, for both visibility and the policy lock.
+    pinned = await _pinned_ids_for_snapshot_async()
+    known_ids = {r["id"] for r in builtin_denied_rules(pinned)} | {
+        r.id for r in edition_denied_rules()
+    }
     if rule_id not in known_ids:
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=unknown")
         return web.json_response({"error": "unknown builtin rule"}, status=404)
@@ -526,7 +553,7 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
     # Snapshot-scoped (all-profile union) to match what the UI renders locked:
     # a rule shown pinned must reject a disable with 409, not silently 200.
     # Offloaded — walks the governance profile store (FS) off the event loop.
-    if not enabled and rule_id in await _pinned_ids_for_snapshot_async():
+    if not enabled and rule_id in pinned:
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=pinned")
         return web.json_response(
             {"error": "rule is enforced by governance policy and cannot be disabled"},

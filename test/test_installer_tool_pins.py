@@ -32,7 +32,7 @@ MISE_LIB = REPO_ROOT / "scripts" / "lib" / "pinned-mise.sh"
 AWS_PINS = REPO_ROOT / "packaging" / "pins" / "aws-tools.env"
 CLOUD_INSTALL = REPO_ROOT / "cloud-install.sh"
 INSTALL_PS1 = REPO_ROOT / "install.ps1"
-DOCKERFILE = REPO_ROOT / "src/kiro_crew/apps/builtins/aws_control/crew/runtime/Dockerfile"
+DOCKERFILE = REPO_ROOT / "src/kiro_crew/crew_image/runtime/Dockerfile"
 SHELL_INSTALLERS = (
     "ensure-python.sh",
     "ensure-node.sh",

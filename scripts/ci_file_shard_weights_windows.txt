@@ -4454,12 +4454,7 @@
 0.344 test/test_kiro_cli_probe_sandbox.py
 0.703 test/test_kiro_cli_tested_version_notice.py
 1.868 test/test_kiro_cli_too_old_auth_method.py
-0.135 test/test_kiro_cloud_early_pin.py
-0.628 test/test_kiro_cloud_profile_rules.py
-19.071 test/test_kiro_cloud_sandbox_notice.py
-3.196 test/test_kiro_cloud_session.py
 0.664 test/test_kiro_cloud_skills.py
-3.998 test/test_kiro_cloud_turn_governance.py
 0.016 test/test_kiro_crew.py
 0.188 test/test_kiro_hooks_header_linear.py
 1.529 test/test_kiro_hooks_mcp_matcher.py

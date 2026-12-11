@@ -2,7 +2,7 @@
 
 Each handler is judged once per caller kind, and three things are compared with
 the table below: the status, the whole error body, and the operation name the
-refusal is audited under.
+refusal is audited under, beside the app claim that names an app token's app.
 
 Two gates are in play. ``require_owner_dashboard_request`` admits the owner and
 refuses everyone else. ``require_owner_for_dashboard_caller`` (the task-runner
@@ -273,4 +273,5 @@ async def test_each_route_judges_each_caller_as_the_table_says(
         outcome="denied",
         source="dashboard",
         resources="non_owner_block",
+        app=request.get("app") or "",
     )

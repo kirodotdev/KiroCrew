@@ -79,6 +79,7 @@ if TYPE_CHECKING:
         read_turn_model,
         rearm_reinjection,
         record_interaction_event,
+        reinjection_landed,
         rollback_skill_bodies,
         run_in_embed_pool,
         settle_turn,
@@ -156,6 +157,9 @@ async def _cron_run_single(
     # on_complete, as on the sequence's path (``cron_turn_sequence.py``).
     _needs_reinjection = False
     _turn_landed = False
+    # Whether its context is in the conversation, which a capped turn also
+    # counts as (``reinjection_landed``); the re-arms read it.
+    _reinjection_landed = False
     # Whether this run's stream returned. Once it has, a re-run's later error (its
     # delivery) is its own, and the frame that re-ran it charges it as such.
     _turn_returned = False
@@ -405,19 +409,16 @@ async def _cron_run_single(
             # Unattended: hold the first prompt (bounded) for the agent spec's
             # MCP servers, which nobody can reconnect by hand in this run.
             await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
-        # Skill triggers read the job's own prompt: the acknowledged-items list
-        # below is Kiro Crew's text, so its words must not load or veto a skill.
-        trigger_text = msg
-        if job.acked_items:
-            msg += (
-                "\n\n[User has seen and acknowledged ALL of the following — "
-                "do NOT repeat the same content]\n" + "\n".join(f"- {a}" for a in job.acked_items)
-            )
         _provider = self._cfg.agent.provider if hasattr(self, "_cfg") else "acp"
         # A compaction drops session-start context. Read-and-clear the
         # one-shot flag so this turn re-injects it exactly once; the
         # finally re-arms it if the turn never lands.
         _needs_reinjection = consume_reinjection(self.sessions, session_key)
+        from kiro_crew.cron_service.identity import cron_acked_items_context
+
+        # The previous run's result and the results the user acknowledged,
+        # both framed as data, ahead of the request (as on the sequence site).
+        _prefix = cap.prior_result + cron_acked_items_context(job)
         # Off-loop: build_message embeds the episodic query.
         full_message, _ = await run_in_embed_pool(
             self.ctx_builder.build_message,
@@ -434,9 +435,8 @@ async def _cron_run_single(
             needs_reinjection=_needs_reinjection,
             provider_type=_provider,
             minimal_context=job.minimal_context,
-            # The previous run's result, framed as data, ahead of the request.
-            request_prefix_context=cap.prior_result or None,
-            skill_trigger_text=trigger_text,
+            request_prefix_context=_prefix or None,
+            skill_trigger_text=msg,
         )
         # The agent spec's own hooks on a backend that never runs them (KAS), as
         # on the sequence site: AgentSpawn and UserPromptSubmit on the job's own
@@ -449,7 +449,7 @@ async def _cron_run_single(
             client,
             _dispatch_agent or "",
             session_key,
-            trigger_text,
+            msg,
             fresh_session=is_new and not _resumed,
         )
         full_message = await with_hook_context(full_message, await _hook_turn.prompt_context())
@@ -519,6 +519,7 @@ async def _cron_run_single(
         # finally must NOT restore the re-injection flag -- only for a
         # succeeded stop reason.
         _turn_landed = stop_reason_landed(_turn_stop["reason"])
+        _reinjection_landed = reinjection_landed(_turn_stop["reason"])
         # A turn the engine stopped early returns its text as an answer; the run
         # failed. Its text stays the result, after the reason.
         _stopped_early = _cron_stopped_early(
@@ -684,6 +685,14 @@ async def _cron_run_single(
                 ),
             )
             job._acp_retried = True  # type: ignore[attr-defined]
+            # Hold the key from the release below until the retry is done. A sub-agent
+            # completion waiting on it would otherwise claim it after the reset, find
+            # no session, start one with none of the job's agent, folder, model or
+            # env, and leave its result to the bell. The retry runs in this task, so
+            # its own claims pass the gap; every other claim waits for it.
+            _open_gap = getattr(self.sessions, "open_replay_gap", None)
+            if callable(_open_gap):
+                _open_gap(session_key)
             try:
                 if _acquired:
                     self.sessions.release(session_key)
@@ -726,6 +735,9 @@ async def _cron_run_single(
                 job._acp_retried = False  # type: ignore[attr-defined]
                 job._cron_retry_session_key = None  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
+                _close_gap = getattr(self.sessions, "close_replay_gap", None)
+                if callable(_close_gap):
+                    _close_gap(session_key)
         # ── Transient backend errors: retry the whole callback with ──
         # backoff instead of counting a failure. stream_and_collect's
         # in-stream retry only covers errors raised INSIDE the prompt
@@ -787,7 +799,7 @@ async def _cron_run_single(
                 self.sessions,
                 session_key,
                 consumed=_needs_reinjection,
-                landed=_turn_landed,
+                landed=_reinjection_landed,
             )
             # Same reason, for the build-time skill-body dedup: this
             # attempt recorded its injected bodies as sent, but a
@@ -855,7 +867,7 @@ async def _cron_run_single(
             self.sessions,
             session_key,
             consumed=_needs_reinjection,
-            landed=_turn_landed,
+            landed=_reinjection_landed,
             compacted=_turn_compaction["completed"],
         )
         rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)

@@ -277,9 +277,9 @@ class OpContext:
     #: a leaf no sandboxed agent can read or write (the hidden IPC leaf). ``None``
     #: refuses ``upload`` (``not_available``).
     upload_dir: Path | None = None
-    #: The host whose act site grant lets ``upload`` run with no card (``""``: on
-    #: the card). Such an upload sends nothing under the strict sandbox's hidden
-    #: folders and re-reads the tab's host right before the files go.
+    #: The host an ``upload`` is held to (``""``: none): the one whose act site grant
+    #: lets it run with no card, or the one the person trusted on its card. The op
+    #: re-reads the tab's host against it right before the files go.
     upload_grant_host: str = ""
     #: Whether this ``upload`` runs with no card for any reason (an act site grant,
     #: or a chat that trusts all tools or that YOLO reaches): it then sends nothing

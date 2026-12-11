@@ -382,6 +382,20 @@ class Gateway:
         )
         return str(json.loads(made.body)["id"])
 
+    def app_conversation(self) -> str:
+        """The id of a conversation the app made, with no turn in it."""
+        made = self._must(
+            self._http(
+                "POST",
+                "/v1/conversations",
+                headers={"Authorization": f"Bearer {self._app}", "Content-Type": JSON},
+                body=b"{}",
+            ),
+            200,
+            "POST /v1/conversations as the app",
+        )
+        return str(json.loads(made.body)["id"])
+
     def artifact(self) -> str:
         """The id of a markdown artifact the owner made."""
         made = self._must(

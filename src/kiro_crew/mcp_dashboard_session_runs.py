@@ -32,7 +32,12 @@ from kiro_crew.mcp_dashboard_references import (
     _resolve_chat_folder_id,
     _resolve_chat_folder_ref,
 )
-from kiro_crew.mcp_session_once import _post_once, lost_reply_error, possible_double
+from kiro_crew.mcp_session_once import (
+    CLOSE_MAY_STILL_LAND,
+    _post_once,
+    lost_reply_error,
+    possible_double,
+)
 from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
@@ -614,6 +619,11 @@ def _run_session_stop(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"Error: could not stop that session: {refused.error}"
     target = resp.get("target", args["target"])
     info = resp.get("info")
+    if resp.get("compacting"):
+        # The target's own compaction declined the stop and its turn goes on:
+        # "nothing to stop" would read as an idle target. Worded as
+        # ``session_run_queued`` words the same decline.
+        return f"\u2139\ufe0f `{target}` is compacting its context, so nothing was stopped."
     if info:
         # Two different facts share this reply and must not read alike. A
         # target that was never running has nothing to stop; one whose
@@ -864,6 +874,16 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            # The teardown can outlast the client's wait and still finish, and a
+            # repeat then finds no open session, so this is no refusal.
+            return lost_reply_error(
+                "close",
+                CLOSE_MAY_STILL_LAND,
+                "look for the target in session_status or session_history_list",
+                refused,
+                tries=1,
+            )
         return f"Error: could not close that session: {refused.error}"
     target = resp.get("target", args["target"])
     return (
@@ -1545,10 +1565,11 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
     Each step is the route the four-call path uses, called as the caller. The seed
     goes only to the key step 2 returned, and only after ``bind`` succeeded.
     """
+    from kiro_crew import worker_guidance
     from kiro_crew.session_harness_preview import mcp_refusal
 
     # Before step 1, so no item is created only to be closed again.
-    preview_off = mcp_refusal(args)
+    preview_off = mcp_refusal(args) or worker_guidance.mcp_refusal(args)
     if preview_off is not None:
         return preview_off
     not_sent = "seed: not sent"
@@ -1567,6 +1588,13 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         "acceptance": args["acceptance"],
         "dispatch": True,
     }
+    if worker_guidance.enabled():
+        # The create judges the guidance against the agent step 2 opens, so an
+        # item is refused before anything exists (worker_guidance.resolve_for_dispatch).
+        create["worker_agent"] = args["agent"]
+        create["worker_agent_kind"] = args.get("agent_kind") or ""
+        if args.get("guidance"):
+            create["guidance"] = args["guidance"]
     try:
         item = ctx.client.post(_WORK_RECORD_ROUTE, create, session_key=ctx.caller_key)
     except DashboardError as refused:

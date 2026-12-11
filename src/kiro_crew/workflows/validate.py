@@ -264,7 +264,9 @@ _MAX_FORMAT_RECURSION = 5
 # exhaust the C stack inside ``ast.parse`` or any of the recursive tree walks
 # below. ``validate`` promises never to raise on a hostile script, and the
 # workflow HTTP API would turn a leaked ``RecursionError`` into a 500, so such a
-# script is rejected with this reason instead.
+# script is rejected with this reason instead. A right-recursive chain (``-``,
+# ``not``, ``lambda:``, ``x if y else z``, ``**``, ``elif`` arms) overflows the
+# parser's own stack, which it reports as ``MemoryError``: the same answer.
 _TOO_DEEP_ERROR = "expression nesting is too deep to validate"
 
 
@@ -876,7 +878,7 @@ def validate(source: str, *, max_bytes: int = MAX_SCRIPT_BYTES) -> ValidationRes
         tree = ast.parse(source)
     except SyntaxError as exc:
         return ValidationResult(ok=False, errors=[f"syntax error: {exc}"])
-    except RecursionError:
+    except (RecursionError, MemoryError):
         return ValidationResult(ok=False, errors=[_TOO_DEEP_ERROR])
 
     errors: list[str] = []
