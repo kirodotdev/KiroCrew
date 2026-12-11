@@ -198,6 +198,8 @@ the one per-caller hook on the forward path):
   holds from the moment a confinable server asks for its roots: the answer
   waits on the tool list, and a call arriving first (two chats starting at once)
   would otherwise resolve against another chat's folder.
+  An absolute value, a `~` value and a value holding `://` (a URL or a file
+  URI) are left as they are (`folder_scope._absolute`).
   Nothing is refused: an absolute path into another chat's folder, or through a
   symlink, reads that file. All chats belong to one local user, so a shared
   folder server can read any attached chat's folder.
