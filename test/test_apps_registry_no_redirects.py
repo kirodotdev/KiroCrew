@@ -531,8 +531,14 @@ async def test_credential_store_is_read_only_for_an_owner_designated_transfer(
 ):
     """``credential.helper=store`` reads ``~/.git-credentials`` from HOME. The owner
     transfer keeps the real HOME so the store authenticates; the index transfer gets
-    an empty HOME, so the store has nothing and no credential is ever sent."""
+    an empty HOME, so the store has nothing and no credential is ever sent.
+
+    The sandbox is passed through: an https fetch runs in the strict tier, which
+    hides ``~/.git-credentials`` from the child on any host with a sandbox backend
+    (always on macOS). This test pins the HOME and config posture of the transfer
+    env; the tier's file masking is covered by the sandbox tests."""
     url, auths = auth_recorder
+    _passthrough_sandbox(monkeypatch, checkout)
     _plant_store_credentials(monkeypatch, tmp_path, url)
     monkeypatch.setattr(checkout, "is_clone_host_trusted", lambda u: True, raising=False)
     monkeypatch.setattr(checkout.platform_compat, "trusted_git_bin", lambda: _GIT)
