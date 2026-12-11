@@ -434,6 +434,9 @@ from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_chat_slot_crew_log import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_chat_slot_crew_log_budgets,
 )
+from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest
+    _fresh_command_line_unread_warnings,
+)
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_computer_use_driver_runtime,
     _fresh_computer_use_warning,
