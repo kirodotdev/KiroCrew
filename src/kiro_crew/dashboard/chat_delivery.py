@@ -617,8 +617,7 @@ async def steer_into_running_turn(
     if client is None or not getattr(client, "supports_steer", False):
         return STEER_UNAVAILABLE
     if getattr(slot, "_kas_observing", False) is True:
-        # A KAS observe turn sent nothing and reads Kiro Agent's own turn, so a
-        # steer would join THAT turn: the caller queues it for the next one.
+        # A KAS observe turn reads Kiro Agent's own turn: the caller queues the steer.
         return STEER_UNAVAILABLE
     loss_prone = getattr(client, "steer_needs_loss_recovery", False) is True
     if not user_origin and not held_peer and loss_prone:
