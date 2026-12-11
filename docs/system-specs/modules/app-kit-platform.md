@@ -11725,7 +11725,13 @@ it copies again at a later start only while the host's entry still holds that re
 value, so a move of the built-in avatar before adoption reaches the host and a display
 the host chose itself after adoption is never overwritten
 (`crew-companion/displayHandOff.js`). A multi-display user finds the avatar where it
-was. Both live in the built-in's own shell directory and leave with it. Its dashboard-routing check lives in `dashboard-session.js`,
+was. Each change of a built-in overlay's click-through mode writes one line to the
+companion's log, `companion overlay input: display=<id> ignore=<bool> forward=<bool>
+cause=<cause>`, the cause one of `create`, `blank`, `transfer_away`, `drag_start`,
+`drag_end`, `hit_test` or `inactive`. `hit_test` lines are limited to one per second per
+overlay and carry `skipped=<n>`, the changes held back since the previous line; the
+other causes are always written. A line carries no cursor position or page content
+(`crew-companion/overlayInputLog.js`). Both live in the built-in's own shell directory and leave with it. Its dashboard-routing check lives in `dashboard-session.js`,
 which the built-in and the kirocrew:// deep link share. At every start, before the host is created, its `initMochi` copies the crew the pet
 shows and the user's rebinds from its `mochi-machine.json` into the host's gateway
 choice and bindings for `mochi` (the ids its repository declares: `toggle-window`,
