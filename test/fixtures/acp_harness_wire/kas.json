@@ -31,8 +31,8 @@
                 "versionNegotiation": "legacy"
               }
             },
-            "command": "pinned-core",
-            "name": "kirocrew-core"
+            "command": "pinned-cron",
+            "name": "kirocrew-cron"
           },
           {
             "_meta": {
@@ -41,8 +41,8 @@
                 "versionNegotiation": "legacy"
               }
             },
-            "command": "pinned-cron",
-            "name": "kirocrew-cron"
+            "command": "pinned-core",
+            "name": "kirocrew-core"
           }
         ]
       }
@@ -90,22 +90,6 @@
                 "versionNegotiation": "legacy"
               }
             },
-            "command": "pinned-core",
-            "env": [
-              {
-                "name": "KIROCREW_STUB_SESSION_TOKEN",
-                "value": "pinned-session-token"
-              }
-            ],
-            "name": "kirocrew-core"
-          },
-          {
-            "_meta": {
-              "kiro": {
-                "timeout": 120000,
-                "versionNegotiation": "legacy"
-              }
-            },
             "command": "pinned-cron",
             "env": [
               {
@@ -114,6 +98,22 @@
               }
             ],
             "name": "kirocrew-cron"
+          },
+          {
+            "_meta": {
+              "kiro": {
+                "timeout": 120000,
+                "versionNegotiation": "legacy"
+              }
+            },
+            "command": "pinned-core",
+            "env": [
+              {
+                "name": "KIROCREW_STUB_SESSION_TOKEN",
+                "value": "pinned-session-token"
+              }
+            ],
+            "name": "kirocrew-core"
           }
         ],
         "sessionId": "pinned-resume-sid"
