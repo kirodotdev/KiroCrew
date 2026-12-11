@@ -11026,9 +11026,10 @@ rollback gets one is a maintainer decision. Pinned by
 
 **Security residual (recorded, not fenced).** Before adoption the app's in-process
 Python lived in the read-only installed package; after it, it lives in
-`apps/<name>/` and `app-sources/<name>/`, protected by the tool gate only, like
-every trusted registry app. No seal is added here: the sandbox scope is the
-operator's to widen.
+`apps/<name>/` and `app-sources/<name>/`, like every trusted registry app. The
+checkout under `app-sources/<name>/` is sealed read-only for a sandboxed shell
+(`sandbox._CREW_READONLY_LEAVES`) as well as fenced by the tool gate; the installed
+copy under `apps/<name>/` is protected by the tool gate only (tracked in #51361).
 
 Not covered: the headless `start_api_server` registers no built-in routes and does
 not adopt. A host without git adopts from the verified pin archive, but every later
