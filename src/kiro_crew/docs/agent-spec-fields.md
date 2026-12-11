@@ -1448,9 +1448,15 @@ it was assembled from), adds `@kirocrew-work` plus its two grants, subtracts cro
 scheduling and any opt-in server nobody assigned, and derives `permissions` from
 the filtered result through the same version gate the other writers use
 (`_write_derived_permissions`; see the `permissions` row). `_require_fresh_worker_spec` then runs before every worker
-spawn and has no early `return` by design: it re-derives a stale mirror and
-refuses the dispatch when it cannot, rather than starting a worker on grants the
-default agent no longer has. Both the write and that freshness check first
+spawn and has no early `return` by design: it re-derives a stale mirror (a
+missing, empty or unparseable `kirocrew-worker.json` counts as stale, so the
+next spawn rebuilds it once) and refuses the dispatch when it cannot, rather than starting a worker on grants the
+default agent no longer has. A rebuilt missing, empty or unparseable mirror is
+held to more: the spawn goes on only when the mirror is there and the generation
+its derive recorded is the default as it now stands (a default that moved
+mid-derive gets another pass); otherwise the dispatch is refused, and so is one
+whose sidecar cannot be written. A mirror that parses but is of an older
+generation needs only a successful re-derive. Both the write and that freshness check first
 attribute the file at the mirror path: a `kirocrew-worker.json` that lacks the
 derivation's provenance marks (the declared `name` `kirocrew-worker` and a
 reference to the `kirocrew-work` server) is refused with `ForeignAgentSpec`

@@ -11,6 +11,7 @@ have.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -1333,8 +1334,17 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
     # reaching the spawn through it would arrive as "could not be re-derived", which
     # sends an operator looking for the wrong fault.
     mirror_path = agents_dir / _WORKER_AGENT_FILENAME
-    _refuse_foreign_worker_spec(mirror_path, agent_mod._read_spec_capped(mirror_path))
-    if not _derived_spec_matches_default(agent):
+    mirror_spec = agent_mod._read_spec_capped(mirror_path)
+    _refuse_foreign_worker_spec(mirror_path, mirror_spec)
+    fresh = mirror_spec is not None and _derived_spec_matches_default(agent)
+    if mirror_spec is None and _default_surface_fingerprint(agent) is None:
+        raise DerivedSpecStale(
+            f"{mirror_path} is missing or not readable as a spec, and {default_path} cannot "
+            "be read to rebuild it; refusing to start the worker on an unknown generation"
+        )
+    older = f"mirrors an older generation of {default_path}"
+    stale = older if mirror_spec is not None else "is missing or not readable as a spec"
+    if mirror_spec is None or not fresh:
         # Attributed for the same reason as the foreign-spec refusal above, and
         # ahead of the re-derive rather than after it: where this data home does
         # not own the agents directory the write is refused, and because
@@ -1343,20 +1353,41 @@ def _require_fresh_worker_spec(work_dir: str | Path | None) -> None:
         # generation mismatch, with nothing naming the directory or the remedy.
         if agent_mod._declined_foreign_spec_write(mirror_path):
             raise DerivedSpecStale(
-                f"{mirror_path} mirrors an older generation of {default_path}, and this "
-                f"instance's data home does not own {agents_dir}, so the mirror cannot be "
-                "re-derived; refusing to start the worker rather than run grants absent "
-                "from the default agent. To let this instance own its specs, remove the "
-                "stale kirocrew*.json specs from that directory and restart"
+                f"{mirror_path} {stale}, and this instance's data home does not own "
+                f"{agents_dir}, so the mirror cannot be re-derived; refusing to start the "
+                "worker rather than run grants absent from the default agent. To let this "
+                "instance own its specs, remove the stale kirocrew*.json specs from that "
+                "directory and restart"
             )
-        agent_mod.logger.info(
-            "Worker spec predates the default agent spec; re-deriving before spawn"
-        )
-        if not rederive_worker_agent("a stale mirror observed on the spawn path"):
+        agent_mod.logger.info("Worker spec %s %s; re-deriving before spawn", mirror_path, stale)
+        # A rebuilt MISSING mirror is re-checked; cleared first, only a real derive records it.
+        try:
+            if mirror_spec is None:
+                agent_state.set_mirrored_stat(agent, None)
+                agent_state.set_mirrored_from(agent, None)
+        except Exception as exc:  # noqa: BLE001 — missing mirror: unprovable, so refused
             raise DerivedSpecStale(
-                f"{agents_dir / _WORKER_AGENT_FILENAME} mirrors an older generation of "
-                f"{default_path} and could not be re-derived; refusing to start the "
-                "worker rather than run grants absent from the default agent"
+                f"the agent-state sidecar cannot be written ({exc}), so a re-derived "
+                f"{mirror_path} cannot be verified; refusing to start the worker"
+            ) from exc
+        for _ in range(_DEFAULT_SPEC_OBSERVATION_ATTEMPTS):
+            if not rederive_worker_agent("a stale mirror observed on the spawn path"):
+                raise DerivedSpecStale(
+                    f"{mirror_path} {stale} and could not be re-derived; refusing to start "
+                    "the worker rather than run grants absent from the default agent"
+                )
+            if mirror_spec is not None or (
+                (expected := _default_surface_fingerprint(agent)) is not None
+                and agent_mod._read_spec_capped(mirror_path) is not None
+                and agent_state.get_mirrored_from(agent) == expected
+            ):
+                break
+        else:
+            with contextlib.suppress(Exception):
+                agent_state.set_mirrored_stat(agent, None)
+            raise DerivedSpecStale(
+                f"{mirror_path} was re-derived but its derive did not record the current "
+                f"{default_path}; refusing to start the worker"
             )
 
 
