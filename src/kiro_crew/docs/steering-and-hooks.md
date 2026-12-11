@@ -123,6 +123,39 @@ echo the project it was listed under — a chat slot's project can move, and a
 delete issued from a stale listing would otherwise unlink the same-named file in
 a different project.
 
+### Check what a chat receives
+
+The Steering files tab lists what exists. To see what one chat gets, open that
+chat's side panel, choose **+**, then **Context breakdown**. Its
+**Steering in this chat** list has one row per global, project and folder
+steering file. On Claude Code, Codex, OpenCode and Pi, in a chat on Kiro Crew's
+default agent (`kirocrew`), it also lists as Agent resources each other file
+Kiro Crew's own steering load reads, such as a file the agent's `resources`
+names outside those folders or, on Claude Code, the project's `AGENTS.md`. Each
+row says where the file comes from, when it applies, and whether this chat
+receives it:
+
+- **Included in this chat**: Kiro Crew sends it.
+- **Loaded by the agent harness**: kiro-cli or KAS loads the file itself and
+  applies its own `inclusion` rules, so the list does not claim either way.
+- **Not included**, with the reason, for example: the harness loads no global
+  or project steering; it only loads files that always apply (Claude Code,
+  Codex, OpenCode and Pi withhold `manual`, `auto` and `fileMatch` documents);
+  the file links outside the folder the harness trusts; or the folder steering
+  section was already full.
+- **Switched off for this chat**: its switch (below) is off.
+
+Project steering needs a project bound to the chat. A chat with no project lists
+no Project rows and says "Project steering isn't loaded: this chat has no
+project." Choose one with the **Project** button in the message box. A running
+session with no project can still read the steering of the folder it runs in,
+and then those files are listed as Project rows.
+
+On Claude Code, a file that resolves inside the global or project steering
+folder and whose only sender is Kiro Crew's own steering load has a switch on
+its row that turns it off for this chat. A switch takes effect from the chat's
+next new session, or after it compacts.
+
 ### Writing one an agent actually follows
 
 Steering that gets followed reads like a rule, not like prose:
