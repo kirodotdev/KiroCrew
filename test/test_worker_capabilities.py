@@ -258,6 +258,9 @@ def caller(monkeypatch):
     # No skill anywhere, so a query's answer is its servers alone; a test of the
     # skill half sets its own.
     monkeypatch.setattr(route_mod, "_worker_skill_keys", lambda *_a: (set(), set()))
+    # No gateway server either, so the host's own Kiro MCP settings never reach
+    # an answer; a test of the gateway half sets its own.
+    _gateway(monkeypatch)
     return slot
 
 
