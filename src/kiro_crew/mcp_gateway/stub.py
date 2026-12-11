@@ -308,7 +308,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
     from kiro_crew.kas_env_shim import (  # noqa: F401
         windows_bind_children_to_self,
-        windows_child_command,
+        windows_child_resolution,
     )
     from kiro_crew.mcp_caller import (  # noqa: F401
         CallerContext,
@@ -417,6 +417,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         binary_fingerprint,
         pool_binary_version,
     )
+    from kiro_crew.program_resolution import resolution_record  # noqa: F401
     from kiro_crew.start_priority import (  # noqa: F401
         START_PRIORITY_ENV,
         StartPriority,

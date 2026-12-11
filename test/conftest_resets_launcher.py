@@ -6,7 +6,8 @@ owner's functions on ``kiro_crew.agent``'s globals, so the value they fill lives
 ``kiro_crew.agent`` and the reset below clears it there. Dev Fleet's
 ``runtime._TRUSTED_BIN_CACHE`` keeps each trusted ``git``/``gh`` answer, ``None``
 included, and ``runtime._GIT_TRUSTED_HELPERS`` the credential helpers its first
-``git config`` read returned (``None`` until loaded).
+``git config`` read returned (``None`` until loaded). ``token_mint._SSH_BIN_LOGGED``
+keeps each ssh client answer already logged, which would silence a later test's line.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -30,6 +31,9 @@ def _forget() -> None:
     if runtime is not None:
         runtime._TRUSTED_BIN_CACHE.clear()
         runtime._GIT_TRUSTED_HELPERS = None
+    token_mint = sys.modules.get("kiro_crew.instances.token_mint")
+    if token_mint is not None and hasattr(token_mint, "_SSH_BIN_LOGGED"):
+        token_mint._SSH_BIN_LOGGED.clear()
 
 
 @per_test_guard
