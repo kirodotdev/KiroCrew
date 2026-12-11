@@ -14016,13 +14016,16 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   method-override header reaches the pod. Both reads reach the pod as `GET`, and a
   `HEAD` answer keeps its status and drops its body: a handler a GET route serves may
   branch on its method and take anything but `GET` as its write (the provider migration
-  and benchmark-run handlers cancel on it), so `GET` is the one method the pod sees. A
-  write reaches the pod as its owner, with the
+  and benchmark-run handlers cancel on it), so `GET` is the one method the pod sees.
+  `HEAD` therefore tells an app nothing a `GET` does not: the status comes back either
+  way. A write reaches the pod as its owner, with the
   owner's whole authority over it: its config (`PATCH /api/config/kirocrew`), its safety
   switches and denied commands, its MCP servers, hooks and skills, and any file the
   owner's editor writes (`/api/file-write`, uploads, imports). No route list bounds that
   set, so writes have no seam at all, there is no write switch to pass, and the owner
-  keeps `kirocrew pod api --allow-write` from their own terminal. A read still spends the
+  keeps `kirocrew pod api --allow-write` from their own terminal. The seam is the read
+  and mint half of an app's pod reach, not all of it: the built-in Dev Fleet's agent tool
+  `pod_api` still sends writes (`allow_write`) through `pod.runtime` by private name. A read still spends the
   owner credential, so its safety rests on the pod's reads having no side effects and on
   the credential-route refusal and the app pass covering every read that returns a
   secret.

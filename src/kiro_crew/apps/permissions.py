@@ -508,7 +508,7 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.append("             up in Settings → Messaging Channels → Slack, and replies under")
         lines.append("             a thread it started; never another message or channel")
     if perms.pods:
-        lines.append("  Pods:      calls a running pod's API, and gives you a pod's sign-in link")
+        lines.append("  Pods:      reads a running pod's API, and gives you a pod's sign-in link")
         lines.append("             when you open it, only for a pod running the checkout it")
         lines.append("             names; never another clone's pod")
     host_data = [_HOST_DATA_WORDS[e] for e in host_data_grants.declared_host_data(perms.hostData)]

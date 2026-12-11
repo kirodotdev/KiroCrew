@@ -883,7 +883,7 @@ class Permissions:
     #: A staged grant family (``apps/slack_grant.py``): shown at
     #: the trust prompt, held on an update that adds it, read on every call.
     slack: bool = False
-    #: May call a running pod's API, and mint the pod's sign-in token for the owner's own
+    #: May read a running pod's API, and mint the pod's sign-in token for the owner's own
     #: request, each only for a pod pinned to the checkout it names, through ``ctx.pods``
     #: (``apps/pods_sdk.py``). A staged grant family (``apps/pods_grant.py``): shown at
     #: the trust prompt, held on an update that adds it, read on every call.
