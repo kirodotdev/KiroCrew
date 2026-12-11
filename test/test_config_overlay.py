@@ -494,6 +494,9 @@ class TestConfigOverlayLoad:
 
         local_file = tmp_path / "config.local.json"
         local_file.write_text("{}", encoding="utf-8")
+        # World-writable on purpose: this is the input the overlay check must flag
+        # on POSIX and stay silent about on Windows. A tmp_path file, never published.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         os.chmod(local_file, 0o666)
         monkeypatch.setattr(platform_compat, "IS_POSIX", posix)
         reader = loader_pipeline._recording_config_reader([], overlay=True)
