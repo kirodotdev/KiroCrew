@@ -52,6 +52,31 @@ describe('the live view turned off', () => {
   })
 })
 
+describe('the live view turned back on under the same turn', () => {
+  it('watches the live card again, so its picture is shown', () => {
+    const watched: Element[] = []
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private cb: IntersectionObserverCallback) {}
+      observe(el: Element) { watched.push(el); this.cb([{ isIntersecting: true, target: el } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return [] }
+    })
+    const visible = vi.spyOn(browserLiveStore, 'setVisible')
+    try {
+      render(card())
+      act(() => browserLiveStore.applyEvent(ev()))
+      expect(watched).toHaveLength(0)
+      act(() => browserLiveStore.applyEvent(ev({ view_off: false })))
+      expect(screen.getByTestId('browser-live-card')).toBeTruthy()
+      expect(watched).toEqual([screen.getByTestId('browser-live-card')])
+      expect(visible).toHaveBeenLastCalledWith(S, expect.any(String), true, 't1')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('a chat send ends only the steps that waited at the press', () => {
   it('sends the press-time bound, not the one when the receipt came back', () => {
     act(() => browserLiveStore.applyEvent(ev()))

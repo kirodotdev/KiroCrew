@@ -148,6 +148,7 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
   // keep a later turn's screencast running while that turn's card is scrolled off.
   const turnId = turn?.turnId ?? ''
   const isCurrent = useBrowserLiveIsCurrent(sessionKey, turnId)
+  const viewOff = turn?.viewOff ?? false
   useEffect(() => {
     const el = rootRef.current
     if (!el || !turnId) return
@@ -166,8 +167,9 @@ function BrowserLiveCard({ sessionKey, anchorKey, anchorTs, running, goTo, polic
       io.disconnect()
       browserLiveStore.setVisible(sessionKey, instanceId, false, turnId)
     }
-    // `policyOff` swaps the root for the policy line and back: observe the new root.
-  }, [sessionKey, instanceId, turnId, policyOff])
+    // `policyOff` swaps the root for the policy line and back, and `viewOff` for
+    // the step panel alone and back: observe the new root.
+  }, [sessionKey, instanceId, turnId, policyOff, viewOff])
 
   const inControl = turn?.state === 'in_control'
   // Focus the frame the moment control arrives, so keys go to the page at once,
