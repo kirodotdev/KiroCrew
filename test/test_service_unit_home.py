@@ -1,24 +1,24 @@
-"""``service disable`` on a service that is not up proves the data home from the
-installed definition, not from the caller's environment."""
+"""``service disable`` proves the data home of every scope it stops from what the
+service manager will run, not from the caller's environment."""
 
 from __future__ import annotations
 
 import plistlib
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew import cli_server, kept_grants
+from kiro_crew import cli_server, gateway_restart, kept_grants
 from kiro_crew.service import controller, linux, macos
 from kiro_crew.service.common import Platform
 
-UNIT = """[Service]
-Environment="HOME=/home/svc"
-Environment="KIROCREW_SERVICE_MANAGED=1"
-ExecStart=/bin/true
-"""
+# The service paths are POSIX paths read on systemd and launchd hosts only.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="no service manager on Windows")
+
+ID = ["kirocrew.service"]
 
 
 @pytest.fixture
@@ -42,101 +42,143 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return _run
 
 
-def _systemd(monkeypatch, unit: Path | None, *, loaded: bool = True, tmp: Path | None = None):
+def _systemd(monkeypatch, system: "dict | None", user: "dict | None" = None, *, load="loaded"):
+    """Scopes holding our unit with the given loaded properties (None: no unit)."""
     monkeypatch.setattr(controller, "current_platform", lambda: Platform.SYSTEMD)
-    system = linux._UnitState(
-        "system",
-        "loaded" if loaded else "not-found",
-        fragment=str(unit) if unit else "",
-        unit_id="kirocrew.service",
-    )
-    monkeypatch.setattr(
-        linux,
-        "_unit_state",
-        lambda *, user: linux._UnitState("user", "not-found") if user else system,
-    )
-    monkeypatch.setattr(linux, "_loaded_property", lambda name, *, user: "")
+    props = {False: system, True: user}
+
+    def _state(*, user: bool):
+        scope = "user" if user else "system"
+        if props[user] is None:
+            return linux._UnitState(scope, "not-found")
+        return linux._UnitState(scope, load, unit_id="kirocrew.service")
+
+    monkeypatch.setattr(linux, "_unit_state", _state)
+
+    def _show(user: bool):
+        if props[user] is None:
+            raise AssertionError("a scope with no unit is never asked")
+        return props[user]
+
+    monkeypatch.setattr(gateway_restart, "_systemd_show", _show)
 
 
-def test_systemd_matching_home_not_up_is_allowed(run, tmp_path, monkeypatch) -> None:
-    unit = tmp_path / "kirocrew.service"
-    unit.write_text(
-        UNIT.replace("/home/svc", "/home/x") + f'Environment="KIROCREW_HOME={run.caller}"\n'
+def _env(*pairs: str) -> list[str]:
+    return [" ".join(pairs)]
+
+
+def test_systemd_matching_home_not_up_is_allowed(run, monkeypatch) -> None:
+    _systemd(
+        monkeypatch, {"Id": ID, "Environment": _env("HOME=/home/x", f"KIROCREW_HOME={run.caller}")}
     )
-    _systemd(monkeypatch, unit)
     assert run() == 0
     run.disable.assert_called_once()
 
 
 def test_systemd_default_home_matches_the_units_own_home(run, tmp_path, monkeypatch) -> None:
     home = tmp_path / "svc"
-    unit = tmp_path / "kirocrew.service"
-    unit.write_text(UNIT.replace("/home/svc", str(home)))
-    _systemd(monkeypatch, unit)
+    _systemd(monkeypatch, {"Id": ID, "Environment": _env(f"HOME={home}")})
     monkeypatch.setenv("KIROCREW_HOME", str(home / ".kiro" / "crew"))
     assert run() == 0
 
 
-def test_systemd_mismatching_home_not_up_is_refused_naming_both(
-    run, tmp_path, monkeypatch, capsys
-) -> None:
-    unit = tmp_path / "kirocrew.service"
-    unit.write_text(UNIT)  # no KIROCREW_HOME: runs on /home/svc/.kiro/crew
-    _systemd(monkeypatch, unit)
+def test_systemd_mismatching_home_not_up_is_refused_naming_both(run, monkeypatch, capsys) -> None:
+    _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/home/svc")})
     assert run() == 1
     err = capsys.readouterr().err
     assert "/home/svc/.kiro/crew" in err and str(run.caller) in err
     run.disable.assert_not_called()
 
 
-def test_systemd_overrides_file_wins_over_the_unit(run, tmp_path, monkeypatch) -> None:
+def test_systemd_overrides_file_wins_over_the_environment(run, tmp_path, monkeypatch) -> None:
     env = tmp_path / "kirocrew.env"
     env.write_text(f"KIROCREW_HOME={tmp_path / 'other'}\n")
-    unit = tmp_path / "kirocrew.service"
-    unit.write_text(UNIT + f'Environment="KIROCREW_HOME={run.caller}"\nEnvironmentFile=-{env}\n')
-    _systemd(monkeypatch, unit)
+    _systemd(
+        monkeypatch,
+        {
+            "Id": ID,
+            "Environment": _env("HOME=/h", f"KIROCREW_HOME={run.caller}"),
+            "EnvironmentFiles": [f"{env} (ignore_errors=yes)"],
+        },
+    )
     assert run() == 1  # the file the manager applies last names another home
 
 
-def test_the_callers_environment_is_not_the_proof(run, tmp_path, monkeypatch) -> None:
-    unit = tmp_path / "kirocrew.service"
-    unit.write_text(UNIT)
-    _systemd(monkeypatch, unit)
+def test_an_absent_optional_overrides_file_is_skipped(run, tmp_path, monkeypatch) -> None:
+    _systemd(
+        monkeypatch,
+        {
+            "Id": ID,
+            "Environment": _env("HOME=/h", f"KIROCREW_HOME={run.caller}"),
+            "EnvironmentFiles": [f"{tmp_path / 'absent.env'} (ignore_errors=yes)"],
+        },
+    )
+    assert run() == 0
+
+
+def test_a_wildcard_overrides_file_is_refused_not_skipped(
+    run, tmp_path, monkeypatch, capsys
+) -> None:
+    _systemd(
+        monkeypatch,
+        {
+            "Id": ID,
+            "Environment": _env("HOME=/h", f"KIROCREW_HOME={run.caller}"),
+            "EnvironmentFiles": [f"{tmp_path}/*.env (ignore_errors=yes)"],
+        },
+    )
+    assert run() == 1
+    assert "not a plain absolute path" in capsys.readouterr().err
+
+
+def test_the_callers_environment_is_not_the_proof(run, monkeypatch) -> None:
+    _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/home/svc")})
     monkeypatch.setenv("HOME", "/home/svc")  # looks like the unit's; must not matter
     assert run() == 1
 
 
-@pytest.mark.parametrize("how", ["missing", "unreadable", "no_unit_file"])
-def test_systemd_unit_file_missing_or_unreadable_is_refused(
+@pytest.mark.parametrize("how", ["no_home", "unreadable_file", "manager_fails", "other_id"])
+def test_a_definition_that_cannot_be_read_is_refused(
     run, tmp_path, monkeypatch, capsys, how
 ) -> None:
-    unit = tmp_path / "kirocrew.service"
-    if how == "unreadable":
-        unit.write_bytes(b"\xff\xfe\x00")
-    _systemd(monkeypatch, None if how == "no_unit_file" else unit)
+    props = {"Id": ID, "Environment": _env("HOME=/h", f"KIROCREW_HOME={run.caller}")}
+    if how == "no_home":
+        props["Environment"] = _env("PATH=/bin")
+    elif how == "unreadable_file":
+        bad = tmp_path / "bad.env"
+        bad.write_bytes(b"\xff\xfe\x00")
+        props["EnvironmentFiles"] = [f"{bad} (ignore_errors=no)"]
+    elif how == "other_id":
+        props["Id"] = ["other.service"]
+    _systemd(monkeypatch, props)
+    if how == "manager_fails":
+
+        def _fail(user: bool):
+            raise gateway_restart._Inconclusive("systemctl is not in a trusted system directory")
+
+        monkeypatch.setattr(gateway_restart, "_systemd_show", _fail)
     assert run() == 1
     assert "Could not read which data home" in capsys.readouterr().err
     run.disable.assert_not_called()
 
 
+@pytest.mark.parametrize("load", ["masked", "not-found"])
+def test_a_scope_disable_does_not_stop_is_not_read(run, monkeypatch, load) -> None:
+    # A masked unit, like a missing one, is skipped by disable; it must not refuse.
+    _systemd(monkeypatch, {"Id": ID, "Environment": _env("HOME=/elsewhere")}, load=load)
+    if load == "masked":
+        monkeypatch.setattr(gateway_restart, "_systemd_show", MagicMock(side_effect=AssertionError))
+    assert run() == 0
+
+
 def test_an_up_scope_does_not_vouch_for_a_crash_looping_one(run, tmp_path, monkeypatch) -> None:
     # System unit up on the caller's home; user unit crash-looping on another home.
     # The live proof passes for the system unit, but disable stops both scopes.
-    sys_unit = tmp_path / "system.service"
-    sys_unit.write_text(UNIT + f'Environment="KIROCREW_HOME={run.caller}"\n')
-    user_unit = tmp_path / "user.service"
-    user_unit.write_text(UNIT + f'Environment="KIROCREW_HOME={tmp_path / "b"}"\n')
-    monkeypatch.setattr(controller, "current_platform", lambda: Platform.SYSTEMD)
-    states = {
-        False: linux._UnitState(
-            "system", "loaded", fragment=str(sys_unit), unit_id="kirocrew.service"
-        ),
-        True: linux._UnitState(
-            "user", "loaded", fragment=str(user_unit), unit_id="kirocrew.service"
-        ),
-    }
-    monkeypatch.setattr(linux, "_unit_state", lambda *, user: states[user])
-    monkeypatch.setattr(linux, "_loaded_property", lambda name, *, user: "")
+    _systemd(
+        monkeypatch,
+        {"Id": ID, "Environment": _env("HOME=/h", f"KIROCREW_HOME={run.caller}")},
+        {"Id": ID, "Environment": _env("HOME=/h", f"KIROCREW_HOME={tmp_path / 'b'}")},
+    )
     monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
     monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)
     monkeypatch.setattr(kept_grants, "port_is_the_service", lambda port: True)
@@ -146,7 +188,7 @@ def test_an_up_scope_does_not_vouch_for_a_crash_looping_one(run, tmp_path, monke
 
 
 def test_systemd_no_unit_installed_leaves_disable_to_say_so(run, monkeypatch) -> None:
-    _systemd(monkeypatch, None, loaded=False)
+    _systemd(monkeypatch, None)
     assert run() == 0
     run.disable.assert_called_once()
 

@@ -4,25 +4,34 @@
 The mark only does anything when the service reads that same home. While the
 service is up the live port proves it (:mod:`kiro_crew.kept_grants`). A
 crash-looping unit has no listener to ask, so this module reads the answer from
-the definition the service manager will run: the systemd unit file, its drop-ins
-and its ``EnvironmentFile=``, or the launchd plist's ``EnvironmentVariables``.
-Never the caller's environment, which says only where the caller is.
+what the service manager will run. On Linux the manager is asked, through
+``gateway_restart._systemd_show``: its loaded ``Environment`` (drop-ins merged,
+specifiers expanded) and its ``EnvironmentFiles``, whose files are read in
+order because systemd applies them last. On macOS it is the plist's
+``EnvironmentVariables``. Never the caller's environment, which says only where
+the caller is.
 
-A definition that cannot be found, read or parsed is a refusal, never a pass.
-Windows has no service here, so nothing is read there.
+Only the scopes ``service disable`` stops are read: a unit of ours that the
+manager has ``loaded``. A masked unit, an alias of another unit and a scope with
+no unit are skipped, as disable skips them. A definition that cannot be read or
+parsed is a refusal, never a pass. Windows has no service here.
 
-shortcut: systemd ``%`` specifiers other than ``%%`` and the ``EnvironmentFile=``
-quoting rules beyond one pair of quotes are not expanded. A value that uses them
-shows up as a different home and is refused; upgrade if units start to use them.
+shortcut: an ``EnvironmentFiles`` entry with a wildcard, and a line in such a
+file that continues with a backslash, are refused rather than expanded; expand
+them with systemd's rules if a unit needs them.
 """
 
 from __future__ import annotations
 
 import shlex
+import subprocess
 from pathlib import Path
 
 from kiro_crew.config.paths import CONFIG_DIR_LEAF, KIRO_BASE_DIR_NAME, _is_unsafe_home
 from kiro_crew.service import linux, macos
+
+_IGNORE_ERRORS = " (ignore_errors=yes)"
+_NO_IGNORE = " (ignore_errors=no)"
 
 
 class _Unreadable(Exception):
@@ -48,63 +57,53 @@ def _home_of(env: dict[str, str]) -> Path:
     return (Path(home) / KIRO_BASE_DIR_NAME / CONFIG_DIR_LEAF).resolve()
 
 
-def _read(path: Path | str) -> str:
+def _env_file(path: str, env: dict[str, str]) -> None:
+    """Apply one ``EnvironmentFile=`` to *env*; raise when it cannot be read."""
     try:
-        return Path(path).read_text(encoding="utf-8")
+        body = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise _Unreadable(f"{path} cannot be read ({type(exc).__name__})") from exc
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line.endswith("\\"):
+            raise _Unreadable(f"{path} has a continued line")
+        name, eq, val = line.partition("=")
+        if line.startswith(("#", ";")) or not eq:
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
+            val = val[1:-1]
+        env[name.strip()] = val
 
 
-def _systemd_env(texts: list[str]) -> dict[str, str]:
-    """The environment the unit text sets: ``Environment=`` lines in order, then
-    each ``EnvironmentFile=``, which systemd applies after them."""
+def _loaded_env(props: dict[str, list[str]]) -> dict[str, str]:
+    """The environment the manager starts the unit with, from its loaded properties."""
     env: dict[str, str] = {}
-    files: list[str] = []
-    for text in texts:
-        for raw in text.splitlines():
-            key, sep, value = raw.strip().partition("=")
-            if not sep:
-                continue
-            value = value.strip()
-            if key == "Environment":
-                if not value:
-                    env.clear()
-                    continue
-                try:
-                    tokens = shlex.split(value.replace("%%", "%"))
-                except ValueError as exc:
-                    raise _Unreadable("an Environment= line cannot be parsed") from exc
-                for token in tokens:
-                    name, eq, val = token.partition("=")
-                    if eq:
-                        env[name] = val
-            elif key == "EnvironmentFile":
-                if value:
-                    files.append(value)
-                else:
-                    files.clear()
-    for entry in files:
-        path = entry.lstrip("-")
+    for shown in props.get("Environment", []):
         try:
-            body = _read(path)
-        except _Unreadable:
-            if entry.startswith("-") and not Path(path).exists():
-                continue  # the unit marks it optional and it is absent
-            raise
-        for raw in body.splitlines():
-            line = raw.strip()
-            name, eq, val = line.partition("=")
-            if line.startswith(("#", ";")) or not eq:
-                continue
-            val = val.strip()
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in "'\"":
-                val = val[1:-1]
-            env[name.strip()] = val
+            words = shlex.split(shown)
+        except ValueError as exc:
+            raise _Unreadable("its Environment cannot be parsed") from exc
+        for word in words:
+            name, eq, val = word.partition("=")
+            if eq:
+                env[name] = val
+    for entry in props.get("EnvironmentFiles", []):
+        optional = entry.endswith(_IGNORE_ERRORS)
+        path = entry.removesuffix(_IGNORE_ERRORS).removesuffix(_NO_IGNORE)
+        if not path.startswith("/") or any(c in path for c in "*?["):
+            raise _Unreadable(f"its EnvironmentFile {path} is not a plain absolute path")
+        if optional and not Path(path).exists():
+            continue  # optional and absent: systemd skips it too
+        _env_file(path, env)
     return env
 
 
 def systemd_homes() -> list[Found]:
-    """One entry per systemd scope that holds a ``kirocrew.service``."""
+    """One entry per systemd scope whose loaded unit ``service disable`` stops."""
+    # Deferred: this module is imported by the CLI before the gateway's own.
+    from kiro_crew import gateway_restart
+
     found: list[Found] = []
     for user in (False, True):
         label = "user unit" if user else "system unit"
@@ -115,15 +114,16 @@ def systemd_homes() -> list[Found]:
             if usual.is_file():
                 found.append((label, None, f"its manager could not be asked ({state.error})"))
             continue
-        if state.load == "not-found":
-            continue
+        if state.load != "loaded" or not state.ours:
+            continue  # disable does not stop it
         try:
-            if not state.ours or not state.fragment:
-                raise _Unreadable("the manager names no unit file of this service for it")
-            paths = [state.fragment]
-            drop_ins = linux._loaded_property("DropInPaths", user=user) or ""
-            paths += drop_ins.split()
-            found.append((label, _home_of(_systemd_env([_read(p) for p in paths])), ""))
+            try:
+                props = gateway_restart._systemd_show(user)
+            except (gateway_restart._Inconclusive, OSError, subprocess.SubprocessError) as exc:
+                raise _Unreadable(f"its manager could not be asked ({exc})") from exc
+            if props.get("Id") != [f"{linux.SERVICE_NAME}.service"]:
+                raise _Unreadable("its manager answered for another unit")
+            found.append((label, _home_of(_loaded_env(props)), ""))
         except _Unreadable as exc:
             found.append((label, None, str(exc)))
     return found

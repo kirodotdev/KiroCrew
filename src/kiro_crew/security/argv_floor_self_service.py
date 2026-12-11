@@ -18,7 +18,12 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 
 from . import shell_normalizer as _shell_normalizer
-from .argv_floor_self import _self_cli_operands, _self_floor_can_fire, _self_subcommand_frames
+from .argv_floor_self import (
+    _matches_self_subcommand,
+    _self_cli_operands,
+    _self_floor_can_fire,
+    _self_subcommand_frames,
+)
 from .shell_normalizer import _argv_programs, _data_consumer_exempt
 
 #: The service managers whose verbs this floor reads.
@@ -202,3 +207,13 @@ def _is_self_service_manager_stop(text_lower: str) -> bool:
             ):
                 return True
     return False
+
+
+def _is_self_service_disable(text_lower: str) -> bool:
+    """``kirocrew service disable`` behind interposed shell dressing.
+
+    It stops the gateway's service and keeps it from starting at boot or login,
+    so it belongs with the stop family, beside ``service uninstall``. Kept here,
+    next to the manager floor, because ``argv_floor_self`` is at its line cap.
+    """
+    return _matches_self_subcommand(text_lower, ("service", "disable"))
