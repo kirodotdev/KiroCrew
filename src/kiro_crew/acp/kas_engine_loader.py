@@ -130,7 +130,7 @@ def _has_sub_agents(spec: dict[str, Any]) -> bool:
     )
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: PLC0415
     from kiro_crew.platform.tool_names import expand_kiro_cli_tool_names  # noqa: PLC0415
-    from kiro_crew.subagent_parts.spawn_allowlists import spawn_allowlist  # noqa: PLC0415
+    from kiro_crew.subagent import spawn_allowlist  # noqa: PLC0415
 
     tools = spec.get("tools")
     if not isinstance(tools, list) or spawn_allowlist(spec) is not None:

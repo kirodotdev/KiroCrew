@@ -92,7 +92,9 @@ async def spawn(
             verdict = getattr(self._harness, "spawn_engine_shares_chats", None)
             # A process deferring MCP tools for its own chat (``defers_mcp_tools``)
             # takes no other.
-            self.chat_joinable = verdict is True and self.defers_mcp_tools is not True
+            self.chat_joinable = (
+                verdict is True and getattr(self, "defers_mcp_tools", False) is not True
+            )
         else:
             await self._spawn_admitted_rederiving_once()
         outcome = "ready"

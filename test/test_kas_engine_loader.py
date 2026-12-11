@@ -405,7 +405,7 @@ class TestADeferringProcessTakesNoOneElse:
         from kiro_crew.acp import runtime_spawn_entry
 
         src = inspect.getsource(runtime_spawn_entry)
-        assert "self.chat_joinable = verdict is True and self.defers_mcp_tools is not True" in src
+        assert 'getattr(self, "defers_mcp_tools", False) is not True' in src
 
     def test_a_run_step_takes_its_own_process_and_a_run_s_process_never_defers(self):
         from kiro_crew import session_allocation
