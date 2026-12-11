@@ -7830,8 +7830,12 @@ supplemental check and review reads after the primary response reports a termina
 state, so reduced endpoint permissions cannot hide a merged or closed outcome. GitLab
 uses the merge request's own `head_pipeline`, which selects the detached or fork
 pipeline GitLab associates with that merge request instead of guessing from same-SHA
-project history. A missing or mismatched head pipeline is incomplete check evidence,
-never review-ready. Discussion reads retain at most two 100-item pages and perform one
+project history. A merged results pipeline runs on a temporary merge commit, so its
+sha is never the MR's: it counts as the current head's pipeline only when its ref is
+this MR's `refs/merge-requests/<iid>/merge` and one read of that commit
+(`repository/commits/<sha>`) lists the MR's sha among its `parent_ids`; a failed or
+malformed read leaves it uncounted. A missing or mismatched head pipeline is
+incomplete check evidence, never review-ready. Discussion reads retain at most two 100-item pages and perform one
 bounded third-page sentinel read, so exactly 200 discussions are complete while a
 real overflow remains incomplete. Unresolved GitLab evidence is counted once per
 discussion, not once per reply note. GitLab mergeability uses

@@ -42,6 +42,8 @@ _MAX_PROVIDER_ITEMS = _PAGE_SIZE * 2
 # real comments; on that budget its digest would stay empty (fail-closed) for good.
 _COMMENT_MAX_PAGES = 10
 _MAX_COMMENT_ITEMS = _PAGE_SIZE * _COMMENT_MAX_PAGES
+# The fetch resource for one commit, by sha: ``commit:<sha>``.
+_COMMIT_RESOURCE_PREFIX = "commit:"
 _CANONICAL_STATES = {"opened": "open", "merged": "merged", "closed": "closed"}
 # Terminal means "no supplemental read can change the verdict", which is every
 # mapped state except the open one. Deriving it keeps the two from drifting.
@@ -113,6 +115,7 @@ class GitLabMergeRequestProvider:
             mr = _object(fetch("merge_request"))
             if str(mr.get("state", "")).lower() in _TERMINAL_STATES:
                 pipelines: list[object] = []
+                merged_results_sha: str | None = None
                 discussions: list[object] = []
                 discussions_complete = True
                 notes: list[object] = []
@@ -120,6 +123,7 @@ class GitLabMergeRequestProvider:
             else:
                 head_pipeline = mr.get("head_pipeline")
                 pipelines = [] if head_pipeline is None else [_object(head_pipeline)]
+                merged_results_sha = _merged_results_pipeline_sha(target, mr, pipelines, fetch)
                 discussions, discussions_complete = _collection(fetch("discussions"))
                 notes, notes_complete = _read_comments(fetch)
             facts = _facts(
@@ -130,6 +134,7 @@ class GitLabMergeRequestProvider:
                 notes,
                 discussions_complete=discussions_complete,
                 notes_complete=notes_complete,
+                merged_results_sha=merged_results_sha,
             )
         except PullRequestProviderError as exc:
             return provider_failure_result(exc)
@@ -176,6 +181,11 @@ class GitLabMergeRequestProvider:
         root = f"projects/{project}/merge_requests/{target.iid}"
         if resource == "merge_request":
             return GitLabMergeRequestProvider._get_glab_page(target, root)
+        if resource.startswith(_COMMIT_RESOURCE_PREFIX):
+            sha = quote(resource[len(_COMMIT_RESOURCE_PREFIX) :], safe="")
+            return GitLabMergeRequestProvider._get_glab_page(
+                target, f"projects/{project}/repository/commits/{sha}"
+            )
         if resource == "discussions":
             collection = f"{root}/discussions"
         elif resource == "comments":
@@ -251,6 +261,7 @@ def _facts(
     *,
     discussions_complete: bool = True,
     notes_complete: bool = True,
+    merged_results_sha: str | None = None,
 ) -> PullRequestFacts:
     raw_state = str(mr["state"]).lower()
     state = _CANONICAL_STATES.get(raw_state, "unknown")
@@ -278,7 +289,12 @@ def _facts(
     for item in pipelines[:_MAX_PROVIDER_ITEMS]:
         pipeline = _object(item)
         pipeline_sha = pipeline.get("sha")
-        if isinstance(pipeline_sha, str) and pipeline_sha and pipeline_sha != mr.get("sha"):
+        if (
+            isinstance(pipeline_sha, str)
+            and pipeline_sha
+            and pipeline_sha != mr.get("sha")
+            and pipeline_sha != merged_results_sha
+        ):
             continue
         current_head_pipeline = True
         status = str(pipeline.get("status", "")).lower()
@@ -390,6 +406,23 @@ def _comment_body_digest(notes: list[object], notes_complete: bool) -> str:
     return comment_body_digest(fingerprints)
 
 
+# Every failure class a supplemental read can raise, for the reads that fail closed
+# instead of failing the probe: the notes read (``_read_comments``) and the merge
+# commit read (``_merged_results_pipeline_sha``).
+_SUPPLEMENTAL_READ_ERRORS = (
+    PullRequestProviderError,
+    # The CLI runner raises this for per-call faults too (pipes that do not
+    # close, non-UTF-8 output); left to the probe it is a SETUP error, which
+    # stops the whole watch over a read that can instead fail closed.
+    SetupError,
+    subprocess.TimeoutExpired,
+    OSError,
+    KeyError,
+    TypeError,
+    ValueError,
+)
+
+
 def _read_comments(fetch: Callable[[str], object]) -> tuple[list[object], bool]:
     """Read the MR notes, isolating any failure to the comment digest alone.
 
@@ -404,19 +437,49 @@ def _read_comments(fetch: Callable[[str], object]) -> tuple[list[object], bool]:
     """
     try:
         return _collection(fetch("comments"))
-    except (
-        PullRequestProviderError,
-        # The CLI runner raises this for per-call faults too (pipes that do not
-        # close, non-UTF-8 output); left to the probe it is a SETUP error, which
-        # stops the whole watch over a comment read the MR verdict never needed.
-        SetupError,
-        subprocess.TimeoutExpired,
-        OSError,
-        KeyError,
-        TypeError,
-        ValueError,
-    ):
+    except _SUPPLEMENTAL_READ_ERRORS:
         return [], False
+
+
+def _merged_results_pipeline_sha(
+    target: GitLabMergeRequestTarget,
+    mr: Mapping[str, Any],
+    pipelines: list[object],
+    fetch: Callable[[str], object],
+) -> str | None:
+    """The head pipeline's sha when it is a merged results pipeline of the current head.
+
+    A merged results pipeline runs on a temporary commit that merges the MR's source
+    head into its target branch, on this MR's merge ref, so its ``sha`` is never
+    ``mr["sha"]``. The ref alone is no tie to the CURRENT head: every merged results
+    pipeline of the MR has it, the one for the previous push included, and the MR
+    API's pipeline carries no source sha. So one commit read checks that the merge
+    commit's ``parent_ids`` hold the MR's sha. That read is made only for a
+    pipeline on this MR's merge ref whose sha differs from the MR's.
+
+    Fail-closed like the notes read: a failed, oversized or malformed commit read
+    returns None, so the pipeline stays incomplete check evidence and never counts.
+    """
+    head_sha = mr.get("sha")
+    if not pipelines or not isinstance(head_sha, str) or not head_sha:
+        return None
+    pipeline = _object(pipelines[0])
+    pipeline_sha = pipeline.get("sha")
+    if not isinstance(pipeline_sha, str) or not pipeline_sha or pipeline_sha == head_sha:
+        return None
+    if pipeline.get("ref") != f"refs/merge-requests/{target.iid}/merge":
+        return None
+    try:
+        commit = _object(fetch(f"{_COMMIT_RESOURCE_PREFIX}{pipeline_sha}"))
+    except _SUPPLEMENTAL_READ_ERRORS:
+        return None
+    parent_ids = commit.get("parent_ids")
+    # shortcut: the tie needs the MR's sha as a direct parent of the merge commit, as
+    # GitLab's docs describe it; a merge ref built any other way stays uncounted
+    # (incomplete check evidence). Upgrade if a live capture shows such a ref.
+    if isinstance(parent_ids, list) and head_sha in parent_ids:
+        return pipeline_sha
+    return None
 
 
 def _object(value: object) -> Mapping[str, Any]:
