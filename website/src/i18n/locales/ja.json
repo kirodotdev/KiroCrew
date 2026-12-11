@@ -15674,6 +15674,8 @@
       "collapse_sessions": "{{name}} のセッションを折りたたむ",
       "collapse_tasks": "{{name}} のタスクを折りたたむ",
       "columns": "列",
+      "config_mcp": "独自の設定からも MCP サーバーを起動: {{names}}",
+      "config_mcp_more_other": "ほか {{count}} 件",
       "could_not_read_sessions": "セッション使用状況を読み取れません",
       "could_not_read_sessions_hint": "このリクエストが失敗したため、何が実行中か判断できません。これは「何も実行されていない」という意味ではありません。",
       "could_not_refresh": "更新できません — 最後に読み取った値を表示しています。",

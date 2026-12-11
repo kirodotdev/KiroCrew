@@ -15674,6 +15674,8 @@
       "collapse_sessions": "{{name}}의 세션 접기",
       "collapse_tasks": "{{name}}의 작업 접기",
       "columns": "열",
+      "config_mcp": "자체 설정의 MCP 서버도 시작: {{names}}",
+      "config_mcp_more_other": "외 {{count}}개",
       "could_not_read_sessions": "세션 사용량을 읽을 수 없습니다",
       "could_not_read_sessions_hint": "이 요청이 실패해 무엇이 실행 중인지 알 수 없습니다. 아무것도 실행되지 않는다는 뜻은 아닙니다.",
       "could_not_refresh": "새로 고칠 수 없습니다 — 마지막으로 읽은 값을 표시합니다.",
