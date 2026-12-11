@@ -380,7 +380,10 @@ than new CSS keyframes.
 `on_hard` callbacks that post a thread reply on resolution: a soft "Execution
 stopped." or a hard "Execution stopped, session reset." If `stop_turn` returns
 `"idle"` neither callback fires, so the caller explicitly dismisses the stale
-"Stopping" ephemeral with "Nothing running."
+"Stopping" ephemeral. While the session is still held, most often by a turn still
+building its prompt that the recorded Stop ends, the reply is "⏹ Execution
+stopped."; once the session is released it is "Nothing running." The Stop button
+and the inline Stop button answer the same way.
 
 The resolution reply is a normal thread message, not ephemeral, so the audit trail
 is visible to other thread participants and to the context builder.
