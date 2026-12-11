@@ -3254,7 +3254,9 @@ specified compatibility change.
   (`recovery._put_back_person_input`, `slot_queue_repository.PUT_BACK_KEY`), which
   drains whole as the run it was even with merging off, every entry queued at
   the failure is marked held, and a person's send queued after it is unmarked, so
-  that send lets the queue try again. A no-model command (`/usage`, `/context`,
+  that send lets the queue try again. Across a gateway restart a put-back keeps
+  its row only when it had that row to itself, and loses its hold (the durable
+  queue in `session.md`). A no-model command (`/usage`, `/context`,
   `/help`) does not wait behind held entries (`signout_gate`). This keeps the
   no-loss guarantee without a waiter that a latched-stale value could strand.
   Side turns get the same treatment at their own boundary: `_run_side_turn`

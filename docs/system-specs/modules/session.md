@@ -5557,6 +5557,15 @@ so absence clears it.
   which first points to the collapsed queue strip) or, for one card,
   `turn_interrupted_restored_card`. The choice is on the count, not the plural
   category, because one card shows its Send now button without opening the stack.
+  A card a signed-out turn put back under a row it had to itself keeps that row
+  across the restart: the persisted entry carries `put_back` (its group and the
+  row's `meta.mid`, `slot_queue_repository.DURABLE_PUT_BACK_KEY`), and once the
+  window loads `AppliedMeta.settle` puts it back under that row
+  (`relink_restored_put_backs`), so it reads as already written and its Send now
+  writes no second row. Its sign-in hold is not restored, so it waits for a person
+  like every restored card. A link whose row the window does not hold is dropped,
+  and a merged group, whose cards are sent one at a time once restored, restores
+  as plain cards.
   A crewmate's chat draws its queued messages as bubbles, but a held entry
   (`meta.held`) keeps a queue card with Send now, edit and cancel, so the hint
   counts those cards; an entry whose user row is already written
