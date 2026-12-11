@@ -34,7 +34,8 @@ export const SEARCH = { RISE_MS: 220, DIM_MS: 1120, EXIT_MS: 380, PULSE_MS: 700 
 /**
  * A search (kcSearch: start ms, mode 1 moving or 2 settled, how dim the graph
  * already was, exit start ms or -1). Per point: imageIndex is when it lights
- * (-1 for no hit), imageSize its glow 0..1 plus 1 when it pulses. Every factor
+ * (-1 for no hit, -2 for a mark a clicked memory keeps, which the search does
+ * not dim), imageSize its glow 0..1 plus 1 when it pulses. Every factor
  * scales by the exit, so clearing a search returns each mark as it was.
  */
 export const SEARCH_GLSL = `
@@ -43,7 +44,7 @@ export const SEARCH_GLSL = `
     float kcT = kcClock.x;
     float exitK = kcSearch.w < 0.0 ? 1.0 : 1.0 - (1.0 - pow(1.0 - clamp((kcT - kcSearch.w) / ${f(SEARCH.EXIT_MS)}, 0.0, 1.0), 3.0));
     float dimT = mix(clamp((kcT - kcSearch.x) / ${f(SEARCH.DIM_MS)}, 0.0, 1.0), 1.0, settled);
-    float dim = mix(kcSearch.z, 1.0, 1.0 - pow(1.0 - dimT, 3.0)) * exitK;
+    float dim = mix(kcSearch.z, 1.0, 1.0 - pow(1.0 - dimT, 3.0)) * exitK * step(-1.5, imageIndex);
     float luma = dot(pointColor.rgb, vec3(0.2126, 0.7152, 0.0722));
     vec3 base = pointColor.rgb;
     float baseA = pointColor.a;

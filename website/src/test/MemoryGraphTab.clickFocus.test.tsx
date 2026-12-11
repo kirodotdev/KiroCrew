@@ -331,6 +331,28 @@ describe('a clicked memory keeps its connected memories bright and dims the rest
     await waitFor(() => expect(isRest(g, 'cc')).toBe(true), { timeout: 3000 })
   })
 
+  it.each([
+    ['the card\'s close button', () => { fireEvent.click(within(screen.getByTestId('memory-record-detail')).getByRole('button', { name: 'Close' })) }],
+    ['a press on empty canvas', () => { (graph().config.onBackgroundClick as (e: MouseEvent) => void)(new MouseEvent('click', { clientX: 2, clientY: 2 })) }],
+  ])('under a lit search, keeps a clicked memory the search did not hit and those it links to undimmed, until %s', async (_name, end) => {
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({ status: 'ready', layout: 'L1', matches: [{ id: 'cc', score: 1 }], total: 1 } as never)
+    renderTab()
+    const g = await drawn()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'cc' } })
+    // The hit gets its arrival; every other mark is no hit (-1), which the search dims.
+    await waitFor(() => expect(g.imageIndices[indexOf('cc')]).toBeGreaterThanOrEqual(0), { timeout: 3000 })
+    const hit = g.imageIndices[indexOf('cc')]
+    await open(g, 'aa')
+    // aa and the three it links to are packed as kept (graphSearchLight's KEPT_NO_HIT, -2), which the search does not dim; ff and the hit stay as they were.
+    await waitFor(() => expect(['aa', 'bb', 'dd', 'ee'].map(id => g.imageIndices[indexOf(id)])).toEqual([-2, -2, -2, -2]))
+    expect(g.imageIndices[indexOf('ff')]).toBe(-1)
+    expect(g.imageIndices[indexOf('cc')]).toBe(hit)
+    act(() => { end() })
+    await waitFor(() => expect(screen.queryByTestId('memory-record-detail')).toBeNull())
+    await waitFor(() => expect(['aa', 'bb', 'dd', 'ee', 'ff'].every(id => g.imageIndices[indexOf(id)] === -1)).toBe(true))
+    expect(g.imageIndices[indexOf('cc')]).toBe(hit)
+  })
+
   it('keeps the click\'s look while the pointer still rests on the clicked memory', async () => {
     renderTab()
     const g = await drawn()

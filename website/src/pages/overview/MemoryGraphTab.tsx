@@ -36,7 +36,7 @@ import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
 import { atFloor, floorK, floored, restingView, stretchK } from './memoryGraph/zoomFloor'
 import { NO_DIM, SELECTION_DIM_SHARE, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
-import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, ownLinesFrom, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
+import { CLICKED_LINK, REST_LINK_WIDTH, STILL_PRESS_PX, connectedView, isClickedLink, mixInto, ownLinesFrom, searchKept, withClickedLinks, type ClickFocus } from './memoryGraph/clickFocus'
 import { useClickFocus } from './memoryGraph/useClickFocus'
 import { boxHoldsDot, checkReply, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
@@ -1253,6 +1253,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     patchedRef.current = typeof (g as Partial<PatchedGraph>).setLinkColorsNow === 'function'
     // A search that answered before the canvas was up lights as soon as it is.
     if (litRef.current) activity.setSearch(litRef.current.matches)
+    activity.setKept(searchKept(clickRef.current))
     liveFns.current.syncActivity()
     // The WebGL device starts after the constructor returns, so a browser without
     // WebGL fails here rather than in the try above.
@@ -1679,7 +1680,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** A memory as the picture holds it now: read for a view, drawn, or only placed (no title yet). */
   const rowOf = useCallback((id: string) => picRef.current.detail(id) ?? shownRef.current.items.find(n => n.id === id)
     ?? (placeOf(picRef.current.picture, id) ? { id, label: '' } as GraphNodeRow : undefined), [])
-  const repaintFocus = useCallback(() => { if (cosmosRef.current) { pickLinks(); paint(); draw() } }, [pickLinks, paint, draw])
+  const repaintFocus = useCallback(() => { activityRef.current?.setKept(searchKept(clickRef.current)); if (cosmosRef.current) { pickLinks(); paint(); draw() } }, [pickLinks, paint, draw])
   /** A standing Select all's memories, which the canvas keeps in colour until the selection clears. */
   const pickIds = useMemo(() => (isIdPick(picked) ? new Set(picked.ids) : null), [picked])
   // No canvas (WebGL failed): nothing to grow, and no frame loop to outlive the tab.
