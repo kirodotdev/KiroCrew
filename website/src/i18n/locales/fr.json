@@ -219,7 +219,9 @@
       "sign_in_url_not_verified_here": "Ce {{productName}} n’a pas pu vérifier cette URL de connexion. Cette adresse mène peut-être à un autre {{productName}} que celui que tu voulais, par exemple via un port redirigé, ou l’URL n’a peut-être pas été copiée en entier. Assure-toi que cette adresse mène au {{productName}} que tu voulais, lance kirocrew token sur celui-ci et colle la nouvelle URL de connexion ci-dessous.",
       "sign_in_page_gateway_id": "Cette page est servie par le {{productName}} d’identifiant {{id}}. Si kirocrew token a affiché un autre identifiant avec ton URL, cette URL est destinée à un autre {{productName}}.",
       "token_exchange_unreachable": "La passerelle est injoignable, l'URL de connexion n'a donc pas été vérifiée. Vérifiez qu'elle fonctionne, puis appuyez de nouveau sur Entrée.",
-      "unexpected_server_response": "Réponse inattendue du serveur"
+      "unexpected_server_response": "Réponse inattendue du serveur",
+      "relay_rate_limited_http_429": "Patiente un instant : le relais Kiro limite les requêtes vers cette Crew (HTTP 429). Le tableau de bord réessaie dès que le relais le permet.",
+      "rate_limited_http_429": "Patiente un instant : un serveur placé devant ta Crew limite les requêtes (HTTP 429). Le tableau de bord réessaie sous peu."
     }
   },
   "app": {
@@ -3594,7 +3596,8 @@
     "errorNotice": {
       "dismiss": "Ignorer",
       "review_pending_change": "Vérifier la modification",
-      "open_config_note": "Ouvrir la note dans Notifications"
+      "open_config_note": "Ouvrir la note dans Notifications",
+      "waiting_for_crew": "En attente de la réponse de ta Crew."
     },
     "excalidrawBlock": {
       "render_failed": "Impossible d’afficher le diagramme — affichage de la source"
@@ -8556,6 +8559,18 @@
       "edit_by_hand": "Modifie les fichiers à la main. Les changements s’appliquent à la prochaine tâche que le conductor attribue.",
       "item_chip_hint": "Consignes de worker de {{path}}",
       "omitted": "{{n}} autres fichiers ne sont pas listés. Le conductor peut quand même les utiliser par leur nom."
+    },
+    "connectionBanner": {
+      "title": "Impossible de joindre ta Crew pour le moment",
+      "cause_relay_rate_limited": "Le relais Kiro limite les requêtes vers cette Crew.",
+      "cause_edge_rate_limited": "La bordure du tunnel limite les requêtes vers cette Crew.",
+      "cause_rate_limited": "Un serveur placé devant ta Crew limite les requêtes (HTTP 429).",
+      "cause_relay_offline": "L’ordinateur de ta Crew n’est pas connecté au relais Kiro.",
+      "cause_proxy_unavailable": "Un serveur placé devant ta Crew a répondu HTTP {{status}}.",
+      "cause_network": "La connexion réseau avec ta Crew a été coupée.",
+      "retry_in": "Nouvel essai dans {{wait}}.",
+      "retrying_now": "Nouvel essai en cours.",
+      "retry": "Réessayer maintenant"
     }
   },
   "hooks": {

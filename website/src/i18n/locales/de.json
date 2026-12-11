@@ -209,7 +209,9 @@
       "sign_in_url_not_verified_here": "Dieses {{productName}} konnte diese Anmelde-URL nicht prüfen. Diese Adresse führt vielleicht zu einem anderen {{productName}} als dem gemeinten, zum Beispiel über einen weitergeleiteten Port, oder die URL wurde nicht vollständig kopiert. Stelle sicher, dass diese Adresse zu dem gemeinten {{productName}} führt, führe dort kirocrew token aus und füge die neue Anmelde-URL unten ein.",
       "sign_in_page_gateway_id": "Diese Seite kommt von dem {{productName}} mit der ID {{id}}. Wenn kirocrew token zu deiner URL eine andere ID ausgegeben hat, gehört diese URL zu einem anderen {{productName}}.",
       "token_exchange_unreachable": "Das Gateway war nicht erreichbar, daher wurde die Anmelde-URL nicht geprüft. Stelle sicher, dass es läuft, und drücke erneut die Eingabetaste.",
-      "unexpected_server_response": "Unerwartete Serverantwort"
+      "unexpected_server_response": "Unerwartete Serverantwort",
+      "relay_rate_limited_http_429": "Warte einen Moment: Das Kiro-Relay begrenzt die Anfragen an diese Crew (HTTP 429). Das Dashboard versucht es erneut, sobald das Relay es zulässt.",
+      "rate_limited_http_429": "Warte einen Moment: Ein Server vor deiner Crew begrenzt die Anfragen (HTTP 429). Das Dashboard versucht es gleich erneut."
     }
   },
   "app": {
@@ -3523,7 +3525,8 @@
     "errorNotice": {
       "dismiss": "Schließen",
       "review_pending_change": "Änderung prüfen",
-      "open_config_note": "Hinweis unter Benachrichtigungen öffnen"
+      "open_config_note": "Hinweis unter Benachrichtigungen öffnen",
+      "waiting_for_crew": "Warte auf eine Antwort deiner Crew."
     },
     "excalidrawBlock": {
       "render_failed": "Diagramm konnte nicht gerendert werden – Quelltext wird angezeigt"
@@ -8395,6 +8398,18 @@
       "edit_by_hand": "Bearbeite die Dateien von Hand. Änderungen gelten ab der nächsten Aufgabe, die der Conductor vergibt.",
       "item_chip_hint": "Worker-Anleitung aus {{path}}",
       "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen."
+    },
+    "connectionBanner": {
+      "title": "Deine Crew ist gerade nicht erreichbar",
+      "cause_relay_rate_limited": "Das Kiro-Relay begrenzt die Anfragen an diese Crew.",
+      "cause_edge_rate_limited": "Der Tunnel-Edge begrenzt die Anfragen an diese Crew.",
+      "cause_rate_limited": "Ein Server vor deiner Crew begrenzt die Anfragen (HTTP 429).",
+      "cause_relay_offline": "Der Computer deiner Crew ist nicht mit dem Kiro-Relay verbunden.",
+      "cause_proxy_unavailable": "Ein Server vor deiner Crew hat mit HTTP {{status}} geantwortet.",
+      "cause_network": "Die Netzwerkverbindung zu deiner Crew ist abgebrochen.",
+      "retry_in": "Neuer Versuch in {{wait}}.",
+      "retrying_now": "Neuer Versuch läuft.",
+      "retry": "Jetzt erneut versuchen"
     }
   },
   "hooks": {

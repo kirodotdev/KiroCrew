@@ -15,9 +15,10 @@
  * those modules own are re-exported below, so every import path is unchanged.
  */
 import { installSessionExpiryHandler } from './sessionExpirySignal'
-import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal } from './apiError'
+import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
 import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
+import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
   STALE_OWNER_SESSION_CODE,
   installStaleOwnerHandler,
@@ -992,9 +993,9 @@ const apiFailure = (r: Response, errText: string, benign?: Benign): ApiError => 
     ? signInSentence(i18nT('api.client.stale_owner_session_sign_in_again'))
     : authRequired
       ? signInSentence(i18nT('api.client.session_expired_sign_in_again'))
-      : edgeChallengeMessage(edgeOutcome)
+      : withOutageRead(r, edgeChallengeMessage(edgeOutcome)
         || friendlyErrText(r.status, errText)
-        || statusErrText(r.status, errText)
+        || statusErrText(r.status, errText))
   const code = parseErrorCode(errText)
   // One specific denial on one endpoint is a DESIGNED, benign signal rather than a
   // failure worth showing the user — a disabled optional feature answering its own
@@ -1547,20 +1548,30 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
   const refused = isRead ? refusedReads.get(input) : undefined
   if (refused && Date.now() - refused.at < REFUSAL_KEEP_MS) return Promise.resolve(refused.response.clone())
   if (refused) refusedReads.delete(input)
-  // Forward with the SAME argument shape the caller used: a raw read written on
-  // `fetch('/api/…')` with no init must stay a one-argument call, because adding
-  // a second `undefined` is a wire change the transport-contract tests pin (and
-  // keeping the shapes identical means this wrapper is observable only on the
-  // rejection path it exists for).
+  const sentIn = transportEpoch()
+  const sent: { held: boolean; at: number; probe: { done: () => void } | null } = { held: false, at: Date.now(), probe: null }
+  // Forward with the SAME argument shape the caller used (a one-argument `fetch` stays one:
+  // the transport-contract tests pin the wire). While the gateway is unreachable
+  // (api/transportHealth), a read the gate admits is answered with the last refusal,
+  // journaled as if sent, until the shared retry time; then one read probes.
   const generation = callerGeneration
-  const start = () => (init === undefined ? send(input) : send(input, init))
+  const start = () => {
+    const hold = isRead ? holdRead(input) : null
+    if (hold && 'held' in hold) { sent.held = true; return hold.held }
+    sent.probe = hold
+    sent.at = Date.now()
+    return init === undefined ? send(input) : send(input, init)
+  }
   // A read takes its turn among the reads that are out, so they cannot hold every
-  // connection the browser has to the gateway; a write goes straight out, and a
-  // retryable one is re-sent if the tunnel edge throttled it (reads retry in the QueryClient).
+  // connection to the gateway; a write goes straight out, re-sent if the tunnel edge throttled it.
   const request = isRead
     ? gatedRead(input, init?.signal, start)
     : retryEdgeThrottle(start, { method, url: input, body: init?.body, signal: init?.signal })
-  return request.then((r) => (isRead ? keepIfRefused(input, r, generation) : r)).catch((error: unknown) => {
+  return request.then(async (r) => {
+    if (!sent.held) await noteTransportResponse(input, r, sent.at, sentIn, isRead).catch(() => {})
+    return isRead ? keepIfRefused(input, r, generation) : r
+  }).catch((error: unknown) => {
+    if (!sent.held) noteTransportRejection(input, error, sent.at, sentIn)
     if (!isDeliberateAbort(error)) {
       const report = recordTransportRejection({
         message: error instanceof Error ? error.message : String(error),
@@ -1571,6 +1582,8 @@ function jfetch(input: string, init?: RequestInit, send: (input: string, init?: 
       if (report && typeof error === 'object' && error !== null) attachReport(error as object, report)
     }
     throw error
+  }).finally(() => {
+    sent.probe?.done()
   })
 }
 

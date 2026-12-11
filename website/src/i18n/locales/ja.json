@@ -199,7 +199,9 @@
       "sign_in_url_not_verified_here": "この {{productName}} はそのサインイン URL を検証できませんでした。このアドレスは、転送されたポートを経由するなどして、意図したものとは別の {{productName}} につながっている可能性があります。または、URL が完全にコピーされていない可能性があります。このアドレスが意図した {{productName}} につながっていることを確認し、そこで kirocrew token を実行して、新しいサインイン URL を下に貼り付けてください。",
       "sign_in_page_gateway_id": "このページは ID {{id}} の {{productName}} から提供されています。kirocrew token が URL と一緒に別の ID を表示していた場合、その URL は別の {{productName}} 用です。",
       "token_exchange_unreachable": "ゲートウェイに接続できなかったため、サインイン URL は検証されていません。起動していることを確認して、もう一度 Enter を押してください。",
-      "unexpected_server_response": "予期しないサーバーレスポンス"
+      "unexpected_server_response": "予期しないサーバーレスポンス",
+      "relay_rate_limited_http_429": "少し待ってください。Kiro リレーがこの Crew へのリクエストを制限しています (HTTP 429)。リレーが許可するとダッシュボードが再試行します。",
+      "rate_limited_http_429": "少し待ってください。Crew の手前にあるサーバーがリクエストを制限しています (HTTP 429)。ダッシュボードはまもなく再試行します。"
     }
   },
   "app": {
@@ -3452,7 +3454,8 @@
     "errorNotice": {
       "dismiss": "閉じる",
       "review_pending_change": "変更を確認",
-      "open_config_note": "通知 でこのお知らせを開く"
+      "open_config_note": "通知 でこのお知らせを開く",
+      "waiting_for_crew": "Crew の応答を待っています。"
     },
     "excalidrawBlock": {
       "render_failed": "図を描画できませんでした — ソースを表示しています"
@@ -8234,6 +8237,18 @@
       "edit_by_hand": "ファイルは手で編集します。変更は conductor が次に渡すタスクから使われます。",
       "item_chip_hint": "{{path}} のワーカーガイダンス",
       "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
+    },
+    "connectionBanner": {
+      "title": "現在 Crew に接続できません",
+      "cause_relay_rate_limited": "Kiro リレーがこの Crew へのリクエストを制限しています。",
+      "cause_edge_rate_limited": "トンネルエッジがこの Crew へのリクエストを制限しています。",
+      "cause_rate_limited": "Crew の手前にあるサーバーがリクエストを制限しています (HTTP 429)。",
+      "cause_relay_offline": "Crew のコンピューターが Kiro リレーに接続されていません。",
+      "cause_proxy_unavailable": "Crew の手前にあるサーバーが HTTP {{status}} を返しました。",
+      "cause_network": "Crew へのネットワーク接続が切れました。",
+      "retry_in": "{{wait}}後に再試行します。",
+      "retrying_now": "再試行しています。",
+      "retry": "今すぐ再試行"
     }
   },
   "hooks": {
